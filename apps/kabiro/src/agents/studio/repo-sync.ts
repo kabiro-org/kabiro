@@ -1,6 +1,5 @@
 import { asc, eq } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
 import { project, projectAgent, projectAgentEval } from "#db/schema";
 import {
   discoverRepoTargetFolders,
@@ -20,8 +19,10 @@ import { readPersonalWorkspaceOverlay } from "../../coding/workspace/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import {
+  emptyRepoInfo,
   findRepoAgentMatch,
   hydrateAgentRow,
+  invalidateAgentScopes,
   requireProjectAgent,
   storeJsonColumn,
   stripModelProvider,
@@ -161,18 +162,7 @@ export function createProjectAgentRepoSync(dependencies: {
 
     const repoTargetFolders = discoverRepoTargetFolders(repoPaths);
     const loadedFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));
-    if (loadedFiles.length === 0) {
-      return {
-        mastraRoots: [],
-        installedMastraPackages: [],
-        repoTargetFolders,
-        repoAgents: [],
-        repoWorkflows: [],
-        repoTools: [],
-        repoProcessors: [],
-        repoScorers: [],
-      };
-    }
+    if (loadedFiles.length === 0) return emptyRepoInfo(repoTargetFolders);
     return { ...parseMastraRepoFiles(loadedFiles), repoTargetFolders };
   }
 
@@ -250,10 +240,7 @@ export function createProjectAgentRepoSync(dependencies: {
           })),
         );
       }
-      await notifyInvalidation(sql, [
-        { projectId: projectID, scope: "agents" },
-        { projectId: projectID, scope: "system" },
-      ]);
+      await invalidateAgentScopes(db, projectID);
       return inserted;
     });
 
@@ -299,10 +286,7 @@ export function createProjectAgentRepoSync(dependencies: {
       .where(eq(projectAgent.id, existing.id))
       .returning();
     if (!updated) throw new CommandError("conflict", "Failed to sync agent from repository.");
-    await notifyInvalidation(database.db, [
-      { projectId: projectID, scope: "agents" },
-      { projectId: projectID, scope: "system" },
-    ]);
+    await invalidateAgentScopes(database.db, projectID);
     return toAgentView({
       ...updated,
       skills: assets.skills,
@@ -423,10 +407,7 @@ export function createProjectAgentRepoSync(dependencies: {
       .where(eq(projectAgent.id, agentRow.id))
       .returning();
     if (!updated) throw new CommandError("conflict", "Failed to record published agent state.");
-    await notifyInvalidation(database.db, [
-      { projectId: agentRow.projectId, scope: "agents" },
-      { projectId: agentRow.projectId, scope: "system" },
-    ]);
+    await invalidateAgentScopes(database.db, agentRow.projectId);
 
     return {
       agent: toAgentView({

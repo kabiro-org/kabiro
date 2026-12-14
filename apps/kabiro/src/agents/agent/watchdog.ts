@@ -18,14 +18,14 @@ export type WorkerWatchdogInput = {
 
 function messageText(item: unknown): string {
   if (!item || typeof item !== "object") return "";
-  const record = item as Record<string, unknown>;
+  const r = item as Record<string, unknown>;
   const raw =
-    typeof record["text"] === "string"
-      ? record["text"]
-      : typeof record["body"] === "string"
-        ? record["body"]
-        : typeof record["summary"] === "string"
-          ? record["summary"]
+    typeof r["text"] === "string"
+      ? r["text"]
+      : typeof r["body"] === "string"
+        ? r["body"]
+        : typeof r["summary"] === "string"
+          ? r["summary"]
           : "";
   return raw.replace(/\s+/g, " ").trim();
 }
@@ -33,28 +33,27 @@ function messageText(item: unknown): string {
 function stalledToolInPart(part: unknown): string | undefined {
   if (!part || typeof part !== "object") return undefined;
   const p = part as Record<string, unknown>;
-  const state =
+  const st =
     p["state"] && typeof p["state"] === "object"
       ? (p["state"] as Record<string, unknown>)
       : undefined;
-  const status = state?.["status"] ?? p["status"] ?? p["state"];
+  const status = st?.["status"] ?? p["status"] ?? p["state"];
   if (status !== "running" && status !== "pending") return undefined;
   const name =
     typeof p["name"] === "string" ? p["name"] : typeof p["tool"] === "string" ? p["tool"] : "tool";
   return name.slice(0, 60);
 }
 
-function messageParts(item: unknown): unknown[] {
-  if (!item || typeof item !== "object") return [];
-  const record = item as Record<string, unknown>;
-  if (Array.isArray(record["content"])) return record["content"];
-  if (Array.isArray(record["parts"])) return record["parts"];
-  return [record];
-}
-
 function findStalledToolName(messages: readonly unknown[]): string | undefined {
   for (const item of messages.slice(-6).reverse()) {
-    for (const part of messageParts(item)) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const parts = Array.isArray(rec["content"])
+      ? rec["content"]
+      : Array.isArray(rec["parts"])
+        ? rec["parts"]
+        : [rec];
+    for (const part of parts) {
       const stalled = stalledToolInPart(part);
       if (stalled) return stalled;
     }
@@ -66,32 +65,12 @@ function buildMessageSignature(messages: readonly unknown[], fallback: string): 
   if (!messages.length) return `empty:${fallback.slice(0, 120)}`;
   const tail = messages.slice(-4).map((item) => {
     if (!item || typeof item !== "object") return String(item ?? "");
-    const record = item as Record<string, unknown>;
-    const id = typeof record["id"] === "string" ? record["id"] : "";
-    return `${id}:${messageText(record).slice(0, 160)}`;
+    const r = item as Record<string, unknown>;
+    return `${typeof r["id"] === "string" ? r["id"] : ""}:${messageText(r).slice(0, 160)}`;
   });
   return `${messages.length}|${tail.join("|")}`;
 }
 
-function hasRepeatedLoop(messages: readonly unknown[]): boolean {
-  const recentTexts = messages
-    .slice(-6)
-    .map((item) => messageText(item).toLowerCase())
-    .filter((text) => text.length >= 16);
-  if (recentTexts.length < 3) return false;
-  const counts = new Map<string, number>();
-  for (const text of recentTexts) {
-    const next = (counts.get(text) ?? 0) + 1;
-    if (next >= 3) return true;
-    counts.set(text, next);
-  }
-  return false;
-}
-
-/**
- * Deterministic check for stalled or looping Coding Workers based on elapsed
- * runtime, OpenCode message delta, repeated outputs, and stalled tool calls.
- */
 export function evaluateWorkerProgress(input: WorkerWatchdogInput): WorkerWatchdogVerdict {
   const stalledTool = findStalledToolName(input.messages);
   if (stalledTool) {
@@ -100,11 +79,18 @@ export function evaluateWorkerProgress(input: WorkerWatchdogInput): WorkerWatchd
       reason: `Tool call "${stalledTool}" has remained in-flight after ${input.elapsedMinutes} minutes.`,
     };
   }
-  if (hasRepeatedLoop(input.messages)) {
-    return {
-      verdict: "looping",
-      reason: `Worker repeated the same output across recent steps over ${input.elapsedMinutes} minutes.`,
-    };
+  const counts = new Map<string, number>();
+  for (const item of input.messages.slice(-6)) {
+    const text = messageText(item).toLowerCase();
+    if (text.length < 16) continue;
+    const next = (counts.get(text) ?? 0) + 1;
+    if (next >= 3) {
+      return {
+        verdict: "looping",
+        reason: `Worker repeated the same output across recent steps over ${input.elapsedMinutes} minutes.`,
+      };
+    }
+    counts.set(text, next);
   }
   if (input.previousSignature !== undefined && input.previousSignature === input.currentSignature) {
     return {
@@ -118,10 +104,7 @@ export function evaluateWorkerProgress(input: WorkerWatchdogInput): WorkerWatchd
       reason: `Worker has been running for ${input.elapsedMinutes} minutes with no captured activity.`,
     };
   }
-  return {
-    verdict: "progressing",
-    reason: "Worker shows distinct recent activity.",
-  };
+  return { verdict: "progressing", reason: "Worker shows distinct recent activity." };
 }
 
 export function createWorkerWatchdog(deps: {
@@ -144,7 +127,7 @@ export function createWorkerWatchdog(deps: {
   const checkedAt = new Map<string, number>();
   const lastSignature = new Map<string, string>();
 
-  async function inspectStalledCandidate(
+  async function inspectCandidate(
     row: {
       turnId: string;
       projectId: string;
@@ -154,8 +137,7 @@ export function createWorkerWatchdog(deps: {
       outcomeSummary: string | null;
     },
     now: number,
-  ): Promise<{ checked: boolean; escalated: boolean }> {
-    if (deps.signal.aborted) return { checked: false, escalated: false };
+  ): Promise<boolean> {
     const retained = row.conversationId
       ? await deps.retainedMessages(row.conversationId).catch(() => undefined)
       : undefined;
@@ -163,21 +145,15 @@ export function createWorkerWatchdog(deps: {
     const currentSignature = buildMessageSignature(messages, row.outcomeSummary ?? "");
     const previousSignature = lastSignature.get(row.turnId);
     lastSignature.set(row.turnId, currentSignature);
-
-    const elapsedMinutes = Math.max(
-      1,
-      Math.round((now - new Date(row.createdAt).getTime()) / 60_000),
-    );
     const verdict = await evaluate({
-      elapsedMinutes,
+      elapsedMinutes: Math.max(1, Math.round((now - new Date(row.createdAt).getTime()) / 60_000)),
       messages,
       messagesAvailable: retained?.messagesAvailable ?? false,
       previousSignature,
       currentSignature,
     });
-    if (!verdict || verdict.verdict === "progressing") return { checked: true, escalated: false };
+    if (!verdict || verdict.verdict === "progressing") return false;
     await deps.database.client.begin(async (tx) => {
-      // Re-verify the turn is still running before escalating.
       const [stillRunning] = await tx<{ id: string }[]>`
         SELECT id FROM kabiro.agent_turn WHERE id = ${row.turnId} AND state = 'running' LIMIT 1`;
       if (!stillRunning) return;
@@ -189,7 +165,7 @@ export function createWorkerWatchdog(deps: {
         summary: verdict.reason,
       });
     });
-    return { checked: true, escalated: true };
+    return true;
   }
 
   return {
@@ -202,8 +178,6 @@ export function createWorkerWatchdog(deps: {
           lastSignature.delete(turnId);
         }
       }
-      const cutoff = new Date(now - stallThresholdMs);
-
       const candidates = await deps.database.db
         .select({
           turnId: agentTurn.id,
@@ -223,25 +197,21 @@ export function createWorkerWatchdog(deps: {
             eq(agentTurn.state, "running"),
             eq(change.state, "active"),
             isNull(ticket.trashedAt),
-            lte(agentTurn.createdAt, cutoff),
+            lte(agentTurn.createdAt, new Date(now - stallThresholdMs)),
           ),
         )
         .limit(4);
 
-      if (candidates.length === 0) return { checked: 0, escalated: 0 };
-
       let checked = 0;
       let escalated = 0;
       for (const row of candidates) {
-        if (deps.isClosed() || !row.ticketId) break;
+        if (deps.isClosed() || deps.signal.aborted || !row.ticketId) break;
         const lastCheck = checkedAt.get(row.turnId);
         if (lastCheck !== undefined && now - lastCheck < cooldownMs) continue;
         checkedAt.set(row.turnId, now);
-        const result = await inspectStalledCandidate({ ...row, ticketId: row.ticketId }, now);
-        if (result.checked) checked++;
-        if (result.escalated) escalated++;
+        checked++;
+        if (await inspectCandidate({ ...row, ticketId: row.ticketId }, now)) escalated++;
       }
-
       return { checked, escalated };
     },
   };

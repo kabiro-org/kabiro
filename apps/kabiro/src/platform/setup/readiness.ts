@@ -9,25 +9,44 @@ import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { logFailure, reportFailure } from "../server/failure-log";
 
-const TASK_ORDER: readonly SetupTask[] = [
-  "configuration",
-  "protection",
-  "hook",
-  "development-secrets",
-  "preview-secrets",
-  "wiki",
-  "main-preview",
-];
-const TASK_RANK = new Map<string, number>(TASK_ORDER.map((task, index) => [task, index]));
+const TASK_RANK = new Map<string, number>(
+  (
+    [
+      "configuration",
+      "protection",
+      "hook",
+      "development-secrets",
+      "preview-secrets",
+      "wiki",
+      "main-preview",
+    ] as const
+  ).map((task, index) => [task, index]),
+);
 
 type GenerationSummary = { id?: string; state?: string };
 
-const extractGenerations = (
-  knowledgeState: Record<string, unknown> | undefined,
-): GenerationSummary[] =>
-  Array.isArray(knowledgeState?.["generations"])
-    ? (knowledgeState["generations"] as GenerationSummary[])
-    : [];
+const extractGenerations = (state: Record<string, unknown> | undefined): GenerationSummary[] =>
+  Array.isArray(state?.["generations"]) ? (state["generations"] as GenerationSummary[]) : [];
+
+const opIdOf = (entry: ProjectSetupReadinessEntry | undefined) =>
+  typeof entry?.result?.["operationId"] === "string" ? entry.result["operationId"] : null;
+
+const freshReadinessEntry = (
+  name: SetupTask,
+  userID: string,
+  state: "pending" | "ready",
+  now: string,
+): ProjectSetupReadinessEntry => ({
+  id: crypto.randomUUID(),
+  state,
+  payload: { task: name, commandId: crypto.randomUUID() },
+  result: null,
+  error: null,
+  createdBy: userID,
+  createdAt: now,
+  updatedAt: now,
+  completedAt: state === "ready" ? now : null,
+});
 
 function observeEntry(
   taskName: string,
@@ -35,10 +54,8 @@ function observeEntry(
   generations: readonly GenerationSummary[],
   previewState: string | undefined,
 ) {
-  const operationID =
-    typeof entry.result?.["operationId"] === "string" ? entry.result["operationId"] : null;
-  let state = entry.state;
-  let failure = entry.error ?? null;
+  const operationID = opIdOf(entry);
+  let { state, error: failure = null } = entry;
   if (taskName === "wiki" && entry.state === "running" && operationID) {
     const gen = generations.find((g) => g.id === operationID);
     if (gen?.state === "succeeded") [state, failure] = ["ready", null];
@@ -65,8 +82,7 @@ function nextWikiRetryEntry(
   const generations = extractGenerations(knowledgeState);
   const generation = generations.find((g) => g.id === generationID);
   if (!wikiEntry || !generation?.id) return null;
-  const prevID =
-    typeof wikiEntry.result?.["operationId"] === "string" ? wikiEntry.result["operationId"] : null;
+  const prevID = opIdOf(wikiEntry);
   const prevFailed =
     wikiEntry.state === "running" &&
     prevID !== null &&
@@ -115,20 +131,18 @@ export function createSetupReadiness(input: {
     runner: Parameters<typeof notifyInvalidation>[0] = db,
   ) => notifyInvalidation(runner, { projectId: projectID, scope: "lifecycle" });
 
-  function patchTask(
+  const patchTask = (
     projectID: string,
     name: SetupTask,
     patch: Record<string, unknown>,
     ...whereExtra: ReturnType<typeof expression>[]
-  ) {
-    const serialized = JSON.stringify({ ...patch, updatedAt: new Date().toISOString() });
-    return db
+  ) =>
+    db
       .update(project)
       .set({
-        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || ${serialized}::jsonb)`,
+        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || ${JSON.stringify({ ...patch, updatedAt: new Date().toISOString() })}::jsonb)`,
       })
       .where(and(eq(project.id, projectID), ...whereExtra));
-  }
 
   async function taskState(projectID: string, name: SetupTask) {
     const [row] = await db
@@ -148,10 +162,7 @@ export function createSetupReadiness(input: {
       .where(eq(project.id, projectID));
     const readiness = row?.setupReadiness ?? {};
     const previewEntry = readiness["main-preview"];
-    const previewOpID =
-      previewEntry?.state === "running" && typeof previewEntry.result?.["operationId"] === "string"
-        ? previewEntry.result["operationId"]
-        : null;
+    const previewOpID = previewEntry?.state === "running" ? opIdOf(previewEntry) : null;
     const [attempt] = previewOpID
       ? await db
           .select({ state: runtimeAttempt.state })
@@ -165,11 +176,11 @@ export function createSetupReadiness(input: {
       : [];
     const generations = extractGenerations(row?.knowledgeState);
     return Object.entries(readiness)
-      .sort(([a], [b]) => {
-        const ra = TASK_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
-        const rb = TASK_RANK.get(b) ?? Number.MAX_SAFE_INTEGER;
-        return ra - rb || (a < b ? -1 : a > b ? 1 : 0);
-      })
+      .sort(
+        ([a], [b]) =>
+          (TASK_RANK.get(a) ?? Number.MAX_SAFE_INTEGER) -
+            (TASK_RANK.get(b) ?? Number.MAX_SAFE_INTEGER) || (a < b ? -1 : a > b ? 1 : 0),
+      )
       .map(([name, entry]) => observeEntry(name, entry, generations, attempt?.state));
   }
 
@@ -201,23 +212,11 @@ export function createSetupReadiness(input: {
   async function seed(projectID: string, userID: string) {
     await access.requireProject(userID, projectID, true);
     const now = new Date().toISOString();
-    const defaults: Record<string, ProjectSetupReadinessEntry> = Object.fromEntries(
-      setupTask.options.map((name) => [
-        name,
-        {
-          id: crypto.randomUUID(),
-          state: "pending" as const,
-          payload: { task: name, commandId: crypto.randomUUID() },
-          result: null,
-          error: null,
-          createdBy: userID,
-          createdAt: now,
-          updatedAt: now,
-          completedAt: null,
-        },
-      ]),
+    const serialized = JSON.stringify(
+      Object.fromEntries(
+        setupTask.options.map((n) => [n, freshReadinessEntry(n, userID, "pending", now)]),
+      ),
     );
-    const serialized = JSON.stringify(defaults);
     const updated = await db
       .update(project)
       .set({ setupReadiness: expression`${serialized}::jsonb || ${project.setupReadiness}` })
@@ -338,8 +337,7 @@ export function createSetupReadiness(input: {
       return;
     }
     await task(projectID, userID, name, async (commandID) => {
-      const current = await input.environments.get(projectID, userID, environment);
-      if (current.version > 0) return;
+      if ((await input.environments.get(projectID, userID, environment)).version > 0) return;
       const derive = (field: string) =>
         createHmac("sha256", input.signingKey)
           .update(`starter:${projectID}:${environment}:${commandID}:${field}`)
@@ -415,9 +413,8 @@ export function createSetupReadiness(input: {
         }),
       );
     }
-    const results = await Promise.allSettled(branches);
-    const rejected = results.find(
-      (result): result is PromiseRejectedResult => result.status === "rejected",
+    const rejected = (await Promise.allSettled(branches)).find(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
     );
     if (rejected) throw rejected.reason;
   }
@@ -486,8 +483,7 @@ export function createSetupReadiness(input: {
       .where(
         or(
           expression`EXISTS (
-            SELECT 1
-            FROM jsonb_each(${project.setupReadiness}) AS t(k, v)
+            SELECT 1 FROM jsonb_each(${project.setupReadiness}) AS t(k, v)
             WHERE t.v->>'state' = 'pending'
                OR (t.v->>'state' = 'running' AND (t.v->'result'->>'operationId') IS NULL)
           )`,
@@ -513,21 +509,10 @@ export function createSetupReadiness(input: {
       expression`(${project.setupReadiness}->'configuration') IS NOT NULL`,
     ).returning({ id: project.id });
     if (updated.length === 0) {
-      const freshEntry: ProjectSetupReadinessEntry = {
-        id: crypto.randomUUID(),
-        state: "ready",
-        payload: { task: "configuration", commandId: crypto.randomUUID() },
-        result: null,
-        error: null,
-        createdBy: userID,
-        createdAt: now,
-        updatedAt: now,
-        completedAt: now,
-      };
       await db
         .update(project)
         .set({
-          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{configuration}', ${JSON.stringify(freshEntry)}::jsonb)`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{configuration}', ${JSON.stringify(freshReadinessEntry("configuration", userID, "ready", now))}::jsonb)`,
         })
         .where(eq(project.id, projectID));
     }

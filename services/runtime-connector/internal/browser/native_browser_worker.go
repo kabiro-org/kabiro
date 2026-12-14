@@ -34,8 +34,6 @@ type RuntimeRequest struct {
 	Call           ToolCall  `json:"call"`
 }
 
-// NewBoundedOutput returns a 128 KiB strict bounded buffer for native browser
-// tool output and read-only Source observations.
 func NewBoundedOutput() *procutil.BoundedWriter {
 	return procutil.NewStrictBoundedBuffer(128<<10, errors.New("browser observation exceeds its bound"))
 }
@@ -64,9 +62,6 @@ func sameBrowserScope(left, right RuntimeRequest) bool {
 		left.OwnerID == right.OwnerID && left.AgentSessionID == right.AgentSessionID
 }
 
-// One local tool process in one dedicated native Browser Actor. The Actor's
-// creation/deletion, image, placement and resource limits belong to Kabiro's
-// persisted native binding and Substrate, never this process owner.
 type nativeBrowserWorker struct {
 	assignment protocol.Assignment
 	scope      RuntimeRequest
@@ -74,10 +69,7 @@ type nativeBrowserWorker struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 
-	// mu serializes browser/desktop execution, process lifecycle, and recording I/O.
-	mu sync.Mutex
-	// stateMu is a leaf lock (never acquires mu) for non-blocking lease renewal
-	// and recording-finish status polls while a slow call holds mu.
+	mu              sync.Mutex
 	stateMu         sync.Mutex
 	expiresAt       time.Time
 	leaseTimer      *time.Timer
@@ -114,13 +106,8 @@ type nativeBrowserWorker struct {
 func newNativeBrowserWorker(ctx context.Context, assignment protocol.Assignment, scope RuntimeRequest) *nativeBrowserWorker {
 	live, cancel := context.WithCancel(ctx)
 	return &nativeBrowserWorker{
-		assignment:  assignment,
-		scope:       scope,
-		directory:   nativeBrowserDirectory,
-		ctx:         live,
-		cancel:      cancel,
-		command:     runNativeBrowserCommand,
-		newRecorder: defaultDesktopRecorder,
+		assignment: assignment, scope: scope, directory: nativeBrowserDirectory,
+		ctx: live, cancel: cancel, command: runNativeBrowserCommand, newRecorder: defaultDesktopRecorder,
 	}
 }
 
@@ -139,8 +126,6 @@ func runNativeBrowserCommand(ctx context.Context, executable string, arguments .
 	return output.Bytes(), nil
 }
 
-// writeAppsConfig atomically writes apps.json with explicit 0755/0444 modes so
-// UID 1000 workers can read it even when the parent inherits umask 077.
 func (worker *nativeBrowserWorker) writeAppsConfig() error {
 	content, err := json.Marshal(worker.assignment.Channels)
 	if err != nil {
@@ -154,6 +139,28 @@ func (worker *nativeBrowserWorker) writeAppsConfig() error {
 		return err
 	}
 	return procutil.WriteFileAtomic(filepath.Join(config, "apps.json"), content, 0444)
+}
+
+func (worker *nativeBrowserWorker) startAppsAndProxy() error {
+	if worker.startProxy == nil {
+		return errors.New("native Browser relay is unavailable")
+	}
+	if err := worker.writeAppsConfig(); err != nil {
+		return errors.New("browser App assignment could not be written")
+	}
+	cleanup, err := worker.startProxy(worker.ctx)
+	if err != nil {
+		return err
+	}
+	worker.proxyStop = cleanup
+	return nil
+}
+
+func (worker *nativeBrowserWorker) stopProxyLocked() {
+	if worker.proxyStop != nil {
+		worker.proxyStop()
+		worker.proxyStop = nil
+	}
 }
 
 func (worker *nativeBrowserWorker) abort() {
@@ -170,8 +177,6 @@ func (worker *nativeBrowserWorker) renewAuthority(scope RuntimeRequest, renewal 
 	if !worker.expiresAt.IsZero() && !time.Now().Before(worker.expiresAt) {
 		return errors.New("browser execution authority ended")
 	}
-	// An explicit renewal may shorten authority. A call admitted before a newer
-	// renewal must not overwrite it with its stale startup deadline.
 	if renewal || worker.expiresAt.IsZero() {
 		worker.expiresAt = scope.ExpiresAt
 		worker.scheduleLeaseTimerLocked()
@@ -197,7 +202,7 @@ func (worker *nativeBrowserWorker) scheduleLeaseTimerLocked() {
 			worker.stateMu.Unlock()
 			return
 		}
-		if rem := time.Until(worker.expiresAt); rem > 0 {
+		if time.Until(worker.expiresAt) > 0 {
 			worker.scheduleLeaseTimerLocked()
 			worker.stateMu.Unlock()
 			return
@@ -284,7 +289,6 @@ func (worker *nativeBrowserWorker) handle(ctx context.Context, message protocol.
 		case "desktop-call":
 			response.Data, err = worker.callDesktop(ctx, scope)
 		case "browser-renew":
-			// Renewal before the first tool call must not create execution.
 			worker.stateMu.Lock()
 			started := !worker.expiresAt.IsZero()
 			worker.stateMu.Unlock()
@@ -293,12 +297,9 @@ func (worker *nativeBrowserWorker) handle(ctx context.Context, message protocol.
 			}
 		case "browser-close":
 			err = worker.close()
-		case "browser-recording-start", "browser-recording-finish", "browser-recording-chunk":
-			if message.Action == "browser-recording-finish" {
-				// Status polls must not wait on mu while the encoder drains.
-				response.Data, err = worker.recordBrowser(scope, message.Action)
-				break
-			}
+		case "browser-recording-finish":
+			response.Data, err = worker.recordBrowser(scope, message.Action)
+		case "browser-recording-start", "browser-recording-chunk":
 			worker.mu.Lock()
 			started := worker.process != nil
 			worker.mu.Unlock()
@@ -353,8 +354,7 @@ func (worker *nativeBrowserWorker) start() error {
 	}
 	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "CI=1"}
 	command.Dir, command.Stderr = "/tmp", io.Discard
-	worker.input, err = command.StdinPipe()
-	if err != nil {
+	if worker.input, err = command.StdinPipe(); err != nil {
 		return errors.New("browser tool input unavailable")
 	}
 	output, err := command.StdoutPipe()
@@ -364,9 +364,8 @@ func (worker *nativeBrowserWorker) start() error {
 	if command.Start() != nil {
 		return errors.New("browser tool process failed to start")
 	}
-	worker.process, worker.wait = command, make(chan error, 1)
+	worker.process, worker.wait, worker.responses = command, make(chan error, 1), make(chan browserMCPReply, 4)
 	go func() { worker.wait <- command.Wait() }()
-	worker.responses = make(chan browserMCPReply, 4)
 	go func() {
 		defer close(worker.responses)
 		scanner := bufio.NewScanner(output)
@@ -447,8 +446,7 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 				worker.abort()
 				return "", err
 			}
-			err = worker.selectDeclaredPage(pages, worker.pendingApp)
-			if err == nil {
+			if err = worker.selectDeclaredPage(pages, worker.pendingApp); err == nil {
 				break
 			}
 			if !errors.Is(err, errBrowserPagePending) {
@@ -471,8 +469,7 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	}
 	var raw json.RawMessage
 	if dispatch.Name == "kabiro_http_observations" {
-		raw, err = worker.httpRead(bounded, worker.app, dispatch.After)
-		if err != nil {
+		if raw, err = worker.httpRead(bounded, worker.app, dispatch.After); err != nil {
 			return `{"isError":true,"content":[{"type":"text","text":"Browser HTTP observations unavailable. No App request ran; missing metadata remains unknown."}]}`, nil
 		}
 	} else {
@@ -509,19 +506,18 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if page := browserObservedPage(raw, worker.app, worker.pageID); page != "" {
 		worker.pagePath = page
 	}
-	result.StructuredContent, err = worker.observe(bounded, scope, worker.app)
-	if err != nil {
+	if result.StructuredContent, err = worker.observe(bounded, scope, worker.app); err != nil {
 		worker.abort()
 		return "", err
 	}
-	observed := result.StructuredContent
-	if observed == nil || observed.SessionID != scope.SessionID || observed.TurnID != scope.TurnID ||
-		observed.AttemptID != worker.assignment.RuntimeAttemptID || observed.Generation != worker.assignment.Generation ||
-		observed.App != worker.app || !CommitPattern.MatchString(observed.HeadCommit) {
+	obs := result.StructuredContent
+	if obs == nil || obs.SessionID != scope.SessionID || obs.TurnID != scope.TurnID ||
+		obs.AttemptID != worker.assignment.RuntimeAttemptID || obs.Generation != worker.assignment.Generation ||
+		obs.App != worker.app || !CommitPattern.MatchString(obs.HeadCommit) {
 		worker.abort()
 		return "", errors.New("Browser observation does not match this execution scope")
 	}
-	observed.RecordingTimeMS, observed.Page = position, worker.pagePath
+	obs.RecordingTimeMS, obs.Page = position, worker.pagePath
 	encoded, err := json.Marshal(result)
 	return string(encoded), err
 }
@@ -552,20 +548,11 @@ func (worker *nativeBrowserWorker) close() error {
 	if worker.process != nil && worker.process.Process != nil {
 		procutil.TerminateAssignedProcess(worker.process)
 	}
-	if worker.proxyStop != nil {
-		worker.proxyStop()
-		worker.proxyStop = nil
-	}
+	worker.stopProxyLocked()
 	if worker.wait != nil {
-		select {
-		case err := <-worker.wait:
-			_ = err
-		case <-time.After(8 * time.Second):
+		if !waitErrChan(worker.wait, 8*time.Second) {
 			procutil.StopAssignedProcess(worker.process)
-			select {
-			case err := <-worker.wait:
-				_ = err
-			case <-time.After(2 * time.Second):
+			if !waitErrChan(worker.wait, 2*time.Second) {
 				return errors.New("browser process cleanup was not confirmed")
 			}
 		}

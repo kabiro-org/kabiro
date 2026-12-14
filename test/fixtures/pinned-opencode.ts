@@ -8,16 +8,12 @@ import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import upstream from "../../upstream.json";
 import { buildModelID } from "./change-agent-turns";
+import { spawnText } from "./integration-helpers";
 
 export async function docker(...args: string[]) {
-  const process = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "pipe" });
-  const [out, error, status] = await Promise.all([
-    new Response(process.stdout).text(),
-    new Response(process.stderr).text(),
-    process.exited,
-  ]);
-  if (status !== 0) throw new Error(`Owned process fixture failed: ${args[0]}: ${error}`);
-  return (args[0] === "logs" ? out + error : out).trim();
+  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args]);
+  if (exitCode !== 0) throw new Error(`Owned process fixture failed: ${args[0]}: ${stderr}`);
+  return (args[0] === "logs" ? stdout + stderr : stdout).trim();
 }
 
 export async function observe<T>(

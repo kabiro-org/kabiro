@@ -23,7 +23,6 @@ import {
   clarifyProjectInput,
   type InputClarification,
   inputClarification,
-  type inputSkillAssignment,
   ProjectAgentOutputError,
   ProjectContextLimitError,
 } from "../../agents/orchestrator/api";
@@ -49,6 +48,13 @@ class MonitoringDiagnosisError extends Error {
 
 export type Database = ReturnType<typeof createDatabase>;
 export type TransactionDb = ReturnType<typeof drizzleTransaction>;
+export type Incident = {
+  id: string;
+  projectId: string;
+  title: string;
+  reference: string | null;
+  context: string;
+};
 
 type IncidentState =
   | "queued"
@@ -59,12 +65,13 @@ type IncidentState =
   | "blocked"
   | "uncertain";
 
-export type Incident = {
-  id: string;
-  projectId: string;
-  title: string;
-  reference: string | null;
-  context: string;
+type DiagnosisDeps = {
+  mcp: ReturnType<typeof createMCPConnections>;
+  code: Pick<ReturnType<typeof createKnowledgeController>, "codePaths" | "code">;
+  models: ReturnType<typeof createModelSettingsController>;
+  skills: ReturnType<typeof createSkillController>;
+  connections: ReturnType<typeof createModelConnections>;
+  prepare?: typeof clarifyProjectInput;
 };
 
 export const incidentColumns = {
@@ -75,11 +82,13 @@ export const incidentColumns = {
   context: query<string>`coalesce(${monitoringIncident.meta}->>'context', '')`,
 };
 
-function readIncidentContext(stored: string): Promise<string> {
-  return readTextBlob(stored);
-}
-
 export const monitoringUsageId = (id: string) => `monitoring:${id}`;
+
+const incidentInvalidations = (projectId: string) => [
+  { projectId, scope: "inbox" as const },
+  { projectId, scope: "system" as const },
+  { projectId, scope: "inputs" as const },
+];
 
 export async function lockMonitoringProjectIn(db: TransactionDb, projectId: string): Promise<void> {
   await db
@@ -131,8 +140,7 @@ async function settleIncidentFailure(
   state: "blocked" | "uncertain" = "blocked",
   options: { token?: string; allowedFrom?: readonly IncidentState[] } = {},
 ): Promise<void> {
-  const allowedFrom = options.allowedFrom ?? ACTIVE_INCIDENT_STATES;
-  const settled = await database.db
+  const [settled] = await database.db
     .update(monitoringIncident)
     .set({
       state,
@@ -144,50 +152,26 @@ async function settleIncidentFailure(
     .where(
       and(
         eq(monitoringIncident.id, id),
-        inArray(monitoringIncident.state, [...allowedFrom]),
+        inArray(monitoringIncident.state, [...(options.allowedFrom ?? ACTIVE_INCIDENT_STATES)]),
         options.token === undefined ? undefined : eq(monitoringIncident.ownerToken, options.token),
       ),
     )
     .returning({ projectId: monitoringIncident.projectId });
-  if (settled[0]) {
-    await notifyInvalidation(database.db, [
-      { projectId: settled[0].projectId, scope: "inbox" },
-      { projectId: settled[0].projectId, scope: "system" },
-      { projectId: settled[0].projectId, scope: "inputs" },
-    ]);
-  }
+  if (settled) await notifyInvalidation(database.db, incidentInvalidations(settled.projectId));
 }
-
-type DiagnosisDeps = {
-  mcp: ReturnType<typeof createMCPConnections>;
-  code: Pick<ReturnType<typeof createKnowledgeController>, "codePaths" | "code">;
-  models: ReturnType<typeof createModelSettingsController>;
-  skills: ReturnType<typeof createSkillController>;
-  connections: ReturnType<typeof createModelConnections>;
-  prepare?: typeof clarifyProjectInput;
-};
-
-type AdmittedDiagnosis = {
-  authority: Awaited<ReturnType<typeof monitoringAuthorityIn>>;
-  modelId: string;
-  reference: Awaited<ReturnType<ReturnType<typeof createModelConnections>["reference"]>>;
-  skillAssignment: z.infer<typeof inputSkillAssignment>;
-};
 
 function classifyDiagnosisFailure(cause: unknown): {
   state: "blocked" | "uncertain";
   message: string;
 } {
+  if (cause instanceof CommandError || cause instanceof MonitoringDiagnosisError) {
+    return { state: "blocked", message: cause.message };
+  }
   const known =
-    cause instanceof CommandError ||
-    cause instanceof MonitoringDiagnosisError ||
     cause instanceof ProjectAgentOutputError ||
     cause instanceof ProjectContextLimitError ||
     cause instanceof z.ZodError ||
     knownModelRejection(cause);
-  if (cause instanceof CommandError || cause instanceof MonitoringDiagnosisError) {
-    return { state: "blocked", message: cause.message };
-  }
   return {
     state: known ? "blocked" : "uncertain",
     message: known
@@ -197,14 +181,11 @@ function classifyDiagnosisFailure(cause: unknown): {
 }
 
 async function insertClarifiedTicketIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  params: {
-    incident: Incident;
-    result: InputClarification;
-    userId: string;
-  },
+  db: TransactionDb,
+  incident: Incident,
+  result: InputClarification,
+  userId: string,
 ): Promise<string> {
-  const { incident, result, userId } = params;
   if (!result.requirements) throw new MonitoringDiagnosisError();
   const ticketId = crypto.randomUUID();
   const revision = createRequirementRevision({
@@ -213,10 +194,8 @@ async function insertClarifiedTicketIn(
     ordinal: 1,
     content: result.requirements,
   });
-  const intro =
-    "Prepared by the Project Harness from an external Input. Implementation requires approval.";
-  const referenceSuffix = incident.reference ? `\n\nSource: ${incident.reference}` : "";
-  const description = `${intro}\n\n${result.explanation}${referenceSuffix}`;
+  const description = `Prepared by the Project Harness from an external Input. Implementation requires approval.\n\n${result.explanation}${incident.reference ? `\n\nSource: ${incident.reference}` : ""}`;
+  const docRevisionId = crypto.randomUUID();
   await db.insert(ticket).values({
     id: ticketId,
     projectId: incident.projectId,
@@ -225,56 +204,45 @@ async function insertClarifiedTicketIn(
     state: "ready",
     createdBy: userId,
   });
-  await bindAttachmentReferencesIn(db, {
-    projectId: incident.projectId,
-    actorId: userId,
-    kind: "ticket",
-    referenceId: ticketId,
-    content: description,
-    shared: true,
-  });
-  await db.insert(ticketRevision).values({
-    id: revision.id,
-    ticketId,
-    kind: "requirement",
-    ordinal: 1,
-    canonicalContent: revision.canonicalContent,
-    contentDigest: revision.contentDigest,
-    createdBy: userId,
-  });
-  await bindAttachmentReferencesIn(db, {
-    projectId: incident.projectId,
-    actorId: userId,
-    kind: "requirement",
-    referenceId: revision.id,
-    content: revision.canonicalContent,
-    shared: true,
-  });
-  const ticketRevisionId = crypto.randomUUID();
-  await db.insert(ticketRevision).values({
-    id: ticketRevisionId,
-    ticketId,
-    kind: "document",
-    ordinal: 1,
-    canonicalContent: revision.canonicalContent,
-    contentDigest: revision.contentDigest,
-    requirementRevisionId: revision.id,
-    createdBy: userId,
-    authorKind: "ai",
-    meta: {
-      title: result.title,
-      description,
-      inputDigest: revision.contentDigest,
+  await db.insert(ticketRevision).values([
+    {
+      id: revision.id,
+      ticketId,
+      kind: "requirement",
+      ordinal: 1,
+      canonicalContent: revision.canonicalContent,
+      contentDigest: revision.contentDigest,
+      createdBy: userId,
     },
-  });
-  await bindAttachmentReferencesIn(db, {
-    projectId: incident.projectId,
-    actorId: userId,
-    kind: "ticket",
-    referenceId: ticketRevisionId,
-    content: `${description}\n${revision.canonicalContent}`,
-    shared: true,
-  });
+    {
+      id: docRevisionId,
+      ticketId,
+      kind: "document",
+      ordinal: 1,
+      canonicalContent: revision.canonicalContent,
+      contentDigest: revision.contentDigest,
+      requirementRevisionId: revision.id,
+      createdBy: userId,
+      authorKind: "ai",
+      meta: { title: result.title, description, inputDigest: revision.contentDigest },
+    },
+  ]);
+  for (const ref of [
+    { kind: "ticket" as const, referenceId: ticketId, content: description },
+    { kind: "requirement" as const, referenceId: revision.id, content: revision.canonicalContent },
+    {
+      kind: "ticket" as const,
+      referenceId: docRevisionId,
+      content: `${description}\n${revision.canonicalContent}`,
+    },
+  ]) {
+    await bindAttachmentReferencesIn(db, {
+      projectId: incident.projectId,
+      actorId: userId,
+      shared: true,
+      ...ref,
+    });
+  }
   await db.insert(ticketConversation).values({
     id: crypto.randomUUID(),
     projectId: incident.projectId,
@@ -286,18 +254,13 @@ async function insertClarifiedTicketIn(
 }
 
 export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps) {
-  async function admitDiagnosis(
-    incident: Incident,
-    token: string,
-  ): Promise<AdmittedDiagnosis | null> {
+  async function admitDiagnosis(incident: Incident, token: string) {
     try {
       return await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await lockMonitoringProjectIn(db, incident.projectId);
         if (await hasBusyProjectIncidentIn(db, incident.projectId)) return null;
         const authority = await monitoringAuthorityIn(database, sql, incident.id);
-        // Intake locks Hook before Incident when counting duplicate deliveries.
-        // Keep that order here and in every lease/result transaction.
         const [locked] = await db
           .select({ id: monitoringIncident.id })
           .from(monitoringIncident)
@@ -319,21 +282,16 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           modelID: modelId,
           modelConnection: reference ?? undefined,
         });
-        const assigned = await deps.skills.resolveAssignment("planning", sql, {
-          projectID: incident.projectId,
-          userID: authority.userId,
-          personal: false,
-        });
-        const codeAccess = await hasProjectDevelopmentAuthorityIn(
-          sql,
-          authority.userId,
-          incident.projectId,
-        );
-        const skillAssignment = {
-          ...assigned,
-          projectContext: await admittedProjectContext(sql, incident.projectId, null),
-          codeAccess,
-        };
+        const [assigned, codeAccess, projectContext] = await Promise.all([
+          deps.skills.resolveAssignment("planning", sql, {
+            projectID: incident.projectId,
+            userID: authority.userId,
+            personal: false,
+          }),
+          hasProjectDevelopmentAuthorityIn(sql, authority.userId, incident.projectId),
+          admittedProjectContext(sql, incident.projectId, null),
+        ]);
+        const skillAssignment = { ...assigned, projectContext, codeAccess };
         const [claimed] = await db
           .update(monitoringIncident)
           .set({
@@ -351,13 +309,10 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
           )
           .returning({ id: monitoringIncident.id });
-        if (!claimed)
+        if (!claimed) {
           throw new CommandError("conflict", "Monitoring diagnosis already has an owner");
-        await notifyInvalidation(sql, [
-          { projectId: incident.projectId, scope: "inbox" },
-          { projectId: incident.projectId, scope: "system" },
-          { projectId: incident.projectId, scope: "inputs" },
-        ]);
+        }
+        await notifyInvalidation(sql, incidentInvalidations(incident.projectId));
         return { authority, modelId, reference, skillAssignment };
       });
     } catch (cause) {
@@ -386,41 +341,25 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         "Monitoring result lost execution ownership",
       );
       await monitoringAuthorityIn(database, sql, incident.id);
+      const diagnosisMeta = query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`;
+      const settledBase = {
+        meta: diagnosisMeta,
+        ownerToken: null,
+        ownerExpiresAt: null,
+        settledAt: query<Date>`now()`,
+      };
       if (result.outcome !== "fix" && result.outcome !== "ticket") {
         await db
           .update(monitoringIncident)
-          .set({
-            state: result.outcome,
-            reason: result.explanation,
-            meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`,
-            ownerToken: null,
-            ownerExpiresAt: null,
-            settledAt: query<Date>`now()`,
-          })
+          .set({ ...settledBase, state: result.outcome, reason: result.explanation })
           .where(eq(monitoringIncident.id, incident.id));
-        await notifyInvalidation(sql, [
-          { projectId: incident.projectId, scope: "inbox" },
-          { projectId: incident.projectId, scope: "system" },
-          { projectId: incident.projectId, scope: "inputs" },
-        ]);
+        await notifyInvalidation(sql, incidentInvalidations(incident.projectId));
         return;
       }
-      const ticketId = await insertClarifiedTicketIn(db, {
-        incident,
-        result,
-        userId,
-      });
+      const ticketId = await insertClarifiedTicketIn(db, incident, result, userId);
       await db
         .update(monitoringIncident)
-        .set({
-          state: "prepared",
-          ticketId,
-          meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`,
-          reason: null,
-          ownerToken: null,
-          ownerExpiresAt: null,
-          settledAt: query<Date>`now()`,
-        })
+        .set({ ...settledBase, state: "prepared", ticketId, reason: null })
         .where(eq(monitoringIncident.id, incident.id));
       await broadcastWorkerGateIn(sql, {
         projectId: incident.projectId,
@@ -446,6 +385,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
     const token = crypto.randomUUID();
     const admitted = await admitDiagnosis(incident, token);
     if (!admitted) return;
+    // CRITICAL INVARIANT: mid-diagnosis authority & ownership verification on every tool/LLM boundary.
     const ensureLive = async () => {
       controller.signal.throwIfAborted();
       await database.client.begin(async (sql) => {
@@ -485,7 +425,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           ...authority,
           database,
           title: incident.title,
-          context: await readIncidentContext(incident.context),
+          context: await readTextBlob(incident.context),
           modelId: admitted.modelId,
           connection,
           code: deps.code,

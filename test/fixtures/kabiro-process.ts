@@ -15,6 +15,7 @@ import {
   kubernetesCommand,
   kubernetesConnectionEnvironment,
 } from "../../scripts/kubernetes/config";
+import { spawnText } from "./integration-helpers";
 import {
   nativeLiveArtifacts,
   nativeLiveConfiguration,
@@ -32,14 +33,9 @@ function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
 }
 
 async function docker(...args: string[]) {
-  const child = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "pipe" });
-  const [output, error, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (status !== 0) throw new Error(`Owned Kabiro database ${args[0]} failed: ${error}`);
-  return output.trim();
+  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args]);
+  if (exitCode !== 0) throw new Error(`Owned Kabiro database ${args[0]} failed: ${stderr}`);
+  return stdout.trim();
 }
 
 export async function eventually<T>(

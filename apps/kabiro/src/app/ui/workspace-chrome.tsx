@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, Show, untrack } from "solid-js";
-import { createChangeEffect } from "../../shared/change-effect";
+import { createMemo, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Button } from "./button";
 import { Icon } from "./icon";
@@ -137,20 +136,10 @@ export function KeepMounted(props: {
   class?: string | undefined;
   children: JSX.Element;
 }) {
-  const [mountedKey, setMountedKey] = createSignal<string | undefined>(
-    untrack(() => (props.active ? (props.resetKey ?? "__default__") : undefined)),
-  );
-
-  createChangeEffect(
-    () => [props.active, props.resetKey ?? "__default__"] as const,
-    ([active, key]) => {
-      if (active) {
-        setMountedKey(key);
-      } else if (mountedKey() && mountedKey() !== key) {
-        setMountedKey(undefined);
-      }
-    },
-  );
+  const mountedKey = createMemo<string | undefined>((prev) => {
+    const key = props.resetKey ?? "__default__";
+    return props.active ? key : prev === key ? prev : undefined;
+  });
 
   return (
     <Show when={mountedKey()} keyed>

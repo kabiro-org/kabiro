@@ -4,7 +4,6 @@ import {
   type InterviewAnswer,
   type InterviewQuestion,
   interviewQuestionInput,
-  type ProjectAgentOutput,
   type ResponseLocale,
   responseLocaleInput,
 } from "#domain/conversation";
@@ -38,9 +37,6 @@ import {
   type ProjectTurnCommand,
 } from "./turn-tools";
 
-// Declared independent choices are safe to advance without inference. A custom
-// choice leaves that declaration; explicit corrections of free text also replan.
-// This is a conservative dispatch rule, not a semantic classifier.
 export function canAdvanceInterviewRound(question: InterviewQuestion, answer: InterviewAnswer) {
   if (question.type !== "free-text" && answer.customText) return false;
   return !/(?:^|[.!?]\s*)(?:actually\b|instead\b|correction\b|change (?:of )?direction\b|forget (?:that|the)\b|on second thought\b|korrektur\b|stattdessen\b|eigentlich\b|richtungswechsel\b|anders als\b)/iu.test(
@@ -48,34 +44,57 @@ export function canAdvanceInterviewRound(question: InterviewQuestion, answer: In
   );
 }
 
+function planningRequest(
+  command: Extract<AgentTurnCommand, { kind: "project-message" | "project-answer" }>,
+  history: readonly ConversationEntry[],
+) {
+  if (command.kind === "project-message") {
+    return history.find((e) => e.payload["commandId"] === command.commandId);
+  }
+  const question = history.find((e) => e.id === command.questionEntryId);
+  return question
+    ? history.findLast((e) => e.ordinal < question.ordinal && e.kind === "user-message")
+    : undefined;
+}
+
 export function isRequirementsInterview(
   command: Extract<AgentTurnCommand, { kind: "project-message" | "project-answer" }>,
   history: readonly ConversationEntry[],
 ) {
-  if (command.kind === "project-message")
+  if (command.kind === "project-message") {
     return command.intent === "requirements-interview" || command.intent === "full-planning";
-  const question = history.find((entry) => entry.id === command.questionEntryId);
-  // Project planning also uses question controls. Follow the request which
-  // produced this question, not the fact that the next command is an answer.
-  // Research during a paused interview does not replace its original intent.
-  const request = question
-    ? history.findLast((entry) => entry.ordinal < question.ordinal && entry.kind === "user-message")
-    : undefined;
+  }
+  const request = planningRequest(command, history);
   return request
     ? ["requirements-interview", "full-planning"].includes(String(request.payload["intent"]))
     : Boolean(command.ticketId);
 }
 
-function planningRequest(
-  command: Extract<AgentTurnCommand, { kind: "project-message" | "project-answer" }>,
+export function resolveEnvTechnicalConnection(modelId: string): ResolvedModelConnection {
+  const buildModel = process.env["KABIRO_AGENT_MODEL_ID"]?.trim();
+  const planningModel = process.env["KABIRO_PROJECT_AGENT_MODEL"]?.trim();
+  const apiKey = process.env["KABIRO_MODEL_API_KEY"]?.trim();
+  if (buildModel && apiKey && (modelId === buildModel || modelId !== planningModel)) {
+    const baseURL = process.env["KABIRO_MODEL_BASE_URL"]?.trim();
+    const provider = modelProvider.parse(process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai");
+    return { provider, ...(baseURL ? { baseURL: baseURL.replace(/\/$/, "") } : {}), apiKey };
+  }
+  return installationPlanningConnection();
+}
+
+export function resolveResponseLocale(
+  command: ProjectTurnCommand,
+  request: ConversationEntry | undefined,
   history: readonly ConversationEntry[],
-) {
-  if (command.kind === "project-message")
-    return history.find((entry) => entry.payload["commandId"] === command.commandId);
-  const question = history.find((entry) => entry.id === command.questionEntryId);
-  return question
-    ? history.findLast((entry) => entry.ordinal < question.ordinal && entry.kind === "user-message")
-    : undefined;
+): ResponseLocale | undefined {
+  if (command.locale) return command.locale;
+  const fromReq = responseLocaleInput.safeParse(request?.payload["locale"]);
+  if (fromReq.success) return fromReq.data;
+  const latest = history.findLast(
+    (e) => e.actor === "user" && responseLocaleInput.safeParse(e.payload["locale"]).success,
+  );
+  const parsed = responseLocaleInput.safeParse(latest?.payload["locale"]);
+  return parsed.success ? parsed.data : undefined;
 }
 
 async function tryAdvanceInterviewRound(
@@ -88,31 +107,33 @@ async function tryAdvanceInterviewRound(
   history: ConversationEntry[],
 ) {
   if (command.kind !== "project-answer") return false;
-  const question = history.find((entry) => entry.id === command.questionEntryId);
+  const question = history.find((e) => e.id === command.questionEntryId);
   const parsed = z.array(interviewQuestionInput).safeParse(question?.payload["roundQuestions"]);
   const index = question?.payload["roundIndex"];
   const next = parsed.success && typeof index === "number" ? parsed.data[index + 1] : undefined;
-  const answeredQuestion = interviewQuestionInput.safeParse(question?.payload["question"]);
+  const answered = interviewQuestionInput.safeParse(question?.payload["question"]);
   if (
     !question ||
     !next ||
-    !answeredQuestion.success ||
-    !canAdvanceInterviewRound(answeredQuestion.data, command.answer)
-  )
+    !answered.success ||
+    !canAdvanceInterviewRound(answered.data, command.answer)
+  ) {
     return false;
-
-  if (!(await turns.beginDispatch(owner.id, token)))
+  }
+  if (!(await turns.beginDispatch(owner.id, token))) {
     throw new CommandError("conflict", "Interview authority changed");
+  }
   const settled = await turns.settle(
     owner.id,
     token,
     "completed",
     "Answer saved. Next question ready.",
-    async (transaction) => {
-      const current = await lockConversation(transaction, conversationID, command.contextId);
-      if (!current || current.version !== owner.authority.conversationVersion)
+    async (tx) => {
+      const current = await lockConversation(tx, conversationID, command.contextId);
+      if (!current || current.version !== owner.authority.conversationVersion) {
         throw new CommandError("conflict", "Interview changed");
-      await appendConversationEntry(transaction, current.id, {
+      }
+      await appendConversationEntry(tx, current.id, {
         kind: "question",
         actor: "project-agent",
         mode: "plan",
@@ -135,18 +156,6 @@ async function tryAdvanceInterviewRound(
   return true;
 }
 
-export function resolveEnvTechnicalConnection(modelId: string): ResolvedModelConnection {
-  const buildModel = process.env["KABIRO_AGENT_MODEL_ID"]?.trim();
-  const planningModel = process.env["KABIRO_PROJECT_AGENT_MODEL"]?.trim();
-  const apiKey = process.env["KABIRO_MODEL_API_KEY"]?.trim();
-  if (buildModel && apiKey && (modelId === buildModel || modelId !== planningModel)) {
-    const baseURL = process.env["KABIRO_MODEL_BASE_URL"]?.trim();
-    const provider = modelProvider.parse(process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai");
-    return { provider, ...(baseURL ? { baseURL: baseURL.replace(/\/$/, "") } : {}), apiKey };
-  }
-  return installationPlanningConnection();
-}
-
 type PreparedTurnContext = {
   canDevelop: boolean;
   history: ConversationEntry[];
@@ -166,7 +175,7 @@ async function prepareTurnExecutionContext(
 ): Promise<PreparedTurnContext | null> {
   const { database, access, turns, modelConnections, skills } = deps;
   const { authority } = owner;
-  const resolveConfiguredConnection = () =>
+  const resolveConn = () =>
     authority.modelConnection
       ? modelConnections.resolve(
           authority.modelConnection.connectionID,
@@ -180,7 +189,7 @@ async function prepareTurnExecutionContext(
       access.canDevelop(command.createdBy, command.projectId),
       isAnswer
         ? Promise.resolve(undefined)
-        : Promise.all([resolveConfiguredConnection(), skills.load(authority.skillRevisionIds)]),
+        : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
     ]);
     const history = filterVisibleEntries(rawHistory, canDevelop);
     if (
@@ -205,7 +214,7 @@ async function prepareTurnExecutionContext(
     const [[resolvedConnection, loadedSkills], previousTechnicalDesign] = await Promise.all([
       prefetched
         ? Promise.resolve(prefetched)
-        : Promise.all([resolveConfiguredConnection(), skills.load(authority.skillRevisionIds)]),
+        : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
       technicalPlanning?.previousDesignId && command.ticketId
         ? readPreviousTechnicalDesign(
             database,
@@ -240,130 +249,13 @@ async function prepareTurnExecutionContext(
   }
 }
 
-export function resolveResponseLocale(
-  command: ProjectTurnCommand,
-  request: ConversationEntry | undefined,
-  history: readonly ConversationEntry[],
-): ResponseLocale | undefined {
-  if (command.locale) return command.locale;
-  const fromRequest = responseLocaleInput.safeParse(request?.payload["locale"]);
-  if (fromRequest.success) return fromRequest.data;
-  const latestUserWithLocale = history.findLast(
-    (entry) =>
-      entry.actor === "user" && responseLocaleInput.safeParse(entry.payload["locale"]).success,
-  );
-  const parsed = responseLocaleInput.safeParse(latestUserWithLocale?.payload["locale"]);
-  return parsed.success ? parsed.data : undefined;
-}
-
-async function generateAndHandleTurnOutput(
-  deps: ProjectTurnExecutionDeps,
-  owner: AgentTurnRecord,
-  token: string,
-  command: ProjectTurnCommand,
-  authority: Extract<AgentTurnRecord["authority"], { mode: "plan" }>,
-  input: ConversationEntry,
-  prepared: PreparedTurnContext,
-  state: ReturnType<typeof createTurnObservationState>,
-  abort: AbortController,
-  authorizeExecution: () => Promise<void>,
-  observer?: ProjectResponseObserver,
-): Promise<ProjectAgentOutput | null> {
-  const { database, turns, usage, progress } = deps;
-  const {
-    canDevelop,
-    history,
-    connection,
-    loadedSkills,
-    request,
-    technicalPlanning,
-    previousTechnicalDesign,
-  } = prepared;
-  const responseLocale = resolveResponseLocale(command, request, history);
-  const streamableMessage =
-    command.kind === "project-message" && command.intent !== "requirements-interview";
-  let tools: Awaited<ReturnType<typeof assembleTurnTools>> | undefined;
-  try {
-    const [assembledTools, streamRuntime] = await Promise.all([
-      assembleTurnTools(
-        deps,
-        owner,
-        token,
-        command,
-        abort.signal,
-        authorizeExecution,
-        state,
-        technicalPlanning,
-        canDevelop,
-      ).then((assembled) => {
-        tools = assembled;
-        return assembled;
-      }),
-      streamableMessage ? deps.getStreamRuntime() : Promise.resolve(undefined),
-    ]);
-    return await generateProjectResponse({
-      ...(streamableMessage && streamRuntime ? { runId: owner.id, streamRuntime } : {}),
-      kabiroTools: assembledTools.kabiroTools,
-      attachmentContext: assembledTools.attachmentContext,
-      attachmentRead: assembledTools.attachmentRead,
-      mcpTools: assembledTools.mcpTools,
-      skillsLoaded: assembledTools.skillsLoaded,
-      research: assembledTools.research,
-      orchestratorMode:
-        command.ticketId === null && (command.kind !== "project-message" || !command.intent),
-      requirementsInterview: isRequirementsInterview(command, history),
-      ...(technicalPlanning ? { technicalPlanning } : {}),
-      ...(previousTechnicalDesign ? { previousTechnicalDesign } : {}),
-      ...(responseLocale ? { responseLocale } : {}),
-      mode: authority.mode,
-      modelId: authority.modelId,
-      connection,
-      prompt: input.body,
-      inputEntryId: input.id,
-      history,
-      signal: abort.signal,
-      usageObserved: (observation) => usage.record(owner.id, observation),
-      progress: (value) => {
-        progress.set(owner.id, value);
-        observer?.progress?.(owner.id, value);
-        if (streamRuntime) void streamRuntime.publishProgress(owner.id, value).catch(() => {});
-      },
-      ...(observer && streamableMessage
-        ? {
-            answerText: async (text: string) => {
-              observer.answerText(owner.id, text);
-            },
-          }
-        : {}),
-      usageSink: recordedMastraUsage(database, {
-        id: `turn:${owner.id}`,
-        projectID: command.projectId,
-        userID: command.createdBy,
-        purpose: "requirements",
-        provider: connection.provider ?? "openai",
-        model: authority.modelId,
-      }),
-      skills: loadedSkills,
-      requiredSkillRevisionIds: authority.requiredSkillRevisionIds,
-    });
-  } catch (cause) {
-    const classified = classifyExecutionFailure(cause, abort.signal.reason);
-    const settled = await turns.settle(owner.id, token, classified.status, classified.summary);
-    if (!settled) deps.onDispatchStarted(owner.id);
-    if (classified.status === "stopped") return null;
-    throw classified.errorToThrow;
-  } finally {
-    await tools?.close();
-  }
-}
-
 export async function executeProjectTurn(
   deps: ProjectTurnExecutionDeps,
   record: AgentTurnRecord,
   observer?: ProjectResponseObserver,
   turnAbort?: AbortController,
 ) {
-  const { access, turns, progress, responses } = deps;
+  const { database, access, turns, usage, progress, responses } = deps;
   const owner = await turns.claimPending(record.id);
   if (!owner?.ownerToken) return;
   if (deps.isClosed()) {
@@ -376,8 +268,9 @@ export async function executeProjectTurn(
     !command.conversationId ||
     authority.mode === "build" ||
     (command.kind !== "project-message" && command.kind !== "project-answer")
-  )
+  ) {
     throw new Error("Project turn required");
+  }
 
   const prepared = await prepareTurnExecutionContext(
     deps,
@@ -388,12 +281,11 @@ export async function executeProjectTurn(
   );
   if (!prepared) return;
 
-  const input = prepared.history.find((entry) => entry.payload["commandId"] === command.commandId);
+  const input = prepared.history.find((e) => e.payload["commandId"] === command.commandId);
   if (!input) {
     await turns.failPending(owner.id, token, "The admitted Project input could not be found.");
     throw new Error("Admitted Project input missing");
   }
-
   if (!(await turns.beginDispatch(owner.id, token))) {
     await turns.failPending(owner.id, token, "The conversation authority changed before dispatch.");
     throw new CommandError("conflict", "The conversation changed before Agent dispatch");
@@ -406,14 +298,13 @@ export async function executeProjectTurn(
   const state = createTurnObservationState(prepared.history, command.ticketId);
   const authorizeExecution = async () => {
     abort.signal.throwIfAborted();
-    // Turn validation already checks live account and Project access inside
-    // the same transaction as conversation ownership. Do not repeat it per token.
-    if (!(await turns.validateExecution(owner.id, token)))
+    if (!(await turns.validateExecution(owner.id, token))) {
       throw new CommandError("conflict", "The Agent no longer owns this conversation authority");
-    if (prepared.technicalPlanning || state.codeRead)
+    }
+    if (prepared.technicalPlanning || state.codeRead) {
       await access.requireDevelopment(command.createdBy, command.projectId);
+    }
   };
-
   const stopLeaseRenewal = startLeaseRenewal({
     intervalMS: 10_000,
     unref: true,
@@ -429,23 +320,90 @@ export async function executeProjectTurn(
     },
   });
 
+  const generateTurnOutput = async () => {
+    const streamable =
+      command.kind === "project-message" && command.intent !== "requirements-interview";
+    let tools: Awaited<ReturnType<typeof assembleTurnTools>> | undefined;
+    try {
+      const [assembled, streamRuntime] = await Promise.all([
+        assembleTurnTools(
+          deps,
+          owner,
+          token,
+          command,
+          abort.signal,
+          authorizeExecution,
+          state,
+          prepared.technicalPlanning,
+          prepared.canDevelop,
+        ),
+        streamable ? deps.getStreamRuntime() : Promise.resolve(undefined),
+      ]);
+      tools = assembled;
+      const responseLocale = resolveResponseLocale(command, prepared.request, prepared.history);
+      const streamOpts = streamable && streamRuntime ? { runId: owner.id, streamRuntime } : {};
+      const answerOpts =
+        observer && streamable
+          ? { answerText: async (text: string) => observer.answerText(owner.id, text) }
+          : {};
+      return await generateProjectResponse({
+        ...streamOpts,
+        ...answerOpts,
+        kabiroTools: assembled.kabiroTools,
+        attachmentContext: assembled.attachmentContext,
+        attachmentRead: assembled.attachmentRead,
+        mcpTools: assembled.mcpTools,
+        skillsLoaded: assembled.skillsLoaded,
+        research: assembled.research,
+        orchestratorMode:
+          command.ticketId === null && (command.kind !== "project-message" || !command.intent),
+        requirementsInterview: isRequirementsInterview(command, prepared.history),
+        ...(prepared.technicalPlanning && { technicalPlanning: prepared.technicalPlanning }),
+        ...(prepared.previousTechnicalDesign && {
+          previousTechnicalDesign: prepared.previousTechnicalDesign,
+        }),
+        ...(responseLocale && { responseLocale }),
+        mode: authority.mode,
+        modelId: authority.modelId,
+        connection: prepared.connection,
+        prompt: input.body,
+        inputEntryId: input.id,
+        history: prepared.history,
+        signal: abort.signal,
+        usageObserved: (obs) => usage.record(owner.id, obs),
+        progress: (val) => {
+          progress.set(owner.id, val);
+          observer?.progress?.(owner.id, val);
+          streamRuntime?.publishProgress(owner.id, val).catch(() => {});
+        },
+        usageSink: recordedMastraUsage(database, {
+          id: `turn:${owner.id}`,
+          projectID: command.projectId,
+          userID: command.createdBy,
+          purpose: "requirements",
+          provider: prepared.connection.provider ?? "openai",
+          model: authority.modelId,
+        }),
+        skills: prepared.loadedSkills,
+        requiredSkillRevisionIds: authority.requiredSkillRevisionIds,
+      });
+    } catch (cause) {
+      const classified = classifyExecutionFailure(cause, abort.signal.reason);
+      if (!(await turns.settle(owner.id, token, classified.status, classified.summary))) {
+        deps.onDispatchStarted(owner.id);
+      }
+      if (classified.status === "stopped") return null;
+      throw classified.errorToThrow;
+    } finally {
+      await tools?.close();
+    }
+  };
+
   try {
     deps.setDeveloperRestricted?.(owner.id, () =>
       Boolean(prepared.technicalPlanning || state.codeRead),
     );
-    const output = await generateAndHandleTurnOutput(
-      deps,
-      owner,
-      token,
-      command,
-      authority,
-      input,
-      prepared,
-      state,
-      abort,
-      authorizeExecution,
-      observer,
-    );
+    const output = await generateTurnOutput();
     if (!output) return;
 
     try {
@@ -461,8 +419,6 @@ export async function executeProjectTurn(
           : undefined,
       );
     } catch (cause) {
-      // Ensure an expired-lease settlement refusal is handed to recovery
-      // rather than stranded until process restart.
       deps.onDispatchStarted(owner.id);
       throw cause;
     }

@@ -1,5 +1,4 @@
-import { and, eq, inArray, isNull, or, sql as query, type SQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, sql as query, type SQL } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   changeInvalidationEvents,
@@ -7,14 +6,7 @@ import {
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import {
-  change as changeModel,
-  project,
-  runtimeAttempt,
-  type StagingPromotionRecord,
-  ticket,
-  verification,
-} from "#db/schema";
+import { change as changeModel, project, type StagingPromotionRecord, ticket } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { broadcastWorkerGateIn } from "../../agents/conversations/api";
@@ -32,7 +24,6 @@ export const promotionIdempotencyKey = (changeID: string, ordinal: number) =>
   `${DELIVERY_PROMOTION_KIND}:${changeID}:${ordinal}`;
 
 // Persist a new Promotion, never reset the failed operation or repeat merge.
-// The command's identity is also the new immutable Promotion identity.
 export async function retryPromotion(
   database: ReturnType<typeof createDatabase>,
   changeID: string,
@@ -41,43 +32,30 @@ export async function retryPromotion(
   promotionID: string,
   defaultHead: (repositoryURL: string) => Promise<string>,
 ) {
-  const [target] = await database.db
-    .select({ projectID: changeModel.projectId, repositoryURL: project.repositoryUrl })
-    .from(changeModel)
-    .innerJoin(project, eq(project.id, changeModel.projectId))
-    .innerJoin(ticket, and(eq(ticket.id, changeModel.ticketId), isNull(ticket.trashedAt)))
-    .where(eq(changeModel.id, changeID));
+  const [target] = await database.client<{ projectID: string; repositoryURL: string }[]>`
+    SELECT c.project_id AS "projectID", p.repository_url AS "repositoryURL"
+    FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id
+    JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL WHERE c.id=${changeID}`;
   if (!target) throw new CommandError("not-found", "Change not found");
   await database.client.begin((tx) => projectDevelopmentAuthorityIn(tx, userID, target.projectID));
   const headSHA = await defaultHead(target.repositoryURL);
 
   return database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
     // Lock project before change, ticket to match reconcilePromotion lock order.
-    const [staging] = await db
-      .select({
-        attemptID: query<string | null>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
-      })
-      .from(project)
-      .where(eq(project.id, target.projectID))
-      .for("no key update");
-
-    const lockedChange = alias(changeModel, "change");
-    const lockedTicket = alias(ticket, "ticket");
-    const [change] = await db
-      .select({
-        projectID: lockedChange.projectId,
-        state: lockedChange.state,
-        meta: lockedChange.meta,
-        stagingPromotion: lockedChange.stagingPromotion,
-      })
-      .from(lockedChange)
-      .innerJoin(
-        lockedTicket,
-        and(eq(lockedTicket.id, lockedChange.ticketId), isNull(lockedTicket.trashedAt)),
-      )
-      .where(eq(lockedChange.id, changeID))
-      .for("update", { of: [lockedChange, lockedTicket] });
+    const [staging] = await sql<{ attemptID: string | null }[]>`
+      SELECT (staging_preview->>'runtimeAttemptId')::uuid AS "attemptID"
+      FROM kabiro.project WHERE id=${target.projectID} FOR NO KEY UPDATE`;
+    const [change] = await sql<
+      {
+        projectID: string;
+        state: string;
+        meta: typeof changeModel.$inferSelect.meta;
+        stagingPromotion: StagingPromotionRecord | null;
+      }[]
+    >`
+      SELECT c.project_id AS "projectID", c.state, c.meta, c.staging_promotion AS "stagingPromotion"
+      FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL
+      WHERE c.id=${changeID} FOR UPDATE OF c, t`;
     if (!change) throw new CommandError("not-found", "Change not found");
     await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
 
@@ -87,7 +65,6 @@ export async function retryPromotion(
         throw new CommandError("conflict", "Promotion retry changed target");
       return false;
     }
-
     if (!previous || previous.id !== promotionID)
       throw new CommandError(
         "conflict",
@@ -95,17 +72,15 @@ export async function retryPromotion(
       );
 
     const [replacement] = previous.replacementRuntimeAttemptId
-      ? await db
-          .select({ state: runtimeAttempt.state })
-          .from(runtimeAttempt)
-          .where(eq(runtimeAttempt.id, previous.replacementRuntimeAttemptId))
+      ? await sql<
+          { state: string }[]
+        >`SELECT state FROM kabiro.runtime_attempt WHERE id=${previous.replacementRuntimeAttemptId}`
       : [];
     const merge = change.meta?.merge ?? null;
     const merged =
       merge?.state === "succeeded" &&
       merge.commitSha === previous.commitSha &&
       merge.mergeSha === previous.commitSha;
-
     if (
       change.state !== "delivering" ||
       previous.state !== "failed" ||
@@ -128,25 +103,11 @@ export async function retryPromotion(
     const nextOrdinal = previous.ordinal + 1;
     const activeKey = promotionActiveKey(change.projectID);
     const idempotencyKey = promotionIdempotencyKey(changeID, nextOrdinal);
-    const [conflict] = await db
-      .select({ id: changeModel.id })
-      .from(changeModel)
-      .where(
-        and(
-          eq(changeModel.projectId, change.projectID),
-          or(
-            query`${changeModel.stagingPromotion}->>'activeKey' = ${activeKey}`,
-            and(
-              eq(changeModel.id, changeID),
-              or(
-                query`(${changeModel.stagingPromotion}->>'ordinal')::integer = ${nextOrdinal}`,
-                query`${changeModel.stagingPromotion}->>'idempotencyKey' = ${idempotencyKey}`,
-              ),
-            ),
-          ),
-        ),
-      )
-      .limit(1);
+    const [conflict] = await sql<{ id: string }[]>`
+      SELECT id FROM kabiro.change WHERE project_id=${change.projectID}
+        AND (staging_promotion->>'activeKey'=${activeKey}
+          OR (id=${changeID} AND ((staging_promotion->>'ordinal')::int=${nextOrdinal} OR staging_promotion->>'idempotencyKey'=${idempotencyKey})))
+      LIMIT 1`;
     if (conflict)
       throw new CommandError("conflict", "Another Main Preview promotion is already active.");
 
@@ -168,11 +129,11 @@ export async function retryPromotion(
       updatedAt: now,
       completedAt: null,
     };
-    await db
+    await drizzleTransaction(sql)
       .update(changeModel)
       .set({ stagingPromotion: record })
       .where(eq(changeModel.id, changeID));
-    await notifyChangeById(db, changeID, { releases: true });
+    await notifyChangeById(sql, changeID, { releases: true });
     return true;
   });
 }
@@ -221,7 +182,6 @@ export function createDeliveryPromotion(
       promotion.previousAttemptID && promotion.previousAttemptID !== promotion.replacementAttemptID
         ? promotion.previousAttemptID
         : null;
-
     try {
       const runtimeIDs = [
         ...(stopPreviousID ? [stopPreviousID] : []),
@@ -229,38 +189,36 @@ export function createDeliveryPromotion(
       ];
       const [attemptRows, verificationRows] = await Promise.all([
         runtimeIDs.length
-          ? database.db
-              .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
-              .from(runtimeAttempt)
-              .where(inArray(runtimeAttempt.id, runtimeIDs))
+          ? database.client<
+              { id: string; state: string }[]
+            >`SELECT id, state FROM kabiro.runtime_attempt WHERE id IN ${database.client(runtimeIDs)}`
           : Promise.resolve([]),
-        database.db
-          .select({
-            id: verification.id,
-            runtimeAttemptID: verification.runtimeAttemptId,
-            runtimeState: runtimeAttempt.state,
-            runnerID: query<string | null>`${verification.meta}->>'runnerId'`,
-          })
-          .from(verification)
-          .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verification.runtimeAttemptId))
-          .where(eq(verification.changeId, change.id)),
+        database.client<
+          {
+            id: string;
+            runtimeAttemptID: string | null;
+            runtimeState: string | null;
+            runnerID: string | null;
+          }[]
+        >`
+          SELECT v.id, v.runtime_attempt_id AS "runtimeAttemptID", a.state AS "runtimeState", v.meta->>'runnerId' AS "runnerID"
+          FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
+          WHERE v.change_id=${change.id}`,
       ]);
       const attemptStateByID = new Map(attemptRows.map((row) => [row.id, row.state]));
-      const steps: Promise<unknown>[] = verificationRows.map((recorded) =>
-        stopVerificationResources({ db: database.db, runtime, forge }, repository, recorded),
+      const steps: Promise<unknown>[] = verificationRows.map((rec) =>
+        stopVerificationResources({ db: database.db, runtime, forge }, repository, rec),
       );
-      if (stopPreviousID && attemptStateByID.get(stopPreviousID) !== "stopped") {
+      if (stopPreviousID && attemptStateByID.get(stopPreviousID) !== "stopped")
         steps.push(runtime.stop(stopPreviousID));
-      }
       const workspaceState = change.runtimeAttemptID
         ? attemptStateByID.get(change.runtimeAttemptID)
         : undefined;
       if (
         change.runtimeAttemptID &&
         (!workspaceState || !["paused", "stopped"].includes(workspaceState))
-      ) {
+      )
         steps.push(runtime.pause(change.runtimeAttemptID));
-      }
 
       const settled = await Promise.allSettled(steps);
       settled.push(...(await Promise.allSettled([retireBranch(change.id)])));
@@ -270,11 +228,7 @@ export function createDeliveryPromotion(
       await patchChangePromotion(
         change.id,
         promotion.id,
-        query`jsonb_build_object(
-          'lastError', NULL::text,
-          'completedAt', COALESCE(NULLIF(${changeModel.stagingPromotion}->>'completedAt', '')::timestamptz, now()),
-          'updatedAt', now()
-        )`,
+        query`jsonb_build_object('lastError', NULL::text, 'completedAt', COALESCE(NULLIF(${changeModel.stagingPromotion}->>'completedAt','')::timestamptz, now()), 'updatedAt', now())`,
       );
     } catch (cause) {
       const error = bounded(cause instanceof Error ? cause.message : "Delivery cleanup failed");
@@ -290,13 +244,7 @@ export function createDeliveryPromotion(
     await patchChangePromotion(
       change.id,
       promotionID,
-      query`jsonb_build_object(
-        'state', 'failed',
-        'activeKey', NULL::text,
-        'lastError', 'Replacement Staging failed before readiness',
-        'completedAt', now(),
-        'updatedAt', now()
-      )`,
+      query`jsonb_build_object('state', 'failed', 'activeKey', NULL::text, 'lastError', 'Replacement Staging failed before readiness', 'completedAt', now(), 'updatedAt', now())`,
     );
     await database.client
       .begin((tx) =>
@@ -316,21 +264,12 @@ export function createDeliveryPromotion(
     repository: ForgeRepository,
     allowStart: boolean,
   ) {
-    const [row] = await database.db
-      .select({
-        promotion: changeModel.stagingPromotion,
-        replacementState: runtimeAttempt.state,
-      })
-      .from(changeModel)
-      .leftJoin(
-        runtimeAttempt,
-        eq(
-          runtimeAttempt.id,
-          query<string>`(${changeModel.stagingPromotion}->>'replacementRuntimeAttemptId')::uuid`,
-        ),
-      )
-      .where(eq(changeModel.id, change.id));
-
+    const [row] = await database.client<
+      { promotion: StagingPromotionRecord | null; replacementState: string | null }[]
+    >`
+      SELECT c.staging_promotion AS promotion, a.state AS "replacementState"
+      FROM kabiro.change c LEFT JOIN kabiro.runtime_attempt a ON a.id=(c.staging_promotion->>'replacementRuntimeAttemptId')::uuid
+      WHERE c.id=${change.id}`;
     const current = row?.promotion;
     if (!current || current.state === "failed") return;
     const cleanupTarget = {
@@ -349,9 +288,7 @@ export function createDeliveryPromotion(
         current.id,
         current.createdBy ?? change.userID,
       );
-      if (started?.state === "ready") {
-        await reconcilePromotionInner(change, repository, false);
-      }
+      if (started?.state === "ready") await reconcilePromotionInner(change, repository, false);
       return;
     }
     if (row.replacementState === "failed" || row.replacementState === "stopped") {
@@ -360,25 +297,14 @@ export function createDeliveryPromotion(
     }
     if (row.replacementState !== "ready") return;
 
-    const transitioned = await database.client.begin(async (transaction) => {
-      const db = drizzleTransaction(transaction);
-      // Lock project (FOR NO KEY UPDATE) before change, ticket to match lock order without
-      // conflicting with FOR KEY SHARE FK checks on child inserts.
-      await db
-        .select({ id: project.id })
-        .from(project)
-        .where(eq(project.id, change.projectID))
-        .for("no key update");
+    const transitioned = await database.client.begin(async (tx) => {
+      const db = drizzleTransaction(tx);
+      // Lock project (FOR NO KEY UPDATE) before change, ticket to match lock order.
+      await tx`SELECT id FROM kabiro.project WHERE id=${change.projectID} FOR NO KEY UPDATE`;
       const [delivered] = await db
         .update(changeModel)
         .set({
-          stagingPromotion: query`${changeModel.stagingPromotion} || jsonb_build_object(
-            'state', 'succeeded',
-            'activeKey', NULL::text,
-            'completedAt', NULL::timestamptz,
-            'updatedAt', now(),
-            'lastError', NULL::text
-          )`,
+          stagingPromotion: query`${changeModel.stagingPromotion} || jsonb_build_object('state', 'succeeded', 'activeKey', NULL::text, 'completedAt', NULL::timestamptz, 'updatedAt', now(), 'lastError', NULL::text)`,
           state: "delivered",
           cancelRequestedAt: query`now()`,
           failure: null,
@@ -408,13 +334,13 @@ export function createDeliveryPromotion(
         .update(ticket)
         .set({ state: "done", version: query`${ticket.version} + 1`, updatedAt: query`now()` })
         .where(eq(ticket.id, change.ticketID));
-      await broadcastWorkerGateIn(transaction, {
+      await broadcastWorkerGateIn(tx, {
         projectId: change.projectID,
         ticketId: change.ticketID,
         gate: "delivered",
         gateKey: `delivered:${change.id}`,
       });
-      await notifyInvalidation(transaction, [
+      await notifyInvalidation(tx, [
         ...changeInvalidationEvents({
           projectId: change.projectID,
           changeId: change.id,
@@ -433,7 +359,6 @@ export function createDeliveryPromotion(
     if (transitioned) await cleanupDelivery(change, repository, cleanupTarget);
   }
 
-  return function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
-    return reconcilePromotionInner(change, repository, true);
-  };
+  return (change: PromotionChange, repository: ForgeRepository) =>
+    reconcilePromotionInner(change, repository, true);
 }

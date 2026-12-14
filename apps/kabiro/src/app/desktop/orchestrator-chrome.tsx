@@ -5,7 +5,6 @@ import type { PersonalCodingSpace } from "../../coding/workspace/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { type TranslationKey, t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
@@ -243,20 +242,18 @@ export function OrchestratorThreadSwitcher(props: {
     frozenTicketOrder,
   );
 
-  createChangeEffect(
-    () => props.open,
-    (isOpen) => {
-      if (!isOpen) {
-        model.setFilterQuery("");
-        setFrozenTicketOrder([]);
-      } else {
-        setFrozenTicketOrder(model.allTicketThreads().map((ticket) => ticket.id));
-      }
-    },
-  );
+  const handleOpenChange = (isOpen: boolean) => {
+    if (isOpen) setFrozenTicketOrder(model.allTicketThreads().map((ticket) => ticket.id));
+    else {
+      model.setFilterQuery("");
+      setFrozenTicketOrder([]);
+    }
+    props.onOpenChange(isOpen);
+  };
+  const handleClose = () => handleOpenChange(false);
 
   return (
-    <Popover open={props.open} onOpenChange={props.onOpenChange}>
+    <Popover open={props.open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         class={`chat-header-switcher-trigger ${HEADER_SWITCHER_TRIGGER_CLASS} font-semibold`}
         aria-label={props.triggerAriaLabel}
@@ -293,7 +290,7 @@ export function OrchestratorThreadSwitcher(props: {
           codingSessions={props.codingSessions}
           model={model}
           stayInFullChat={false}
-          onClose={() => props.onOpenChange(false)}
+          onClose={handleClose}
         />
       </PopoverContent>
     </Popover>

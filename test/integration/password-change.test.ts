@@ -2,9 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { hashPassword } from "better-auth/crypto";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
-import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
-import { withEnv } from "../fixtures/substrate";
+import { seedUser, uid, withEnv, withTestDb } from "../fixtures/integration-helpers";
+import type { kabiroProcess } from "../fixtures/kabiro-process";
 
 const initial = "initial-password-for-owned-test";
 const rotated = "rotated-password-for-owned-test";
@@ -22,10 +21,9 @@ function withAuthHost<T>(
     ) => Promise<{ status: number; cookie: string }>;
   }) => Promise<T>,
 ) {
-  return withOwnedResource(kabiroProcess, async (fixture) => {
-    const database = fixture.connect(maxConnections);
-    try {
-      return await withEnv({ KABIRO_BASE_URL: fixture.base }, () => {
+  return withTestDb(
+    (database, fixture) =>
+      withEnv({ KABIRO_BASE_URL: fixture.base }, () => {
         const identity = createKabiroAuth(database);
         const login = async (email: string, password: string, auth = identity) => {
           const response = await auth.auth.handler(
@@ -44,11 +42,9 @@ function withAuthHost<T>(
           };
         };
         return run({ fixture, database, identity, login });
-      });
-    } finally {
-      await database.client.end({ timeout: 2 });
-    }
-  });
+      }),
+    { ...(maxConnections !== undefined ? { maxConnections } : {}), endTimeout: 2 },
+  );
 }
 
 test(
@@ -195,15 +191,15 @@ test(
         );
         expect((await login(person.email, rotated)).status).toBe(200);
 
-        const [singleSignOn] = await database.client<{ id: string }[]>`
-        INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${crypto.randomUUID()},'Owned SSO','sso@password.test',true) RETURNING id`;
-        if (!singleSignOn) throw new Error("SSO account missing");
-        await database.client`INSERT INTO kabiro.account_access(user_id) VALUES(${singleSignOn.id}) ON CONFLICT DO NOTHING`;
-        const ssoSession = crypto.randomUUID();
+        const ssoUserId = await seedUser(database.client, {
+          name: "Owned SSO",
+          email: "sso@password.test",
+        });
+        const ssoSession = uid();
         await database.client`INSERT INTO auth.session(id,expires_at,token,user_id,login_method)
-        VALUES(${ssoSession},now()+interval '1 day',${crypto.randomUUID()},${singleSignOn.id},'sso')`;
+        VALUES(${ssoSession},now()+interval '1 day',${uid()},${ssoUserId},'sso')`;
         await refused(
-          identity.changePassword(singleSignOn.id, ssoSession, input("anything-at-all")),
+          identity.changePassword(ssoUserId, ssoSession, input("anything-at-all")),
           "refused",
           /company sign-in/,
         );

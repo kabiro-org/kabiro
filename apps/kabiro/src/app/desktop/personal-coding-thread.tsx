@@ -29,34 +29,19 @@ import { ChatScrollViewport } from "./assistant-composer-shared";
 import { StudioFocusChip } from "./studio-focus-chip";
 import { spaceIconFor } from "./window-header";
 
-function formatEpochClock(raw: number | undefined): string {
-  if (!raw) return "";
-  const ms = raw < 10_000_000_000 ? raw * 1_000 : raw;
-  return formatChatClock(new Date(ms).toISOString());
-}
+const formatEpochClock = (raw: number | undefined): string =>
+  raw ? formatChatClock(new Date(raw < 10_000_000_000 ? raw * 1_000 : raw).toISOString()) : "";
 
 const CODING_EMPTY_KEYS: Record<PersonalCodingSpace, readonly [TranslationKey, TranslationKey]> = {
   system: ["desktop.codingEmptySystemTitle", "desktop.codingEmptySystemBody"],
   agents: ["desktop.codingEmptyAgentsTitle", "desktop.codingEmptyAgentsBody"],
   ide: ["desktop.codingEmptyIdeTitle", "desktop.codingEmptyIdeBody"],
 };
+const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
 
 type PersonalThreadDisplayItem =
   | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
   | { kind: "activity-group"; id: string; messages: AgentMessage[] };
-
-function normalizeToolStatus(status: string): NonNullable<AgentMessage["activity"]>["status"] {
-  if (
-    status === "pending" ||
-    status === "streaming" ||
-    status === "running" ||
-    status === "completed" ||
-    status === "error"
-  ) {
-    return status;
-  }
-  return "completed";
-}
 
 function personalToolToAgentMessage(
   message: PersonalCodingMessage,
@@ -74,17 +59,15 @@ function personalToolToAgentMessage(
     at: message.createdAt ?? 0,
     activity: {
       name: tool.name,
-      status: normalizeToolStatus(tool.status),
+      status: VALID_TOOL_STATUSES.has(tool.status)
+        ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
+        : "completed",
       ...(detail ? { detail } : {}),
       ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
     },
   };
 }
 
-/**
- * Groups consecutive assistant tool calls across adjacent turns into one single
- * `ChangeAgentActivityGroup`, matching the Ticket Build chat experience.
- */
 function buildPersonalThreadItems(
   messages: readonly PersonalCodingMessage[],
 ): PersonalThreadDisplayItem[] {
@@ -104,48 +87,29 @@ function buildPersonalThreadItems(
   for (const message of messages) {
     if (message.role === "user") {
       flushTools();
-      items.push({
-        kind: "message",
-        id: message.id,
-        message,
-        grouped: lastBubbleRole === "user",
-      });
+      items.push({ kind: "message", id: message.id, message, grouped: lastBubbleRole === "user" });
       lastBubbleRole = "user";
       continue;
     }
     if (message.tools.length > 0) {
       pendingTools.push(
-        ...message.tools.map((tool, index) => personalToolToAgentMessage(message, tool, index)),
+        ...message.tools.map((tool, i) => personalToolToAgentMessage(message, tool, i)),
       );
     }
     if (message.text.trim()) {
-      const hadPrecedingTools = pendingTools.length > 0;
+      const hadTools = pendingTools.length > 0;
       flushTools();
       items.push({
         kind: "message",
         id: message.id,
         message,
-        grouped: lastBubbleRole === "assistant" || hadPrecedingTools,
+        grouped: lastBubbleRole === "assistant" || hadTools,
       });
       lastBubbleRole = "assistant";
     }
   }
   flushTools();
   return items;
-}
-
-function AssistantMessageArticle(props: { message: PersonalCodingMessage; grouped?: boolean }) {
-  const clock = () => formatEpochClock(props.message.createdAt);
-  return (
-    <article
-      class={`${ASSISTANT_BUBBLE_BASE}${props.grouped ? " mt-1" : " mt-2.5"}`}
-      title={clock() || undefined}
-    >
-      <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
-      <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
-      <MessageCopy text={props.message.text} scope={props.message.id} user={false} />
-    </article>
-  );
 }
 
 export function PersonalCodingThread(props: {
@@ -167,7 +131,6 @@ export function PersonalCodingThread(props: {
 }) {
   const emptyKeys = () => CODING_EMPTY_KEYS[props.space];
   const hasQueuedWhileWaking = () => (props.queuedCount ?? 0) > 0 && props.isAvailable === false;
-
   const hasActiveToolStep = createMemo(() => {
     const last = props.messages[props.messages.length - 1];
     return Boolean(
@@ -176,6 +139,12 @@ export function PersonalCodingThread(props: {
     );
   });
   const displayItems = createMemo(() => buildPersonalThreadItems(props.messages));
+  const statusBubbleKey = (): TranslationKey | undefined =>
+    hasQueuedWhileWaking() && !props.isWorking
+      ? "desktop.workspaceWaking"
+      : props.isWorking && !hasActiveToolStep()
+        ? "desktop.workspaceWorking"
+        : undefined;
 
   return (
     <ChatScrollViewport
@@ -215,64 +184,66 @@ export function PersonalCodingThread(props: {
         }
       >
         <For each={displayItems()} keyed={(item) => item.id}>
-          {(item) => {
-            const messageEntry = () => {
-              const current = item();
-              return current.kind === "message" ? current : undefined;
-            };
-            const activityEntry = () => {
-              const current = item();
-              return current.kind === "activity-group" ? current : undefined;
-            };
-            return (
-              <Show
-                when={messageEntry()}
-                fallback={
-                  <Show when={activityEntry()}>
-                    {(activity) => (
-                      <div class="mt-1.5 w-full min-w-0">
-                        <ChangeAgentActivityGroup
-                          messages={activity().messages}
-                          stopped={!props.isWorking}
-                        />
-                      </div>
-                    )}
-                  </Show>
-                }
-              >
-                {(entry) => {
-                  const msg = () => entry().message;
-                  const grouped = () => entry().grouped;
-                  const userClock = () => formatEpochClock(msg().createdAt);
-                  return (
-                    <Show
-                      when={msg().role === "user"}
-                      fallback={<AssistantMessageArticle message={msg()} grouped={grouped()} />}
-                    >
+          {(item) => (
+            <Show
+              when={(() => {
+                const cur = item();
+                return cur.kind === "message" ? cur : undefined;
+              })()}
+              fallback={
+                <div class="mt-1.5 w-full min-w-0">
+                  <ChangeAgentActivityGroup
+                    messages={
+                      (item() as Extract<PersonalThreadDisplayItem, { kind: "activity-group" }>)
+                        .messages
+                    }
+                    stopped={!props.isWorking}
+                  />
+                </div>
+              }
+            >
+              {(entry) => {
+                const msg = () => entry().message;
+                const clock = () => formatEpochClock(msg().createdAt);
+                return (
+                  <Show
+                    when={msg().role === "user"}
+                    fallback={
                       <article
-                        class={`${USER_BUBBLE_BASE}${grouped() ? " mt-0.5" : " mt-2.5"}`}
-                        title={userClock() || undefined}
+                        class={`${ASSISTANT_BUBBLE_BASE}${entry().grouped ? " mt-1" : " mt-2.5"}`}
+                        title={clock() || undefined}
                       >
-                        <div class={USER_BUBBLE_SURFACE}>
-                          <Show when={msg().studioFocus}>
-                            {(focus) => <StudioFocusChip focus={focus()} inline />}
-                          </Show>
-                          <div
-                            class={USER_MARKDOWN_BODY_CLASS}
-                            innerHTML={markdownHTML(msg().text)}
-                          />
-                          <Show when={userClock()}>
-                            {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-                          </Show>
-                        </div>
-                        <MessageCopy text={msg().text} scope={msg().id} user />
+                        <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(msg().text)} />
+                        <Show when={clock()}>
+                          {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
+                        </Show>
+                        <MessageCopy text={msg().text} scope={msg().id} user={false} />
                       </article>
-                    </Show>
-                  );
-                }}
-              </Show>
-            );
-          }}
+                    }
+                  >
+                    <article
+                      class={`${USER_BUBBLE_BASE}${entry().grouped ? " mt-0.5" : " mt-2.5"}`}
+                      title={clock() || undefined}
+                    >
+                      <div class={USER_BUBBLE_SURFACE}>
+                        <Show when={msg().studioFocus}>
+                          {(focus) => <StudioFocusChip focus={focus()} inline />}
+                        </Show>
+                        <div
+                          class={USER_MARKDOWN_BODY_CLASS}
+                          innerHTML={markdownHTML(msg().text)}
+                        />
+                        <Show when={clock()}>
+                          {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
+                        </Show>
+                      </div>
+                      <MessageCopy text={msg().text} scope={msg().id} user />
+                    </article>
+                  </Show>
+                );
+              }}
+            </Show>
+          )}
         </For>
 
         <Show
@@ -292,24 +263,16 @@ export function PersonalCodingThread(props: {
           )}
         </Show>
 
-        <Show when={hasQueuedWhileWaking() && !props.isWorking}>
-          <div
-            class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-0.5 text-xs"
-            role="status"
-            aria-busy="true"
-          >
-            <span class="text-shimmer font-medium">{t("desktop.workspaceWaking")}</span>
-          </div>
-        </Show>
-
-        <Show when={props.isWorking && !hasActiveToolStep()}>
-          <div
-            class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-0.5 text-xs"
-            role="status"
-            aria-busy="true"
-          >
-            <span class="text-shimmer font-medium">{t("desktop.workspaceWorking")}</span>
-          </div>
+        <Show when={statusBubbleKey()}>
+          {(key) => (
+            <div
+              class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-0.5 text-xs"
+              role="status"
+              aria-busy="true"
+            >
+              <span class="text-shimmer font-medium">{t(key())}</span>
+            </div>
+          )}
         </Show>
       </Show>
     </ChatScrollViewport>

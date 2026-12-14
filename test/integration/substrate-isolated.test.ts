@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hashConnectorToken, runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
@@ -30,38 +29,44 @@ import {
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
 import { envForgejoClient } from "../fixtures/forge";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  initGitRepo,
+  seedDeveloper,
+  seedMember,
+  seedUser,
+  sha,
+  sha256,
+  uid,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
-import { createMockSubstrateStore, substrateFixture, withEnv } from "../fixtures/substrate";
+import {
+  createMockSubstrateStore,
+  substrateFixture,
+  substrateInstallConfig,
+  withEnv,
+} from "../fixtures/substrate";
 
 type IsolatedFixture = Awaited<ReturnType<typeof isolatedFixture>>;
 
-const uid = () => crypto.randomUUID();
-
 async function isolatedFixture() {
-  const f = await substrateFixture("a".repeat(40), "ticket");
+  const f = await substrateFixture(sha("a"), "ticket");
   const sql = f.database.client;
   const directory = await mkdtemp(join(tmpdir(), "native-isolated-"));
   const repo = join(directory, "repository");
   const ca = join(directory, "ca.pem");
   await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n");
-  await Bun.$`git init -b main ${repo}`.quiet();
-  await mkdir(join(repo, ".kabiro"));
-  await writeFile(join(repo, nativeProjectTemplate.path), nativeProjectTemplate.content);
-  await writeFile(join(repo, "README"), "owned Staging source\n");
-  await writeFile(
-    join(repo, ".kabiro/system.json"),
-    JSON.stringify({
+  const revision = await initGitRepo(repo, {
+    [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+    README: "owned Staging source\n",
+    ".kabiro/system.json": JSON.stringify({
       version: 1,
       primaryApp: "web",
       apps: [
         { id: "web", label: "Web", command: ["node", "server.mjs"], port: 4300, healthPath: "/" },
       ],
     }),
-  );
-  await Bun.$`git -C ${repo} add .`.quiet();
-  await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
-  const revision = (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
+  });
   const forge = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -76,23 +81,15 @@ async function isolatedFixture() {
       return Response.json({
         content: Buffer.from(content).toString("base64"),
         encoding: "base64",
-        sha: createHash("sha256").update(content).digest("hex"),
+        sha: sha256(content),
       });
     },
   });
   await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
   const config: SubstrateInstallationConfiguration = {
-    deployment: "owned-test",
-    database: f.config.database,
-    connection: f.config.connection,
+    ...substrateInstallConfig(f, ca, "owned-test"),
     provisioner: { ...f.config.connection, tokenFile: "/owned-provisioner" },
-    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
-    connectorURL: f.config.connectorURL,
-    kabiroCAFile: ca,
-    workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
     resources: { cpuMilli: 2000, memoryMiB: 4096 },
-    profile: f.config.profile,
-    runtime: f.config.runtime,
     workerSelector: {
       "kabiro.runtime/profile": f.config.profile,
       "kabiro.dev/deployment": "owned-isolated",
@@ -397,18 +394,17 @@ test(
       await expect(
         sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
       ).rejects.toThrow();
-      await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${f.userID},'developer',${f.userID})`;
+      await seedMember(sql, f.projectID, f.userID);
       owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
       owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
       expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(
         nativeActor.parse(owned.objects(attemptID).get("Actor")).metadata.uid,
       );
-      const [otherMemberID, nonMemberID] = [uid(), uid()];
-      await sql`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${otherMemberID},'member-2',${`${otherMemberID}@isolated.test`},true),
-              (${nonMemberID},'outsider',${`${nonMemberID}@isolated.test`},true)`;
-      await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${f.projectID},${otherMemberID},'product-contributor',${f.userID})`;
+      const otherMemberID = await seedDeveloper(sql, f.projectID, f.userID, {
+        name: "member-2",
+        role: "product-contributor",
+      });
+      const nonMemberID = await seedUser(sql, { name: "outsider" });
       const stagingActor = nativeActor.parse(owned.objects(attemptID).get("Actor"));
       stagingActor.status.state = "ACTOR_STATE_SUSPENDED";
       owned.objects(attemptID).set("Actor", stagingActor);

@@ -33,7 +33,7 @@ function set(element: Element, name: string, value: string) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
 
-export function hardenTab(tab: Element) {
+function hardenTab(tab: Element) {
   set(tab, "role", "tab");
   set(tab, "aria-selected", String(tab.classList.contains("lm-mod-current")));
   // Activity bar tabs show only an icon. Their label exists but has no size, so it is not read.

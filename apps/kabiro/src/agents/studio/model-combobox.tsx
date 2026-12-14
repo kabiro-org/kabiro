@@ -4,13 +4,11 @@ import { Input } from "../../app/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { detectModelProvider, type ModelProviderGroup } from "../models/inference-contracts";
 
-type ProviderGroupMeta = {
+const PROVIDER_GROUPS: readonly {
   id: ModelProviderGroup;
   label: string;
   envHints: readonly string[];
-};
-
-const PROVIDER_GROUPS: readonly ProviderGroupMeta[] = [
+}[] = [
   {
     id: "google",
     label: "Google",
@@ -27,11 +25,11 @@ const PROVIDER_GROUPS: readonly ProviderGroupMeta[] = [
   { id: "custom", label: "Other", envHints: [] },
 ];
 
-function providerLabel(id: ModelProviderGroup): string {
-  return PROVIDER_GROUPS.find((g) => g.id === id)?.label ?? "Model";
-}
+const providerLabel = (id: ModelProviderGroup) =>
+  PROVIDER_GROUPS.find((g) => g.id === id)?.label ?? "Model";
 
-const DEFAULT_PER_GROUP_LIMIT = 6;
+const OPTION_BTN_CLASS =
+  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code aria-selected:bg-accent aria-selected:text-river-deep";
 
 export interface ModelComboboxProps {
   value: string;
@@ -55,45 +53,26 @@ export function ModelCombobox(props: ModelComboboxProps) {
   const defaultProvider = createMemo(() =>
     props.defaultModelId ? detectModelProvider(props.defaultModelId) : undefined,
   );
-
   const normalizedQuery = () => query().trim().toLowerCase();
 
   const grouped = createMemo(() => {
     const q = normalizedQuery();
-    const seen = new Set<string>();
-    const all: string[] = [];
-    if (props.value && !seen.has(props.value)) {
-      seen.add(props.value);
-      all.push(props.value);
-    }
-    for (const m of props.availableModels) {
-      if (!m || seen.has(m)) continue;
-      seen.add(m);
-      all.push(m);
-    }
+    const all = [...new Set([props.value, ...props.availableModels].filter(Boolean))];
     const buckets = new Map<ModelProviderGroup, string[]>();
     for (const m of all) {
-      if (
-        q &&
-        !m.toLowerCase().includes(q) &&
-        !providerLabel(detectModelProvider(m)).toLowerCase().includes(q)
-      ) {
-        continue;
-      }
       const p = detectModelProvider(m);
+      if (q && !m.toLowerCase().includes(q) && !providerLabel(p).toLowerCase().includes(q))
+        continue;
       const list = buckets.get(p) ?? [];
       list.push(m);
       buckets.set(p, list);
     }
     return PROVIDER_GROUPS.map((meta) => {
       const items = buckets.get(meta.id) ?? [];
-      const hasEnv =
-        meta.id === defaultProvider() || meta.envHints.some((hint) => envSet().has(hint));
-      const isExpanded = Boolean(q) || Boolean(expandedGroups()[meta.id]);
-      const visible = isExpanded ? items : items.slice(0, DEFAULT_PER_GROUP_LIMIT);
+      const visible = q || expandedGroups()[meta.id] ? items : items.slice(0, 6);
       return {
         meta,
-        hasEnv,
+        hasEnv: meta.id === defaultProvider() || meta.envHints.some((hint) => envSet().has(hint)),
         total: items.length,
         hiddenCount: Math.max(0, items.length - visible.length),
         visible,
@@ -102,30 +81,23 @@ export function ModelCombobox(props: ModelComboboxProps) {
   });
 
   const exactMatchExists = createMemo(() => {
-    const q = query().trim();
-    if (!q) return true;
-    return props.availableModels.some((m) => m.toLowerCase() === q.toLowerCase());
+    const q = normalizedQuery();
+    return !q || props.availableModels.some((m) => m.toLowerCase() === q);
   });
 
-  function selectModel(next: string) {
+  const selectModel = (next: string) => {
     props.onChange(next);
     setOpen(false);
     setQuery("");
-  }
-
-  const activeProviderBadge = () =>
-    props.value ? providerLabel(detectModelProvider(props.value)) : "Default";
+  };
 
   return (
     <Popover
       open={open()}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) {
-          queueMicrotask(() => searchInputRef?.focus());
-        } else {
-          setQuery("");
-        }
+        if (next) queueMicrotask(() => searchInputRef?.focus());
+        else setQuery("");
       }}
     >
       <PopoverTrigger
@@ -134,14 +106,12 @@ export function ModelCombobox(props: ModelComboboxProps) {
         aria-label={props.ariaLabel}
         class="flex min-h-8.5 w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-subtle bg-card px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:border-line-accent focus:border-line-accent focus:outline-none disabled:cursor-default disabled:opacity-75"
       >
-        <span class="flex min-w-0 items-center gap-2">
-          <span class="truncate font-mono text-xs text-ink">
-            {props.value || props.defaultLabel}
-          </span>
+        <span class="min-w-0 truncate font-mono text-xs text-ink">
+          {props.value || props.defaultLabel}
         </span>
         <span class="flex flex-none items-center gap-1.5">
           <span class="rounded-pill bg-code px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
-            {activeProviderBadge()}
+            {props.value ? providerLabel(detectModelProvider(props.value)) : "Default"}
           </span>
           <span class="text-[10px] text-ink-faint">▾</span>
         </span>
@@ -188,7 +158,7 @@ export function ModelCombobox(props: ModelComboboxProps) {
               type="button"
               role="option"
               aria-selected={!props.value ? "true" : "false"}
-              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code aria-selected:bg-accent aria-selected:text-river-deep"
+              class={OPTION_BTN_CLASS}
               onClick={() => selectModel("")}
             >
               <span class="truncate font-medium">{props.defaultLabel}</span>
@@ -203,7 +173,7 @@ export function ModelCombobox(props: ModelComboboxProps) {
               type="button"
               role="option"
               aria-selected="false"
-              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-river-deep transition-colors hover:bg-code"
+              class={`${OPTION_BTN_CLASS} text-river-deep`}
               onClick={() => selectModel(query().trim())}
             >
               <span class="truncate font-mono">Use custom "{query().trim()}"</span>
@@ -220,9 +190,7 @@ export function ModelCombobox(props: ModelComboboxProps) {
                   </span>
                   <span class="inline-flex items-center gap-1 text-[10px] text-ink-faint">
                     <span
-                      class={`size-1.5 rounded-full ${
-                        group.hasEnv ? "bg-[var(--color-success)]" : "bg-ink-faint/40"
-                      }`}
+                      class={`size-1.5 rounded-full ${group.hasEnv ? "bg-[var(--color-success)]" : "bg-ink-faint/40"}`}
                     />
                     <span>{group.hasEnv ? "Ready" : "Key via Env"}</span>
                   </span>
@@ -235,7 +203,7 @@ export function ModelCombobox(props: ModelComboboxProps) {
                         type="button"
                         role="option"
                         aria-selected={selected() ? "true" : "false"}
-                        class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left font-mono text-xs text-ink transition-colors hover:bg-code aria-selected:bg-accent aria-selected:text-river-deep"
+                        class={`${OPTION_BTN_CLASS} font-mono`}
                         onClick={() => selectModel(modelId)}
                       >
                         <span class="truncate">{modelId}</span>

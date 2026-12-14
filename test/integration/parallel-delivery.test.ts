@@ -14,14 +14,19 @@ import { retryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion"
 import { retryVerificationBootstrap } from "../../apps/kabiro/src/coding/delivery/verification";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { candidateReviewFixture as sharedCandidateReviewFixture } from "../fixtures/candidate-review";
-import { type SqlExecutor, uid, withEnv, withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  type SqlExecutor,
+  seedMember,
+  seedChangePullRequest as seedRetainedPR,
+  sha,
+  uid,
+  withEnv,
+  withEnvSync,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
-import {
-  ownedPostgresServer,
-  ownedTestDatabase,
-  type PostgresIdentity,
-} from "../fixtures/postgres-server";
+import { ownedTestDatabase, resolveTestPostgres } from "../fixtures/postgres-server";
 import { fixtureValue } from "../fixtures/value";
 
 type Fixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
@@ -30,12 +35,12 @@ type ForgeClient = ReturnType<typeof createForgejoClient>;
 type DeliveryRuntime = Parameters<typeof createDeliveryController>[1];
 type DeliveryAgent = Parameters<typeof createDeliveryController>[2];
 
-const [baseSHA, main, integrated] = ["a".repeat(40), "e".repeat(40), "f".repeat(40)];
+const [baseSHA, main, integrated] = [sha("a"), sha("e"), sha("f")];
 const forbid = (message: string) => async (): Promise<never> => {
   throw new Error(message);
 };
 
-let postgresServer: ReturnType<typeof ownedPostgresServer> | undefined;
+let postgresServer: ReturnType<typeof resolveTestPostgres> | undefined;
 afterAll(async () => {
   await (await postgresServer)?.dispose();
 }, 60_000);
@@ -45,13 +50,8 @@ async function candidateReviewFixture(
   externalDatabase?: ReturnType<typeof createDatabase>,
 ) {
   if (externalDatabase) return sharedCandidateReviewFixture(canonical, externalDatabase);
-  const supplied = process.env["KABIRO_TEST_POSTGRES"];
-  if (!supplied) postgresServer ??= ownedPostgresServer();
-  const identity: PostgresIdentity | undefined = supplied
-    ? JSON.parse(supplied)
-    : (await postgresServer)?.identity;
-  if (!identity) throw Error("Owned Delivery PostgreSQL identity is missing");
-  const target = await ownedTestDatabase(identity, uid());
+  postgresServer ??= resolveTestPostgres();
+  const target = await ownedTestDatabase((await postgresServer).identity, uid());
   const database = await withEnv({ DATABASE_URL: target.url }, async () => createDatabase());
   let owned: Awaited<ReturnType<typeof sharedCandidateReviewFixture>> | undefined;
   async function dispose() {
@@ -148,36 +148,15 @@ function createConfiguredChangeController(
   stop: () => Promise<null>,
   forge: ForgeClient,
 ) {
-  const config = {
-    KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1",
-    KABIRO_FORGEJO_TOKEN: "owned",
-    KABIRO_FORGEJO_OWNER: "owned",
-  };
-  const previous = Object.fromEntries(Object.keys(config).map((k) => [k, process.env[k]]));
-  try {
-    Object.assign(process.env, config);
-    return createChangeController(database, { stop }, undefined, undefined, forge);
-  } finally {
-    for (const [k, v] of Object.entries(previous))
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-  }
+  return withEnvSync(
+    {
+      KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1",
+      KABIRO_FORGEJO_TOKEN: "owned",
+      KABIRO_FORGEJO_OWNER: "owned",
+    },
+    () => createChangeController(database, { stop }, undefined, undefined, forge),
+  );
 }
-
-const seedRetainedPR = (
-  sql: SqlExecutor,
-  changeID: string,
-  commit: string,
-  opts: { repositoryName?: string; title?: string; url?: string } = {},
-) =>
-  sql`UPDATE kabiro.change SET meta = meta || jsonb_build_object(
-    'pullRequest', jsonb_build_object(
-      'id', ${uid()}::text, 'state', 'succeeded', 'repositoryOwner', 'owned', 'repositoryName', ${opts.repositoryName ?? "review"}::text,
-      'baseBranch', 'main', 'headBranch', branch_name, 'commitSha', ${commit}::text, 'firstHeadSha', ${commit}::text,
-      'title', ${opts.title ?? "Owned candidate"}::text, 'body', '', 'number', 1, 'url', ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text,
-      'error', NULL::text, 'createdBy', created_by::text, 'createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text
-    )
-  ) WHERE id=${changeID}`;
 
 async function passingReview(f: Fixture) {
   const turn = await f.activeReview();
@@ -1175,11 +1154,7 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
             sql`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${owned.userID}`,
           false,
         ],
-        [
-          () =>
-            sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${owned.userID},'developer',${owned.userID})`,
-          true,
-        ],
+        [() => seedMember(sql, owned.projectID, owned.userID), true],
         [
           () => sql`UPDATE kabiro.runtime_attempt SET ready_at=now() WHERE id=${replacementID}`,
           false,

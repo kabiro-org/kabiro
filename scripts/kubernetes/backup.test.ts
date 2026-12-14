@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseAllDocuments } from "yaml";
+import { spawnText } from "../../test/fixtures/integration-helpers";
 
 const source = "deploy/helm/kabiro";
 const evidence = resolve(".kabiro/test-results/backup-serialization");
@@ -14,16 +15,15 @@ async function renderBackup(extra: string[] = []) {
   const defaults = set(
     "image=registry.example/kabiro:fixture developerIDE.image=registry.example/developer-ide:fixture development=true publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner",
   );
-  const child = Bun.spawn(["helm", "template", "portable", source, ...defaults, ...extra], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
+  const { stdout, stderr, exitCode } = await spawnText([
+    "helm",
+    "template",
+    "portable",
+    source,
+    ...defaults,
+    ...extra,
   ]);
-  if (code !== 0) throw new Error(stderr);
+  if (exitCode !== 0) throw new Error(stderr);
   return parseAllDocuments(stdout)
     .map((d) => d.toJSON())
     .find((r) => r.kind === "CronJob");

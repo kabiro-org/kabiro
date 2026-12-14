@@ -11,7 +11,6 @@ import {
   reviewNeedsBrowser,
 } from "#domain/review";
 import {
-  type BlobRef,
   objectStorageConfigured,
   readJsonBlob,
   storeJsonBlob,
@@ -34,30 +33,12 @@ import {
 } from "./candidate-review-tools";
 import { createAgentTurnStore } from "./turn-store";
 
-async function storeCandidateReviewEvidence(
-  evidence: Array<Record<string, unknown>>,
-): Promise<Array<Record<string, unknown>>> {
-  // Drizzle types jsonb columns as their domain shape while runtime storage may
-  // persist an S3 BlobRef envelope that readCandidateReviewEvidence transparently decodes.
-  const stored: BlobRef | Array<Record<string, unknown>> = await storeJsonBlob(
-    "review-evidence",
-    evidence,
-  );
-  return stored as unknown as Array<Record<string, unknown>>;
-}
-
-async function readCandidateReviewEvidence(
-  stored: unknown,
-): Promise<Array<Record<string, unknown>>> {
-  if (stored === null || stored === undefined) return [];
-  const decoded = await readJsonBlob<unknown>(stored);
-  return Array.isArray(decoded) ? (decoded as Array<Record<string, unknown>>) : [];
-}
+type ReviewRowArray = Array<Record<string, unknown>>;
 
 async function loadMutableReviewScenariosIn(
   db: ReturnType<typeof drizzleTransaction>,
   reviewID: string,
-): Promise<Array<Record<string, unknown>>> {
+): Promise<ReviewRowArray> {
   const [review] = await db
     .select({
       state: candidateReview.state,
@@ -76,165 +57,36 @@ async function loadMutableReviewScenariosIn(
   return Array.isArray(review.scenarios) ? review.scenarios : [];
 }
 
-async function loadScenariosArrayIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  reviewID: string,
-): Promise<Array<Record<string, unknown>>> {
-  const [review] = await db
-    .select({ scenarios: candidateReview.scenarios })
-    .from(candidateReview)
-    .where(eq(candidateReview.id, reviewID));
-  return Array.isArray(review?.scenarios) ? review.scenarios : [];
-}
-
-async function readActiveReviewScenarioIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  reviewID: string,
-) {
-  const active = (await loadScenariosArrayIn(db, reviewID)).find((item) => item["endedAt"] == null);
-  return active ? { id: String(active["id"]) } : undefined;
-}
-
-async function startReviewScenarioIn(
-  sql: DatabaseTransaction,
-  current: ReviewScope,
-  args: Extract<ReviewCall, { name: "review_scenario" }>["arguments"],
-) {
-  const db = drizzleTransaction(sql);
-  const scenarios = await loadMutableReviewScenariosIn(db, current.id);
-  if (
-    scenarios.some((item) => item["endedAt"] == null) ||
-    scenarios.length >= 64 ||
-    args.criterion > current.criteria
-  ) {
-    throw new CommandError(
-      "conflict",
-      "Finish the current case; use an approved criterion and at most 64 cases",
-    );
-  }
-  if (scenarios.some((item) => item["id"] === args.id)) {
-    throw new CommandError("conflict", "Case ID is already used in this review");
-  }
-  const [ts] = await sql<{ started: string }[]>`SELECT clock_timestamp()::text AS started`;
-  const entry: Record<string, unknown> = {
-    reviewId: current.id,
-    ...args,
-    state: "active",
-    startedAt: ts?.started ?? new Date().toISOString(),
-    endedAt: null,
-    observed: null,
-    mediaStartedMs: null,
-    mediaSessionId: null,
-    status: null,
-  };
-  await db
-    .update(candidateReview)
-    .set({ scenarios: [...scenarios, entry] })
-    .where(eq(candidateReview.id, current.id));
-}
-
 function extractScenarioMediaWindow(
-  evidence: Array<Record<string, unknown>>,
+  evidence: ReviewRowArray,
   scenarioID: string,
   kind: "app" | "source",
 ) {
   const positions = evidence.flatMap((item) => {
-    const context = item["context"];
+    const ctx = item["context"];
     if (
       kind !== "app" ||
       item["scenarioId"] !== scenarioID ||
       !actualAppObservation(item) ||
-      !context ||
-      typeof context !== "object"
+      !ctx ||
+      typeof ctx !== "object"
     ) {
       return [];
     }
-    const value = context as Record<string, unknown>;
-    return typeof value["recordingTimeMs"] === "number" &&
-      Number.isSafeInteger(value["recordingTimeMs"]) &&
-      value["recordingTimeMs"] >= 0 &&
-      typeof value["sessionId"] === "string"
-      ? [{ time: value["recordingTimeMs"], session: value["sessionId"] }]
+    const v = ctx as Record<string, unknown>;
+    return typeof v["recordingTimeMs"] === "number" &&
+      Number.isSafeInteger(v["recordingTimeMs"]) &&
+      v["recordingTimeMs"] >= 0 &&
+      typeof v["sessionId"] === "string"
+      ? [{ time: v["recordingTimeMs"], session: v["sessionId"] }]
       : [];
   });
   const mediaSession = positions.at(-1)?.session;
-  const times = positions.filter((item) => item.session === mediaSession).map((item) => item.time);
+  const times = positions.filter((p) => p.session === mediaSession).map((p) => p.time);
   return {
     mediaStartedMs: times.length ? Math.min(...times) : null,
     mediaSessionId: mediaSession ?? null,
   };
-}
-
-async function completeReviewScenarioIn(
-  sql: DatabaseTransaction,
-  current: ReviewScope,
-  decodedEvidence: Array<Record<string, unknown>>,
-  args: Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"],
-) {
-  const db = drizzleTransaction(sql);
-  const scenarios = await loadMutableReviewScenariosIn(db, current.id);
-  const index = scenarios.findIndex((item) => item["id"] === args.id);
-  const scenario = index === -1 ? undefined : scenarios[index];
-  if (!scenario || scenario["endedAt"] != null || scenario["state"] !== "active") {
-    throw new CommandError("conflict", "Case is not currently active");
-  }
-  const kind = (scenario["observationKind"] as "app" | "source" | undefined) ?? "app";
-  if (
-    args.status === "passed" &&
-    !(kind === "app"
-      ? decodedEvidence.some(actualAppObservation)
-      : decodedEvidence.some(isCandidateSourceObservation))
-  ) {
-    throw new CommandError(
-      "conflict",
-      kind === "app"
-        ? `App case ${args.id} needs an actual App observation before passing. Inspect the App; do not replay an unconfirmed mutation.`
-        : `Source case ${args.id} needs an immutable candidate source read or diff before passing.`,
-    );
-  }
-  const { mediaStartedMs, mediaSessionId } = extractScenarioMediaWindow(
-    decodedEvidence,
-    args.id,
-    kind,
-  );
-  const [ts] = await sql<{ ended: string }[]>`SELECT clock_timestamp()::text AS ended`;
-  const endedAt = ts?.ended ?? new Date().toISOString();
-  await db
-    .update(candidateReview)
-    .set({
-      scenarios: scenarios.map((item, position) =>
-        position === index
-          ? {
-              ...item,
-              state: "completed",
-              status: args.status,
-              endedAt,
-              observed: args.observed,
-              mediaStartedMs,
-              mediaSessionId,
-            }
-          : item,
-      ),
-    })
-    .where(eq(candidateReview.id, current.id));
-}
-
-async function assertImmutableResult(
-  db: ReturnType<typeof drizzleTransaction>,
-  id: string,
-  value: unknown,
-  message: string,
-) {
-  const [same] = await db
-    .select({ id: candidateReview.id })
-    .from(candidateReview)
-    .where(
-      and(
-        eq(candidateReview.id, id),
-        query`${candidateReview.result}=${JSON.stringify(value)}::jsonb`,
-      ),
-    );
-  if (!same) throw new CommandError("conflict", message);
 }
 
 function computeReviewUiRequired(
@@ -242,8 +94,8 @@ function computeReviewUiRequired(
   before: Inventory,
   candidate: Inventory,
 ): boolean {
-  const oldFiles = new Map(before.map((file) => [file.path, file.sha]));
-  const newFiles = new Map(candidate.map((file) => [file.path, file.sha]));
+  const oldFiles = new Map(before.map((f) => [f.path, f.sha]));
+  const newFiles = new Map(candidate.map((f) => [f.path, f.sha]));
   return (
     scope.focusNeedsApp ||
     reviewNeedsBrowser(
@@ -254,24 +106,8 @@ function computeReviewUiRequired(
   );
 }
 
-function appendReviewEvidence(
-  currentEvidence: Array<Record<string, unknown>>,
-  observation: Record<string, unknown>,
-  scenarioId: string | null,
-): Array<Record<string, unknown>> | null {
-  if (currentEvidence.some((item) => item["id"] === observation["id"])) return null;
-  if (currentEvidence.length >= 256) {
-    throw new CommandError("conflict", "Review evidence limit reached");
-  }
-  const attributed = {
-    ...observation,
-    ...(scenarioId ? { scenarioId } : {}),
-  };
-  return [...currentEvidence, attributed];
-}
-
 function validatePrimaryReviewEvidence(
-  decodedEvidence: Array<Record<string, unknown>>,
+  decodedEvidence: ReviewRowArray,
   result: CandidateReviewResult,
   uiRequired: boolean,
 ) {
@@ -291,34 +127,6 @@ function validatePrimaryReviewEvidence(
   }
 }
 
-async function settlePrimaryReviewIn(
-  sql: DatabaseTransaction,
-  current: ReviewScope,
-  decodedEvidence: Array<Record<string, unknown>>,
-  result: CandidateReviewResult,
-  uiRequired: boolean,
-  storedEvidence?: Array<Record<string, unknown>>,
-) {
-  const db = drizzleTransaction(sql);
-  if (current.result) {
-    if (JSON.stringify(current.result) !== JSON.stringify(result)) {
-      // PostgreSQL jsonb changes key order, so compare in SQL instead.
-      await assertImmutableResult(db, current.id, result, "The immutable review report changed");
-    }
-    return;
-  }
-  validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
-  const [saved] = await db
-    .update(candidateReview)
-    .set({
-      result,
-      ...(storedEvidence !== undefined ? { evidence: storedEvidence } : {}),
-    })
-    .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
-    .returning({ changeId: candidateReview.changeId });
-  if (saved) await notifyChangeById(db, saved.changeId);
-}
-
 export function createCandidateReviewController(
   database: Database,
   forgeOverride?: ReviewForgeClient,
@@ -328,19 +136,14 @@ export function createCandidateReviewController(
   const forge = forgeOverride ?? createEnvForgeClient(binding);
   const sourceReader = createReviewSourceReader(forge, binding, createBoundedReviewCache());
 
-  // Exact immutable source only. No checkout file service, shell, test execution,
-  // writes, ambient credentials or Project-chosen MCP tools are exposed here.
   async function scopeIn(sql: DatabaseTransaction, turnID: string): Promise<ReviewScope> {
     const [row] = await sql<ReviewScope[]>`
       SELECT review.id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
         review.base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.result,review.evidence,
-        attempt.id AS "attemptID",
-        focus.commit_sha AS "previousSHA",
+        attempt.id AS "attemptID", focus.commit_sha AS "previousSHA",
         (COALESCE(focus.result->>'ui'='unverified',false) OR EXISTS(
-          SELECT 1
-          FROM LATERAL jsonb_array_elements(COALESCE(focus.scenarios, '[]'::jsonb)) AS scenario
-          WHERE scenario->>'observationKind'='app'
-            AND scenario->>'status' IN ('failed','unverified')
+          SELECT 1 FROM LATERAL jsonb_array_elements(COALESCE(focus.scenarios, '[]'::jsonb)) AS scenario
+          WHERE scenario->>'observationKind'='app' AND scenario->>'status' IN ('failed','unverified')
         )) AS "focusNeedsApp",
         jsonb_array_length(revision.canonical_content::jsonb->'acceptanceCriteria') AS criteria
       FROM kabiro.candidate_review review
@@ -368,51 +171,171 @@ export function createCandidateReviewController(
     ownerToken: string,
     use: (sql: DatabaseTransaction, scope: ReviewScope) => Promise<T>,
   ) {
-    let result: T | undefined;
+    let result!: T;
     const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
       result = await use(sql, await scopeIn(sql, turnID));
     });
     if (!allowed) {
       throw new CommandError("conflict", "Independent review no longer owns this candidate");
     }
-    return result as T;
+    return result;
   }
 
   async function record(turnID: string, ownerToken: string, observation: Record<string, unknown>) {
-    // Keep review evidence durable inline in PostgreSQL JSONB during the active
-    // turn (0 S3 uploads per tool call, survives restart/recovery, no lost updates),
-    // and compact/offload to S3 once inside review_report.
     await authorized(turnID, ownerToken, async (sql, scope) => {
       if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
       const db = drizzleTransaction(sql);
-      const scenario = await readActiveReviewScenarioIn(db, scope.id);
-      const currentEvidence = Array.isArray(scope.evidence)
-        ? (scope.evidence as Array<Record<string, unknown>>)
-        : [];
-      const nextEvidence = appendReviewEvidence(currentEvidence, observation, scenario?.id ?? null);
-      if (nextEvidence) {
-        await db
-          .update(candidateReview)
-          .set({ evidence: nextEvidence })
-          .where(eq(candidateReview.id, scope.id));
-      }
+      const [reviewRow] = await db
+        .select({ scenarios: candidateReview.scenarios })
+        .from(candidateReview)
+        .where(eq(candidateReview.id, scope.id));
+      const active = (Array.isArray(reviewRow?.scenarios) ? reviewRow.scenarios : []).find(
+        (item) => item["endedAt"] == null,
+      );
+      const current = Array.isArray(scope.evidence) ? (scope.evidence as ReviewRowArray) : [];
+      if (current.some((item) => item["id"] === observation["id"])) return;
+      if (current.length >= 256)
+        throw new CommandError("conflict", "Review evidence limit reached");
+      await db
+        .update(candidateReview)
+        .set({
+          evidence: [
+            ...current,
+            { ...observation, ...(active ? { scenarioId: String(active["id"]) } : {}) },
+          ],
+        })
+        .where(eq(candidateReview.id, scope.id));
     });
   }
 
-  async function completeScenarioResult(
+  async function mutateScenario(
     turnID: string,
     ownerToken: string,
-    args: Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"],
+    call: Extract<ReviewCall, { name: "review_scenario" | "review_scenario_result" }>,
   ) {
     await authorized(turnID, ownerToken, async (sql, current) => {
-      if (current.result) {
-        throw new CommandError("conflict", "Review report is already recorded");
-      }
-      const inlineEvidence = Array.isArray(current.evidence)
-        ? (current.evidence as Array<Record<string, unknown>>)
-        : [];
-      await completeReviewScenarioIn(sql, current, inlineEvidence, args);
+      if (current.result) throw new CommandError("conflict", "Review report is already recorded");
+      const db = drizzleTransaction(sql);
+      const scenarios = await loadMutableReviewScenariosIn(db, current.id);
+      const [ts] = await sql<{ now: string }[]>`SELECT clock_timestamp()::text AS now`;
+      const now = ts?.now ?? new Date().toISOString();
+      const next =
+        call.name === "review_scenario"
+          ? startScenarioEntry(scenarios, current, call.arguments, now)
+          : completeScenarioEntry(scenarios, current, call.arguments, now);
+      await db
+        .update(candidateReview)
+        .set({ scenarios: next })
+        .where(eq(candidateReview.id, current.id));
     });
+  }
+
+  function startScenarioEntry(
+    scenarios: ReviewRowArray,
+    current: ReviewScope,
+    args: Extract<ReviewCall, { name: "review_scenario" }>["arguments"],
+    now: string,
+  ): ReviewRowArray {
+    if (
+      scenarios.some((item) => item["endedAt"] == null) ||
+      scenarios.length >= 64 ||
+      args.criterion > current.criteria
+    ) {
+      throw new CommandError(
+        "conflict",
+        "Finish the current case; use an approved criterion and at most 64 cases",
+      );
+    }
+    if (scenarios.some((item) => item["id"] === args.id)) {
+      throw new CommandError("conflict", "Case ID is already used in this review");
+    }
+    return [
+      ...scenarios,
+      {
+        reviewId: current.id,
+        ...args,
+        state: "active",
+        startedAt: now,
+        endedAt: null,
+        observed: null,
+        mediaStartedMs: null,
+        mediaSessionId: null,
+        status: null,
+      },
+    ];
+  }
+
+  function completeScenarioEntry(
+    scenarios: ReviewRowArray,
+    current: ReviewScope,
+    args: Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"],
+    now: string,
+  ): ReviewRowArray {
+    const index = scenarios.findIndex((item) => item["id"] === args.id);
+    const scenario = index === -1 ? undefined : scenarios[index];
+    if (!scenario || scenario["endedAt"] != null || scenario["state"] !== "active") {
+      throw new CommandError("conflict", "Case is not currently active");
+    }
+    const kind = (scenario["observationKind"] as "app" | "source" | undefined) ?? "app";
+    const evidence = Array.isArray(current.evidence) ? (current.evidence as ReviewRowArray) : [];
+    const hasEvidence =
+      kind === "app"
+        ? evidence.some(actualAppObservation)
+        : evidence.some(isCandidateSourceObservation);
+    if (args.status === "passed" && !hasEvidence) {
+      throw new CommandError(
+        "conflict",
+        kind === "app"
+          ? `App case ${args.id} needs an actual App observation before passing. Inspect the App; do not replay an unconfirmed mutation.`
+          : `Source case ${args.id} needs an immutable candidate source read or diff before passing.`,
+      );
+    }
+    const window = extractScenarioMediaWindow(evidence, args.id, kind);
+    return scenarios.map((item, pos) =>
+      pos === index
+        ? {
+            ...item,
+            state: "completed",
+            status: args.status,
+            endedAt: now,
+            observed: args.observed,
+            ...window,
+          }
+        : item,
+    );
+  }
+
+  async function savePrimaryReportIn(
+    sql: DatabaseTransaction,
+    current: ReviewScope,
+    decodedEvidence: ReviewRowArray,
+    result: CandidateReviewResult,
+    uiRequired: boolean,
+    storedEvidence: ReviewRowArray | undefined,
+  ) {
+    const db = drizzleTransaction(sql);
+    if (current.result) {
+      if (JSON.stringify(current.result) !== JSON.stringify(result)) {
+        const [same] = await db
+          .select({ id: candidateReview.id })
+          .from(candidateReview)
+          .where(
+            and(
+              eq(candidateReview.id, current.id),
+              query`${candidateReview.result}=${JSON.stringify(result)}::jsonb`,
+            ),
+          );
+        if (!same) throw new CommandError("conflict", "The immutable review report changed");
+      }
+      return;
+    }
+    validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
+    const [saved] = await db
+      .update(candidateReview)
+      .set({ result, ...(storedEvidence !== undefined ? { evidence: storedEvidence } : {}) })
+      .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
+      .returning({ changeId: candidateReview.changeId });
+    if (saved) await notifyChangeById(db, saved.changeId);
   }
 
   async function submitReviewReport(
@@ -438,20 +361,19 @@ export function createCandidateReviewController(
     let expectedRaw = scope.evidence;
     let expectedSerialized = JSON.stringify(expectedRaw);
     for (let attempt = 0; attempt < 4; attempt++) {
-      const decodedEvidence = await readCandidateReviewEvidence(expectedRaw);
-      if (!scope.result) {
-        validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
-      }
+      const decoded = expectedRaw == null ? [] : await readJsonBlob<unknown>(expectedRaw);
+      const decodedEvidence = Array.isArray(decoded) ? (decoded as ReviewRowArray) : [];
+      if (!scope.result) validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
       const storedEvidence =
         !scope.result && objectStorageConfigured() && Array.isArray(expectedRaw)
-          ? await storeCandidateReviewEvidence(decodedEvidence)
+          ? ((await storeJsonBlob("review-evidence", decodedEvidence)) as unknown as ReviewRowArray)
           : undefined;
       const outcome = await authorized(turnID, ownerToken, async (sql, current) => {
         const currentSerialized = JSON.stringify(current.evidence);
         if (currentSerialized !== expectedSerialized) {
           return { retry: true as const, raw: current.evidence, serialized: currentSerialized };
         }
-        await settlePrimaryReviewIn(
+        await savePrimaryReportIn(
           sql,
           current,
           decodedEvidence,
@@ -495,8 +417,9 @@ export function createCandidateReviewController(
         );
       }
       const image = result.content.find((part) => part.type === "image");
+      const evidenceId = `browser:${typeof requestID}:${requestID}`;
       await record(turnID, ownerToken, {
-        id: `browser:${typeof requestID}:${requestID}`,
+        id: evidenceId,
         kind: "browser",
         call: call.name,
         context,
@@ -508,7 +431,7 @@ export function createCandidateReviewController(
             }
           : {}),
       });
-      const reference = `\nReview evidence ID: browser:${typeof requestID}:${requestID}`;
+      const reference = `\nReview evidence ID: ${evidenceId}`;
       const text = result.content.find((part) => part.type === "text");
       if (text?.type === "text") {
         text.text = text.text.slice(0, 32_768 - reference.length) + reference;
@@ -525,15 +448,7 @@ export function createCandidateReviewController(
     ): Promise<BuildBrowserResult> {
       const call = candidateReviewCallInput.parse(raw);
       if (call.name === "review_scenario" || call.name === "review_scenario_result") {
-        if (call.name === "review_scenario") {
-          await authorized(turnID, ownerToken, async (sql, current) => {
-            if (current.result)
-              throw new CommandError("conflict", "Review report is already recorded");
-            await startReviewScenarioIn(sql, current, call.arguments);
-          });
-        } else {
-          await completeScenarioResult(turnID, ownerToken, call.arguments);
-        }
+        await mutateScenario(turnID, ownerToken, call);
         return formatReviewTextResult(
           "Case recorded. Continue with the actual observations; do not replay App actions.",
         );
@@ -555,13 +470,10 @@ export function createCandidateReviewController(
         inventory,
         sourceReader,
       );
-      await record(turnID, ownerToken, {
-        ...observation,
-        id: `source:${typeof requestID}:${requestID}`,
-        commit: scope.commitSHA,
-      });
+      const evidenceId = `source:${typeof requestID}:${requestID}`;
+      await record(turnID, ownerToken, { ...observation, id: evidenceId, commit: scope.commitSHA });
       return formatReviewTextResult({
-        evidenceId: `source:${typeof requestID}:${requestID}`,
+        evidenceId,
         ...(typeof output === "object" && output ? output : { text: output }),
       });
     },

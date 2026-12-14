@@ -1,9 +1,6 @@
-import type { ServerFunctionsSend } from "@solidjs/web/server-functions/client";
+type ServerFunctionsSend = (address: string, init: RequestInit) => Response | Promise<Response>;
 
-// Reads are named where they are declared (`registerSharedReads`). Identical
-// reads that overlap in flight share one request; nothing is kept after the
-// response arrives. Any other call, a write or an unregistered function,
-// invalidates in-flight reads, and so does an SSE invalidation event.
+// Overlapping registered reads share one in-flight request; writes and SSE invalidations clear it.
 const readIDs = new Set<string>();
 
 export function registerSharedReads(...reads: unknown[]) {
@@ -37,15 +34,12 @@ export function createSharedReadTransport(options: {
   const inflight = new Map<string, SharedRead>();
   const send: ServerFunctionsSend = (address, init) =>
     options.send ? options.send(address, init) : fetch(address, init);
-
-  function invalidate() {
-    inflight.clear();
-  }
+  const invalidate = () => inflight.clear();
 
   function share(address: string, init: RequestInit & { body: string }) {
     const key = `${address}\n${init.body}`;
-    let shared = inflight.get(key);
-    if (!shared) {
+    let entry = inflight.get(key);
+    if (!entry) {
       const controller = new AbortController();
       const created: SharedRead = {
         controller,
@@ -59,46 +53,38 @@ export function createSharedReadTransport(options: {
       };
       created.response.then(done, done);
       inflight.set(key, created);
-      shared = created;
+      entry = created;
     }
-    const entry = shared;
     entry.consumers++;
     const caller = init.signal ?? undefined;
     return new Promise<Response>((resolve, reject) => {
       let finished = false;
-      const onAbort = () => {
+      const settle = (fn: () => void) => {
         if (finished) return;
         finished = true;
-        entry.consumers--;
-        if (entry.consumers === 0 && !entry.settled) {
-          if (inflight.get(key) === entry) inflight.delete(key);
-          entry.controller.abort();
-        }
-        reject(caller?.reason ?? new DOMException("This operation was aborted", "AbortError"));
+        caller?.removeEventListener("abort", onAbort);
+        fn();
       };
+      const onAbort = () =>
+        settle(() => {
+          entry.consumers--;
+          if (entry.consumers === 0 && !entry.settled) {
+            if (inflight.get(key) === entry) inflight.delete(key);
+            entry.controller.abort();
+          }
+          reject(caller?.reason ?? new DOMException("This operation was aborted", "AbortError"));
+        });
       if (caller?.aborted) return onAbort();
       caller?.addEventListener("abort", onAbort, { once: true });
       entry.response.then(
-        // The original body stays unread so every consumer reads its own copy.
-        (response) => {
-          if (finished) return;
-          finished = true;
-          caller?.removeEventListener("abort", onAbort);
-          resolve(response.clone());
-        },
-        (cause) => {
-          if (finished) return;
-          finished = true;
-          caller?.removeEventListener("abort", onAbort);
-          reject(cause);
-        },
+        (response) => settle(() => resolve(response.clone())),
+        (cause) => settle(() => reject(cause)),
       );
     });
   }
 
   const transport: ServerFunctionsSend = (address, init) => {
-    const id = addressFunctionID(address);
-    if (!options.isRead(id)) {
+    if (!options.isRead(addressFunctionID(address))) {
       invalidate();
       const sent = Promise.resolve(send(address, init));
       sent.then(invalidate, invalidate);
@@ -113,12 +99,8 @@ export function createSharedReadTransport(options: {
 }
 
 const shared = createSharedReadTransport({ isRead: (id) => readIDs.has(id) });
-
 export const sharedReadFetch = shared.fetch;
 
-// An SSE invalidation means an older in-flight answer may predate the change.
-// Observers reacting to one cause (the same event or version) invalidate once, so the
-// reads they start afterwards still share.
 let lastCause: unknown;
 export function invalidateSharedReads(cause?: unknown) {
   if (cause !== undefined && cause === lastCause) return;

@@ -9,11 +9,10 @@ import type { UserProfileSnapshot } from "../../platform/access/profile-settings
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
-import type { KabiroDesktopProps } from "./contracts";
 import type { DesktopSpaceKind, SplitPaneSlot } from "./desktop-space-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopCommands } from "./kabiro-workspace-commands";
-import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
+import type { DesktopControllers, DesktopCore, KabiroDesktopProps } from "./kabiro-workspace-state";
 import type { OpenTicketPill } from "./top-dock";
 
 export type { ComposerRequest } from "./kabiro-workspace-commands";

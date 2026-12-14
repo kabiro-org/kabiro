@@ -17,12 +17,64 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-const maxBrowserRequestBytes = 1 << 20
+const (
+	maxBrowserRequestBytes = 1 << 20
+	browserMaxApps         = 8
+	browserRoutesPerApp    = 2
+)
 
 var (
 	errBrowserTargetDenied   = errors.New("browser target is not a declared App")
 	errBrowserAuthorityEnded = errors.New("browser execution authority ended")
 )
+
+// Cold App pages and their assets may take longer to produce headers. Only
+// GET/HEAD use that allowance; writes retain their original header deadline.
+type browserHTTPTransport struct {
+	ordinary *http.Transport
+	read     *http.Transport
+}
+
+func newBrowserHTTPTransport(ordinary *http.Transport, readDeadline time.Duration) *browserHTTPTransport {
+	read := ordinary.Clone()
+	read.ResponseHeaderTimeout = readDeadline
+	return &browserHTTPTransport{ordinary: ordinary, read: read}
+}
+
+func (transport *browserHTTPTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Method == http.MethodGet || request.Method == http.MethodHead {
+		return transport.read.RoundTrip(request)
+	}
+	return transport.ordinary.RoundTrip(request)
+}
+
+func (transport *browserHTTPTransport) CloseIdleConnections() {
+	transport.ordinary.CloseIdleConnections()
+	transport.read.CloseIdleConnections()
+}
+
+// Chrome's loopback HTTP proxy has one fixed Unix connection to the gateway's
+// App proxy. It cannot dial any TCP destination outside the gateway.
+func newBrowserLoopbackBridge(socket string) (*httputil.ReverseProxy, *browserHTTPTransport) {
+	transport := newBrowserHTTPTransport(&http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) {
+			return &url.URL{Scheme: "http", Host: "kabiro-browser-unix.invalid"}, nil
+		},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
+		},
+		ResponseHeaderTimeout: 6 * time.Second,
+		IdleConnTimeout:       15 * time.Second,
+		MaxIdleConns:          8,
+	}, 21*time.Second)
+	return &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite:   func(*httputil.ProxyRequest) {},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "browser App connection unavailable", http.StatusServiceUnavailable)
+		},
+	}, transport
+}
 
 type browserAppRoute struct {
 	app    string
@@ -31,15 +83,6 @@ type browserAppRoute struct {
 	dial   url.URL
 }
 
-// The browser worker has no outbound egress outside loopback. Its only App
-// connection is a Unix socket to the gateway proxy inside the isolated Actor.
-// Never dial a hostname or destination supplied by a page or an agent.
-const (
-	browserMaxApps = 8
-	// Each App is routed by its declared kabiro.invalid origin and its target origin.
-	browserRoutesPerApp = 2
-)
-
 type browserAppProxy struct {
 	authority    context.Context
 	routes       map[string]browserAppRoute
@@ -47,32 +90,24 @@ type browserAppProxy struct {
 	observations browserHTTPHistory
 }
 
-// newBrowserAppProxy validates declared local App channels and routes allowed
-// origins through transport. When transport is nil, a loopback HTTP transport
-// with bounded read/write header deadlines is constructed.
 func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, transport http.RoundTripper) (*browserAppProxy, error) {
 	if transport == nil {
 		transport = newBrowserHTTPTransport(&http.Transport{
-			Proxy:                 nil,
 			DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
 			ResponseHeaderTimeout: 5 * time.Second,
 			IdleConnTimeout:       15 * time.Second,
 			MaxIdleConns:          8,
 		}, 20*time.Second)
 	}
-	proxy := &browserAppProxy{
-		authority: authority,
-		routes:    make(map[string]browserAppRoute),
-		transport: transport,
-	}
-	for _, channel := range channels {
-		if channel.Kind != "app" {
+	proxy := &browserAppProxy{authority: authority, routes: make(map[string]browserAppRoute), transport: transport}
+	for _, ch := range channels {
+		if ch.Kind != "app" {
 			continue
 		}
-		if !protocol.ChannelPattern.MatchString(channel.Name) || protocol.ValidateTarget(channel.Target) != nil {
+		if !protocol.ChannelPattern.MatchString(ch.Name) || protocol.ValidateTarget(ch.Target) != nil {
 			return nil, errors.New("browser channel must be a declared local App")
 		}
-		target, err := url.Parse(channel.Target)
+		target, err := url.Parse(ch.Target)
 		if err != nil {
 			return nil, errors.New("invalid declared App destination")
 		}
@@ -80,8 +115,8 @@ func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, 
 		if err != nil || port < 1 || port > 65535 {
 			return nil, errors.New("invalid declared App port")
 		}
-		origin := "http://" + channel.Name + ".kabiro.invalid"
-		route := browserAppRoute{app: channel.Name, origin: origin, target: *target, dial: *target}
+		origin := "http://" + ch.Name + ".kabiro.invalid"
+		route := browserAppRoute{app: ch.Name, origin: origin, target: *target, dial: *target}
 		route.dial.Host = net.JoinHostPort("127.0.0.1", target.Port())
 		for _, key := range []string{origin, browserOrigin(target)} {
 			if _, exists := proxy.routes[key]; exists {
@@ -130,10 +165,8 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, request *http.Req
 			originalBody.Close()
 		}
 	})
-	defer stop()
-	defer cancel()
-	// Buffer only this bounded request. Reject oversized bodies before any App
-	// receives a partial write, including chunked requests with no Content-Length.
+	defer func() { stop(); cancel() }()
+	// Buffer only this bounded request; reject oversized bodies before forwarding.
 	if request.Body != nil {
 		body, err := io.ReadAll(io.LimitReader(request.Body, maxBrowserRequestBytes+1))
 		request.Body.Close()
@@ -154,20 +187,18 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, request *http.Req
 	}
 	request = request.WithContext(ctx)
 	original := *request.URL
-	forward := httputil.ReverseProxy{
+	(&httputil.ReverseProxy{
 		Transport: proxy.transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(&route.dial)
 			r.Out.Host = route.target.Host
 			r.Out.Header.Del("Proxy-Authorization")
 			r.Out.Header.Del("Proxy-Connection")
-			origin, err := url.Parse(r.In.Header.Get("Origin"))
-			if err == nil {
+			if origin, err := url.Parse(r.In.Header.Get("Origin")); err == nil {
 				if originRoute, ok := proxy.route(origin); ok {
 					r.Out.Header.Set("Origin", browserOrigin(&originRoute.target))
 				}
 			}
-			// Do not call SetXForwarded or propagate untrusted forwarding headers.
 		},
 		ModifyResponse: func(response *http.Response) error {
 			if proxy.authority.Err() != nil {
@@ -175,28 +206,24 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, request *http.Req
 			}
 			appAllowOrigin := response.Header.Get("Access-Control-Allow-Origin")
 			appOriginHeaders := len(response.Header.Values("Access-Control-Allow-Origin"))
-			if originalOrigin := request.Header.Get("Origin"); originalOrigin != "" &&
-				response.Header.Get("Access-Control-Allow-Origin") == response.Request.Header.Get("Origin") {
-				response.Header.Set("Access-Control-Allow-Origin", originalOrigin)
+			if orig := request.Header.Get("Origin"); orig != "" &&
+				appAllowOrigin == response.Request.Header.Get("Origin") {
+				response.Header.Set("Access-Control-Allow-Origin", orig)
 			}
-			location := response.Header.Get("Location")
-			if location == "" || response.StatusCode < 300 || response.StatusCode >= 400 {
-				proxy.observeHTTP(route, request, response, appAllowOrigin, appOriginHeaders)
-				return nil
+			if loc := response.Header.Get("Location"); loc != "" && response.StatusCode >= 300 && response.StatusCode < 400 {
+				redirect, err := url.Parse(loc)
+				if err != nil {
+					return errBrowserTargetDenied
+				}
+				redirect = original.ResolveReference(redirect)
+				redirectRoute, ok := proxy.route(redirect)
+				if !ok {
+					return errBrowserTargetDenied
+				}
+				canonical, _ := url.Parse(redirectRoute.origin)
+				redirect.Host = canonical.Host
+				response.Header.Set("Location", redirect.String())
 			}
-			redirect, err := url.Parse(location)
-			if err != nil {
-				return errBrowserTargetDenied
-			}
-			redirect = original.ResolveReference(redirect)
-			redirectRoute, ok := proxy.route(redirect)
-			if !ok {
-				return errBrowserTargetDenied
-			}
-			// Keep redirects on the declared App identity, never a loopback or internal host.
-			canonical, _ := url.Parse(redirectRoute.origin)
-			redirect.Host = canonical.Host
-			response.Header.Set("Location", redirect.String())
 			proxy.observeHTTP(route, request, response, appAllowOrigin, appOriginHeaders)
 			return nil
 		},
@@ -210,8 +237,7 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, request *http.Req
 				http.Error(w, "declared App unavailable", http.StatusServiceUnavailable)
 			}
 		},
-	}
-	forward.ServeHTTP(w, request)
+	}).ServeHTTP(w, request)
 }
 
 func (proxy *browserAppProxy) close() {

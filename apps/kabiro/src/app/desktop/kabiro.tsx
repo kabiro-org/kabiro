@@ -15,7 +15,6 @@ import { PlanningProvider, usePlanning } from "../realtime/planning-state";
 import { KabiroReadProvider } from "../realtime/reads";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
-import type { KabiroDesktopProps } from "./contracts";
 import { createConversationState } from "./conversation-state";
 import { createKabiroAgentState } from "./kabiro-agent-state";
 import {
@@ -35,6 +34,7 @@ import {
   createKabiroWorkspaceControllers,
   createKabiroWorkspaceSignals,
   type DesktopCore,
+  type KabiroDesktopProps,
 } from "./kabiro-workspace-state";
 
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {

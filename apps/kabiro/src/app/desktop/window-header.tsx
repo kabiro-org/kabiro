@@ -1,11 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type {
   PersonalCodingSessionSummary,
   PersonalCodingSpace,
 } from "../../coding/workspace/contracts";
 import { t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
@@ -111,10 +110,13 @@ const NARROW_TAB_CLASS =
 export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
   let container: HTMLDivElement | undefined;
   const [ratios, setRatios] = createSignal<Record<string, number>>({});
-  const [dragging, setDragging] = createSignal(false);
   let pendingResize: { pointerId: number; downX: number } | undefined;
-
   const key = () => props.ratioKey ?? "default";
+  const desktopSplit = createMemo(() => Boolean(props.split && !props.narrow));
+  const [dragging, setDragging] = createSignal(() => {
+    desktopSplit();
+    return false;
+  });
   const currentRatio = () => ratios()[key()] ?? props.defaultRatio;
   const setRatio = (next: number) =>
     setRatios((prev) => ({
@@ -127,24 +129,18 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
       ),
     }));
 
-  createChangeEffect(
-    () => [props.split, props.narrow] as const,
-    ([split, narrow]) => {
-      if (!split || narrow) {
-        pendingResize = undefined;
-        setDragging(false);
-      }
-    },
-  );
-
   const onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0 || !props.split || props.narrow) return;
+    if (event.button !== 0 || !desktopSplit()) return;
     event.preventDefault();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     pendingResize = { pointerId: event.pointerId, downX: event.clientX };
   };
 
   const onPointerMove = (event: PointerEvent) => {
+    if (!desktopSplit()) {
+      pendingResize = undefined;
+      return;
+    }
     if (!dragging()) {
       if (
         !pendingResize ||
@@ -188,8 +184,6 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
     event.preventDefault();
     setRatio(next);
   };
-
-  const desktopSplit = () => props.split && !props.narrow;
 
   return (
     <div

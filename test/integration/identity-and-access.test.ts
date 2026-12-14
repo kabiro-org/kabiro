@@ -9,7 +9,12 @@ import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/
 import { createMembershipCommands } from "../../apps/kabiro/src/platform/access/service";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  seedDeveloper,
+  seedProjectGraph,
+  seedUser,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
@@ -314,15 +319,14 @@ test("personal App previews stay private until shared and current Project develo
       projectName: "Preview",
       membership: { role: "developer", manageProject: false },
     });
-    const [contributor, stranger, collaborator] = [
-      crypto.randomUUID(),
-      crypto.randomUUID(),
-      crypto.randomUUID(),
-    ];
-    for (const id of [contributor, stranger, collaborator])
-      await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Preview member',${`${id}@kabiro.local`})`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${project},${contributor},'product-contributor',${owner}),(${project},${collaborator},'developer',${owner})`;
+    const contributor = await seedDeveloper(database.client, project, owner, {
+      name: "Preview member",
+      role: "product-contributor",
+    });
+    const collaborator = await seedDeveloper(database.client, project, owner, {
+      name: "Preview member",
+    });
+    const stranger = await seedUser(database.client, { name: "Preview member" });
 
     const workspace = personalWorkspaceIdentity(project, owner).workspaceID;
     await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)

@@ -118,6 +118,26 @@ export type ProjectAgentsContext = {
   executeWorkspaceAgent: ReturnType<typeof createWorkspaceAgentExecutor> | undefined;
 };
 
+export async function invalidateAgentScopes(db: DrizzleDB, projectId: string): Promise<void> {
+  await notifyInvalidation(db, [
+    { projectId, scope: "agents" },
+    { projectId, scope: "system" },
+  ]);
+}
+
+export function emptyRepoInfo(repoTargetFolders: string[] = []) {
+  return {
+    mastraRoots: [] as string[],
+    repoTargetFolders,
+    installedMastraPackages: [] as string[],
+    repoAgents: [] as RepoAgentSummary[],
+    repoWorkflows: [] as import("#domain/project-agents").RepoWorkflowSummary[],
+    repoTools: [] as import("#domain/project-agents").RepoToolSummary[],
+    repoProcessors: [] as import("#domain/project-agents").RepoProcessorSummary[],
+    repoScorers: [] as import("#domain/project-agents").RepoScorerSummary[],
+  };
+}
+
 export function toAgentView(row: AgentRow): ProjectAgentView {
   const { createdBy: _, ...rest } = row;
   return {

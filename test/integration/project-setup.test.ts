@@ -17,7 +17,10 @@ import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readi
 import { createSetupService } from "../../apps/kabiro/src/platform/setup/service";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import {
+  seedDeveloper,
+  seedMember,
   seedProjectGraph,
+  seedUser,
   type TestDb,
   type TestHost,
   uid,
@@ -43,9 +46,12 @@ async function seedUsers(
   adminIds: readonly string[] = [],
 ) {
   for (const id of ids)
-    await db.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned user',${`${id}@${domain}`})`;
-  for (const id of adminIds)
-    await db.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${id}`;
+    await seedUser(db.client, {
+      id,
+      name: "Owned user",
+      email: `${id}@${domain}`,
+      admin: adminIds.includes(id),
+    });
 }
 
 async function withSetupDb<T>(
@@ -551,8 +557,12 @@ describe("project setup inspection", () => {
           projectName: "Setup proof",
           repositoryUrl: "https://forge.test/owned/inspect",
         });
-        await seedUsers(db, [contrib], "setup.test");
-        await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${contrib},'product-contributor',false,${mgr})`;
+        await seedDeveloper(db.client, pid, mgr, {
+          id: contrib,
+          name: "Owned user",
+          email: `${contrib}@setup.test`,
+          role: "product-contributor",
+        });
 
         await expect(ctrl.start(pid, contrib, uid())).rejects.toThrow("Manager");
         const initialID = uid();
@@ -754,7 +764,11 @@ describe("project setup readiness", () => {
         projectName: "Owned setup",
         repositoryUrl: "https://example.invalid/owned",
       });
-      await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${contrib},'product-contributor',false,${mgr})`;
+      await seedMember(db.client, pid, contrib, {
+        role: "product-contributor",
+        manageProject: false,
+        updatedBy: mgr,
+      });
 
       const envs = createEnvironmentController(
         db,

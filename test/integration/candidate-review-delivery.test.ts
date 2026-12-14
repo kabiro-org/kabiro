@@ -36,6 +36,8 @@ import {
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   type SqlExecutor,
+  seedChangePullRequest as seedPullRequestRow,
+  sha,
   type TestDb,
   uid,
   withOwnedResource,
@@ -44,11 +46,7 @@ import {
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { observe } from "../fixtures/pinned-opencode";
-import {
-  compiledKabiroEndpoint,
-  decodeKabiroResponse as decodeResponse,
-  kabiroFunctionRequest,
-} from "../fixtures/server-functions";
+import { createCompiledCaller } from "../fixtures/server-functions";
 import { verificationReceipt } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
 
@@ -71,7 +69,6 @@ type ReviewClientOpts = {
   forge?: ForgeClient | ((f: ReviewFixture) => ForgeClient);
 };
 
-const sha = (ch: string) => ch.repeat(40);
 const jsonText = (res: { content: Array<{ type: string; text?: string }> }) => {
   const part = res.content[0];
   if (part?.type !== "text" || typeof part.text !== "string") throw new Error("Missing text");
@@ -132,27 +129,7 @@ async function seedChangePullRequest(f: ReviewFixture, title: string, runningVer
   const sql = f.database.client;
   if (runningVerification)
     await sql`UPDATE kabiro.verification SET state='running',completed_at=NULL WHERE id=${f.verificationID}`;
-  const now = new Date().toISOString();
-  const pr = {
-    id: uid(),
-    state: "succeeded",
-    repositoryOwner: "owned",
-    repositoryName: "review",
-    baseBranch: "main",
-    commitSha: f.commit,
-    firstHeadSha: f.commit,
-    title,
-    body: "",
-    number: 1,
-    url: "https://forge.invalid/owned/review/pulls/1",
-    error: null,
-    createdAt: now,
-    updatedAt: now,
-    completedAt: now,
-  };
-  await sql`UPDATE kabiro.change
-    SET meta = meta || jsonb_build_object('pullRequest', ${JSON.stringify(pr)}::jsonb || jsonb_build_object('headBranch', branch_name, 'createdBy', created_by::text))
-    WHERE id=${f.changeID}`;
+  await seedPullRequestRow(sql, f.changeID, f.commit, { title });
 }
 
 async function seedNextCandidate(
@@ -262,9 +239,8 @@ async function setupDelivery() {
       },
     );
   };
-  const origin = "https://owned-candidate-delivery.test";
-  const endpoint = await compiledKabiroEndpoint({
-    origin,
+  const invoke = await createCompiledCaller({
+    origin: "https://owned-candidate-delivery.test",
     session: async (req) => ({ user: { id: req.headers.get("x-owned-actor") ?? f.userID } }),
     maintenance: async () => false,
     requireFresh: async () => {},
@@ -273,9 +249,7 @@ async function setupDelivery() {
     } as unknown as KabiroServices,
   });
   const native = async (name: string, args: unknown[], userID = f.userID) => {
-    const result = await decodeResponse<ServerResult<unknown>>(
-      await endpoint(await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": userID })),
-    );
+    const result = await invoke<ServerResult<unknown>>(name, args, { "x-owned-actor": userID });
     if (!result) throw new Error("Owned Delivery command returned no result");
     return serverCall(Promise.resolve(result));
   };

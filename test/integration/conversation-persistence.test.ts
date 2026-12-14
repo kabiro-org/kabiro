@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { createDatabase } from "#db/client";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
@@ -17,7 +16,15 @@ import {
   readConversation,
   readConversationEntries,
 } from "../../apps/kabiro/src/agents/conversations/store";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  approveTicketRequirement,
+  seedDeveloper,
+  seedProjectGraph,
+  sha,
+  uid,
+  withEnv,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 
 let server: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
@@ -49,18 +56,10 @@ async function withDatabase(
   if (!server) throw new Error("Owned PostgreSQL server is required");
   const { identity } = server;
   await withOwnedResource(
-    () => ownedTestDatabase(identity, crypto.randomUUID()),
+    () => ownedTestDatabase(identity, uid()),
     async (target) => {
-      const previousURL = process.env["DATABASE_URL"];
-      process.env["DATABASE_URL"] = target.url;
-      const database = createDatabase(3);
-      if (previousURL === undefined) delete process.env["DATABASE_URL"];
-      else process.env["DATABASE_URL"] = previousURL;
-      const [otherID, changeID, revisionID] = [
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-      ];
+      const database = await withEnv({ DATABASE_URL: target.url }, () => createDatabase(3));
+      const [otherID, changeID, revisionID] = [uid(), uid(), uid()];
       try {
         const seeded = await database.client.begin(async (tx) => {
           const graph = await seedProjectGraph(tx, {
@@ -69,18 +68,25 @@ async function withDatabase(
             membership: { role: "developer", manageProject: false },
             ticket: { title: "Conversation fixture" },
           });
-          await tx`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${otherID},'Conversation fixture',${`${otherID}@conversation.test`},true)`;
-          await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${graph.projectId},${otherID},'developer',${graph.userId})`;
+          await seedDeveloper(tx, graph.projectId, graph.userId, {
+            id: otherID,
+            name: "Conversation fixture",
+          });
           const content = canonicalRequirementContent({
             summary: "Conversation persistence",
             acceptanceCriteria: ["Retain exact history"],
             nonGoals: [],
           });
-          await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-            VALUES(${revisionID},${graph.ticketId ?? ""},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${graph.userId})`;
-          await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${graph.userId},requirement_approved_at=now() WHERE id=${graph.ticketId ?? ""}`;
+          await approveTicketRequirement(
+            tx,
+            graph.ticketId ?? "",
+            graph.userId,
+            content,
+            1,
+            revisionID,
+          );
           await tx`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
-            VALUES(${changeID},${graph.projectId},${graph.ticketId ?? ""},${revisionID},${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'starting',${graph.userId})`;
+            VALUES(${changeID},${graph.projectId},${graph.ticketId ?? ""},${revisionID},${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${sha("a")},'starting',${graph.userId})`;
           return graph;
         });
         const ticketID = seeded.ticketId ?? "";

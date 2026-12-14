@@ -2,10 +2,8 @@ package browser
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"image/jpeg"
 	"io"
 	"net/url"
 	"regexp"
@@ -35,54 +33,47 @@ type browserToolDispatch struct {
 	After     uint64
 }
 
-// This is Kabiro's tool allowlist, not an upstream MCP registry. Agents choose
-// an assigned App name and relative path, never an origin, port or filesystem.
 func resolveBrowserTool(channels []protocol.Channel, pageID int, call ToolCall) (browserToolDispatch, error) {
 	denied := errors.New("unsupported browser tool or arguments")
 	decode := func(value any) error {
 		if len(call.Arguments) > 8192 || !bytes.HasPrefix(bytes.TrimSpace(call.Arguments), []byte("{")) {
 			return denied
 		}
-		decoder := json.NewDecoder(bytes.NewReader(call.Arguments))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(value); err != nil {
-			return denied
-		}
-		if err := decoder.Decode(new(any)); err != io.EOF {
+		dec := json.NewDecoder(bytes.NewReader(call.Arguments))
+		dec.DisallowUnknownFields()
+		if dec.Decode(value) != nil || dec.Decode(new(any)) != io.EOF {
 			return denied
 		}
 		return nil
 	}
 	if call.Name == "browser_open" {
-		var arguments struct {
+		var a struct {
 			App  string `json:"app"`
 			Path string `json:"path"`
 		}
-		if decode(&arguments) != nil {
+		if decode(&a) != nil {
 			return browserToolDispatch{}, denied
 		}
-		if arguments.Path == "" {
-			arguments.Path = "/"
+		if a.Path == "" {
+			a.Path = "/"
 		}
-		if len(arguments.Path) > 2048 || !strings.HasPrefix(arguments.Path, "/") ||
-			strings.HasPrefix(arguments.Path, "//") || strings.ContainsAny(arguments.Path, "\\\r\n\x00") {
+		if len(a.Path) > 2048 || !strings.HasPrefix(a.Path, "/") ||
+			strings.HasPrefix(a.Path, "//") || strings.ContainsAny(a.Path, "\\\r\n\x00") {
 			return browserToolDispatch{}, denied
 		}
-		path, err := url.ParseRequestURI(arguments.Path)
-		if err != nil || path.IsAbs() || path.Host != "" {
+		if parsed, err := url.ParseRequestURI(a.Path); err != nil || parsed.IsAbs() || parsed.Host != "" {
 			return browserToolDispatch{}, denied
 		}
-		for _, channel := range channels {
-			if channel.Kind == "app" && channel.Name == arguments.App && protocol.ChannelPattern.MatchString(channel.Name) {
-				upstream := browserToolDispatch{
-					Name: "new_page", App: channel.Name,
-					Arguments: map[string]any{"url": "http://" + channel.Name + ".kabiro.invalid" + arguments.Path, "timeout": 10000},
+		for _, ch := range channels {
+			if ch.Kind == "app" && ch.Name == a.App && protocol.ChannelPattern.MatchString(ch.Name) {
+				d := browserToolDispatch{
+					Name: "new_page", App: ch.Name,
+					Arguments: map[string]any{"url": "http://" + ch.Name + ".kabiro.invalid" + a.Path, "timeout": 10000},
 				}
 				if pageID > 0 {
-					upstream.Name = "navigate_page"
-					upstream.Arguments["pageId"] = pageID
+					d.Name, d.Arguments["pageId"] = "navigate_page", pageID
 				}
-				return upstream, nil
+				return d, nil
 			}
 		}
 		return browserToolDispatch{}, errors.New("browser App is not declared in this Workspace")
@@ -90,106 +81,86 @@ func resolveBrowserTool(channels []protocol.Channel, pageID int, call ToolCall) 
 	if pageID <= 0 {
 		return browserToolDispatch{}, errors.New("open a declared App before inspecting it")
 	}
-	upstream := browserToolDispatch{Arguments: map[string]any{"pageId": pageID}}
+	d := browserToolDispatch{Arguments: map[string]any{"pageId": pageID}}
 	switch call.Name {
 	case "browser_http_observations":
-		var arguments struct {
+		var a struct {
 			After json.RawMessage `json:"after"`
 		}
-		if decode(&arguments) != nil {
+		if decode(&a) != nil {
 			return browserToolDispatch{}, denied
 		}
-		if len(arguments.After) > 0 {
-			if bytes.Equal(bytes.TrimSpace(arguments.After), []byte("null")) ||
-				json.Unmarshal(arguments.After, &upstream.After) != nil || upstream.After > maxBrowserObservationCursor {
-				return browserToolDispatch{}, denied
-			}
+		if len(a.After) > 0 && (bytes.Equal(bytes.TrimSpace(a.After), []byte("null")) ||
+			json.Unmarshal(a.After, &d.After) != nil || d.After > maxBrowserObservationCursor) {
+			return browserToolDispatch{}, denied
 		}
-		upstream.Name = "kabiro_http_observations"
+		d.Name = "kabiro_http_observations"
 	case "browser_snapshot", "browser_console", "browser_screenshot":
 		if decode(&struct{}{}) != nil {
 			return browserToolDispatch{}, denied
 		}
 		switch call.Name {
 		case "browser_snapshot":
-			upstream.Name = "take_snapshot"
-			upstream.Arguments["verbose"] = false
+			d.Name, d.Arguments["verbose"] = "take_snapshot", false
 		case "browser_console":
-			upstream.Name = "list_console_messages"
-			upstream.Arguments["pageSize"] = 20
-			upstream.Arguments["includePreservedMessages"] = false
-			upstream.Arguments["includeStackTraces"] = false
+			d.Name = "list_console_messages"
+			d.Arguments["pageSize"], d.Arguments["includePreservedMessages"], d.Arguments["includeStackTraces"] = 20, false, false
 		case "browser_screenshot":
-			upstream.Name = "take_screenshot"
-			upstream.Arguments["format"] = "jpeg"
-			upstream.Arguments["quality"] = 75
-			upstream.Arguments["fullPage"] = false
+			d.Name = "take_screenshot"
+			d.Arguments["format"], d.Arguments["quality"], d.Arguments["fullPage"] = "jpeg", 75, false
 		}
 	case "browser_click":
-		var arguments struct {
+		var a struct {
 			UID string `json:"uid"`
 		}
-		if decode(&arguments) != nil || !browserUIDPattern.MatchString(arguments.UID) {
+		if decode(&a) != nil || !browserUIDPattern.MatchString(a.UID) {
 			return browserToolDispatch{}, denied
 		}
-		upstream.Name = "click"
-		upstream.Arguments["uid"] = arguments.UID
-		upstream.Arguments["includeSnapshot"] = false
+		d.Name, d.Arguments["uid"], d.Arguments["includeSnapshot"] = "click", a.UID, false
 	case "browser_fill":
-		var arguments struct {
+		var a struct {
 			UID   string `json:"uid"`
 			Value string `json:"value"`
 		}
-		if decode(&arguments) != nil || !browserUIDPattern.MatchString(arguments.UID) ||
-			len(arguments.Value) > 4096 || strings.ContainsRune(arguments.Value, 0) {
+		if decode(&a) != nil || !browserUIDPattern.MatchString(a.UID) ||
+			len(a.Value) > 4096 || strings.ContainsRune(a.Value, 0) {
 			return browserToolDispatch{}, denied
 		}
-		upstream.Name = "fill"
-		upstream.Arguments["uid"] = arguments.UID
-		upstream.Arguments["value"] = arguments.Value
-		upstream.Arguments["includeSnapshot"] = false
+		d.Name, d.Arguments["uid"], d.Arguments["value"], d.Arguments["includeSnapshot"] = "fill", a.UID, a.Value, false
 	case "browser_wait":
-		var arguments struct {
+		var a struct {
 			Text string `json:"text"`
 		}
-		if decode(&arguments) != nil || len(arguments.Text) == 0 || len(arguments.Text) > 256 {
+		if decode(&a) != nil || len(a.Text) == 0 || len(a.Text) > 256 {
 			return browserToolDispatch{}, denied
 		}
-		upstream.Name = "wait_for"
-		upstream.Arguments["text"] = []string{arguments.Text}
-		upstream.Arguments["timeout"] = 5000
+		d.Name, d.Arguments["text"], d.Arguments["timeout"] = "wait_for", []string{a.Text}, 5000
 	case "browser_resize":
-		var arguments struct {
+		var a struct {
 			Width  int `json:"width"`
 			Height int `json:"height"`
 		}
-		if decode(&arguments) != nil || arguments.Width < 320 || arguments.Width > 1280 ||
-			arguments.Height < 240 || arguments.Height > 720 {
+		if decode(&a) != nil || a.Width < 320 || a.Width > 1280 || a.Height < 240 || a.Height > 720 {
 			return browserToolDispatch{}, denied
 		}
-		upstream.Name = "resize_page"
-		upstream.Arguments["width"] = arguments.Width
-		upstream.Arguments["height"] = arguments.Height
+		d.Name, d.Arguments["width"], d.Arguments["height"] = "resize_page", a.Width, a.Height
 	case "browser_press_key":
-		var arguments struct {
+		var a struct {
 			Key string `json:"key"`
 		}
-		if decode(&arguments) != nil {
+		if decode(&a) != nil {
 			return browserToolDispatch{}, denied
 		}
-		switch arguments.Key {
-		case "Tab", "Shift+Tab", "Enter", "Space", "Escape", "ArrowUp", "ArrowDown",
-			"ArrowLeft", "ArrowRight", "Home", "End":
+		switch a.Key {
+		case "Tab", "Shift+Tab", "Enter", "Space", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End":
 		default:
 			return browserToolDispatch{}, denied
 		}
-		upstream.Name = "press_key"
-		upstream.Arguments["key"] = arguments.Key
-		upstream.Arguments["includeSnapshot"] = false
+		d.Name, d.Arguments["key"], d.Arguments["includeSnapshot"] = "press_key", a.Key, false
 	default:
 		return browserToolDispatch{}, denied
 	}
-	return upstream, nil
+	return d, nil
 }
 
 type browserMCPContent struct {
@@ -203,8 +174,6 @@ type browserMCPContent struct {
 	} `json:"content"`
 }
 
-// Text is required even after flood truncation leaves an empty item. Image
-// items must not include text. Keep the fixed facade's wire schema exact.
 func (result browserMCPContent) MarshalJSON() ([]byte, error) {
 	content := make([]map[string]string, 0, len(result.Content))
 	for _, item := range result.Content {
@@ -221,23 +190,20 @@ func (result browserMCPContent) MarshalJSON() ([]byte, error) {
 	}{result.IsError, content, result.StructuredContent})
 }
 
-// Browser output is ephemeral untrusted App content. Keep text bounded even
-// when a page floods its DOM/console. Do not expose upstream saved-file links.
 func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 	invalid := errors.New("browser observation exceeds its bounds or has unsupported content")
 	var result browserMCPContent
 	if len(raw) > 3<<20 || json.Unmarshal(raw, &result) != nil || len(result.Content) == 0 || len(result.Content) > 16 {
 		return browserMCPContent{}, invalid
 	}
-	// Never trust upstream page metadata as Kabiro checkout/authority context.
 	result.StructuredContent = nil
 	remaining := 32 << 10
 	if name == "browser_console" {
 		remaining = 8 << 10
 	}
 	images := 0
-	for index := range result.Content {
-		item := &result.Content[index]
+	for i := range result.Content {
+		item := &result.Content[i]
 		switch item.Type {
 		case "text":
 			if item.Data != "" || item.MimeType != "" {
@@ -260,16 +226,10 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 			remaining -= len(item.Text)
 		case "image":
 			images++
-			if name != "browser_screenshot" || images > 1 || item.MimeType != "image/jpeg" ||
-				item.Text != "" || len(item.Data) > 2_666_668 {
+			if name != "browser_screenshot" || images > 1 || item.MimeType != "image/jpeg" || item.Text != "" {
 				return browserMCPContent{}, invalid
 			}
-			data, err := base64.StdEncoding.DecodeString(item.Data)
-			if err != nil || len(data) > 2_000_000 {
-				return browserMCPContent{}, invalid
-			}
-			config, err := jpeg.DecodeConfig(bytes.NewReader(data))
-			if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 1280 || config.Height > 720 {
+			if _, err := decodeBoundedJPEG(item.Data, 2_000_000); err != nil {
 				return browserMCPContent{}, invalid
 			}
 		default:

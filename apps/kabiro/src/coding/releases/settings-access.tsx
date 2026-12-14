@@ -289,7 +289,6 @@ const grantStateKeys: Record<ReleaseGrant["state"], TranslationKey> = {
   revoked: "settingsOps.releaseGrantStateRevoked",
   uncertain: "settingsOps.releaseGrantStateUncertain",
 };
-
 const GRANT_CONFIRM_KEYS = {
   "confirm-rotate": {
     aria: "settingsOps.releaseRotateConfirmAria",
@@ -317,14 +316,13 @@ export function ReleaseAccessPanel(props: {
 }) {
   const [createOpen, setCreateOpen] = createSignal(false);
   const credential = () => {
-    const current = props.state.dialog();
-    return current.kind === "show-credential" ? current : undefined;
+    const c = props.state.dialog();
+    return c.kind === "show-credential" ? c : undefined;
   };
   const grantDialog = (grantID: string) => {
-    const current = props.state.dialog();
-    return (current.kind === "confirm-rotate" || current.kind === "confirm-revoke") &&
-      current.grantID === grantID
-      ? current
+    const c = props.state.dialog();
+    return (c.kind === "confirm-rotate" || c.kind === "confirm-revoke") && c.grantID === grantID
+      ? c
       : undefined;
   };
 
@@ -347,7 +345,7 @@ export function ReleaseAccessPanel(props: {
             class={RELEASE_BTN_QUIET}
             disabled={props.state.busy() || !props.data.configured}
             aria-expanded={createOpen() ? "true" : "false"}
-            onClick={() => setCreateOpen((open) => !open)}
+            onClick={() => setCreateOpen((o) => !o)}
           >
             {t(createOpen() ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
           </button>
@@ -417,13 +415,13 @@ export function ReleaseAccessPanel(props: {
                             name: grant().name,
                           })}
                           disabled={props.state.busy()}
-                          onClick={(event) => {
+                          onClick={(e) => {
                             props.state.setDialog({
                               kind: "confirm-rotate",
                               grantID: grant().id,
                               commandID: crypto.randomUUID(),
                             });
-                            focusDecision(event.currentTarget);
+                            focusDecision(e.currentTarget);
                           }}
                         >
                           {t("settingsOps.releaseRotateBtn")}
@@ -435,9 +433,9 @@ export function ReleaseAccessPanel(props: {
                             name: grant().name,
                           })}
                           disabled={props.state.busy()}
-                          onClick={(event) => {
+                          onClick={(e) => {
                             props.state.setDialog({ kind: "confirm-revoke", grantID: grant().id });
-                            focusDecision(event.currentTarget);
+                            focusDecision(e.currentTarget);
                           }}
                         >
                           {t("settingsOps.releaseRevokeBtn")}
@@ -457,9 +455,9 @@ export function ReleaseAccessPanel(props: {
                           cancelLabel={t(keys().cancel)}
                           busy={props.state.busy()}
                           onConfirm={() => {
-                            const current = pending();
-                            if (current.kind === "confirm-rotate")
-                              props.state.confirmRotation(grant().id, current.commandID);
+                            const cur = pending();
+                            if (cur.kind === "confirm-rotate")
+                              props.state.confirmRotation(grant().id, cur.commandID);
                             else props.state.confirmRevocation(grant().id);
                           }}
                           onCancel={() => props.state.setDialog({ kind: "none" })}
@@ -477,8 +475,8 @@ export function ReleaseAccessPanel(props: {
       <Show when={props.active && createOpen()}>
         <form
           class={`${RELEASE_PANEL_CLASS} gap-3!`}
-          onSubmit={(event) => {
-            event.preventDefault();
+          onSubmit={(e) => {
+            e.preventDefault();
             props.state.submitAccess();
           }}
         >
@@ -492,7 +490,7 @@ export function ReleaseAccessPanel(props: {
                 <Input
                   class="w-full placeholder:italic"
                   value={props.state.name()}
-                  onValueChange={(value) => props.state.setName(value)}
+                  onValueChange={(v) => props.state.setName(v)}
                   maxlength={100}
                   required
                   placeholder={t("settingsOps.releaseAccessNamePlaceholder")}
@@ -508,7 +506,7 @@ export function ReleaseAccessPanel(props: {
                     { value: "git", label: t("settingsOps.releaseScopeOptionGit") },
                     { value: "packages", label: t("settingsOps.releaseScopeOptionPackages") },
                   ]}
-                  onChange={(value) => props.state.setScope(value as "git" | "packages")}
+                  onChange={(v) => props.state.setScope(v as "git" | "packages")}
                 />
               </div>
             </div>

@@ -22,10 +22,7 @@ import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
 
 type Database = ReturnType<typeof createDatabase>;
 
-/**
- * Wires the project knowledge / wiki controller.
- */
-export function wireKnowledge({
+export const wireKnowledge = ({
   config,
   database,
   platform,
@@ -33,8 +30,8 @@ export function wireKnowledge({
   config: ServerConfig;
   database: Database;
   platform: PlatformSubsystem;
-}) {
-  return createKnowledgeController(database, platform.forgeClient, undefined, {
+}) =>
+  createKnowledgeController(database, platform.forgeClient, undefined, {
     access: platform.accessController,
     forgeOrigin: {
       apiURL: config.forge.apiURL,
@@ -42,12 +39,7 @@ export function wireKnowledge({
       owner: config.forge.owner,
     },
   });
-}
 
-/**
- * Wires wiki source updates, project setup readiness/inspection/creation,
- * project registration hooks, and startup recovery for project lifecycle flows.
- */
 export async function wireProjectLifecycle({
   config,
   database,
@@ -85,7 +77,6 @@ export async function wireProjectLifecycle({
     publicOrigin: forgePublicOrigin,
   } = config.forge;
   const { accessController, forgeClient, environmentController } = platform;
-  const { runtimeController } = runtime;
 
   const wikiSourceUpdates = createWikiSourceUpdates({
     database,
@@ -95,7 +86,7 @@ export async function wireProjectLifecycle({
     owner: forgeOwner,
     receiverURL: config.wiki.receiverURL,
     signingKey: config.wiki.webhookSecret ?? runtimeSecret,
-    reconcile: (projectID) => knowledgeController.reconcile(projectID),
+    reconcile: (id) => knowledgeController.reconcile(id),
     hookEvents,
     onRepositoryEvent,
   });
@@ -120,18 +111,18 @@ export async function wireProjectLifecycle({
     signingKey: runtimeSecret,
     access: accessController,
     validateActorTemplate: async (projectID) => {
-      const project = await loadProject(projectID);
-      const repository = { owner: forgeOwner, name: project.slug };
-      const head = await forgeClient.getDefaultBranch(repository);
-      await validateRepositoryActorTemplate(project.configuration, (path) =>
-        forgeClient.getFile(repository, path, head.headSha),
+      const p = await loadProject(projectID);
+      const repo = { owner: forgeOwner, name: p.slug };
+      const head = await forgeClient.getDefaultBranch(repo);
+      await validateRepositoryActorTemplate(p.configuration, (path) =>
+        forgeClient.getFile(repo, path, head.headSha),
       );
     },
     protection: async (projectID) => {
-      const project = await loadProject(projectID);
-      const repository = { owner: forgeOwner, name: project.slug };
-      await forgeClient.ensureDefaultBranchProtection(repository, project.branch);
-      await forgeClient.protectSetupWorkflow(repository, project.branch);
+      const p = await loadProject(projectID);
+      const repo = { owner: forgeOwner, name: p.slug };
+      await forgeClient.ensureDefaultBranchProtection(repo, p.branch);
+      await forgeClient.protectSetupWorkflow(repo, p.branch);
     },
     hook: async (projectID) => {
       await wikiSourceUpdates.ensure(projectID);
@@ -142,24 +133,23 @@ export async function wireProjectLifecycle({
       if (updates.at(-1)?.state !== "ready") throw new Error("Repository hook needs retry");
     },
     wiki: async (projectID, userID, automatic) => {
-      const generation = await knowledgeController.generate(projectID, userID, automatic);
-      if (!generation) throw new Error("Wiki generation was not admitted");
-      return z.uuid().parse(generation["id"]);
+      const gen = await knowledgeController.generate(projectID, userID, automatic);
+      if (!gen) throw new Error("Wiki generation was not admitted");
+      return z.uuid().parse(gen["id"]);
     },
     preview: async (projectID, userID) => {
-      const attempt = await runtimeController.ensureStaging(projectID, userID);
+      const attempt = await runtime.runtimeController.ensureStaging(projectID, userID);
       if (!attempt) throw new Error("Main-Preview was not admitted");
       return attempt.id;
     },
   });
 
-  const setupInspectionRuntime: SetupInspectionModelRuntime = {
+  const inspectionRuntime: SetupInspectionModelRuntime = {
     nativeModel,
     modelProviderOptions,
     nativeAgentPolicy,
     nativeStepGuard,
   };
-
   const setupInspection = createSetupInspection({
     database,
     forge: forgeClient,
@@ -170,9 +160,9 @@ export async function wireProjectLifecycle({
     resolveForgeSource: kabiroForgeSource,
     access: accessController,
     model: resolvePlanningModelRefIn,
-    connection: async (reference) => resolvePlanningConnection(reference),
-    generate: (input) => inspectConfiguration({ ...input, runtime: setupInspectionRuntime }),
-    ready: (projectID, userID) => setupReadiness.markConfigurationReady(projectID, userID),
+    connection: async (ref) => resolvePlanningConnection(ref),
+    generate: (input) => inspectConfiguration({ ...input, runtime: inspectionRuntime }),
+    ready: (pid, uid) => setupReadiness.markConfigurationReady(pid, uid),
   });
 
   const projectSetup = createProjectSetupController({
@@ -184,8 +174,6 @@ export async function wireProjectLifecycle({
     access: accessController,
     createProjectIn,
     onCreated: async (projectID, userID) => {
-      // Configuration confirmation owns runtime readiness. Creation itself keeps
-      // planning available without starting arbitrary imported Project code.
       const [intent] = await database.db
         .select({
           kind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
@@ -206,7 +194,7 @@ export async function wireProjectLifecycle({
     database,
     localRepositoryOrigin: forgeTransportOrigin,
     publicRepositoryOrigin: forgePublicOrigin,
-    readDefaultBranch: async (repository) => (await forgeClient.getDefaultBranch(repository)).name,
+    readDefaultBranch: async (repo) => (await forgeClient.getDefaultBranch(repo)).name,
     onRegistered: async (projectID, userID, recovering) => {
       await setupReadiness.start(projectID, userID, false, recovering);
       await setupInspection.start(projectID, userID, projectID);
@@ -221,11 +209,5 @@ export async function wireProjectLifecycle({
     projectService.recover().catch(reportFailure("Registered Project recovery is unavailable")),
   ]);
 
-  return {
-    wikiSourceUpdates,
-    setupReadiness,
-    setupInspection,
-    projectSetup,
-    projectService,
-  };
+  return { wikiSourceUpdates, setupReadiness, setupInspection, projectSetup, projectService };
 }

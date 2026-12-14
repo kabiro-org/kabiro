@@ -63,10 +63,12 @@ async function loadProposalEntry(
       ),
     );
   if (!entry) throw new CommandError("not-found", "Epic proposal not found");
-  if (!epicProposalInput.safeParse(entry.payload["epicProposal"]).success)
+  if (!epicProposalInput.safeParse(entry.payload["epicProposal"]).success) {
     throw new CommandError("conflict", "This is not an Epic proposal");
-  if (entry.payload["visibility"] === "developer")
+  }
+  if (entry.payload["visibility"] === "developer") {
     await projectDevelopmentAuthorityIn(sql, userID, projectID);
+  }
   const [[active], [newer]] = await Promise.all([
     db
       .select({ id: agentTurn.id })
@@ -104,19 +106,17 @@ async function validateOriginTicket(
   reused: readonly string[],
 ) {
   const base = baseInput.safeParse(payload["base"]);
-  const [[doc], [rev], [admitted], [rel]] = await Promise.all([
+  const [latestRevs, [admitted], [rel]] = await Promise.all([
     db
-      .select({ id: ticketRevision.id })
+      .selectDistinctOn([ticketRevision.kind], { kind: ticketRevision.kind, id: ticketRevision.id })
       .from(ticketRevision)
-      .where(and(eq(ticketRevision.ticketId, originID), eq(ticketRevision.kind, "document")))
-      .orderBy(desc(ticketRevision.ordinal))
-      .limit(1),
-    db
-      .select({ id: ticketRevision.id })
-      .from(ticketRevision)
-      .where(and(eq(ticketRevision.ticketId, originID), eq(ticketRevision.kind, "requirement")))
-      .orderBy(desc(ticketRevision.ordinal))
-      .limit(1),
+      .where(
+        and(
+          eq(ticketRevision.ticketId, originID),
+          inArray(ticketRevision.kind, ["document", "requirement"]),
+        ),
+      )
+      .orderBy(ticketRevision.kind, desc(ticketRevision.ordinal)),
     db.select({ id: change.id }).from(change).where(eq(change.ticketId, originID)).limit(1),
     db
       .select({ id: ticketDependency.ticketId })
@@ -126,6 +126,8 @@ async function validateOriginTicket(
       )
       .limit(1),
   ]);
+  const doc = latestRevs.find((r) => r.kind === "document");
+  const rev = latestRevs.find((r) => r.kind === "requirement");
   if (
     !base.success ||
     base.data.id !== originID ||
@@ -135,24 +137,28 @@ async function validateOriginTicket(
     origin.version !== base.data.version ||
     (doc?.id ?? null) !== base.data.documentId ||
     (rev?.id ?? null) !== base.data.revisionId
-  )
+  ) {
     throw new CommandError(
       "conflict",
       "The originating Ticket changed. Clarify against its current text",
     );
+  }
   const convert = !admitted;
-  if (convert && reused.includes(originID))
+  if (convert && reused.includes(originID)) {
     throw new CommandError(
       "conflict",
       "The original intent becomes the Epic, not a duplicate aggregate Ticket",
     );
-  if (!convert && !reused.includes(originID))
+  }
+  if (!convert && !reused.includes(originID)) {
     throw new CommandError("conflict", "Keep the implemented original as an existing member");
-  if (convert && (origin.epicID || rel))
+  }
+  if (convert && (origin.epicID || rel)) {
     throw new CommandError(
       "conflict",
       "Remove the original intent's Epic and prerequisite links before converting it",
     );
+  }
   return convert;
 }
 
@@ -224,16 +230,16 @@ async function persistMembersAndDependencies(
     for (const key of member.dependsOn) {
       const prerequisiteId = identities.get(key) as string;
       if (existingEdges.has(`${id}:${prerequisiteId}`)) continue;
-      if (admitted.has(id))
+      if (admitted.has(id)) {
         throw new CommandError("conflict", "Do not change dependencies of admitted implementation");
+      }
       newEdges.push({ projectId: projectID, ticketId: id, prerequisiteId, createdBy: userID });
     }
   }
   if (newEdges.length) await db.insert(ticketDependency).values(newEdges);
-  return [...identities.values()];
 }
 
-async function lockTickets(
+async function lockAndVerifyTickets(
   db: EpicDrizzle,
   projectID: string,
   input: ConfirmInput,
@@ -263,19 +269,16 @@ async function lockTickets(
         .orderBy(asc(ticket.id))
         .for("update")
     : [];
-  const existing = new Map(rows.map((row) => [row.id, row]));
-  for (const member of input.proposal.members) {
-    if (!member.existingTicketId) continue;
-    const row = existing.get(member.existingTicketId);
-    if (
-      !row ||
-      row.state === "cancelled" ||
-      row.converted ||
-      row.version !== member.expectedVersion
-    )
+  const existing = new Map(rows.map((r) => [r.id, r]));
+  for (const m of input.proposal.members) {
+    if (!m.existingTicketId) continue;
+    const row = existing.get(m.existingTicketId);
+    if (!row || row.state === "cancelled" || row.converted || row.version !== m.expectedVersion) {
       throw new CommandError("conflict", "A reused Ticket changed. Review its current version");
-    if (row.epicID)
+    }
+    if (row.epicID) {
       throw new CommandError("conflict", "A reused Ticket already belongs to an Epic");
+    }
   }
   return { existing, reused };
 }
@@ -312,18 +315,16 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           replay.projectId !== projectID ||
           replay.createdBy !== userID ||
           replay.confirmation.inputDigest !== digest
-        )
+        ) {
           throw new CommandError(
             "conflict",
             "This proposal was already confirmed with another decision",
           );
-        return {
-          epicId: replay.id,
-          ticketIds: replay.confirmation.members,
-        };
+        }
+        return { epicId: replay.id, ticketIds: replay.confirmation.members };
       }
       const entry = await loadProposalEntry(sql, db, projectID, entryID, userID);
-      const { existing, reused } = await lockTickets(db, projectID, input, entry.ticketID);
+      const { existing, reused } = await lockAndVerifyTickets(db, projectID, input, entry.ticketID);
       const convertOrigin = entry.ticketID
         ? await validateOriginTicket(
             db,
@@ -372,9 +373,11 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           })
           .where(eq(ticket.id, entry.ticketID));
       }
+      const invalidatedTickets =
+        convertOrigin && entry.ticketID ? [...reused, entry.ticketID] : reused;
       await notifyInvalidation(db, [
         { projectId: projectID, scope: "planning" },
-        ...reused.flatMap((ticketId) =>
+        ...invalidatedTickets.flatMap((ticketId) =>
           ticketInvalidationEvents({
             projectId: projectID,
             ticketId,
@@ -382,14 +385,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
             conversation: true,
           }),
         ),
-        ...(convertOrigin && entry.ticketID
-          ? ticketInvalidationEvents({
-              projectId: projectID,
-              ticketId: entry.ticketID,
-              planning: true,
-              conversation: true,
-            })
-          : []),
       ]);
       return { epicId: epicID, ticketIds: members };
     });

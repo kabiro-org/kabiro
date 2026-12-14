@@ -41,7 +41,6 @@
 #theia-statusBar #status-bar-session-preference-status > span:not(.codicon) {
   display: none;
 }
-
 #theia-statusBar .element[role="button"]:focus-visible {
   outline: 1px solid var(--theia-focusBorder);
   outline-offset: -1px;

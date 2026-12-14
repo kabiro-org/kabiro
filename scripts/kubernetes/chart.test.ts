@@ -3,6 +3,7 @@ import { createPrivateKey, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { parse, parseAllDocuments } from "yaml";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
+import { spawnText } from "../../test/fixtures/integration-helpers";
 import upstream from "../../upstream.json";
 
 const chart = "deploy/helm/kabiro";
@@ -47,19 +48,8 @@ type PolicyPeer = {
 };
 
 const helmCache = new Map<string, Promise<{ stdout: string; stderr: string; exitCode: number }>>();
-async function exec(cmd: string[], stdin?: string) {
-  const child = Bun.spawn(cmd, {
-    ...(stdin !== undefined ? { stdin: new Response(stdin) } : {}),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { stdout, stderr, exitCode };
-}
+const exec = (cmd: string[], stdin?: string) =>
+  spawnText(cmd, stdin !== undefined ? { stdin } : undefined);
 
 function helm(args: string[], nativeDefaults = true, cache = true) {
   const effective = [...args];

@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import type { ServerWebSocket } from "bun";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import {
   runtimeBuildBrowserToken,
@@ -27,9 +25,7 @@ import {
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
-import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
-import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
   authorizeRuntimeSourceIn,
@@ -47,11 +43,14 @@ import { createPersonalCoding } from "../../apps/kabiro/src/coding/workspace/per
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/api";
 import { createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
-import { envForgejoClient } from "../fixtures/forge";
 import {
+  initGitRepo,
   type SqlExecutor,
+  seedDeveloper,
   seedProjectGraph,
+  uid,
   withOwnedResource,
+  withTempDir,
 } from "../fixtures/integration-helpers";
 import {
   nativeProjectBootstrap,
@@ -59,11 +58,17 @@ import {
   nativeProjectTemplate,
 } from "../fixtures/native-project";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
-import { createMockSubstrateStore, substrateFixture, withEnv } from "../fixtures/substrate";
+import {
+  createMockSubstrateStore,
+  substrateInstallConfig as installConfig,
+  makeSubstrateRuntime as makeRuntime,
+  makeRuntimeSocket as makeSocket,
+  markHubReady,
+  type SubstrateFixtureHandle as SubFixture,
+  substrateFixture,
+  withEnv,
+} from "../fixtures/substrate";
 
-type SubFixture = Awaited<ReturnType<typeof substrateFixture>>;
-
-const uid = () => crypto.randomUUID();
 const starterSourceFile = (p: string) => !p.split(/[\\/]/).includes("node_modules");
 const testCA = "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n";
 const defaultImage = `registry.test/native@sha256:${"a".repeat(64)}`;
@@ -75,79 +80,8 @@ const webSystemJson = (
   ],
 ) => JSON.stringify({ version: 1, primaryApp: "web", apps });
 
-async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>, parent = tmpdir()) {
-  const dir = await mkdtemp(join(parent, prefix));
-  try {
-    return await fn(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-async function initGitRepo(repo: string, files: Record<string, string>) {
-  await Bun.$`git init -b main ${repo}`.quiet();
-  for (const [rel, content] of Object.entries(files)) {
-    await mkdir(dirname(join(repo, rel)), { recursive: true });
-    await writeFile(join(repo, rel), content);
-  }
-  await Bun.$`git -C ${repo} add .`.quiet();
-  await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
-  return (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
-}
-
-const installConfig = (
-  f: SubFixture,
-  kabiroCAFile: string,
-  deployment: SubstrateInstallationConfiguration["deployment"] = "fresh-workspaces",
-): SubstrateInstallationConfiguration => ({
-  deployment,
-  database: f.config.database,
-  connection: f.config.connection,
-  provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-  editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
-  connectorURL: f.config.connectorURL,
-  kabiroCAFile,
-  workloadImage: defaultImage,
-  profile: f.config.profile,
-  runtime: f.config.runtime,
-  workerSelector: { "kabiro.runtime/profile": f.config.profile, "kabiro.dev/deployment": "owned" },
-  egressHosts: [],
-});
-
-const makeRuntime = (
-  f: SubFixture,
-  configuration: SubstrateInstallationConfiguration,
-  call: SubstrateCall,
-) =>
-  createRuntimeController(f.database, f.hub, secret, {
-    configuration,
-    call,
-    provisionerCall: call,
-    forge: envForgejoClient(),
-  });
-
-async function addDeveloper(
-  sql: SubFixture["database"]["client"],
-  projectID: string,
-  updatedBy: string,
-  name = "Dev",
-) {
-  const id = uid();
-  await sql`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@kabiro.local`},true)`;
-  await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${id},'developer',${updatedBy})`;
-  return id;
-}
-
-const makeSocket = (
-  data: Record<string, unknown>,
-  send: (raw: string | Buffer | Uint8Array) => number = () => 1,
-) =>
-  ({
-    data,
-    send,
-    close() {},
-    getBufferedAmount: () => 0,
-  }) as unknown as ServerWebSocket<RuntimeSocketData>;
+const addDeveloper = (sql: SqlExecutor, projectID: string, updatedBy: string, name = "Dev") =>
+  seedDeveloper(sql, projectID, updatedBy, { name });
 
 const bootReq = (projectID: string, actorUID: string, overrides: Record<string, string> = {}) =>
   new Request("https://kabiro.test/internal/runtime-bootstrap", {
@@ -158,12 +92,6 @@ const bootReq = (projectID: string, actorUID: string, overrides: Record<string, 
       ...overrides,
     },
   });
-
-const markHubReady = (f: SubFixture, apps: string[] = ["app"]) => {
-  f.hub.ready = () => true;
-  f.hub.appChannels = () => apps;
-  f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
-};
 
 async function seedNativeTicketAttempt(
   tx: SqlExecutor,

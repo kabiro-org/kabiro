@@ -140,8 +140,8 @@ export const kabiroDarkTheme = buildTheme(
 
 // The minimal composition omits Theia's terminal extension and its CSS color registrations.
 // xterm consumes the same palette directly, including readable ANSI colors on both canvases.
-export const kabiroTerminalTheme = pickPalette(TERMINAL_PALETTE, 1);
-export const kabiroDarkTerminalTheme = pickPalette(TERMINAL_PALETTE, 2);
+const kabiroTerminalTheme = pickPalette(TERMINAL_PALETTE, 1);
+const kabiroDarkTerminalTheme = pickPalette(TERMINAL_PALETTE, 2);
 
 export type KabiroThemeMode = "light" | "dark";
 
@@ -192,8 +192,9 @@ export function parseKabiroThemeQuery(search: string): KabiroThemeSync {
   return buildSync(mode, params.get("accent"), params.get("surface"));
 }
 
-export const parseKabiroThemeMessage = (value: unknown): KabiroThemeMode | undefined =>
-  parseKabiroThemeSyncMessage(value)?.mode;
+export function parseKabiroThemeMessage(value: unknown): KabiroThemeMode | undefined {
+  return parseKabiroThemeSyncMessage(value)?.mode;
+}
 
 export function parseKabiroThemeSyncMessage(value: unknown): KabiroThemeSync | undefined {
   if (

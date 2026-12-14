@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { ServerWebSocket } from "bun";
 import { decodeUTF8Text } from "#domain/workspace";
-import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createWorkspaceCommands } from "../../apps/kabiro/src/coding/workspace/commands";
 import { createWorkspaceContainerFiles } from "../../apps/kabiro/src/coding/workspace/container-files";
 import {
@@ -13,9 +11,10 @@ import {
 import { createWorkspaceTransferRoutes } from "../../apps/kabiro/src/coding/workspace/transfer-routes";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { seedDeveloper, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import {
+  makeRuntimeSocket,
   recordUncreatedWorkspaceAttempt,
   startSubstrateFixtureWorkspace,
   substrateFixture,
@@ -23,20 +22,7 @@ import {
 
 type Runtimes = Parameters<typeof createWorkspaceLifecycle>[1];
 
-const uid = () => crypto.randomUUID();
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
-
-async function seedGuestDeveloper(
-  sql: Awaited<ReturnType<typeof substrateFixture>>["database"]["client"],
-  projectID: string,
-  ownerID: string,
-  name: string,
-) {
-  const guest = uid();
-  await sql`INSERT INTO auth."user"(id,name,email) VALUES(${guest},${name},${`${guest}@kabiro.invalid`})`;
-  await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${guest},'developer',${ownerID})`;
-  return guest;
-}
 
 async function openConnectorWorkspace(
   guestName: string,
@@ -45,15 +31,13 @@ async function openConnectorWorkspace(
   const fixture = await substrateFixture();
   const { database, userID: owner, projectID, workspaceID, attemptID, hub } = fixture;
   const sql = database.client;
-  const guest = await seedGuestDeveloper(sql, projectID, owner, guestName);
+  const guest = await seedDeveloper(sql, projectID, owner, { name: guestName });
   const runtime = await startSubstrateFixtureWorkspace(fixture);
 
   const ws = (role: "parent" | "child", send: (v: string) => number) =>
-    ({
-      data: { kind: "connector", role, attemptID, generation: 1 },
-      close() {},
-      send,
-    }) as unknown as ServerWebSocket<RuntimeSocketData>;
+    makeRuntimeSocket({ kind: "connector", role, attemptID, generation: 1 }, (v) =>
+      send(String(v)),
+    );
   const child = ws("child", (value) => {
     const req = JSON.parse(value) as { operationId: string; action: string; data: string };
     const result = handleAction(req.action, JSON.parse(req.data) as Record<string, unknown>);
@@ -468,7 +452,7 @@ describe("Workspace pause command", () => {
             f.callRoute(pausePath, "POST", { requestID: "not-a-uuid" }),
           ).rejects.toThrow();
 
-          const guest = await seedGuestDeveloper(f.sql, f.projectID, f.userID, "Pause guest");
+          const guest = await seedDeveloper(f.sql, f.projectID, f.userID, { name: "Pause guest" });
           await expect(f.callRoute(pausePath, "POST", { requestID: uid() }, guest)).rejects.toThrow(
             "Workspace not found",
           );

@@ -11,6 +11,7 @@ import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
   boundedCause,
+  buildPreviewVncURL,
   createAutoRetry,
   previewStatus,
   restoreUnknownDetail,
@@ -21,58 +22,39 @@ import {
 } from "./runtime-workspace-state";
 
 const VncStage = lazy(() => import("../review/vnc-stage").then((m) => ({ default: m.VncStage })));
-
 const STARTING_STATES = new Set(["create-intended", "starting", "pausing", "paused", "resuming"]);
+const isStartingPreview = (attempt: RuntimeAttempt | undefined) =>
+  STARTING_STATES.has(attempt?.state ?? "") && !attempt?.computeWait;
 
-const plainFailure = (failure: string | undefined) =>
-  failure === undefined ? undefined : plainErrorMessage(failure);
-
-function isStartingPreview(attempt: RuntimeAttempt | undefined): boolean {
-  return STARTING_STATES.has(attempt?.state ?? "") && !attempt?.computeWait;
-}
-
-function runtimeTabStatus(params: {
+function runtimeTabStatus(p: {
   attempt: RuntimeAttempt | undefined;
   app: AppPreview | undefined;
   reconnecting: boolean;
   waited: number;
   pending: boolean;
 }): string {
-  const { attempt, app, reconnecting, waited, pending } = params;
+  const { attempt, app, reconnecting, waited, pending } = p;
   if (attempt?.state === "resuming" && attempt.failure) return restoreUnknownHeadline;
   if (reconnecting) return t("workspace.runtimeReconnecting");
-  if (attempt?.runtimeKind === "staging" && attempt.state === "failed") {
+  if (attempt?.runtimeKind === "staging" && attempt.state === "failed")
     return t("workspace.runtimeMainPreviewFailed");
-  }
   if (attempt?.computeWait) return t("workspace.runtimeWaitingForWorkspace");
-  if (attempt && isStartingPreview(attempt)) {
+  if (attempt && isStartingPreview(attempt))
     return previewStatus({ attempt, app, waited, phase: "loading" }).headline;
-  }
   if (attempt) return workspacePresence({ runtimeState: attempt.state });
-  if (pending) return t("workspace.runtimeOpeningWorkspace");
-  return t("workspace.runtimeStartingPreview");
+  return t(pending ? "workspace.runtimeOpeningWorkspace" : "workspace.runtimeStartingPreview");
 }
 
-function runtimeTabLoadingDetail(
-  attempt: RuntimeAttempt | undefined,
-  waited: number,
-): string | undefined {
+function runtimeTabLoadingDetail(attempt: RuntimeAttempt | undefined, waited: number) {
   if (attempt?.state === "resuming" && attempt.failure) return restoreUnknownDetail;
   if (!isStartingPreview(attempt) || waited < 5_000) return undefined;
   const elapsed = waitLabel(waited);
-  return attempt?.state === "starting" || attempt?.state === "create-intended"
-    ? t("workspace.runtimeStartingFor", { elapsed })
-    : t("workspace.runtimeResumingFor", { elapsed });
-}
-
-function runtimeTabFailure(
-  attempt: RuntimeAttempt | undefined,
-  tab: WorkspaceTab,
-  reconnecting: boolean,
-): string | undefined {
-  if (reconnecting) return undefined;
-  if (attempt?.state === "resuming" && attempt.failure) return boundedCause(attempt.failure);
-  return plainFailure(attempt?.failure ?? tab.preparationFailure);
+  return t(
+    attempt?.state === "starting" || attempt?.state === "create-intended"
+      ? "workspace.runtimeStartingFor"
+      : "workspace.runtimeResumingFor",
+    { elapsed },
+  );
 }
 
 function RuntimeWorkspaceTabItem(props: {
@@ -91,10 +73,7 @@ function RuntimeWorkspaceTabItem(props: {
 }) {
   const active = () => props.activeTabID === props.tab.id;
   const attempt = () =>
-    props.attempts.find(
-      (candidate) =>
-        candidate.id === props.tab.attemptID && candidate.projectId === props.projectID,
-    );
+    props.attempts.find((c) => c.id === props.tab.attemptID && c.projectId === props.projectID);
   const url = createMemo<string | undefined>((attachedURL) =>
     runtimeWorkspaceURL(
       props.tab,
@@ -108,10 +87,10 @@ function RuntimeWorkspaceTabItem(props: {
   );
   const app = () =>
     props.previews.find(
-      (preview) =>
-        preview.attemptID === props.tab.attemptID &&
-        preview.projectID === props.projectID &&
-        preview.channel === props.tab.appChannel,
+      (p) =>
+        p.attemptID === props.tab.attemptID &&
+        p.projectID === props.projectID &&
+        p.channel === props.tab.appChannel,
     );
   const reconnecting = () => runtimeReconnecting(attempt());
   const waited = createWaitElapsed(() =>
@@ -119,17 +98,24 @@ function RuntimeWorkspaceTabItem(props: {
   );
   const review = createMemo<RuntimeReviewContext | undefined>(() => {
     const changeID = attempt()?.changeId;
-    if (!changeID) return undefined;
-    return {
-      projectID: props.projectID,
-      changeID,
-      userID: props.userID,
-      canDevelop: props.canDevelop,
-      onOpenTicket: props.onOpenTicket ? () => props.onOpenTicket?.(changeID) : undefined,
-    };
+    return changeID
+      ? {
+          projectID: props.projectID,
+          changeID,
+          userID: props.userID,
+          canDevelop: props.canDevelop,
+          onOpenTicket: props.onOpenTicket ? () => props.onOpenTicket?.(changeID) : undefined,
+        }
+      : undefined;
   });
-
   const prewarmingHidden = () => !active() && Boolean(props.prewarm && url());
+  const failure = () => {
+    if (reconnecting()) return undefined;
+    const a = attempt();
+    if (a?.state === "resuming" && a.failure) return boundedCause(a.failure);
+    const raw = a?.failure ?? props.tab.preparationFailure;
+    return raw === undefined ? undefined : plainErrorMessage(raw);
+  };
 
   return (
     <div
@@ -156,7 +142,7 @@ function RuntimeWorkspaceTabItem(props: {
         loadingDetail={runtimeTabLoadingDetail(attempt(), waited())}
         attempt={attempt()}
         app={app()}
-        failure={runtimeTabFailure(attempt(), props.tab, reconnecting())}
+        failure={failure()}
         onRetry={
           props.onRetryMainPreview && retryableMainPreview(attempt(), props.projectID)
             ? () => props.onRetryMainPreview?.(props.tab) ?? Promise.resolve()
@@ -184,18 +170,15 @@ export function RuntimeWorkspaceTabs(props: {
   onRetryMainPreview?: ((tab: WorkspaceTab) => Promise<void>) | undefined;
   onViewLogsInIDE?: ((process?: string) => void) | undefined;
 }) {
-  const runtimeTabs = () => props.tabs.filter((tab) => tab.view === "preview");
   return (
     <For
-      each={runtimeTabs()}
+      each={props.tabs.filter((tab) => tab.view === "preview")}
       keyed={(tab) => `${props.projectID}:${tab.id}:${tab.attemptID ?? "pending"}`}
       fallback={
         <div class="runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1">
           <div class="runtime-workspace runtime-workspace-empty relative flex-1" role="status">
             <p>
-              {props.pending
-                ? t("workspace.previewOpeningHeadline")
-                : t("workspace.runtimeNoPreview")}
+              {t(props.pending ? "workspace.previewOpeningHeadline" : "workspace.runtimeNoPreview")}
             </p>
           </div>
         </div>
@@ -312,7 +295,7 @@ function RuntimeWorkspace(props: {
           >
             <PaneBoundary>
               <VncStage
-                url={`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/runtime/${encodeURIComponent(props.attemptID ?? "")}/desktop/vnc`}
+                url={buildPreviewVncURL(props.attemptID ?? "")}
                 active={props.active !== false}
               />
             </PaneBoundary>

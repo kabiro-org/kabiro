@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { project, runtimeAttempt } from "#db/schema";
+import { project } from "#db/schema";
 import { runtimeProjectEntryTokenV2, runtimeProjectParentBootstrapToken } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import {
@@ -74,11 +74,11 @@ export const VERIFICATION_CHANNEL: SubstrateAssignmentChannel[] = [
     healthPath: "/health",
   },
 ];
-const isNotFoundRPC = (error: unknown): boolean =>
-  error instanceof SubstrateRPCError && error.code === "NotFound";
-export const isSourceTagFallbackRPC = (error: unknown): boolean =>
-  error instanceof SubstrateRPCError &&
-  ["NotFound", "FailedPrecondition", "InvalidArgument"].includes(error.code);
+const isNotFoundRPC = (e: unknown): boolean =>
+  e instanceof SubstrateRPCError && e.code === "NotFound";
+export const isSourceTagFallbackRPC = (e: unknown): boolean =>
+  e instanceof SubstrateRPCError &&
+  ["NotFound", "FailedPrecondition", "InvalidArgument"].includes(e.code);
 export const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): ComputeSize =>
   prior && prior.memoryMiB > base.memoryMiB
     ? { cpuMilli: Math.max(base.cpuMilli, prior.cpuMilli), memoryMiB: prior.memoryMiB }
@@ -86,6 +86,7 @@ export const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): Co
 export const declaredAppName = (id: string, primaryApp: string | undefined) =>
   id === primaryApp ? "app" : `app-${id}`;
 export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
+
 export function buildRuntimeSourceURL(connectorURL: string, attemptID: string) {
   const parsed = new URL(connectorURL);
   const scheme = parsed.protocol === "ws:" ? "http:" : "https:";
@@ -94,6 +95,7 @@ export function buildRuntimeSourceURL(connectorURL: string, attemptID: string) {
     `${scheme}//${parsed.host}`,
   ).href;
 }
+
 export const buildAppChannels = (contract: SystemContract) =>
   contract.apps.map((app) => ({
     name: declaredAppName(app.id, contract.primaryApp),
@@ -152,38 +154,33 @@ export function buildDeclaredAppAssignment(
   };
 }
 
-export const substrateDeploymentSchema = z.enum(["owned-test", "fresh-workspaces"]);
-export const substrateDatabaseSchema = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/);
-export const substrateResourceNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
-export const substrateTemplateNameSchema = z
-  .string()
-  .regex(/^(?:runtime(?:-[a-f0-9]{32})?|tpl-[a-f0-9]{8,58})$/);
-export const substrateEgressHostsSchema = z.array(z.string().regex(/^[a-z0-9.-]+$/));
 export const substrateDigestImageSchema = z
   .string()
   .regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/);
-export const substrateConnectorURLSchema = (allowLocalhost: boolean) =>
-  z.url().refine((value) => {
-    const u = new URL(value);
+
+const installationConfiguration = z.strictObject({
+  deployment: z.enum(["owned-test", "fresh-workspaces"]),
+  database: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/),
+  atespace: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+    .optional(),
+  connection: substrateConnection,
+  provisioner: substrateConnection,
+  editorPrincipal: z.string().regex(/^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$/),
+  connectorURL: z.url().refine((v) => {
+    const u = new URL(v);
     return (
       u.protocol === "wss:" &&
-      (allowLocalhost || (u.hostname !== "localhost" && !u.hostname.endsWith(".localhost"))) &&
+      u.hostname !== "localhost" &&
+      !u.hostname.endsWith(".localhost") &&
       !u.username &&
       !u.password &&
       !u.search &&
       !u.hash &&
       u.pathname === "/internal/runtime-connect"
     );
-  }, "Native Connector requires an exact WSS Kabiro endpoint");
-
-const installationConfiguration = z.strictObject({
-  deployment: substrateDeploymentSchema,
-  database: substrateDatabaseSchema,
-  atespace: substrateResourceNameSchema.optional(),
-  connection: substrateConnection,
-  provisioner: substrateConnection,
-  editorPrincipal: z.string().regex(/^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$/),
-  connectorURL: substrateConnectorURLSchema(false),
+  }, "Native Connector requires an exact WSS Kabiro endpoint"),
   publicOrigin: z
     .url()
     .refine((v) => {
@@ -198,7 +195,7 @@ const installationConfiguration = z.strictObject({
   profile: z.string().min(1).max(63),
   runtime: nativeRuntime,
   workerSelector: z.record(z.string(), z.string()).refine((l) => Object.keys(l).length > 0),
-  egressHosts: substrateEgressHostsSchema,
+  egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)),
   openRegistryEgress: z.boolean().optional(),
 });
 const workspaceConfiguration = installationConfiguration.extend({ projectID: z.uuid() });
@@ -232,8 +229,8 @@ export function retainedSubstrateConfiguration(
   desired: SubstrateWorkspaceConfiguration,
   value: unknown,
 ): SubstrateWorkspaceConfiguration {
-  const retained = workspaceConfiguration.parse(value);
-  if (retained.projectID !== desired.projectID)
+  const retained = value as SubstrateWorkspaceConfiguration;
+  if (!retained || retained.projectID !== desired.projectID)
     throw new Error("Native provisioning configuration differs from Project");
   const selected: SubstrateWorkspaceConfiguration = {
     ...desired,
@@ -296,31 +293,29 @@ export async function previousCrashedOomResources(
   ownerID: string,
   kind: "workspace" | "staging" | "publication" | "verification",
 ): Promise<ComputeSize | null> {
-  const ownerWhere =
-    kind === "workspace"
-      ? eq(runtimeAttempt.workspaceId, ownerID)
-      : kind === "verification"
-        ? and(
-            eq(runtimeAttempt.verificationId, ownerID),
-            eq(runtimeAttempt.isolatedKind, "verification"),
-          )
-        : and(eq(runtimeAttempt.isolatedOwnerId, ownerID), eq(runtimeAttempt.isolatedKind, kind));
-  const [row] = await drizzleTransaction(sql)
-    .select({
-      failure: runtimeAttempt.failure,
-      observation: runtimeAttempt.observation,
-      resources: query<ComputeSize | null>`${runtimeAttempt.provisionIntent}->'configuration'->'resources'`,
-    })
-    .from(runtimeAttempt)
-    .where(and(ownerWhere, isNotNull(runtimeAttempt.provisionIntent)))
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
+  const [row] = await sql<
+    {
+      failure: string | null;
+      observation: { state?: string; crashMessage?: string } | null;
+      resources: ComputeSize | null;
+    }[]
+  >`
+    SELECT failure, observation, provision_intent->'configuration'->'resources' AS resources
+    FROM kabiro.runtime_attempt
+    WHERE provision_intent IS NOT NULL AND ${
+      kind === "workspace"
+        ? sql`workspace_id=${ownerID}`
+        : kind === "verification"
+          ? sql`verification_id=${ownerID} AND isolated_kind='verification'`
+          : sql`isolated_owner_id=${ownerID} AND isolated_kind=${kind}`
+    }
+    ORDER BY generation DESC LIMIT 1`;
   if (!row?.resources?.memoryMiB || !row.resources.cpuMilli) return null;
-  const isOomOrCrash =
+  const isOom =
     OOM_CRASH_PATTERN.test(row.failure ?? "") ||
     row.observation?.state === "ACTOR_STATE_CRASHED" ||
     OOM_CRASH_PATTERN.test(row.observation?.crashMessage ?? "");
-  return isOomOrCrash
+  return isOom
     ? { cpuMilli: Number(row.resources.cpuMilli), memoryMiB: Number(row.resources.memoryMiB) }
     : null;
 }
@@ -365,14 +360,19 @@ export async function loadValidatedStartupConfiguration(options: {
   actorTemplatePath: string;
 }) {
   const { prior, readConfiguration, preloaded, repository, revision, actorTemplatePath } = options;
-  const startup = prior
-    ? { systemContract: prior.intent.systemContract, actorTemplate: prior.intent.projectTemplate }
-    : (preloaded ??
-      (readConfiguration
-        ? await readConfiguration(repository, revision, actorTemplatePath)
-        : (() => {
-            throw new Error("Native Workspace requires the normal Project configuration reader");
-          })()));
+  let startup: ProjectStartupConfiguration;
+  if (prior) {
+    startup = {
+      systemContract: prior.intent.systemContract,
+      actorTemplate: prior.intent.projectTemplate,
+    };
+  } else if (preloaded) {
+    startup = preloaded;
+  } else if (readConfiguration) {
+    startup = await readConfiguration(repository, revision, actorTemplatePath);
+  } else {
+    throw new Error("Native Workspace requires the normal Project configuration reader");
+  }
   if (!startup.actorTemplate)
     throw new CommandError("invalid", `Saved ${actorTemplatePath} is required for Workspace Start`);
   return {
@@ -431,11 +431,12 @@ export function applyActorEdgeConfiguration(
 
 export function configuredSubstrateInstallation() {
   const file = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
-  if (!file) return undefined;
-  return substrateInstallationConfiguration({
-    openRegistryEgress: true,
-    ...applyActorEdgeConfiguration(JSON.parse(readFileSync(file, "utf8"))),
-  });
+  return file
+    ? substrateInstallationConfiguration({
+        openRegistryEgress: true,
+        ...applyActorEdgeConfiguration(JSON.parse(readFileSync(file, "utf8"))),
+      })
+    : undefined;
 }
 
 export async function recoverProvisions<T>(
@@ -469,11 +470,7 @@ export async function absentBoundNativeResource(
 export function baseTagName(templateName: string, envVersion: number): string | null {
   if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName) || !Number.isInteger(envVersion) || envVersion < 0)
     return null;
-  const digest = createHash("sha256")
-    .update(`development:${templateName}:${envVersion}`)
-    .digest("hex")
-    .slice(0, 12);
-  return `base-${digest}`;
+  return `base-${createHash("sha256").update(`development:${templateName}:${envVersion}`).digest("hex").slice(0, 12)}`;
 }
 
 function resolveBaseTagTarget(
@@ -482,13 +479,13 @@ function resolveBaseTagTarget(
   templateName: string,
   envVersion: number,
 ) {
-  if (!atespace.startsWith("proj-")) return null;
-  const name = baseTagName(templateName, envVersion);
-  if (!name) return null;
-  return {
-    client: typeof control === "function" ? createSubstrateControl(control) : control,
-    tagRef: { atespace, name } as NativeTagRef,
-  };
+  const name = atespace.startsWith("proj-") ? baseTagName(templateName, envVersion) : null;
+  return name
+    ? {
+        client: typeof control === "function" ? createSubstrateControl(control) : control,
+        tagRef: { atespace, name } as NativeTagRef,
+      }
+    : null;
 }
 
 export async function ensureProjectBaseTag(
@@ -632,9 +629,8 @@ export function renderBoundSubstrateTemplate(options: {
   secret: string;
   nativeProject: SubstrateProjectTemplate;
 }) {
-  const atespace = projectAtespaceName(options.config.projectID);
   return renderSubstrateTemplate(
-    atespace,
+    projectAtespaceName(options.config.projectID),
     options.config,
     {
       version: 2,

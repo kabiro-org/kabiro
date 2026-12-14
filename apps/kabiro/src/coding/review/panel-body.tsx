@@ -1,8 +1,18 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import {
+  type Accessor,
+  createContext,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+  useContext,
+} from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { FeedbackItem, ReviewComposer } from "./feedback-item";
@@ -21,7 +31,7 @@ import {
 import { RecordingScenarioSummary, type RecordingStageHandle } from "./player-controls";
 import { RecordingStage } from "./recording-stage";
 
-export type ReviewPanelBodyState = {
+type ReviewPanelBodyState = {
   loadState: ReviewLoadState;
   busy: boolean;
   composerPhase: ComposerPhase;
@@ -32,6 +42,46 @@ export type ReviewPanelBodyState = {
   visibleFeedback: ReviewFeedback[];
 };
 
+export type ReviewPanelContextValue = {
+  panelProps: {
+    readonly changeID: string;
+    readonly compact?: boolean | undefined;
+    readonly active?: boolean | undefined;
+    readonly feedbackID?: string | undefined;
+    readonly userID: string;
+    readonly canDevelop: boolean;
+    readonly livePreview?: (() => JSX.Element) | undefined;
+    readonly onOpenPreview?: (() => void) | undefined;
+    readonly onActions?: unknown;
+  };
+  viewKey: Accessor<string>;
+  readOnly: Accessor<boolean>;
+  state: Accessor<ReviewPanelBodyState>;
+  mediaURL(id: string): string;
+  surfaceRect(): DOMRect | undefined;
+  composer(): JSX.Element;
+  onSubmitGeneral(event: SubmitEvent): void;
+  onReload(): void;
+  setComposerPhase(updater: (prev: ComposerPhase) => ComposerPhase): void;
+  onSelectedScenario(id: string): void;
+  onFocusFeedback(item: ReviewFeedback): void;
+  onError(message: string): void;
+  onStageReady(handle: RecordingStageHandle): void;
+  pauseStage(): void;
+  onResolvedOpen(open: boolean): void;
+  setDraft(updater: (prev: ReviewDraftState) => ReviewDraftState): void;
+  onSeek(item: ReviewFeedback, view: VisualReview): void;
+  commandContext: PanelCommandContext;
+};
+
+export const ReviewPanelContext = createContext<ReviewPanelContextValue>();
+
+function useReviewPanel(): ReviewPanelContextValue {
+  const ctx = useContext(ReviewPanelContext);
+  if (!ctx) throw new Error("ReviewPanelContext is missing.");
+  return ctx;
+}
+
 const STAGE_TOOLBAR_BTN_CLASS =
   "inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.85rem]";
 
@@ -39,11 +89,11 @@ function ReviewStageToolbar(props: {
   stageMode: "recording" | "preview";
   primaryTabLabel: string;
   showStageTabs: boolean;
-  readOnly: boolean;
   isFullscreen: boolean;
   onSwitchStage(): void;
   onToggleFullscreen(): void;
 }) {
+  const panel = useReviewPanel();
   const isPreview = () => props.stageMode === "preview";
   return (
     <div
@@ -55,7 +105,7 @@ function ReviewStageToolbar(props: {
         <span class="truncate text-ink">
           {isPreview() ? t("workspace.feedbackLivePreview") : props.primaryTabLabel}
         </span>
-        <Show when={!props.readOnly}>
+        <Show when={!panel.readOnly()}>
           <span class="review-stage-comment-cue inline-flex items-center gap-1 text-[11px] font-normal text-ink-faint [&>svg]:size-3 [&>svg]:flex-none">
             <Icon name="comment" />
             <span>
@@ -109,24 +159,13 @@ function ReviewStageToolbar(props: {
 function ReviewStageContent(props: {
   mode: ReturnType<typeof resolveReviewStagePresentation>;
   view: VisualReview;
-  viewKey: string;
-  stageMode: "recording" | "preview";
-  active?: boolean | undefined;
-  readOnly: boolean;
-  activeRunningScenario: string | undefined;
-  state: ReviewPanelBodyState;
   floatingPinnedComposerOpen: boolean;
-  mediaURL(id: string): string;
-  surfaceRect(): DOMRect | undefined;
   stageRect(): DOMRect | undefined;
-  composer(): JSX.Element;
-  setComposerPhase(updater: (prev: ComposerPhase) => ComposerPhase): void;
-  onSelectedScenario(id: string): void;
-  onFocusFeedback(item: ReviewFeedback): void;
-  onError(message: string): void;
-  onStageReady(handle: RecordingStageHandle): void;
   onRequestStageFullscreen(): void;
 }) {
+  const panel = useReviewPanel();
+  const activeRunningScenario = () =>
+    props.view.scenarios.find((item) => item.status === null)?.title;
   return (
     <Switch>
       <Match when={props.mode === "live-progress"}>
@@ -137,58 +176,57 @@ function ReviewStageContent(props: {
               aria-hidden="true"
             />
             <span>
-              {props.activeRunningScenario
+              {activeRunningScenario()
                 ? t("workspace.recordingLiveScenarioRunning", {
-                    title: props.activeRunningScenario,
+                    title: activeRunningScenario() ?? "",
                   })
                 : t("workspace.recordingEmptyCapturing")}
             </span>
           </div>
           <RecordingScenarioSummary
             view={props.view}
-            selectedScenario={props.state.selectedScenario}
-            onSelectScenario={(scenario) => props.onSelectedScenario(scenario.id)}
+            selectedScenario={panel.state().selectedScenario}
+            onSelectScenario={(scenario) => panel.onSelectedScenario(scenario.id)}
           />
         </div>
       </Match>
       <Match when={props.mode === "video"}>
         <RecordingStage
           view={props.view}
-          viewKey={props.viewKey}
-          mediaURL={props.mediaURL}
-          active={props.active && props.stageMode === "recording"}
-          readOnly={props.readOnly}
-          locked={props.state.busy}
-          hasDraftBody={Boolean(props.state.draft.body.trim())}
-          markingVideo={props.state.composerPhase.kind === "marking"}
-          selectedScenario={props.state.selectedScenario}
+          viewKey={panel.viewKey()}
+          mediaURL={panel.mediaURL}
+          readOnly={panel.readOnly()}
+          locked={panel.state().busy}
+          hasDraftBody={Boolean(panel.state().draft.body.trim())}
+          markingVideo={panel.state().composerPhase.kind === "marking"}
+          selectedScenario={panel.state().selectedScenario}
           showRecordingComposer={props.floatingPinnedComposerOpen}
-          composer={props.composer()}
+          composer={panel.composer()}
           onCancelMarking={() =>
-            props.setComposerPhase((prev) =>
+            panel.setComposerPhase((prev) =>
               prev.kind === "marking" ? { kind: "closed", position: prev.position } : prev,
             )
           }
-          onSelectedScenario={props.onSelectedScenario}
+          onSelectedScenario={panel.onSelectedScenario}
           onOpenComposer={() =>
-            props.setComposerPhase((prev) => ({
+            panel.setComposerPhase((prev) => ({
               kind: "open",
               position: prev.position,
               capture: prev.capture,
             }))
           }
           onCapturedFrame={(captured: PanelReviewCapture) =>
-            props.setComposerPhase((prev) => ({
+            panel.setComposerPhase((prev) => ({
               kind: "marking",
               position: prev.position,
               capture: captured,
             }))
           }
           onSelectFramePoint={(x, y, rect) =>
-            props.setComposerPhase((prev) => ({
+            panel.setComposerPhase((prev) => ({
               kind: "open",
               position: calculateComposerPosition(
-                props.stageRect() ?? props.surfaceRect(),
+                props.stageRect() ?? panel.surfaceRect(),
                 rect,
                 x,
                 y,
@@ -198,9 +236,12 @@ function ReviewStageContent(props: {
                 : undefined,
             }))
           }
-          onFocusFeedback={props.onFocusFeedback}
-          onError={props.onError}
-          onStageReady={props.onStageReady}
+          onFocusFeedback={(item) => {
+            if (item.state === "resolved") panel.onResolvedOpen(true);
+            panel.onFocusFeedback(item);
+          }}
+          onError={panel.onError}
+          onStageReady={panel.onStageReady}
           onRequestStageFullscreen={props.onRequestStageFullscreen}
         />
       </Match>
@@ -208,56 +249,52 @@ function ReviewStageContent(props: {
   );
 }
 
-function ReviewFeedbackList(props: {
-  view: VisualReview;
-  visibleFeedback: ReviewFeedback[];
-  compact: boolean;
-  feedbackID: string | undefined;
-  userID: string;
-  canDevelop: boolean;
-  readOnly: boolean;
-  busy: boolean;
-  replies: Record<string, string>;
-  resolvedOpen: boolean;
-  mediaURL(id: string): string;
-  onResolvedOpen(open: boolean): void;
-  onReply(feedbackID: string, value: string): void;
-  onSeek(item: ReviewFeedback): void;
-  onAction(item: ReviewFeedback, action: string, reply?: string): Promise<boolean>;
-}) {
+function ReviewFeedbackList(props: { view: VisualReview; onSeek(item: ReviewFeedback): void }) {
+  const panel = useReviewPanel();
   const feedbackRow = (item: () => ReviewFeedback) => (
     <FeedbackItem
       item={item()}
-      mediaURL={props.mediaURL}
-      readOnly={props.readOnly}
-      canResolve={props.canDevelop || props.userID === item().authorId}
-      busy={props.busy}
+      mediaURL={panel.mediaURL}
+      readOnly={panel.readOnly()}
+      canResolve={panel.panelProps.canDevelop || panel.panelProps.userID === item().authorId}
+      busy={panel.state().busy}
       previous={Boolean(
         props.view.currentCommitSha && item().commitSha !== props.view.currentCommitSha,
       )}
       pinLabel={String(props.view.feedback.findIndex((entry) => entry.id === item().id) + 1)}
-      reply={props.replies[item().id] ?? ""}
-      onReply={(value) => props.onReply(item().id, value)}
+      reply={panel.state().draft.replies[item().id] ?? ""}
+      onReply={(value) =>
+        panel.setDraft((prev) => ({ ...prev, replies: { ...prev.replies, [item().id]: value } }))
+      }
       canSeek={isFeedbackSeekable(item(), props.view)}
       onSeek={() => props.onSeek(item())}
-      onAction={(action, reply) => props.onAction(item(), action, reply)}
+      onAction={(action, reply) =>
+        executeReviewCommand(panel.commandContext, "update", {
+          commandId: crypto.randomUUID(),
+          feedbackId: item().id,
+          expectedVersion: item().version,
+          action,
+          ...(reply ? { body: reply } : {}),
+        })
+      }
     />
   );
 
-  const openItems = () => props.visibleFeedback.filter((item) => item.state !== "resolved");
-  const resolvedItems = () => props.visibleFeedback.filter((item) => item.state === "resolved");
+  const openItems = () => panel.state().visibleFeedback.filter((item) => item.state !== "resolved");
+  const resolvedItems = () =>
+    panel.state().visibleFeedback.filter((item) => item.state === "resolved");
 
   return (
     <div
-      class={`review-feedback-list [&>.review-feedback:first-child]:pt-1${props.compact ? " empty:hidden" : ""}`}
+      class={`review-feedback-list [&>.review-feedback:first-child]:pt-1${panel.panelProps.compact ? " empty:hidden" : ""}`}
     >
       <Show
-        when={props.visibleFeedback.length}
+        when={panel.state().visibleFeedback.length}
         fallback={
-          <Show when={!props.compact || props.feedbackID}>
+          <Show when={!panel.panelProps.compact || panel.panelProps.feedbackID}>
             <p class="review-empty m-0 text-ink-muted">
               {t(
-                props.compact
+                panel.panelProps.compact
                   ? "workspace.reviewFeedbackUnavailable"
                   : "workspace.reviewNoFeedbackYet",
               )}
@@ -272,11 +309,11 @@ function ReviewFeedbackList(props: {
           <Collapsible
             class="review-resolved mt-3"
             open={
-              props.resolvedOpen ||
-              props.compact ||
-              resolvedItems().some((item) => item.id === props.feedbackID)
+              panel.state().resolvedOpen ||
+              Boolean(panel.panelProps.compact) ||
+              resolvedItems().some((item) => item.id === panel.panelProps.feedbackID)
             }
-            onOpenChange={(next) => props.onResolvedOpen(next)}
+            onOpenChange={(next) => panel.onResolvedOpen(next)}
           >
             <CollapsibleTrigger class="cursor-pointer [overflow-wrap:anywhere] text-xs pointer-coarse:box-border pointer-coarse:min-h-11 pointer-coarse:py-3">
               {t("workspace.reviewResolvedCount", { count: resolvedItems().length })}
@@ -293,72 +330,40 @@ function ReviewFeedbackList(props: {
   );
 }
 
-export function ReviewPanelBody(props: {
-  changeID: string;
-  state: ReviewPanelBodyState;
-  compact: boolean;
-  hasExternalActions: boolean;
-  viewKey: string;
-  active?: boolean | undefined;
-  readOnly: boolean;
-  feedbackID: string | undefined;
-  userID: string;
-  canDevelop: boolean;
-  livePreview?: (() => JSX.Element) | undefined;
-  onOpenPreview?: (() => void) | undefined;
-  mediaURL(id: string): string;
-  surfaceRect(): DOMRect | undefined;
-  composer(): JSX.Element;
-  onSubmitGeneral(event: SubmitEvent): void;
-  onReload(): void;
-  setComposerPhase(updater: (prev: ComposerPhase) => ComposerPhase): void;
-  onSelectedScenario(id: string): void;
-  onFocusFeedback(item: ReviewFeedback): void;
-  onError(message: string): void;
-  onStageReady(handle: RecordingStageHandle): void;
-  onResolvedOpen(open: boolean): void;
-  setDraft(updater: (prev: ReviewDraftState) => ReviewDraftState): void;
-  onSeek(item: ReviewFeedback, view: VisualReview): void;
-  commandContext: PanelCommandContext;
-}) {
-  const view = () =>
-    props.state.loadState.kind === "loaded" ? props.state.loadState.view : undefined;
-  const [stageMode, setStageMode] = createSignal<"recording" | "preview">("recording");
-  const [userChoseStageTab, setUserChoseStageTab] = createSignal(false);
+export function ReviewPanelBody() {
+  const panel = useReviewPanel();
+  const view = () => {
+    const state = panel.state().loadState;
+    return state.kind === "loaded" ? state.view : undefined;
+  };
+  const changeID = createMemo(() => panel.panelProps.changeID);
+  const [chosenStageTab, setChosenStageTab] = createSignal<"recording" | "preview" | undefined>(
+    () => {
+      changeID();
+      return undefined;
+    },
+  );
   const [stageFullscreen, setStageFullscreen] = createSignal(false);
-  const [pseudoFullscreen, setPseudoFullscreen] = createSignal(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = createSignal(() => {
+    changeID();
+    return false;
+  });
   let stageShell: HTMLDivElement | undefined;
 
   const isFullscreen = () => stageFullscreen() || pseudoFullscreen();
-  const hasPreview = () => Boolean(props.livePreview || props.onOpenPreview);
+  const hasPreview = () => Boolean(panel.panelProps.livePreview || panel.panelProps.onOpenPreview);
 
   const presentation = createMemo(() => {
     const current = view();
     return resolveReviewStagePresentation({
       recording: current?.recording,
       scenarios: current?.scenarios ?? [],
-      hasLivePreview: Boolean(props.livePreview),
+      hasLivePreview: Boolean(panel.panelProps.livePreview),
     });
   });
-
-  createChangeEffect(
-    () => props.changeID,
-    () => {
-      setUserChoseStageTab(false);
-      setPseudoFullscreen(false);
-    },
-  );
-
-  createChangeEffect(
-    () => ({
-      chosen: userChoseStageTab(),
-      mode: presentation(),
-      hasPreview: Boolean(props.livePreview),
-    }),
-    ({ chosen, mode, hasPreview: preview }) => {
-      if (!chosen) setStageMode(defaultReviewStageTab(mode, preview));
-    },
-  );
+  const stageMode = () =>
+    chosenStageTab() ??
+    defaultReviewStageTab(presentation(), Boolean(panel.panelProps.livePreview));
 
   onSettled(() => {
     const onFullscreenChange = () => {
@@ -384,10 +389,7 @@ export function ReviewPanelBody(props: {
       setPseudoFullscreen(false);
       return;
     }
-    if (pseudoFullscreen()) {
-      setPseudoFullscreen(false);
-      return;
-    }
+    if (pseudoFullscreen()) return setPseudoFullscreen(false);
     try {
       await stageShell.requestFullscreen();
     } catch {
@@ -400,14 +402,14 @@ export function ReviewPanelBody(props: {
       when={view()}
       fallback={
         <Show
-          when={props.state.loadState.kind === "failed"}
+          when={panel.state().loadState.kind === "failed"}
           fallback={<p role="status">{t("workspace.reviewLoading")}</p>}
         >
           <p role="status">
             {t("workspace.reviewUnavailableReload")}
-            <Show when={props.compact || props.hasExternalActions}>
+            <Show when={panel.panelProps.compact || Boolean(panel.panelProps.onActions)}>
               {" "}
-              <button type="button" class="quiet-button" onClick={props.onReload}>
+              <button type="button" class="quiet-button" onClick={panel.onReload}>
                 {t("workspace.reviewReload")}
               </button>
             </Show>
@@ -417,30 +419,29 @@ export function ReviewPanelBody(props: {
     >
       {(currentView) => {
         const mode = () => presentation();
-        const showMediaStage = () => mode() !== "collapsed" || Boolean(props.livePreview);
+        const showMediaStage = () =>
+          mode() !== "collapsed" || Boolean(panel.panelProps.livePreview);
         const showStageTabs = () => mode() !== "collapsed" && mode() !== "preview" && hasPreview();
         const floatingPinnedComposerOpen = () =>
-          !props.compact &&
+          !panel.panelProps.compact &&
           stageMode() === "recording" &&
-          props.state.showComposer &&
-          props.state.composerPhase.capture?.context.source === "recording";
+          panel.state().showComposer &&
+          panel.state().composerPhase.capture?.context.source === "recording";
         const showInlineGeneralBar = () =>
-          !props.compact &&
-          !props.readOnly &&
+          !panel.panelProps.compact &&
+          !panel.readOnly() &&
           !floatingPinnedComposerOpen() &&
-          props.state.composerPhase.kind !== "marking";
-        const activeRunningScenario = () =>
-          currentView().scenarios.find((item) => item.status === null)?.title;
+          panel.state().composerPhase.kind !== "marking";
 
         return (
           <div
             class={`review-layout ${
-              props.compact
+              panel.panelProps.compact
                 ? "block pt-0 border-0"
-                : `flex flex-col gap-4 ${props.hasExternalActions ? "border-t-0 pt-0" : "pt-1"}`
+                : `flex flex-col gap-4 ${panel.panelProps.onActions ? "border-t-0 pt-0" : "pt-1"}`
             }`}
           >
-            <Show when={!props.compact}>
+            <Show when={!panel.panelProps.compact}>
               <Show
                 when={showMediaStage()}
                 fallback={
@@ -454,8 +455,8 @@ export function ReviewPanelBody(props: {
                     </Show>
                     <RecordingScenarioSummary
                       view={currentView()}
-                      selectedScenario={props.state.selectedScenario}
-                      onSelectScenario={(scenario) => props.onSelectedScenario(scenario.id)}
+                      selectedScenario={panel.state().selectedScenario}
+                      onSelectScenario={(scenario) => panel.onSelectedScenario(scenario.id)}
                     />
                   </div>
                 }
@@ -474,44 +475,31 @@ export function ReviewPanelBody(props: {
                     stageMode={stageMode()}
                     primaryTabLabel={t("workspace.reviewStageRecording")}
                     showStageTabs={showStageTabs()}
-                    readOnly={props.readOnly}
                     isFullscreen={isFullscreen()}
                     onSwitchStage={() => {
-                      setUserChoseStageTab(true);
-                      if (stageMode() === "preview") setStageMode("recording");
-                      else if (props.livePreview) setStageMode("preview");
-                      else props.onOpenPreview?.();
+                      if (stageMode() === "preview") {
+                        setChosenStageTab("recording");
+                      } else if (panel.panelProps.livePreview) {
+                        panel.pauseStage();
+                        setChosenStageTab("preview");
+                      } else {
+                        setChosenStageTab("recording");
+                        panel.panelProps.onOpenPreview?.();
+                      }
                     }}
                     onToggleFullscreen={() => void toggleStageFullscreen()}
                   />
 
-                  <div hidden={stageMode() === "preview" && Boolean(props.livePreview)}>
+                  <div hidden={stageMode() === "preview" && Boolean(panel.panelProps.livePreview)}>
                     <ReviewStageContent
                       mode={mode()}
                       view={currentView()}
-                      viewKey={props.viewKey}
-                      stageMode={stageMode()}
-                      active={props.active}
-                      readOnly={props.readOnly}
-                      activeRunningScenario={activeRunningScenario()}
-                      state={props.state}
                       floatingPinnedComposerOpen={floatingPinnedComposerOpen()}
-                      mediaURL={props.mediaURL}
-                      surfaceRect={props.surfaceRect}
                       stageRect={() => stageShell?.getBoundingClientRect()}
-                      composer={props.composer}
-                      setComposerPhase={props.setComposerPhase}
-                      onSelectedScenario={props.onSelectedScenario}
-                      onFocusFeedback={(item) => {
-                        if (item.state === "resolved") props.onResolvedOpen(true);
-                        props.onFocusFeedback(item);
-                      }}
-                      onError={props.onError}
-                      onStageReady={props.onStageReady}
                       onRequestStageFullscreen={() => void toggleStageFullscreen()}
                     />
                   </div>
-                  <Show when={props.livePreview}>
+                  <Show when={panel.panelProps.livePreview}>
                     {(renderPreview) => (
                       <div
                         class="review-live-preview-stage relative w-full h-[min(64vh,36rem)] min-h-[22rem] overflow-hidden border border-line-subtle rounded-md bg-card group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:h-auto group-[.is-fullscreen]/stage:min-h-0 [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full"
@@ -528,58 +516,34 @@ export function ReviewPanelBody(props: {
 
             <div
               class={`review-discussion min-w-0 ${
-                props.compact ? "border-0 px-3 py-0" : "pt-3 border-t border-line-subtle"
+                panel.panelProps.compact ? "border-0 px-3 py-0" : "pt-3 border-t border-line-subtle"
               }`}
             >
               <Show when={showInlineGeneralBar()}>
                 <ReviewComposer
-                  attachmentScopeKey={`feedback:${props.changeID}:general`}
-                  body={props.state.draft.body}
+                  attachmentScopeKey={`feedback:${panel.panelProps.changeID}:general`}
+                  body={panel.state().draft.body}
                   kind="thread"
-                  busy={props.state.busy}
+                  busy={panel.state().busy}
                   locked={false}
-                  active={props.state.showComposer && !floatingPinnedComposerOpen()}
+                  active={panel.state().showComposer && !floatingPinnedComposerOpen()}
                   inlineBar={true}
                   placeholder={t("workspace.reviewInlineGeneralPlaceholder")}
-                  onBody={(body) => props.setDraft((prev) => ({ ...prev, kind: "thread", body }))}
-                  onKind={(kind) => props.setDraft((prev) => ({ ...prev, kind }))}
-                  onSubmit={props.onSubmitGeneral}
-                  onCancel={() => props.setDraft((prev) => ({ ...prev, body: "" }))}
-                  onDismiss={() => props.setDraft((prev) => ({ ...prev, body: "" }))}
+                  onBody={(body) => panel.setDraft((prev) => ({ ...prev, kind: "thread", body }))}
+                  onKind={(kind) => panel.setDraft((prev) => ({ ...prev, kind }))}
+                  onSubmit={panel.onSubmitGeneral}
+                  onCancel={() => panel.setDraft((prev) => ({ ...prev, body: "" }))}
+                  onDismiss={() => panel.setDraft((prev) => ({ ...prev, body: "" }))}
                 />
               </Show>
               <ReviewFeedbackList
                 view={currentView()}
-                visibleFeedback={props.state.visibleFeedback}
-                compact={props.compact}
-                feedbackID={props.feedbackID}
-                userID={props.userID}
-                canDevelop={props.canDevelop}
-                readOnly={props.readOnly}
-                busy={props.state.busy}
-                replies={props.state.draft.replies}
-                resolvedOpen={props.state.resolvedOpen}
-                mediaURL={props.mediaURL}
-                onResolvedOpen={props.onResolvedOpen}
-                onReply={(id, value) =>
-                  props.setDraft((prev) => ({ ...prev, replies: { ...prev.replies, [id]: value } }))
-                }
                 onSeek={(item) => {
                   const latest = view();
                   if (!latest) return;
-                  setUserChoseStageTab(true);
-                  setStageMode("recording");
-                  props.onSeek(item, latest);
+                  setChosenStageTab("recording");
+                  panel.onSeek(item, latest);
                 }}
-                onAction={(item, action, reply) =>
-                  executeReviewCommand(props.commandContext, "update", {
-                    commandId: crypto.randomUUID(),
-                    feedbackId: item.id,
-                    expectedVersion: item.version,
-                    action,
-                    ...(reply ? { body: reply } : {}),
-                  })
-                }
               />
             </div>
           </div>

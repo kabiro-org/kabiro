@@ -1,9 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, modelSettings, runtimeAttempt } from "#db/schema";
+import type { createDatabase, DatabaseTransaction } from "#db/client";
 import type { ModelProvider } from "#domain/models";
 import {
   runtimeBuildBrowserToken,
@@ -25,8 +22,6 @@ import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import {
   ensureLatestIsolatedAttemptIn,
-  latestWorkspaceAttemptWhere,
-  liveNativeActorWhere,
   substrateIsolatedGrantIn,
   substrateIsolatedPrincipalIn,
   substrateRetainedSourceIn,
@@ -46,21 +41,7 @@ import {
 } from "./substrate-configuration";
 
 type Database = ReturnType<typeof createDatabase>;
-
-const uuidSchema = z.uuid();
-const frozenTemplateSchema = z.object({
-  path: z.string().min(1),
-  content: z.string().min(1),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
-});
-const provisionConfigSchema = z
-  .object({
-    connectorURL: z.url(),
-    publicOrigin: z.url().optional(),
-    egressHosts: z.array(z.string()).default([]),
-  })
-  .loose();
-
+type ProvisionConfig = { connectorURL: string; publicOrigin?: string; egressHosts?: string[] };
 type DynamicRuntimeAssignment = {
   version: 1;
   runtimeAttemptId: string;
@@ -82,7 +63,6 @@ type DynamicRuntimeAssignment = {
   }>;
   environmentVersion: number;
 };
-
 type ResolvedActorEnvironmentEntry =
   | {
       ok: true;
@@ -95,7 +75,36 @@ type ResolvedActorEnvironmentEntry =
       childToken?: string;
     }
   | { ok: false; status: 403 | 404 };
+type AttemptRecord = {
+  id: string;
+  projectID: string;
+  workspaceID: string | null;
+  changeID: string | null;
+  verificationID: string | null;
+  isolatedKind: "staging" | "verification" | "publication" | null;
+  isolatedOwnerID: string | null;
+  generation: number;
+  revision: string;
+  state: string;
+  createdBy: string;
+  sourceOnlyStart: boolean;
+  provisionIntent: Record<string, unknown>;
+  environmentPayload: Record<string, unknown> | null;
+};
+type WorkloadBase = {
+  actorTemplatePath: string;
+  config: ProvisionConfig;
+  environmentVersion: number;
+  projectTemplate: { frozen: FrozenProjectTemplate; template: SubstrateProjectTemplate };
+};
+type WorkloadResult = WorkloadBase & {
+  channels: SubstrateAssignmentChannel[];
+  processes: SubstrateAssignmentProcess[];
+  sourceWorkspaceID: string;
+  branch: string | undefined;
+};
 
+const uuidSchema = z.uuid();
 const noStoreText = (body: string, status: number) =>
   new Response(body, { status, headers: { "cache-control": "no-store" } });
 
@@ -103,9 +112,7 @@ function cleanProcesses(processes: readonly SubstrateAssignmentProcess[]) {
   return processes.map((proc) => {
     const cleanEnv = proc.env
       ? Object.fromEntries(
-          Object.entries(proc.env).filter(
-            (entry): entry is [string, string] => typeof entry[1] === "string",
-          ),
+          Object.entries(proc.env).filter((e): e is [string, string] => typeof e[1] === "string"),
         )
       : undefined;
     return {
@@ -118,53 +125,21 @@ function cleanProcesses(processes: readonly SubstrateAssignmentProcess[]) {
   });
 }
 
-function parseFrozenTemplate(
-  raw: unknown,
-): { frozen: FrozenProjectTemplate; template: SubstrateProjectTemplate } | null {
-  const parsed = frozenTemplateSchema.safeParse(raw);
-  if (!parsed.success) return null;
+function parseFrozenTemplate(raw: unknown) {
+  const t = raw as Partial<FrozenProjectTemplate> | null;
+  if (
+    !t ||
+    typeof t.path !== "string" ||
+    typeof t.content !== "string" ||
+    typeof t.sha256 !== "string"
+  )
+    return null;
   try {
-    return { frozen: parsed.data, template: parseVerifiedProjectTemplate(parsed.data) };
+    const frozen: FrozenProjectTemplate = { path: t.path, content: t.content, sha256: t.sha256 };
+    return { frozen, template: parseVerifiedProjectTemplate(frozen) };
   } catch {
     return null;
   }
-}
-
-async function personalCodingConfigurationIn(sql: DatabaseTransaction) {
-  const db = drizzleTransaction(sql);
-  const connectionRow = alias(modelSettings, "connection_row");
-  const [[roleConn], [defaults], reasoningEffort] = await Promise.all([
-    db
-      .select({
-        provider: expression<ModelProvider | null>`${connectionRow.settings}->>'provider'`,
-      })
-      .from(modelSettings)
-      .leftJoin(
-        connectionRow,
-        and(
-          eq(connectionRow.scopeType, "connection"),
-          eq(connectionRow.connectionId, modelSettings.connectionId),
-          eq(connectionRow.connectionVersion, modelSettings.connectionVersion),
-        ),
-      )
-      .where(
-        and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, "build")),
-      )
-      .limit(1),
-    db
-      .select({
-        buildModelId: expression<string | null>`${modelSettings.settings}->>'buildModelId'`,
-      })
-      .from(modelSettings)
-      .where(and(eq(modelSettings.scopeType, "default"), eq(modelSettings.scopeKey, "default")))
-      .limit(1),
-    codingReasoningIn(sql),
-  ]);
-  return {
-    modelID: defaults?.buildModelId?.trim() || undefined,
-    provider: roleConn?.provider ?? "openai",
-    reasoningEffort,
-  };
 }
 
 async function agentConfigurationIn(
@@ -176,28 +151,45 @@ async function agentConfigurationIn(
   binding: unknown,
 ) {
   const [admitted] = changeID
-    ? await drizzleTransaction(sql)
-        .select({
-          modelID: expression<string | null>`${agentTurn.authority}->>'modelId'`,
-          provider: expression<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
-          reasoningEffort: expression<
-            "medium" | "high" | "xhigh" | "max" | null
-          >`${agentTurn.authority}->>'codingReasoning'`,
-        })
-        .from(agentTurn)
-        .leftJoin(
-          modelSettings,
-          and(
-            eq(modelSettings.scopeType, "connection"),
-            expression`${modelSettings.connectionId}::text=${agentTurn.authority}->'modelConnection'->>'connectionID'`,
-            expression`${modelSettings.connectionVersion}::text=${agentTurn.authority}->'modelConnection'->>'version'`,
-          ),
-        )
-        .where(eq(agentTurn.changeId, changeID))
-        .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
-        .limit(1)
+    ? await sql<
+        {
+          modelID: string | null;
+          provider: ModelProvider | null;
+          reasoningEffort: "medium" | "high" | "xhigh" | "max" | null;
+        }[]
+      >`
+        SELECT t.authority->>'modelId' AS "modelID", m.settings->>'provider' AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
+        FROM kabiro.agent_turn t
+        LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
+          AND m.connection_id::text=t.authority->'modelConnection'->>'connectionID'
+          AND m.connection_version::text=t.authority->'modelConnection'->>'version'
+        WHERE t.change_id=${changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`
     : [];
-  const personal = !changeID ? await personalCodingConfigurationIn(sql) : undefined;
+  let personal:
+    | {
+        modelID?: string | undefined;
+        provider: ModelProvider;
+        reasoningEffort?: "medium" | "high" | "xhigh" | "max" | undefined;
+      }
+    | undefined;
+  if (!changeID) {
+    const [[roleConn], [defaults], reasoningEffort] = await Promise.all([
+      sql<{ provider: ModelProvider | null }[]>`
+        SELECT c.settings->>'provider' AS provider FROM kabiro.model_settings ms
+        LEFT JOIN kabiro.model_settings c ON c.scope_type='connection'
+          AND c.connection_id=ms.connection_id AND c.connection_version=ms.connection_version
+        WHERE ms.scope_type='role_connection' AND ms.scope_key='build' LIMIT 1`,
+      sql<{ buildModelId: string | null }[]>`
+        SELECT settings->>'buildModelId' AS "buildModelId" FROM kabiro.model_settings
+        WHERE scope_type='default' AND scope_key='default' LIMIT 1`,
+      codingReasoningIn(sql),
+    ]);
+    personal = {
+      modelID: defaults?.buildModelId?.trim() || undefined,
+      provider: roleConn?.provider ?? "openai",
+      reasoningEffort,
+    };
+  }
   const modelID =
     admitted?.modelID ??
     personal?.modelID ??
@@ -216,23 +208,6 @@ async function agentConfigurationIn(
   };
 }
 
-type AttemptRecord = {
-  id: string;
-  projectID: string;
-  workspaceID: string | null;
-  changeID: string | null;
-  verificationID: string | null;
-  isolatedKind: "staging" | "verification" | "publication" | null;
-  isolatedOwnerID: string | null;
-  generation: number;
-  revision: string;
-  state: string;
-  createdBy: string;
-  sourceOnlyStart: boolean;
-  provisionIntent: Record<string, unknown>;
-  environmentPayload: Record<string, unknown> | null;
-};
-
 async function loadLiveAttemptByActorIn(
   sql: DatabaseTransaction,
   projectID: string,
@@ -240,59 +215,21 @@ async function loadLiveAttemptByActorIn(
   states: readonly ("create-intended" | "starting" | "ready" | "resuming")[],
   requireEnvironmentIntent: boolean,
 ): Promise<AttemptRecord | undefined> {
-  const attempt = alias(runtimeAttempt, "attempt");
-  const [row] = await drizzleTransaction(sql)
-    .select({
-      id: attempt.id,
-      projectID: attempt.projectId,
-      workspaceID: attempt.workspaceId,
-      changeID: attempt.changeId,
-      verificationID: attempt.verificationId,
-      isolatedKind: attempt.isolatedKind,
-      isolatedOwnerID: attempt.isolatedOwnerId,
-      generation: attempt.generation,
-      revision: attempt.revision,
-      state: attempt.state,
-      createdBy: attempt.createdBy,
-      sourceOnlyStart: expression<boolean>`COALESCE((${attempt.meta}->>'sourceOnlyStart')::boolean, false)`,
-      provisionIntent: expression<Record<string, unknown> | null>`${attempt.provisionIntent}`,
-      environmentPayload: expression<Record<
-        string,
-        unknown
-      > | null>`NULLIF(${attempt.meta}->'environmentIntent', 'null'::jsonb)`,
-    })
-    .from(attempt)
-    .where(
-      and(
-        eq(attempt.projectId, projectID),
-        eq(attempt.actorUid, actorUID),
-        isNull(attempt.deletedAt),
-        inArray(attempt.state, [...states]),
-        liveNativeActorWhere(attempt),
-        isNotNull(attempt.provisionIntent),
-        latestWorkspaceAttemptWhere(attempt),
-        ...(requireEnvironmentIntent
-          ? [expression`NULLIF(${attempt.meta}->'environmentIntent', 'null'::jsonb) IS NOT NULL`]
-          : []),
-      ),
-    )
-    .for("share", { of: attempt })
-    .limit(1);
-  return row?.provisionIntent ? { ...row, provisionIntent: row.provisionIntent } : undefined;
+  const [row] = await sql<AttemptRecord[]>`
+    SELECT a.id, a.project_id AS "projectID", a.workspace_id AS "workspaceID", a.change_id AS "changeID",
+      a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind", a.isolated_owner_id AS "isolatedOwnerID",
+      a.generation::int AS generation, a.revision, a.state, a.created_by AS "createdBy",
+      COALESCE((a.meta->>'sourceOnlyStart')::boolean, false) AS "sourceOnlyStart",
+      a.provision_intent AS "provisionIntent", NULLIF(a.meta->'environmentIntent', 'null'::jsonb) AS "environmentPayload"
+    FROM kabiro.runtime_attempt a
+    WHERE a.project_id=${projectID} AND a.actor_uid=${actorUID} AND a.deleted_at IS NULL
+      AND a.state IN ${sql(states)} AND a.provision_intent IS NOT NULL
+      AND (${!requireEnvironmentIntent} OR NULLIF(a.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n
+        WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation AND n.state<>'provisioning')
+    FOR SHARE OF a LIMIT 1`;
+  return row?.provisionIntent ? row : undefined;
 }
-
-type WorkloadBase = {
-  actorTemplatePath: string;
-  config: z.infer<typeof provisionConfigSchema>;
-  environmentVersion: number;
-  projectTemplate: NonNullable<ReturnType<typeof parseFrozenTemplate>>;
-};
-type WorkloadResult = WorkloadBase & {
-  channels: SubstrateAssignmentChannel[];
-  processes: SubstrateAssignmentProcess[];
-  sourceWorkspaceID: string;
-  branch: string | undefined;
-};
 
 function buildDynamicRuntimeAssignment(
   row: Pick<AttemptRecord, "id" | "projectID" | "generation" | "revision">,
@@ -323,7 +260,7 @@ function buildDynamicRuntimeAssignment(
 }
 
 const activePrincipal = (
-  row: Pick<AttemptRecord, "id" | "state" | "createdBy">,
+  row: Pick<AttemptRecord, "state" | "createdBy">,
   lookup: () => Promise<string>,
 ) =>
   row.state === "starting" || row.state === "ready" ? lookup() : Promise.resolve(row.createdBy);
@@ -416,7 +353,9 @@ async function authorizeAndBuildWorkloadIn(
   row: AttemptRecord,
 ): Promise<WorkloadResult> {
   const intent = row.provisionIntent;
-  const config = provisionConfigSchema.parse(intent["configuration"]);
+  const config = intent["configuration"] as ProvisionConfig | undefined;
+  if (!config?.connectorURL)
+    throw new CommandError("forbidden", "Native runtime configuration is missing");
   const projectTemplate = parseFrozenTemplate(intent["projectTemplate"]);
   if (!projectTemplate)
     throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
@@ -424,10 +363,7 @@ async function authorizeAndBuildWorkloadIn(
     typeof intent["actorTemplatePath"] === "string"
       ? intent["actorTemplatePath"]
       : projectTemplate.frozen.path;
-  const envFromIntent =
-    intent["environment"] && typeof intent["environment"] === "object"
-      ? (intent["environment"] as Record<string, unknown>)["version"]
-      : undefined;
+  const envFromIntent = (intent["environment"] as { version?: unknown } | undefined)?.version;
   const environmentVersion = Number(row.environmentPayload?.["version"] ?? envFromIntent ?? 0);
   if (!Number.isInteger(environmentVersion) || environmentVersion < 0)
     throw new CommandError("forbidden", "Runtime environment version is invalid");
@@ -491,11 +427,7 @@ async function authorizeAndBuildWorkloadIn(
       row.id,
       scope.repository,
       "kabiro-publication",
-      {
-        runnerUUID: scope.runnerUUID,
-        runnerToken: scope.runnerToken,
-        jobHandle: scope.jobHandle,
-      },
+      { runnerUUID: scope.runnerUUID, runnerToken: scope.runnerToken, jobHandle: scope.jobHandle },
       { id: row.isolatedOwnerID, version: scope.version, secret },
     );
   }
@@ -517,11 +449,10 @@ export async function resolveActorEnvironmentEntryIn(
     return { ok: false, status: 403 };
   const tokens = runtimeConnectorTokens(secret, row.id, row.generation);
   const isWork = container === "work";
-  const repositoryURL = buildRuntimeSourceURL(workload.config.connectorURL, row.id);
   const assignment = buildDynamicRuntimeAssignment(
     row,
     workload,
-    repositoryURL,
+    buildRuntimeSourceURL(workload.config.connectorURL, row.id),
     isWork
       ? {
           workspaceFolder: `${substrateProjectSource(workload.projectTemplate.template)}/project`,
@@ -546,16 +477,15 @@ function verifyProjectParentBootstrapToken(
   projectID: string,
   presented: string,
 ): boolean {
-  let expected: string;
   try {
-    expected = runtimeProjectParentBootstrapToken(secret, projectID);
+    const expected = runtimeProjectParentBootstrapToken(secret, projectID);
+    return (
+      presented.length === expected.length &&
+      timingSafeEqual(Buffer.from(presented), Buffer.from(expected))
+    );
   } catch {
     return false;
   }
-  return (
-    presented.length === expected.length &&
-    timingSafeEqual(Buffer.from(presented), Buffer.from(expected))
-  );
 }
 
 export function createRuntimeBootstrapEndpoint(database: Database, secret: string) {

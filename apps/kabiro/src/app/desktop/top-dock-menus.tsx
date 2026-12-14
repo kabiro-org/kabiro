@@ -1,12 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { getSignOutDestination } from "../../platform/server-functions/platform";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
+import { createClipboardFeedback } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
@@ -14,14 +14,15 @@ import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "..
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 import { desktopBackgrounds } from "./artworks";
-import type { KabiroDesktopProps } from "./contracts";
 import type { DesktopContext } from "./kabiro-view-models";
+import type { KabiroDesktopProps } from "./kabiro-workspace-state";
 
 const PROJECT_OPTION_SELECTOR = "button[data-popover-option]:not(:disabled)";
 
 function DockControlledPopover(props: {
   desktop: DesktopContext;
   menu: "project-menu" | "profile-menu";
+  onOpen?: () => void;
   children: JSX.Element;
 }) {
   const { windowState } = props.desktop.core;
@@ -30,6 +31,7 @@ function DockControlledPopover(props: {
       open={windowState.activeMenu() === props.menu}
       onOpenChange={(next) => {
         if (next) {
+          props.onOpen?.();
           if (windowState.activeMenu() !== props.menu) windowState.toggleMenu(props.menu);
         } else if (windowState.activeMenu() === props.menu) {
           windowState.closeMenus();
@@ -332,44 +334,18 @@ export function DockProfileMenu(props: {
   const { windowState, setError } = props.desktop.core;
   const { workspaceActions } = props.desktop.controllers;
   const [signingOut, setSigningOut] = createSignal(false);
-  const [avatarFailed, setAvatarFailed] = createSignal(false);
-  const [mcpCopied, setMcpCopied] = createSignal(false);
-  let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
-  const clearCopyResetTimer = () => {
-    if (copyResetTimer !== undefined) {
-      clearTimeout(copyResetTimer);
-      copyResetTimer = undefined;
-    }
-  };
-  onSettled(() => clearCopyResetTimer);
+  const mcpCopy = createClipboardFeedback(() => "dock-mcp-url");
   const currentUser = () => userProfile() ?? bootstrap.session.user;
   const mcpURL = () =>
     typeof window !== "undefined" ? `${window.location.origin}/api/mcp` : "/api/mcp";
   const rawAvatarSrc = () => userAvatarUrl(currentUser());
-  createChangeEffect(rawAvatarSrc, () => {
-    setAvatarFailed(false);
+  const [avatarFailed, setAvatarFailed] = createSignal(() => {
+    rawAvatarSrc();
+    return false;
   });
   const avatarSrc = () => (avatarFailed() ? undefined : rawAvatarSrc());
   const prefetchSettings = () =>
     prefetchSettingsChunk(derived.settingsAlertCount() > 0 ? "monitoring" : "models");
-  createChangeEffect(
-    () => windowState.activeMenu() === "profile-menu",
-    (open) => {
-      if (open) prefetchSettings();
-    },
-  );
-
-  async function copyMcpURL() {
-    const value = mcpURL();
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-    await navigator.clipboard.writeText(value).catch(() => {});
-    clearCopyResetTimer();
-    setMcpCopied(true);
-    copyResetTimer = setTimeout(() => {
-      copyResetTimer = undefined;
-      setMcpCopied(false);
-    }, 1800);
-  }
 
   async function signOut() {
     if (signingOut()) return;
@@ -389,7 +365,7 @@ export function DockProfileMenu(props: {
 
   return (
     <div class="dock-profile-control relative inline-flex items-center">
-      <DockControlledPopover desktop={props.desktop} menu="profile-menu">
+      <DockControlledPopover desktop={props.desktop} menu="profile-menu" onOpen={prefetchSettings}>
         <PopoverTrigger
           class="dock-avatar-trigger relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
           aria-label={
@@ -459,9 +435,9 @@ export function DockProfileMenu(props: {
               </code>
               <Button
                 class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-card px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-card-hover"
-                onClick={() => void copyMcpURL()}
+                onClick={() => void mcpCopy.copy(mcpURL())}
               >
-                {mcpCopied() ? t("common.copied") : t("common.copyUrl")}
+                {mcpCopy.state() === "success" ? t("common.copied") : t("common.copyUrl")}
               </Button>
             </div>
           </div>

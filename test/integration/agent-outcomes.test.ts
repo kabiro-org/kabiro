@@ -5,32 +5,30 @@ import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { fixture } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { withEnvSync, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import {
-  ownedPostgresServer,
   ownedTestDatabase,
   type PostgresIdentity,
+  resolveTestPostgres,
 } from "../fixtures/postgres-server";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
 
 let identity: PostgresIdentity;
-let sharedServer: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
+let sharedServer: Awaited<ReturnType<typeof resolveTestPostgres>> | undefined;
 let noChangeDatabaseURL: string;
 let disposeNoChangeDatabase: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
-  const supplied = process.env["KABIRO_TEST_POSTGRES"];
-  if (supplied) {
-    identity = JSON.parse(supplied) as PostgresIdentity;
+  sharedServer = await resolveTestPostgres();
+  identity = sharedServer.identity;
+  if (process.env["KABIRO_TEST_POSTGRES"]) {
     const db = await ownedTestDatabase(identity, crypto.randomUUID());
     noChangeDatabaseURL = db.url;
     disposeNoChangeDatabase = db.dispose;
   } else {
-    sharedServer = await ownedPostgresServer();
-    identity = sharedServer.identity;
-    noChangeDatabaseURL = sharedServer.identity.url;
+    noChangeDatabaseURL = identity.url;
   }
 }, 60_000);
 
@@ -43,14 +41,7 @@ afterAll(async () => {
 }, 60_000);
 
 function connectDatabase(url: string, connections = 3) {
-  const previous = process.env["DATABASE_URL"];
-  try {
-    process.env["DATABASE_URL"] = url;
-    return createDatabase(connections);
-  } finally {
-    if (previous === undefined) delete process.env["DATABASE_URL"];
-    else process.env["DATABASE_URL"] = previous;
-  }
+  return withEnvSync({ DATABASE_URL: url }, () => createDatabase(connections));
 }
 
 async function runEarlierSubmission(owned: Owned, controller: ReturnType<Owned["controller"]>) {

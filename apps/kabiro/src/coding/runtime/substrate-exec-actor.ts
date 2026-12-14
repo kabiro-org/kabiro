@@ -1,17 +1,6 @@
 import { createHmac } from "node:crypto";
-import {
-  and,
-  eq,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  notInArray,
-  or,
-  type SQL,
-} from "drizzle-orm";
-import type { AnyPgColumn, PgUpdateSetSource } from "drizzle-orm/pg-core";
-import { z } from "zod";
+import { and, eq, sql as expression, inArray, isNull, notInArray, type SQL } from "drizzle-orm";
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { type RuntimeActorObservation, runtimeAttempt } from "#db/schema";
@@ -24,11 +13,8 @@ import {
 import {
   createPersistentSubstrateControl,
   type NativeActor,
-  nativeActor,
-  nativeRuntime,
   type SubstrateCall,
   SubstrateRPCError,
-  substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
 import { type CodingRuntimeShutdown, requireStoppedAgentInputsIn } from "../../agents/agent/api";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
@@ -40,8 +26,6 @@ import { removeRuntimeRepository } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
 import {
-  activeAgentTurnExistsSQL,
-  activeChangeSessionExistsSQL,
   substrateIsolatedGrantIn,
   substrateIsolatedPrincipalIn,
   substrateRetainedSourceIn,
@@ -57,81 +41,63 @@ import {
   ensureProjectBaseTag,
   isSourceTagFallbackRPC,
   projectAtespaceName,
-  substrateConnectorURLSchema,
-  substrateDatabaseSchema,
-  substrateDeploymentSchema,
-  substrateEgressHostsSchema,
-  substrateResourceNameSchema,
-  substrateTemplateNameSchema,
+  type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import {
   requireDurableROOTFS,
   requireSubstrateActor,
   toRuntimeActorObservation,
 } from "./substrate-observation";
-import { substrateResourceReservation, substrateResources } from "./substrate-resources";
+import { substrateResourceReservation } from "./substrate-resources";
 import { substrateTemplateSHA256 } from "./substrate-template";
 
 export { substrateTemplateSHA256 };
 export type Database = ReturnType<typeof createDatabase>;
 
-const configurationSchema = z.strictObject({
-  deployment: substrateDeploymentSchema,
-  database: substrateDatabaseSchema,
-  projectID: z.uuid(),
-  workspaceID: z.uuid(),
-  generation: z.number().int().positive(),
-  connection: substrateConnection,
-  connectorURL: substrateConnectorURLSchema(true),
-  atespace: substrateResourceNameSchema.optional(),
-  templateName: substrateTemplateNameSchema.optional(),
-  sourceTag: z
-    .strictObject({
-      atespace: substrateResourceNameSchema,
-      name: substrateResourceNameSchema,
-    })
-    .optional(),
-  atespaceUID: z.uuid(),
-  templateUID: z.uuid(),
-  templateVersion: z.string().regex(/^[1-9][0-9]*$/),
-  templateSHA256: z.string().regex(/^[a-f0-9]{64}$/),
-  profile: z.string().min(1).max(63),
-  runtime: nativeRuntime,
-  resources: substrateResources.optional(),
-  workerSelector: z.record(z.string(), z.string()).optional(),
-  egressHosts: substrateEgressHostsSchema.optional(),
-  openRegistryEgress: z.boolean().optional(),
-  environment: z
-    .object({ version: z.number().int().nonnegative(), secretKey: z.string().nullable() })
-    .optional(),
-  declaredApps: z.array(z.string()).optional(),
-});
-export type SubstrateConfiguration = z.infer<typeof configurationSchema>;
+type BaseSubstrateExecutionConfig = {
+  deployment: "owned-test" | "fresh-workspaces";
+  database: string;
+  projectID: string;
+  generation: number;
+  connection: SubstrateWorkspaceConfiguration["connection"];
+  connectorURL: string;
+  atespace?: string | undefined;
+  templateName?: string | undefined;
+  sourceTag?: { atespace: string; name: string } | undefined;
+  atespaceUID: string;
+  templateUID: string;
+  templateVersion: string;
+  templateSHA256: string;
+  profile: string;
+  runtime: SubstrateWorkspaceConfiguration["runtime"];
+  resources?: { cpuMilli: number; memoryMiB: number } | undefined;
+  workerSelector?: Record<string, string> | undefined;
+  egressHosts?: string[] | undefined;
+  openRegistryEgress?: boolean | undefined;
+  environment?: { version: number; secretKey: string | null } | undefined;
+  declaredApps?: string[] | undefined;
+};
 
-const verificationConfiguration = configurationSchema
-  .omit({ workspaceID: true })
-  .extend({ verificationID: z.uuid() });
-export type SubstrateVerificationConfiguration = z.infer<typeof verificationConfiguration>;
-
-const isolatedConfiguration = configurationSchema.omit({ workspaceID: true }).extend({
-  isolatedID: z.uuid(),
-  isolatedKind: z.enum(["staging", "publication"]),
-  promotionID: z.uuid().nullable(),
-  environment: z.object({
-    environment: z.enum(["development", "main-preview"]),
-    version: z.number().int().nonnegative(),
-    secretKey: z.string().nullable(),
-  }),
-});
-export type SubstrateIsolatedConfiguration = z.infer<typeof isolatedConfiguration>;
-
+export type SubstrateConfiguration = BaseSubstrateExecutionConfig & { workspaceID: string };
+export type SubstrateVerificationConfiguration = BaseSubstrateExecutionConfig & {
+  verificationID: string;
+};
+export type SubstrateIsolatedConfiguration = Omit<BaseSubstrateExecutionConfig, "environment"> & {
+  isolatedID: string;
+  isolatedKind: "staging" | "publication";
+  promotionID: string | null;
+  environment: {
+    environment: "development" | "main-preview";
+    version: number;
+    secretKey: string | null;
+  };
+};
 export type SubstrateExecutionConfig =
   | SubstrateConfiguration
   | SubstrateVerificationConfiguration
   | SubstrateIsolatedConfiguration;
 
 type RetainedIntent = SubstrateExecutionConfig & { actorSelector: Record<string, string> };
-
 export type Binding = {
   intent: RetainedIntent;
   atespace: string;
@@ -141,9 +107,7 @@ export type Binding = {
   checkpoint: unknown;
   observation: RuntimeActorObservation | null;
 };
-
 export type LoadedBinding = Binding & { stopping: boolean };
-
 export type SubstrateExecContext = {
   database: Database;
   hub: RuntimeHub;
@@ -161,19 +125,15 @@ export type SubstrateExecContext = {
   ref: { atespace: string; name: string };
   tokens: ReturnType<typeof runtimeConnectorTokens>;
   retainedIntent: RetainedIntent;
-  egressRules: Array<{
-    tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } };
-  }>;
+  egressRules: Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }>;
 };
 
-export function substrateActorSelector(secret: string, attemptID: string) {
-  return {
-    "kabiro.dev/binding": createHmac("sha256", secret)
-      .update(`substrate-create:${attemptID}`)
-      .digest("hex")
-      .slice(0, 48),
-  };
-}
+export const substrateActorSelector = (secret: string, attemptID: string) => ({
+  "kabiro.dev/binding": createHmac("sha256", secret)
+    .update(`substrate-create:${attemptID}`)
+    .digest("hex")
+    .slice(0, 48),
+});
 
 export function createSubstrateExecContext(
   database: Database,
@@ -183,10 +143,7 @@ export function createSubstrateExecContext(
   shutdownCoding: CodingRuntimeShutdown,
   rpc?: SubstrateCall,
 ): SubstrateExecContext {
-  const config = z
-    .union([configurationSchema, verificationConfiguration, isolatedConfiguration])
-    .parse(input);
-  const call = rpc ?? createPersistentSubstrateControl(config.connection);
+  const config = { ...input };
   const workspaceID = "workspaceID" in config ? config.workspaceID : undefined;
   const verificationID = "verificationID" in config ? config.verificationID : undefined;
   const isolated = "isolatedID" in config ? config : undefined;
@@ -201,7 +158,7 @@ export function createSubstrateExecContext(
     hub,
     shutdownCoding,
     config,
-    call,
+    call: rpc ?? createPersistentSubstrateControl(config.connection),
     workspaceID,
     verificationID,
     isolated,
@@ -227,8 +184,7 @@ export function createSubstrateExecContext(
 }
 
 export const isRetiredBinding = (saved: LoadedBinding) => saved.stopping || saved.deleted;
-
-const NOTIFIED_ATTEMPT_COLUMNS = [
+const NOTIFIED_COLUMNS = [
   "state",
   "failure",
   "readyAt",
@@ -251,31 +207,26 @@ export async function updateAttemptIn(
     .set(values)
     .where(and(eq(runtimeAttempt.id, attemptID), ...extraWhere))
     .returning({ id: runtimeAttempt.id });
-  if (
-    updated.length > 0 &&
-    (forceNotify || NOTIFIED_ATTEMPT_COLUMNS.some((column) => column in values))
-  ) {
+  if (updated.length > 0 && (forceNotify || NOTIFIED_COLUMNS.some((c) => c in values)))
     await notifyRuntimeAttemptById(sql, attemptID);
-  }
   return updated.length > 0;
 }
 
-export function patchAttemptMetaIn(
+export const patchAttemptMetaIn = (
   sql: Database["client"] | DatabaseTransaction,
   attemptID: string,
   metaExpr: SQL,
   extraWhere: SQL[] = [],
   touchUpdatedAt = false,
   notify = false,
-) {
-  return updateAttemptIn(
+) =>
+  updateAttemptIn(
     sql,
     attemptID,
     { meta: metaExpr, ...(touchUpdatedAt ? { updatedAt: expression`now()` } : {}) },
     extraWhere,
     notify,
   );
-}
 
 function resolveEnvironmentIntent(ctx: SubstrateExecContext) {
   if (!ctx.config.environment) return undefined;
@@ -311,8 +262,7 @@ export async function insertAttemptIntentIn(
   },
 ) {
   await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
-  const db = drizzleTransaction(tx);
-  if (fields.changeId) await assertUntrashedChangeTicketIn(db, fields.changeId);
+  if (fields.changeId) await assertUntrashedChangeTicketIn(drizzleTransaction(tx), fields.changeId);
   const environmentIntent = resolveEnvironmentIntent(ctx);
   const declaredApps = ctx.config.declaredApps ?? [];
   const meta = {
@@ -322,50 +272,36 @@ export async function insertAttemptIntentIn(
     ...(environmentIntent ? { environmentIntent } : {}),
     ...(fields.sourceOnlyStart ? { sourceOnlyStart: true } : {}),
   };
-  const eqOrNull = (col: AnyPgColumn, value: string | null | undefined) =>
-    value ? eq(col, value) : isNull(col);
-  const [promoted] = await db
-    .update(runtimeAttempt)
-    .set({
-      state: "create-intended",
-      atespace: ctx.atespace,
-      declaredApps,
-      revision: fields.revision,
-      createdBy: fields.userID,
-      meta,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(runtimeAttempt.id, ctx.attemptID),
-        eq(runtimeAttempt.projectId, fields.projectId),
-        eq(runtimeAttempt.generation, ctx.config.generation),
-        eq(runtimeAttempt.state, "provisioning"),
-        eqOrNull(runtimeAttempt.workspaceId, fields.workspaceId),
-        eqOrNull(runtimeAttempt.changeId, fields.changeId),
-        eqOrNull(runtimeAttempt.verificationId, fields.verificationId),
-        eqOrNull(runtimeAttempt.isolatedOwnerId, fields.isolatedOwnerId),
-        eqOrNull(runtimeAttempt.isolatedKind, fields.isolatedKind),
-      ),
-    )
-    .returning({ id: runtimeAttempt.id });
+  const [promoted] = await tx<{ id: string }[]>`
+    UPDATE kabiro.runtime_attempt
+    SET state='create-intended', atespace=${ctx.atespace}, declared_apps=${JSON.stringify(declaredApps)}::jsonb,
+        revision=${fields.revision}, created_by=${fields.userID}, meta=${JSON.stringify(meta)}::jsonb, updated_at=now()
+    WHERE id=${ctx.attemptID} AND project_id=${fields.projectId} AND generation=${ctx.config.generation} AND state='provisioning'
+      AND workspace_id IS NOT DISTINCT FROM ${fields.workspaceId ?? null}::uuid
+      AND change_id IS NOT DISTINCT FROM ${fields.changeId ?? null}::uuid
+      AND verification_id IS NOT DISTINCT FROM ${fields.verificationId ?? null}::uuid
+      AND isolated_owner_id IS NOT DISTINCT FROM ${fields.isolatedOwnerId ?? null}::uuid
+      AND isolated_kind IS NOT DISTINCT FROM ${fields.isolatedKind ?? null}
+    RETURNING id`;
   if (!promoted) {
-    await db.insert(runtimeAttempt).values({
-      id: ctx.attemptID,
-      projectId: fields.projectId,
-      ...(fields.workspaceId ? { workspaceId: fields.workspaceId } : {}),
-      ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
-      ...(fields.verificationId ? { verificationId: fields.verificationId } : {}),
-      ...(fields.isolatedOwnerId ? { isolatedOwnerId: fields.isolatedOwnerId } : {}),
-      ...(fields.isolatedKind ? { isolatedKind: fields.isolatedKind } : {}),
-      declaredApps,
-      generation: ctx.config.generation,
-      revision: fields.revision,
-      state: "create-intended",
-      createdBy: fields.userID,
-      atespace: ctx.atespace,
-      meta,
-    });
+    await drizzleTransaction(tx)
+      .insert(runtimeAttempt)
+      .values({
+        id: ctx.attemptID,
+        projectId: fields.projectId,
+        ...(fields.workspaceId ? { workspaceId: fields.workspaceId } : {}),
+        ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
+        ...(fields.verificationId ? { verificationId: fields.verificationId } : {}),
+        ...(fields.isolatedOwnerId ? { isolatedOwnerId: fields.isolatedOwnerId } : {}),
+        ...(fields.isolatedKind ? { isolatedKind: fields.isolatedKind } : {}),
+        declaredApps,
+        generation: ctx.config.generation,
+        revision: fields.revision,
+        state: "create-intended",
+        createdBy: fields.userID,
+        atespace: ctx.atespace,
+        meta,
+      });
   }
   await notifyRuntimeAttemptById(tx, ctx.attemptID);
 }
@@ -377,18 +313,21 @@ export async function binding(
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction = ctx.database.client,
 ): Promise<LoadedBinding> {
-  const [row] = await drizzleTransaction(sql)
-    .select({
-      atespace: runtimeAttempt.atespace,
-      actorName: expression<string | null>`${runtimeAttempt.meta}->>'actorName'`,
-      actorUID: runtimeAttempt.actorUid,
-      stopping: expression<boolean>`${runtimeAttempt.state} IN ('stopping', 'stopped')`,
-      deleted: expression<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
-      checkpoint: expression<unknown>`NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb)`,
-      observation: runtimeAttempt.observation,
-    })
-    .from(runtimeAttempt)
-    .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
+  const [row] = await sql<
+    {
+      atespace: string | null;
+      actorName: string | null;
+      actorUID: string | null;
+      stopping: boolean;
+      deleted: boolean;
+      checkpoint: unknown;
+      observation: RuntimeActorObservation | null;
+    }[]
+  >`
+    SELECT atespace, meta->>'actorName' AS "actorName", actor_uid AS "actorUID",
+      state IN ('stopping','stopped') AS stopping, deleted_at IS NOT NULL AS deleted,
+      NULLIF(meta->'checkpoint','null'::jsonb) AS checkpoint, observation
+    FROM kabiro.runtime_attempt WHERE id=${ctx.attemptID} AND atespace IS NOT NULL`;
   if (
     !row?.atespace ||
     !row.actorName ||
@@ -399,14 +338,13 @@ export async function binding(
   return { ...row, atespace: row.atespace, actorName: row.actorName, intent: ctx.retainedIntent };
 }
 
-export function locked<T>(
+export const locked = <T>(
   ctx: SubstrateExecContext,
   action: (sql: Database["client"]) => Promise<T>,
-) {
-  return trackNativeOperation(
+) =>
+  trackNativeOperation(
     withRuntimeSingleflight(`runtime:${ctx.ownerID}`, () => action(ctx.database.client)),
   );
-}
 
 export const getActor = (ctx: SubstrateExecContext) =>
   absentBoundNativeResource(ctx.call, "GetActor", { actor: ctx.ref });
@@ -418,21 +356,13 @@ async function remember(
   value: unknown,
 ) {
   const actor = requireSubstrateActor(value, saved);
-  const result = await drizzleTransaction(sql)
-    .update(runtimeAttempt)
-    .set({
-      actorUid: expression`COALESCE(${runtimeAttempt.actorUid},${actor.metadata.uid}::uuid)`,
-      observation: toRuntimeActorObservation(actor),
-    })
-    .where(
-      and(
-        eq(runtimeAttempt.id, ctx.attemptID),
-        isNull(runtimeAttempt.deletedAt),
-        or(isNull(runtimeAttempt.actorUid), eq(runtimeAttempt.actorUid, actor.metadata.uid)),
-      ),
-    )
-    .returning({ attemptID: runtimeAttempt.id });
-  if (result.length !== 1) throw new Error("Native current Actor UID binding changed");
+  const res = await sql<{ id: string }[]>`
+    UPDATE kabiro.runtime_attempt
+    SET actor_uid = COALESCE(actor_uid, ${actor.metadata.uid}::uuid),
+        observation = ${JSON.stringify(toRuntimeActorObservation(actor))}::jsonb
+    WHERE id=${ctx.attemptID} AND deleted_at IS NULL AND (actor_uid IS NULL OR actor_uid=${actor.metadata.uid}::uuid)
+    RETURNING id`;
+  if (res.length !== 1) throw new Error("Native current Actor UID binding changed");
   return actor;
 }
 
@@ -479,13 +409,11 @@ export async function createNativeActorOnce(
     if (!ctx.config.sourceTag || !isSourceTagFallbackRPC(error)) throw error;
     delete ctx.config.sourceTag;
     delete ctx.retainedIntent.sourceTag;
-    await drizzleTransaction(sql)
-      .update(runtimeAttempt)
-      .set({
-        meta: expression`jsonb_set(${runtimeAttempt.meta}, '{bindingIntent}', COALESCE(${runtimeAttempt.meta}->'bindingIntent', '{}'::jsonb) - 'sourceTag', false)`,
-        provisionIntent: expression`CASE WHEN ${runtimeAttempt.provisionIntent} IS NOT NULL THEN ${runtimeAttempt.provisionIntent} - 'sourceTag' ELSE NULL END`,
-      })
-      .where(eq(runtimeAttempt.id, ctx.attemptID));
+    await sql`
+      UPDATE kabiro.runtime_attempt
+      SET meta=jsonb_set(meta,'{bindingIntent}',COALESCE(meta->'bindingIntent','{}'::jsonb)-'sourceTag',false),
+          provision_intent=CASE WHEN provision_intent IS NOT NULL THEN provision_intent-'sourceTag' ELSE NULL END
+      WHERE id=${ctx.attemptID}`;
     saved = await binding(ctx, sql);
     created = await createOrGet(false);
   }
@@ -627,26 +555,6 @@ export async function recordCrashedAttemptIn(
 
 export type SuspendDurability = "asynchronous" | "synchronous";
 
-// Only shared Ticket Workspaces (changeId !== null) may publish a project-wide base tag;
-// Personal Workspaces may consume it, but must never leak personal state to other users or background agents.
-function baseTagEnvVersion(
-  ctx: SubstrateExecContext,
-  changeId: string | null | undefined,
-  wasHealthy: boolean,
-): number | null {
-  const envVersion = ctx.config.environment?.version;
-  return ctx.workspaceID !== undefined &&
-    changeId != null &&
-    !ctx.isolated &&
-    !ctx.verificationID &&
-    wasHealthy &&
-    ctx.atespace.startsWith("proj-") &&
-    ctx.templateName.startsWith("tpl-") &&
-    envVersion != null
-    ? envVersion
-    : null;
-}
-
 export async function suspendIn(
   ctx: SubstrateExecContext,
   sql: Database["client"],
@@ -655,14 +563,8 @@ export async function suspendIn(
   const saved = await binding(ctx, sql);
   if (isRetiredBinding(saved)) throw new Error("Native Actor is stopping");
   const before = await observe(ctx, sql, saved);
-  const [recorded] = await drizzleTransaction(sql)
-    .select({
-      state: runtimeAttempt.state,
-      readyAt: runtimeAttempt.readyAt,
-      changeId: runtimeAttempt.changeId,
-    })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.id, ctx.attemptID));
+  const [recorded] = await sql<{ state: string; readyAt: Date | null; changeId: string | null }[]>`
+    SELECT state, ready_at AS "readyAt", change_id AS "changeId" FROM kabiro.runtime_attempt WHERE id=${ctx.attemptID}`;
   if (
     !["ACTOR_STATE_RUNNING", "ACTOR_STATE_SUSPENDED", "ACTOR_STATE_SUSPENDING"].includes(
       before.status.state,
@@ -676,14 +578,26 @@ export async function suspendIn(
   const wasHealthy =
     recorded?.readyAt !== null &&
     (recorded?.state === "ready" || (recorded?.state === "pausing" && !alreadySuspended));
-  const tagEnvVersion = baseTagEnvVersion(ctx, recorded?.changeId, wasHealthy);
+  const envVersion = ctx.config.environment?.version;
+  // Only shared Ticket Workspaces may publish a project-wide base tag; never personal workspaces.
+  const tagEnvVersion =
+    ctx.workspaceID !== undefined &&
+    recorded?.changeId != null &&
+    !ctx.isolated &&
+    !ctx.verificationID &&
+    wasHealthy &&
+    ctx.atespace.startsWith("proj-") &&
+    ctx.templateName.startsWith("tpl-") &&
+    envVersion != null
+      ? envVersion
+      : null;
   const durability: SuspendDurability =
     options?.durability ?? (tagEnvVersion !== null ? "synchronous" : "asynchronous");
   if (before.status.state === "ACTOR_STATE_RUNNING" && ctx.workspaceID) {
-    const [active] = await drizzleTransaction(sql).execute<{ id: string }>(expression`
+    const [active] = await sql<{ id: string }[]>`
       SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${ctx.attemptID}
-      AND (${activeAgentTurnExistsSQL(expression`a.change_id`)}
-        OR ${activeChangeSessionExistsSQL(expression`a.id`)})`);
+        AND (EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running','uncertain'))
+          OR EXISTS(SELECT 1 FROM kabiro.change s WHERE s.session_runtime_attempt_id=a.id AND (s.session_stop_pending OR s.session_state IN ('starting','working'))))`;
     if (active)
       throw new CommandError(
         "conflict",
@@ -698,8 +612,8 @@ export async function suspendIn(
   const returned = alreadySuspended
     ? before
     : requireSubstrateActor(
-        z.object({ actor: nativeActor }).parse(
-          await ctx.call("SuspendActor", {
+        (
+          (await ctx.call("SuspendActor", {
             actor: ctx.ref,
             options: {
               mode:
@@ -707,8 +621,8 @@ export async function suspendIn(
                   ? "DURABILITY_MODE_SYNCHRONOUS"
                   : "DURABILITY_MODE_ASYNCHRONOUS",
             },
-          }),
-        ).actor,
+          })) as { actor?: unknown }
+        )?.actor,
         boundActor,
       );
   const checkpoint = requireDurableROOTFS(returned, boundActor, {

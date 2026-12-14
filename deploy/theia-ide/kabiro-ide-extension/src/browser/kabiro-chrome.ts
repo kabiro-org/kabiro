@@ -16,7 +16,8 @@ import { EXPLORER_VIEW_CONTAINER_ID } from "@theia/navigator/lib/browser/navigat
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
 import { installAccessibility } from "./kabiro-accessibility";
 import { listenKabiroParentMessages } from "./kabiro-parent-context";
-import { KabiroRuntimeContribution, kabiroProcessHub } from "./kabiro-runtime-widget";
+import { kabiroProcessHub } from "./kabiro-runtime-context";
+import { KabiroRuntimeContribution } from "./kabiro-runtime-widget";
 import {
   applyKabiroThemeSurface,
   type KabiroThemeMode,

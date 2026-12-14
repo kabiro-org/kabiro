@@ -2,7 +2,6 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { slugifyAgentName } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
@@ -25,17 +24,18 @@ const REASONING_OPTIONS = [
 export function AgentCoreSection() {
   const ctx = useAgentDetailContext();
   const dp = () => ctx.detail;
+  const snap = () => dp().snapshot;
   const draft = () => ctx.draft;
   const isBrandNew = () => !dp().agent && !dp().repoAgent;
-  const isReadOnly = () => !dp().canPublishToRepo;
+  const isReadOnly = () => !snap().canPublishToRepo;
   const updateField = (field: "name" | "description" | "instructions") => (value: string) => {
     if (isReadOnly()) return;
     draft().setField(field, value);
     draft().scheduleAutosave();
   };
   const defaultModelLabel = () =>
-    dp().defaultModelId
-      ? t("desktop.agentsFieldModelDefault", { model: dp().defaultModelId ?? "" })
+    snap().defaultModelId
+      ? t("desktop.agentsFieldModelDefault", { model: snap().defaultModelId ?? "" })
       : t("common.projectDefault");
 
   return (
@@ -104,9 +104,9 @@ export function AgentCoreSection() {
               disabled={isReadOnly()}
               ariaLabel={t("common.model")}
               value={draft().state.modelId}
-              defaultModelId={dp().defaultModelId}
-              availableModels={dp().availableModels}
-              configuredEnvKeys={dp().configuredEnvKeys}
+              defaultModelId={snap().defaultModelId}
+              availableModels={snap().availableModels}
+              configuredEnvKeys={snap().configuredEnvKeys}
               defaultLabel={defaultModelLabel()}
               onOpenSettings={dp().onOpenSettings}
               onChange={(next) => {
@@ -150,7 +150,7 @@ export function AgentCoreSection() {
           <span>{t("desktop.agentsFieldMemory")}</span>
         </label>
 
-        <Show when={dp().mastraRoots.length > 1}>
+        <Show when={snap().mastraRoots.length > 1}>
           <label class="flex items-center gap-2">
             <span class="flex-none text-[11px] font-medium text-ink-faint">
               {t("desktop.agentsPublishTargetRoot")}
@@ -160,7 +160,7 @@ export function AgentCoreSection() {
               aria-label={t("desktop.agentsPublishTargetRoot")}
               class="min-h-7 max-w-[170px] py-0.5 font-mono text-[11px]"
               value={draft().state.selectedMastraRoot}
-              options={dp().mastraRoots.map((root) => ({ value: root, label: root }))}
+              options={snap().mastraRoots.map((root) => ({ value: root, label: root }))}
               onChange={(next) => draft().setField("selectedMastraRoot", next)}
             />
           </label>
@@ -272,58 +272,57 @@ function CapabilityItemPill(props: {
   );
 }
 
+const mapRepoPill = (
+  prefix: string,
+  item: { id: string; name: string; description?: string; path: string; sourceCode?: string },
+): CapabilityPill => ({
+  key: `${prefix}:${item.id}`,
+  label: item.name,
+  detail: item.description || item.path,
+  path: item.path,
+  sourceCode: item.sourceCode,
+});
+
 export function AgentRepoInventorySection() {
   const ctx = useAgentDetailContext();
   const dp = () => ctx.detail;
+  const snap = () => dp().snapshot;
   const draft = () => ctx.draft;
   const repoActions = () => ctx.repoActions;
   const caps = () => draft().capabilities();
-  const isDeveloper = () => dp().canPublishToRepo;
-  const [expandedPillKey, setExpandedPillKey] = createSignal<string | null>(null);
-  const [selectedIds, setSelectedIds] = createSignal<CapabilityCardId[]>([]);
+  const isDeveloper = () => snap().canPublishToRepo;
+  const [expandedPillKey, setExpandedPillKey] = createSignal<string | null>(() => {
+    dp().activeOptionKey;
+    return null;
+  });
+  const [selectedIds, setSelectedIds] = createSignal<CapabilityCardId[]>(() => {
+    dp().activeOptionKey;
+    return [];
+  });
   let docInputRef: HTMLInputElement | undefined;
-
-  createChangeEffect(
-    () => dp().activeOptionKey,
-    () => {
-      setExpandedPillKey(null);
-      setSelectedIds([]);
-    },
-    { defer: true },
-  );
 
   const mastraRoot = () =>
     dp().repoAgent?.mastraRoot ||
     draft().state.selectedMastraRoot ||
-    dp().mastraRoots[0] ||
+    snap().mastraRoots[0] ||
     "src/mastra";
   const agentName = () => draft().state.name || t("desktop.agentsUntitled");
   const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(agentName());
   const agentPath = () => dp().repoAgent?.path || `${mastraRoot()}/agents/${agentSlug()}`;
   const filterRoot = <T extends { mastraRoot: string }>(items: readonly T[]): readonly T[] => {
-    if (dp().mastraRoots.length <= 1) return items;
+    if (snap().mastraRoots.length <= 1) return items;
     const scoped = items.filter((item) => item.mastraRoot === mastraRoot());
     return scoped.length > 0 ? scoped : items;
   };
 
-  const repoTools = createMemo(() => filterRoot(dp().repoTools));
-  const repoProcessors = createMemo(() => filterRoot(dp().repoProcessors));
-  const repoScorers = createMemo(() => filterRoot(dp().repoScorers));
-  const repoWorkflows = createMemo(() => filterRoot(dp().repoWorkflows));
-  const mapRepoPill = (
-    prefix: string,
-    item: { id: string; name: string; description?: string; path: string; sourceCode?: string },
-  ): CapabilityPill => ({
-    key: `${prefix}:${item.id}`,
-    label: item.name,
-    detail: item.description || item.path,
-    path: item.path,
-    sourceCode: item.sourceCode,
-  });
+  const repoTools = createMemo(() => filterRoot(snap().repoTools));
+  const repoProcessors = createMemo(() => filterRoot(snap().repoProcessors));
+  const repoScorers = createMemo(() => filterRoot(snap().repoScorers));
+  const repoWorkflows = createMemo(() => filterRoot(snap().repoWorkflows));
 
   const capabilityCards = createMemo<CapabilityCardModel[]>(() => {
     const root = mastraRoot();
-    const pkgs = dp().installedMastraPackages;
+    const pkgs = snap().installedMastraPackages;
     const toolNames = new Set(repoTools().flatMap((item) => [item.id, item.name]));
     const procNames = new Set(repoProcessors().flatMap((item) => [item.id, item.name]));
     const v = caps().voice;
@@ -398,7 +397,8 @@ export function AgentRepoInventorySection() {
             .filter((pkg) => pkg.startsWith("@mastra/voice-"))
             .map((pkg) => ({ key: `voice-pkg:${pkg}`, label: pkg })),
         ],
-        buildGuidance: `Configure Voice Mode using \`@mastra/core/voice\` (Gemini Live or OpenAI Realtime) and update \`capabilities.json\` so Live Voice connects cleanly using credentials from Project Environment.`,
+        buildGuidance:
+          "Configure Voice Mode using `@mastra/core/voice` (Gemini Live or OpenAI Realtime) and update `capabilities.json` so Live Voice connects cleanly using credentials from Project Environment.",
         requestSummary: "live voice or speech capabilities",
       },
       {
@@ -427,7 +427,8 @@ export function AgentRepoInventorySection() {
             .map((s) => ({ key: `cron:${s.id}`, label: s.cron, detail: s.prompt })),
           ...(caps().a2a.enabled ? [{ key: "ch:a2a", label: "A2A" }] : []),
         ],
-        buildGuidance: `Connect a messaging channel or trigger (Slack, Microsoft Teams, Webhook, or Cron schedule), read credentials strictly from Project Environment variables, and emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`.`,
+        buildGuidance:
+          "Connect a messaging channel or trigger (Slack, Microsoft Teams, Webhook, or Cron schedule), read credentials strictly from Project Environment variables, and emit OTLP traces to `KABIRO_OTEL_ENDPOINT`.",
         requestSummary: "messaging channels or scheduled triggers (Slack, Teams, webhook, cron)",
       },
       {
@@ -470,7 +471,7 @@ export function AgentRepoInventorySection() {
     return [
       `- Agent: **${agentName()}** (slug: \`${agentSlug()}\`, path: \`${agentPath()}\`)`,
       `- Mastra root: \`${mastraRoot()}\``,
-      `- Installed Mastra packages: ${dp().installedMastraPackages.join(", ") || "none detected"}`,
+      `- Installed Mastra packages: ${snap().installedMastraPackages.join(", ") || "none detected"}`,
       ...(existingFiles.length > 0
         ? [
             `- Existing discovered files: ${existingFiles
@@ -601,9 +602,11 @@ export function AgentRepoInventorySection() {
           >
             <Icon name="attachment" />
             <span>
-              {repoActions().uploading()
-                ? t("desktop.agentsKnowledgeUploading")
-                : t("desktop.agentsKnowledgeUpload")}
+              {t(
+                repoActions().uploading()
+                  ? "desktop.agentsKnowledgeUploading"
+                  : "desktop.agentsKnowledgeUpload",
+              )}
             </span>
           </button>
         </Show>
@@ -653,11 +656,13 @@ export function AgentRepoInventorySection() {
                       <Icon name="plus" />
                     </Show>
                     <span>
-                      {isDeveloper()
-                        ? active()
-                          ? t("desktop.agentsTabConfigure")
-                          : t("common.add")
-                        : t("desktop.agentsCapActionRequest")}
+                      {t(
+                        isDeveloper()
+                          ? active()
+                            ? "desktop.agentsTabConfigure"
+                            : "common.add"
+                          : "desktop.agentsCapActionRequest",
+                      )}
                     </span>
                   </button>
                 </div>

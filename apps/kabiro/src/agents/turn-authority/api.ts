@@ -1,6 +1,8 @@
 export {
+  admitWithOffload,
   createAgentTurnAuthority,
   deterministicUuidV5,
+  replayAdmittedCommandIn,
   startLeaseRenewal,
   timingSafeEqualString,
   validateTurnExecutionIn,

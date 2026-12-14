@@ -27,6 +27,24 @@ export interface AgentSessionActionProps {
   onOpenTicket?: ((ticketID: string) => void) | undefined;
 }
 
+const STATUS_BTN_BASE =
+  "inline-flex h-7 min-h-7 cursor-pointer items-center gap-1.5 px-2.5 py-0 text-xs font-medium transition-colors";
+const PRIMARY_SMALL_BTN = "primary-button h-7 min-h-7 px-2.5 py-0 text-xs";
+
+function SessionStatusChip(props: {
+  class: string;
+  dotClass: string;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" class={`${STATUS_BTN_BASE} ${props.class}`} onClick={props.onClick}>
+      <span class={`size-1.5 rounded-full ${props.dotClass}`} />
+      <span>{props.label}</span>
+    </button>
+  );
+}
+
 export function AgentSessionAction(props: AgentSessionActionProps) {
   const space = () => props.space ?? "agents";
   const [popoverOpen, setPopoverOpen] = createSignal(false);
@@ -73,76 +91,61 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
     });
   }
 
-  const showDraftPublish = () => props.hasDraftChanges !== false;
-
   return (
     <Switch>
       <Match when={hasPendingForm()}>
-        <button
-          type="button"
-          class="inline-flex h-7 min-h-7 cursor-pointer items-center gap-1.5 rounded-sm border border-[color-mix(in_srgb,var(--color-warning)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] px-2.5 py-0 text-xs font-medium text-ink transition-colors hover:border-[var(--color-warning)]"
+        <SessionStatusChip
+          class="rounded-sm border border-[color-mix(in_srgb,var(--color-warning)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-ink hover:border-[var(--color-warning)]"
+          dotClass="animate-pulse bg-warning"
+          label={t("desktop.studioSessionNeedsInput")}
           onClick={() => props.onViewOrchestrator?.()}
-        >
-          <span class="size-1.5 animate-pulse rounded-full bg-warning" />
-          <span>{t("desktop.studioSessionNeedsInput")}</span>
-        </button>
+        />
       </Match>
       <Match when={isWorking()}>
-        <button
-          type="button"
-          class="inline-flex h-7 min-h-7 cursor-pointer items-center gap-2 rounded-sm border border-river-deep/45 bg-accent px-2.5 py-0 text-xs font-medium text-river-deep transition-colors hover:border-river-deep"
+        <SessionStatusChip
+          class="gap-2 rounded-sm border border-river-deep/45 bg-accent text-river-deep hover:border-river-deep"
+          dotClass="animate-pulse bg-river-deep"
+          label={t("desktop.studioSessionBuilding")}
           onClick={() => props.onViewOrchestrator?.()}
-        >
-          <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
-          <span>{t("desktop.studioSessionBuilding")}</span>
-        </button>
+        />
       </Match>
       <Match when={hasCodingError()}>
-        <button
-          type="button"
-          class="inline-flex h-7 min-h-7 cursor-pointer items-center gap-1.5 rounded-sm border border-danger/45 bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-2.5 py-0 text-xs font-medium text-danger transition-colors hover:border-danger"
+        <SessionStatusChip
+          class="rounded-sm border border-danger/45 bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] text-danger hover:border-danger"
+          dotClass="bg-danger"
+          label={t("desktop.studioSessionNeedsInput")}
           onClick={() => props.onViewOrchestrator?.()}
-        >
-          <span class="size-1.5 rounded-full bg-danger" />
-          <span>{t("desktop.studioSessionNeedsInput")}</span>
-        </button>
+        />
       </Match>
       <Match when={shipped()}>
         {(result) => (
-          <button
-            type="button"
-            class="inline-flex h-7 min-h-7 cursor-pointer items-center gap-1.5 rounded-sm border border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] px-2.5 py-0 text-xs font-medium text-ink transition-colors hover:border-[var(--color-success)]"
+          <SessionStatusChip
+            class="rounded-sm border border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink hover:border-[var(--color-success)]"
+            dotClass="bg-[var(--color-success)]"
+            label={t("desktop.studioSessionInReview")}
             onClick={() => {
               const id = result().ticketId;
               setShipped(null);
               props.onOpenTicket?.(id);
             }}
-          >
-            <span class="size-1.5 rounded-full bg-[var(--color-success)]" />
-            <span>{t("desktop.studioSessionInReview")}</span>
-          </button>
+          />
         )}
       </Match>
       <Match when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID) && props.chatOpen}>
-        <button
-          type="button"
-          class="inline-flex h-7 min-h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card/75 px-2.5 py-0 text-xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink"
-          onClick={() => props.onViewOrchestrator?.()}
-        >
-          <span class="size-1.5 rounded-full bg-success" />
-          <span>
-            {dirtyFiles().length === 1
+        <SessionStatusChip
+          class="rounded-pill border border-line-subtle bg-card/75 text-ink-muted hover:border-line-accent hover:text-ink"
+          dotClass="bg-success"
+          label={
+            dirtyFiles().length === 1
               ? t("desktop.studioChangesInChatOne")
-              : t("desktop.studioChangesInChatOther", { count: dirtyFiles().length })}
-          </span>
-        </button>
+              : t("desktop.studioChangesInChatOther", { count: dirtyFiles().length })
+          }
+          onClick={() => props.onViewOrchestrator?.()}
+        />
       </Match>
       <Match when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID)}>
         <Popover open={popoverOpen()} onOpenChange={setPopoverOpen}>
-          <PopoverTrigger
-            type="button"
-            class="primary-button inline-flex h-7 min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-0 text-xs font-medium"
-          >
+          <PopoverTrigger type="button" class={`primary-button ${STATUS_BTN_BASE} rounded-pill`}>
             <span class="size-1.5 rounded-full bg-current opacity-80" />
             <span>
               {dirtyFiles().length === 1
@@ -173,11 +176,7 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
                 <div class="flex items-center justify-between rounded-md border border-line-subtle bg-window/60 px-2.5 py-1.5 text-[11px]">
                   <span class="text-ink-muted">{t("desktop.studioSessionAgentTests")}</span>
                   <span
-                    class={`font-mono font-medium ${
-                      summary().passed === summary().total
-                        ? "text-[var(--color-success)]"
-                        : "text-ink"
-                    }`}
+                    class={`font-mono font-medium ${summary().passed === summary().total ? "text-[var(--color-success)]" : "text-ink"}`}
                   >
                     {t("desktop.studioSessionTestsPassed", {
                       passed: summary().passed,
@@ -218,7 +217,7 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
               </Show>
               <Button
                 type="button"
-                class="primary-button h-7 min-h-7 px-2.5 py-0 text-xs"
+                class={PRIMARY_SMALL_BTN}
                 disabled={shipAction.busy()}
                 onClick={() => void handleSubmitForReview()}
               >
@@ -233,19 +232,15 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
         </Popover>
       </Match>
       <Match when={!props.hasMastraInRepo}>
-        <Button
-          type="button"
-          class="primary-button h-7 min-h-7 px-2.5 py-0 text-xs"
-          onClick={props.onOpenIntegrate}
-        >
+        <Button type="button" class={PRIMARY_SMALL_BTN} onClick={props.onOpenIntegrate}>
           <Icon name="agent" />
           <span>{t("desktop.agentsIntegrateButton")}</span>
         </Button>
       </Match>
-      <Match when={props.canPublishToRepo && showDraftPublish()}>
+      <Match when={props.canPublishToRepo && props.hasDraftChanges !== false}>
         <Button
           type="button"
-          class="primary-button h-7 min-h-7 px-2.5 py-0 text-xs"
+          class={PRIMARY_SMALL_BTN}
           disabled={props.publishing}
           onClick={() => void props.onPublishFastPath()}
         >

@@ -1,10 +1,27 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createSignal, onCleanup, untrack } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
 
 export type FeedbackState = "idle" | "pending" | "success" | "error";
 export type SaveFeedbackState = "idle" | "dirty" | "saving" | "saved" | "error";
 
 export const feedbackAcknowledgementMs = 2_400;
+
+/** Keeps an overlay mounted briefly while its settle/fade transition finishes. */
+export function createSettledMount(active: () => boolean, exitMs = 140) {
+  const [mounted, setMounted] = createSignal(untrack(active));
+  createChangeEffect(active, (isActive) => {
+    if (isActive) {
+      setMounted(true);
+      return;
+    }
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = setTimeout(() => setMounted(false), reducedMotion ? 1 : exitMs);
+    return () => clearTimeout(timer);
+  });
+  return mounted;
+}
 
 export function joinClass(base: string, extra: unknown) {
   return typeof extra === "string" && extra.trim() ? `${base} ${extra}` : base;
@@ -273,6 +290,14 @@ export const COMPOSER_PRIMARY_BUTTON_CLASS = [
   "hover:not-disabled:bg-river-deep hover:not-disabled:[background-image:var(--material-primary-sheen-hover)]",
   "active:not-disabled:scale-[0.96] motion-reduce:active:not-disabled:transform-none disabled:opacity-45",
   "[&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11",
+].join(" ");
+
+export const COMPOSER_INPUT_SHELL_BASE_CLASS = [
+  "agent-input-shell pointer-events-auto flex flex-col shrink-0",
+  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
+  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
+  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
+  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
 ].join(" ");
 
 export function resizeComposer(element: HTMLTextAreaElement) {

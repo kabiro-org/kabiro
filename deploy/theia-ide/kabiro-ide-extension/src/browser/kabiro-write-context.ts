@@ -42,7 +42,7 @@ export const kabiroWriteContext = new KabiroWriteContext();
 
 export type KabiroWriterState = "human" | "agent" | "unavailable";
 
-export interface KabiroWriterStatus {
+interface KabiroWriterStatus {
   readonly state: KabiroWriterState;
   readonly canWrite: boolean;
 }

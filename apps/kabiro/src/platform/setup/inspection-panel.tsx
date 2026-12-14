@@ -21,40 +21,40 @@ import {
   stopSetupInspection,
 } from "../server-functions/platform";
 
-type InspectionOperation = "inspect" | "confirm" | "stop";
+type InspectionOp = "inspect" | "confirm" | "stop";
 
 const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
 const FIELD_LABEL_CLASS = "grid gap-3 [font:inherit] tracking-normal normal-case";
 const TEXTAREA_CLASS = "w-full p-3 border border-line-default rounded-sm text-ink bg-input";
 
-function dispatchInspectionOperation(
+function dispatchInspectionOp(
   projectID: string,
-  operation: InspectionOperation,
+  op: InspectionOp,
   current: SetupInspectionView | null | undefined,
-  currentAnswers: Record<string, string>,
+  answers: Record<string, string>,
 ) {
-  if (operation === "confirm" && current) {
-    return confirmSetupInspection({ data: [projectID, current.id] });
-  }
-  if (operation === "stop" && current) {
-    return stopSetupInspection({ data: [projectID, current.id] });
-  }
+  if (op === "confirm" && current) return confirmSetupInspection({ data: [projectID, current.id] });
+  if (op === "stop" && current) return stopSetupInspection({ data: [projectID, current.id] });
   const hasAnswers =
     current?.state === "proposal" &&
-    Boolean(current.output?.questions.length || currentAnswers[setupFeedbackKey]);
-  const body = {
-    id: crypto.randomUUID(),
-    ...(hasAnswers
-      ? { parentID: current.id, answers: { ...currentAnswers } }
-      : current?.state === "failed"
-        ? { parentID: current.id }
-        : {}),
-  };
-  return startSetupInspection({ data: [projectID, body] });
+    Boolean(current.output?.questions.length || answers[setupFeedbackKey]);
+  return startSetupInspection({
+    data: [
+      projectID,
+      {
+        id: crypto.randomUUID(),
+        ...(hasAnswers
+          ? { parentID: current.id, answers: { ...answers } }
+          : current?.state === "failed"
+            ? { parentID: current.id }
+            : {}),
+      },
+    ],
+  });
 }
 
 export function SetupInspection(props: { active?: boolean | undefined; projectID: string }) {
-  const [activeOperation, setActiveOperation] = createSignal<InspectionOperation>();
+  const [activeOp, setActiveOp] = createSignal<InspectionOp>();
   const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   const [answers, setAnswers] = createSignal<Record<string, string>>({});
   const [correcting, setCorrecting] = createSignal(false);
@@ -67,11 +67,8 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
     setCorrecting(false);
     setAnswers({});
   }
-
-  function answer(id: string, text: string) {
-    if (activeOperation()) return;
-    setAnswers((current) => ({ ...current, [id]: text }));
-  }
+  const answer = (id: string, text: string) =>
+    !activeOp() && setAnswers((cur) => ({ ...cur, [id]: text }));
 
   const inspection = createLiveQuery<SetupInspectionView | null>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
@@ -97,14 +94,14 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
   const error = () => mutation.error() || inspection.error();
   const blocked = () => busy() || readFailed();
 
-  async function act(operation: InspectionOperation = "inspect") {
+  async function act(op: InspectionOp = "inspect") {
     if (busy()) return;
     const projectID = props.projectID;
-    setActiveOperation(operation);
+    setActiveOp(op);
     await mutation.run(
       async () => {
         try {
-          const next = await dispatchInspectionOperation(projectID, operation, value(), answers());
+          const next = await dispatchInspectionOp(projectID, op, value(), answers());
           if (mutation.disposed() || props.projectID !== projectID) return;
           inspection.mutate(next);
           syncDraft(next);
@@ -114,17 +111,12 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
             cause instanceof APIRequestError &&
             cause.status >= 400 &&
             cause.status < 500
-          ) {
+          )
             await inspection.reload();
-          }
           throw cause;
         }
       },
-      {
-        onFinally: () => {
-          if (!mutation.disposed()) setActiveOperation(undefined);
-        },
-      },
+      { onFinally: () => !mutation.disposed() && setActiveOp(undefined) },
     );
   }
 
@@ -151,13 +143,11 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
               <p class="m-0">{output().purpose}</p>
               <ul class="m-0 pl-5 text-sm">
                 <For each={output().services}>
-                  {(service) => (
+                  {(s) => (
                     <li>
-                      <strong>{service.name}</strong> {service.description}
-                      <Show when={service.port}>
-                        {(port) => (
-                          <>{t("settingsCore.setupServicePortSuffix", { port: port() })}</>
-                        )}
+                      <strong>{s.name}</strong> {s.description}
+                      <Show when={s.port}>
+                        {(p) => <>{t("settingsCore.setupServicePortSuffix", { port: p() })}</>}
                       </Show>
                     </li>
                   )}
@@ -167,30 +157,28 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
               <Show when={output().questions.length}>
                 <form
                   class="grid gap-4"
-                  onSubmit={(event) => {
-                    event.preventDefault();
+                  onSubmit={(e) => {
+                    e.preventDefault();
                     void act();
                   }}
                 >
                   <For each={output().questions}>
-                    {(question) => (
+                    {(q) => (
                       <label class={FIELD_LABEL_CLASS}>
-                        {question.question}
+                        {q.question}
                         <Textarea
                           class={TEXTAREA_CLASS}
                           required
                           maxlength={2000}
                           disabled={blocked()}
-                          value={answers()[question.id] ?? ""}
-                          onValueChange={(text) => answer(question.id, text)}
+                          value={answers()[q.id] ?? ""}
+                          onValueChange={(text) => answer(q.id, text)}
                         />
                       </label>
                     )}
                   </For>
                   <button type="submit" class="primary-button" disabled={blocked()}>
-                    {busy()
-                      ? t("settingsCore.setupUnderstanding")
-                      : t("settingsCore.setupContinue")}
+                    {t(busy() ? "settingsCore.setupUnderstanding" : "settingsCore.setupContinue")}
                   </button>
                 </form>
               </Show>
@@ -240,8 +228,8 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
                   <Show when={correcting()}>
                     <form
                       class="grid gap-4"
-                      onSubmit={(event) => {
-                        event.preventDefault();
+                      onSubmit={(e) => {
+                        e.preventDefault();
                         void act();
                       }}
                     >
@@ -258,9 +246,11 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
                       </label>
                       <p class={NOTE_CLASS}>{t("settingsCore.setupRequestedChangesHint")}</p>
                       <button type="submit" class="quiet-button" disabled={blocked()}>
-                        {activeOperation() === "inspect"
-                          ? t("settingsCore.setupRevisingProposal")
-                          : t("settingsCore.setupRequestChangesButton")}
+                        {t(
+                          activeOp() === "inspect"
+                            ? "settingsCore.setupRevisingProposal"
+                            : "settingsCore.setupRequestChangesButton",
+                        )}
                       </button>
                     </form>
                   </Show>
@@ -271,11 +261,13 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
                   disabled={blocked()}
                   onClick={() => void act("confirm")}
                 >
-                  {activeOperation() === "confirm"
-                    ? t("settingsCore.setupApplyingConfig")
-                    : value()?.state === "confirming"
-                      ? t("settingsCore.setupCheckConfirmed")
-                      : t("settingsCore.setupConfirmButton")}
+                  {t(
+                    activeOp() === "confirm"
+                      ? "settingsCore.setupApplyingConfig"
+                      : value()?.state === "confirming"
+                        ? "settingsCore.setupCheckConfirmed"
+                        : "settingsCore.setupConfirmButton",
+                  )}
                 </button>
               </Show>
             </>
@@ -300,14 +292,16 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
             disabled={blocked()}
             onClick={() => void act()}
           >
-            {busy()
-              ? t("settingsCore.setupInspecting")
-              : value()?.state === "failed"
-                ? t("settingsCore.setupRetryInspection")
-                : t("settingsCore.setupInspectProject")}
+            {t(
+              busy()
+                ? "settingsCore.setupInspecting"
+                : value()?.state === "failed"
+                  ? "settingsCore.setupRetryInspection"
+                  : "settingsCore.setupInspectProject",
+            )}
           </button>
         </Show>
-        <Show when={value()?.failure && activeOperation() !== "inspect"}>
+        <Show when={value()?.failure && activeOp() !== "inspect"}>
           <p class={NOTE_CLASS}>{plainErrorMessage(value()?.failure ?? "")}</p>
         </Show>
       </Show>
@@ -323,9 +317,11 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
           disabled={reading()}
           onClick={() => void inspection.reload()}
         >
-          {reading()
-            ? t("settingsCore.setupCheckingInspection")
-            : t("settingsCore.setupRetryInspectionStatus")}
+          {t(
+            reading()
+              ? "settingsCore.setupCheckingInspection"
+              : "settingsCore.setupRetryInspectionStatus",
+          )}
         </button>
       </Show>
     </section>
@@ -341,7 +337,6 @@ const taskLabelKeys: Record<SetupTask, TranslationKey> = {
   wiki: "settingsCore.setupTaskWiki",
   "main-preview": "settingsCore.setupTaskMainPreview",
 };
-
 const taskStateKeys: Record<SetupTaskView["state"], TranslationKey> = {
   pending: "common.statePending",
   running: "settingsCore.setupTaskStateRunning",
@@ -377,9 +372,7 @@ export function SetupReadiness(props: {
     setRetryError("");
     try {
       const value = await retrySetupTask({ data: [projectID, task] });
-      if (props.projectID === projectID) {
-        readiness.mutate(value);
-      }
+      if (props.projectID === projectID) readiness.mutate(value);
     } catch {
       setRetryError(t("settingsCore.setupReadinessRetryFailed"));
     } finally {
@@ -390,15 +383,17 @@ export function SetupReadiness(props: {
   return (
     <section class="setup-readiness" aria-label={t("settingsCore.setupReadinessAria")}>
       <p>
-        {rows().length > 0 && rows().every((row) => row.state === "ready")
-          ? t("settingsCore.setupReadinessComplete")
-          : t("settingsCore.setupReadinessInProgress")}
+        {t(
+          rows().length > 0 && rows().every((r) => r.state === "ready")
+            ? "settingsCore.setupReadinessComplete"
+            : "settingsCore.setupReadinessInProgress",
+        )}
       </p>
-      <Show when={props.canRetry === false && rows().some((row) => row.state === "failed")}>
+      <Show when={props.canRetry === false && rows().some((r) => r.state === "failed")}>
         <p class="model-settings-note">{t("settingsCore.setupReadinessAskManager")}</p>
       </Show>
       <ul class="list-none m-0 p-0 grid gap-3">
-        <For each={rows()} keyed={(row) => row.task}>
+        <For each={rows()} keyed={(r) => r.task}>
           {(row) => (
             <li class="group flex items-start gap-3 text-sm" data-state={row().state}>
               <span
@@ -423,7 +418,7 @@ export function SetupReadiness(props: {
                   disabled={Boolean(retrying())}
                   onClick={() => void retry(row().task)}
                 >
-                  {retrying() === row().task ? t("settingsCore.setupRetrying") : t("common.retry")}
+                  {t(retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry")}
                 </button>
               </Show>
             </li>
@@ -444,9 +439,11 @@ export function SetupReadiness(props: {
               void readiness.reload();
             }}
           >
-            {readiness.loading()
-              ? t("settingsCore.setupReadinessChecking")
-              : t("settingsCore.setupReadinessRetryStatus")}
+            {t(
+              readiness.loading()
+                ? "settingsCore.setupReadinessChecking"
+                : "settingsCore.setupReadinessRetryStatus",
+            )}
           </button>
         </div>
       </Show>

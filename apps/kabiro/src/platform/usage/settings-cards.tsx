@@ -19,59 +19,59 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";
 
-type OptionItem<T> = {
-  readonly value: T;
-  readonly labelKey: TranslationKey;
-  readonly specKey: TranslationKey;
-  readonly descKey: TranslationKey;
-  readonly recommended?: boolean;
-};
+type OptionItem<T> = readonly [
+  value: T,
+  labelKey: TranslationKey,
+  specKey: TranslationKey,
+  descKey: TranslationKey,
+  recommended?: boolean,
+];
 
 const SPENDING_PRESETS = [null, 50, 200, 500] as const;
 const DEFAULT_USER_PRESETS = [null, 25, 100, 250] as const;
 const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
 
 const COMPUTE_TIERS: readonly OptionItem<ComputeTier>[] = [
-  {
-    value: "small",
-    labelKey: "settingsCore.usageComputeTierSmall",
-    specKey: "settingsCore.usageComputeTierSmallSpec",
-    descKey: "settingsCore.usageComputeTierSmallDesc",
-    recommended: true,
-  },
-  {
-    value: "medium",
-    labelKey: "settingsCore.usageComputeTierMedium",
-    specKey: "settingsCore.usageComputeTierMediumSpec",
-    descKey: "settingsCore.usageComputeTierMediumDesc",
-  },
-  {
-    value: "large",
-    labelKey: "settingsCore.usageComputeTierLarge",
-    specKey: "settingsCore.usageComputeTierLargeSpec",
-    descKey: "settingsCore.usageComputeTierLargeDesc",
-  },
+  [
+    "small",
+    "settingsCore.usageComputeTierSmall",
+    "settingsCore.usageComputeTierSmallSpec",
+    "settingsCore.usageComputeTierSmallDesc",
+    true,
+  ],
+  [
+    "medium",
+    "settingsCore.usageComputeTierMedium",
+    "settingsCore.usageComputeTierMediumSpec",
+    "settingsCore.usageComputeTierMediumDesc",
+  ],
+  [
+    "large",
+    "settingsCore.usageComputeTierLarge",
+    "settingsCore.usageComputeTierLargeSpec",
+    "settingsCore.usageComputeTierLargeDesc",
+  ],
 ];
 
 const PACKING_MODES: readonly OptionItem<100 | 150 | 200>[] = [
-  {
-    value: 100,
-    labelKey: "settingsCore.usageOvercommitStrict",
-    specKey: "settingsCore.usageOvercommitStrictSpec",
-    descKey: "settingsCore.usageOvercommitStrictDesc",
-  },
-  {
-    value: 150,
-    labelKey: "settingsCore.usageOvercommitBalanced",
-    specKey: "settingsCore.usageOvercommitBalancedSpec",
-    descKey: "settingsCore.usageOvercommitBalancedDesc",
-  },
-  {
-    value: 200,
-    labelKey: "settingsCore.usageOvercommitHigh",
-    specKey: "settingsCore.usageOvercommitHighSpec",
-    descKey: "settingsCore.usageOvercommitHighDesc",
-  },
+  [
+    100,
+    "settingsCore.usageOvercommitStrict",
+    "settingsCore.usageOvercommitStrictSpec",
+    "settingsCore.usageOvercommitStrictDesc",
+  ],
+  [
+    150,
+    "settingsCore.usageOvercommitBalanced",
+    "settingsCore.usageOvercommitBalancedSpec",
+    "settingsCore.usageOvercommitBalancedDesc",
+  ],
+  [
+    200,
+    "settingsCore.usageOvercommitHigh",
+    "settingsCore.usageOvercommitHighSpec",
+    "settingsCore.usageOvercommitHighDesc",
+  ],
 ];
 
 const USAGE_PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
@@ -84,13 +84,17 @@ const USAGE_PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   learning: "settingsCore.usagePurposeLearning",
 };
 
-const trimDecimals = (value: number) =>
-  Number.isInteger(value) ? value : Number(value.toFixed(2));
-const formatCpu = (cpuMilli: number) => `${trimDecimals(cpuMilli / 1000)} vCPU`;
-const formatMemory = (memoryMiB: number) =>
-  memoryMiB >= 1024 && memoryMiB % 256 === 0
-    ? `${trimDecimals(memoryMiB / 1024)} GiB`
-    : `${memoryMiB} MiB`;
+const BLOCKED_KIND_KEYS: Readonly<Record<SpendingCapScope, TranslationKey>> = {
+  "installation-user": "settingsCore.usageBlockedPersonal",
+  "project-member": "settingsCore.usageBlockedProjectMember",
+  project: "settingsCore.usageBlockedProject",
+  installation: "settingsCore.usageBlockedInstallation",
+};
+
+const trimDecimals = (v: number) => (Number.isInteger(v) ? v : Number(v.toFixed(2)));
+const formatCpu = (milli: number) => `${trimDecimals(milli / 1000)} vCPU`;
+const formatMemory = (mib: number) =>
+  mib >= 1024 && mib % 256 === 0 ? `${trimDecimals(mib / 1024)} GiB` : `${mib} MiB`;
 
 export const usd = (nano: string, maximumFractionDigits = 4) =>
   formatCurrency(Number(nano) / 1_000_000_000, "USD", { maximumFractionDigits });
@@ -127,18 +131,18 @@ export function UsageTable(props: {
 }) {
   return (
     <section
-      class={
+      class={`usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card${
         props.focusRing
-          ? "usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-          : "usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card"
-      }
+          ? " focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          : ""
+      }`}
       aria-label={props.ariaLabel}
       tabindex="0"
     >
       <table class="w-full border-collapse text-sm">
         <thead class="usage-table-head">
           <tr>
-            <For each={props.headers}>{(header) => <th>{header}</th>}</For>
+            <For each={props.headers}>{(h) => <th>{h}</th>}</For>
           </tr>
         </thead>
         <tbody class="usage-table-body">{props.children}</tbody>
@@ -195,31 +199,31 @@ export function CompactPillGroup<T extends string>(props: {
   ariaPressed?: boolean;
   onChange: (value: T) => void;
 }) {
-  const renderButtons = () => (
+  const buttons = () => (
     <div class="flex flex-wrap items-center gap-1.5">
       <For each={props.options}>
-        {(option) => (
+        {(opt) => (
           <button
             type="button"
-            class={pillClass(props.value === option.value, true)}
+            class={pillClass(props.value === opt.value, true)}
             aria-pressed={
-              props.ariaPressed ? (props.value === option.value ? "true" : "false") : undefined
+              props.ariaPressed ? (props.value === opt.value ? "true" : "false") : undefined
             }
             disabled={props.disabled}
-            onClick={() => props.onChange(option.value)}
+            onClick={() => props.onChange(opt.value)}
           >
-            {option.label}
+            {opt.label}
           </button>
         )}
       </For>
     </div>
   );
   return (
-    <Show when={props.label} fallback={renderButtons()}>
+    <Show when={props.label} fallback={buttons()}>
       {(label) => (
         <div class="grid gap-1.5">
           <span class="text-xs font-medium text-ink">{label()}</span>
-          {renderButtons()}
+          {buttons()}
         </div>
       )}
     </Show>
@@ -251,7 +255,10 @@ function UsageSaveActions(props: { controls: UsageSaveControls; alignEnd?: boole
   );
 }
 
-function PresetCapPicker(props: {
+function UsageCapSettingRow(props: {
+  title: string;
+  description: string;
+  extra?: JSX.Element;
   presets: readonly (number | null)[];
   value: number | null;
   syncKey: number;
@@ -267,55 +274,60 @@ function PresetCapPicker(props: {
   const [customOpen, setCustomOpen] = createSignal(untrack(() => isCustom(props.value)));
   createChangeEffect(
     () => props.syncKey,
-    () => {
-      setCustomOpen(isCustom(props.value));
-    },
+    () => setCustomOpen(isCustom(props.value)),
   );
   return (
-    <div class="flex flex-wrap items-center gap-1.5">
-      <For each={props.presets}>
-        {(preset) => (
-          <button
-            type="button"
-            class={pillClass(!customOpen() && props.value === preset)}
-            disabled={props.disabled}
-            aria-pressed={!customOpen() && props.value === preset ? "true" : "false"}
-            onClick={() => {
-              setCustomOpen(false);
-              props.onChange(preset);
-            }}
-          >
-            {preset === null ? t("settingsCore.usageCapUnlimited") : props.formatPreset(preset)}
-          </button>
-        )}
-      </For>
-      <button
-        type="button"
-        class={pillClass(customOpen())}
-        disabled={props.disabled}
-        aria-pressed={customOpen() ? "true" : "false"}
-        onClick={() => setCustomOpen(true)}
-      >
-        {t("settingsCore.usageCapCustom")}
-      </button>
-      <Show when={customOpen()}>
-        <div class="flex items-center gap-1.5">
-          <Input
-            type="number"
-            min="0"
-            step="1"
-            class={props.inputClass}
-            aria-label={props.inputAriaLabel}
-            value={props.value == null ? "" : String(props.value)}
-            placeholder={props.inputPlaceholder}
-            disabled={props.disabled}
-            onValueChange={(value) => props.onChange(value === "" ? null : Number(value))}
-          />
-          <Show when={props.unit}>
-            {(unit) => <small class="text-xs text-ink-muted">{unit()}</small>}
-          </Show>
-        </div>
-      </Show>
+    <div class="settings-row flex-wrap gap-3">
+      <div class="settings-row-copy">
+        <strong>{props.title}</strong>
+        <small>{props.description}</small>
+        {props.extra}
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <For each={props.presets}>
+          {(preset) => (
+            <button
+              type="button"
+              class={pillClass(!customOpen() && props.value === preset)}
+              disabled={props.disabled}
+              aria-pressed={!customOpen() && props.value === preset ? "true" : "false"}
+              onClick={() => {
+                setCustomOpen(false);
+                props.onChange(preset);
+              }}
+            >
+              {preset === null ? t("settingsCore.usageCapUnlimited") : props.formatPreset(preset)}
+            </button>
+          )}
+        </For>
+        <button
+          type="button"
+          class={pillClass(customOpen())}
+          disabled={props.disabled}
+          aria-pressed={customOpen() ? "true" : "false"}
+          onClick={() => setCustomOpen(true)}
+        >
+          {t("settingsCore.usageCapCustom")}
+        </button>
+        <Show when={customOpen()}>
+          <div class="flex items-center gap-1.5">
+            <Input
+              type="number"
+              min="0"
+              step="1"
+              class={props.inputClass}
+              aria-label={props.inputAriaLabel}
+              value={props.value == null ? "" : String(props.value)}
+              placeholder={props.inputPlaceholder}
+              disabled={props.disabled}
+              onValueChange={(value) => props.onChange(value === "" ? null : Number(value))}
+            />
+            <Show when={props.unit}>
+              {(unit) => <small class="text-xs text-ink-muted">{unit()}</small>}
+            </Show>
+          </div>
+        </Show>
+      </div>
     </div>
   );
 }
@@ -337,35 +349,33 @@ function OptionCardGroup<T>(props: {
         class="m-0 p-0 border-0 grid grid-cols-3 gap-2.5 max-[760px]:grid-cols-1"
       >
         <For each={props.options}>
-          {(item) => {
-            const selected = () => props.value === item.value;
+          {([val, labelKey, specKey, descKey, recommended]) => {
+            const selected = () => props.value === val;
             return (
               <button
                 type="button"
                 aria-pressed={selected() ? "true" : "false"}
                 disabled={props.disabled}
                 class={presetCardClass(selected())}
-                onClick={() => props.onSelect(item.value)}
+                onClick={() => props.onSelect(val)}
               >
                 <div class="flex items-center justify-between gap-2 w-full">
-                  <strong class="text-sm font-semibold text-ink">{t(item.labelKey)}</strong>
-                  <Show when={item.recommended}>
+                  <strong class="text-sm font-semibold text-ink">{t(labelKey)}</strong>
+                  <Show when={recommended}>
                     <span class="px-1.5 py-0.5 rounded-pill text-[10px] font-medium bg-accent text-river-deep">
                       {t("settingsCore.usageRecommendedTag")}
                     </span>
                   </Show>
                   <Show when={props.inlineSpec}>
                     <span class="font-mono text-[11px] text-ink-muted tabular-nums">
-                      {t(item.specKey)}
+                      {t(specKey)}
                     </span>
                   </Show>
                 </div>
                 <Show when={!props.inlineSpec}>
-                  <span class="font-mono text-xs text-ink-muted tabular-nums">
-                    {t(item.specKey)}
-                  </span>
+                  <span class="font-mono text-xs text-ink-muted tabular-nums">{t(specKey)}</span>
                 </Show>
-                <small class="text-xs text-ink-muted leading-snug">{t(item.descKey)}</small>
+                <small class="text-xs text-ink-muted leading-snug">{t(descKey)}</small>
               </button>
             );
           }}
@@ -376,67 +386,10 @@ function OptionCardGroup<T>(props: {
   );
 }
 
-function UsageMetricTile(props: { label: string; amount: string; subtitle: string }) {
-  return (
-    <section class="grid gap-1 px-4 py-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)]">
-      <span class="text-xs font-medium text-ink-muted">{props.label}</span>
-      <strong class="text-xl font-semibold tabular-nums tracking-[var(--tracking-tight)]">
-        {props.amount}
-      </strong>
-      <small class="text-xs text-ink-muted">{props.subtitle}</small>
-    </section>
-  );
-}
-
-function UsageCapSettingRow(props: {
-  title: string;
-  description: string;
-  extra?: JSX.Element;
-  presets: readonly (number | null)[];
-  value: number | null;
-  syncKey: number;
-  disabled: boolean;
-  formatPreset: (preset: number) => string;
-  inputClass: string;
-  inputAriaLabel: string;
-  inputPlaceholder: string;
-  unit?: string | undefined;
-  onChange: (value: number | null) => void;
-}) {
-  return (
-    <div class="settings-row flex-wrap gap-3">
-      <div class="settings-row-copy">
-        <strong>{props.title}</strong>
-        <small>{props.description}</small>
-        {props.extra}
-      </div>
-      <PresetCapPicker
-        presets={props.presets}
-        value={props.value}
-        syncKey={props.syncKey}
-        disabled={props.disabled}
-        formatPreset={props.formatPreset}
-        inputClass={props.inputClass}
-        inputAriaLabel={props.inputAriaLabel}
-        inputPlaceholder={props.inputPlaceholder}
-        unit={props.unit}
-        onChange={props.onChange}
-      />
-    </div>
-  );
-}
-
-const BLOCKED_KIND_KEYS: Readonly<Record<SpendingCapScope, TranslationKey>> = {
-  "installation-user": "settingsCore.usageBlockedPersonal",
-  "project-member": "settingsCore.usageBlockedProjectMember",
-  project: "settingsCore.usageBlockedProject",
-  installation: "settingsCore.usageBlockedInstallation",
-};
-
-function blockedMessage(reason: string | null, kind: SpendingCapScope | null): string {
-  if (reason === "accounting-incomplete") return t("settingsCore.usageBlockedAccounting");
-  return t(kind ? BLOCKED_KIND_KEYS[kind] : "settingsCore.usageBlockedAllowance");
-}
+const blockedMessage = (reason: string | null, kind: SpendingCapScope | null): string =>
+  reason === "accounting-incomplete"
+    ? t("settingsCore.usageBlockedAccounting")
+    : t(kind ? BLOCKED_KIND_KEYS[kind] : "settingsCore.usageBlockedAllowance");
 
 export function UsageSpendingCard(props: {
   value: UsageSettingsView;
@@ -449,6 +402,28 @@ export function UsageSpendingCard(props: {
   onOpenPrices: () => void;
   onPatchPolicy: (patch: Partial<ExecutionPolicy>) => void;
 }) {
+  const SPENDING_TILES = ["total", "coding", "agent"] as const;
+  const tileMeta = (kind: (typeof SPENDING_TILES)[number]) =>
+    kind === "total"
+      ? [
+          t("settingsCore.usageTotalLlm"),
+          usd(props.value.totalSpend.knownNanoUSD),
+          props.primaryScope?.warning
+            ? t("settingsCore.usageAllowanceWarning")
+            : t("settingsCore.usageTotalLlmSubtitle"),
+        ]
+      : kind === "coding"
+        ? [
+            t("common.coding"),
+            usd(props.value.totalSpend.codingNanoUSD),
+            t("settingsCore.usageImplementationRuns"),
+          ]
+        : [
+            t("settingsCore.usageProjectAgent"),
+            usd(props.value.totalSpend.agentNanoUSD),
+            t("settingsCore.usageProjectAgentSubtitle"),
+          ];
+
   return (
     <SettingsCard
       title={t("settingsCore.usageMonthlyTitle")}
@@ -474,29 +449,21 @@ export function UsageSpendingCard(props: {
         </p>
       </Show>
       <div class="usage-totals grid grid-cols-[repeat(3,minmax(0,1fr))] gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
-        <UsageMetricTile
-          label={t("settingsCore.usageTotalLlm")}
-          amount={usd(props.value.totalSpend.knownNanoUSD)}
-          subtitle={
-            props.primaryScope?.warning
-              ? t("settingsCore.usageAllowanceWarning")
-              : t("settingsCore.usageTotalLlmSubtitle")
-          }
-        />
-        <UsageMetricTile
-          label={t("common.coding")}
-          amount={usd(props.value.totalSpend.codingNanoUSD)}
-          subtitle={t("settingsCore.usageImplementationRuns")}
-        />
-        <UsageMetricTile
-          label={t("settingsCore.usageProjectAgent")}
-          amount={usd(props.value.totalSpend.agentNanoUSD)}
-          subtitle={t("settingsCore.usageProjectAgentSubtitle")}
-        />
+        <For each={SPENDING_TILES}>
+          {(kind) => (
+            <section class="grid gap-1 px-4 py-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)]">
+              <span class="text-xs font-medium text-ink-muted">{tileMeta(kind)[0]}</span>
+              <strong class="text-xl font-semibold tabular-nums tracking-[var(--tracking-tight)]">
+                {tileMeta(kind)[1]}
+              </strong>
+              <small class="text-xs text-ink-muted">{tileMeta(kind)[2]}</small>
+            </section>
+          )}
+        </For>
       </div>
       <Show
         when={
-          props.value.summary.some((row) => row.incomplete) ||
+          props.value.summary.some((r) => r.incomplete) ||
           props.primaryScope?.incomplete ||
           props.value.totalSpend.incomplete
         }
@@ -565,34 +532,6 @@ export function UsageSpendingCard(props: {
   );
 }
 
-function QuotaNumberField(props: {
-  label: string;
-  unit: string;
-  step: string;
-  value: number | null;
-  placeholder?: string;
-  disabled: boolean;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <label class="grid gap-1.5 text-xs font-medium text-ink">
-      {props.label}
-      <div class="flex items-center gap-2">
-        <Input
-          type="number"
-          min="0"
-          step={props.step}
-          disabled={props.disabled}
-          value={props.value == null ? "" : String(props.value)}
-          placeholder={props.placeholder}
-          onValueChange={props.onChange}
-        />
-        <small class="shrink-0">{props.unit}</small>
-      </div>
-    </label>
-  );
-}
-
 function normalizeEgressEntry(raw: string): string {
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return "";
@@ -622,7 +561,7 @@ function UsageEgressAllowlist(props: {
       .filter(Boolean);
     if (!items.length) return;
     const merged = [...new Set([...props.hosts, ...items])];
-    if (items.some((host) => !isAllowedEgressHostname(host)) || merged.length > 64) {
+    if (items.some((h) => !isAllowedEgressHostname(h)) || merged.length > 64) {
       setInputError(t("settingsCore.usageEgressHostsInvalid"));
       return;
     }
@@ -631,7 +570,7 @@ function UsageEgressAllowlist(props: {
     props.onChange(merged);
   };
 
-  const inheritedOnly = () => props.inheritedHosts.filter((host) => !props.hosts.includes(host));
+  const inheritedOnly = () => props.inheritedHosts.filter((h) => !props.hosts.includes(h));
 
   return (
     <div class="grid gap-2">
@@ -647,9 +586,9 @@ function UsageEgressAllowlist(props: {
             setDraft(value);
             if (inputError()) setInputError("");
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
               addDraftHosts();
             }
           }}
@@ -723,10 +662,13 @@ export function UsageComputeCard(props: {
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   createChangeEffect(
     () => props.activeProjectID,
-    () => {
-      setAdvancedOpen(false);
-    },
+    () => setAdvancedOpen(false),
   );
+  const QUOTA_FIELDS = [
+    ["cpuMilli", "settingsCore.usageFieldCpu", "mCPU", "250"],
+    ["memoryMiB", "settingsCore.usageFieldMemory", "MiB", "256"],
+  ] as const;
+
   return (
     <SettingsCard
       title={t("settingsCore.usageComputeTitle")}
@@ -799,24 +741,27 @@ export function UsageComputeCard(props: {
         />
         <Show when={advancedOpen() && props.value.canEdit}>
           <div class="grid grid-cols-2 gap-3 p-3.5 rounded-md border border-line-subtle bg-panel max-[760px]:grid-cols-1">
-            <QuotaNumberField
-              label={t("settingsCore.usageFieldCpu")}
-              unit="mCPU"
-              step="250"
-              value={props.policy.cpuMilli}
-              placeholder={t("common.disabled")}
-              disabled={props.disabled}
-              onChange={(v) => props.onPatchPolicy({ cpuMilli: v === "" ? null : Number(v) })}
-            />
-            <QuotaNumberField
-              label={t("settingsCore.usageFieldMemory")}
-              unit="MiB"
-              step="256"
-              value={props.policy.memoryMiB}
-              placeholder={t("common.disabled")}
-              disabled={props.disabled}
-              onChange={(v) => props.onPatchPolicy({ memoryMiB: v === "" ? null : Number(v) })}
-            />
+            <For each={QUOTA_FIELDS}>
+              {([field, labelKey, unit, step]) => (
+                <label class="grid gap-1.5 text-xs font-medium text-ink">
+                  {t(labelKey)}
+                  <div class="flex items-center gap-2">
+                    <Input
+                      type="number"
+                      min="0"
+                      step={step}
+                      disabled={props.disabled}
+                      value={props.policy[field] == null ? "" : String(props.policy[field])}
+                      placeholder={t("common.disabled")}
+                      onValueChange={(v) =>
+                        props.onPatchPolicy({ [field]: v === "" ? null : Number(v) })
+                      }
+                    />
+                    <small class="shrink-0">{unit}</small>
+                  </div>
+                </label>
+              )}
+            </For>
             <Show when={!props.activeProjectID}>
               <label class="grid gap-1.5 text-xs font-medium text-ink">
                 {t("settingsCore.usageInstallationTimezone")}

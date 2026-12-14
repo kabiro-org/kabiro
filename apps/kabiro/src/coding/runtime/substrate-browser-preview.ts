@@ -1,18 +1,14 @@
 import { createHmac } from "node:crypto";
-import { and, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { runtimeAttempt } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
-import { systemContract } from "#domain/system-contract";
+import type { SystemContract } from "#domain/system-contract";
 import { type ComputeSize, computeTierResources, nextOomStepUp } from "#domain/usage";
 import type { connectSubstrateBrowser } from "#runtime-kubernetes/substrate-browser-client";
-import {
-  nativeRuntime,
-  type SubstrateCall,
-  substrateConnection,
-} from "#runtime-kubernetes/substrate-control";
+import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/api";
 import { admitComputeIn } from "../../platform/usage/compute";
@@ -53,12 +49,7 @@ export type BrowserConnection = {
   actorUID: string;
   client: Awaited<ReturnType<typeof connectSubstrateBrowser>>;
 };
-type BrowserLifecyclePatch = {
-  templateUid?: string;
-  actorUid?: string;
-  resumeConfirmedAt?: string;
-  state?: "active";
-};
+export type ParentBindingIntent = { actorSelector: Record<string, string>; [k: string]: unknown };
 export type StartBrowserActor = (opts: {
   scope: BrowserExecutionScope;
   atespace: string;
@@ -72,7 +63,12 @@ export type StartBrowserActor = (opts: {
   signal?: AbortSignal | undefined;
   verifyRunning?: boolean | undefined;
   existing?: { templateUid?: string | null; actorUid?: string | null; resumed?: boolean };
-  onPatch?(patch: BrowserLifecyclePatch): Promise<void>;
+  onPatch?(patch: {
+    templateUid?: string;
+    actorUid?: string;
+    resumeConfirmedAt?: string;
+    state?: "active";
+  }): Promise<void>;
   onOom?(): Promise<void>;
 }) => Promise<{ templateUid: string; actorUid: string; client: BrowserConnection["client"] }>;
 
@@ -93,29 +89,6 @@ export const browserInstallation = z.strictObject({
   credentialFile: z.string().startsWith("/"),
 });
 export type BrowserInstallation = z.infer<typeof browserInstallation>;
-
-export const parentInput = z.object({
-  connection: substrateConnection,
-  atespaceUID: z.uuid(),
-  runtime: nativeRuntime,
-  actorSelector: z.record(z.string(), z.string()),
-});
-
-const computeSizeSchema = z.object({
-  cpuMilli: z.number().positive(),
-  memoryMiB: z.number().positive(),
-});
-
-const previewDesktopFields = z.object({
-  sessionId: z.string().catch(""),
-  atespace: z.string().catch(""),
-  actorName: z.string().catch(""),
-  templateName: z.string().optional().catch(undefined),
-  actorUid: z.string().optional().catch(undefined),
-  templateUid: z.string().optional().catch(undefined),
-  actorDeletedAt: z.string().optional().catch(undefined),
-  templateDeletedAt: z.string().optional().catch(undefined),
-});
 
 export const configuredSubstrateBrowser = () =>
   browserInstallation.parse({
@@ -149,8 +122,13 @@ export function maxComputeSize(
 }
 
 const readSize = (v: unknown): ComputeSize | null => {
-  const parsed = computeSizeSchema.safeParse(v);
-  return parsed.success ? parsed.data : null;
+  const o = v as { cpuMilli?: unknown; memoryMiB?: unknown } | null;
+  return typeof o?.cpuMilli === "number" &&
+    o.cpuMilli > 0 &&
+    typeof o.memoryMiB === "number" &&
+    o.memoryMiB > 0
+    ? { cpuMilli: o.cpuMilli, memoryMiB: o.memoryMiB }
+    : null;
 };
 
 const extractLastOomSize = (existing: Record<string, unknown> | null) =>
@@ -274,44 +252,40 @@ export async function deleteBrowserActorAndTemplate(
           )
         : false;
   const now = new Date().toISOString();
-  const patch: Record<string, string> = {
-    ...(actorGone && !actorDone ? { actorDeletedAt: now } : {}),
-    ...(templateGone && !templateDone ? { templateDeletedAt: now } : {}),
+  return {
+    patch: {
+      ...(actorGone && !actorDone ? { actorDeletedAt: now } : {}),
+      ...(templateGone && !templateDone ? { templateDeletedAt: now } : {}),
+    } as Record<string, string>,
+    completed: actorGone && templateGone,
+    now,
   };
-  return { patch, completed: actorGone && templateGone, now };
 }
 
 export async function loadAttemptApps(
-  db: ReturnType<typeof drizzleTransaction> | BrowserDatabase["db"],
+  sql: BrowserDatabase["client"] | DatabaseTransaction,
   parent: { id: string; workspaceId: string | null; generation: number },
 ): Promise<BrowserAppSpec[] | undefined> {
-  const [prov] = await db
-    .select({ intent: runtimeAttempt.provisionIntent })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        parent.workspaceId
-          ? and(
-              eq(runtimeAttempt.workspaceId, parent.workspaceId),
-              eq(runtimeAttempt.generation, parent.generation),
-            )
-          : eq(runtimeAttempt.id, parent.id),
-        isNotNull(runtimeAttempt.provisionIntent),
-      ),
-    );
-  if (!prov) return undefined;
-  if (parent.workspaceId)
-    return buildAppChannels(
-      systemContract.parse(z.object({ systemContract }).parse(prov.intent).systemContract),
-    );
-  const channels = (
-    prov.intent as {
-      declaration?: {
-        channels?: Array<{ name: string; kind: string; target: string; healthPath?: string }>;
+  const [prov] = await sql<
+    {
+      intent: {
+        systemContract?: SystemContract;
+        declaration?: {
+          channels?: Array<{ name: string; kind: string; target: string; healthPath?: string }>;
+        };
       };
-    } | null
-  )?.declaration?.channels;
-  return channels
+    }[]
+  >`
+    SELECT provision_intent AS intent FROM kabiro.runtime_attempt
+    WHERE provision_intent IS NOT NULL AND ${
+      parent.workspaceId
+        ? sql`workspace_id=${parent.workspaceId} AND generation=${parent.generation}`
+        : sql`id=${parent.id}`
+    }`;
+  if (!prov?.intent) return undefined;
+  if (parent.workspaceId)
+    return prov.intent.systemContract ? buildAppChannels(prov.intent.systemContract) : undefined;
+  return prov.intent.declaration?.channels
     ?.filter((ch) => ch.kind === "app")
     .map(({ name, target, healthPath }) => ({ name, kind: "app" as const, target, healthPath }));
 }
@@ -500,26 +474,11 @@ export function createPreviewDesktopController(deps: {
     };
     const stale = await deleteBrowserActorAndTemplate(call, { atespace, actorName });
     if (!stale.completed) throw new Error("Previous Preview Desktop cleanup did not complete");
-    // Persist confirmed stale actor deletion before admission so admitComputeIn does not
-    // double-count the deleted preview desktop or leave a phantom reservation if admission fails.
-    await database.db
-      .update(runtimeAttempt)
-      .set({
-        previewDesktop: query`${runtimeAttempt.previewDesktop} || ${JSON.stringify({
-          state: "completed",
-          actorDeletedAt: stale.now,
-          templateDeletedAt: stale.now,
-          completedAt: stale.now,
-        })}::jsonb`,
-        updatedAt: query`clock_timestamp()`,
-      })
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          isNotNull(runtimeAttempt.previewDesktop),
-          query`(${runtimeAttempt.previewDesktop}->>'actorDeletedAt') IS NULL`,
-        ),
-      );
+    await database.client`
+      UPDATE kabiro.runtime_attempt
+      SET preview_desktop = preview_desktop || ${JSON.stringify({ state: "completed", actorDeletedAt: stale.now, templateDeletedAt: stale.now, completedAt: stale.now })}::jsonb,
+          updated_at = clock_timestamp()
+      WHERE id=${attemptID} AND preview_desktop IS NOT NULL AND (preview_desktop->>'actorDeletedAt') IS NULL`;
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [existing] = await db
@@ -597,32 +556,27 @@ export function createPreviewDesktopController(deps: {
   async function createPreviewDesktop(attemptID: string, userID: string) {
     const selected = browserInstallation.safeParse(deps.browser ?? configuredSubstrateBrowser());
     if (!selected.success) return undefined;
-    const [parent] = await database.db
-      .select({
-        id: runtimeAttempt.id,
-        workspaceId: runtimeAttempt.workspaceId,
-        generation: runtimeAttempt.generation,
-        atespace: runtimeAttempt.atespace,
-        projectID: runtimeAttempt.projectId,
-        uid: runtimeAttempt.actorUid,
-        intent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
-        previewDesktop: runtimeAttempt.previewDesktop,
-      })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          eq(runtimeAttempt.state, "ready"),
-          isNotNull(runtimeAttempt.atespace),
-          isNull(runtimeAttempt.deletedAt),
-        ),
-      );
-    if (!parent?.uid || !parent.atespace) return undefined;
-    const frozen = parentInput.parse(parent.intent);
-    const apps = await loadAttemptApps(database.db, parent);
+    const [parent] = await database.client<
+      {
+        id: string;
+        workspaceId: string | null;
+        generation: number;
+        atespace: string | null;
+        projectID: string;
+        uid: string | null;
+        intent: ParentBindingIntent | null;
+        previewDesktop: Record<string, unknown> | null;
+      }[]
+    >`
+      SELECT id, workspace_id AS "workspaceId", generation::int AS generation, atespace, project_id AS "projectID",
+        actor_uid AS uid, NULLIF(meta->'bindingIntent','null'::jsonb) AS intent, preview_desktop AS "previewDesktop"
+      FROM kabiro.runtime_attempt
+      WHERE id=${attemptID} AND state='ready' AND atespace IS NOT NULL AND deleted_at IS NULL`;
+    if (!parent?.uid || !parent.atespace || !parent.intent?.actorSelector) return undefined;
+    const apps = await loadAttemptApps(database.client, parent);
     if (!apps?.length || !apps.every((app) => hub.hasAppChannel(attemptID, app.name)))
       return undefined;
-    const failed = extractLastOomSize(parent.previewDesktop ?? null);
+    const failed = extractLastOomSize(parent.previewDesktop);
     let allocated = await resolveBrowserComputeSize(
       database.client,
       parent.projectID,
@@ -643,7 +597,7 @@ export function createPreviewDesktopController(deps: {
           generation: parent.generation,
           actorName,
         },
-        frozen.actorSelector,
+        parent.intent.actorSelector,
         selected.data,
         apps,
         allocated,
@@ -660,42 +614,39 @@ export function createPreviewDesktopController(deps: {
   async function reconcilePreviewRow(
     attemptID: string,
     workspaceId: string | null,
-    payload: Record<string, unknown>,
+    p: Record<string, unknown>,
   ) {
-    const p = previewDesktopFields.parse(payload);
+    const str = (k: string) => (typeof p[k] === "string" ? (p[k] as string) : undefined);
+    const sessionId = str("sessionId") ?? "";
+    const actorDeletedAt = str("actorDeletedAt");
+    const templateDeletedAt = str("templateDeletedAt");
     if (
-      !p.sessionId ||
-      connections.has(p.sessionId) ||
-      (p.actorDeletedAt !== undefined && p.templateDeletedAt !== undefined)
+      !sessionId ||
+      connections.has(sessionId) ||
+      (actorDeletedAt !== undefined && templateDeletedAt !== undefined)
     )
       return;
-    const uidless =
-      (p.actorDeletedAt === undefined && p.actorUid === undefined) ||
-      (p.templateDeletedAt === undefined && p.templateUid === undefined);
-    if (uidless && workspaceId) {
-      const [successor] = await database.db
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.workspaceId, workspaceId),
-            ne(runtimeAttempt.id, attemptID),
-            isNull(runtimeAttempt.deletedAt),
-            isNotNull(runtimeAttempt.previewDesktop),
-            query`(${runtimeAttempt.previewDesktop}->>'actorDeletedAt') IS NULL`,
-          ),
-        )
-        .limit(1);
+    const actorUid = str("actorUid");
+    const templateUid = str("templateUid");
+    if (
+      workspaceId &&
+      ((actorDeletedAt === undefined && actorUid === undefined) ||
+        (templateDeletedAt === undefined && templateUid === undefined))
+    ) {
+      const [successor] = await database.client<{ id: string }[]>`
+        SELECT id FROM kabiro.runtime_attempt
+        WHERE workspace_id=${workspaceId} AND id<>${attemptID} AND deleted_at IS NULL
+          AND preview_desktop IS NOT NULL AND (preview_desktop->>'actorDeletedAt') IS NULL LIMIT 1`;
       if (successor) return;
     }
-    await cleanupPreview(attemptID, p.sessionId, {
-      atespace: p.atespace,
-      actorName: p.actorName,
-      templateName: p.templateName,
-      actorUid: p.actorUid,
-      templateUid: p.templateUid,
-      actorDone: p.actorDeletedAt !== undefined,
-      templateDone: p.templateDeletedAt !== undefined,
+    await cleanupPreview(attemptID, sessionId, {
+      atespace: str("atespace") ?? "",
+      actorName: str("actorName") ?? "",
+      templateName: str("templateName"),
+      actorUid,
+      templateUid,
+      actorDone: actorDeletedAt !== undefined,
+      templateDone: templateDeletedAt !== undefined,
     });
   }
 
@@ -708,10 +659,8 @@ export function createPreviewDesktopController(deps: {
     ) {
       const existing = findExisting();
       if (existing) return existing;
-      const [row] = await database.db
-        .select({ workspaceId: runtimeAttempt.workspaceId })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.id, attemptID));
+      const [row] = await database.client<{ workspaceId: string | null }[]>`
+        SELECT workspace_id AS "workspaceId" FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
       const key = row?.workspaceId ?? attemptID;
       for (;;) {
         const current = findExisting();
@@ -748,29 +697,17 @@ export function createPreviewDesktopController(deps: {
       );
     },
     async reconcilePreviewDesktops() {
-      const rows = await database.db
-        .select({
-          id: runtimeAttempt.id,
-          workspaceId: runtimeAttempt.workspaceId,
-          previewDesktop: runtimeAttempt.previewDesktop,
-        })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            isNotNull(runtimeAttempt.previewDesktop),
-            query`((${runtimeAttempt.previewDesktop}->>'actorDeletedAt') IS NULL OR (${runtimeAttempt.previewDesktop}->>'templateDeletedAt') IS NULL)`,
-          ),
-        );
+      const rows = await database.client<
+        { id: string; workspaceId: string | null; previewDesktop: Record<string, unknown> | null }[]
+      >`
+        SELECT id, workspace_id AS "workspaceId", preview_desktop AS "previewDesktop" FROM kabiro.runtime_attempt
+        WHERE preview_desktop IS NOT NULL
+          AND ((preview_desktop->>'actorDeletedAt') IS NULL OR (preview_desktop->>'templateDeletedAt') IS NULL)`;
       for (const row of rows) {
-        const key = row.workspaceId ?? row.id;
-        if (previewInFlight.has(key) || !row.previewDesktop) continue;
-        try {
-          await reconcilePreviewRow(row.id, row.workspaceId, row.previewDesktop);
-        } catch (cause) {
-          reportFailure("Preview Desktop reconciliation skipped an attempt", { attemptId: row.id })(
-            cause,
-          );
-        }
+        if (previewInFlight.has(row.workspaceId ?? row.id) || !row.previewDesktop) continue;
+        await reconcilePreviewRow(row.id, row.workspaceId, row.previewDesktop).catch(
+          reportFailure("Preview Desktop reconciliation skipped an attempt", { attemptId: row.id }),
+        );
       }
     },
   };

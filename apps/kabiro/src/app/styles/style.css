@@ -109,13 +109,30 @@
     opacity: var(--motion-activity-opacity);
   }
 }
-
 @keyframes kabiro-text-shimmer {
   0% {
     background-position: 100% 50%;
   }
   100% {
     background-position: 0% 50%;
+  }
+}
+@keyframes board-enter {
+  from {
+    opacity: 0;
+    translate: var(--motion-enter-x) 0;
+  }
+}
+@keyframes window-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--motion-window-y);
+    scale: var(--motion-window-scale);
+  }
+}
+@keyframes veil-in {
+  from {
+    opacity: 0;
   }
 }
 
@@ -136,35 +153,11 @@
   color: transparent;
   -webkit-text-fill-color: transparent;
   animation: kabiro-text-shimmer 1.85s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .text-shimmer {
+  @media (prefers-reduced-motion: reduce) {
     background-image: none;
     color: var(--color-ink-muted);
     -webkit-text-fill-color: currentColor;
     animation: none;
-  }
-}
-
-@keyframes board-enter {
-  from {
-    opacity: 0;
-    translate: var(--motion-enter-x) 0;
-  }
-}
-
-@keyframes window-in {
-  from {
-    opacity: 0;
-    translate: 0 var(--motion-window-y);
-    scale: var(--motion-window-scale);
-  }
-}
-
-@keyframes veil-in {
-  from {
-    opacity: 0;
   }
 }
 
@@ -174,7 +167,6 @@
   *::after {
     box-sizing: border-box;
   }
-
   :root {
     color: var(--color-ink);
     background: var(--color-paper-cool);
@@ -182,31 +174,28 @@
     font-synthesis: none;
     text-rendering: optimizeLegibility;
   }
-
   body {
     margin: 0;
     min-width: 320px;
     min-height: 100dvh;
     background: var(--color-paper-cool);
   }
-
   dt {
     font: var(--weight-medium) var(--text-xs) var(--font-technical);
     letter-spacing: var(--tracking-label);
     text-transform: uppercase;
     color: var(--color-river-deep);
   }
-
-  :where(.kabiro-desktop) svg {
-    width: 1.05rem;
-    height: 1.05rem;
+  :where(.kabiro-desktop) {
+    svg {
+      width: 1.05rem;
+      height: 1.05rem;
+    }
+    a:focus-visible {
+      outline: 2px solid var(--color-focus);
+      outline-offset: 2px;
+    }
   }
-
-  :where(.kabiro-desktop) a:focus-visible {
-    outline: 2px solid var(--color-focus);
-    outline-offset: 2px;
-  }
-
   [hidden]:where(:not([hidden="until-found"])) {
     /* biome-ignore lint/complexity/noImportantStyles: HTML hidden attribute must override utility display classes */
     display: none !important;
@@ -220,17 +209,14 @@
     text-transform: uppercase;
     color: var(--color-river-deep);
   }
-
   .error,
   .inline-error {
     color: var(--color-danger);
   }
-
   .inline-error {
     font-size: var(--text-sm);
     line-height: var(--leading-body);
   }
-
   .form-error {
     margin: 0;
     padding: var(--space-2);
@@ -241,7 +227,6 @@
     font-size: var(--text-sm);
     line-height: var(--leading-body);
   }
-
   .skip-to-board {
     position: fixed;
     top: 8px;
@@ -250,119 +235,9 @@
     background: var(--material-popover);
     box-shadow: var(--shadow-float);
     transform: translateY(-200%);
-  }
-
-  .skip-to-board:focus-visible {
-    transform: none;
-  }
-
-  /* Kabiro desktop & painting backdrop */
-  .kabiro-desktop {
-    --hairline: var(--line-default);
-    --desktop-gutter: 10px;
-    position: relative;
-    overflow-x: clip;
-    color: var(--color-ink);
-    background: var(--color-paper-cool);
-    isolation: isolate;
-  }
-
-  .kabiro-desktop[data-space] {
-    --top-dock-height: 44px;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--desktop-gutter);
-    width: 100%;
-    height: 100dvh;
-    min-height: 0;
-    padding: calc(var(--desktop-gutter) + env(safe-area-inset-top, 0))
-      calc(var(--desktop-gutter) + env(safe-area-inset-right, 0))
-      calc(var(--desktop-gutter) + env(safe-area-inset-bottom, 0))
-      calc(var(--desktop-gutter) + env(safe-area-inset-left, 0));
-    overflow: clip;
-  }
-
-  .desktop-stage {
-    position: relative;
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    height: 100%;
-  }
-
-  .kabiro-desktop:not([data-space]):has(> .workspace-window) {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    height: 100dvh;
-    min-height: 0;
-    overflow: clip;
-  }
-
-  /* Shared shell & isolated component-fixture chrome */
-  .icon-button {
-    position: relative;
-    display: grid;
-    width: 2.45rem;
-    height: 2.45rem;
-    min-width: 0;
-    min-height: 0;
-    padding: 0;
-    place-items: center;
-    border: 1px solid var(--glass-border);
-    border-radius: 50%;
-    background: var(--material-chrome);
-    box-shadow: var(--shadow-control);
-    backdrop-filter: var(--backdrop-chrome);
-    -webkit-tap-highlight-color: transparent;
-    flex: none;
-    aspect-ratio: 1;
-  }
-
-  .bare-icon {
-    display: grid;
-    width: 2rem;
-    height: 2rem;
-    min-width: 0;
-    min-height: 0;
-    aspect-ratio: 1;
-    flex: none;
-    padding: 0;
-    place-items: center;
-    border-radius: 50%;
-  }
-
-  .floating-menu {
-    position: absolute;
-    z-index: var(--layer-menu);
-    top: calc(100% + var(--space-1-5));
-    padding: var(--popover-padding);
-    border-radius: var(--popover-radius);
-    color: var(--color-ink);
-    animation: glass-materialize var(--duration-normal) var(--ease-enter);
-  }
-
-  .floating-menu small {
-    color: var(--color-ink-muted);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-medium);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  .popover-backdrop {
-    position: absolute;
-    z-index: var(--layer-topbar);
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    border-radius: 0;
-    background: var(--material-menu-backdrop);
-    backdrop-filter: var(--backdrop-menu-backdrop);
-    animation: veil-in var(--duration-fast) var(--ease-enter);
+    &:focus-visible {
+      transform: none;
+    }
   }
 
   .workspace-window {
@@ -378,34 +253,128 @@
     overflow: hidden;
     animation: window-in var(--duration-normal) var(--ease-enter);
   }
-
-  .kabiro-desktop:not([data-space]):has(> .workspace-window) > .workspace-window {
-    flex: 1;
-    min-height: 0;
+  /* Kabiro desktop & painting backdrop */
+  .kabiro-desktop {
+    --hairline: var(--line-default);
+    --desktop-gutter: 10px;
+    position: relative;
+    overflow-x: clip;
+    color: var(--color-ink);
+    background: var(--color-paper-cool);
+    isolation: isolate;
+    &[data-space] {
+      --top-dock-height: 44px;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--desktop-gutter);
+      width: 100%;
+      height: 100dvh;
+      min-height: 0;
+      padding: calc(var(--desktop-gutter) + env(safe-area-inset-top, 0))
+        calc(var(--desktop-gutter) + env(safe-area-inset-right, 0))
+        calc(var(--desktop-gutter) + env(safe-area-inset-bottom, 0))
+        calc(var(--desktop-gutter) + env(safe-area-inset-left, 0));
+      overflow: clip;
+      @media (max-width: 640px) {
+        --top-dock-height: 40px;
+      }
+    }
+    &:not([data-space]):has(> .workspace-window) {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100dvh;
+      min-height: 0;
+      overflow: clip;
+      > .workspace-window {
+        flex: 1;
+        min-height: 0;
+      }
+    }
   }
 
+  .desktop-stage {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+  }
+
+  /* Shared shell & isolated component-fixture chrome */
+  .icon-button,
+  .bare-icon {
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+    aspect-ratio: 1;
+    flex: none;
+    padding: 0;
+    place-items: center;
+    border-radius: 50%;
+  }
+  .icon-button {
+    position: relative;
+    width: 2.45rem;
+    height: 2.45rem;
+    border: 1px solid var(--glass-border);
+    background: var(--material-chrome);
+    box-shadow: var(--shadow-control);
+    backdrop-filter: var(--backdrop-chrome);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .bare-icon {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  .floating-menu {
+    position: absolute;
+    z-index: var(--layer-menu);
+    top: calc(100% + var(--space-1-5));
+    padding: var(--popover-padding);
+    border-radius: var(--popover-radius);
+    color: var(--color-ink);
+    animation: glass-materialize var(--duration-normal) var(--ease-enter);
+    small {
+      color: var(--color-ink-muted);
+      font: var(--weight-medium) var(--text-xs) var(--font-interface);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+  }
+  .popover-backdrop {
+    position: absolute;
+    z-index: var(--layer-topbar);
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    background: var(--material-menu-backdrop);
+    backdrop-filter: var(--backdrop-menu-backdrop);
+    animation: veil-in var(--duration-fast) var(--ease-enter);
+  }
   .workspace-view-body {
     display: grid;
     min-width: 0;
     min-height: 0;
     flex: 1;
     grid-template-columns: minmax(0, 1fr) 13.5rem;
+    &:focus {
+      outline: none;
+    }
+    &:focus-visible {
+      outline: 2px solid var(--color-focus);
+      outline-offset: -2px;
+    }
   }
-
-  .workspace-view-body:focus {
-    outline: none;
-  }
-
-  .workspace-view-body:focus-visible {
-    outline: 2px solid var(--color-focus);
-    outline-offset: -2px;
-  }
-
   .workspace-window-ide .workspace-view-body:not(.runtime-pane-body) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: max-content minmax(0, 1fr);
   }
-
   .agents-workspace,
   .runtime-workspace,
   .inbox-workspace {
@@ -413,18 +382,15 @@
     min-width: 0;
     min-height: 0;
   }
-
   .runtime-workspace,
   .inbox-workspace {
     display: flex;
     flex-direction: column;
   }
-
   .stage-pane-board.is-tiled-board .kanban-desktop {
     padding: var(--space-2) var(--space-3);
     overflow: auto;
   }
-
   .danger-link {
     color: var(--color-danger);
     font-size: var(--text-sm);
@@ -437,8 +403,7 @@ main.loading[data-background] {
   background: var(--desktop-art) var(--desktop-art-position) / cover no-repeat fixed;
 }
 
-/* Keep pre-warming IDE/Preview iframes laid out at full viewport dimensions behind the stage
-   so Theia & Preview apps hydrate off-screen and reveal immediately on click. */
+/* Keep pre-warming IDE/Preview iframes laid out at full viewport dimensions behind the stage. */
 .tiled-split-panes > .tiled-split-pane[data-prewarming="true"] {
   position: fixed;
   inset: 4rem 1rem 1rem 1rem;
@@ -451,51 +416,37 @@ main.loading[data-background] {
   animation: none;
 }
 
-.kabiro-desktop::before,
-.kabiro-desktop::after,
-.loading::before,
-.loading::after,
-.signin::before,
-.signin::after {
-  position: absolute;
-  inset: 0;
-  content: "";
-  pointer-events: none;
+:is(.kabiro-desktop, .loading, .signin) {
+  &::before,
+  &::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+    pointer-events: none;
+  }
+  &::before {
+    z-index: -2;
+    inset: -2%;
+    background: var(--desktop-art) var(--desktop-art-position) / cover no-repeat;
+    filter: var(--desktop-art-filter);
+  }
 }
-
-.kabiro-desktop::before,
-.loading::before,
-.signin::before {
-  z-index: -2;
-  inset: -2%;
-  background: var(--desktop-art) var(--desktop-art-position) / cover no-repeat;
-  filter: var(--desktop-art-filter);
-}
-
 .kabiro-desktop::before {
   transform: scale(1.015);
 }
-
-.kabiro-desktop::after,
-.loading::after {
+:is(.kabiro-desktop, .loading)::after {
   z-index: -1;
   background: var(--desktop-art-scrim);
 }
-
 .signin::after {
   z-index: -1;
   background: var(--material-auth-scrim);
 }
 
 @media (max-width: 760px) {
-  .kabiro-desktop {
-    --desktop-gutter: 10px;
-  }
-
   .signin::after {
     background: linear-gradient(var(--material-auth-veil), var(--material-auth-veil));
   }
-
   .settings-menu {
     position: fixed;
     top: calc(var(--desktop-gutter) + 48px + env(safe-area-inset-top, 0px));
@@ -505,13 +456,6 @@ main.loading[data-background] {
     max-height: calc(100dvh - 5.5rem);
   }
 }
-
-@media (max-width: 640px) {
-  .kabiro-desktop[data-space] {
-    --top-dock-height: 40px;
-  }
-}
-
 @media (pointer: coarse) {
   .icon-button,
   .bare-icon {
@@ -519,7 +463,6 @@ main.loading[data-background] {
     height: var(--touch-target);
   }
 }
-
 @media (prefers-reduced-motion: reduce) {
   .kabiro-desktop *,
   .kabiro-desktop *::before,

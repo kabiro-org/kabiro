@@ -53,19 +53,13 @@ type Listing struct {
 }
 
 type containerTransfer struct {
-	id        string
-	path      string
-	file      *os.File
-	temporary string
-	bytes     int64
-	written   int64
-	version   string
-	expected  string
-	mode      os.FileMode
-	upload    bool
-	complete  bool
-	before    os.FileInfo
-	expires   time.Time
+	id, path, temporary, version, expected string
+	file                                   *os.File
+	bytes, written                         int64
+	mode                                   os.FileMode
+	upload, complete                       bool
+	before                                 os.FileInfo
+	expires                                time.Time
 }
 
 type Manager struct {
@@ -75,11 +69,11 @@ type Manager struct {
 }
 
 func NewManager(root string) (*Manager, error) {
-	directory, err := os.OpenRoot(root)
+	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{root: directory, transfers: make(map[string]*containerTransfer)}, nil
+	return &Manager{root: dir, transfers: make(map[string]*containerTransfer)}, nil
 }
 
 func containerPath(value string) (string, error) {
@@ -138,6 +132,15 @@ func (manager *Manager) openDirectory(path string) (*os.File, error) {
 	return file, err
 }
 
+func (manager *Manager) verifyParentDir(path string) error {
+	parent, err := manager.openDirectory(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	parent.Close()
+	return nil
+}
+
 func readAtUnchanged(file *os.File, before os.FileInfo, offset, length int64, changedErr string) ([]byte, error) {
 	content := make([]byte, length)
 	count, err := file.ReadAt(content, offset)
@@ -148,15 +151,6 @@ func readAtUnchanged(file *os.File, before os.FileInfo, offset, length int64, ch
 		return nil, errors.New(changedErr)
 	}
 	return content, nil
-}
-
-func (manager *Manager) verifyParentDir(path string) error {
-	parent, err := manager.openDirectory(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	parent.Close()
-	return nil
 }
 
 func containerFileVersion(file *os.File, before os.FileInfo) (string, error) {
@@ -214,9 +208,6 @@ func (manager *Manager) Read(input Request) (View, error) {
 	if input.Offset > end {
 		return View{}, errors.New("container file offset exceeds size")
 	}
-	// Match workspace-domain's utf8TextPage rule: return complete characters
-	// inside the byte budget. At most three lookahead bytes validate a split
-	// tail without returning it or buffering the whole file.
 	readEnd := min(info.Size(), end+utf8.UTFMax-1)
 	content, err := readAtUnchanged(file, info, input.Offset, readEnd-input.Offset, "container file changed during read")
 	if err != nil {
@@ -227,8 +218,8 @@ func (manager *Manager) Read(input Request) (View, error) {
 	}
 	var pageBytes int64
 	for pageBytes < end-input.Offset {
-		character, width := utf8.DecodeRune(content[pageBytes:])
-		if character == utf8.RuneError && width == 1 {
+		ch, width := utf8.DecodeRune(content[pageBytes:])
+		if ch == utf8.RuneError && width == 1 {
 			return View{}, errors.New("UTF-8 text page contains invalid encoding; use a binary file transfer")
 		}
 		if pageBytes+int64(width) > end-input.Offset {
@@ -239,9 +230,8 @@ func (manager *Manager) Read(input Request) (View, error) {
 	if pageBytes == 0 && len(content) > 0 {
 		return View{}, errors.New("UTF-8 text page limit cannot fit the next character; increase limit")
 	}
-	content = content[:pageBytes]
 	end = input.Offset + pageBytes
-	return View{Path: input.Path, Version: version, Bytes: info.Size(), Content: content, Offset: input.Offset, NextOffset: end, Complete: end == info.Size()}, nil
+	return View{Path: input.Path, Version: version, Bytes: info.Size(), Content: content[:pageBytes], Offset: input.Offset, NextOffset: end, Complete: end == info.Size()}, nil
 }
 
 func (manager *Manager) List(input Request) (Listing, error) {
@@ -260,7 +250,7 @@ func (manager *Manager) List(input Request) (Listing, error) {
 	if len(entries) > 10000 {
 		return Listing{}, errors.New("container directory listing exceeds its bound")
 	}
-	sort.Slice(entries, func(left, right int) bool { return entries[left].Name() < entries[right].Name() })
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	if input.Offset < 0 {
 		return Listing{}, errors.New("invalid listing offset")
 	}
@@ -275,11 +265,9 @@ func (manager *Manager) List(input Request) (Listing, error) {
 	end := min(int64(len(entries)), start+limit)
 	views := make([]View, 0, end-start)
 	for _, entry := range entries[start:end] {
-		info, err := entry.Info()
-		if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
-			continue
+		if fi, err := entry.Info(); err == nil && (fi.IsDir() || fi.Mode().IsRegular()) {
+			views = append(views, View{Path: filepath.Join(input.Path, entry.Name()), Bytes: fi.Size(), Directory: fi.IsDir()})
 		}
-		views = append(views, View{Path: filepath.Join(input.Path, entry.Name()), Bytes: info.Size(), Directory: info.IsDir()})
 	}
 	listing := Listing{Entries: views}
 	if end < int64(len(entries)) {
@@ -308,15 +296,14 @@ func (manager *Manager) Mutate(action string, input Request) (View, error) {
 			err = manager.root.Remove(path)
 		}
 	case "file-rename":
-		var destination string
-		destination, err = containerPath(input.Destination)
-		if err != nil || destination == "." {
+		var dest string
+		if dest, err = containerPath(input.Destination); err != nil || dest == "." {
 			return View{}, errors.New("invalid container rename destination")
 		}
 		if !input.Overwrite {
-			err = manager.renameExclusive(path, destination)
-		} else if err = manager.verifyParentDir(destination); err == nil {
-			err = manager.root.Rename(path, destination)
+			err = manager.renameExclusive(path, dest)
+		} else if err = manager.verifyParentDir(dest); err == nil {
+			err = manager.root.Rename(path, dest)
 		}
 	default:
 		return View{}, errors.New("unsupported container mutation")
@@ -327,18 +314,23 @@ func (manager *Manager) Mutate(action string, input Request) (View, error) {
 	return View{Path: input.Path, Complete: true}, nil
 }
 
-func (manager *Manager) existingTransferLocked(id string, upload bool, path string, bytes int64, sha256, version string) (View, bool, error) {
-	if previous := manager.transfers[id]; previous != nil {
-		if previous.upload != upload || previous.path != path || previous.expected != version ||
-			(upload && (previous.bytes != bytes || previous.version != sha256)) {
+func (manager *Manager) existingTransferLocked(id string, upload bool, path string, bytes int64, sha, version string) (View, bool, error) {
+	if prev := manager.transfers[id]; prev != nil {
+		if prev.upload != upload || prev.path != path || prev.expected != version || (upload && (prev.bytes != bytes || prev.version != sha)) {
 			return View{}, false, errors.New("transfer identity has different input")
 		}
-		return manager.transferView(previous), true, nil
+		return manager.transferView(prev), true, nil
 	}
 	if len(manager.transfers) >= 8 {
 		return View{}, false, errors.New("active file transfer limit reached")
 	}
 	return View{}, false, nil
+}
+
+func (manager *Manager) checkTransfer(id string, upload bool, path string, bytes int64, sha, version string) (View, bool, error) {
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	return manager.existingTransferLocked(id, upload, path, bytes, sha, version)
 }
 
 func (manager *Manager) BeginUpload(input Request) (View, error) {
@@ -352,13 +344,9 @@ func (manager *Manager) BeginUpload(input Request) (View, error) {
 	if err != nil || path == "." {
 		return View{}, errors.New("invalid upload destination")
 	}
-	manager.mutex.Lock()
-	view, found, err := manager.existingTransferLocked(input.ID, true, path, input.Bytes, input.SHA256, input.Version)
-	manager.mutex.Unlock()
-	if found || err != nil {
+	if view, found, err := manager.checkTransfer(input.ID, true, path, input.Bytes, input.SHA256, input.Version); found || err != nil {
 		return view, err
 	}
-
 	mode, err := manager.verifyUploadDestination(input.Path, input.Version, "upload destination version changed")
 	if err != nil {
 		return View{}, err
@@ -366,14 +354,13 @@ func (manager *Manager) BeginUpload(input Request) (View, error) {
 	if err := manager.verifyParentDir(path); err != nil {
 		return View{}, errors.New("upload destination filesystem is unavailable")
 	}
-
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
 	if view, found, err := manager.existingTransferLocked(input.ID, true, path, input.Bytes, input.SHA256, input.Version); found || err != nil {
 		return view, err
 	}
-	temporary := filepath.Join(filepath.Dir(path), ".kabiro-upload-"+input.ID)
-	file, err := manager.root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	tmp := filepath.Join(filepath.Dir(path), ".kabiro-upload-"+input.ID)
+	file, err := manager.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return View{}, err
 	}
@@ -382,87 +369,85 @@ func (manager *Manager) BeginUpload(input Request) (View, error) {
 		file.Close()
 		return View{}, err
 	}
-	transfer := &containerTransfer{id: input.ID, path: path, file: file, temporary: temporary, bytes: input.Bytes, version: input.SHA256, expected: input.Version, mode: mode, upload: true, before: info, expires: time.Now().Add(30 * time.Minute)}
-	manager.transfers[input.ID] = transfer
-	return manager.transferView(transfer), nil
+	tr := &containerTransfer{id: input.ID, path: path, file: file, temporary: tmp, bytes: input.Bytes, version: input.SHA256, expected: input.Version, mode: mode, upload: true, before: info, expires: time.Now().Add(30 * time.Minute)}
+	manager.transfers[input.ID] = tr
+	return manager.transferView(tr), nil
 }
 
-func (manager *Manager) transferView(transfer *containerTransfer) View {
-	return View{ID: transfer.id, Path: "/" + transfer.path, Version: transfer.version, Bytes: transfer.bytes, NextOffset: transfer.written, Complete: transfer.complete}
+func (manager *Manager) transferView(tr *containerTransfer) View {
+	return View{ID: tr.id, Path: "/" + tr.path, Version: tr.version, Bytes: tr.bytes, NextOffset: tr.written, Complete: tr.complete}
 }
 
 func (manager *Manager) Upload(input Request) (View, error) {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
-	transfer := manager.transfers[input.ID]
-	if transfer == nil || !transfer.upload || transfer.complete || input.Offset < 0 || input.Offset > transfer.bytes || len(input.Content) > maxContainerChunk || input.Offset+int64(len(input.Content)) > transfer.bytes {
+	tr := manager.transfers[input.ID]
+	if tr == nil || !tr.upload || tr.complete || input.Offset < 0 || input.Offset > tr.bytes || len(input.Content) > maxContainerChunk || input.Offset+int64(len(input.Content)) > tr.bytes {
 		return View{}, errors.New("upload chunk is unavailable")
 	}
-	if input.Offset < transfer.written {
-		if input.Offset+int64(len(input.Content)) > transfer.written {
+	if input.Offset < tr.written {
+		if input.Offset+int64(len(input.Content)) > tr.written {
 			return View{}, errors.New("upload chunk overlaps unconfirmed bytes")
 		}
 		before := make([]byte, len(input.Content))
-		if _, err := transfer.file.ReadAt(before, input.Offset); err != nil || string(before) != string(input.Content) {
+		if _, err := tr.file.ReadAt(before, input.Offset); err != nil || string(before) != string(input.Content) {
 			return View{}, errors.New("repeated upload chunk has different bytes")
 		}
-		return manager.transferView(transfer), nil
+		return manager.transferView(tr), nil
 	}
-	if input.Offset != transfer.written {
+	if input.Offset != tr.written {
 		return View{}, errors.New("upload offset is not sequential")
 	}
-	count, err := transfer.file.WriteAt(input.Content, input.Offset)
+	n, err := tr.file.WriteAt(input.Content, input.Offset)
 	if err != nil {
 		return View{}, err
 	}
-	transfer.written += int64(count)
-	return manager.transferView(transfer), nil
+	tr.written += int64(n)
+	return manager.transferView(tr), nil
 }
 
 func (manager *Manager) CommitUpload(input Request) (View, error) {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
-	transfer := manager.transfers[input.ID]
-	if transfer == nil || !transfer.upload {
+	tr := manager.transfers[input.ID]
+	if tr == nil || !tr.upload {
 		return View{}, errors.New("upload is unavailable")
 	}
-	if transfer.complete {
-		return manager.transferView(transfer), nil
+	if tr.complete {
+		return manager.transferView(tr), nil
 	}
-	if transfer.written != transfer.bytes {
+	if tr.written != tr.bytes {
 		return View{}, errors.New("upload bytes are incomplete")
 	}
-	info, err := transfer.file.Stat()
+	info, err := tr.file.Stat()
 	if err != nil {
 		return View{}, err
 	}
-	version, err := containerFileVersion(transfer.file, info)
-	if err != nil || version != transfer.version {
+	if version, err := containerFileVersion(tr.file, info); err != nil || version != tr.version {
 		return View{}, errors.New("upload checksum does not match")
 	}
-	if _, err := manager.verifyUploadDestination("/"+transfer.path, transfer.expected, "upload destination changed before commit"); err != nil {
+	if _, err := manager.verifyUploadDestination("/"+tr.path, tr.expected, "upload destination changed before commit"); err != nil {
 		return View{}, err
 	}
-	if err := transfer.file.Chmod(transfer.mode); err != nil {
+	if err := tr.file.Chmod(tr.mode); err != nil {
 		return View{}, err
 	}
-	if err := transfer.file.Sync(); err != nil {
+	if err := tr.file.Sync(); err != nil {
 		return View{}, err
 	}
-	pathInfo, err := manager.root.Lstat(transfer.temporary)
-	if err != nil || !os.SameFile(info, pathInfo) {
+	if pathInfo, err := manager.root.Lstat(tr.temporary); err != nil || !os.SameFile(info, pathInfo) {
 		return View{}, errors.New("upload temporary identity changed")
 	}
-	if transfer.expected == "" {
-		err = manager.renameExclusive(transfer.temporary, transfer.path)
+	if tr.expected == "" {
+		err = manager.renameExclusive(tr.temporary, tr.path)
 	} else {
-		err = manager.root.Rename(transfer.temporary, transfer.path)
+		err = manager.root.Rename(tr.temporary, tr.path)
 	}
 	if err != nil {
 		return View{}, err
 	}
-	transfer.complete = true
-	return manager.transferView(transfer), nil
+	tr.complete = true
+	return manager.transferView(tr), nil
 }
 
 func (manager *Manager) BeginDownload(input Request) (View, error) {
@@ -473,43 +458,37 @@ func (manager *Manager) BeginDownload(input Request) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	manager.mutex.Lock()
-	view, found, err := manager.existingTransferLocked(input.ID, false, path, 0, "", input.Version)
-	manager.mutex.Unlock()
-	if found || err != nil {
+	if view, found, err := manager.checkTransfer(input.ID, false, path, 0, "", input.Version); found || err != nil {
 		return view, err
 	}
-
 	file, info, err := manager.open(input.Path)
 	if err != nil {
 		return View{}, err
 	}
 	version, err := containerFileVersion(file, info)
-	if err != nil {
+	if err != nil || (input.Version != "" && input.Version != version) {
 		file.Close()
-		return View{}, err
-	}
-	if input.Version != "" && input.Version != version {
-		file.Close()
+		if err != nil {
+			return View{}, err
+		}
 		return View{}, errors.New("download file version changed")
 	}
-
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
 	if view, found, err := manager.existingTransferLocked(input.ID, false, path, 0, "", input.Version); found || err != nil {
 		file.Close()
 		return view, err
 	}
-	transfer := &containerTransfer{id: input.ID, path: path, file: file, bytes: info.Size(), version: version, expected: input.Version, before: info, expires: time.Now().Add(30 * time.Minute)}
-	manager.transfers[input.ID] = transfer
-	return manager.transferView(transfer), nil
+	tr := &containerTransfer{id: input.ID, path: path, file: file, bytes: info.Size(), version: version, expected: input.Version, before: info, expires: time.Now().Add(30 * time.Minute)}
+	manager.transfers[input.ID] = tr
+	return manager.transferView(tr), nil
 }
 
 func (manager *Manager) Download(input Request) (View, error) {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
-	transfer := manager.transfers[input.ID]
-	if transfer == nil || transfer.upload || input.Offset < 0 || input.Offset > transfer.bytes {
+	tr := manager.transfers[input.ID]
+	if tr == nil || tr.upload || input.Offset < 0 || input.Offset > tr.bytes {
 		return View{}, errors.New("download is unavailable")
 	}
 	limit := input.Limit
@@ -519,36 +498,35 @@ func (manager *Manager) Download(input Request) (View, error) {
 	if limit > maxContainerChunk {
 		return View{}, errors.New("download chunk exceeds its bound")
 	}
-	info, err := transfer.file.Stat()
-	if err != nil || !fileUnchanged(transfer.before, info) {
+	info, err := tr.file.Stat()
+	if err != nil || !fileUnchanged(tr.before, info) {
 		return View{}, errors.New("download file changed")
 	}
-	end := min(transfer.bytes, input.Offset+limit)
-	content, err := readAtUnchanged(transfer.file, info, input.Offset, end-input.Offset, "download file changed during read")
+	end := min(tr.bytes, input.Offset+limit)
+	content, err := readAtUnchanged(tr.file, info, input.Offset, end-input.Offset, "download file changed during read")
 	if err != nil {
 		return View{}, err
 	}
-	view := manager.transferView(transfer)
-	view.Offset, view.NextOffset, view.Content = input.Offset, end, content
-	view.Complete = end == transfer.bytes
+	view := manager.transferView(tr)
+	view.Offset, view.NextOffset, view.Content, view.Complete = input.Offset, end, content, end == tr.bytes
 	return view, nil
 }
 
 func (manager *Manager) Status(input Request) (View, error) {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
-	transfer := manager.transfers[input.ID]
-	if transfer == nil {
+	tr := manager.transfers[input.ID]
+	if tr == nil {
 		return View{}, errors.New("transfer handle is unavailable; do not recreate it")
 	}
-	return manager.transferView(transfer), nil
+	return manager.transferView(tr), nil
 }
 
 func (manager *Manager) Sweep() {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
-	for id, transfer := range manager.transfers {
-		if !transfer.expires.IsZero() && time.Now().After(transfer.expires) {
+	for id, tr := range manager.transfers {
+		if !tr.expires.IsZero() && time.Now().After(tr.expires) {
 			manager.releaseLocked(id)
 		}
 	}
@@ -562,16 +540,16 @@ func (manager *Manager) Release(input Request) error {
 }
 
 func (manager *Manager) releaseLocked(id string) {
-	transfer := manager.transfers[id]
-	if transfer == nil {
+	tr := manager.transfers[id]
+	if tr == nil {
 		return
 	}
-	if transfer.upload && !transfer.complete {
-		if info, err := manager.root.Lstat(transfer.temporary); err == nil && os.SameFile(transfer.before, info) {
-			_ = manager.root.Remove(transfer.temporary)
+	if tr.upload && !tr.complete {
+		if info, err := manager.root.Lstat(tr.temporary); err == nil && os.SameFile(tr.before, info) {
+			_ = manager.root.Remove(tr.temporary)
 		}
 	}
-	transfer.file.Close()
+	tr.file.Close()
 	delete(manager.transfers, id)
 }
 

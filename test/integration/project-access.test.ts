@@ -11,6 +11,7 @@ import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runti
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import {
+  seedMember,
   seedProjectGraph,
   signInCookie,
   type TestDb,
@@ -250,8 +251,11 @@ test(
       ] as const)
         expect(await mfn(name, [otherProjectID])).toMatchObject({ ok: false, status: 404 });
 
-      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-      VALUES(${projectID},${administrator},'developer',true,${administrator})`;
+      await seedMember(database.client, projectID, administrator, {
+        role: "developer",
+        manageProject: true,
+        updatedBy: administrator,
+      });
       expect((await fn("removeProjectMember", [projectID, user.id])).ok).toBe(true);
       expect(await mfn("getPlanningProjects", [])).toMatchObject({
         ok: true,

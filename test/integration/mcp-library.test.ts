@@ -12,6 +12,7 @@ import {
 import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
 import type { MCPSecret } from "../../apps/kabiro/src/integrations/mcp/secrets";
 import {
+  seedMember,
   seedProjectGraph,
   seedUser,
   type TestDb,
@@ -165,7 +166,11 @@ describe("mcp library", () => {
         const pid = await addProject(db, "mcp", mgr);
         const foreign = await addProject(db, "mcp", mgr);
         for (const id of [pid, foreign])
-          await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${id},${author},'product-contributor',false,${mgr})`;
+          await seedMember(db.client, id, author, {
+            role: "product-contributor",
+            manageProject: false,
+            updatedBy: mgr,
+          });
 
         const libId = crypto.randomUUID();
         const revId = crypto.randomUUID();
@@ -354,7 +359,11 @@ describe("mcp library", () => {
         const reader = await addUser(db);
         const pid = await addProject(db, "scope", mgr);
         for (const id of [mgr, author, reader])
-          await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},'product-contributor',${id === mgr},${mgr})`;
+          await seedMember(db.client, pid, id, {
+            role: "product-contributor",
+            manageProject: id === mgr,
+            updatedBy: mgr,
+          });
 
         const personalId = crypto.randomUUID();
         const personalRev = crypto.randomUUID();

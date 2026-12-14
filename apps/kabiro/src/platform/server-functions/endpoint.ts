@@ -41,6 +41,8 @@ export type KabiroContextBuilderDependencies = {
   requireFresh(request: Request): Promise<unknown>;
 };
 
+const NO_STORE = { "cache-control": "no-store" } as const;
+
 export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDependencies) {
   return async (
     request: Request,
@@ -48,21 +50,19 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
   ): Promise<KabiroFunctionContext> => {
     const session = resolved ? resolved.session : await dependencies.session(request);
     const authenticatedAt = session?.session?.authenticatedAt;
-    const hasAuthenticatedAt = authenticatedAt !== undefined && authenticatedAt !== null;
-    const authenticatedAtMs = hasAuthenticatedAt ? new Date(authenticatedAt).getTime() : undefined;
+    const authenticatedAtMs =
+      authenticatedAt != null ? new Date(authenticatedAt).getTime() : undefined;
     const freshUntilMs =
       authenticatedAtMs !== undefined && Number.isFinite(authenticatedAtMs)
         ? authenticatedAtMs + FRESH_SESSION_WINDOW_MS
         : null;
-    async function isFresh() {
-      if (hasAuthenticatedAt) return freshUntilMs !== null && Date.now() <= freshUntilMs;
-      try {
-        await dependencies.requireFresh(request);
-        return true;
-      } catch {
-        return false;
-      }
-    }
+    const isFresh = async () => {
+      if (authenticatedAt != null) return freshUntilMs !== null && Date.now() <= freshUntilMs;
+      return dependencies.requireFresh(request).then(
+        () => true,
+        () => false,
+      );
+    };
     return {
       ...dependencies.services,
       freshUntilMs,
@@ -107,38 +107,31 @@ export function createServerFunctionEndpoint(
 ) {
   const buildKabiroContext = createKabiroContextBuilder(dependencies);
   return async (request: Request) => {
-    if (request.method !== "POST")
-      return json({ error: "Method not allowed" }, 405, { "cache-control": "no-store" });
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, NO_STORE);
     // Restore the configured public origin after TLS termination. Never trust forwarded headers.
-    const origin = request.headers.get("origin");
-    if (origin !== dependencies.origin || request.headers.get("sec-fetch-site") === "none")
-      return json({ error: "Kabiro command origin is invalid" }, 403, {
-        "cache-control": "no-store",
-      });
+    if (
+      request.headers.get("origin") !== dependencies.origin ||
+      request.headers.get("sec-fetch-site") === "none"
+    )
+      return json({ error: "Kabiro command origin is invalid" }, 403, NO_STORE);
     const target = new URL(request.url);
-    const publicRead = [...(dependencies.publicFunctionIDs ?? [])].some(
-      (id) => target.pathname === `/_server/data/${id}`,
-    );
-    const session = await dependencies.session(request);
-    if (!session && !publicRead)
-      return json({ error: "Authentication required" }, 401, { "cache-control": "no-store" });
     const id = target.pathname.split("/").at(-1) ?? "";
+    const publicRead =
+      target.pathname === `/_server/data/${id}` && Boolean(dependencies.publicFunctionIDs?.has(id));
+    const session = await dependencies.session(request);
+    if (!session && !publicRead) return json({ error: "Authentication required" }, 401, NO_STORE);
     if (dependencies.functionIDs && !dependencies.functionIDs.has(id))
       return json({ error: "Kabiro was updated. Reload before continuing." }, 404, {
-        "cache-control": "no-store",
+        ...NO_STORE,
         "x-server-function-unknown": "true",
       });
     const kabiro = await buildKabiroContext(request, { session });
-    const canonical = new URL(`${target.pathname}${target.search}`, dependencies.origin);
-    const canonicalRequest = new Request(canonical, request);
-    // TLS termination can leave Fetch Metadata describing the proxy hop.
-    // Only the exact public Origin accepted above may use the canonical host.
+    const canonicalRequest = new Request(
+      new URL(`${target.pathname}${target.search}`, dependencies.origin),
+      request,
+    );
     canonicalRequest.headers.set("sec-fetch-site", "same-origin");
-    const response = await dependencies.handle(canonicalRequest, {
-      context: { kabiro },
-    });
-    // Native function bodies can carry long-lived typed streams even though
-    // their content type is not SSE. Do not buffer or transform that wire.
+    const response = await dependencies.handle(canonicalRequest, { context: { kabiro } });
     response.headers.set("cache-control", "no-store, no-transform");
     response.headers.set("x-accel-buffering", "no");
     return response;

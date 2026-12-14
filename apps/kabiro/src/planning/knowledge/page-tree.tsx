@@ -9,6 +9,25 @@ import { defaultExpandedKeys } from "./draft";
 
 export type PageMove = { pageId: string; parentId: string | null; beforeId: string | null };
 type Folder = { path: string; name: string; folders: Folder[]; documents: RepositoryDocument[] };
+type DropPosition = "before" | "inside" | "after";
+
+const transferType = "application/x-kabiro-wiki-page";
+const WIKI_TREE_KEYFRAMES = `@keyframes wiki-movement-rejected{25%{transform:translateX(calc(-1 * var(--space-1)))}75%{transform:translateX(var(--space-1))}}@keyframes wiki-notice-enter{from{opacity:0;transform:translateY(var(--space-2))}to{opacity:1;transform:translateY(0)}}`;
+const TREE_BUTTON_COMMON =
+  "flex min-w-0 items-center gap-2 rounded-xs bg-transparent text-left hover:bg-code in-[.selected]:hover:bg-transparent pointer-coarse:min-h-11 [&_svg]:size-4! [&_svg]:flex-none [&_span]:overflow-hidden [&_span]:text-sm [&_span]:text-ellipsis [&_span]:whitespace-nowrap [&_span_small]:mt-1 [&_span_small]:block [&_span_small]:overflow-hidden [&_span_small]:text-xs [&_span_small]:leading-[var(--leading-body)] [&_span_small]:text-ellipsis [&_span_small]:text-ink-muted";
+const TREE_EXPAND_SVG =
+  "[&>svg]:transition-transform [&>svg]:duration-[var(--duration-fast)] [&>svg]:ease-standard motion-reduce:[&>svg]:transition-none aria-[expanded=false]:[&>svg]:-rotate-90";
+const MOVEMENT_REJECTED_CLASS =
+  "movement-rejected animate-[wiki-movement-rejected_var(--duration-fast)_var(--ease-standard)_2] motion-reduce:animate-none";
+const DROP_TARGET_CLASS = "drop-target bg-accent shadow-[inset_0_0_0_1px_var(--color-river-deep)]";
+const DROP_POSITION_CLASSES: Record<DropPosition, string> = {
+  inside: "drop-inside bg-accent shadow-[inset_0_0_0_1px_var(--color-river-deep)]",
+  before:
+    "drop-before before:pointer-events-none before:absolute before:top-0 before:right-0 before:left-[calc(var(--tree-depth,0)*var(--space-3))] before:h-0.5 before:bg-river-deep before:content-['']",
+  after:
+    "drop-after after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[calc(var(--tree-depth,0)*var(--space-3))] after:h-0.5 after:bg-river-deep after:content-['']",
+};
+
 function repositoryFolders(documents: readonly RepositoryDocument[]): Folder {
   const root: Folder = {
     path: "",
@@ -16,55 +35,26 @@ function repositoryFolders(documents: readonly RepositoryDocument[]): Folder {
     folders: [],
     documents: [],
   };
-  for (const document of documents) {
-    const parts = document.path.split("/");
-    parts.pop();
+  for (const doc of documents) {
+    const parts = doc.path.split("/").slice(0, -1);
     let folder = root;
     for (const name of parts) {
       const path = folder.path ? `${folder.path}/${name}` : name;
-      let child = folder.folders.find((entry) => entry.path === path);
+      let child = folder.folders.find((e) => e.path === path);
       if (!child) {
         child = { path, name, folders: [], documents: [] };
         folder.folders.push(child);
       }
       folder = child;
     }
-    folder.documents.push(document);
+    folder.documents.push(doc);
   }
   return root;
 }
 
-const transferType = "application/x-kabiro-wiki-page";
-type DropPosition = "before" | "inside" | "after";
-
-const WIKI_TREE_KEYFRAMES = `
-@keyframes wiki-movement-rejected {
-  25% { transform: translateX(calc(-1 * var(--space-1))); }
-  75% { transform: translateX(var(--space-1)); }
-}
-@keyframes wiki-notice-enter {
-  from { opacity: 0; transform: translateY(var(--space-2)); }
-  to { opacity: 1; transform: translateY(0); }
-}
-`;
-
-const TREE_BUTTON_COMMON =
-  "flex min-w-0 items-center gap-2 rounded-xs bg-transparent text-left hover:bg-code in-[.selected]:hover:bg-transparent pointer-coarse:min-h-11 [&_svg]:size-4! [&_svg]:flex-none [&_span]:overflow-hidden [&_span]:text-sm [&_span]:text-ellipsis [&_span]:whitespace-nowrap [&_span_small]:mt-1 [&_span_small]:block [&_span_small]:overflow-hidden [&_span_small]:text-xs [&_span_small]:leading-[var(--leading-body)] [&_span_small]:text-ellipsis [&_span_small]:text-ink-muted";
-
-const TREE_EXPAND_SVG =
-  "[&>svg]:transition-transform [&>svg]:duration-[var(--duration-fast)] [&>svg]:ease-standard motion-reduce:[&>svg]:transition-none aria-[expanded=false]:[&>svg]:-rotate-90";
-
-const MOVEMENT_REJECTED_CLASS =
-  "movement-rejected animate-[wiki-movement-rejected_var(--duration-fast)_var(--ease-standard)_2] motion-reduce:animate-none";
-
-const DROP_TARGET_CLASS = "drop-target bg-accent shadow-[inset_0_0_0_1px_var(--color-river-deep)]";
-
-const DROP_POSITION_CLASSES: Record<DropPosition, string> = {
-  inside: "drop-inside bg-accent shadow-[inset_0_0_0_1px_var(--color-river-deep)]",
-  before:
-    "drop-before before:pointer-events-none before:absolute before:top-0 before:right-0 before:left-[calc(var(--tree-depth,0)*var(--space-3))] before:h-0.5 before:bg-river-deep before:content-['']",
-  after:
-    "drop-after after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[calc(var(--tree-depth,0)*var(--space-3))] after:h-0.5 after:bg-river-deep after:content-['']",
+const pageDropPosition = (y: number, rect: DOMRect): DropPosition => {
+  const f = (y - rect.top) / rect.height;
+  return f < 0.25 ? "before" : f > 0.75 ? "after" : "inside";
 };
 
 function computePageDropMove(
@@ -74,20 +64,14 @@ function computePageDropMove(
   position: DropPosition,
 ): PageMove {
   const siblings = pageSiblings(pages, page.parentId ?? null);
-  const next = siblings[siblings.findIndex((sibling) => sibling.id === page.id) + 1];
-  const beforeId =
-    position === "before" ? page.id : position === "after" ? (next?.id ?? null) : null;
+  const next = siblings[siblings.findIndex((s) => s.id === page.id) + 1];
   return {
     pageId,
     parentId: position === "inside" ? page.id : (page.parentId ?? null),
-    beforeId,
+    beforeId: position === "before" ? page.id : position === "after" ? (next?.id ?? null) : null,
   };
 }
 
-function pageDropPosition(y: number, top: number, height: number): DropPosition {
-  const fraction = (y - top) / height;
-  return fraction < 0.25 ? "before" : fraction > 0.75 ? "after" : "inside";
-}
 export function KnowledgeTree(props: {
   projectID: string;
   pages: KnowledgePageOutline[];
@@ -102,10 +86,22 @@ export function KnowledgeTree(props: {
   onMove(move: PageMove): Promise<void>;
 }) {
   const [expanded, setExpanded] = createSignal<Set<string>>(new Set(["wiki"]));
-  let hasStoredExpansion = false;
-  let initializedProjectID: string | undefined;
   const [documentsLoading, setDocumentsLoading] = createSignal(false);
   const [documentsError, setDocumentsError] = createSignal("");
+  const [notice, setNotice] = createSignal("");
+  const [rejected, setRejected] = createSignal("");
+  const [dropTarget, setDropTarget] = createSignal("");
+  const [dropPosition, setDropPosition] = createSignal<DropPosition>("inside");
+  let hasStoredExpansion = false;
+  let initializedProjectID: string | undefined;
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let shakeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onSettled(() => () => {
+    clearTimeout(noticeTimer);
+    clearTimeout(shakeTimer);
+  });
+
   createEffect(
     () => props.canDevelop && expanded().has("source") && props.projectID,
     (projectID) => {
@@ -131,23 +127,14 @@ export function KnowledgeTree(props: {
       };
     },
   );
-  const [notice, setNotice] = createSignal("");
-  const [rejected, setRejected] = createSignal("");
-  const [dropTarget, setDropTarget] = createSignal("");
-  const [dropPosition, setDropPosition] = createSignal<DropPosition>("inside");
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  let shakeTimer: ReturnType<typeof setTimeout> | undefined;
-  onSettled(() => () => {
-    clearTimeout(noticeTimer);
-    clearTimeout(shakeTimer);
-  });
+
   createChangeEffect(
     () => props.projectID,
     (id) => {
       let storedKeys: string[] | undefined;
       try {
         const stored: unknown = JSON.parse(localStorage.getItem(`wiki-tree:${id}`) ?? "null");
-        if (Array.isArray(stored) && stored.every((key) => typeof key === "string"))
+        if (Array.isArray(stored) && stored.every((k) => typeof k === "string"))
           storedKeys = stored;
       } catch {
         /* Browser storage is optional. */
@@ -157,17 +144,17 @@ export function KnowledgeTree(props: {
       setExpanded(new Set(storedKeys ?? ["wiki"]));
     },
   );
+
   createChangeEffect(
     () => ({ id: props.projectID, pages: props.pages }),
     ({ id, pages }) => {
       if (hasStoredExpansion || initializedProjectID === id || pages.length === 0) return;
       initializedProjectID = id;
       const defaults = defaultExpandedKeys(pages);
-      if (defaults.length > 1) {
-        setExpanded((current) => new Set([...current, ...defaults]));
-      }
+      if (defaults.length > 1) setExpanded((cur) => new Set([...cur, ...defaults]));
     },
   );
+
   const isExpanded = (key: string) => expanded().has(key);
   function toggle(key: string) {
     hasStoredExpansion = true;
@@ -206,20 +193,26 @@ export function KnowledgeTree(props: {
   function draggedPage(event: DragEvent) {
     try {
       const input: unknown = JSON.parse(event.dataTransfer?.getData(transferType) ?? "null");
-      if (!input || typeof input !== "object" || !("projectID" in input) || !("pageID" in input))
-        return;
-      if (input.projectID !== props.projectID || typeof input.pageID !== "string") return;
-      return input.pageID;
+      if (
+        input &&
+        typeof input === "object" &&
+        "projectID" in input &&
+        "pageID" in input &&
+        input.projectID === props.projectID &&
+        typeof input.pageID === "string"
+      )
+        return input.pageID;
     } catch {
-      return;
+      /* Ignore malformed drop payloads. */
     }
+    return undefined;
   }
+
   function PageBranch(branch: { parentID: string | null; depth: number }) {
-    const children = () => pageSiblings(props.pages, branch.parentID);
     return (
-      <For each={children()}>
+      <For each={pageSiblings(props.pages, branch.parentID)}>
         {(page) => {
-          const hasChildren = () => props.pages.some((child) => child.parentId === page.id);
+          const hasChildren = () => props.pages.some((c) => c.parentId === page.id);
           return (
             <div class="wiki-branch">
               <section
@@ -231,47 +224,37 @@ export function KnowledgeTree(props: {
                   "padding-inline-start": `calc(${branch.depth} * var(--space-4))`,
                 }}
                 draggable="true"
-                onDragStart={(event) => {
-                  event.dataTransfer?.setData(
+                onDragStart={(e) => {
+                  e.dataTransfer?.setData(
                     transferType,
                     JSON.stringify({ projectID: props.projectID, pageID: page.id }),
                   );
-                  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
                 }}
                 onDragEnd={() => setDropTarget("")}
-                onDragOver={(event) => {
-                  if (event.dataTransfer?.types.includes(transferType)) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    setDropPosition(pageDropPosition(event.clientY, rect.top, rect.height));
-                    setDropTarget(page.id);
-                  }
+                onDragOver={(e) => {
+                  if (!e.dataTransfer?.types.includes(transferType)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDropPosition(
+                    pageDropPosition(e.clientY, e.currentTarget.getBoundingClientRect()),
+                  );
+                  setDropTarget(page.id);
                 }}
-                onDragLeave={(event) => {
-                  if (
-                    event.relatedTarget instanceof Node &&
-                    event.currentTarget.contains(event.relatedTarget)
-                  )
+                onDragLeave={(e) => {
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
                     return;
                   if (dropTarget() === page.id) setDropTarget("");
                 }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const pageId = draggedPage(event);
-                  if (!pageId) {
-                    reject(page.id, t("knowledge.wikiOnlyProjectPages"));
-                    return;
-                  }
-                  if (pageId === page.id) {
-                    setDropTarget("");
-                    return;
-                  }
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const position = pageDropPosition(event.clientY, rect.top, rect.height);
-                  if (position === "inside") setExpanded(new Set([...expanded(), page.id]));
-                  void move(computePageDropMove(pageId, page, props.pages, position));
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const pageId = draggedPage(e);
+                  if (!pageId) return reject(page.id, t("knowledge.wikiOnlyProjectPages"));
+                  if (pageId === page.id) return setDropTarget("");
+                  const pos = pageDropPosition(e.clientY, e.currentTarget.getBoundingClientRect());
+                  if (pos === "inside") setExpanded(new Set([...expanded(), page.id]));
+                  void move(computePageDropMove(pageId, page, props.pages, pos));
                 }}
               >
                 <Show
@@ -310,6 +293,7 @@ export function KnowledgeTree(props: {
       </For>
     );
   }
+
   function SourceBranch(branch: { folder: Folder; depth: number }) {
     return (
       <>
@@ -336,35 +320,35 @@ export function KnowledgeTree(props: {
           )}
         </For>
         <For each={branch.folder.documents}>
-          {(document) => (
+          {(doc) => (
             <section
-              aria-label={t("knowledge.wikiSourcePath", { path: document.path })}
-              class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedDocumentPath === document.path ? " selected bg-accent text-ink" : ""}${rejected() === document.path ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
+              aria-label={t("knowledge.wikiSourcePath", { path: doc.path })}
+              class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedDocumentPath === doc.path ? " selected bg-accent text-ink" : ""}${rejected() === doc.path ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
               style={{
                 "--tree-depth": branch.depth,
                 "padding-inline-start": `calc(${branch.depth} * var(--space-4))`,
               }}
               draggable="true"
-              onDragStart={(event) => {
-                event.preventDefault();
-                reject(document.path);
+              onDragStart={(e) => {
+                e.preventDefault();
+                reject(doc.path);
               }}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
-                reject(document.path);
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                reject(doc.path);
               }}
             >
               <span class="tree-toggle-placeholder h-[var(--window-control-size)] w-6 flex-none p-0" />
               <button
                 type="button"
                 class={`tree-page ${TREE_BUTTON_COMMON} w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted`}
-                aria-current={props.selectedDocumentPath === document.path ? "page" : undefined}
-                aria-label={document.path}
-                onClick={() => props.onOpenDocument(document.path)}
+                aria-current={props.selectedDocumentPath === doc.path ? "page" : undefined}
+                aria-label={doc.path}
+                onClick={() => props.onOpenDocument(doc.path)}
               >
                 <Icon name="code" />
-                <span>{document.title}</span>
+                <span>{doc.title}</span>
               </button>
             </section>
           )}
@@ -372,6 +356,12 @@ export function KnowledgeTree(props: {
       </>
     );
   }
+
+  const sourceEmptyText = () =>
+    documentsLoading()
+      ? t("knowledge.wikiLoadingCodeDocs")
+      : documentsError() || (props.documents.length === 0 ? t("knowledge.wikiNoCodeDocs") : "");
+
   return (
     <div class="knowledge-tree flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto px-1.5 pt-2 pb-3 [&>small]:mx-2 [&>small]:mt-2 [&>small]:mb-0.5 [&>small]:font-sans [&>small]:text-xs [&>small]:leading-[var(--leading-label)] [&>small]:font-medium [&>small]:text-ink-muted [&_button.selected]:bg-accent [&_button.selected]:text-ink">
       <style>{WIKI_TREE_KEYFRAMES}</style>
@@ -381,16 +371,16 @@ export function KnowledgeTree(props: {
           class={`tree-root ${TREE_BUTTON_COMMON} ${TREE_EXPAND_SVG} mt-1 flex-1 px-2 py-1.5 font-medium text-ink${dropTarget() === "wiki" ? ` ${DROP_TARGET_CLASS}` : ""}`}
           aria-expanded={isExpanded("wiki") ? "true" : "false"}
           onClick={() => toggle("wiki")}
-          onDragOver={(event) => {
-            if (event.dataTransfer?.types.includes(transferType)) {
-              event.preventDefault();
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types.includes(transferType)) {
+              e.preventDefault();
               setDropTarget("wiki");
             }
           }}
           onDragLeave={() => setDropTarget("")}
-          onDrop={(event) => {
-            event.preventDefault();
-            const pageId = draggedPage(event);
+          onDrop={(e) => {
+            e.preventDefault();
+            const pageId = draggedPage(e);
             if (pageId) void move({ pageId, parentId: null, beforeId: null });
             else reject("wiki", t("knowledge.wikiOnlyProjectPages"));
           }}
@@ -417,9 +407,9 @@ export function KnowledgeTree(props: {
           class={`tree-root ${TREE_BUTTON_COMMON} ${TREE_EXPAND_SVG} mt-1 w-full px-2 py-1.5 font-medium text-ink${rejected() === "source" ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
           aria-expanded={isExpanded("source") ? "true" : "false"}
           onClick={() => toggle("source")}
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => {
-            event.preventDefault();
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
             reject("source");
           }}
         >
@@ -428,18 +418,15 @@ export function KnowledgeTree(props: {
         </button>
         <Show when={isExpanded("source")}>
           <SourceBranch folder={repositoryFolders(props.documents)} depth={0} />
-          <Show when={documentsLoading()}>
-            <p class="tree-empty m-2 text-xs text-ink-muted" role="status">
-              {t("knowledge.wikiLoadingCodeDocs")}
-            </p>
-          </Show>
-          <Show when={documentsError()}>
-            <p class="tree-empty m-2 text-xs text-ink-muted" role="status">
-              {documentsError()}
-            </p>
-          </Show>
-          <Show when={props.documents.length === 0 && !documentsLoading() && !documentsError()}>
-            <p class="tree-empty m-2 text-xs text-ink-muted">{t("knowledge.wikiNoCodeDocs")}</p>
+          <Show when={sourceEmptyText()}>
+            {(msg) => (
+              <p
+                class="tree-empty m-2 text-xs text-ink-muted"
+                role={documentsLoading() || documentsError() ? "status" : undefined}
+              >
+                {msg()}
+              </p>
+            )}
           </Show>
         </Show>
       </Show>

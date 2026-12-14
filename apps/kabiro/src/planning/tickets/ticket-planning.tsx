@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import {
   createMemo,
   createSignal,
@@ -27,35 +28,47 @@ import { technicalDesignStale } from "./ticket-section-state";
 
 const CHAPTER_SECTION_CLASS =
   "ticket-chapter min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-6 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-5 [&_h3]:m-0 [&_h3]:font-sans [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:leading-[var(--leading-label)] [&_h3]:text-ink";
-const CHAPTER_HEADING_CLASS =
-  "ticket-chapter-heading mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2";
-const CHAPTER_TITLE_CLASS = "m-0 font-display text-2xl font-normal italic leading-[1.2] text-ink";
 const DESIGN_CARD_CLASS =
   "ticket-design-card grid gap-2 border-t border-line-subtle pt-3 first:border-t-0 first:pt-0";
 const FIELD_LABEL_CLASS = "grid gap-1.5 text-sm font-medium text-ink";
 const TEXTAREA_CLASS = "min-h-0 resize-y font-normal leading-[var(--leading-body)]";
 const COLLAPSIBLE_TRIGGER_CLASS =
   "w-fit cursor-pointer py-1.5 text-xs font-medium text-ink-muted pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:py-3";
-
-const proseFields = [
-  { key: "context", labelKey: "tickets.designCurrentSystem" },
-  { key: "proposedChanges", labelKey: "tickets.designProposedChanges" },
-] as const satisfies ReadonlyArray<{
-  key: "context" | "proposedChanges";
-  labelKey: TranslationKey;
-}>;
-
-const listFields = [
-  { key: "decisions", labelKey: "tickets.designDecisions" },
-  { key: "assumptions", labelKey: "tickets.designAssumptions" },
-  { key: "risks", labelKey: "tickets.designRisks" },
-] as const satisfies ReadonlyArray<{
-  key: "decisions" | "assumptions" | "risks";
-  labelKey: TranslationKey;
-}>;
-
 const TECHNICAL_PROSE_CLASS =
   "markdown-body ticket-technical-prose text-md leading-[var(--leading-body)] [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_.inline-citation]:ms-[0.15em] [&_.inline-citation]:inline [&_.inline-citation]:min-h-0 [&_.inline-citation]:min-w-0 [&_.inline-citation]:rounded-pill [&_.inline-citation]:border-0 [&_.inline-citation]:bg-metadata [&_.inline-citation]:px-[0.25em] [&_.inline-citation]:py-0 [&_.inline-citation]:align-super [&_.inline-citation]:font-mono [&_.inline-citation]:text-[0.72em] [&_.inline-citation]:font-medium [&_.inline-citation]:leading-[1.3] [&_.inline-citation]:text-river-deep [&_.ticket-citation-ref]:ms-[0.15em] [&_.ticket-citation-ref]:inline-block [&_.ticket-citation-ref]:rounded-pill [&_.ticket-citation-ref]:bg-metadata [&_.ticket-citation-ref]:px-[0.25em] [&_.ticket-citation-ref]:py-0 [&_.ticket-citation-ref]:align-super [&_.ticket-citation-ref]:font-mono [&_.ticket-citation-ref]:text-[0.72em] [&_.ticket-citation-ref]:font-medium [&_.ticket-citation-ref]:leading-[1.3] [&_.ticket-citation-ref]:text-ink-muted";
+
+const PROSE_FIELDS: ReadonlyArray<
+  readonly ["context" | "proposedChanges", TranslationKey, TranslationKey]
+> = [
+  ["context", "tickets.designCurrentSystem", "tickets.designCurrentSystem"],
+  ["proposedChanges", "tickets.designProposedChanges", "tickets.designProposedChangesAria"],
+];
+
+const LIST_FIELDS: ReadonlyArray<readonly ["decisions" | "assumptions" | "risks", TranslationKey]> =
+  [
+    ["decisions", "tickets.designDecisions"],
+    ["assumptions", "tickets.designAssumptions"],
+    ["risks", "tickets.designRisks"],
+  ];
+
+function ChapterSection(props: {
+  id: string;
+  title: string;
+  actions?: JSX.Element;
+  children: JSX.Element;
+}) {
+  return (
+    <section id={props.id} class={CHAPTER_SECTION_CLASS} aria-label={props.title} tabindex="-1">
+      <div class="ticket-chapter-heading mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+        <h2 class="m-0 font-display text-2xl font-normal italic leading-[1.2] text-ink">
+          {props.title}
+        </h2>
+        {props.actions}
+      </div>
+      {props.children}
+    </section>
+  );
+}
 
 function TechnicalProse(props: {
   value: string;
@@ -83,10 +96,7 @@ function ArchitectureFigure(props: {
   createChangeEffect(
     () => props.svg,
     (svg) => {
-      if (!svg) {
-        setURL("");
-        return;
-      }
+      if (!svg) return setURL("");
       const value = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
       setURL(value);
       return () => URL.revokeObjectURL(value);
@@ -156,35 +166,27 @@ function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
     sourcesContainer?.scrollIntoView({ block: "nearest" });
   };
   const groups = () =>
-    [
-      { label: t("tickets.designDecisions"), values: props.revision.content.decisions },
-      { label: t("tickets.designAssumptions"), values: props.revision.content.assumptions },
-      { label: t("tickets.designRisks"), values: props.revision.content.risks },
-    ].filter((group) => group.values.length);
+    LIST_FIELDS.map(([key, labelKey]) => ({
+      label: t(labelKey),
+      values: props.revision.content[key],
+    })).filter((g) => g.values.length);
   return (
     <div class="ticket-design-sections grid gap-3">
-      <div class={DESIGN_CARD_CLASS}>
-        <div class="specification-block-heading flex items-center justify-between gap-2">
-          <h3>{t("tickets.designCurrentSystem")}</h3>
-        </div>
-        <TechnicalProse
-          value={props.revision.content.context}
-          label={t("tickets.designCurrentSystem")}
-          citations={props.revision.citations}
-          onCitation={revealSources}
-        />
-      </div>
-      <div class={DESIGN_CARD_CLASS}>
-        <div class="specification-block-heading flex items-center justify-between gap-2">
-          <h3>{t("tickets.designProposedChanges")}</h3>
-        </div>
-        <TechnicalProse
-          value={props.revision.content.proposedChanges}
-          label={t("tickets.designProposedChangesAria")}
-          citations={props.revision.citations}
-          onCitation={revealSources}
-        />
-      </div>
+      <For each={PROSE_FIELDS}>
+        {([key, labelKey, ariaKey]) => (
+          <div class={DESIGN_CARD_CLASS}>
+            <div class="specification-block-heading flex items-center justify-between gap-2">
+              <h3>{t(labelKey)}</h3>
+            </div>
+            <TechnicalProse
+              value={props.revision.content[key]}
+              label={t(ariaKey)}
+              citations={props.revision.citations}
+              onCitation={revealSources}
+            />
+          </div>
+        )}
+      </For>
       <For each={groups()}>
         {(group) => (
           <div class={`${DESIGN_CARD_CLASS} ticket-design-list`}>
@@ -227,14 +229,14 @@ function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
           <CollapsiblePanel>
             <ul class="mt-2 mb-0 ps-4 [overflow-wrap:anywhere]">
               <For each={props.revision.citations}>
-                {(citation) => (
+                {(c) => (
                   <li>
-                    {citation.source === "code" ? (
+                    {c.source === "code" ? (
                       <code>
-                        {citation.path} · {citation.commitSha?.slice(0, 8)}
+                        {c.path} · {c.commitSha?.slice(0, 8)}
                       </code>
                     ) : (
-                      citation.label
+                      c.label
                     )}
                   </li>
                 )}
@@ -247,67 +249,6 @@ function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
   );
 }
 
-function TechnicalArchitectureSection(props: { revision: TechnicalDesignRevision }) {
-  return (
-    <Show when={props.revision.content.diagrams.length}>
-      <section
-        id="ticket-architecture"
-        class={CHAPTER_SECTION_CLASS}
-        aria-label={t("tickets.chapterArchitecture")}
-        tabindex="-1"
-      >
-        <div class={CHAPTER_HEADING_CLASS}>
-          <h2 class={CHAPTER_TITLE_CLASS}>{t("tickets.chapterArchitecture")}</h2>
-        </div>
-        <For each={props.revision.content.diagrams}>
-          {(diagram, index) => (
-            <ArchitectureFigure
-              diagram={diagram}
-              svg={props.revision.diagramRenders[index()] ?? null}
-            />
-          )}
-        </For>
-      </section>
-    </Show>
-  );
-}
-
-function TechnicalValidationSection(props: { revision: TechnicalDesignRevision }) {
-  return (
-    <section
-      id="ticket-validation"
-      class={CHAPTER_SECTION_CLASS}
-      aria-label={t("tickets.chapterValidation")}
-      tabindex="-1"
-    >
-      <div class={CHAPTER_HEADING_CLASS}>
-        <h2 class={CHAPTER_TITLE_CLASS}>{t("tickets.chapterValidation")}</h2>
-      </div>
-      <p class="ticket-chapter-description mt-0 mb-3 text-sm leading-[var(--leading-body)] text-ink-muted">
-        {t("tickets.designValidationDescription")}
-      </p>
-      <ol class="ticket-validation-list m-0 grid list-none gap-2 p-0">
-        <For each={props.revision.content.validation}>
-          {(item) => (
-            <li class="grid gap-1.5 [&+li]:border-t [&+li]:border-line-subtle [&+li]:pt-2">
-              <span class="ticket-validation-reference inline-flex w-fit items-center rounded-pill bg-metadata px-2 py-0.5 font-mono text-xs font-medium leading-[var(--leading-label)] text-ink-muted">
-                {t("tickets.designCriterionBadge", { criterion: item.criterion })}
-              </span>
-              <TechnicalProse
-                value={item.check}
-                label={t("tickets.designValidationForCriterion", {
-                  criterion: item.criterion,
-                })}
-                citations={props.revision.citations}
-              />
-            </li>
-          )}
-        </For>
-      </ol>
-    </section>
-  );
-}
-
 function TechnicalDesignEditorForm(props: {
   formID: string;
   draft: TechnicalDesignContent;
@@ -315,45 +256,51 @@ function TechnicalDesignEditorForm(props: {
   onChange: (content: TechnicalDesignContent) => void;
   onSubmit: () => void;
 }) {
+  const patchDiagram = (
+    index: number,
+    patch: Partial<TechnicalDesignContent["diagrams"][number]>,
+  ) =>
+    props.onChange({
+      ...props.draft,
+      diagrams: props.draft.diagrams.map((v, i) => (i === index ? { ...v, ...patch } : v)),
+    });
+
   return (
     <form
       id={props.formID}
       class="ticket-design-editor"
-      onSubmit={(event) => {
-        event.preventDefault();
+      onSubmit={(e) => {
+        e.preventDefault();
         props.onSubmit();
       }}
     >
       <fieldset class="m-0 grid gap-4 border-0 p-0" disabled={props.disabled}>
         <div class={DESIGN_CARD_CLASS}>
-          <For each={proseFields}>
-            {(field) => (
+          <For each={PROSE_FIELDS}>
+            {([key, labelKey]) => (
               <label class={FIELD_LABEL_CLASS}>
-                {t(field.labelKey)}
+                {t(labelKey)}
                 <Textarea
                   class={TEXTAREA_CLASS}
                   rows={6}
-                  value={props.draft[field.key]}
-                  onValueChange={(value) => props.onChange({ ...props.draft, [field.key]: value })}
+                  value={props.draft[key]}
+                  onValueChange={(value) => props.onChange({ ...props.draft, [key]: value })}
                 />
               </label>
             )}
           </For>
         </div>
         <div class={DESIGN_CARD_CLASS}>
-          <For each={listFields}>
-            {(field) => (
+          <For each={LIST_FIELDS}>
+            {([key, labelKey]) => (
               <label class={FIELD_LABEL_CLASS}>
-                {t("tickets.designOnePerLine", { label: t(field.labelKey) })}
+                {t("tickets.designOnePerLine", { label: t(labelKey) })}
                 <Textarea
                   class={TEXTAREA_CLASS}
                   rows={3}
-                  value={props.draft[field.key].join("\n")}
+                  value={props.draft[key].join("\n")}
                   onValueChange={(value) =>
-                    props.onChange({
-                      ...props.draft,
-                      [field.key]: value.split("\n"),
-                    })
+                    props.onChange({ ...props.draft, [key]: value.split("\n") })
                   }
                 />
               </label>
@@ -375,8 +322,8 @@ function TechnicalDesignEditorForm(props: {
                     onValueChange={(check) =>
                       props.onChange({
                         ...props.draft,
-                        validation: props.draft.validation.map((value, i) =>
-                          i === index ? { ...value, check } : value,
+                        validation: props.draft.validation.map((v, i) =>
+                          i === index ? { ...v, check } : v,
                         ),
                       })
                     }
@@ -394,14 +341,7 @@ function TechnicalDesignEditorForm(props: {
                 <Input
                   class="font-normal"
                   value={props.draft.diagrams[index]?.title ?? ""}
-                  onValueChange={(title) =>
-                    props.onChange({
-                      ...props.draft,
-                      diagrams: props.draft.diagrams.map((value, i) =>
-                        i === index ? { ...value, title } : value,
-                      ),
-                    })
-                  }
+                  onValueChange={(title) => patchDiagram(index, { title })}
                 />
               </label>
               <label class={FIELD_LABEL_CLASS}>
@@ -410,14 +350,7 @@ function TechnicalDesignEditorForm(props: {
                   class={TEXTAREA_CLASS}
                   rows={2}
                   value={props.draft.diagrams[index]?.description ?? ""}
-                  onValueChange={(description) =>
-                    props.onChange({
-                      ...props.draft,
-                      diagrams: props.draft.diagrams.map((value, i) =>
-                        i === index ? { ...value, description } : value,
-                      ),
-                    })
-                  }
+                  onValueChange={(description) => patchDiagram(index, { description })}
                 />
               </label>
               <label class={FIELD_LABEL_CLASS}>
@@ -427,14 +360,7 @@ function TechnicalDesignEditorForm(props: {
                   rows={8}
                   spellcheck={false}
                   value={props.draft.diagrams[index]?.source ?? ""}
-                  onValueChange={(source) =>
-                    props.onChange({
-                      ...props.draft,
-                      diagrams: props.draft.diagrams.map((value, i) =>
-                        i === index ? { ...value, source } : value,
-                      ),
-                    })
-                  }
+                  onValueChange={(source) => patchDiagram(index, { source })}
                 />
               </label>
               <button
@@ -503,33 +429,38 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
   const editing = () => editorState().kind !== "viewing";
   const saving = () => editorState().kind === "saving";
   const activeState = () => {
-    const state = editorState();
-    return state.kind === "viewing" ? undefined : state;
+    const s = editorState();
+    return s.kind === "viewing" ? undefined : s;
   };
   const errorMessage = () => {
-    const state = editorState();
-    return (state.kind === "editing" ? state.error : undefined) || staleError();
+    const s = editorState();
+    return (s.kind === "editing" ? s.error : undefined) || staleError();
   };
   const stale = () => technicalDesignStale(props.revision, props.productRevisionID);
 
   createChangeEffect(
     () => [props.revision.id, props.productRevisionID] as const,
-    () => {
-      setStaleError("");
-    },
+    () => setStaleError(""),
   );
+
+  onSettled(() => {
+    const publish = untrack(() => props.onEditing);
+    publish?.(editing);
+    return () => publish?.(undefined);
+  });
+
+  const saveErrorMessage = (cause: unknown) =>
+    cause instanceof Error ? plainErrorMessage(cause.message) : t("tickets.designSaveError");
 
   async function confirmStillFits() {
     if (confirmingCurrent() || props.busy || !props.onSave) return;
     setConfirmingCurrent(true);
     setStaleError("");
     try {
-      const saved = await props.onSave(props.revision.id, props.revision.content);
-      if (!saved) setStaleError(t("tickets.designSaveError"));
+      if (!(await props.onSave(props.revision.id, props.revision.content)))
+        setStaleError(t("tickets.designSaveError"));
     } catch (cause) {
-      setStaleError(
-        cause instanceof Error ? plainErrorMessage(cause.message) : t("tickets.designSaveError"),
-      );
+      setStaleError(saveErrorMessage(cause));
     } finally {
       setConfirmingCurrent(false);
     }
@@ -542,72 +473,44 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
     writeLocalDraft(props.storageKey, { id: current.baseID, content });
   }
 
-  function beginEdit() {
-    setEditorState(beginTechnicalDesignEdit(props.storageKey, props.revision));
-  }
-
-  function discardEdits() {
-    setEditorState({ kind: "viewing" });
-    removeLocalDraft(props.storageKey);
-  }
-
-  onSettled(() => {
-    const publish = untrack(() => props.onEditing);
-    publish?.(editing);
-    return () => publish?.(undefined);
-  });
-
   async function save() {
     const current = editorState();
     if (current.kind !== "editing" || props.busy) return;
     const scopeKey = props.storageKey;
     const revisionID = current.baseID;
     const validated = validateTechnicalDesignForSave(current, props.revision.id);
-    if (!validated.ok) {
-      setEditorState({ ...current, error: validated.error });
-      return;
-    }
+    if (!validated.ok) return setEditorState({ ...current, error: validated.error });
     setEditorState({ kind: "saving", baseID: revisionID, draft: current.draft });
+    let error: string | undefined;
     try {
-      const saved = await props.onSave?.(revisionID, validated.data);
-      const latest = editorState();
-      if (props.storageKey !== scopeKey || latest.kind !== "saving" || latest.baseID !== revisionID)
+      if (await props.onSave?.(revisionID, validated.data)) {
+        const latest = editorState();
+        if (
+          props.storageKey === scopeKey &&
+          latest.kind === "saving" &&
+          latest.baseID === revisionID
+        ) {
+          localStorage.removeItem(scopeKey);
+          setEditorState({ kind: "viewing" });
+        }
         return;
-      if (saved) {
-        localStorage.removeItem(scopeKey);
-        setEditorState({ kind: "viewing" });
-      } else {
-        setEditorState({
-          kind: "editing",
-          baseID: latest.baseID,
-          draft: latest.draft,
-          error: t("tickets.designSaveError"),
-        });
       }
+      error = t("tickets.designSaveError");
     } catch (cause) {
-      const latest = editorState();
-      if (props.storageKey !== scopeKey || latest.kind !== "saving" || latest.baseID !== revisionID)
-        return;
-      setEditorState({
-        kind: "editing",
-        baseID: latest.baseID,
-        draft: latest.draft,
-        error:
-          cause instanceof Error ? plainErrorMessage(cause.message) : t("tickets.designSaveError"),
-      });
+      error = saveErrorMessage(cause);
+    }
+    const latest = editorState();
+    if (props.storageKey === scopeKey && latest.kind === "saving" && latest.baseID === revisionID) {
+      setEditorState({ kind: "editing", baseID: latest.baseID, draft: latest.draft, error });
     }
   }
 
   return (
     <>
-      <section
+      <ChapterSection
         id="ticket-technical"
-        class={CHAPTER_SECTION_CLASS}
-        aria-label={t("tickets.chapterTechnicalDesign")}
-        tabindex="-1"
-      >
-        <div class={CHAPTER_HEADING_CLASS}>
-          <h2 class={CHAPTER_TITLE_CLASS}>{t("tickets.chapterTechnicalDesign")}</h2>
+        title={t("tickets.chapterTechnicalDesign")}
+        actions={
           <div class="ticket-chapter-actions flex flex-wrap gap-2">
             <Show when={activeState()}>
               <button
@@ -623,7 +526,10 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
                 type="button"
                 class="workspace-action"
                 disabled={saving() || props.busy}
-                onClick={discardEdits}
+                onClick={() => {
+                  setEditorState({ kind: "viewing" });
+                  removeLocalDraft(props.storageKey);
+                }}
               >
                 {t("tickets.designDiscardEdits")}
               </button>
@@ -633,7 +539,9 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
                 type="button"
                 class="workspace-action"
                 disabled={props.busy || confirmingCurrent()}
-                onClick={beginEdit}
+                onClick={() =>
+                  setEditorState(beginTechnicalDesignEdit(props.storageKey, props.revision))
+                }
               >
                 {t("tickets.designEdit")}
               </button>
@@ -649,7 +557,8 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
               </button>
             </Show>
           </div>
-        </div>
+        }
+      >
         <p class="ticket-design-provenance mt-0 mb-3 flex flex-wrap items-center gap-1.5 rounded-xs bg-metadata px-2 py-1.5 text-xs leading-[var(--leading-body)] text-ink-muted [&_code]:font-mono [&_code]:text-ink [&>span]:text-ink-faint">
           {props.revision.approved ? t("common.chatApproved") : t("common.draft")} ·{" "}
           {t("tickets.designRevisionOrdinal", { ordinal: props.revision.ordinal })} ·{" "}
@@ -709,9 +618,40 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
             />
           )}
         </Show>
-      </section>
-      <TechnicalArchitectureSection revision={props.revision} />
-      <TechnicalValidationSection revision={props.revision} />
+      </ChapterSection>
+      <Show when={props.revision.content.diagrams.length}>
+        <ChapterSection id="ticket-architecture" title={t("tickets.chapterArchitecture")}>
+          <For each={props.revision.content.diagrams}>
+            {(diagram, index) => (
+              <ArchitectureFigure
+                diagram={diagram}
+                svg={props.revision.diagramRenders[index()] ?? null}
+              />
+            )}
+          </For>
+        </ChapterSection>
+      </Show>
+      <ChapterSection id="ticket-validation" title={t("tickets.chapterValidation")}>
+        <p class="ticket-chapter-description mt-0 mb-3 text-sm leading-[var(--leading-body)] text-ink-muted">
+          {t("tickets.designValidationDescription")}
+        </p>
+        <ol class="ticket-validation-list m-0 grid list-none gap-2 p-0">
+          <For each={props.revision.content.validation}>
+            {(item) => (
+              <li class="grid gap-1.5 [&+li]:border-t [&+li]:border-line-subtle [&+li]:pt-2">
+                <span class="ticket-validation-reference inline-flex w-fit items-center rounded-pill bg-metadata px-2 py-0.5 font-mono text-xs font-medium leading-[var(--leading-label)] text-ink-muted">
+                  {t("tickets.designCriterionBadge", { criterion: item.criterion })}
+                </span>
+                <TechnicalProse
+                  value={item.check}
+                  label={t("tickets.designValidationForCriterion", { criterion: item.criterion })}
+                  citations={props.revision.citations}
+                />
+              </li>
+            )}
+          </For>
+        </ol>
+      </ChapterSection>
     </>
   );
 }

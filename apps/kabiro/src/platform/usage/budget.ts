@@ -30,7 +30,6 @@ import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 import { createContractRates } from "./contract-rates";
 
 export const EXECUTION_POLICY_SETTING_KEY = "execution_policy";
-
 export const minNullable = (a: number | null, b: number | null) =>
   a === null ? b : b === null ? a : Math.min(a, b);
 
@@ -42,20 +41,18 @@ export async function authorizeUsageScopeIn(
 ) {
   const { systemManager } = await requireActiveAccountIn(sql, actorID, options.lock ?? false);
   if (!projectID) {
-    if (!systemManager) {
+    if (!systemManager)
       throw new CommandError(
         "forbidden",
         options.systemDeniedMessage ?? "Kabiro usage requires System management",
       );
-    }
     return { systemManager: true, manager: true };
   }
   const access = await projectAccessIn(sql, actorID, projectID, options.lock ?? false, {
     systemManager,
   });
-  if (options.manage && !access.manage) {
+  if (options.manage && !access.manage)
     throw new CommandError("forbidden", "Project management is required");
-  }
   return { systemManager, manager: access.manage };
 }
 
@@ -66,14 +63,11 @@ export type GlobalExecutionPolicyPayload = {
   updatedBy: string;
   updatedAt: string;
 };
-
 export type UsageSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 
 export function monthLocalBounds(month: string): { startLocal: string; endLocal: string } {
-  const [yearStr, monthStr] = month.split("-");
-  const year = Number(yearStr);
-  const m = Number(monthStr);
-  const nextYear = m === 12 ? year + 1 : year;
+  const [y, m] = month.split("-").map(Number) as [number, number];
+  const nextYear = m === 12 ? y + 1 : y;
   const nextMonth = m === 12 ? 1 : m + 1;
   return {
     startLocal: `${month}-01 00:00:00`,
@@ -91,10 +85,8 @@ export const usagePeriodCte = (
     SELECT (${startLocal}::timestamp) AT TIME ZONE ${timezone} AS starts,
            (${endLocal}::timestamp) AT TIME ZONE ${timezone} AS ends
   )`;
-
 export const usageIncompleteExpr = (sql: UsageSQL) =>
   sql`(operation.rate IS NULL OR operation.has_unknown OR (operation.steps = 0 AND operation.settled_at IS NOT NULL))`;
-
 export const usageMetricColumns = (sql: UsageSQL) => sql`
   coalesce(sum(operation.known_nano_usd), 0)::text AS known_nano_usd,
   coalesce(sum(operation.known_nano_usd) FILTER (WHERE operation.purpose = 'coding'), 0)::text AS coding_nano_usd,
@@ -105,7 +97,6 @@ export const usageMetricColumns = (sql: UsageSQL) => sql`
   coalesce(sum(operation.output_tokens), 0)::text AS output,
   coalesce(sum(operation.cache_read_tokens), 0)::text AS cache_read,
   coalesce(sum(operation.cache_write_tokens), 0)::text AS cache_write`;
-
 export const usageCoalescedColumns = (sql: UsageSQL) => sql`
   coalesce(agg.known_nano_usd, '0') AS "knownNanoUSD",
   coalesce(agg.coding_nano_usd, '0') AS "codingNanoUSD",
@@ -116,16 +107,13 @@ export const usageCoalescedColumns = (sql: UsageSQL) => sql`
   coalesce(agg.output, '0') AS output,
   coalesce(agg.cache_read, '0') AS "cacheRead",
   coalesce(agg.cache_write, '0') AS "cacheWrite"`;
-
 export const usageScopeWhere = (
   sql: UsageSQL,
   projectID: string | null,
   actorID: string,
   manager: boolean,
 ) => sql`
-  operation.created_at >= period.starts
-  AND operation.created_at < period.ends
-  AND operation.purpose <> 'probe'
+  operation.created_at >= period.starts AND operation.created_at < period.ends AND operation.purpose <> 'probe'
   AND (${projectID}::uuid IS NULL OR operation.project_id = ${projectID}::uuid)
   AND (${manager} OR (operation.user_id = ${actorID}::uuid AND operation.purpose IN ('coding', 'requirements', 'wiki', 'setup')))`;
 
@@ -133,9 +121,7 @@ export function parseMemberSpendingCap(raw: unknown): {
   cap: SpendingCapOverride;
   version: number;
 } {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { cap: null, version: 0 };
-  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { cap: null, version: 0 };
   const record = raw as Partial<MemberSpendingCapRecord>;
   const parsed = spendingCapOverride.safeParse(record.cap ?? null);
   return {
@@ -157,22 +143,16 @@ export async function policyIn(sql: UsageSQL, projectID: string | null) {
         .from(projectTable)
         .where(eq(projectTable.id, projectID))
     : [];
-  const kabiroPayload = kabiroRow?.payload as Partial<GlobalExecutionPolicyPayload> | undefined;
-  const projectRecord = projectRow?.executionPolicy ?? null;
-  const kabiroPolicy = kabiroPayload?.policy
-    ? parseStoredExecutionPolicy(kabiroPayload.policy)
-    : defaultExecutionPolicy();
-  const projectPolicy = projectRecord ? parseStoredExecutionPolicy(projectRecord.policy) : null;
-  const timezone =
-    typeof kabiroPayload?.timezone === "string" && kabiroPayload.timezone.length > 0
-      ? kabiroPayload.timezone
-      : "UTC";
+  const kp = kabiroRow?.payload as Partial<GlobalExecutionPolicyPayload> | undefined;
+  const pr = projectRow?.executionPolicy ?? null;
+  const kabiro = kp?.policy ? parseStoredExecutionPolicy(kp.policy) : defaultExecutionPolicy();
+  const project = pr ? parseStoredExecutionPolicy(pr.policy) : null;
   return {
-    kabiro: kabiroPolicy,
-    project: projectPolicy,
-    effective: effectiveExecutionPolicy(kabiroPolicy, projectPolicy),
-    timezone,
-    version: Number(projectID ? (projectRecord?.version ?? 0) : (kabiroPayload?.version ?? 0)),
+    kabiro,
+    project,
+    effective: effectiveExecutionPolicy(kabiro, project),
+    timezone: typeof kp?.timezone === "string" && kp.timezone.length > 0 ? kp.timezone : "UTC",
+    version: Number(projectID ? (pr?.version ?? 0) : (kp?.version ?? 0)),
   };
 }
 
@@ -206,14 +186,11 @@ export async function queryCurrentMonthUsageIn(
         to_char(now() AT TIME ZONE ${timezone}, 'YYYY-MM') AS current_month
     ),
     rows AS (
-      SELECT operation.id, operation.project_id, operation.user_id, operation.purpose,
-        operation.known_nano_usd,
+      SELECT operation.id, operation.project_id, operation.user_id, operation.purpose, operation.known_nano_usd,
         ${usageIncompleteExpr(sql)} AS unknown
       FROM period
       LEFT JOIN kabiro.usage_operation operation
-        ON operation.created_at >= period.starts
-        AND operation.created_at < period.ends
-        AND operation.purpose <> 'probe'
+        ON operation.created_at >= period.starts AND operation.created_at < period.ends AND operation.purpose <> 'probe'
     )
     SELECT
       coalesce(sum(known_nano_usd), 0)::text AS "kabiroCost",
@@ -224,26 +201,10 @@ export async function queryCurrentMonthUsageIn(
       coalesce(bool_or(unknown) FILTER (WHERE id IS NOT NULL AND project_id = ${projectID}::uuid), false) AS "projectUnknown",
       coalesce(sum(known_nano_usd) FILTER (WHERE purpose = 'coding' AND project_id = ${projectID}::uuid), 0)::text AS "projectCodingCost",
       coalesce(sum(known_nano_usd) FILTER (WHERE purpose <> 'coding' AND project_id = ${projectID}::uuid), 0)::text AS "projectAgentCost",
-      coalesce(sum(known_nano_usd) FILTER (
-        WHERE user_id = ${userID}::uuid
-          AND purpose IN ('coding', 'requirements', 'wiki', 'setup')
-      ), 0)::text AS "userGlobalCost",
-      coalesce(bool_or(unknown) FILTER (
-        WHERE id IS NOT NULL
-          AND user_id = ${userID}::uuid
-          AND purpose IN ('coding', 'requirements', 'wiki', 'setup')
-      ), false) AS "userGlobalUnknown",
-      coalesce(sum(known_nano_usd) FILTER (
-        WHERE project_id = ${projectID}::uuid
-          AND user_id = ${userID}::uuid
-          AND purpose IN ('coding', 'requirements', 'wiki', 'setup')
-      ), 0)::text AS "userProjectCost",
-      coalesce(bool_or(unknown) FILTER (
-        WHERE id IS NOT NULL
-          AND project_id = ${projectID}::uuid
-          AND user_id = ${userID}::uuid
-          AND purpose IN ('coding', 'requirements', 'wiki', 'setup')
-      ), false) AS "userProjectUnknown",
+      coalesce(sum(known_nano_usd) FILTER (WHERE user_id = ${userID}::uuid AND purpose IN ('coding', 'requirements', 'wiki', 'setup')), 0)::text AS "userGlobalCost",
+      coalesce(bool_or(unknown) FILTER (WHERE id IS NOT NULL AND user_id = ${userID}::uuid AND purpose IN ('coding', 'requirements', 'wiki', 'setup')), false) AS "userGlobalUnknown",
+      coalesce(sum(known_nano_usd) FILTER (WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid AND purpose IN ('coding', 'requirements', 'wiki', 'setup')), 0)::text AS "userProjectCost",
+      coalesce(bool_or(unknown) FILTER (WHERE id IS NOT NULL AND project_id = ${projectID}::uuid AND user_id = ${userID}::uuid AND purpose IN ('coding', 'requirements', 'wiki', 'setup')), false) AS "userProjectUnknown",
       (SELECT current_month FROM period) AS "currentMonth",
       (SELECT ends FROM period) AS reset
     FROM rows`;
@@ -255,18 +216,17 @@ async function readUserCapOverridesIn(
   projectID: string | null,
   userID: string | null,
 ) {
-  if (!userID) {
+  if (!userID)
     return {
       globalOverride: null as SpendingCapOverride,
       projectOverride: null as SpendingCapOverride,
     };
-  }
   const db = drizzleTransaction(sql);
-  const [accountRow] = await db
+  const [acc] = await db
     .select({ spendingCap: accountAccess.spendingCap })
     .from(accountAccess)
     .where(eq(accountAccess.userId, userID));
-  const [memberRow] = projectID
+  const [mem] = projectID
     ? await db
         .select({ spendingCap: projectMembership.spendingCap })
         .from(projectMembership)
@@ -275,10 +235,17 @@ async function readUserCapOverridesIn(
         )
     : [];
   return {
-    globalOverride: parseMemberSpendingCap(accountRow?.spendingCap).cap,
-    projectOverride: parseMemberSpendingCap(memberRow?.spendingCap).cap,
+    globalOverride: parseMemberSpendingCap(acc?.spendingCap).cap,
+    projectOverride: parseMemberSpendingCap(mem?.spendingCap).cap,
   };
 }
+
+const SCOPE_PRIORITY: readonly SpendingCapScope[] = [
+  "installation-user",
+  "project-member",
+  "project",
+  "installation",
+];
 
 export function buildSpendingBudget(input: {
   policy: Awaited<ReturnType<typeof policyIn>>;
@@ -307,8 +274,7 @@ export function buildSpendingBudget(input: {
       unknown: usage?.kabiroUnknown ?? false,
     },
   ];
-
-  if (projectID) {
+  if (projectID)
     entries.push({
       kind: "project",
       scope: projectID,
@@ -316,83 +282,57 @@ export function buildSpendingBudget(input: {
       cost: usage?.projectCost ?? "0",
       unknown: usage?.projectUnknown ?? false,
     });
-  }
-
   if (includeUserCaps && userID) {
-    const globalUserCap = resolveEffectiveMemberCap(policy.kabiro.defaultUserUSD, globalOverride);
     entries.push({
       kind: "installation-user",
       scope: userID,
-      capUSD: globalUserCap,
+      capUSD: resolveEffectiveMemberCap(policy.kabiro.defaultUserUSD, globalOverride),
       cost: usage?.userGlobalCost ?? "0",
       unknown: usage?.userGlobalUnknown ?? false,
     });
-    if (projectID) {
-      const projectMemberCap = resolveEffectiveMemberCap(
-        policy.project?.defaultUserUSD ?? null,
-        projectOverride,
-      );
+    if (projectID)
       entries.push({
         kind: "project-member",
         scope: projectID,
-        capUSD: projectMemberCap,
+        capUSD: resolveEffectiveMemberCap(policy.project?.defaultUserUSD ?? null, projectOverride),
         cost: usage?.userProjectCost ?? "0",
         unknown: usage?.userProjectUnknown ?? false,
       });
-    }
   }
-
-  const scopes: UsageScopeDecision[] = entries.map((entry) => ({
-    ...spendingDecision({
-      capUSD: entry.capUSD,
-      knownNanoUSD: BigInt(entry.cost),
-      unknown: entry.unknown,
-    }),
-    kind: entry.kind,
-    scope: entry.scope,
-    capUSD: entry.capUSD,
-    incomplete: entry.unknown,
-    knownNanoUSD: entry.cost,
+  const scopes: UsageScopeDecision[] = entries.map((e) => ({
+    ...spendingDecision({ capUSD: e.capUSD, knownNanoUSD: BigInt(e.cost), unknown: e.unknown }),
+    kind: e.kind,
+    scope: e.scope,
+    capUSD: e.capUSD,
+    incomplete: e.unknown,
+    knownNanoUSD: e.cost,
     reset,
   }));
-
-  const priority: readonly SpendingCapScope[] = [
-    "installation-user",
-    "project-member",
-    "project",
-    "installation",
-  ];
-  const byPriority = (predicate: (value: UsageScopeDecision) => boolean) => {
-    for (const kind of priority) {
-      const match = scopes.find((value) => value.kind === kind && predicate(value));
-      if (match) return match;
+  const pick = (pred: (v: UsageScopeDecision) => boolean) => {
+    for (const kind of SCOPE_PRIORITY) {
+      const m = scopes.find((v) => v.kind === kind && pred(v));
+      if (m) return m;
     }
     return null;
   };
-  const blocking = byPriority((value) => !value.allowed);
-  const warningScope = byPriority((value) => value.warning);
-  const hasActiveCap = scopes.some((value) => value.capUSD !== null);
-
+  const blocking = pick((v) => !v.allowed);
+  const warning = pick((v) => v.warning);
   return {
     ...policy,
     scopes,
     allowed: blocking === null,
-    warning: warningScope !== null,
+    warning: warning !== null,
     reason: blocking?.reason ?? null,
     blockingKind: blocking?.kind ?? null,
-    warningKind: warningScope?.kind ?? null,
-    hasActiveCap,
+    warningKind: warning?.kind ?? null,
+    hasActiveCap: scopes.some((v) => v.capUSD !== null),
     reset,
   };
 }
 
 export async function spendingBudgetIn(
   sql: UsageSQL,
-  input: {
-    projectID: string | null;
-    userID?: string | null;
-    purpose?: UsagePurpose;
-  },
+  input: { projectID: string | null; userID?: string | null; purpose?: UsagePurpose },
 ) {
   const purpose = input.purpose ?? "coding";
   const policy = await policyIn(sql, input.projectID);
@@ -421,25 +361,20 @@ export async function spendingBudgetIn(
     projectID: input.projectID,
     userID,
     includeUserCaps,
-    globalOverride: overrides.globalOverride,
-    projectOverride: overrides.projectOverride,
+    ...overrides,
   });
 }
 
-function spendingDenialMessage(blockingKind: SpendingCapScope | null): string {
-  switch (blockingKind) {
-    case "installation-user":
-      return "Your personal monthly spending cap is used. New work can start after reset or an allowance increase.";
-    case "project-member":
-      return "Your monthly spending cap for this Project is used. New work can start after reset or an allowance increase.";
-    case "project":
-      return "This Project's monthly spending cap is used. New work can start after reset or an allowance increase.";
-    case "installation":
-      return "The installation monthly spending cap is used. Ask a System Manager to review Usage & limits.";
-    default:
-      return "The monthly spending cap is used. New work can start after reset or an allowance increase.";
-  }
-}
+const DENIAL_MESSAGES: Record<SpendingCapScope, string> = {
+  "installation-user":
+    "Your personal monthly spending cap is used. New work can start after reset or an allowance increase.",
+  "project-member":
+    "Your monthly spending cap for this Project is used. New work can start after reset or an allowance increase.",
+  project:
+    "This Project's monthly spending cap is used. New work can start after reset or an allowance increase.",
+  installation:
+    "The installation monthly spending cap is used. Ask a System Manager to review Usage & limits.",
+};
 
 async function resolveConnectionProviderIn(
   sql: UsageSQL,
@@ -449,22 +384,19 @@ async function resolveConnectionProviderIn(
   const db = drizzleTransaction(sql);
   let target = connection;
   if (!target && role) {
-    const [roleRow] = await db
+    const [r] = await db
       .select({
         connectionID: modelSettings.connectionId,
         version: modelSettings.connectionVersion,
       })
       .from(modelSettings)
       .where(and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, role)));
-    if (roleRow?.connectionID && roleRow.version !== null) {
-      target = { connectionID: roleRow.connectionID, version: roleRow.version };
-    }
+    if (r?.connectionID && r.version !== null)
+      target = { connectionID: r.connectionID, version: r.version };
   }
   if (!target) return undefined;
   const [row] = await db
-    .select({
-      settings: modelSettings.settings,
-    })
+    .select({ settings: modelSettings.settings })
     .from(modelSettings)
     .where(
       and(
@@ -495,28 +427,29 @@ export async function assertSpendingBudgetIn(
     userID: input.userID ?? null,
     purpose: input.purpose,
   });
-  if (!budget.allowed) {
-    throw new CommandError("conflict", spendingDenialMessage(budget.blockingKind));
-  }
+  if (!budget.allowed)
+    throw new CommandError(
+      "conflict",
+      (budget.blockingKind && DENIAL_MESSAGES[budget.blockingKind]) ||
+        "The monthly spending cap is used. New work can start after reset or an allowance increase.",
+    );
   if (budget.hasActiveCap && input.modelID) {
     const role = input.role ?? (input.purpose === "coding" ? "build" : "planning");
-    const envProvider = process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai";
     const provider =
       input.provider ??
       (await resolveConnectionProviderIn(sql, input.modelConnection, role)) ??
-      envProvider;
+      (process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai");
     const tx = sql === database.client ? undefined : (sql as DatabaseTransaction);
     const rate = await createContractRates(database as ReturnType<typeof createDatabase>).get(
       provider,
       input.modelID,
       tx,
     );
-    if (!rate || rate.tiers.some((tier) => tier.input === null || tier.output === null)) {
+    if (!rate || rate.tiers.some((tier) => tier.input === null || tier.output === null))
       throw new CommandError(
         "conflict",
         "A monthly spending cap is active, so this model needs known input and output prices before starting. Set contract prices in Usage & limits.",
       );
-    }
   }
   return budget;
 }
@@ -529,17 +462,16 @@ export async function spendingStatusForUser(
 ): Promise<SpendingStatusView> {
   const budget = await spendingBudgetIn(sql, { projectID, userID: actorID, purpose: "coding" });
   const byKind = (kind: SpendingCapScope) => budget.scopes.find((s) => s.kind === kind);
-  const toCap = (scope: UsageScopeDecision | undefined, maskSpend = false) =>
-    scope && scope.capUSD !== null
+  const toCap = (s: UsageScopeDecision | undefined, mask = false) =>
+    s && s.capUSD !== null
       ? {
-          usedNanoUSD: maskSpend ? "0" : scope.knownNanoUSD,
-          capUSD: scope.capUSD,
-          warning: scope.warning,
-          blocked: !scope.allowed,
+          usedNanoUSD: mask ? "0" : s.knownNanoUSD,
+          capUSD: s.capUSD,
+          warning: s.warning,
+          blocked: !s.allowed,
         }
       : null;
   const inst = byKind("installation");
-
   return {
     allowed: budget.allowed,
     warning: budget.warning,
@@ -548,7 +480,6 @@ export async function spendingStatusForUser(
     reset: budget.reset,
     personal: toCap(byKind("installation-user")),
     projectMember: toCap(byKind("project-member")),
-    // Non-managers see project cap limit & warning/blocked state; managers also see exact project dollar spend.
     project: toCap(byKind("project"), !isProjectManager),
     installationBlocked: inst ? !inst.allowed : false,
     installationWarning: inst ? inst.warning : false,

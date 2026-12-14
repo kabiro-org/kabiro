@@ -49,11 +49,7 @@ import {
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
-import {
-  compiledKabiroEndpoint,
-  decodeKabiroResponse as decodeResponse,
-  kabiroFunctionRequest,
-} from "../fixtures/server-functions";
+import { createCompiledCaller } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -182,7 +178,7 @@ test.each([
         f.userID,
         "Other attachment reader",
       );
-      const endpoint = await compiledKabiroEndpoint({
+      const invoke = await createCompiledCaller({
         origin,
         services: { attachments: store } as unknown as KabiroServices,
         session: async (req) => {
@@ -193,10 +189,7 @@ test.each([
         requireFresh: async () => {},
       });
       const call = async (name: string, args: unknown[], actor: string = f.userID) => {
-        const res = await endpoint(
-          await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": actor }),
-        );
-        const result = await decodeResponse<ServerResult<unknown>>(res);
+        const result = await invoke<ServerResult<unknown>>(name, args, { "x-owned-actor": actor });
         if (!result) throw new Error("Owned Attachment function returned no result");
         return serverCall(Promise.resolve(result));
       };
@@ -413,9 +406,7 @@ test.each([
       const revoke = () =>
         f.database
           .client`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      const restore = () =>
-        f.database
-          .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${f.userID},'developer',${f.userID}) ON CONFLICT DO NOTHING`;
+      const restore = () => seedMember(f.database.client, f.projectID, f.userID);
       try {
         await store.begin(f.userID, input);
         const rejected = store.upload(f.userID, input.id, bytes).then(

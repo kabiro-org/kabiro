@@ -119,7 +119,10 @@ researchTest(
     const read = () =>
       serverCall(callKabiroFunction(proc.base, "getTicketDetail", [o.ticketID], { cookie }));
     expect((await read()).proposal).toMatchObject({ id: entryID });
-    await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${o.projectID},${actor},'product-contributor',${actor})`;
+    await seedMember(db.client, o.projectID, actor, {
+      role: "product-contributor",
+      updatedBy: actor,
+    });
     await db.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${actor}`;
     expect((await read()).proposal).toBeNull();
     await db.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${o.projectID} AND user_id=${actor}`;

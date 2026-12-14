@@ -45,13 +45,21 @@ type LifecycleServices = Pick<
     >
   >;
 
+type LaneSpec = readonly [
+  delay: number,
+  tasks: readonly (readonly [failure: string, run: () => Promise<unknown>, everyMs?: number])[],
+  options?: BackgroundJobOptions,
+];
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
 export function startKabiroLifecycle(
   app: LifecycleServices,
   dispatchReady: () => Promise<boolean> = async () => true,
 ) {
   let stopping = false;
   let activated = false;
-  const opt = (fn?: () => Promise<unknown>) => async () => (await fn?.()) ?? false;
   const jobs = createBackgroundJobs(async () => {
     if (stopping || !(await dispatchReady()) || stopping) return false;
     if (!activated) {
@@ -61,129 +69,116 @@ export function startKabiroLifecycle(
     }
     return true;
   });
+
   // Consolidate periodic work into 4 non-overlapping lanes instead of spawning
   // dozens of independent timers competing for the PostgreSQL pool.
-  jobs.lane(
-    5_000,
+  const lanes: readonly LaneSpec[] = [
     [
-      { failure: "Delivery observation failed", run: () => app.deliveryController.sweep() },
-      {
-        failure: "Retained Build admission failed",
-        run: () => app.agentController?.dispatchReadyPending() ?? Promise.resolve(false),
-      },
-      {
-        failure: "Retained Stop settlement is unavailable",
-        run: () => app.agentController?.recoverRetainedStops() ?? Promise.resolve(false),
-      },
+      5_000,
+      [
+        ["Delivery observation failed", () => app.deliveryController.sweep()],
+        [
+          "Retained Build admission failed",
+          async () => (await app.agentController?.dispatchReadyPending()) ?? false,
+        ],
+        [
+          "Retained Stop settlement is unavailable",
+          async () => (await app.agentController?.recoverRetainedStops()) ?? false,
+        ],
+      ],
+      { maxIdleDelayMs: 30_000 },
     ],
-    true,
-    { maxIdleDelayMs: 30_000 },
-  );
-  jobs.lane(
-    10_000,
     [
-      { failure: "Input observation failed", run: () => app.monitoringWorker.sweep() },
-      {
-        failure: "Browser cleanup observation is unavailable",
-        run: () => app.buildBrowserController.reconcileCleanup(),
-      },
-      { failure: "Wiki event admission failed", run: () => app.wikiSourceUpdates.drain() },
-      {
-        failure: "Recorded runtime Stop cleanup is unavailable",
-        run: () => app.runtimeController.reconcileStops(),
-        everyMs: 15_000,
-      },
-      {
-        failure: "Release observation is unavailable",
-        run: () => app.releaseController.recover(),
-        everyMs: 15_000,
-      },
-      // Observe admitted creates. Never repeat an unconfirmed external repository write.
-      {
-        failure: "Project setup observation is unavailable",
-        run: () => app.projectSetup.recover(),
-        everyMs: 15_000,
-      },
+      10_000,
+      [
+        ["Input observation failed", () => app.monitoringWorker.sweep()],
+        [
+          "Browser cleanup observation is unavailable",
+          () => app.buildBrowserController.reconcileCleanup(),
+        ],
+        ["Wiki event admission failed", () => app.wikiSourceUpdates.drain()],
+        [
+          "Recorded runtime Stop cleanup is unavailable",
+          () => app.runtimeController.reconcileStops(),
+          15_000,
+        ],
+        ["Release observation is unavailable", () => app.releaseController.recover(), 15_000],
+        // Observe admitted creates. Never repeat an unconfirmed external repository write.
+        ["Project setup observation is unavailable", () => app.projectSetup.recover(), 15_000],
+      ],
     ],
-    true,
-  );
-  jobs.lane(
-    30_000,
     [
-      { failure: "Idle compute reconciliation failed", run: opt(app.idleCompute.sweep) },
-      { failure: "Access revocation remains pending", run: () => app.accessRevocation.drain() },
-      { failure: "Editor access refresh failed", run: () => app.developerIDEEdge.sweep() },
-      {
-        failure: "Project preparation recovery is unavailable",
-        run: opt(app.setupReadiness.recover),
-      },
-      {
-        failure: "Runtime access refresh failed",
-        run: () => app.runtimeAccess.sweep(),
-        everyMs: 60_000,
-      },
-      {
-        failure: "Desktop VNC access refresh failed",
-        run: opt(app.sweepDesktopVnc),
-        everyMs: 60_000,
-      },
-      {
-        failure: "Voice stream access refresh failed",
-        run: opt(app.sweepVoiceStreams),
-        everyMs: 60_000,
-      },
-      {
-        failure: "Work review is unavailable",
-        run: () => app.learningWorker.sweep(),
-        everyMs: 60_000,
-      },
-      {
-        failure: "Review media retention is unavailable",
-        run: () => app.reviewMedia.sweep(),
-        everyMs: 60_000,
-      },
-      {
-        failure: "Attachment cleanup is unavailable",
-        run: () => app.attachmentStore.sweep(),
-        everyMs: 60_000,
-      },
-      {
-        failure: "Worker watchdog check failed",
-        run: () => Promise.resolve(app.agentController?.sweepWatchdog?.()),
-        everyMs: 2 * 60_000,
-      },
+      30_000,
+      [
+        [
+          "Idle compute reconciliation failed",
+          async () => (await app.idleCompute.sweep?.()) ?? false,
+        ],
+        ["Access revocation remains pending", () => app.accessRevocation.drain()],
+        ["Editor access refresh failed", () => app.developerIDEEdge.sweep()],
+        [
+          "Project preparation recovery is unavailable",
+          async () => (await app.setupReadiness.recover?.()) ?? false,
+        ],
+        ["Runtime access refresh failed", () => app.runtimeAccess.sweep(), MINUTE],
+        [
+          "Desktop VNC access refresh failed",
+          async () => (await app.sweepDesktopVnc?.()) ?? false,
+          MINUTE,
+        ],
+        [
+          "Voice stream access refresh failed",
+          async () => (await app.sweepVoiceStreams?.()) ?? false,
+          MINUTE,
+        ],
+        ["Work review is unavailable", () => app.learningWorker.sweep(), MINUTE],
+        ["Review media retention is unavailable", () => app.reviewMedia.sweep(), MINUTE],
+        ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), MINUTE],
+        [
+          "Worker watchdog check failed",
+          async () => app.agentController?.sweepWatchdog?.(),
+          2 * MINUTE,
+        ],
+      ],
     ],
-    true,
-  );
-  jobs.lane(
-    15 * 60_000,
     [
-      { failure: "Wiki reconciliation failed", run: () => app.knowledgeController.reconcile() },
-      { failure: "Wiki hook reconciliation failed", run: () => app.wikiSourceUpdates.repair() },
-      {
-        failure: "Environment secret store renewal failed",
-        run: async () => app.environmentSecrets.renew?.(),
-        everyMs: 60 * 60_000,
-      },
-      {
-        failure: "Production trace retention cleanup failed",
-        run: opt(app.monitoringWorker.pruneRetention),
-        everyMs: 60 * 60_000,
-      },
-      {
-        failure: "Orphaned S3 blob cleanup failed",
-        run: () => sweepOrphanedBlobs(app.database),
-        everyMs: 6 * 60 * 60_000,
-      },
-      {
-        failure: "Usage journal retention cleanup failed",
-        run: () =>
-          app.database ? createUsageJournal(app.database).prune() : Promise.resolve(false),
-        everyMs: 6 * 60 * 60_000,
-      },
+      15 * MINUTE,
+      [
+        ["Wiki reconciliation failed", () => app.knowledgeController.reconcile()],
+        ["Wiki hook reconciliation failed", () => app.wikiSourceUpdates.repair()],
+        [
+          "Environment secret store renewal failed",
+          async () => app.environmentSecrets.renew?.(),
+          HOUR,
+        ],
+        [
+          "Production trace retention cleanup failed",
+          async () => (await app.monitoringWorker.pruneRetention?.()) ?? false,
+          HOUR,
+        ],
+        ["Orphaned S3 blob cleanup failed", () => sweepOrphanedBlobs(app.database), 6 * HOUR],
+        [
+          "Usage journal retention cleanup failed",
+          () => (app.database ? createUsageJournal(app.database).prune() : Promise.resolve(false)),
+          6 * HOUR,
+        ],
+      ],
     ],
-    true,
-  );
+  ];
+
+  for (const [delay, entries, options] of lanes) {
+    jobs.lane(
+      delay,
+      entries.map(([failure, run, everyMs]) => ({
+        failure,
+        run,
+        ...(everyMs !== undefined ? { everyMs } : {}),
+      })),
+      true,
+      options,
+    );
+  }
+
   let closing: Promise<void> | undefined;
   return () => {
     stopping = true;
@@ -222,46 +217,24 @@ export function startKabiroLifecycle(
 const MAX_IDLE_BACKOFF_MS = 60_000;
 
 type BackgroundJobOptions = {
-  /** Upper bound in ms for adaptive idle backoff (defaults to max(delay, 60_000)). */
   readonly maxIdleDelayMs?: number;
 };
 
 type LaneTask = {
   readonly failure: string;
   readonly run: () => Promise<unknown>;
-  /** Optional minimum interval in ms between runs of this task within the lane. */
   readonly everyMs?: number;
 };
 
 function isActiveSweepOutcome(outcome: unknown): boolean {
-  if (outcome === undefined) return false;
   if (outcome === true) return true;
   if (typeof outcome === "number") return Number.isFinite(outcome) && outcome > 0;
   if (Array.isArray(outcome)) return outcome.length > 0;
   if (outcome && typeof outcome === "object") {
     if ("active" in outcome && typeof outcome.active === "boolean") return outcome.active;
-    return Object.values(outcome).some(
-      (value) => typeof value === "number" && Number.isFinite(value) && value > 0,
-    );
+    return Object.values(outcome).some((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
   }
   return false;
-}
-
-function nextBackoffState(input: {
-  hadError: boolean;
-  foundWork: boolean;
-  baseDelay: number;
-  currentDelay: number;
-  maxIdleDelay: number;
-  idleStreak: number;
-}) {
-  if (input.hadError || input.foundWork) {
-    return { idleStreak: 0, currentDelay: input.baseDelay };
-  }
-  const idleStreak = input.idleStreak + 1;
-  const currentDelay =
-    idleStreak > 1 ? Math.min(input.maxIdleDelay, input.currentDelay * 2) : input.baseDelay;
-  return { idleStreak, currentDelay };
 }
 
 // One process owns these observations. Skipped ticks are not queued or replayed.
@@ -315,25 +288,6 @@ export function createBackgroundJobs(ready: () => Promise<boolean> = async () =>
       scheduledTimer.unref();
     };
 
-    const finishRun = (ran: boolean, hadError: boolean, foundWork: boolean) => {
-      if (stopping) return;
-      if (!ran) {
-        scheduleNext(baseDelay);
-        return;
-      }
-      const next = nextBackoffState({
-        hadError,
-        foundWork,
-        baseDelay,
-        currentDelay,
-        maxIdleDelay,
-        idleStreak,
-      });
-      idleStreak = next.idleStreak;
-      currentDelay = next.currentDelay;
-      scheduleNext(currentDelay);
-    };
-
     const run = () => {
       if (stopping || active) return;
       clearScheduled();
@@ -347,17 +301,23 @@ export function createBackgroundJobs(ready: () => Promise<boolean> = async () =>
           ran = true;
           foundWork = isActiveSweepOutcome(await operation());
         })
-        .then(
-          () => {},
-          (cause) => {
-            hadError = true;
-            logFailure(failure, cause);
-          },
-        )
+        .catch((cause) => {
+          hadError = true;
+          logFailure(failure, cause);
+        })
         .finally(() => {
           active = false;
           running.delete(task);
-          finishRun(ran, hadError, foundWork);
+          if (stopping) return;
+          if (!ran) return scheduleNext(baseDelay);
+          if (hadError || foundWork) {
+            idleStreak = 0;
+            currentDelay = baseDelay;
+          } else {
+            idleStreak += 1;
+            currentDelay = idleStreak > 1 ? Math.min(maxIdleDelay, currentDelay * 2) : baseDelay;
+          }
+          scheduleNext(currentDelay);
         });
       running.add(task);
     };
@@ -408,13 +368,8 @@ export function createBackgroundJobs(ready: () => Promise<boolean> = async () =>
     );
   }
 
-  // While waiting for initial startup readiness, poll every 1s and immediately
-  // trigger all immediate jobs the moment readiness flips true, then stop.
   const readyProbe = setInterval(() => {
-    if (stopping || isReady) {
-      clearReadyProbe();
-      return;
-    }
+    if (stopping || isReady) return clearReadyProbe();
     void checkReady().then((ok) => {
       if (!ok || stopping) return;
       clearReadyProbe();
@@ -458,11 +413,9 @@ export function createStartupDispatchGate(input: {
   const origin = new URL(target);
   if (origin.protocol !== "https:" || target !== origin.origin)
     throw new Error("Installation dispatch requires its HTTPS origin");
-  let ca: string | undefined;
-  if (input.caFile) {
-    ca = readFileSync(input.caFile, "utf8");
-    if (!ca.trim()) throw new Error("Installation dispatch requires its nonempty public CA");
-  }
+  const ca = input.caFile ? readFileSync(input.caFile, "utf8") : undefined;
+  if (input.caFile && !ca?.trim())
+    throw new Error("Installation dispatch requires its nonempty public CA");
   let ready = false;
   let waiting = false;
   let pending: Promise<boolean> | undefined;

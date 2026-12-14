@@ -1,9 +1,6 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNotNull, isNull, notExists, or, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
-import { agentTurn, change, project, runtimeAttempt } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createAgentController } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -24,105 +21,57 @@ function deterministicIntegrationOperationId(
     .subarray(0, 16);
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  const h = bytes.toString("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
+const UNSETTLED_PROMOTION_SQL = `(meta->'merge' IS NOT NULL AND (meta->'merge'->>'state')<>'failed' AND ((meta->'merge'->>'state')<>'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded'))`;
+
 export function createDeliveryCoordination(database: ReturnType<typeof createDatabase>) {
-  // Both queue operations retain the same unsettled merge/promotion fence.
-  const unsettledPromotionFor = (changeRef: typeof change) =>
-    and(
-      query`${changeRef.meta}->'merge' IS NOT NULL`,
-      query`(${changeRef.meta}->'merge'->>'state') <> 'failed'`,
-      or(
-        query`(${changeRef.meta}->'merge'->>'state') <> 'succeeded'`,
-        isNull(changeRef.stagingPromotion),
-        query`(${changeRef.stagingPromotion}->>'state') IS DISTINCT FROM 'succeeded'`,
-      ),
-    );
   return {
     async claim(projectID: string, changeID: string) {
       return database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [slot] = await db
-          .select({ changeID: project.deliveryQueueChangeId })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .for("update");
+        const [slot] = await sql<{ changeID: string | null }[]>`
+          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${projectID} FOR UPDATE`;
         if (!slot) return false;
-        const [promotion] = await db
-          .select({ changeID: change.id })
-          .from(change)
-          .where(and(eq(change.projectId, projectID), unsettledPromotionFor(change)))
-          .orderBy(change.id)
-          .limit(1);
+        const [promotion] = await sql<{ changeID: string }[]>`
+          SELECT id AS "changeID" FROM kabiro.change
+          WHERE project_id=${projectID} AND ${sql.unsafe(UNSETTLED_PROMOTION_SQL)} ORDER BY id LIMIT 1`;
         if (promotion && promotion.changeID !== changeID) return false;
         if (
           slot.changeID &&
           slot.changeID !== changeID &&
-          !(await isChangeBlockedForDelivery(db, slot.changeID, { includeSlotState: true }))
-        ) {
+          !(await isChangeBlockedForDelivery(drizzleTransaction(sql), slot.changeID, {
+            includeSlotState: true,
+          }))
+        )
           return false;
-        }
-        const claimedSlot = await db
-          .update(project)
-          .set({
-            deliveryQueueChangeId: changeID,
-            updatedAt: query`now()`,
-          })
-          .where(
-            and(
-              eq(project.id, projectID),
-              query`${project.deliveryQueueChangeId} IS DISTINCT FROM ${changeID}`,
-            ),
-          )
-          .returning({ id: project.id });
-        if (claimedSlot.length > 0) {
+        const claimed = await sql<{ id: string }[]>`
+          UPDATE kabiro.project SET delivery_queue_change_id=${changeID}, updated_at=now()
+          WHERE id=${projectID} AND delivery_queue_change_id IS DISTINCT FROM ${changeID} RETURNING id`;
+        if (claimed.length > 0)
           await notifyInvalidation(sql, { projectId: projectID, scope: "lifecycle" });
-        }
         return true;
       });
     },
     async release(changeID: string) {
       await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [slot] = await db
-          .select({ projectID: project.id })
-          .from(project)
-          .where(eq(project.deliveryQueueChangeId, changeID))
-          .for("update");
+        const [slot] = await sql<{ projectID: string }[]>`
+          SELECT id AS "projectID" FROM kabiro.project WHERE delivery_queue_change_id=${changeID} FOR UPDATE`;
         if (!slot) return;
-        // A concurrent approval can persist its merge intent while this waits.
-        // Check that intent in a fresh statement after acquiring the slot.
-        const released = await db
-          .update(project)
-          .set({
-            deliveryQueueChangeId: null,
-            updatedAt: query`now()`,
-          })
-          .where(
-            and(
-              eq(project.id, slot.projectID),
-              eq(project.deliveryQueueChangeId, changeID),
-              notExists(
-                db
-                  .select({ id: change.id })
-                  .from(change)
-                  .where(and(eq(change.id, changeID), unsettledPromotionFor(change))),
-              ),
-            ),
-          )
-          .returning({ id: project.id });
-        if (released.length > 0) {
+        const released = await sql<{ id: string }[]>`
+          UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now()
+          WHERE id=${slot.projectID} AND delivery_queue_change_id=${changeID}
+            AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${sql.unsafe(UNSETTLED_PROMOTION_SQL)})
+          RETURNING id`;
+        if (released.length > 0)
           await notifyInvalidation(sql, { projectId: slot.projectID, scope: "lifecycle" });
-        }
       });
     },
   };
 }
 
 // Integration merges current defaultBranch directly in the existing Ticket checkout.
-// Only an observed Git conflict enters the retained implementation Session.
 export function createChangeIntegration(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
@@ -133,6 +82,19 @@ export function createChangeIntegration(
   },
   runtime: { startPersisted(id: string, userID: string): Promise<unknown> },
 ) {
+  async function updateActiveChangeIn(
+    changeID: string,
+    update: (sql: DatabaseTransaction) => PromiseLike<{ id: string }[]>,
+  ) {
+    return database.client.begin(async (sql) => {
+      const locked = await lockChangeIn(sql, changeID);
+      if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return false;
+      const rows = await update(sql);
+      if (rows.length === 1) await notifyChangeById(sql, changeID);
+      return rows.length === 1;
+    });
+  }
+
   async function authorizeIntegrationSend(input: {
     changeID: string;
     userID: string;
@@ -140,8 +102,6 @@ export function createChangeIntegration(
     parentSHA: string;
     repositoryURL: string;
   }) {
-    const currentAttempt = alias(runtimeAttempt, "current");
-    const lockedProject = alias(project, "project");
     await database.client.begin(async (sql) => {
       const locked = await lockChangeIn(sql, input.changeID);
       await projectAuthorityIn(sql, input.userID, locked.projectID);
@@ -150,26 +110,12 @@ export function createChangeIntegration(
           "conflict",
           "Integration writing authority changed before dispatch.",
         );
-      const [valid] = await drizzleTransaction(sql)
-        .select({
-          repository: lockedProject.repositoryUrl,
-          nativeIntent: query<unknown>`NULLIF(${currentAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
-        })
-        .from(change)
-        .innerJoin(lockedProject, eq(lockedProject.id, change.projectId))
-        .innerJoin(currentAttempt, eq(currentAttempt.id, change.runtimeAttemptId))
-        .where(
-          and(
-            eq(change.id, input.changeID),
-            eq(lockedProject.deliveryQueueChangeId, change.id),
-            eq(change.headSha, input.parentSHA),
-            eq(change.state, "active"),
-            eq(change.sessionState, "committed"),
-            eq(currentAttempt.id, input.attemptID),
-            eq(currentAttempt.state, "ready"),
-            isNotNull(currentAttempt.atespace),
-          ),
-        );
+      const [valid] = await sql<{ repository: string; nativeIntent: unknown }[]>`
+        SELECT p.repository_url AS repository, NULLIF(a.meta->'bindingIntent','null'::jsonb) AS "nativeIntent"
+        FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id
+        WHERE c.id=${input.changeID} AND p.delivery_queue_change_id=c.id AND c.head_sha=${input.parentSHA}
+          AND c.state='active' AND c.session_state='committed'
+          AND a.id=${input.attemptID} AND a.state='ready' AND a.atespace IS NOT NULL`;
       if (!valid)
         throw new CommandError(
           "conflict",
@@ -178,48 +124,6 @@ export function createChangeIntegration(
       if (substrateRepositoryCloneURL(valid.repository, valid.nativeIntent) !== input.repositoryURL)
         throw new CommandError("conflict", "Integration destination changed before dispatch.");
     });
-  }
-
-  async function loadIntegrationCandidate(changeID: string) {
-    const [row] = await database.db
-      .select({
-        id: change.id,
-        projectID: change.projectId,
-        userID: change.createdBy,
-        branch: change.branchName,
-        headSHA: change.headSha,
-        integrationBaseSHA: change.integrationBaseSha,
-        failure: change.failure,
-        conflictBaseSHA: query<string | null>`${change.meta}->>'integrationConflictBaseSha'`,
-        repository: project.repositoryUrl,
-      })
-      .from(change)
-      .innerJoin(
-        project,
-        and(eq(project.id, change.projectId), eq(project.deliveryQueueChangeId, change.id)),
-      )
-      .where(
-        and(
-          eq(change.id, changeID),
-          eq(change.state, "active"),
-          isNull(change.cancelRequestedAt),
-          eq(change.sessionState, "committed"),
-          eq(change.sessionStopPending, false),
-          isNotNull(change.headSha),
-          notExists(
-            database.db
-              .select({ id: agentTurn.id })
-              .from(agentTurn)
-              .where(
-                and(
-                  eq(agentTurn.changeId, change.id),
-                  inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-                ),
-              ),
-          ),
-        ),
-      );
-    return row;
   }
 
   async function ensureReadyRuntime(changeID: string, userID: string, headSHA: string) {
@@ -232,35 +136,20 @@ export function createChangeIntegration(
             0,
             2000,
           );
-        await database.client.begin(async (sql) => {
-          const locked = await lockChangeIn(sql, changeID);
-          if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return;
-          const failedStart = await drizzleTransaction(sql)
-            .update(change)
-            .set({ failure })
-            .where(
-              and(eq(change.id, changeID), eq(change.state, "active"), eq(change.headSha, headSHA)),
-            )
-            .returning({ id: change.id });
-          if (failedStart.length > 0) await notifyChangeById(sql, changeID);
-        });
+        await updateActiveChangeIn(
+          changeID,
+          (sql) =>
+            sql<
+              { id: string }[]
+            >`UPDATE kabiro.change SET failure=${failure} WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
+        );
       }
       return null;
     }
-    const [ready] = await database.db
-      .select({
-        id: runtimeAttempt.id,
-        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
-      })
-      .from(change)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.runtimeAttemptId))
-      .where(
-        and(
-          eq(change.id, changeID),
-          eq(runtimeAttempt.state, "ready"),
-          isNotNull(runtimeAttempt.atespace),
-        ),
-      );
+    const [ready] = await database.client<{ id: string; nativeIntent: unknown }[]>`
+      SELECT a.id, NULLIF(a.meta->'bindingIntent','null'::jsonb) AS "nativeIntent"
+      FROM kabiro.change c JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id
+      WHERE c.id=${changeID} AND a.state='ready' AND a.atespace IS NOT NULL`;
     return ready ?? null;
   }
 
@@ -274,35 +163,17 @@ export function createChangeIntegration(
       0,
       2000,
     );
-    const recorded = await database.client.begin(async (sql) => {
-      const locked = await lockChangeIn(sql, input.changeID);
-      if (!locked.available || (await hasActiveCodingTurnIn(sql, input.changeID))) return false;
-      const rows = await drizzleTransaction(sql)
-        .update(change)
-        .set({
-          failure: message,
-          ...(conflict
-            ? {
-                meta: query`${change.meta} || jsonb_build_object(
-                  'integrationConflictBaseSha', ${input.base}::text
-                )`,
-              }
-            : {}),
-        })
-        .where(
-          and(
-            eq(change.id, input.changeID),
-            eq(change.state, "active"),
-            eq(change.headSha, input.headSHA),
-          ),
-        )
-        .returning({ id: change.id });
-      if (rows.length === 1) await notifyChangeById(sql, input.changeID);
-      return rows.length === 1;
-    });
+    const recorded = await updateActiveChangeIn(
+      input.changeID,
+      (sql) =>
+        sql<{ id: string }[]>`
+        UPDATE kabiro.change
+        SET failure=${message} ${conflict ? sql`, meta = meta || jsonb_build_object('integrationConflictBaseSha', ${input.base}::text)` : sql``}
+        WHERE id=${input.changeID} AND state='active' AND head_sha=${input.headSHA} RETURNING id`,
+    );
     if (!recorded || !conflict) return;
-    try {
-      await agent.prompt(
+    await agent
+      .prompt(
         input.changeID,
         [
           `Kabiro started integration of exact main commit ${input.base} into candidate ${input.headSHA}. Git reported conflicts.`,
@@ -314,17 +185,34 @@ export function createChangeIntegration(
         input.userID,
         input.operationId,
         true,
+      )
+      .catch(
+        reportFailure("Integration conflict repair prompt failed", { changeId: input.changeID }),
       );
-    } catch (promptCause) {
-      reportFailure("Integration conflict repair prompt failed", {
-        changeId: input.changeID,
-      })(promptCause);
-    }
   }
 
   return {
     async reconcile(changeID: string, base: string) {
-      const row = await loadIntegrationCandidate(changeID);
+      const [row] = await database.client<
+        {
+          id: string;
+          projectID: string;
+          userID: string;
+          branch: string;
+          headSHA: string | null;
+          integrationBaseSHA: string | null;
+          failure: string | null;
+          conflictBaseSHA: string | null;
+          repository: string;
+        }[]
+      >`
+        SELECT c.id, c.project_id AS "projectID", c.created_by AS "userID", c.branch_name AS branch,
+          c.head_sha AS "headSHA", c.integration_base_sha AS "integrationBaseSHA", c.failure,
+          c.meta->>'integrationConflictBaseSha' AS "conflictBaseSHA", p.repository_url AS repository
+        FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id AND p.delivery_queue_change_id=c.id
+        WHERE c.id=${changeID} AND c.state='active' AND c.cancel_requested_at IS NULL
+          AND c.session_state='committed' AND NOT c.session_stop_pending AND c.head_sha IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running','uncertain'))`;
       if (!row?.headSHA) return false;
       const headSHA = row.headSHA;
       if (row.integrationBaseSHA === base) return true;
@@ -358,35 +246,21 @@ export function createChangeIntegration(
           });
           return hub.parentOperation(ready.id, { ...basePayload, action, commitSha });
         };
-
         const prepared = await send("git-prepare-integration");
-        if (!prepared.commitSHA) throw new Error("Integrated commit was not confirmed.");
-        const pushed = await send("git-push", prepared.commitSHA);
-        if (pushed.remoteSHA !== prepared.commitSHA)
+        const integratedSHA = prepared.commitSHA;
+        if (!integratedSHA) throw new Error("Integrated commit was not confirmed.");
+        const pushed = await send("git-push", integratedSHA);
+        if (pushed.remoteSHA !== integratedSHA)
           throw new Error("Integrated remote commit was not confirmed.");
-        const updated = await database.client.begin(async (sql) => {
-          const locked = await lockChangeIn(sql, changeID);
-          if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return false;
-          const rows = await drizzleTransaction(sql)
-            .update(change)
-            .set({
-              headSha: prepared.commitSHA,
-              integrationBaseSha: base,
-              failure: null,
-              meta: query`${change.meta} || jsonb_build_object(
-                'committedAt', now()::text,
-                'commitSource', 'integration',
-                'integrationConflictBaseSha', NULL::text
-              )`,
-            })
-            .where(
-              and(eq(change.id, changeID), eq(change.state, "active"), eq(change.headSha, headSHA)),
-            )
-            .returning({ id: change.id });
-          if (rows.length === 1) await notifyChangeById(sql, changeID);
-          return rows.length === 1;
-        });
-        return updated;
+        return await updateActiveChangeIn(
+          changeID,
+          (sql) =>
+            sql<{ id: string }[]>`
+            UPDATE kabiro.change
+            SET head_sha=${integratedSHA}, integration_base_sha=${base}, failure=NULL,
+                meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'integration', 'integrationConflictBaseSha', NULL::text)
+            WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
+        );
       } catch (cause) {
         await recordIntegrationFailure(
           { changeID, userID: row.userID, headSHA, base, operationId },

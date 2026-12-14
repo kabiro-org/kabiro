@@ -1,14 +1,9 @@
-import { and, desc, eq, isNotNull, ne, sql as query, type SQL } from "drizzle-orm";
+import { and, eq, isNotNull, ne, sql as query, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
-import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { runtimeAttempt, type SubstrateProvisionResources } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime";
-import {
-  nativeMetadata,
-  type SubstrateCall,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
+import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import type { CodingRuntimeShutdown } from "../../agents/agent/api";
 import { prepareRuntimeRepository } from "./git-http";
 import type { RuntimeHub } from "./hub";
@@ -35,11 +30,12 @@ import type { SubstrateExecutionConfig } from "./substrate-exec-actor";
 import type { renderSubstrateTemplate } from "./substrate-template";
 
 type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
-
-const boundNativeProvisioningResource = z.object({ metadata: nativeMetadata }).loose();
-type Resource = z.infer<typeof boundNativeProvisioningResource>;
-const boundNativeProvisioningKinds = ["atespace", "policy", "template"] as const;
-type Kind = (typeof boundNativeProvisioningKinds)[number];
+type Resource = {
+  metadata: { name: string; uid: string; version: string; atespace?: string };
+  [k: string]: unknown;
+};
+const PROVISION_KINDS = ["atespace", "policy", "template"] as const;
+type Kind = (typeof PROVISION_KINDS)[number];
 
 export type BoundNativeProvisioningFacts = {
   atespace: Resource | null;
@@ -78,6 +74,18 @@ type SavedProvisionVerify = (row: {
   generation: number;
   runtimeAttemptId: string;
 }) => boolean;
+
+function requireResource(value: unknown): Resource {
+  const m = (value as { metadata?: Record<string, unknown> } | null)?.metadata;
+  if (
+    !m ||
+    typeof m["name"] !== "string" ||
+    typeof m["uid"] !== "string" ||
+    typeof m["version"] !== "string"
+  )
+    throw new Error("Native Substrate resource metadata is missing");
+  return value as Resource;
+}
 
 async function hydrateSavedProvision<
   Intent extends { configuration: SubstrateWorkspaceConfiguration },
@@ -239,20 +247,21 @@ export function createSubstrateOwner<
           opts.attemptWhere,
         ),
       );
-    if (!raw) return undefined;
-    return execution(
-      await hydrateSavedProvision<Intent>(
-        sql,
-        config,
-        raw,
-        opts.savedErrorMessage,
-        opts.verifySaved,
-      ),
-    );
+    return raw
+      ? execution(
+          await hydrateSavedProvision<Intent>(
+            sql,
+            config,
+            raw,
+            opts.savedErrorMessage,
+            opts.verifySaved,
+          ),
+        )
+      : undefined;
   };
 
   const recover = async () => {
-    const baseQuery = database.db
+    const q = database.db
       .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
       .from(runtimeAttempt)
       .where(
@@ -262,9 +271,7 @@ export function createSubstrateOwner<
           opts.recoverWhere,
         ),
       );
-    const rows = opts.recoverOrderBy
-      ? await baseQuery.orderBy(...opts.recoverOrderBy)
-      : await baseQuery;
+    const rows = opts.recoverOrderBy ? await q.orderBy(...opts.recoverOrderBy) : await q;
     await recoverProvisions(
       rows,
       opts.recoverLabel,
@@ -328,20 +335,23 @@ export async function provisionBoundNativeResources<T extends BoundNativeProvisi
   authorize(): Promise<unknown>;
   remember(kind: Kind, value: Resource): Promise<unknown>;
 }): Promise<T> {
-  const specs = {
+  const specs: Record<
+    Kind,
+    { name: string; get: string; create: string; getReq: unknown; createReq: unknown }
+  > = {
     atespace: {
       name: input.atespace,
-      getMethod: "GetAtespace",
-      createMethod: "CreateAtespace",
-      getRequest: { atespace: { name: input.atespace } },
-      createRequest: { atespace: { metadata: { name: input.atespace } } },
+      get: "GetAtespace",
+      create: "CreateAtespace",
+      getReq: { atespace: { name: input.atespace } },
+      createReq: { atespace: { metadata: { name: input.atespace } } },
     },
     policy: {
       name: "default",
-      getMethod: "GetAtespaceAccessPolicy",
-      createMethod: "CreateAtespaceAccessPolicy",
-      getRequest: { atespace: { name: input.atespace }, name: "default" },
-      createRequest: {
+      get: "GetAtespaceAccessPolicy",
+      create: "CreateAtespaceAccessPolicy",
+      getReq: { atespace: { name: input.atespace }, name: "default" },
+      createReq: {
         atespace: { name: input.atespace },
         accessPolicy: {
           metadata: { name: "default" },
@@ -351,17 +361,15 @@ export async function provisionBoundNativeResources<T extends BoundNativeProvisi
     },
     template: {
       name: input.template.metadata.name,
-      getMethod: "GetActorTemplate",
-      createMethod: "CreateActorTemplate",
-      getRequest: {
-        actorTemplate: { atespace: input.atespace, name: input.template.metadata.name },
-      },
-      createRequest: { actorTemplate: input.template },
+      get: "GetActorTemplate",
+      create: "CreateActorTemplate",
+      getReq: { actorTemplate: { atespace: input.atespace, name: input.template.metadata.name } },
+      createReq: { actorTemplate: input.template },
     },
   };
   let row = await input.read();
   let authorized = false;
-  for (const kind of boundNativeProvisioningKinds) {
+  for (const kind of PROVISION_KINDS) {
     const spec = specs[kind];
     const creator = kind === "template" ? input.editor : input.owner;
     const observer = kind === "template" || row.policy ? input.editor : input.owner;
@@ -370,21 +378,17 @@ export async function provisionBoundNativeResources<T extends BoundNativeProvisi
         ? `project-template:${input.atespace}:${spec.name}`
         : `project-${kind}:${input.projectID ?? input.atespace}`;
     const actual = await withRuntimeSingleflight(lockKey, async (): Promise<Resource> => {
-      const existing = await absentBoundNativeResource(observer, spec.getMethod, spec.getRequest);
-      if (existing) return boundNativeProvisioningResource.parse(existing);
+      const existing = await absentBoundNativeResource(observer, spec.get, spec.getReq);
+      if (existing) return requireResource(existing);
       if (!authorized) {
         await input.authorize();
         authorized = true;
       }
       try {
-        return boundNativeProvisioningResource.parse(
-          await creator(spec.createMethod, spec.createRequest),
-        );
+        return requireResource(await creator(spec.create, spec.createReq));
       } catch (error) {
         if (error instanceof SubstrateRPCError && error.code === "AlreadyExists")
-          return boundNativeProvisioningResource.parse(
-            await observer(spec.getMethod, spec.getRequest),
-          );
+          return requireResource(await observer(spec.get, spec.getReq));
         throw error;
       }
     });
@@ -451,20 +455,11 @@ export async function attachWorkspaceBaseTag<
     provisioned.template.metadata.uid,
   );
   if (!sourceTag) return provisioned;
-  const updated = await drizzleTransaction(sql)
-    .update(runtimeAttempt)
-    .set({
-      provisionIntent: query`${runtimeAttempt.provisionIntent} || jsonb_build_object('sourceTag', ${JSON.stringify(sourceTag)}::jsonb)`,
-    })
-    .where(
-      and(
-        eq(runtimeAttempt.id, phase.attemptID),
-        eq(runtimeAttempt.workspaceId, workspaceID),
-        eq(runtimeAttempt.generation, phase.generation),
-        eq(runtimeAttempt.state, "provisioning"),
-      ),
-    )
-    .returning({ id: runtimeAttempt.id });
+  const updated = await sql<{ id: string }[]>`
+    UPDATE kabiro.runtime_attempt
+    SET provision_intent = provision_intent || jsonb_build_object('sourceTag', ${JSON.stringify(sourceTag)}::jsonb)
+    WHERE id=${phase.attemptID} AND workspace_id=${workspaceID} AND generation=${phase.generation} AND state='provisioning'
+    RETURNING id`;
   return updated.length === 1
     ? { ...provisioned, intent: { ...provisioned.intent, sourceTag } }
     : provisioned;
@@ -509,27 +504,12 @@ export async function provisionOwnedSubstrateAttempt<
     read(attemptID: string): Promise<Row>;
   },
 ): Promise<Row> {
-  const ownerWhere =
-    opts.kind === "verification"
-      ? and(
-          eq(runtimeAttempt.verificationId, opts.ownerID),
-          eq(runtimeAttempt.isolatedKind, "verification"),
-        )
-      : and(
-          eq(runtimeAttempt.isolatedOwnerId, opts.ownerID),
-          eq(runtimeAttempt.isolatedKind, opts.kind),
-          ...(opts.scopedProjectID ? [eq(runtimeAttempt.projectId, opts.scopedProjectID)] : []),
-        );
-  const [previous] = await drizzleTransaction(sql)
-    .select({
-      attemptID: runtimeAttempt.id,
-      generation: runtimeAttempt.generation,
-      intent: query<Intent>`${runtimeAttempt.provisionIntent}`,
-    })
-    .from(runtimeAttempt)
-    .where(and(ownerWhere, isNotNull(runtimeAttempt.provisionIntent)))
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
+  const [previous] = await sql<{ attemptID: string; generation: number; intent: Intent }[]>`
+    SELECT id AS "attemptID", generation::int AS generation, provision_intent AS intent FROM kabiro.runtime_attempt
+    WHERE provision_intent IS NOT NULL AND isolated_kind=${opts.kind}
+      AND ${opts.kind === "verification" ? sql`verification_id=${opts.ownerID}` : sql`isolated_owner_id=${opts.ownerID}`}
+      ${opts.scopedProjectID ? sql`AND project_id=${opts.scopedProjectID}` : sql``}
+    ORDER BY generation DESC LIMIT 1`;
   const replaced = previous ? await opts.isReplaceable(previous) : false;
   const fresh = !previous || replaced;
   const generation = fresh ? (replaced ? (previous?.generation ?? 0) + 1 : 1) : previous.generation;

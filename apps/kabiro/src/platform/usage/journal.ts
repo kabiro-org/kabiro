@@ -40,12 +40,6 @@ export type UsageEntry = z.infer<typeof entry>;
 type Database = Pick<ReturnType<typeof createDatabase>, "db"> & {
   client: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 };
-
-function parseCursor(sessionID: string, sequence: number) {
-  identity.parse(sessionID);
-  nonNegSafeInt.parse(sequence);
-}
-
 type LockedUsageRow = {
   rate: UsageOperation["rate"];
   settledAt: Date | null;
@@ -53,41 +47,42 @@ type LockedUsageRow = {
   activeEventIds: Record<string, string>;
 };
 
+const parseCursor = (sessionID: string, sequence: number) => {
+  identity.parse(sessionID);
+  nonNegSafeInt.parse(sequence);
+};
+
 function shouldApplyUsageEntry(
   row: LockedUsageRow,
   value: Pick<UsageEntry, "eventID" | "source">,
   cursor?: { sessionID: string; sequence: number },
 ): boolean {
-  if (row.settledAt === null) {
-    return !Object.hasOwn(row.activeEventIds, value.eventID);
-  }
+  if (row.settledAt === null) return !Object.hasOwn(row.activeEventIds, value.eventID);
   if (!cursor) return value.source === "unobserved";
-  const prevSeq = Number(row.replayCursors?.[cursor.sessionID]?.sequence ?? 0);
-  return cursor.sequence > prevSeq;
+  return cursor.sequence > Number(row.replayCursors?.[cursor.sessionID]?.sequence ?? 0);
 }
 
 export function createUsageJournal(database: Database) {
-  async function advanceIn(
+  const advanceIn = (
     db: Pick<Database["db"], "update">,
-    operationID: string,
+    opID: string,
     sessionID: string,
-    sequence: number,
-  ) {
-    await db
+    seq: number,
+  ) =>
+    db
       .update(usageOperation)
       .set({
         replayCursors: expression`jsonb_set(
           ${usageOperation.replayCursors},
           ARRAY[${sessionID}]::text[],
           jsonb_build_object(
-            'sequence', GREATEST(COALESCE((${usageOperation.replayCursors}->${sessionID}->>'sequence')::bigint, 0), ${sequence}::bigint),
+            'sequence', GREATEST(COALESCE((${usageOperation.replayCursors}->${sessionID}->>'sequence')::bigint, 0), ${seq}::bigint),
             'startSequence', COALESCE((${usageOperation.replayCursors}->${sessionID}->>'startSequence')::bigint, 0)
           ),
           true
         )`,
       })
-      .where(eq(usageOperation.id, operationID));
-  }
+      .where(eq(usageOperation.id, opID));
 
   async function begin(
     input: UsageOperation,
@@ -119,7 +114,6 @@ export function createUsageJournal(database: Database) {
         .onConflictDoNothing()
         .returning({ id: usageOperation.id });
       if (inserted.length) return;
-      // Existing operations retain their original rate even if the catalogue has refreshed.
       const [row] = await db
         .select({
           projectID: usageOperation.projectId,
@@ -134,43 +128,11 @@ export function createUsageJournal(database: Database) {
       if (
         !row ||
         (["projectID", "userID", "purpose", "engine", "provider", "model"] as const).some(
-          (key) => row[key] !== value[key],
+          (k) => row[k] !== value[k],
         )
       )
         throw new Error("Usage operation replay changed attribution");
     });
-  }
-
-  async function applyUsageDeltaIn(
-    db: Pick<Database["db"], "update">,
-    operationID: string,
-    row: LockedUsageRow,
-    value: UsageEntry,
-  ) {
-    const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
-    const stepDelta = value.source === "unobserved" ? 0 : 1;
-    const inputDelta = String(value.counters.input ?? 0);
-    const outputDelta = String(value.counters.output ?? 0);
-    const cacheReadDelta = String(value.counters.cacheRead ?? 0);
-    const cacheWriteDelta = String(value.counters.cacheWrite ?? 0);
-    const entryUnknown = estimate.nanoUSD === null;
-    await db
-      .update(usageOperation)
-      .set({
-        steps: expression`${usageOperation.steps} + ${stepDelta}`,
-        inputTokens: expression`${usageOperation.inputTokens} + ${inputDelta}::bigint`,
-        outputTokens: expression`${usageOperation.outputTokens} + ${outputDelta}::bigint`,
-        cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${cacheReadDelta}::bigint`,
-        cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${cacheWriteDelta}::bigint`,
-        knownNanoUsd: expression`${usageOperation.knownNanoUsd} + ${estimate.knownNanoUSD}::bigint`,
-        hasUnknown: expression`${usageOperation.hasUnknown} OR ${entryUnknown}`,
-        ...(row.settledAt === null
-          ? {
-              activeEventIds: expression`jsonb_set(${usageOperation.activeEventIds}, ARRAY[${value.eventID}]::text[], to_jsonb('1'::text), true)`,
-            }
-          : {}),
-      })
-      .where(eq(usageOperation.id, operationID));
   }
 
   async function record(
@@ -194,22 +156,38 @@ export function createUsageJournal(database: Database) {
         .for("update");
       if (!row) throw new Error("Usage must be admitted before observation");
       if (shouldApplyUsageEntry(row, value, cursor)) {
-        await applyUsageDeltaIn(db, operationID, row, value);
+        const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
+        await db
+          .update(usageOperation)
+          .set({
+            steps: expression`${usageOperation.steps} + ${value.source === "unobserved" ? 0 : 1}`,
+            inputTokens: expression`${usageOperation.inputTokens} + ${String(value.counters.input ?? 0)}::bigint`,
+            outputTokens: expression`${usageOperation.outputTokens} + ${String(value.counters.output ?? 0)}::bigint`,
+            cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${String(value.counters.cacheRead ?? 0)}::bigint`,
+            cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${String(value.counters.cacheWrite ?? 0)}::bigint`,
+            knownNanoUsd: expression`${usageOperation.knownNanoUsd} + ${estimate.knownNanoUSD}::bigint`,
+            hasUnknown: expression`${usageOperation.hasUnknown} OR ${estimate.nanoUSD === null}`,
+            ...(row.settledAt === null
+              ? {
+                  activeEventIds: expression`jsonb_set(${usageOperation.activeEventIds}, ARRAY[${value.eventID}]::text[], to_jsonb('1'::text), true)`,
+                }
+              : {}),
+          })
+          .where(eq(usageOperation.id, operationID));
       }
       if (cursor) await advanceIn(db, operationID, cursor.sessionID, cursor.sequence);
     });
   }
 
-  async function emitUsageInvalidation(projectId: string | null | undefined) {
-    const events = [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }];
-    if (projectId) events.push({ projectId, scope: "usage" as const });
-    await notifyInvalidation(database.db, events);
-  }
-
-  async function settle(operationID: string, outcome: UsageEntry["outcome"]) {
-    const settled = await database.db
+  async function closeOperation(
+    operationID: string,
+    outcome: UsageEntry["outcome"],
+    unknown = false,
+  ) {
+    const rows = await database.db
       .update(usageOperation)
       .set({
+        ...(unknown ? { hasUnknown: true } : {}),
         outcome,
         settledAt: expression`now()`,
         activeEventIds: {},
@@ -217,27 +195,18 @@ export function createUsageJournal(database: Database) {
       })
       .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
       .returning({ projectId: usageOperation.projectId });
-    if (settled.length > 0) await emitUsageInvalidation(settled[0]?.projectId);
+    if (!rows.length) return;
+    const events = [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }];
+    if (rows[0]?.projectId) events.push({ projectId: rows[0].projectId, scope: "usage" as const });
+    await notifyInvalidation(database.db, events);
   }
 
   return {
     begin,
     record,
-    settle,
-    async abandon(operationID: string) {
-      const abandoned = await database.db
-        .update(usageOperation)
-        .set({
-          hasUnknown: true,
-          outcome: "unknown",
-          settledAt: expression`now()`,
-          activeEventIds: {},
-          replayCursors: expression`CASE WHEN ${usageOperation.engine} = 'opencode' THEN ${usageOperation.replayCursors} ELSE '{}'::jsonb END`,
-        })
-        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
-        .returning({ projectId: usageOperation.projectId });
-      if (abandoned.length > 0) await emitUsageInvalidation(abandoned[0]?.projectId);
-    },
+    settle: (operationID: string, outcome: UsageEntry["outcome"]) =>
+      closeOperation(operationID, outcome),
+    abandon: (operationID: string) => closeOperation(operationID, "unknown", true),
     async advance(operationID: string, sessionID: string, sequence: number) {
       parseCursor(sessionID, sequence);
       await advanceIn(database.db, operationID, sessionID, sequence);
@@ -284,12 +253,11 @@ const messagesSchema = z.object({
 });
 
 export function mastraCounters(usage: unknown, provider: string): UsageCounters {
-  // Only provider-native counters establish presence. SDK normalization supplies missing zeros.
   let raw = usage;
-  for (let depth = 0; depth < 3; depth++) {
-    const wrapper = rawInput.safeParse(raw);
-    if (!wrapper.success || wrapper.data.raw === undefined) break;
-    raw = wrapper.data.raw;
+  for (let i = 0; i < 3; i++) {
+    const w = rawInput.safeParse(raw);
+    if (!w.success || w.data.raw === undefined) break;
+    raw = w.data.raw;
   }
   const msg = messagesSchema.safeParse(raw);
   if (provider === "anthropic" && msg.success && "input_tokens" in msg.data) {
@@ -308,16 +276,14 @@ export function mastraCounters(usage: unknown, provider: string): UsageCounters 
     c?.prompt_tokens_details?.cached_tokens ??
     c?.prompt_cache_hit_tokens ??
     r?.input_tokens_details?.cached_tokens;
-  // Native OpenAI/DeepSeek do not charge cache writes. Absent cache reads are still unknown.
   const write = c?.prompt_tokens_details?.cache_write_tokens ?? 0;
   const total = c?.prompt_tokens ?? r?.input_tokens;
-  const nonCached =
-    c?.prompt_cache_miss_tokens ??
-    (total !== undefined && read !== undefined && total >= read + write
-      ? total - read - write
-      : null);
   return usageCounters.parse({
-    input: nonCached,
+    input:
+      c?.prompt_cache_miss_tokens ??
+      (total !== undefined && read !== undefined && total >= read + write
+        ? total - read - write
+        : null),
     output: c?.completion_tokens ?? r?.output_tokens ?? null,
     cacheRead: read ?? null,
     cacheWrite: write,
@@ -360,7 +326,6 @@ export function createMastraUsage(
     async finish(failed = false) {
       if (!started || finished) return;
       const outcome = signal.aborted ? "interrupted" : failed ? "failed" : "completed";
-      // Errors can happen after a paid step or before a provider reports usage. Preserve the gap.
       if (ordinal === 0 || failed || signal.aborted)
         await sink?.record({
           eventID: "unobserved",
@@ -390,11 +355,9 @@ function openCodeCounters(input: unknown): UsageCounters {
   const parsed = tokensSchema.safeParse(input);
   if (!parsed.success) return unknownCounters();
   const v = parsed.data;
-  // OpenCode maps unreported fields to zero. An entirely zero object proves no counters.
-  if (!(v.input + v.output + v.reasoning + v.cache.read + v.cache.write)) return unknownCounters();
   const output = v.output + v.reasoning;
-  if (!Number.isSafeInteger(output)) return unknownCounters();
-  // OpenCode's output is visible-only; Kabiro's billing output includes reasoning exactly once.
+  if (!(v.input + output + v.cache.read + v.cache.write) || !Number.isSafeInteger(output))
+    return unknownCounters();
   return {
     input: v.input,
     output,
@@ -408,24 +371,17 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
   if (
     event.type === "log.synced" ||
     event.data.sessionID !== sessionID ||
-    event.durable.aggregateID !== sessionID
-  )
-    return null;
-  if (
-    event.type === "session.step.failed" &&
-    event.data.error.status === 403 &&
-    event.data.error.message.includes(codingAllowanceDenial)
-  )
-    return null;
-  if (
-    event.type !== "session.step.ended" &&
-    event.type !== "session.step.failed" &&
-    event.type !== "session.usage.recorded"
+    event.durable.aggregateID !== sessionID ||
+    (event.type === "session.step.failed" &&
+      event.data.error.status === 403 &&
+      event.data.error.message.includes(codingAllowanceDenial)) ||
+    (event.type !== "session.step.ended" &&
+      event.type !== "session.step.failed" &&
+      event.type !== "session.usage.recorded")
   )
     return null;
   return {
     eventID: event.id,
-    // Standalone native generation is inference, billed in Kabiro's step bucket.
     source:
       event.type === "session.usage.recorded" && event.data.source !== "generate"
         ? event.data.source
@@ -440,8 +396,6 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
   };
 }
 
-// Replay is additive only for native consumption events from this exact Session after admission.
-// Compaction messages, cumulative Session usage and forked historical messages are never added.
 export async function drainOpenCodeUsage(input: {
   sessionID: string;
   after: number;
@@ -489,7 +443,7 @@ async function collectSessionChildren(
   parentID: string,
   seen: Set<string>,
   result: string[],
-  resolveDirectory: () => Promise<string>,
+  resolveDir: () => Promise<string>,
 ) {
   let cursor: string | undefined;
   const cursors = new Set<string>();
@@ -499,7 +453,7 @@ async function collectSessionChildren(
       { signal: AbortSignal.timeout(5_000) },
     );
     for (const child of page.data) {
-      if (child.parentID !== parentID || child.location.directory !== (await resolveDirectory()))
+      if (child.parentID !== parentID || child.location.directory !== (await resolveDir()))
         throw new Error("OpenCode child Session has inconsistent ancestry");
       if (!seen.has(child.id)) {
         seen.add(child.id);
@@ -515,8 +469,6 @@ async function collectSessionChildren(
   } while (cursor);
 }
 
-// Child Sessions and native shell commands may outlive the primary agent loop.
-// The same ancestry check owns lifecycle confirmation and usage attribution.
 export async function listOpenCodeSessionTree(
   client: SessionTreeClient,
   root: string,
@@ -525,7 +477,7 @@ export async function listOpenCodeSessionTree(
   let directory = rootDirectory;
   const result = [root];
   const seen = new Set(result);
-  const resolveDirectory = async () => {
+  const resolveDir = async () => {
     if (directory) return directory;
     const info = await client.session.get(
       { sessionID: root },
@@ -535,9 +487,9 @@ export async function listOpenCodeSessionTree(
     directory = nativeDirectory.parse(info.location.directory);
     return directory;
   };
-  for (let index = 0; index < result.length; index++) {
-    const parentID = result[index];
-    if (parentID) await collectSessionChildren(client, parentID, seen, result, resolveDirectory);
+  for (let i = 0; i < result.length; i++) {
+    const parentID = result[i];
+    if (parentID) await collectSessionChildren(client, parentID, seen, result, resolveDir);
   }
   return result;
 }

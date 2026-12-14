@@ -12,7 +12,7 @@ import type {
 } from "../../coding/change/contracts";
 import { type Epic, requirementContent } from "../projects/contracts";
 
-export type TicketDependenciesProps = {
+type TicketDependenciesProps = {
   prerequisites: readonly PrerequisiteView[];
   pending: boolean;
   onOpen(ticketId: string): void;

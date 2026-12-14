@@ -52,7 +52,6 @@ export function PreviewReview(props: {
   const [position, setPosition] = createSignal({ x: 16, y: 64 });
   const token = crypto.randomUUID();
   let toggle: HTMLButtonElement | undefined;
-  let feedbackHeading: HTMLHeadingElement | undefined;
   let readiness: ReturnType<typeof setTimeout> | undefined;
 
   const commenting = () => bridgeMode().kind !== "idle";
@@ -132,13 +131,6 @@ export function PreviewReview(props: {
       });
   }
 
-  createChangeEffect(
-    () => Boolean(feedbackID() && popup() && props.active),
-    (visible) => {
-      if (visible) queueMicrotask(() => feedbackHeading?.focus({ preventScroll: true }));
-    },
-  );
-
   function handleSelection(value: Parameters<typeof createPreviewCapture>[0]) {
     if (!commenting() || !props.active) return;
     if (draft().dirty) {
@@ -197,39 +189,35 @@ export function PreviewReview(props: {
     if (commenting() && props.active) start();
   };
   createChangeEffect(
-    () => props.frame(),
-    (frame) => {
-      frame?.addEventListener("load", reload);
-      return () => frame?.removeEventListener("load", reload);
-    },
-  );
-  createChangeEffect(
-    () => props.active,
-    (active) => {
+    () => ({
+      active: props.active,
+      doc: previewDoc(),
+      items: reviewData().feedback,
+      commenting: commenting(),
+    }),
+    ({ active, doc, items, commenting: isCommenting }) => {
       if (!active) stop();
-    },
-  );
-  createChangeEffect(
-    () => ({ doc: previewDoc(), items: reviewData().feedback, active: commenting() }),
-    ({ doc, items, active }) => {
       if (doc.kind !== "loaded") return;
       send({
         type: "kabiro-review-pins",
         documentId: doc.documentID,
-        pins: buildPreviewPins(items, props.attemptID, doc, active),
+        pins: buildPreviewPins(items, props.attemptID, doc, isCommenting),
       });
     },
   );
 
   onSettled(() => {
+    const frame = props.frame();
     const hidden = () => {
       if (document.visibilityState === "hidden") stop();
     };
+    frame?.addEventListener("load", reload);
     window.addEventListener("message", receive);
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("resize", positionPopup);
     return () => {
       stop();
+      frame?.removeEventListener("load", reload);
       window.removeEventListener("message", receive);
       window.removeEventListener("resize", positionPopup);
       document.removeEventListener("visibilitychange", hidden);
@@ -304,7 +292,10 @@ export function PreviewReview(props: {
           <Show when={feedbackID()}>
             <header class="preview-feedback-heading flex items-center justify-between gap-2 px-3 pt-3 pb-0 text-ink font-sans text-sm font-medium leading-[1.5]">
               <h3
-                ref={feedbackHeading}
+                ref={(el) => {
+                  if (props.active && popup())
+                    queueMicrotask(() => el.focus({ preventScroll: true }));
+                }}
                 class="m-0 [font:inherit] focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[3px]"
                 tabindex="-1"
               >

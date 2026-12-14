@@ -12,6 +12,7 @@ import { fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/forge";
 import {
   chatCompletionResponse,
+  seedUser,
   type TestDb,
   uid,
   withEnv,
@@ -292,8 +293,7 @@ describe("requirements proposal", () => {
         );
         expect(writes.map((w) => w.status).sort()).toEqual(["fulfilled", "rejected"]);
 
-        const stranger = uid();
-        await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${stranger},'Stranger',${`stranger-${stranger}@example.invalid`},true)`;
+        const stranger = await seedUser(db.client, { name: "Stranger" });
         await expect(
           documents.save(ticketID, stranger, {
             ...confirmInput,

@@ -35,17 +35,17 @@ type nativeBrowserBootstrap struct {
 	Token      string             `json:"token"`
 }
 
-func (bootstrap nativeBrowserBootstrap) validate() error {
-	if bootstrap.Version != 1 || !protocol.UUIDPattern.MatchString(bootstrap.AttemptID) ||
-		bootstrap.Generation == 0 || !protocol.UUIDPattern.MatchString(bootstrap.Scope.SessionID) ||
-		!protocol.UUIDPattern.MatchString(bootstrap.Scope.TurnID) ||
-		!browserOwnerPattern.MatchString(bootstrap.Scope.OwnerID) ||
-		!strings.HasPrefix(bootstrap.Scope.AgentSessionID, "ses") || len(bootstrap.Scope.AgentSessionID) > 200 ||
-		!bootstrap.Scope.ExpiresAt.IsZero() || bootstrap.Scope.Call.Name != "" ||
-		!browserOwnerPattern.MatchString(bootstrap.Token) {
+func (b nativeBrowserBootstrap) validate() error {
+	if b.Version != 1 || !protocol.UUIDPattern.MatchString(b.AttemptID) ||
+		b.Generation == 0 || !protocol.UUIDPattern.MatchString(b.Scope.SessionID) ||
+		!protocol.UUIDPattern.MatchString(b.Scope.TurnID) ||
+		!browserOwnerPattern.MatchString(b.Scope.OwnerID) ||
+		!strings.HasPrefix(b.Scope.AgentSessionID, "ses") || len(b.Scope.AgentSessionID) > 200 ||
+		!b.Scope.ExpiresAt.IsZero() || b.Scope.Call.Name != "" ||
+		!browserOwnerPattern.MatchString(b.Token) {
 		return errors.New("invalid native Browser bootstrap scope")
 	}
-	_, err := browserWorkerArguments(bootstrap.Apps)
+	_, err := browserWorkerArguments(b.Apps)
 	return err
 }
 
@@ -65,7 +65,7 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 		return errors.New("native Browser Actor identity is unavailable")
 	}
 	for _, path := range []string{"/kabiro", nativeBrowserDirectory, filepath.Join(nativeBrowserDirectory, "config")} {
-		if err := os.MkdirAll(path, 0755); err != nil {
+		if os.MkdirAll(path, 0755) != nil {
 			return errors.New("native Browser control storage is unavailable")
 		}
 		if err := protectNativeBrowserDirectory(path); err != nil {
@@ -73,8 +73,7 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 		}
 	}
 	handler := newNativeBrowserGateway(ctx, bootstrap, uid)
-	server := &http.Server{Addr: ":80", Handler: handler, ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Addr: ":80", Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
 	finished := make(chan error, 1)
 	go func() { finished <- server.ListenAndServe() }()
 	select {
@@ -120,15 +119,12 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		writer.WriteHeader(http.StatusOK)
 		return
 	}
-	authorization := request.Header.Get("Authorization")
-	expected := "Bearer " + gateway.bootstrap.Token
-	protocols := websocket.Subprotocols(request)
+	authorization, expected, protocols := request.Header.Get("Authorization"), "Bearer "+gateway.bootstrap.Token, websocket.Subprotocols(request)
 	if request.Method != http.MethodGet || request.URL.Path != nativeBrowserPath || request.URL.RawQuery != "" ||
 		request.Header.Get("Origin") != "" || len(request.Header.Values("Authorization")) != 1 ||
 		len(authorization) != len(expected) || subtle.ConstantTimeCompare([]byte(authorization), []byte(expected)) != 1 ||
 		len(request.Header.Values("X-Kabiro-Actor-UID")) != 1 || request.Header.Get("X-Kabiro-Actor-UID") != gateway.uid ||
-		len(request.Header.Values("X-Kabiro-Browser-Session")) != 1 ||
-		request.Header.Get("X-Kabiro-Browser-Session") != gateway.bootstrap.Scope.SessionID ||
+		len(request.Header.Values("X-Kabiro-Browser-Session")) != 1 || request.Header.Get("X-Kabiro-Browser-Session") != gateway.bootstrap.Scope.SessionID ||
 		len(protocols) != 1 || protocols[0] != nativeBrowserProtocol {
 		http.Error(writer, "native Browser scope is not admitted", http.StatusForbidden)
 		return
@@ -137,8 +133,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		http.Error(writer, "native Browser requires original owned cleanup", http.StatusConflict)
 		return
 	}
-	upgrader := websocket.Upgrader{Subprotocols: []string{nativeBrowserProtocol}}
-	connection, err := upgrader.Upgrade(writer, request, http.Header{"X-Kabiro-Actor-Uid": {gateway.uid}})
+	connection, err := (&websocket.Upgrader{Subprotocols: []string{nativeBrowserProtocol}}).Upgrade(writer, request, http.Header{"X-Kabiro-Actor-Uid": {gateway.uid}})
 	if err != nil {
 		gateway.connected.Store(false)
 		return
@@ -151,8 +146,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		return
 	}
 	worker := newNativeBrowserWorker(live, protocol.Assignment{
-		RuntimeAttemptID: gateway.bootstrap.AttemptID, Generation: gateway.bootstrap.Generation,
-		Channels: gateway.bootstrap.Apps,
+		RuntimeAttemptID: gateway.bootstrap.AttemptID, Generation: gateway.bootstrap.Generation, Channels: gateway.bootstrap.Apps,
 	}, gateway.bootstrap.Scope)
 	worker.observe = peer.observation
 	worker.startProxy = func(ctx context.Context) (func(), error) {
@@ -177,34 +171,31 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		}
 		return func() { stop(); proxy.close() }, nil
 	}
-	defer worker.close()
-	defer peer.close()
+	defer func() { _ = worker.close(); peer.close() }()
 	vnc := newVNCRelay(live, defaultVNCAddress, peer.send)
 	if strings.HasPrefix(gateway.bootstrap.Scope.AgentSessionID, "ses_preview_") {
 		vnc.onBeforeDial = worker.ensurePreviewDesktop
 	}
 	defer vnc.closeAll()
-	if peer.send(nativeBrowserFrame{Type: "browser-connected", ActorUID: gateway.uid,
-		SessionID: gateway.bootstrap.Scope.SessionID}) != nil {
+	if peer.send(nativeBrowserFrame{Type: "browser-connected", ActorUID: gateway.uid, SessionID: gateway.bootstrap.Scope.SessionID}) != nil {
 		return
 	}
 	stop := context.AfterFunc(live, func() { connection.Close() })
 	defer stop()
 	connection.SetReadLimit(nativeBrowserMaxFrame)
-	queue := make(chan protocol.Message, 8)
-	done := make(chan struct{})
+	queue, done := make(chan protocol.Message, 8), make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
 			select {
 			case <-live.Done():
 				return
-			case operation := <-queue:
+			case op := <-queue:
 				if live.Err() != nil {
 					return
 				}
-				response := worker.handle(live, operation)
-				if peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response}) != nil {
+				resp := worker.handle(live, op)
+				if peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &resp}) != nil {
 					cancel()
 					connection.Close()
 					return
@@ -214,10 +205,8 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 	}()
 	defer func() { cancel(); peer.close(); worker.cancel(); <-done }()
 	sendOpError := func(op *protocol.Message, msg string) {
-		response := protocol.Message{
-			Type: "operation-response", OperationID: op.OperationID, Action: op.Action, Error: msg,
-		}
-		_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response})
+		resp := protocol.Message{Type: "operation-response", OperationID: op.OperationID, Action: op.Action, Error: msg}
+		_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &resp})
 	}
 	seen := make(map[string]bool)
 	for {
@@ -229,46 +218,45 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		if kind != websocket.TextMessage || err != nil {
 			return
 		}
-		if frame.Type == "vnc-open" || frame.Type == "vnc-data" || frame.Type == "vnc-close" {
+		switch frame.Type {
+		case "vnc-open", "vnc-data", "vnc-close":
 			if vnc.dispatch(frame) != nil {
 				return
 			}
-			continue
-		}
-		if frame.Type != "operation-request" {
+		case "operation-request":
+			op := frame.Operation
+			if op == nil || !protocol.UUIDPattern.MatchString(op.OperationID) {
+				return
+			}
+			scope, scopeErr := decodeBrowserRuntimeRequest(*op, worker.assignment)
+			if scopeErr != nil || !sameBrowserScope(scope, gateway.bootstrap.Scope) {
+				sendOpError(op, "browser operation does not match its admitted execution scope")
+				continue
+			}
+			if op.Action == "browser-renew" {
+				resp := worker.handle(live, *op)
+				if peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &resp}) != nil {
+					return
+				}
+				continue
+			}
+			if op.Action == "browser-close" {
+				worker.cancel()
+			}
+			if seen[op.OperationID] || len(seen) >= 16384 {
+				sendOpError(op, "browser operation was already dispatched or its scope ended")
+				continue
+			}
+			seen[op.OperationID] = true
+			select {
+			case queue <- *op:
+			default:
+				sendOpError(op, "browser operation queue is full")
+			}
+		default:
 			if peer.receive(frame) != nil {
 				return
 			}
-			continue
-		}
-		operation := frame.Operation
-		if operation == nil || !protocol.UUIDPattern.MatchString(operation.OperationID) {
-			return
-		}
-		scope, scopeError := decodeBrowserRuntimeRequest(*operation, worker.assignment)
-		if scopeError != nil || !sameBrowserScope(scope, gateway.bootstrap.Scope) {
-			sendOpError(operation, "browser operation does not match its admitted execution scope")
-			continue
-		}
-		if operation.Action == "browser-renew" {
-			response := worker.handle(live, *operation)
-			if peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response}) != nil {
-				return
-			}
-			continue
-		}
-		if operation.Action == "browser-close" {
-			worker.cancel()
-		}
-		if seen[operation.OperationID] || len(seen) >= 16384 {
-			sendOpError(operation, "browser operation was already dispatched or its scope ended")
-			continue
-		}
-		seen[operation.OperationID] = true
-		select {
-		case queue <- *operation:
-		default:
-			sendOpError(operation, "browser operation queue is full")
 		}
 	}
 }
@@ -283,14 +271,11 @@ func serveNativeBrowserAppSocket(ctx context.Context, proxy *browserAppProxy) (f
 		os.Remove(browserSocketPath)
 		return nil, errors.New("native Browser App socket owner is unavailable")
 	}
-	server := &http.Server{Handler: proxy, ReadHeaderTimeout: 3 * time.Second,
-		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Handler: proxy, ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	var once sync.Once
-	stop := func() {
-		once.Do(func() { server.Close(); <-done; os.Remove(browserSocketPath) })
-	}
+	stop := func() { once.Do(func() { server.Close(); <-done; os.Remove(browserSocketPath) }) }
 	go func() { <-ctx.Done(); stop() }()
 	return stop, nil
 }

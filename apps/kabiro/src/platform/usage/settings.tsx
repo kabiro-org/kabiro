@@ -42,16 +42,20 @@ import {
 import { UsageDevelopersCard, UsageExportDialog, UsageProjectsCard } from "./settings-breakdowns";
 import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
 
-const samePolicy = (left: ExecutionPolicy, right: ExecutionPolicy) =>
-  left.spendingUSD === right.spendingUSD &&
-  left.defaultUserUSD === right.defaultUserUSD &&
-  left.sandboxes === right.sandboxes &&
-  left.cpuMilli === right.cpuMilli &&
-  left.memoryMiB === right.memoryMiB &&
-  left.computeTier === right.computeTier &&
-  left.overcommitPercent === right.overcommitPercent &&
-  left.egressHosts.length === right.egressHosts.length &&
-  left.egressHosts.every((host, index) => host === right.egressHosts[index]);
+const POLICY_SCALAR_KEYS = [
+  "spendingUSD",
+  "defaultUserUSD",
+  "sandboxes",
+  "cpuMilli",
+  "memoryMiB",
+  "computeTier",
+  "overcommitPercent",
+] as const;
+
+const samePolicy = (a: ExecutionPolicy, b: ExecutionPolicy) =>
+  POLICY_SCALAR_KEYS.every((k) => a[k] === b[k]) &&
+  a.egressHosts.length === b.egressHosts.length &&
+  a.egressHosts.every((host, i) => host === b.egressHosts[i]);
 
 const initialUsagePolicyFor = (
   value: UsageSettingsView,
@@ -81,38 +85,18 @@ function resolveUsageAuthority(
       tone: "readonly" as const,
       detail: t("settingsCore.usageAuthorityLoadingDetail"),
     };
-  if (!current.canEdit)
-    return {
-      label: t("settingsCore.usageAuthorityViewOnlyLabel"),
-      tone: "readonly" as const,
-      detail: t("settingsCore.usageAuthorityViewOnlyDetail"),
-    };
-  return {
-    label: t("settingsCore.usageAuthorityProjectLabel"),
-    tone: "project" as const,
-    detail: t("settingsCore.usageAuthorityProjectDetail"),
-  };
+  return current.canEdit
+    ? {
+        label: t("settingsCore.usageAuthorityProjectLabel"),
+        tone: "project" as const,
+        detail: t("settingsCore.usageAuthorityProjectDetail"),
+      }
+    : {
+        label: t("settingsCore.usageAuthorityViewOnlyLabel"),
+        tone: "readonly" as const,
+        detail: t("settingsCore.usageAuthorityViewOnlyDetail"),
+      };
 }
-
-const buildUsageScopeOptions = (
-  effectiveProjectID: string | undefined,
-  projectName: string | undefined,
-  systemManager: boolean | undefined,
-): SettingsScopeOption<"project" | "system">[] => [
-  ...(effectiveProjectID
-    ? [
-        {
-          id: "project" as const,
-          label: t("common.projectNamed", {
-            name: projectName ?? t("settingsCore.usageActiveProjectFallback"),
-          }),
-        },
-      ]
-    : []),
-  ...(systemManager || !effectiveProjectID
-    ? [{ id: "system" as const, label: t("common.brandName") }]
-    : []),
-];
 
 export function UsageSettings(props: {
   active?: boolean | undefined;
@@ -159,12 +143,7 @@ export function UsageSettings(props: {
   const [failedCommand, setFailedCommand] = createSignal<
     | {
         target: string | null;
-        command: {
-          commandID: string;
-          version: number;
-          policy: ExecutionPolicy;
-          timezone?: string;
-        };
+        command: { commandID: string; version: number; policy: ExecutionPolicy; timezone?: string };
       }
     | undefined
   >(undefined);
@@ -173,11 +152,11 @@ export function UsageSettings(props: {
     const baseline = initialUsagePolicyFor(value, target ?? undefined);
     syncedScope = target;
     setFailedCommand(undefined);
-    setDraft((state) => {
-      state.savedPolicy = structuredClone(baseline);
-      state.policy = structuredClone(baseline);
-      state.timezone = value.timezone;
-      state.syncKey += 1;
+    setDraft((s) => {
+      s.savedPolicy = structuredClone(baseline);
+      s.policy = structuredClone(baseline);
+      s.timezone = value.timezone;
+      s.syncKey += 1;
     });
   }
 
@@ -200,10 +179,10 @@ export function UsageSettings(props: {
   const error = () => saveState.error() || usage.error();
   const isDirty = createMemo(() => {
     const current = view();
-    if (!current?.canEdit) return false;
-    return (
-      !samePolicy(draft.policy, draft.savedPolicy) ||
-      (!activeProjectID() && draft.timezone !== current.timezone)
+    return Boolean(
+      current?.canEdit &&
+        (!samePolicy(draft.policy, draft.savedPolicy) ||
+          (!activeProjectID() && draft.timezone !== current.timezone)),
     );
   });
 
@@ -221,9 +200,9 @@ export function UsageSettings(props: {
   createChangeEffect(scope, () => {
     epoch++;
     setFailedCommand(undefined);
-    setDraft((state) => {
-      state.pricesOpen = false;
-      state.exportOpen = false;
+    setDraft((s) => {
+      s.pricesOpen = false;
+      s.exportOpen = false;
     });
     saveState.reset();
   });
@@ -291,22 +270,34 @@ export function UsageSettings(props: {
 
   const primaryScope = () =>
     view()?.scopes.find((s) => (scope() ? s.kind === "project" : s.kind === "installation"));
-  const scopeOptions = createMemo(() =>
-    buildUsageScopeOptions(effectiveProjectID(), effectiveProject()?.name, props.systemManager),
-  );
+  const scopeOptions = createMemo<SettingsScopeOption<"project" | "system">[]>(() => [
+    ...(effectiveProjectID()
+      ? [
+          {
+            id: "project" as const,
+            label: t("common.projectNamed", {
+              name: effectiveProject()?.name ?? t("settingsCore.usageActiveProjectFallback"),
+            }),
+          },
+        ]
+      : []),
+    ...(props.systemManager || !effectiveProjectID()
+      ? [{ id: "system" as const, label: t("common.brandName") }]
+      : []),
+  ]);
   const monthOptions = createMemo(() =>
     (view()?.availableMonths ?? []).map((month) => ({ value: month, label: month })),
   );
   const authority = () => resolveUsageAuthority(activeProjectID(), view());
   const disabled = () => !view()?.canEdit || saveState.busy();
   const setDialog = (key: "pricesOpen" | "exportOpen", open: boolean) =>
-    setDraft((state) => {
-      state[key] = open;
+    setDraft((s) => {
+      s[key] = open;
     });
   const patchPolicy = (patch: Partial<ExecutionPolicy>) => {
     setFailedCommand(undefined);
-    setDraft((state) => {
-      state.policy = { ...snapshot(state.policy), ...patch };
+    setDraft((s) => {
+      s.policy = { ...snapshot(s.policy), ...patch };
     });
   };
   const saveControls = () => ({
@@ -450,8 +441,8 @@ export function UsageSettings(props: {
               saveControls={saveControls()}
               onPatchPolicy={patchPolicy}
               onTimezoneChange={(next) =>
-                setDraft((state) => {
-                  state.timezone = next;
+                setDraft((s) => {
+                  s.timezone = next;
                 })
               }
             />
@@ -482,7 +473,7 @@ export function UsageSettings(props: {
 type ContractPriceRows = Awaited<ReturnType<typeof getContractPrices>>["rates"];
 type Tier = UsageRate["tiers"][number];
 
-const compareRateKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const compareKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const emptyTier = (above = 0): Tier => ({
   above,
   input: null,
@@ -491,19 +482,19 @@ const emptyTier = (above = 0): Tier => ({
   cacheWrite: null,
 });
 
-const buckets: ReadonlyArray<{
-  readonly key: "input" | "output" | "cacheRead" | "cacheWrite";
-  readonly labelKey: TranslationKey;
-}> = [
-  { key: "input", labelKey: "settingsCore.usageBucketInput" },
-  { key: "output", labelKey: "settingsCore.usageBucketOutput" },
-  { key: "cacheRead", labelKey: "settingsCore.usageBucketCacheRead" },
-  { key: "cacheWrite", labelKey: "settingsCore.usageBucketCacheWrite" },
+const BUCKETS: readonly (readonly [
+  "input" | "output" | "cacheRead" | "cacheWrite",
+  TranslationKey,
+])[] = [
+  ["input", "settingsCore.usageBucketInput"],
+  ["output", "settingsCore.usageBucketOutput"],
+  ["cacheRead", "settingsCore.usageBucketCacheRead"],
+  ["cacheWrite", "settingsCore.usageBucketCacheWrite"],
 ];
 
-const FIELD_GRID_CLASS =
+const FIELD_GRID =
   "usage-fields grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 mt-3 max-[760px]:grid-cols-[minmax(0,1fr)]";
-const FIELD_LABEL_CLASS = "grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]";
+const FIELD_LABEL = "grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]";
 
 function ContractPrices() {
   const [draft, setDraft] = createStore<{
@@ -518,25 +509,23 @@ function ContractPrices() {
     void getContractPrices({ data: [] })
       .then((value) => {
         if (!saveState.disposed())
-          setDraft((state) => {
-            state.rates = value.rates;
+          setDraft((s) => {
+            s.rates = value.rates;
           });
       })
       .catch(() => saveState.setError(t("settingsCore.usagePricesUnavailable")));
   });
 
   const current = () =>
-    draft.rates.find(
-      (row) => row.provider === draft.provider.trim() && row.model === draft.model.trim(),
-    );
+    draft.rates.find((r) => r.provider === draft.provider.trim() && r.model === draft.model.trim());
 
   function choose(providerID: string, modelID: string) {
     if (saveState.busy()) return;
-    setDraft((state) => {
-      state.provider = providerID;
-      state.model = modelID;
-      state.tiers = state.rates
-        .find((row) => row.provider === providerID && row.model === modelID)
+    setDraft((s) => {
+      s.provider = providerID;
+      s.model = modelID;
+      s.tiers = s.rates
+        .find((r) => r.provider === providerID && r.model === modelID)
         ?.rate?.tiers.map((tier) => ({ ...tier })) ?? [emptyTier()];
     });
     saveState.reset();
@@ -567,15 +556,11 @@ function ContractPrices() {
           ],
         });
         if (saveState.disposed()) return;
-        setDraft((state) => {
-          state.rates = [
-            ...state.rates.filter(
-              (row) => !(row.provider === saved.provider && row.model === saved.model),
-            ),
+        setDraft((s) => {
+          s.rates = [
+            ...s.rates.filter((r) => !(r.provider === saved.provider && r.model === saved.model)),
             saved,
-          ].sort(
-            (a, b) => compareRateKey(a.provider, b.provider) || compareRateKey(a.model, b.model),
-          );
+          ].sort((a, b) => compareKey(a.provider, b.provider) || compareKey(a.model, b.model));
         });
       },
       {
@@ -584,8 +569,6 @@ function ContractPrices() {
       },
     );
   }
-
-  const locked = saveState.busy;
 
   return (
     <div class="usage-contract-prices">
@@ -599,7 +582,7 @@ function ContractPrices() {
               <button
                 type="button"
                 class="quiet-button"
-                disabled={locked()}
+                disabled={saveState.busy()}
                 onClick={() => choose(row.provider, row.model)}
               >
                 {row.provider} / {row.model}
@@ -611,29 +594,29 @@ function ContractPrices() {
       </Show>
       <form
         class="grid grid-cols-[minmax(0,1fr)] min-w-0 gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
+        onSubmit={(e) => {
+          e.preventDefault();
           void save();
         }}
       >
-        <fieldset class="m-0 p-0 border-0 min-w-0" disabled={locked()}>
+        <fieldset class="m-0 p-0 border-0 min-w-0" disabled={saveState.busy()}>
           <legend class="text-sm font-medium mb-2">
             {t("settingsCore.usageExactProviderModel")}
           </legend>
-          <div class={FIELD_GRID_CLASS}>
-            <label class={FIELD_LABEL_CLASS}>
+          <div class={FIELD_GRID}>
+            <label class={FIELD_LABEL}>
               {t("settingsCore.modelsProviderLabel")}
               <Input value={draft.provider} onValueChange={(next) => choose(next, draft.model)} />
             </label>
-            <label class={FIELD_LABEL_CLASS}>
+            <label class={FIELD_LABEL}>
               {t("common.model")}
               <Input value={draft.model} onValueChange={(next) => choose(draft.provider, next)} />
             </label>
           </div>
           <For each={draft.tiers}>
             {(tier, index) => (
-              <div class={FIELD_GRID_CLASS}>
-                <label class={FIELD_LABEL_CLASS}>
+              <div class={FIELD_GRID}>
+                <label class={FIELD_LABEL}>
                   {index() === 0
                     ? t("settingsCore.usageBaseContext")
                     : t("settingsCore.usageAboveContextTokens")}
@@ -644,27 +627,27 @@ function ContractPrices() {
                     value={String(tier.above)}
                     disabled={index() === 0}
                     onValueChange={(next) =>
-                      setDraft((state) => {
-                        const item = state.tiers[index()];
+                      setDraft((s) => {
+                        const item = s.tiers[index()];
                         if (item) item.above = Number(next);
                       })
                     }
                   />
                 </label>
-                <For each={buckets}>
-                  {(bucket) => (
-                    <label class={FIELD_LABEL_CLASS}>
-                      {t(bucket.labelKey)}
+                <For each={BUCKETS}>
+                  {([key, labelKey]) => (
+                    <label class={FIELD_LABEL}>
+                      {t(labelKey)}
                       <Input
                         type="number"
                         min="0"
                         step="any"
                         placeholder={t("common.unknown")}
-                        value={tier[bucket.key] == null ? "" : String(tier[bucket.key])}
+                        value={tier[key] == null ? "" : String(tier[key])}
                         onValueChange={(value) =>
-                          setDraft((state) => {
-                            const item = state.tiers[index()];
-                            if (item) item[bucket.key] = value === "" ? null : Number(value);
+                          setDraft((s) => {
+                            const item = s.tiers[index()];
+                            if (item) item[key] = value === "" ? null : Number(value);
                           })
                         }
                       />
@@ -676,8 +659,8 @@ function ContractPrices() {
                     type="button"
                     class="quiet-button justify-self-start"
                     onClick={() =>
-                      setDraft((state) => {
-                        state.tiers = state.tiers.filter((_, i) => i !== index());
+                      setDraft((s) => {
+                        s.tiers = s.tiers.filter((_, i) => i !== index());
                       })
                     }
                   >
@@ -692,8 +675,8 @@ function ContractPrices() {
             class="quiet-button justify-self-start"
             disabled={draft.tiers.length >= 8}
             onClick={() =>
-              setDraft((state) => {
-                state.tiers.push(emptyTier((state.tiers.at(-1)?.above ?? 0) + 200000));
+              setDraft((s) => {
+                s.tiers.push(emptyTier((s.tiers.at(-1)?.above ?? 0) + 200000));
               })
             }
           >

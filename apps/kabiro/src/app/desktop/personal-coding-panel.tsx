@@ -118,7 +118,14 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const space = (): PersonalCodingSpace => props.space ?? "ide";
   const focus = () => studio.activeStudioFocus();
 
-  const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
+  const scopePair = createMemo(() => `${effectiveWorkspaceID() ?? ""}:${space()}`);
+  const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(() => {
+    scopePair();
+    const pending = untrack(() => props.pendingSessionAction);
+    return pending?.space === untrack(space) && pending.kind === "select"
+      ? pending.sessionId
+      : undefined;
+  });
   const [mode, setMode] = createSignal<CodingComposerMode>("build");
   const [draftsByScope, setDraftsByScope] = createSignal<Record<string, string>>({});
   const draftScopeKey = () => `${effectiveWorkspaceID() ?? "none"}:${space()}`;
@@ -126,16 +133,31 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const setDraft = (value: string) =>
     setDraftsByScope((previous) => ({ ...previous, [draftScopeKey()]: value }));
   const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
-  const [queueDrainPaused, setQueueDrainPaused] = createSignal(false);
+  const [queueDrainPaused, setQueueDrainPaused] = createSignal(() => {
+    scopePair();
+    return false;
+  });
   const [freshScopeKey, setFreshScopeKey] = createSignal<string | null>(null);
-  const [actionError, setActionError] = createSignal("");
-  const [diffOpen, setDiffOpen] = createSignal(false);
-  const [activeDiff, setActiveDiff] = createSignal<{ path: string; diff: string } | null>(null);
+  const [actionError, setActionError] = createSignal(() => {
+    scopePair();
+    return "";
+  });
+  const [diffOpen, setDiffOpen] = createSignal(() => {
+    scopePair();
+    return false;
+  });
+  const [activeDiff, setActiveDiff] = createSignal<{ path: string; diff: string } | null>(() => {
+    scopePair();
+    return null;
+  });
   const [diffLoading, setDiffLoading] = createSignal(false);
   const [shippedResult, setShippedResult] = createSignal<{
     ticketId: string;
     branch: string;
-  } | null>(null);
+  } | null>(() => {
+    scopePair();
+    return null;
+  });
 
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let textareaRef: HTMLTextAreaElement | undefined;
@@ -145,25 +167,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     const sessionId = selectedSessionId();
     return { space: space(), ...(sessionId ? { sessionId } : {}) };
   };
-
-  createChangeEffect(projectID, () => {
-    autoWakeCount = 0;
-  });
-
-  createChangeEffect(
-    () => [effectiveWorkspaceID(), space()] as const,
-    ([, nextSpace]) => {
-      const pending = untrack(() => props.pendingSessionAction);
-      setSelectedSessionId(
-        pending?.space === nextSpace && pending.kind === "select" ? pending.sessionId : undefined,
-      );
-      setDiffOpen(false);
-      setActiveDiff(null);
-      setShippedResult(null);
-      setActionError("");
-      setQueueDrainPaused(false);
-    },
-  );
 
   const currentScopeKey = createMemo(() => {
     const workspaceID = effectiveWorkspaceID();
@@ -456,39 +459,48 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     () => {
       const wsID = effectiveWorkspaceID();
       const current = view();
-      return wsID && current && !current.available && current.workspaceState === "stopped"
-        ? wsID
-        : undefined;
+      const stoppedWsID =
+        wsID && current && !current.available && current.workspaceState === "stopped"
+          ? wsID
+          : undefined;
+      return [projectID(), stoppedWsID] as const;
     },
-    (wsID) => {
-      if (!wsID || autoWakeCount >= 2) return;
+    ([nextProjectID, wsID], prev) => {
+      if (!prev || prev[0] !== nextProjectID) autoWakeCount = 0;
+      if (!wsID || autoWakeCount >= 2 || (prev && prev[1] === wsID && prev[0] === nextProjectID))
+        return;
       autoWakeCount += 1;
       studio.wakePersonalWorkspace();
     },
   );
 
   createChangeEffect(
-    () => [props.pendingSessionAction, effectiveWorkspaceID(), space()] as const,
-    ([action, workspaceID, currentSpace]) => {
-      if (!action || !workspaceID || action.space !== currentSpace) return;
-      props.onConsumeSessionAction?.();
-      if (action.kind === "new") {
-        void newSession();
-      } else {
-        setSelectedSessionId(action.sessionId);
-        setActionError("");
-        setQueueDrainPaused(false);
-        void viewQuery.reload();
+    () =>
+      [
+        props.pendingSessionAction,
+        effectiveWorkspaceID(),
+        space(),
+        studio.studioQueuedPrompt(),
+      ] as const,
+    ([action, workspaceID, currentSpace, incoming]) => {
+      if (action && workspaceID && action.space === currentSpace) {
+        props.onConsumeSessionAction?.();
+        if (action.kind === "new") {
+          void newSession();
+        } else {
+          setSelectedSessionId(action.sessionId);
+          setActionError("");
+          setQueueDrainPaused(false);
+          void viewQuery.reload();
+        }
+      }
+      if (incoming) {
+        studio.setStudioQueuedPrompt(undefined);
+        setMode(incoming.mode);
+        void dispatchOrQueue(incoming);
       }
     },
   );
-
-  createChangeEffect(studio.studioQueuedPrompt, (incoming) => {
-    if (!incoming) return;
-    studio.setStudioQueuedPrompt(undefined);
-    setMode(incoming.mode);
-    void dispatchOrQueue(incoming);
-  });
 
   bindComposerRequestSync({
     request: composerRequests.composerRequest,

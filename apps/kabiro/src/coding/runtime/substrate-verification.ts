@@ -20,7 +20,6 @@ import {
 } from "./substrate-provisioning";
 
 type Database = ReturnType<typeof createDatabase>;
-
 type VerificationIntent = {
   configuration: SubstrateWorkspaceConfiguration;
   revision: string;
@@ -32,20 +31,6 @@ type VerificationIntent = {
   templateSHA256: string;
   environment: { version: number; secretKey: string | null };
 };
-
-async function hasRetryablePredecessor(
-  sql: Database["client"],
-  verificationID: string,
-  previousAttemptID: string,
-) {
-  const [row] = await sql`
-    SELECT v.id FROM kabiro.verification v
-    JOIN kabiro.runtime_attempt a ON a.id=${previousAttemptID}
-    WHERE v.id=${verificationID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
-      AND a.verification_id=v.id AND a.state='stopped'
-      AND v.meta->>'retryablePredecessorAttemptId'=${previousAttemptID}`;
-  return Boolean(row);
-}
 
 export function createSubstrateVerification(
   database: Database,
@@ -83,13 +68,11 @@ export function createSubstrateVerification(
     bindExtra: (row) => ({ verificationID: row.ownerId, environment: row.intent.environment }),
   });
 
-  const saved = (verificationID: string, attemptID: string) =>
-    runtime.loadByWhere(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.verificationId, verificationID),
-        eq(runtimeAttempt.isolatedKind, "verification"),
-      ),
+  const verificationIdentity = (verificationID: string, attemptID: string) =>
+    and(
+      eq(runtimeAttempt.id, attemptID),
+      eq(runtimeAttempt.verificationId, verificationID),
+      eq(runtimeAttempt.isolatedKind, "verification"),
     );
 
   return {
@@ -108,8 +91,14 @@ export function createSubstrateVerification(
           kind: "verification",
           editor: runtime.editor,
           owner: runtime.owner,
-          isReplaceable: (prev) =>
-            hasRetryablePredecessor(database.client, verificationID, prev.attemptID),
+          isReplaceable: async (prev) => {
+            const [hit] = await database.client`
+              SELECT v.id FROM kabiro.verification v JOIN kabiro.runtime_attempt a ON a.id=${prev.attemptID}
+              WHERE v.id=${verificationID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
+                AND a.verification_id=v.id AND a.state='stopped'
+                AND v.meta->>'retryablePredecessorAttemptId'=${prev.attemptID}`;
+            return Boolean(hit);
+          },
           applyTier: () => true,
           authorizeIn: (tx, attemptID) =>
             substrateVerificationAuthorityIn(
@@ -149,13 +138,8 @@ export function createSubstrateVerification(
               },
             };
           },
-          identity: (attemptID) =>
-            and(
-              eq(runtimeAttempt.id, attemptID),
-              eq(runtimeAttempt.verificationId, verificationID),
-              eq(runtimeAttempt.isolatedKind, "verification"),
-            ),
-          read: (attemptID) => saved(verificationID, attemptID),
+          identity: (attemptID) => verificationIdentity(verificationID, attemptID),
+          read: (attemptID) => runtime.loadByWhere(verificationIdentity(verificationID, attemptID)),
         }),
       );
       return runtime.execution(row).start(userID);

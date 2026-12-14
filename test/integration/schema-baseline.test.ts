@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { eq, is, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import postgres from "postgres";
@@ -8,15 +7,24 @@ import { baselineDigest, readMigration, shippedMigrations } from "#db/migrations
 import * as schema from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
-import { uid, withEnv } from "../fixtures/integration-helpers";
+import {
+  approveTicketRequirement,
+  type SqlExecutor,
+  seedProjectGraph,
+  seedRequirement,
+  seedTicket,
+  seedUser,
+  sha,
+  spawnText,
+  uid,
+  withEnv,
+} from "../fixtures/integration-helpers";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 
 let sharedServer: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
-
 beforeAll(async () => {
   sharedServer = await ownedPostgresServer();
 }, 60_000);
-
 afterAll(async () => {
   const server = sharedServer;
   sharedServer = undefined;
@@ -50,32 +58,122 @@ async function withOwnedClient<T>(
   }
 }
 
+const initialize = async (url: string) => {
+  const {
+    stdout,
+    stderr,
+    exitCode: status,
+  } = await spawnText([process.execPath, "--no-env-file", "packages/db/src/migrate.ts"], {
+    env: { ...verificationEnvironment(process.env), DATABASE_URL: url },
+  });
+  return { status, stderr, stdout };
+};
+
+async function dump(container: string, database: string) {
+  const { stdout, stderr, exitCode } = await spawnText([
+    "docker",
+    "exec",
+    container,
+    "pg_dump",
+    "-U",
+    "kabiro",
+    "-d",
+    database,
+    "--schema-only",
+    "--schema=auth",
+    "--schema=kabiro",
+    "--no-owner",
+    "--no-acl",
+  ]);
+  if (exitCode !== 0) throw new Error(`Owned schema dump failed: ${stderr}`);
+  return stdout
+    .split("\n")
+    .filter((l) => !l.startsWith("--") && !l.startsWith("\\") && !l.startsWith("SET "))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function fingerprint() {
+  const file = (await shippedMigrations())[0];
+  if (!file) throw new Error("Missing native baseline");
+  return baselineDigest(await readMigration(file));
+}
+
+const insertAttempt = (
+  tx: SqlExecutor,
+  id: string,
+  projectId: string,
+  workspaceId: string,
+  userId: string,
+  opts: {
+    changeId?: string | null;
+    generation?: number;
+    revision?: string;
+    state?: string;
+    hashChar?: string;
+    withActor?: boolean;
+  } = {},
+) => {
+  const hash = (opts.hashChar ?? "a").repeat(64);
+  const rev = opts.revision ?? sha("9");
+  const gen = opts.generation ?? 1;
+  const state = opts.state ?? "create-intended";
+  return opts.withActor
+    ? tx`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta)
+        VALUES(${id},${projectId},${opts.changeId ?? null},${workspaceId},${gen},${rev},${state},${userId},${`fa-${id.replaceAll("-", "")}`},
+          jsonb_build_object('parentConnectorTokenHash',${hash}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${id.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb))`
+    : tx`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,meta)
+        VALUES(${id},${projectId},${opts.changeId ?? null},${workspaceId},${gen},${rev},${state},${userId},
+          jsonb_build_object('parentConnectorTokenHash',${hash}::text,'createIntendedAt',now()::text))`;
+};
+
+const insertChange = (
+  tx: SqlExecutor,
+  id: string,
+  projectId: string,
+  ticketId: string,
+  revId: string,
+  branch: string,
+  baseSha: string,
+  userId: string,
+) =>
+  tx`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+    VALUES(${id},${projectId},${ticketId},${revId},${branch},${baseSha},'starting',${userId})`;
+
+async function expectSavepointRejected(
+  tx: postgres.TransactionSql,
+  op: (sp: postgres.TransactionSql) => Promise<unknown>,
+  code: string,
+  message: string,
+) {
+  try {
+    await tx.savepoint(op);
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === code) return;
+    throw cause;
+  }
+  throw new Error(message);
+}
+
 test(
   "Runtime Attempt ownership keeps all thirty-two surviving NULL/value combinations equivalent",
   () =>
     withOwnedClient(async ({ client }) => {
       let accepted = 0;
-      // Copy the installed checks without foreign keys or lifecycle triggers so every
-      // ownership shape reaches PostgreSQL's real CHECK evaluator independently.
-      await client.unsafe(`CREATE TEMP TABLE runtime_attempt_owner_cases
-      (LIKE kabiro.runtime_attempt INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`);
+      await client.unsafe(
+        "CREATE TEMP TABLE runtime_attempt_owner_cases (LIKE kabiro.runtime_attempt INCLUDING DEFAULTS INCLUDING CONSTRAINTS)",
+      );
       const checks = await client<{ name: string }[]>`
-      SELECT conname AS name FROM pg_constraint
-      WHERE conrelid='kabiro.runtime_attempt'::regclass AND contype='c'
-        AND conname IN ('runtime_attempt_native_owner','runtime_attempt_owner_shape_check',
-          'runtime_attempt_verification_shape_check') ORDER BY conname`;
+      SELECT conname AS name FROM pg_constraint WHERE conrelid='kabiro.runtime_attempt'::regclass AND contype='c'
+        AND conname IN ('runtime_attempt_native_owner','runtime_attempt_owner_shape_check','runtime_attempt_verification_shape_check') ORDER BY conname`;
       expect([...checks]).toEqual([{ name: "runtime_attempt_native_owner" }]);
+      const meta = () =>
+        client`jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text)`;
       await expect(
-        client`INSERT INTO runtime_attempt_owner_cases
-        (id,project_id,workspace_id,change_id,isolated_kind,verification_id,generation,revision,
-          state,created_by,meta)
-        VALUES(${uid()},${uid()},NULL,NULL,'prebuild',
-          NULL,1,${"a".repeat(40)},'create-intended',${uid()},
-          jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`,
-      ).rejects.toMatchObject({
-        code: "23514",
-        constraint_name: "runtime_attempt_native_owner",
-      });
+        client`INSERT INTO runtime_attempt_owner_cases(id,project_id,workspace_id,change_id,isolated_kind,verification_id,generation,revision,state,created_by,meta)
+        VALUES(${uid()},${uid()},NULL,NULL,'prebuild',NULL,1,${sha("a")},'create-intended',${uid()},${meta()})`,
+      ).rejects.toMatchObject({ code: "23514", constraint_name: "runtime_attempt_native_owner" });
       for (const workspace of [null, uid()])
         for (const change of [null, uid()])
           for (const kind of [null, "verification", "staging", "publication"])
@@ -88,22 +186,18 @@ test(
                       (kind === "verification"
                         ? verification !== null && isolatedOwner === null
                         : kind !== null && verification === null && isolatedOwner !== null);
-                const insert = async () => {
-                  await client`INSERT INTO runtime_attempt_owner_cases
-                  (id,project_id,workspace_id,change_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,
-                    state,created_by,meta)
-                  VALUES(${uid()},${uid()},${workspace},${change},${kind},
-                    ${isolatedOwner},${verification},1,${"a".repeat(40)},'create-intended',${uid()},
-                    jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
-                };
+                const ins = () =>
+                  client`INSERT INTO runtime_attempt_owner_cases(id,project_id,workspace_id,change_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,meta)
+                  VALUES(${uid()},${uid()},${workspace},${change},${kind},${isolatedOwner},${verification},1,${sha("a")},'create-intended',${uid()},${meta()})`;
                 if (allowed) {
-                  await insert();
+                  await ins();
                   accepted++;
-                } else
-                  await expect(insert()).rejects.toMatchObject({
+                } else {
+                  await expect(ins()).rejects.toMatchObject({
                     code: "23514",
                     constraint_name: "runtime_attempt_native_owner",
                   });
+                }
               }
       expect(accepted).toBe(5);
       expect(await client`SELECT id FROM runtime_attempt_owner_cases`).toHaveLength(5);
@@ -116,14 +210,14 @@ test("typed and native queries share commit, rollback and nested savepoints on t
     async ({ client }) => {
       const id = uid();
       await expect(
-        client.begin(async (transaction) => {
-          const db = drizzleTransaction(transaction);
+        client.begin(async (tx) => {
+          const db = drizzleTransaction(tx);
           await db.insert(schema.authUser).values({
             id,
             name: "Typed transaction",
             email: `typed-${id}@baseline.test`,
           });
-          expect([...(await transaction`SELECT name FROM auth."user" WHERE id=${id}`)]).toEqual([
+          expect([...(await tx`SELECT name FROM auth."user" WHERE id=${id}`)]).toEqual([
             { name: "Typed transaction" },
           ]);
           await expect(
@@ -142,14 +236,14 @@ test("typed and native queries share commit, rollback and nested savepoints on t
         }),
       ).rejects.toThrow("Owned outer rollback");
       expect(await client`SELECT id FROM auth."user" WHERE id=${id}`).toHaveLength(0);
-      await client.begin(async (transaction) => {
-        const db = drizzleTransaction(transaction);
+      await client.begin(async (tx) => {
+        const db = drizzleTransaction(tx);
         await db.insert(schema.authUser).values({
           id,
           name: "Committed transaction",
           email: `typed-${id}@baseline.test`,
         });
-        await transaction`UPDATE auth."user" SET name='Native update' WHERE id=${id}`;
+        await tx`UPDATE auth."user" SET name='Native update' WHERE id=${id}`;
         expect(
           await db
             .select({ name: schema.authUser.name })
@@ -198,112 +292,46 @@ test("reserved connection queries retain the owning connection and manual rollba
     }
   }));
 
-async function initialize(url: string) {
-  const child = Bun.spawn([process.execPath, "--no-env-file", "packages/db/src/migrate.ts"], {
-    env: { ...verificationEnvironment(process.env), DATABASE_URL: url },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [status, stderr, stdout] = await Promise.all([
-    child.exited,
-    new Response(child.stderr).text(),
-    new Response(child.stdout).text(),
-  ]);
-  return { status, stderr, stdout };
-}
-
-async function dump(container: string, database: string) {
-  const child = Bun.spawn(
-    [
-      "docker",
-      "exec",
-      container,
-      "pg_dump",
-      "-U",
-      "kabiro",
-      "-d",
-      database,
-      "--schema-only",
-      "--schema=auth",
-      "--schema=kabiro",
-      "--no-owner",
-      "--no-acl",
-    ],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const [output, error, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (status !== 0) throw new Error(`Owned schema dump failed: ${error}`);
-  return output
-    .split("\n")
-    .filter((line) => !line.startsWith("--") && !line.startsWith("\\") && !line.startsWith("SET "))
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-async function fingerprint() {
-  const file = (await shippedMigrations())[0];
-  if (!file) throw new Error("Missing native baseline");
-  return baselineDigest(await readMigration(file));
-}
-
 test(
   "fresh concurrent initialization and repeated startup preserve the native schema, Source and approvals",
   () =>
     withOwnedClient(
-      async ({ client: sql, url, container, name }) => {
-        const actorID = uid(),
-          projectID = uid();
-        const workspaceID = uid(),
-          actorUID = uid();
-        const ticketID = uid(),
-          revisionID = uid();
+      async ({ client: db, url, container, name }) => {
+        const [workspaceID, actorUID] = [uid(), uid()];
         const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
-        const installs = await Promise.all([initialize(url), initialize(url)]);
-        for (const install of installs)
+        for (const install of await Promise.all([initialize(url), initialize(url)]))
           expect(install).toEqual({ status: 0, stderr: "", stdout: "" });
         const originalSchema = await dump(container, name);
-        expect([...(await sql`SELECT version,source_digest FROM kabiro.schema_migration`)]).toEqual(
-          [{ version: 1, source_digest: await fingerprint() }],
-        );
-        expect(await sql`SELECT pubname FROM pg_publication`).toHaveLength(0);
+        expect([...(await db`SELECT version,source_digest FROM kabiro.schema_migration`)]).toEqual([
+          { version: 1, source_digest: await fingerprint() },
+        ]);
+        expect(await db`SELECT pubname FROM pg_publication`).toHaveLength(0);
+
         const modeledColumns: string[] = [];
         const modeledForeignKeys: string[] = [];
         for (const table of Object.values(schema)) {
           if (!is(table, PgTable)) continue;
-          const config = getTableConfig(table);
-          modeledColumns.push(
-            ...config.columns.map((column) => `${config.schema}.${config.name}.${column.name}`),
-          );
-          for (const key of config.foreignKeys) {
-            const reference = key.reference();
-            const target = getTableConfig(reference.foreignTable);
+          const cfg = getTableConfig(table);
+          modeledColumns.push(...cfg.columns.map((c) => `${cfg.schema}.${cfg.name}.${c.name}`));
+          for (const key of cfg.foreignKeys) {
+            const ref = key.reference();
+            const target = getTableConfig(ref.foreignTable);
             modeledForeignKeys.push(
-              `${config.schema}.${config.name}.${key.getName()}:${reference.columns
-                .map((column) => column.name)
-                .join(",")}=>${target.schema}.${target.name}:${reference.foreignColumns
-                .map((column) => column.name)
-                .join(",")}`,
+              `${cfg.schema}.${cfg.name}.${key.getName()}:${ref.columns.map((c) => c.name).join(",")}=>${target.schema}.${target.name}:${ref.foreignColumns.map((c) => c.name).join(",")}`,
             );
           }
-          await sql.unsafe(
-            `SELECT ${config.columns.map((column) => `"${column.name}"`).join(",")} FROM "${config.schema}"."${config.name}" LIMIT 0`,
+          await db.unsafe(
+            `SELECT ${cfg.columns.map((c) => `"${c.name}"`).join(",")} FROM "${cfg.schema}"."${cfg.name}" LIMIT 0`,
           );
         }
-        const catalogColumns = await sql<{ schema: string; table: string; name: string }[]>`
-      SELECT n.nspname AS schema,c.relname AS "table",a.attname AS name
-      FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
-      JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname IN ('auth','kabiro') AND c.relkind='r'
-        AND a.attnum>0 AND NOT a.attisdropped`;
+        const catalogColumns = await db<{ schema: string; table: string; name: string }[]>`
+        SELECT n.nspname AS schema,c.relname AS "table",a.attname AS name FROM pg_attribute a
+        JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname IN ('auth','kabiro') AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped`;
         expect(modeledColumns.sort()).toEqual(
-          catalogColumns.map((column) => `${column.schema}.${column.table}.${column.name}`).sort(),
+          catalogColumns.map((c) => `${c.schema}.${c.table}.${c.name}`).sort(),
         );
-        const catalogForeignKeys = await sql<
+        const catalogFKs = await db<
           {
             schema: string;
             table: string;
@@ -313,54 +341,50 @@ test(
             targetTable: string;
             targetColumns: string[];
           }[]
-        >`
-      SELECT n.nspname AS schema,t.relname AS "table",c.conname AS name,
-        ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY k(id,ordinal)
-          JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.id ORDER BY k.ordinal) AS columns,
-        rn.nspname AS "targetSchema",rt.relname AS "targetTable",
-        ARRAY(SELECT a.attname FROM unnest(c.confkey) WITH ORDINALITY k(id,ordinal)
-          JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.id ORDER BY k.ordinal) AS "targetColumns"
-      FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid
-      JOIN pg_namespace n ON n.oid=t.relnamespace
-      JOIN pg_class rt ON rt.oid=c.confrelid JOIN pg_namespace rn ON rn.oid=rt.relnamespace
-      WHERE n.nspname IN ('auth','kabiro') AND c.contype='f'`;
+        >`SELECT n.nspname AS schema,t.relname AS "table",c.conname AS name,
+          ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY k(id,ordinal) JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.id ORDER BY k.ordinal) AS columns,
+          rn.nspname AS "targetSchema",rt.relname AS "targetTable",
+          ARRAY(SELECT a.attname FROM unnest(c.confkey) WITH ORDINALITY k(id,ordinal) JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.id ORDER BY k.ordinal) AS "targetColumns"
+        FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+        JOIN pg_class rt ON rt.oid=c.confrelid JOIN pg_namespace rn ON rn.oid=rt.relnamespace
+        WHERE n.nspname IN ('auth','kabiro') AND c.contype='f'`;
         expect(modeledForeignKeys.sort()).toEqual(
-          catalogForeignKeys
+          catalogFKs
             .map(
-              (key) =>
-                `${key.schema}.${key.table}.${key.name}:${key.columns.join(",")}=>${key.targetSchema}.${key.targetTable}:${key.targetColumns.join(",")}`,
+              (k) =>
+                `${k.schema}.${k.table}.${k.name}:${k.columns.join(",")}=>${k.targetSchema}.${k.targetTable}:${k.targetColumns.join(",")}`,
             )
             .sort(),
         );
         expect(
-          await sql`SELECT key FROM kabiro.installation_setting WHERE key='maintenance'`,
+          await db`SELECT key FROM kabiro.installation_setting WHERE key='maintenance'`,
         ).toHaveLength(1);
         expect(
-          await sql`SELECT table_name FROM information_schema.columns
-      WHERE table_schema='kabiro' AND table_name IN ('runtime_attempt','development_workspace')
-      AND column_name='substrate'`,
+          await db`SELECT table_name FROM information_schema.columns WHERE table_schema='kabiro' AND table_name IN ('runtime_attempt','development_workspace') AND column_name='substrate'`,
         ).toHaveLength(0);
         expect(
-          await sql`SELECT key FROM kabiro.installation_setting WHERE key='attachment_storage'`,
+          await db`SELECT key FROM kabiro.installation_setting WHERE key='attachment_storage'`,
         ).toHaveLength(1);
 
-        await sql.begin(async (tx) => {
-          await tx`INSERT INTO auth."user"(id,name,email)
-        VALUES(${actorID},'Owned native baseline',${`${actorID}@baseline.test`})`;
-          await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},${`baseline-${projectID}`},'Owned native baseline',
-          'https://example.invalid/baseline.git','main','.kabiro/actor-template.json',${actorID})`;
+        await db.begin(async (tx) => {
+          const {
+            userId: actorID,
+            projectId: projectID,
+            ticketId,
+          } = await seedProjectGraph(tx, {
+            userName: "Owned native baseline",
+            projectName: "Owned native baseline",
+            repositoryUrl: "https://example.invalid/baseline.git",
+            membership: false,
+            ticket: { title: "Approved saved requirement" },
+          });
           const now = new Date().toISOString();
+          const tasks =
+            "configuration development-secrets preview-secrets protection hook wiki main-preview".split(
+              " ",
+            );
           const readiness = Object.fromEntries(
-            [
-              "configuration",
-              "development-secrets",
-              "preview-secrets",
-              "protection",
-              "hook",
-              "wiki",
-              "main-preview",
-            ].map((task) => [
+            tasks.map((task) => [
               task,
               {
                 id: uid(),
@@ -377,42 +401,35 @@ test(
           );
           await tx`UPDATE kabiro.project SET setup_readiness = ${tx.json(readiness)} WHERE id=${projectID}`;
           await tx`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
-        VALUES(${workspaceID},${projectID},'personal',${actorID},'main',${"a".repeat(40)},${actorID})`;
-          await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-        created_by,atespace,actor_uid,meta,provision_intent)
-        VALUES(${attemptID},${projectID},${workspaceID},1,${"a".repeat(40)},'create-intended',
-          ${actorID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object(
-            'parentConnectorTokenHash',${"b".repeat(64)}::text,
-            'createIntendedAt',now()::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-            'bindingIntent','{}'::jsonb
-          ),'{}'::jsonb)`;
-          await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-          await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
-        VALUES(${ticketID},${projectID},'Approved saved requirement',${actorID})`;
-          const content = '{"summary":"Keep this approval pinned"}';
-          await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-        VALUES(${revisionID},${ticketID},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${actorID})`;
-          await tx`UPDATE kabiro.ticket
-        SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${actorID},requirement_approved_at=now()
-        WHERE id=${ticketID}`;
+          VALUES(${workspaceID},${projectID},'personal',${actorID},'main',${sha("a")},${actorID})`;
+          await insertAttempt(tx, attemptID, projectID, workspaceID, actorID, {
+            revision: sha("a"),
+            hashChar: "b",
+            withActor: true,
+          });
+          await tx`UPDATE kabiro.runtime_attempt SET actor_uid=${actorUID},provision_intent='{}'::jsonb,state='ready' WHERE id=${attemptID}`;
+          await approveTicketRequirement(
+            tx,
+            ticketId ?? "",
+            actorID,
+            '{"summary":"Keep this approval pinned"}',
+          );
         });
-        const records = () => sql`SELECT 'account' AS kind,to_jsonb(a) AS value FROM auth."user" a
-      UNION ALL SELECT 'project',to_jsonb(p) FROM kabiro.project p
-      UNION ALL SELECT 'workspace',to_jsonb(w) FROM kabiro.development_workspace w
-      UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a
-      UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.ticket_revision r WHERE r.kind='requirement'
-      UNION ALL SELECT 'ticket',to_jsonb(t) FROM kabiro.ticket t
-      UNION ALL SELECT 'attachment-storage',to_jsonb(s) FROM kabiro.installation_setting s WHERE s.key='attachment_storage'
-      ORDER BY kind`;
+        const records = () => db`SELECT 'account' AS kind,to_jsonb(a) AS value FROM auth."user" a
+        UNION ALL SELECT 'project',to_jsonb(p) FROM kabiro.project p
+        UNION ALL SELECT 'workspace',to_jsonb(w) FROM kabiro.development_workspace w
+        UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a
+        UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.ticket_revision r WHERE r.kind='requirement'
+        UNION ALL SELECT 'ticket',to_jsonb(t) FROM kabiro.ticket t
+        UNION ALL SELECT 'attachment-storage',to_jsonb(s) FROM kabiro.installation_setting s WHERE s.key='attachment_storage'
+        ORDER BY kind`;
         const retained = await records();
         for (let run = 0; run < 2; run++) {
           expect(await initialize(url)).toEqual({ status: 0, stderr: "", stdout: "" });
           expect(await dump(container, name)).toBe(originalSchema);
           expect(await records()).toEqual(retained);
           expect([
-            ...(await sql`SELECT version,source_digest FROM kabiro.schema_migration`),
+            ...(await db`SELECT version,source_digest FROM kabiro.schema_migration`),
           ]).toEqual([{ version: 1, source_digest: await fingerprint() }]);
         }
       },
@@ -430,63 +447,46 @@ test.each([
   "invalid baseline state (%s) refuses startup without modifying retained data",
   (state) =>
     withOwnedClient(
-      async ({ client: sql, url, container, name }) => {
+      async ({ client: db, url, container, name }) => {
         if (state === "mismatched fingerprint") {
           expect((await initialize(url)).status).toBe(0);
-          await sql`UPDATE kabiro.schema_migration SET source_digest=${"0".repeat(64)} WHERE version=1`;
-          await sql`INSERT INTO auth."user"(id,name,email)
-            VALUES(${uid()},'Retained owner','retained@baseline.test')`;
+          await db`UPDATE kabiro.schema_migration SET source_digest=${"0".repeat(64)} WHERE version=1`;
+          await seedUser(db, { name: "Retained owner", email: "retained@baseline.test" });
         } else {
-          // A stand-in for unknown history, not a supported upgrade fixture.
-          await sql.unsafe(`CREATE SCHEMA auth; CREATE SCHEMA kabiro;
-            CREATE TABLE auth."user"(id text PRIMARY KEY,name text);
-            INSERT INTO auth."user" VALUES('retained','Retained owner');`);
+          await db.unsafe(
+            `CREATE SCHEMA auth; CREATE SCHEMA kabiro; CREATE TABLE auth."user"(id text PRIMARY KEY,name text); INSERT INTO auth."user" VALUES('retained','Retained owner');`,
+          );
           if (state === "historical versions") {
-            await sql.unsafe(
+            await db.unsafe(
               "CREATE TABLE kabiro.schema_migration(version integer,source_digest text)",
             );
-            await sql`INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,${await fingerprint()}),(37,'unknown')`;
+            await db`INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,${await fingerprint()}),(37,'unknown')`;
           } else if (state === "missing fingerprint") {
-            await sql.unsafe(
+            await db.unsafe(
               "CREATE TABLE kabiro.schema_migration(version integer); INSERT INTO kabiro.schema_migration VALUES(1)",
             );
           }
         }
         const before = await dump(container, name);
-        const account = await sql`SELECT * FROM auth."user"`;
+        const account = await db`SELECT * FROM auth."user"`;
         const registered =
-          state === "partial schema" ? [] : [...(await sql`SELECT * FROM kabiro.schema_migration`)];
+          state === "partial schema" ? [] : [...(await db`SELECT * FROM kabiro.schema_migration`)];
         for (let run = 0; run < 2; run++) {
           const result = await initialize(url);
           expect(result.status).not.toBe(0);
           expect(result.stderr).toContain(
             state === "mismatched fingerprint" ? "baseline differs" : "Greenfield baseline",
           );
-          expect(await sql`SELECT * FROM auth."user"`).toEqual(account);
+          expect(await db`SELECT * FROM auth."user"`).toEqual(account);
           expect(await dump(container, name)).toBe(before);
           if (state !== "partial schema")
-            expect([...(await sql`SELECT * FROM kabiro.schema_migration`)]).toEqual(registered);
+            expect([...(await db`SELECT * FROM kabiro.schema_migration`)]).toEqual(registered);
         }
       },
       { template: "template0" },
     ),
   60_000,
 );
-
-async function expectSavepointRejected(
-  transaction: postgres.TransactionSql,
-  operation: (savepoint: postgres.TransactionSql) => Promise<void>,
-  code: string,
-  message: string,
-) {
-  try {
-    await transaction.savepoint(operation);
-  } catch (cause) {
-    if (cause instanceof Error && "code" in cause && cause.code === code) return;
-    throw cause;
-  }
-  throw new Error(message);
-}
 
 test("PostgreSQL enforces relational constraints, unique active scopes, JSONB checks, cascades and concurrent Ticket CAS", async () => {
   const target = await ownedTestDatabase(postgresServer().identity, uid());
@@ -498,472 +498,272 @@ test("PostgreSQL enforces relational constraints, unique active scopes, JSONB ch
   );
   const { client } = database;
   const suffix = uid().slice(0, 8);
-  const userID = uid();
-  const otherUserID = uid();
-  const projectID = uid();
-  const personalWorkspaceID = uid();
-  const otherPersonalWorkspaceID = uid();
-  const firstAttempt = uid();
-  const secondAttempt = uid();
-  const otherPersonalAttempt = uid();
+  const [personalWs, otherPersonalWs, firstAttempt, secondAttempt, otherAttempt] = [
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+  ];
 
   try {
-    await client`INSERT INTO auth."user"(id, name, email, email_verified)
-      VALUES (${userID}, 'Owned database probe', ${`probe-${suffix}@kabiro.invalid`}, true)`;
+    const userID = await seedUser(client, { name: "Owned database probe" });
     await expect(
-      client.begin(async (transaction) => {
-        await transaction`
-          INSERT INTO auth."user"(id, name, email, email_verified)
-          VALUES (${otherUserID}, 'Other Developer', ${`other-${suffix}@kabiro.local`}, true)
-        `;
-        await transaction`
-          INSERT INTO kabiro.project(
-            id, slug, name, repository_url, default_branch, actor_template_path, created_by
-          ) VALUES (
-            ${projectID}, ${`integration-${suffix}`}, 'Integration Project',
-            'https://example.invalid/project.git', 'main', '.kabiro/actor-template.json', ${userID}
-          )
-        `;
-        await transaction`
-          UPDATE kabiro.account_access
-          SET desktop_background_key = 'the-harvesters', updated_at = now()
-          WHERE user_id = ${userID}
-        `;
-        await transaction`
-          UPDATE kabiro.account_access
-          SET desktop_background_key = 'vesuvius-from-portici', updated_at = now()
-          WHERE user_id = ${otherUserID}
-        `;
-        await transaction`
-          UPDATE kabiro.account_access
-          SET desktop_background_key = 'seaport-at-sunrise', updated_at = now()
-          WHERE user_id = ${userID}
-        `;
-        const preferences = await transaction<
-          Array<{ userID: string; desktopBackgroundKey: string }>
-        >`
-          SELECT user_id AS "userID", desktop_background_key AS "desktopBackgroundKey"
-          FROM kabiro.account_access
-          WHERE user_id IN (${userID}, ${otherUserID})
-          ORDER BY user_id
-        `;
-        expect(
-          preferences.find((preference) => preference.userID === otherUserID)?.desktopBackgroundKey,
-        ).toBe("vesuvius-from-portici");
+      client.begin(async (tx) => {
+        const otherUserID = await seedUser(tx, { name: "Other Developer" });
+        const { projectId: projectID, ticketId } = await seedProjectGraph(tx, {
+          existingUserId: userID,
+          projectSlug: `integration-${suffix}`,
+          projectName: "Integration Project",
+          membership: false,
+          ticket: { title: "Integration Ticket" },
+        });
+        const ticketID = ticketId ?? "";
+        await tx`UPDATE kabiro.account_access SET desktop_background_key='the-harvesters',updated_at=now() WHERE user_id=${userID}`;
+        await tx`UPDATE kabiro.account_access SET desktop_background_key='vesuvius-from-portici',updated_at=now() WHERE user_id=${otherUserID}`;
+        await tx`UPDATE kabiro.account_access SET desktop_background_key='seaport-at-sunrise',updated_at=now() WHERE user_id=${userID}`;
+        const prefs = await tx<{ userID: string; desktopBackgroundKey: string }[]>`
+          SELECT user_id AS "userID",desktop_background_key AS "desktopBackgroundKey" FROM kabiro.account_access WHERE user_id IN (${userID},${otherUserID}) ORDER BY user_id`;
+        expect(prefs.find((p) => p.userID === otherUserID)?.desktopBackgroundKey).toBe(
+          "vesuvius-from-portici",
+        );
 
-        await transaction`
-          INSERT INTO kabiro.development_workspace(
-            id, project_id, kind, owner_user_id, source_branch, source_revision, created_by
-          ) VALUES
-            (
-              ${personalWorkspaceID}, ${projectID}, 'personal', ${userID}, 'main', ${"9".repeat(40)}, ${userID}
-            ),
-            (
-              ${otherPersonalWorkspaceID}, ${projectID}, 'personal', ${otherUserID}, 'main',
-              ${"9".repeat(40)}, ${otherUserID}
-            )
-        `;
+        await tx`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
+          VALUES(${personalWs},${projectID},'personal',${userID},'main',${sha("9")},${userID}),(${otherPersonalWs},${projectID},'personal',${otherUserID},'main',${sha("9")},${otherUserID})`;
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.development_workspace(
-                id, project_id, kind, owner_user_id, source_branch, source_revision, created_by
-              ) VALUES (
-                ${uid()}, ${projectID}, 'personal', ${userID}, 'main',
-                ${"9".repeat(40)}, ${userID}
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            sp`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by) VALUES(${uid()},${projectID},'personal',${userID},'main',${sha("9")},${userID})`,
           "23505",
           "PostgreSQL allowed two Personal Development Workspaces for one developer and Project",
         );
-        await transaction`
-          INSERT INTO kabiro.runtime_attempt(
-            id, project_id, workspace_id, generation, revision, state, created_by, atespace, meta
-          ) VALUES (
-            ${firstAttempt}, ${projectID}, ${personalWorkspaceID}, 1, ${"9".repeat(40)}, 'create-intended',
-            ${userID}, ${`fa-${firstAttempt.replaceAll("-", "")}`},
-            jsonb_build_object(
-              'parentConnectorTokenHash', ${"a".repeat(64)}::text,
-              'createIntendedAt', now()::text,
-              'actorName', ${`runtime-${firstAttempt.replaceAll("-", "")}`}::text,
-              'bindingIntent', '{}'::jsonb
-            )
-          )
-        `;
-        await transaction`
-          UPDATE kabiro.runtime_attempt SET state = 'stopping' WHERE id = ${firstAttempt}
-        `;
+        await insertAttempt(tx, firstAttempt, projectID, personalWs, userID, { withActor: true });
+        await tx`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${firstAttempt}`;
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.runtime_attempt(
-                id, project_id, workspace_id, generation, revision, state, created_by, meta
-              ) VALUES (
-                ${secondAttempt}, ${projectID}, ${personalWorkspaceID}, 2, ${"9".repeat(40)}, 'starting',
-                ${userID},
-                jsonb_build_object(
-                  'parentConnectorTokenHash', ${"b".repeat(64)}::text,
-                  'createIntendedAt', now()::text
-                )
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            insertAttempt(sp, secondAttempt, projectID, personalWs, userID, {
+              generation: 2,
+              state: "starting",
+              hashChar: "b",
+            }),
           "23505",
           "PostgreSQL allowed two active Runtime Attempts for one Workspace",
         );
-        await transaction`
-          INSERT INTO kabiro.runtime_attempt(
-            id, project_id, workspace_id, generation, revision, state, created_by, atespace, meta
-          ) VALUES (
-            ${otherPersonalAttempt}, ${projectID}, ${otherPersonalWorkspaceID}, 1,
-            ${"9".repeat(40)}, 'create-intended', ${otherUserID},
-            ${`fa-${otherPersonalAttempt.replaceAll("-", "")}`},
-            jsonb_build_object(
-              'parentConnectorTokenHash', ${"7".repeat(64)}::text,
-              'createIntendedAt', now()::text,
-              'actorName', ${`runtime-${otherPersonalAttempt.replaceAll("-", "")}`}::text,
-              'bindingIntent', '{}'::jsonb
-            )
-          )
-        `;
+        await insertAttempt(tx, otherAttempt, projectID, otherPersonalWs, otherUserID, {
+          hashChar: "7",
+          withActor: true,
+        });
 
-        const secondProjectID = uid();
-        const ticketID = uid();
-        const otherTicketID = uid();
-        const revisionID = uid();
-        const otherRevisionID = uid();
-        const mismatchedRevisionID = uid();
-        const changeID = uid();
-        const ticketWorkspaceID = uid();
-        const changeAttemptID = uid();
-        const canonicalContent = JSON.stringify({ summary: "PostgreSQL integration requirement" });
-        const otherCanonicalContent = JSON.stringify({ summary: "Other requirement" });
-        const mismatchedCanonicalContent = JSON.stringify({ summary: "Mismatched requirement" });
-        const contentDigest = createHash("sha256").update(canonicalContent).digest("hex");
-        const otherContentDigest = createHash("sha256").update(otherCanonicalContent).digest("hex");
-        const mismatchedContentDigest = createHash("sha256")
-          .update(mismatchedCanonicalContent)
-          .digest("hex");
-        const baseSHA = "e".repeat(40);
-        const branchName = `kabiro/change-${suffix.padEnd(12, "0")}`;
+        const { projectId: secondProjectID, ticketId: otherTicketId } = await seedProjectGraph(tx, {
+          existingUserId: userID,
+          projectSlug: `integration-other-${suffix}`,
+          projectName: "Other Integration Project",
+          membership: false,
+          ticket: { title: "Other Integration Ticket" },
+        });
+        const otherTicketID = otherTicketId ?? "";
+        const revisionID = await seedRequirement(
+          tx,
+          ticketID,
+          userID,
+          '{"summary":"PostgreSQL integration requirement"}',
+        );
+        const otherRevisionID = await approveTicketRequirement(
+          tx,
+          otherTicketID,
+          userID,
+          '{"summary":"Other requirement"}',
+        );
+        const mismatchedRevisionID = await seedRequirement(
+          tx,
+          otherTicketID,
+          userID,
+          '{"summary":"Mismatched requirement"}',
+          2,
+        );
 
-        await transaction`
-          INSERT INTO kabiro.project(
-            id, slug, name, repository_url, default_branch, actor_template_path, created_by
-          ) VALUES (
-            ${secondProjectID}, ${`integration-other-${suffix}`}, 'Other Integration Project',
-            'https://example.invalid/other.git', 'main', '.kabiro/actor-template.json', ${userID}
-          )
-        `;
-        await transaction`
-          INSERT INTO kabiro.ticket(id, project_id, title, created_by)
-          VALUES
-            (${ticketID}, ${projectID}, 'Integration Ticket', ${userID}),
-            (${otherTicketID}, ${secondProjectID}, 'Other Integration Ticket', ${userID})
-        `;
-        await transaction`
-          INSERT INTO kabiro.ticket_revision(
-            id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by
-          ) VALUES
-            (${revisionID}, ${ticketID}, 'requirement', 1, ${canonicalContent}, ${contentDigest}, ${userID}),
-            (${otherRevisionID}, ${otherTicketID}, 'requirement', 1, ${otherCanonicalContent}, ${otherContentDigest}, ${userID}),
-            (${mismatchedRevisionID}, ${otherTicketID}, 'requirement', 2, ${mismatchedCanonicalContent}, ${mismatchedContentDigest}, ${userID})
-        `;
-        await transaction`
-          UPDATE kabiro.ticket
-          SET approved_requirement_revision_id = ${otherRevisionID},
-              requirement_approved_by = ${userID},
-              requirement_approved_at = now()
-          WHERE id = ${otherTicketID}
-        `;
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              UPDATE kabiro.ticket
-              SET approved_requirement_revision_id = ${mismatchedRevisionID},
-                  requirement_approved_by = ${userID},
-                  requirement_approved_at = now()
-              WHERE id = ${ticketID}
-            `;
-          },
+          tx,
+          (sp) =>
+            sp`UPDATE kabiro.ticket SET approved_requirement_revision_id=${mismatchedRevisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`,
           "23503",
           "PostgreSQL allowed Approval and Requirement Revision from different Tickets",
         );
-        await transaction`
-          UPDATE kabiro.ticket
-          SET approved_requirement_revision_id = ${revisionID},
-              requirement_approved_by = ${userID},
-              requirement_approved_at = now()
-          WHERE id = ${ticketID}
-        `;
+        await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
+
+        const [changeID, ticketWs, changeAttemptID] = [uid(), uid(), uid()];
+        const baseSHA = sha("e");
+        const branchName = `kabiro/change-${suffix.padEnd(12, "0")}`;
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.change(
-                id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
-                state, created_by
-              ) VALUES (
-                ${uid()}, ${secondProjectID}, ${ticketID}, ${revisionID},
-                'kabiro/change-111111111111', ${baseSHA}, 'starting', ${userID}
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            insertChange(
+              sp,
+              uid(),
+              secondProjectID,
+              ticketID,
+              revisionID,
+              "kabiro/change-111111111111",
+              baseSHA,
+              userID,
+            ),
           "23503",
           "PostgreSQL allowed Change and Ticket from different Projects",
         );
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.change(
-                id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
-                state, created_by
-              ) VALUES (
-                ${uid()}, ${projectID}, ${ticketID}, ${otherRevisionID},
-                'kabiro/change-222222222222', ${baseSHA}, 'starting', ${userID}
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            insertChange(
+              sp,
+              uid(),
+              projectID,
+              ticketID,
+              otherRevisionID,
+              "kabiro/change-222222222222",
+              baseSHA,
+              userID,
+            ),
           "23503",
           "PostgreSQL allowed Change and Approval from different Tickets",
         );
-        await transaction`
-          INSERT INTO kabiro.change(
-            id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
-            state, created_by
-          ) VALUES (
-            ${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branchName}, ${baseSHA},
-            'starting', ${userID}
-          )
-        `;
-        await transaction`
-          INSERT INTO kabiro.development_workspace(
-            id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
-          ) VALUES (
-            ${ticketWorkspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${branchName},
-            ${baseSHA}, ${userID}
-          )
-        `;
+        await insertChange(
+          tx,
+          changeID,
+          projectID,
+          ticketID,
+          revisionID,
+          branchName,
+          baseSHA,
+          userID,
+        );
+        await tx`INSERT INTO kabiro.development_workspace(id,project_id,kind,ticket_id,change_id,source_branch,source_revision,created_by)
+          VALUES(${ticketWs},${projectID},'ticket',${ticketID},${changeID},${branchName},${baseSHA},${userID})`;
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.development_workspace(
-                id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
-              ) VALUES (
-                ${uid()}, ${projectID}, 'ticket', ${ticketID}, ${changeID},
-                ${branchName}, ${baseSHA}, ${userID}
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            sp`INSERT INTO kabiro.development_workspace(id,project_id,kind,ticket_id,change_id,source_branch,source_revision,created_by) VALUES(${uid()},${projectID},'ticket',${ticketID},${changeID},${branchName},${baseSHA},${userID})`,
           "23505",
           "PostgreSQL allowed two Ticket Workspaces for one Ticket",
         );
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.change(
-                id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
-                state, created_by
-              ) VALUES (
-                ${uid()}, ${projectID}, ${ticketID}, ${revisionID},
-                'kabiro/change-333333333333', ${baseSHA}, 'starting', ${userID}
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            insertChange(
+              sp,
+              uid(),
+              projectID,
+              ticketID,
+              revisionID,
+              "kabiro/change-333333333333",
+              baseSHA,
+              userID,
+            ),
           "23505",
           "PostgreSQL allowed a second active Change for one Ticket",
         );
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.runtime_attempt(
-                id, project_id, change_id, workspace_id, generation, revision, state, created_by, meta
-              ) VALUES (
-                ${uid()}, ${secondProjectID}, ${changeID}, ${ticketWorkspaceID}, 1,
-                ${baseSHA}, 'create-intended', ${userID},
-                jsonb_build_object(
-                  'parentConnectorTokenHash', ${"1".repeat(64)}::text,
-                  'createIntendedAt', now()::text
-                )
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            insertAttempt(sp, uid(), secondProjectID, ticketWs, userID, {
+              changeId: changeID,
+              revision: baseSHA,
+              hashChar: "1",
+            }),
           "23503",
           "PostgreSQL allowed a Change Runtime Attempt in another Project",
         );
-        await transaction`
-          INSERT INTO kabiro.runtime_attempt(
-            id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta
-          ) VALUES (
-            ${changeAttemptID}, ${projectID}, ${changeID}, ${ticketWorkspaceID}, 1, ${baseSHA},
-            'create-intended', ${userID}, ${`fa-${changeAttemptID.replaceAll("-", "")}`},
-            jsonb_build_object(
-              'parentConnectorTokenHash', ${"3".repeat(64)}::text,
-              'createIntendedAt', now()::text,
-              'actorName', ${`runtime-${changeAttemptID.replaceAll("-", "")}`}::text,
-              'bindingIntent', '{}'::jsonb
-            )
-          )
-        `;
+        await insertAttempt(tx, changeAttemptID, projectID, ticketWs, userID, {
+          changeId: changeID,
+          revision: baseSHA,
+          hashChar: "3",
+          withActor: true,
+        });
         await expectSavepointRejected(
-          transaction,
-          async (savepoint) => {
-            await savepoint`
-              INSERT INTO kabiro.runtime_attempt(
-                id, project_id, change_id, workspace_id, generation, revision, state, created_by, meta
-              ) VALUES (
-                ${uid()}, ${projectID}, ${changeID}, ${ticketWorkspaceID}, 2, ${baseSHA},
-                'starting', ${userID},
-                jsonb_build_object(
-                  'parentConnectorTokenHash', ${"5".repeat(64)}::text,
-                  'createIntendedAt', now()::text
-                )
-              )
-            `;
-          },
+          tx,
+          (sp) =>
+            insertAttempt(sp, uid(), projectID, ticketWs, userID, {
+              changeId: changeID,
+              generation: 2,
+              revision: baseSHA,
+              state: "starting",
+              hashChar: "5",
+            }),
           "23505",
           "PostgreSQL allowed two active Runtime Attempts for one Change",
         );
 
-        const candidateSHA = "d".repeat(40);
-        const verificationID = uid();
-        await transaction`
-          INSERT INTO kabiro.verification(
-            id, change_id, commit_sha, pull_request_number, action_run_id, action_run_url,
-            state, summary, completed_at, created_by
-          ) VALUES (
-            ${verificationID}, ${changeID}, ${candidateSHA}, 1, 9,
-            'https://example.invalid/actions/9', 'succeeded',
-            'passed', now(), ${userID}
-          )
-        `;
-        const deliveryApprovalID = uid();
-        await transaction`
-          UPDATE kabiro.change
-          SET delivery_approval = ${JSON.stringify({
-            id: deliveryApprovalID,
-            verificationId: verificationID,
-            commitSha: candidateSHA,
-            approvedBy: userID,
-            approvedAt: new Date().toISOString(),
-            candidateReviewId: null,
-          })}::jsonb
-          WHERE id = ${changeID}
-        `;
-
-        const generationID = uid();
-        const pageID = uid();
-        const knowledgeRevisionID = uid();
-        const sourceCommitSHA = "a".repeat(40);
-        const citationsList = [{ path: "README.md", commitSha: sourceCommitSHA }];
-        const citations = JSON.stringify(citationsList);
-        const revisions = JSON.stringify([
+        const [candidateSHA, verificationID, knowledgeRevId] = [sha("d"), uid(), uid()];
+        await tx`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,action_run_url,state,summary,completed_at,created_by)
+          VALUES(${verificationID},${changeID},${candidateSHA},1,9,'https://example.invalid/actions/9','succeeded','passed',now(),${userID})`;
+        await tx`UPDATE kabiro.change SET delivery_approval=${JSON.stringify({ id: uid(), verificationId: verificationID, commitSha: candidateSHA, approvedBy: userID, approvedAt: new Date().toISOString(), candidateReviewId: null })}::jsonb WHERE id=${changeID}`;
+        const citations = [{ path: "README.md", commitSha: sha("a") }];
+        const revisions = [
           {
-            id: knowledgeRevisionID,
+            id: knowledgeRevId,
             ordinal: 1,
             kind: "generated",
             title: "Overview",
             body: "# Overview",
-            sourceCommitSha: sourceCommitSHA,
-            citations: citationsList,
-            generationId: generationID,
+            sourceCommitSha: sha("a"),
+            citations,
+            generationId: uid(),
             createdBy: userID,
             createdAt: new Date().toISOString(),
           },
-        ]);
-        await transaction`
-          INSERT INTO kabiro.knowledge_page(
-            id, project_id, slug, title, current_revision_id, current_body, generated_body,
-            source_commit_sha, citations, revisions, created_by
-          ) VALUES (
-            ${pageID}, ${projectID}, 'overview', 'Overview', ${knowledgeRevisionID}, '# Overview', '# Overview',
-            ${sourceCommitSHA}, ${citations}::jsonb, ${revisions}::jsonb, ${userID}
-          )
-        `;
+        ];
+        await tx`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,citations,revisions,created_by)
+          VALUES(${uid()},${projectID},'overview','Overview',${knowledgeRevId},'# Overview','# Overview',${sha("a")},${JSON.stringify(citations)}::jsonb,${JSON.stringify(revisions)}::jsonb,${userID})`;
 
-        const conversationProjectID = uid();
-        const conversationID = uid();
-        const conversationEntryID = uid();
-        await transaction`
-          INSERT INTO kabiro.project(
-            id, slug, name, repository_url, default_branch, actor_template_path, created_by
-          ) VALUES (
-            ${conversationProjectID}, ${`integration-conversation-${suffix}`},
-            'Conversation Project', 'https://example.invalid/conversation.git', 'main',
-            '.kabiro/actor-template.json', ${userID}
-          )
-        `;
-        await transaction`
-          INSERT INTO kabiro.ticket_conversation(id, project_id, created_by)
-          VALUES (${conversationID}, ${conversationProjectID}, ${userID})
-        `;
-        await transaction`
-          INSERT INTO kabiro.conversation_entry(
-            id, conversation_id, ordinal, kind, actor, mode, body, created_by
-          ) VALUES (
-            ${conversationEntryID}, ${conversationID}, 1, 'user-message', 'user', 'plan',
-            'Immutable conversation entry', ${userID}
-          )
-        `;
-        await transaction`DELETE FROM kabiro.project WHERE id = ${conversationProjectID}`;
-        const deletedEntries = await transaction<Array<{ count: number }>>`
-          SELECT count(*)::integer AS count FROM kabiro.conversation_entry
-          WHERE id = ${conversationEntryID}
-        `;
-        expect(deletedEntries[0]?.count).toBe(0);
-        await transaction`SET CONSTRAINTS ALL IMMEDIATE`;
+        const { projectId: convProjectID } = await seedProjectGraph(tx, {
+          existingUserId: userID,
+          projectSlug: `integration-conversation-${suffix}`,
+          projectName: "Conversation Project",
+          membership: false,
+        });
+        const [convID, entryID] = [uid(), uid()];
+        await tx`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${convID},${convProjectID},${userID})`;
+        await tx`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,created_by)
+          VALUES(${entryID},${convID},1,'user-message','user','plan','Immutable conversation entry',${userID})`;
+        await tx`DELETE FROM kabiro.project WHERE id=${convProjectID}`;
+        const [deleted] = await tx<
+          { count: number }[]
+        >`SELECT count(*)::integer AS count FROM kabiro.conversation_entry WHERE id=${entryID}`;
+        expect(deleted?.count).toBe(0);
+        await tx`SET CONSTRAINTS ALL IMMEDIATE`;
         throw new Error("ROLLBACK_INTEGRATION_PROBE");
       }),
     ).rejects.toThrow("ROLLBACK_INTEGRATION_PROBE");
 
-    const concurrencyProjectID = uid();
-    const concurrencyTicketID = uid();
+    const { projectId: casProjectID } = await seedProjectGraph(client, {
+      existingUserId: userID,
+      projectSlug: `integration-cas-${suffix}`,
+      projectName: "Concurrency Project",
+      membership: false,
+    });
+    const casTicketID = await seedTicket(client, casProjectID, userID, {
+      title: "Concurrent Ticket",
+    });
     try {
-      await client`
-        INSERT INTO kabiro.project(
-          id, slug, name, repository_url, default_branch, actor_template_path, created_by
-        ) VALUES (
-          ${concurrencyProjectID}, ${`integration-cas-${suffix}`}, 'Concurrency Project',
-          'https://example.invalid/concurrency.git', 'main', '.kabiro/actor-template.json',
-          ${userID}
-        )
-      `;
-      await client`
-        INSERT INTO kabiro.ticket(id, project_id, title, created_by)
-        VALUES (${concurrencyTicketID}, ${concurrencyProjectID}, 'Concurrent Ticket', ${userID})
-      `;
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const firstUpdate = client.begin(async (sql) => {
-        const [session] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
-        const changed = await sql`
-          UPDATE kabiro.ticket SET description = 'first', version = version + 1
-          WHERE id = ${concurrencyTicketID} AND project_id = ${concurrencyProjectID} AND version = 1
-          RETURNING id
-        `;
+      const [entered, release, secondEntered] = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<number>(),
+      ];
+      const firstUpdate = client.begin(async (tx) => {
+        const [session] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        const changed =
+          await tx`UPDATE kabiro.ticket SET description='first',version=version+1 WHERE id=${casTicketID} AND project_id=${casProjectID} AND version=1 RETURNING id`;
         entered.resolve();
         await release.promise;
         return { changed, pid: session?.pid };
       });
       await entered.promise;
-      const secondEntered = Promise.withResolvers<number>();
-      const secondUpdate = client.begin(async (sql) => {
-        const [session] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      const secondUpdate = client.begin(async (tx) => {
+        const [session] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
         if (!session) throw new Error("The competing SQL session did not identify itself");
         secondEntered.resolve(session.pid);
-        return sql`
-          UPDATE kabiro.ticket SET description = 'second', version = version + 1
-          WHERE id = ${concurrencyTicketID} AND project_id = ${concurrencyProjectID} AND version = 1
-          RETURNING id
-        `;
+        return tx`UPDATE kabiro.ticket SET description='second',version=version+1 WHERE id=${casTicketID} AND project_id=${casProjectID} AND version=1 RETURNING id`;
       });
       const secondPID = await secondEntered.promise;
       const observer = postgres(target.url, { max: 1 });
@@ -971,8 +771,9 @@ test("PostgreSQL enforces relational constraints, unique active scopes, JSONB ch
         const deadline = Date.now() + 3_000;
         let contended = false;
         while (Date.now() < deadline) {
-          const [activity] = await observer<{ waiting: boolean }[]>`
-            SELECT wait_event_type='Lock' AS waiting FROM pg_stat_activity WHERE pid=${secondPID}`;
+          const [activity] = await observer<
+            { waiting: boolean }[]
+          >`SELECT wait_event_type='Lock' AS waiting FROM pg_stat_activity WHERE pid=${secondPID}`;
           if (activity?.waiting) {
             contended = true;
             break;
@@ -988,8 +789,8 @@ test("PostgreSQL enforces relational constraints, unique active scopes, JSONB ch
       expect(first.pid).not.toBe(secondPID);
       expect(first.changed.length + second.length).toBe(1);
     } finally {
-      await client`DELETE FROM kabiro.ticket WHERE id = ${concurrencyTicketID}`;
-      await client`DELETE FROM kabiro.project WHERE id = ${concurrencyProjectID}`;
+      await client`DELETE FROM kabiro.ticket WHERE id=${casTicketID}`;
+      await client`DELETE FROM kabiro.project WHERE id=${casProjectID}`;
     }
   } finally {
     try {

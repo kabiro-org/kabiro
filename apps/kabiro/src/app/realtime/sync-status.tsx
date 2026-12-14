@@ -1,6 +1,7 @@
-import { type Accessor, createSignal, onSettled } from "solid-js";
+import { createSignal, onSettled } from "solid-js";
 import { t } from "../i18n/client";
 import { notify } from "../ui/toast";
+import { createWaitElapsed } from "../ui/wait-elapsed";
 import type { PlanningQueryError } from "./planning-state";
 import {
   browserOnline,
@@ -17,34 +18,6 @@ type QueryStatus = {
   retry(): void;
 };
 
-function createDebouncedFlag(active: Accessor<boolean>, delayMs: number): Accessor<boolean> {
-  const [flagged, setFlagged] = createSignal(false);
-  createChangeEffect(active, (isActive) => {
-    if (!isActive) {
-      setFlagged(false);
-      return;
-    }
-    const timer = setTimeout(() => setFlagged(true), delayMs);
-    return () => clearTimeout(timer);
-  });
-  return flagged;
-}
-
-function resolveSyncErrorMessage(params: {
-  state: string | undefined;
-  waited: boolean;
-  errorWaited: boolean;
-  hasPartialErrors: boolean;
-  readError: string;
-}): string | undefined {
-  const { state, waited, errorWaited, hasPartialErrors, readError } = params;
-  if (state === "disconnected") return waited ? t("settingsOps.syncInterrupted") : "";
-  if (state === "error") return errorWaited ? t("settingsOps.syncInterrupted") : "";
-  if (hasPartialErrors) return errorWaited ? t("settingsOps.syncPartialReconnect") : "";
-  if (readError) return t("settingsOps.syncPaused");
-  return undefined;
-}
-
 export function PlanningSyncStatus(props: {
   queries: readonly QueryStatus[];
   readError: string;
@@ -54,25 +27,6 @@ export function PlanningSyncStatus(props: {
   const reads = useKabiroReadStatus();
   const [retrying, setRetrying] = createSignal(false);
 
-  // Automatically heal non-SSE query errors whenever the SSE stream returns to connected.
-  let wasConnected = false;
-  createChangeEffect(
-    () => connection.state()?.name,
-    (state) => {
-      if (state === "connected") {
-        if (!wasConnected) {
-          wasConnected = true;
-          return;
-        }
-        for (const query of props.queries) {
-          if (query.error()) query.retry();
-        }
-      } else if (state && state !== "connecting") {
-        wasConnected = true;
-      }
-    },
-  );
-
   const hasPartialErrors = () =>
     props.queries.some((query) => Boolean(query.error())) || Boolean(reads?.errors().length);
 
@@ -80,28 +34,30 @@ export function PlanningSyncStatus(props: {
     const state = connection.state()?.name;
     if (connection.hiddenTabDisconnect()) return "";
     if (state === "connecting" || state === "disconnected") return t("settingsOps.syncConnecting");
-    if (props.queries.some((query) => query.loading())) return t("settingsOps.syncLoadingWork");
-    return "";
+    return props.queries.some((query) => query.loading()) ? t("settingsOps.syncLoadingWork") : "";
   };
 
   const hasError = () => {
     const state = connection.state()?.name;
-    if (state === "needs-auth" || connection.hiddenTabDisconnect()) return false;
-    return state === "error" || hasPartialErrors();
+    return (
+      state !== "needs-auth" &&
+      !connection.hiddenTabDisconnect() &&
+      (state === "error" || hasPartialErrors())
+    );
   };
 
   // Routine startup & brief reconnects stay invisible unless they genuinely stall (>5s / >1.5s).
-  const waited = createDebouncedFlag(() => progress() !== "", 5_000);
-  const errorWaited = createDebouncedFlag(hasError, 1_500);
+  const progressWaited = createWaitElapsed(() => (progress() ? "progress" : undefined), 500);
+  const errorElapsed = createWaitElapsed(() => (hasError() ? "error" : undefined), 500);
+  const waited = () => progressWaited() >= 5_000;
+  const errorWaited = () => errorElapsed() >= 1_500;
 
   async function retry() {
     if (retrying()) return;
     setRetrying(true);
     try {
       if (connection.state()?.name !== "connected") connection.reconnectNow();
-      for (const query of props.queries) {
-        if (query.error()) query.retry();
-      }
+      for (const query of props.queries) if (query.error()) query.retry();
       reads?.retry();
       await props.onRetry();
     } catch {
@@ -116,39 +72,43 @@ export function PlanningSyncStatus(props: {
     if (state === "needs-auth") return t("settingsOps.syncSessionExpired");
     if (connection.hiddenTabDisconnect()) return "";
     if (!browserOnline()) return t("settingsOps.syncOffline");
-    const errorMessage = resolveSyncErrorMessage({
-      state,
-      waited: waited(),
-      errorWaited: errorWaited(),
-      hasPartialErrors: hasPartialErrors(),
-      readError: props.readError,
-    });
-    if (errorMessage !== undefined) return errorMessage;
+    if (state === "disconnected") return waited() ? t("settingsOps.syncInterrupted") : "";
+    if (state === "error") return errorWaited() ? t("settingsOps.syncInterrupted") : "";
+    if (hasPartialErrors()) return errorWaited() ? t("settingsOps.syncPartialReconnect") : "";
+    if (props.readError) return t("settingsOps.syncPaused");
     return waited() ? progress() : "";
   };
 
-  const showRetry = () => {
-    const state = connection.state()?.name;
-    if (state === "needs-auth" || !browserOnline()) return false;
-    return Boolean(props.readError) || (hasError() && errorWaited());
-  };
+  const showRetry = () =>
+    connection.state()?.name !== "needs-auth" &&
+    browserOnline() &&
+    (Boolean(props.readError) || (hasError() && errorWaited()));
 
+  let wasConnected = false;
+  const handleConnectionTransition = (state: string | undefined) => {
+    if (state === "connected") {
+      if (!wasConnected) wasConnected = true;
+      else for (const query of props.queries) if (query.error()) query.retry();
+    } else if (state && state !== "connecting") {
+      wasConnected = true;
+    }
+  };
   createChangeEffect(
     () => {
+      const state = connection.state()?.name;
       const text = message();
       return {
+        state,
         text,
-        needsAuth: connection.state()?.name === "needs-auth",
+        needsAuth: state === "needs-auth",
         isProgress: text !== "" && text === progress(),
         canRetry: showRetry(),
         busy: retrying(),
       };
     },
-    (snapshot) => {
-      if (!snapshot.text) {
-        notify.dismiss(SYNC_TOAST_ID);
-        return;
-      }
+    (snapshot, prev) => {
+      if (snapshot.state !== prev?.state) handleConnectionTransition(snapshot.state);
+      if (!snapshot.text) return notify.dismiss(SYNC_TOAST_ID);
       const action = snapshot.needsAuth
         ? {
             label: t("settingsOps.syncSignInAgainBtn"),
@@ -156,11 +116,7 @@ export function PlanningSyncStatus(props: {
             dismiss: false,
           }
         : snapshot.canRetry
-          ? {
-              label: t("common.retry"),
-              onAction: () => retry(),
-              dismiss: false,
-            }
+          ? { label: t("common.retry"), onAction: () => retry(), dismiss: false }
           : undefined;
       const options = {
         id: SYNC_TOAST_ID,
@@ -180,9 +136,7 @@ export function PlanningSyncStatus(props: {
     },
   );
 
-  onSettled(() => () => {
-    notify.dismiss(SYNC_TOAST_ID);
-  });
+  onSettled(() => () => notify.dismiss(SYNC_TOAST_ID));
 
   return null;
 }

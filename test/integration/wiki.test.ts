@@ -51,11 +51,7 @@ import {
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-import {
-  compiledKabiroEndpoint,
-  decodeKabiroResponse as decodeResponse,
-  kabiroFunctionRequest,
-} from "../fixtures/server-functions";
+import { createCompiledCaller } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 const baseSha = "a".repeat(40);
@@ -629,9 +625,8 @@ describe("Wiki revisions and human edits", () => {
           withDb(async (database) => {
             const [userId, outsider, projectId, pageId] = [uid(), uid(), uid(), uid()];
             const knowledge = createKnowledgeController(database, envForgejoClient());
-            const origin = "https://owned-wiki-revisions.test";
-            const endpoint = await compiledKabiroEndpoint({
-              origin,
+            const invoke = await createCompiledCaller({
+              origin: "https://owned-wiki-revisions.test",
               services: {
                 knowledge: createKnowledgeService({
                   controller: knowledge,
@@ -649,11 +644,7 @@ describe("Wiki revisions and human edits", () => {
               serverCall(
                 Promise.resolve(
                   fixtureValue(
-                    await decodeResponse<ServerResult<unknown>>(
-                      await endpoint(
-                        await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": actor }),
-                      ),
-                    ),
+                    await invoke<ServerResult<unknown>>(name, args, { "x-owned-actor": actor }),
                     "Wiki function result",
                   ),
                 ),

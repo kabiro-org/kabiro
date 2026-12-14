@@ -7,14 +7,13 @@ import {
   type RuntimeAttempt,
 } from "./contracts";
 
-export function retryableMainPreview(attempt: RuntimeAttempt | undefined, projectID: string) {
-  return Boolean(
+export const retryableMainPreview = (attempt: RuntimeAttempt | undefined, projectID: string) =>
+  Boolean(
     attempt?.projectId === projectID &&
       attempt.runtimeKind === "staging" &&
       attempt.currentStaging &&
       ["failed", "stopped"].includes(attempt.state),
   );
-}
 
 const RECONNECTING_STATES = new Set(["starting", "ready"]);
 const RECONNECTING_FAILURES = new Set([
@@ -23,14 +22,13 @@ const RECONNECTING_FAILURES = new Set([
   "Waiting for runtime connectors",
 ]);
 
-export function runtimeReconnecting(attempt: RuntimeAttempt | undefined) {
-  return Boolean(
+export const runtimeReconnecting = (attempt: RuntimeAttempt | undefined) =>
+  Boolean(
     attempt &&
       RECONNECTING_STATES.has(attempt.state) &&
       attempt.failure &&
       RECONNECTING_FAILURES.has(attempt.failure),
   );
-}
 
 export function runtimeWorkspaceURL(
   tab: WorkspaceTab,
@@ -41,30 +39,19 @@ export function runtimeWorkspaceURL(
   active = true,
   prewarm = false,
 ) {
-  const attempt = attempts.find(
-    (candidate) => candidate.id === tab.attemptID && candidate.projectId === projectID,
+  if (tab.view !== "preview") return undefined;
+  const attempt = attempts.find((c) => c.id === tab.attemptID && c.projectId === projectID);
+  const projection = previews.find(
+    (p) =>
+      p.attemptID === tab.attemptID && p.projectID === projectID && p.channel === tab.appChannel,
   );
   const canPrewarmReadyStaging =
     prewarm &&
-    tab.view === "preview" &&
     attempt?.runtimeKind === "staging" &&
     attempt.state === "ready" &&
-    (!tab.appChannel ||
-      previews.some(
-        (preview) =>
-          preview.attemptID === tab.attemptID &&
-          preview.projectID === projectID &&
-          preview.channel === tab.appChannel &&
-          preview.state === "ready",
-      ));
+    (!tab.appChannel || projection?.state === "ready");
   if (!active && !attachedURL && !canPrewarmReadyStaging) return undefined;
   const url = workspaceTabRuntimeURL(tab, true);
-  const projection = previews.find(
-    (preview) =>
-      preview.attemptID === tab.attemptID &&
-      preview.projectID === projectID &&
-      preview.channel === tab.appChannel,
-  );
   const isAvailable = (state: string | undefined) =>
     Boolean(
       state &&
@@ -72,7 +59,6 @@ export function runtimeWorkspaceURL(
           isRuntimeAsleepState(state) ||
           (runtimeReconnecting(attempt) && attachedURL === url)),
     );
-  if (tab.view !== "preview") return undefined;
   if (tab.appChannel && projection && isAvailable(attempt?.state ?? projection.state)) return url;
   if (!attempt) return undefined;
   const development = attempt.runtimeKind === "personal" || attempt.runtimeKind === "ticket";
@@ -93,31 +79,25 @@ const runtimeStateLabels: Record<string, string> = {
   failed: "Failed",
 };
 
-// Menu detail for a recorded compute state. Unknown states stay readable instead of raw.
-export function runtimeStateLabel(state: string | undefined) {
-  if (!state) return "Preparing";
-  return runtimeStateLabels[state] ?? `${state.charAt(0).toUpperCase()}${state.slice(1)}`;
-}
+export const runtimeStateLabel = (state: string | undefined) =>
+  !state
+    ? "Preparing"
+    : (runtimeStateLabels[state] ?? `${state.charAt(0).toUpperCase()}${state.slice(1)}`);
 
 type PreviewStatusInput = {
   attempt?: Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> | undefined;
   app?: Pick<AppPreview, "label" | "port" | "process" | "state"> | undefined;
-  // Time in the current wait, in milliseconds.
   waited: number;
   phase: "loading" | "failed";
-  // Kabiro's own proxy answered 502/503/504 for the first document.
   unreachable?: boolean;
   delayedAfter?: number;
 };
-
 type PreviewStatus = { headline: string; detail?: string; cause?: string };
 
 export const restoreUnknownHeadline = "Couldn't confirm that the paused preview resumed.";
 export const restoreUnknownDetail =
   "We left the paused preview untouched, and your files are safe.";
 
-// Native restore and build failures can carry whole log excerpts and host paths.
-// Show the recorded cause up to a readable bound; the full text stays in the record.
 export function boundedCause(cause: string, limit = 240) {
   const text = cause.replace(/\s+/g, " ").trim();
   if (text.length <= limit) return text;
@@ -125,68 +105,53 @@ export function boundedCause(cause: string, limit = 240) {
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), limit - 40))}…`;
 }
 
-function appName(app: PreviewStatusInput["app"]) {
-  return app?.port
-    ? t("workspace.previewAppOnPort", { port: app.port })
-    : t("workspace.previewAppGeneric");
-}
-
 export function appProcessCause(process: AppPreview["process"]) {
-  if (!process) return undefined;
-  if (process.state === "failed" || process.state === "stopped")
-    return process.exitCode === undefined
-      ? t("workspace.previewProcessNotRunning")
-      : t("workspace.previewProcessExited", { code: process.exitCode });
-  return undefined;
-}
-
-function failedPreviewCause(input: PreviewStatusInput, processCause: string | undefined): string {
-  if (processCause) return processCause;
-  const { attempt, app } = input;
-  if (attempt?.failure) return boundedCause(attempt.failure);
-  if (isRuntimeStartingState(attempt?.state)) return t("workspace.previewStillStarting");
-  if (input.unreachable) return t("workspace.previewNoAnswer", { app: appName(app) });
-  return t("workspace.previewRefused");
+  if (!process || (process.state !== "failed" && process.state !== "stopped")) return undefined;
+  return process.exitCode === undefined
+    ? t("workspace.previewProcessNotRunning")
+    : t("workspace.previewProcessExited", { code: process.exitCode });
 }
 
 function failedPreviewStatus(
   input: PreviewStatusInput,
   processCause: string | undefined,
 ): PreviewStatus {
-  const { attempt } = input;
-  const cause = failedPreviewCause(input, processCause);
-  // An unknown restore outcome stays untouched: reloading cannot settle it.
-  if (attempt?.state === "resuming" && attempt.failure)
-    return {
-      headline: t("workspace.previewCouldNotOpen"),
-      cause,
-      detail: t("workspace.previewRestoreUnknownDetail"),
-    };
+  const { attempt, app } = input;
+  const cause =
+    processCause ??
+    (attempt?.failure
+      ? boundedCause(attempt.failure)
+      : isRuntimeStartingState(attempt?.state)
+        ? t("workspace.previewStillStarting")
+        : input.unreachable
+          ? t("workspace.previewNoAnswer", {
+              app: app?.port
+                ? t("workspace.previewAppOnPort", { port: app.port })
+                : t("workspace.previewAppGeneric"),
+            })
+          : t("workspace.previewRefused"));
   return {
     headline: t("workspace.previewCouldNotOpen"),
     cause,
-    detail: processCause
-      ? t("workspace.previewReloadCrashDetail")
-      : t("workspace.previewReloadRetryDetail"),
+    detail:
+      attempt?.state === "resuming" && attempt.failure
+        ? t("workspace.previewRestoreUnknownDetail")
+        : processCause
+          ? t("workspace.previewReloadCrashDetail")
+          : t("workspace.previewReloadRetryDetail"),
   };
 }
 
-function loadingPreviewStatus(
-  input: PreviewStatusInput,
-  processCause: string | undefined,
-  delayedAfter: number,
-): PreviewStatus {
+export function previewStatus(input: PreviewStatusInput): PreviewStatus {
   const { attempt, app } = input;
-  if (attempt?.computeWait)
-    return {
-      headline: t("workspace.runtimeWaitingForWorkspace"),
-    };
+  const processCause = appProcessCause(app?.process);
+  if (input.phase === "failed") return failedPreviewStatus(input, processCause);
+  if (attempt?.computeWait) return { headline: t("workspace.runtimeWaitingForWorkspace") };
   if (isRuntimeStartingState(attempt?.state))
     return {
       headline: t("workspace.previewStartingHeadline"),
       detail: t("workspace.previewStartingDetail"),
     };
-  // Opening a paused Workspace resumes it. Its App has not been asked yet.
   if (isRuntimeAsleepState(attempt?.state))
     return {
       headline: t("workspace.previewResumingHeadline"),
@@ -199,7 +164,7 @@ function loadingPreviewStatus(
         : t("workspace.previewWaitingGeneric"),
       cause: processCause,
     };
-  if (input.waited >= delayedAfter)
+  if (input.waited >= (input.delayedAfter ?? 30_000))
     return {
       headline: app?.port
         ? t("workspace.previewDelayedPort", { port: app.port })
@@ -213,22 +178,13 @@ function loadingPreviewStatus(
   };
 }
 
-// Names only what Kabiro recorded. A page the App itself serves, including its
-// own 5xx page, is the App's answer and never a Kabiro failure.
-export function previewStatus(input: PreviewStatusInput): PreviewStatus {
-  const delayedAfter = input.delayedAfter ?? 30_000;
-  const processCause = appProcessCause(input.app?.process);
-  if (input.phase === "failed") return failedPreviewStatus(input, processCause);
-  return loadingPreviewStatus(input, processCause, delayedAfter);
-}
-
-export function appResponseNotice(status: number | undefined, app: PreviewStatusInput["app"]) {
-  if (!status || status < 500) return undefined;
-  return t("workspace.previewAppHttpNotice", {
-    portSuffix: app?.port ? ` (:${app.port})` : "",
-    status,
-  });
-}
+export const appResponseNotice = (status: number | undefined, app: PreviewStatusInput["app"]) =>
+  !status || status < 500
+    ? undefined
+    : t("workspace.previewAppHttpNotice", {
+        portSuffix: app?.port ? ` (:${app.port})` : "",
+        status,
+      });
 
 export function parsePreviewBridgeMessage(
   event: MessageEvent,
@@ -259,10 +215,8 @@ export function parsePreviewBridgeMessage(
   return undefined;
 }
 
-export function buildPreviewVncURL(attemptID: string) {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${location.host}/runtime/${encodeURIComponent(attemptID)}/desktop/vnc`;
-}
+export const buildPreviewVncURL = (attemptID: string) =>
+  `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/runtime/${encodeURIComponent(attemptID)}/desktop/vnc`;
 
 export function isFailedRuntimeAccessFrame(iframe: HTMLIFrameElement | undefined): boolean {
   try {
@@ -274,7 +228,6 @@ export function isFailedRuntimeAccessFrame(iframe: HTMLIFrameElement | undefined
         doc.contentType === "application/json",
     );
   } catch {
-    // Cross-origin isolated App documents are unreadable from Kabiro's origin.
     return false;
   }
 }

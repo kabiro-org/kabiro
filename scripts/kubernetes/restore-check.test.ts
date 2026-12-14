@@ -1,18 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { sha256, withTempDir } from "../../test/fixtures/integration-helpers";
 import { checkDump, checkSet, checkSnapshot } from "./restore-check";
-
-async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  try {
-    return await fn(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
 
 const tar = (directory: string, name: string, files: Record<string, string>) =>
   withTempDir("restore-source-", async (source) => {
@@ -25,7 +16,6 @@ const tar = (directory: string, name: string, files: Record<string, string>) =>
     );
   });
 
-const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 function snapshotFiles(overrides: Record<string, string> = {}) {
   const meta = '{"Version":1,"ID":"bolt-snapshot","Index":145,"Term":4}';
   const state = randomBytes(2048).toString("hex");

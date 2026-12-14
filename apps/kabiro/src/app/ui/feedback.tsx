@@ -27,33 +27,26 @@ const SAVE_FEEDBACK_STATE: Record<SaveFeedbackState, FeedbackState> = {
   error: "error",
 };
 
-function localizedSaveFeedbackMessage(state: SaveFeedbackState): string {
-  switch (state) {
-    case "idle":
-      return "";
-    case "dirty":
-      return t("common.saveFeedbackDirty");
-    case "saving":
-      return t("common.saving");
-    case "saved":
-      return t("common.saved");
-    case "error":
-      return t("common.saveFeedbackError");
-  }
-}
+const SAVE_FEEDBACK_KEYS: Partial<Record<SaveFeedbackState, Parameters<typeof t>[0]>> = {
+  dirty: "common.saveFeedbackDirty",
+  saving: "common.saving",
+  saved: "common.saved",
+  error: "common.saveFeedbackError",
+};
 
-function localizedCopyFeedbackLabel(state: FeedbackState, label?: string): string {
-  switch (state) {
-    case "idle":
-      return label ?? t("common.copy");
-    case "pending":
-      return t("common.copying");
-    case "success":
-      return t("common.copied");
-    case "error":
-      return t("common.copyFailed");
-  }
-}
+const localizedSaveFeedbackMessage = (state: SaveFeedbackState) => {
+  const key = SAVE_FEEDBACK_KEYS[state];
+  return key ? t(key) : "";
+};
+
+const COPY_FEEDBACK_KEYS: Record<Exclude<FeedbackState, "idle">, Parameters<typeof t>[0]> = {
+  pending: "common.copying",
+  success: "common.copied",
+  error: "common.copyFailed",
+};
+
+const localizedCopyFeedbackLabel = (state: FeedbackState, label?: string) =>
+  state === "idle" ? (label ?? t("common.copy")) : t(COPY_FEEDBACK_KEYS[state]);
 
 // Presentation only. The caller owns the outcome; nested live regions opt out of announcements.
 export function Feedback(props: {

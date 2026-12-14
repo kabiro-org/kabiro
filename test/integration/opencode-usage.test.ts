@@ -18,8 +18,7 @@ import {
   fixture as changeFixture,
   disableStarterSkillsIn,
 } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
+import { type TestDb, withOwnedResource, withTestDb } from "../fixtures/integration-helpers";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 
 const runtimeConfiguration = {
@@ -42,25 +41,16 @@ afterAll(() => {
 });
 
 type Pinned = Awaited<ReturnType<typeof pinnedOpenCode>>;
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Db = TestDb;
 
-async function withPinnedDb<T>(
-  fn: (ctx: { fixture: Pinned; database: Db }) => Promise<T>,
+const withPinnedDb = <T>(
+  fn: (ctx: { fixture: Pinned; database: TestDb }) => Promise<T>,
   binary?: string,
-) {
-  return withOwnedResource(
+) =>
+  withOwnedResource(
     () => pinnedOpenCode(undefined, binary),
-    (fixture) =>
-      withOwnedResource(kabiroProcess, async (proc) => {
-        const database = proc.connect();
-        try {
-          return await fn({ fixture, database });
-        } finally {
-          await database.client.end({ timeout: 2 });
-        }
-      }),
+    (fixture) => withTestDb((database) => fn({ fixture, database }), { endTimeout: 2 }),
   );
-}
 
 const contractRate = () => ({
   provider: "openai",

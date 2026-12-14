@@ -18,15 +18,14 @@ import {
   createBuildBrowserFixture as createBuildBrowserController,
 } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
-import { eventually } from "../fixtures/kabiro-process";
+import {
+  uid,
+  waitBlockedBy as waitPgBlockedBy,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { observe } from "../fixtures/pinned-opencode";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
-import {
-  compiledKabiroEndpoint,
-  decodeKabiroResponse as decodeResponse,
-  kabiroFunctionRequest,
-} from "../fixtures/server-functions";
+import { createCompiledCaller } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
@@ -38,7 +37,6 @@ type MediaCtx = {
   media: ReturnType<typeof createReviewMedia>;
 };
 
-const uid = () => crypto.randomUUID();
 const webmHeader = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
 const withReview = <T>(fn: (f: ReviewFixture) => Promise<T>) =>
   withOwnedResource(candidateReviewFixture, fn);
@@ -173,26 +171,11 @@ const mediaState = async (f: ReviewFixture, col: "id" | "browser_session_id", va
     )
   )[0]?.state;
 
-async function waitBlockedBy(
-  f: ReviewFixture,
-  holderPID: number,
-  label: string,
-  currentDbOnly = false,
-) {
-  const check = async () =>
-    (
-      await (currentDbOnly
-        ? f.database.client<
-            { blocked: boolean }[]
-          >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND ${holderPID}=ANY(pg_blocking_pids(pid))) AS blocked`
-        : f.database.client<
-            { blocked: boolean }[]
-          >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${holderPID} = ANY(pg_blocking_pids(pid))) AS blocked`)
-    )[0]?.blocked;
-  return currentDbOnly
-    ? observe(check, Boolean, label)
-    : eventually(check, (b) => b === true, label);
-}
+const waitBlockedBy = (f: ReviewFixture, holderPID: number, label: string, currentDbOnly = false) =>
+  waitPgBlockedBy(f.database.client, holderPID, label, {
+    currentDbOnly,
+    timeoutMs: currentDbOnly ? 15_000 : 10_000,
+  });
 
 const readMedia = (
   media: ReturnType<typeof createReviewMedia>,
@@ -229,9 +212,8 @@ describe("Visual review feedback and media", () => {
   runReview(
     "review feedback enforces access, optimistic versioning and explicit revision dispatch",
     async (f) => {
-      const origin = "https://review.test";
-      const endpoint = await compiledKabiroEndpoint({
-        origin,
+      const invoke = await createCompiledCaller({
+        origin: "https://review.test",
         services: {
           review: createReviewService({
             controller: createVisualReviewController(f.database),
@@ -254,12 +236,7 @@ describe("Visual review feedback and media", () => {
       const native = async (name: string, args: unknown[]) =>
         serverCall(
           Promise.resolve(
-            fixtureValue(
-              await decodeResponse<ServerResult<unknown>>(
-                await endpoint(await kabiroFunctionRequest(origin, name, args)),
-              ),
-              "Review command result",
-            ),
+            fixtureValue(await invoke<ServerResult<unknown>>(name, args), "Review command result"),
           ),
         );
       const outcome = z.object({

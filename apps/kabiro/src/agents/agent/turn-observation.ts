@@ -1,18 +1,15 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, libraryItem, modelSettings, ticketConversation } from "#db/schema";
-import { agentTurnAuthorityInput } from "#domain/agent-execution";
+import type { AgentTurnAuthority } from "#domain/agent-execution";
 import { turnObservationInput } from "#domain/conversation";
 import { type TurnUsage, turnUsageInput, unavailableTurnUsage } from "#domain/usage";
 
-// Ephemeral observations, not accounting records. A restart/expiry means unknown, not zero.
 export function createUsageObservations(now: () => number = Date.now) {
   const observations = new Map<string, { usage: TurnUsage; expires: number }>();
-  function prune() {
-    for (const [id, value] of observations) {
-      if (value.expires <= now()) observations.delete(id);
-    }
-  }
+  const prune = () => {
+    for (const [id, v] of observations) if (v.expires <= now()) observations.delete(id);
+  };
   return {
     record(id: string, usage: TurnUsage) {
       prune();
@@ -30,13 +27,14 @@ export function createUsageObservations(now: () => number = Date.now) {
   };
 }
 
-type Database = ReturnType<typeof createDatabase>;
 type Target =
   | { changeID: string; turnID?: string }
   | { conversationID: string; contextID?: string };
 
-// Internal read only. Callers authorize the containing Project/Change/conversation.
-export async function readTurnObservation(database: Database, target: Target) {
+export async function readTurnObservation(
+  database: ReturnType<typeof createDatabase>,
+  target: Target,
+) {
   const db = database.db;
   const contextID = sql<string | null>`${agentTurn.input}->>'contextId'`;
   const scope =
@@ -89,7 +87,7 @@ export async function readTurnObservation(database: Database, target: Target) {
     .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
     .limit(1);
   if (!row) return undefined;
-  const authority = agentTurnAuthorityInput.parse(row.authority);
+  const authority = row.authority as AgentTurnAuthority;
   const loadedSkills = new Set(row.loadedSkillRevisionIds);
   const skillId = sql<string>`${libraryItem.revisions}->0->>'id'`;
   const skills = authority.skillRevisionIds.length

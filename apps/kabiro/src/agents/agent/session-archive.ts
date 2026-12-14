@@ -3,12 +3,13 @@ import type { createDatabase } from "#db/client";
 import { agentTurn, change, runtimeAttempt, ticketConversation } from "#db/schema";
 import { type PrivateObjects, readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
 import { asRecord } from "../models/inference-contracts";
-import { type AgentMessage, agentMessageSchema } from "./contracts";
+import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
 import type { createOpenCodeClient } from "./opencode-adapter";
 
 type Client = ReturnType<typeof createOpenCodeClient>;
 type Database = ReturnType<typeof createDatabase>;
+
 export type CurrentTranscript = {
   changeID: string;
   turnID: string;
@@ -16,10 +17,17 @@ export type CurrentTranscript = {
   sessionID: string;
 };
 
+export type ArchivedSessionFields = {
+  opencodeSessionID: string | null;
+  runtimeAttemptID: string | null;
+  activeTurnID: string | null;
+  confirmed: boolean;
+};
+
 const MAX_RETAINED_MESSAGES = 100;
 
 function normalizeActivity(
-  activity: NonNullable<AgentMessage["activity"]>,
+  activity: NonNullable<ReturnType<typeof agentMessageSchema.parse>["activity"]>,
 ): NonNullable<AgentProjectedMessage["activity"]> {
   const nav = activity.navigation;
   return {
@@ -63,13 +71,6 @@ export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
   return messages;
 }
 
-export type ArchivedSessionFields = {
-  opencodeSessionID: string | null;
-  runtimeAttemptID: string | null;
-  activeTurnID: string | null;
-  confirmed: boolean;
-};
-
 export function parseArchivedSessionFields(raw: unknown): ArchivedSessionFields {
   const archived = asRecord(raw);
   const str = (key: string) => (typeof archived?.[key] === "string" ? archived[key] : null);
@@ -103,7 +104,7 @@ export async function readTurnPromptInputs(
         sql<boolean>`(${agentTurn.input}->>'contextId') IS NOT DISTINCT FROM ${params.contextID}::text`,
       ),
     );
-  return new Map(rows.map((row) => [row.promptID, row.text]));
+  return new Map(rows.map((r) => [r.promptID, r.text]));
 }
 
 export async function listOpenCodeSessionMessages(
@@ -182,68 +183,16 @@ export function createSessionArchives(
         ),
       )
       .limit(1);
-    const record = asRecord(row?.retained);
+    const rec = asRecord(row?.retained);
     if (
-      record?.["sessionID"] !== target.sessionID ||
-      record["runtimeAttemptID"] !== target.runtimeAttemptID
-    )
+      rec?.["sessionID"] !== target.sessionID ||
+      rec["runtimeAttemptID"] !== target.runtimeAttemptID
+    ) {
       return undefined;
-    if (record["empty"] === true) return { messages: [], messagesAvailable: true };
-    const decoded = await readJsonBlob<unknown>(record["messages"], blobOptions);
-    return { messages: parseRetainedMessages(decoded), messagesAvailable: true };
-  }
-
-  async function capturePending() {
-    const candidates = await database.db
-      .select({
-        turnID: agentTurn.id,
-        changeID: agentTurn.changeId,
-        runtimeAttemptID: runtimeAttempt.id,
-        sessionID: agentTurn.codingSessionId,
-        contextID: sql<string | null>`${agentTurn.input}->>'contextId'`,
-      })
-      .from(agentTurn)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
-      .where(
-        and(
-          eq(agentTurn.state, "completed"),
-          isNotNull(agentTurn.changeId),
-          isNotNull(agentTurn.codingPromptId),
-          isNotNull(agentTurn.codingSessionId),
-          eq(runtimeAttempt.state, "ready"),
-          sql<boolean>`NOT (${agentTurn.meta} ? 'retainedTranscript')`,
-        ),
-      )
-      .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-      .limit(4);
-
-    for (const row of candidates) {
-      if (!row.changeID || !row.sessionID) continue;
-      try {
-        const inputs = await readTurnPromptInputs(database, {
-          changeID: row.changeID,
-          sessionID: row.sessionID,
-          contextID: row.contextID,
-        });
-        const { messages } = await listOpenCodeSessionMessages(
-          client(row.runtimeAttemptID),
-          row.sessionID,
-          inputs,
-          { timeoutMS: 5_000 },
-        );
-        await retainMessages(
-          {
-            changeID: row.changeID,
-            turnID: row.turnID,
-            runtimeAttemptID: row.runtimeAttemptID,
-            sessionID: row.sessionID,
-          },
-          messages,
-        );
-      } catch {
-        // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
-      }
     }
+    if (rec["empty"] === true) return { messages: [], messagesAvailable: true };
+    const decoded = await readJsonBlob<unknown>(rec["messages"], blobOptions);
+    return { messages: parseRetainedMessages(decoded), messagesAvailable: true };
   }
 
   return {
@@ -258,29 +207,27 @@ export function createSessionArchives(
             sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ id: target }])}::jsonb`,
           )
           .limit(1);
-        const context = conv?.contexts.find(
-          (item) =>
-            item.id === target && item.kind === "coding" && item.archivedSession !== undefined,
+        const ctx = conv?.contexts.find(
+          (i) => i.id === target && i.kind === "coding" && i.archivedSession !== undefined,
         );
-        if (!context) return undefined;
-        const transcript = await readJsonBlob<unknown>(context.transcript, blobOptions);
+        if (!ctx) return undefined;
+        const transcript = await readJsonBlob<unknown>(ctx.transcript, blobOptions);
         const messages = parseRetainedMessages(transcript);
         if (messages.length > 0 || asRecord(transcript)?.["messagesAvailable"] === true) {
           return { messages, messagesAvailable: true };
         }
-        if (!context.changeId || !context.nativeSessionId) return undefined;
+        if (!ctx.changeId || !ctx.nativeSessionId) return undefined;
         const archived = parseArchivedSessionFields(
-          await readJsonBlob<unknown>(context.archivedSession, blobOptions),
+          await readJsonBlob<unknown>(ctx.archivedSession, blobOptions),
         );
         if (!archived.activeTurnID || !archived.runtimeAttemptID) return undefined;
         return readTurnTranscript({
-          changeID: context.changeId,
+          changeID: ctx.changeId,
           turnID: archived.activeTurnID,
           runtimeAttemptID: archived.runtimeAttemptID,
-          sessionID: context.nativeSessionId,
+          sessionID: ctx.nativeSessionId,
         });
       }
-
       const [active] = await database.db
         .select({ id: change.id })
         .from(change)
@@ -297,10 +244,58 @@ export function createSessionArchives(
     },
 
     savePending() {
-      saving ??= capturePending()
-        .catch(() => {
-          // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
-        })
+      saving ??= (async () => {
+        const candidates = await database.db
+          .select({
+            turnID: agentTurn.id,
+            changeID: agentTurn.changeId,
+            runtimeAttemptID: runtimeAttempt.id,
+            sessionID: agentTurn.codingSessionId,
+            contextID: sql<string | null>`${agentTurn.input}->>'contextId'`,
+          })
+          .from(agentTurn)
+          .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
+          .where(
+            and(
+              eq(agentTurn.state, "completed"),
+              isNotNull(agentTurn.changeId),
+              isNotNull(agentTurn.codingPromptId),
+              isNotNull(agentTurn.codingSessionId),
+              eq(runtimeAttempt.state, "ready"),
+              sql<boolean>`NOT (${agentTurn.meta} ? 'retainedTranscript')`,
+            ),
+          )
+          .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+          .limit(4);
+        for (const row of candidates) {
+          if (!row.changeID || !row.sessionID) continue;
+          try {
+            const inputs = await readTurnPromptInputs(database, {
+              changeID: row.changeID,
+              sessionID: row.sessionID,
+              contextID: row.contextID,
+            });
+            const { messages } = await listOpenCodeSessionMessages(
+              client(row.runtimeAttemptID),
+              row.sessionID,
+              inputs,
+              { timeoutMS: 5_000 },
+            );
+            await retainMessages(
+              {
+                changeID: row.changeID,
+                turnID: row.turnID,
+                runtimeAttemptID: row.runtimeAttemptID,
+                sessionID: row.sessionID,
+              },
+              messages,
+            );
+          } catch {
+            // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
+          }
+        }
+      })()
+        .catch(() => {})
         .finally(() => {
           saving = undefined;
         });

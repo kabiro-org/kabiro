@@ -1,9 +1,13 @@
 package browser
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"regexp"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 var CommitPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
@@ -22,7 +26,6 @@ type InspectionContext struct {
 }
 
 // Read only upstream's structured page identity, never a URL quoted in App text.
-// Query strings and fragments do not enter retained review evidence.
 func browserObservedPage(raw json.RawMessage, app string, pageID int) string {
 	var result struct {
 		Structured struct {
@@ -62,4 +65,28 @@ func browserObservedPage(raw json.RawMessage, app string, pageID int) string {
 		return ""
 	}
 	return path
+}
+
+// DecodeInspectionRequest decodes the private Parent operation carrying only the declared App.
+func DecodeInspectionRequest(message protocol.Message, assignment protocol.Assignment) (RuntimeRequest, string, error) {
+	if message.Type != "operation-request" || message.Action != "browser-inspection" ||
+		assignment.RuntimeAttemptID == "" || assignment.Generation == 0 {
+		return RuntimeRequest{}, "", errors.New("browser inspection requires its exact Parent operation")
+	}
+	scope, err := decodeBrowserRuntimeRequest(message, assignment)
+	if err != nil {
+		return scope, "", err
+	}
+	arguments, err := protocol.DecodeStrictJSON[struct {
+		App string `json:"app"`
+	}](bytes.NewReader(scope.Call.Arguments))
+	if scope.Call.Name != "browser-inspection" || err != nil || !protocol.ChannelPattern.MatchString(arguments.App) {
+		return scope, "", errors.New("browser inspection requires only its declared App")
+	}
+	for _, ch := range assignment.Channels {
+		if ch.Kind == "app" && ch.Name == arguments.App {
+			return scope, arguments.App, nil
+		}
+	}
+	return scope, "", errors.New("browser App is not declared in this Workspace")
 }

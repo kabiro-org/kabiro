@@ -1,32 +1,6 @@
-import {
-  and,
-  asc,
-  count,
-  DrizzleQueryError,
-  desc,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notInArray,
-  or,
-  sql as query,
-  type SQLWrapper,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  candidateReview,
-  change as changeTable,
-  project,
-  reviewFeedback,
-  runtimeAttempt,
-  ticket,
-  verification as verificationTable,
-} from "#db/schema";
+import { DrizzleQueryError, eq, sql as query, type SQLWrapper } from "drizzle-orm";
+import type { createDatabase, drizzleTransaction } from "#db/client";
+import { change as changeTable, project, type StagingPromotionRecord, ticket } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../../agents/agent/api";
 import { projectAccessIn } from "../../platform/access/authority";
@@ -76,61 +50,50 @@ export type AgentController = {
   ): Promise<unknown>;
 };
 
-export function bounded(value: string, limit = 2_000): string {
-  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
-}
+export const bounded = (value: string, limit = 2_000): string =>
+  value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
 
 export function failureMessage(cause: unknown, fallback: string): string {
-  // Drizzle's wrapper includes SQL parameters. Persist the original driver
-  // message as before, never runner credentials or other query inputs.
   if (cause instanceof DrizzleQueryError) return failureMessage(cause.cause, fallback);
   return bounded(cause instanceof Error ? cause.message : fallback);
 }
 
 export async function hasActiveAgentTurn(db: DrizzleDB, changeID: string): Promise<boolean> {
-  const [work] = await db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, changeID),
-        inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-      ),
-    );
+  const [work] = await db.execute<{ id: string }>(
+    query`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running','uncertain') LIMIT 1`,
+  );
   return Boolean(work);
 }
 
 export async function countFailedCorrections(db: DrizzleDB, changeID: string) {
-  const failedVerifications = db
-    .select({ count: count() })
-    .from(verificationTable)
-    .where(
-      and(
-        eq(verificationTable.changeId, changeID),
-        eq(verificationTable.state, "failed"),
-        query`(${verificationTable.meta}->>'repairPromptedAt') IS NOT NULL`,
-      ),
-    );
-  const failedReviews = db
-    .select({ count: count() })
-    .from(candidateReview)
-    .where(
-      and(
-        eq(candidateReview.changeId, changeID),
-        eq(candidateReview.state, "changes-requested"),
-        isNotNull(candidateReview.repairPromptedAt),
-      ),
-    );
-  const [row] = await db
-    .select({
-      count: query<number>`((${failedVerifications}) + (${failedReviews}))::integer`,
-    })
-    .from(changeTable)
-    .where(eq(changeTable.id, changeID));
+  const [row] = await db.execute<{ count: number }>(query`
+    SELECT ((SELECT count(*) FROM kabiro.verification WHERE change_id=${changeID} AND state='failed' AND (meta->>'repairPromptedAt') IS NOT NULL)
+      + (SELECT count(*) FROM kabiro.candidate_review WHERE change_id=${changeID} AND state='changes-requested' AND repair_prompted_at IS NOT NULL))::int AS count`);
   return Number(row?.count ?? 0);
 }
 
-export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
+export type DeliveryChangeRow = {
+  id: string;
+  projectID: string;
+  ticketID: string;
+  title: string;
+  description: string;
+  branchName: string;
+  baseSHA: string;
+  state: string;
+  trashed: boolean;
+  userID: string;
+  repositoryURL: string;
+  defaultBranch: string;
+  commitSHA: string | null;
+  runtimeAttemptID: string | null;
+  deliveryWaitingSHA: string | null;
+};
+
+export async function readDeliveryChange(
+  db: DrizzleDB,
+  changeID: string,
+): Promise<DeliveryChangeRow | null> {
   const rows = await db
     .select({
       id: changeTable.id,
@@ -141,7 +104,7 @@ export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
       branchName: changeTable.branchName,
       baseSHA: query<string>`COALESCE(${changeTable.integrationBaseSha}, ${changeTable.baseSha})`,
       state: changeTable.state,
-      trashed: isNotNull(ticket.trashedAt),
+      trashed: query<boolean>`${ticket.trashedAt} IS NOT NULL`,
       userID: changeTable.createdBy,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
@@ -156,41 +119,42 @@ export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
   return rows[0] ?? null;
 }
 
-export type DeliveryChangeRow = NonNullable<Awaited<ReturnType<typeof readDeliveryChange>>>;
+export async function hasOpenReviewThread(db: DrizzleDB, changeID: string) {
+  const [row] = await db.execute<{ id: string }>(
+    query`SELECT id FROM kabiro.review_feedback WHERE change_id=${changeID} AND kind='thread' AND state<>'resolved' LIMIT 1`,
+  );
+  return Boolean(row);
+}
 
 export async function isChangeBlockedForDelivery(
   db: DrizzleDB,
   changeID: string,
   options: { commitSHA?: string; includeSlotState?: boolean } = {},
 ): Promise<boolean> {
-  const [row] = await db
-    .select({
-      state: changeTable.state,
-      headSha: changeTable.headSha,
-      deliveryWaitingSha: query<string | null>`${changeTable.meta}->>'deliveryWaitingSha'`,
-      sessionState: changeTable.sessionState,
-      sessionStopPending: changeTable.sessionStopPending,
-      trashedAt: ticket.trashedAt,
-      hasReviewAuthority: query<boolean>`(${agentTurn.authority}->'review') IS NOT NULL`,
-      workspaceSubmitted: query<boolean>`(
-        ${changeTable.meta}->>'commitSource' = 'workspace'
-        AND ${changeTable.meta}->'submission'->>'state' = 'succeeded'
-        AND ${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}
-      )`,
-    })
-    .from(changeTable)
-    .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
-    .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionActiveTurnId))
-    .where(eq(changeTable.id, changeID));
+  const [row] = await db.execute<{
+    state: string;
+    headSha: string | null;
+    deliveryWaitingSha: string | null;
+    sessionState: string | null;
+    sessionStopPending: boolean;
+    trashedAt: Date | null;
+    hasReviewAuthority: boolean;
+    workspaceSubmitted: boolean;
+  }>(query`
+    SELECT c.state, c.head_sha AS "headSha", c.meta->>'deliveryWaitingSha' AS "deliveryWaitingSha",
+      c.session_state AS "sessionState", c.session_stop_pending AS "sessionStopPending",
+      t.trashed_at AS "trashedAt", (at.authority->'review') IS NOT NULL AS "hasReviewAuthority",
+      (c.meta->>'commitSource'='workspace' AND c.meta->'submission'->>'state'='succeeded' AND c.meta->'submission'->>'commitSha'=c.head_sha) AS "workspaceSubmitted"
+    FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id LEFT JOIN kabiro.agent_turn at ON at.id=c.session_active_turn_id
+    WHERE c.id=${changeID}`);
   if (!row) return false;
   if (
     options.includeSlotState &&
     (["cancelled", "cancelling", "failed", "delivered"].includes(row.state) ||
       row.trashedAt !== null ||
       (row.headSha !== null && row.deliveryWaitingSha === row.headSha))
-  ) {
+  )
     return true;
-  }
   const sessionBlocked =
     (row.sessionStopPending && (options.includeSlotState || row.sessionState !== null)) ||
     (row.sessionState !== null &&
@@ -200,23 +164,13 @@ export async function isChangeBlockedForDelivery(
   if (sessionBlocked) return true;
   if (options.includeSlotState) return hasOpenReviewThread(db, changeID);
   if (row.sessionState === null || !options.commitSHA) return false;
-  const reviewer = alias(agentTurn, "reviewer");
-  const [latestReview] = await db
-    .select({
-      state: candidateReview.state,
-      turnState: reviewer.state,
-    })
-    .from(candidateReview)
-    .innerJoin(verificationTable, eq(verificationTable.id, candidateReview.verificationId))
-    .leftJoin(reviewer, eq(reviewer.id, candidateReview.turnId))
-    .where(
-      and(
-        eq(candidateReview.changeId, changeID),
-        eq(verificationTable.commitSha, options.commitSHA),
-      ),
-    )
-    .orderBy(desc(candidateReview.ordinal))
-    .limit(1);
+  const [latestReview] = await db.execute<{ state: string; turnState: string | null }>(query`
+    SELECT r.state, rt.state AS "turnState"
+    FROM kabiro.candidate_review r
+    JOIN kabiro.verification v ON v.id=r.verification_id
+    LEFT JOIN kabiro.agent_turn rt ON rt.id=r.turn_id
+    WHERE r.change_id=${changeID} AND v.commit_sha=${options.commitSHA}
+    ORDER BY r.ordinal DESC LIMIT 1`);
   return Boolean(
     latestReview &&
       (latestReview.state === "incomplete" ||
@@ -224,90 +178,18 @@ export async function isChangeBlockedForDelivery(
   );
 }
 
-export async function hasOpenReviewThread(db: DrizzleDB, changeID: string) {
-  const [feedback] = await db
-    .select({
-      open: exists(
-        db
-          .select({ id: reviewFeedback.id })
-          .from(reviewFeedback)
-          .where(
-            and(
-              eq(reviewFeedback.changeId, changeID),
-              eq(reviewFeedback.kind, "thread"),
-              ne(reviewFeedback.state, "resolved"),
-            ),
-          ),
-      ),
-    })
-    .from(changeTable)
-    .where(eq(changeTable.id, changeID));
-  return Boolean(feedback?.open);
-}
-
 export async function listReconcilableChanges(db: DrizzleDB) {
-  const activeVerificationCleanupExists = exists(
-    db
-      .select({ id: verificationTable.id })
-      .from(verificationTable)
-      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verificationTable.runtimeAttemptId))
-      .where(
-        and(
-          eq(verificationTable.changeId, changeTable.id),
-          or(
-            query`(${verificationTable.meta}->>'runnerId') IS NOT NULL`,
-            notInArray(runtimeAttempt.state, ["stopped", "failed"]),
-          ),
-        ),
-      ),
-  );
-  const holdsDeliverySlotExists = exists(
-    db
-      .select({ id: project.id })
-      .from(project)
-      .where(
-        and(
-          eq(project.id, changeTable.projectId),
-          eq(project.deliveryQueueChangeId, changeTable.id),
-        ),
-      ),
-  );
-  return db
-    .selectDistinct({
-      id: changeTable.id,
-      projectID: changeTable.projectId,
-      createdAt: query<string>`${changeTable.createdAt}`,
-    })
-    .from(changeTable)
-    .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
-    .where(
-      or(
-        holdsDeliverySlotExists,
-        activeVerificationCleanupExists,
-        and(
-          isNotNull(changeTable.headSha),
-          ne(changeTable.state, "failed"),
-          ne(changeTable.state, "cancelled"),
-          isNull(ticket.trashedAt),
-          or(
-            ne(changeTable.state, "active"),
-            query`COALESCE(${changeTable.meta}->>'deliveryWaitingSha', '') <> ${changeTable.headSha}`,
-          ),
-          or(
-            ne(changeTable.state, "delivered"),
-            and(
-              isNotNull(changeTable.stagingPromotion),
-              query`(${changeTable.stagingPromotion}->>'state') <> 'failed'`,
-              or(
-                query`(${changeTable.stagingPromotion}->>'completedAt') IS NULL`,
-                query`(${changeTable.stagingPromotion}->>'lastError') IS NOT NULL`,
-              ),
-            ),
-          ),
-        ),
-      ),
-    )
-    .orderBy(asc(changeTable.createdAt), asc(changeTable.id));
+  return db.execute<{ id: string; projectID: string; createdAt: string }>(query`
+    SELECT DISTINCT c.id, c.project_id AS "projectID", c.created_at AS "createdAt"
+    FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
+    WHERE EXISTS(SELECT 1 FROM kabiro.project p WHERE p.id=c.project_id AND p.delivery_queue_change_id=c.id)
+      OR EXISTS(SELECT 1 FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
+        WHERE v.change_id=c.id AND ((v.meta->>'runnerId') IS NOT NULL OR a.state NOT IN ('stopped','failed')))
+      OR (c.head_sha IS NOT NULL AND c.state NOT IN ('failed','cancelled') AND t.trashed_at IS NULL
+        AND (c.state<>'active' OR COALESCE(c.meta->>'deliveryWaitingSha','')<>c.head_sha)
+        AND (c.state<>'delivered' OR (c.staging_promotion IS NOT NULL AND (c.staging_promotion->>'state')<>'failed'
+          AND ((c.staging_promotion->>'completedAt') IS NULL OR (c.staging_promotion->>'lastError') IS NOT NULL))))
+    ORDER BY c.created_at ASC, c.id ASC`);
 }
 
 type VerificationDiagnosisMeta = {
@@ -315,120 +197,54 @@ type VerificationDiagnosisMeta = {
   runtimeAttemptId?: string;
   jobs?: unknown[];
 } | null;
-
-async function loadDeliveryViewRow(db: DrizzleDB, changeID: string) {
-  const latestTurn = db
-    .select({ id: agentTurn.id, input: agentTurn.input, state: agentTurn.state })
-    .from(agentTurn)
-    .where(eq(agentTurn.changeId, changeTable.id))
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1)
-    .as("latest_turn");
-  const verified = db
-    .select({
-      id: verificationTable.id,
-      commitSha: verificationTable.commitSha,
-      state: verificationTable.state,
-      summary: verificationTable.summary,
-      actionRunId: verificationTable.actionRunId,
-      actionRunUrl: verificationTable.actionRunUrl,
-      completedAt: verificationTable.completedAt,
-      runtimeAttemptId: verificationTable.runtimeAttemptId,
-      createdBy: verificationTable.createdBy,
-      meta: verificationTable.meta,
-    })
-    .from(verificationTable)
-    .where(
-      and(
-        eq(verificationTable.changeId, changeTable.id),
-        eq(verificationTable.commitSha, changeTable.headSha),
-      ),
-    )
-    .orderBy(desc(verificationTable.createdAt))
-    .limit(1)
-    .as("verification");
-  const latestReview = db
-    .select({
-      id: candidateReview.id,
-      state: candidateReview.state,
-      turnId: candidateReview.turnId,
-      result: candidateReview.result,
-    })
-    .from(candidateReview)
-    .where(eq(candidateReview.verificationId, verified.id))
-    .orderBy(desc(candidateReview.ordinal))
-    .limit(1)
-    .as("review");
-  const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
-  const reviewTurn = alias(agentTurn, "review_turn");
-  const replacement = alias(runtimeAttempt, "replacement");
-
-  const [row] = await db
-    .select({
-      projectId: changeTable.projectId,
-      changeState: changeTable.state,
-      cancelRequestedAt: changeTable.cancelRequestedAt,
-      sessionState: changeTable.sessionState,
-      sessionStopPending: changeTable.sessionStopPending,
-      changeMeta: changeTable.meta,
-      ticketId: ticket.id,
-      ticketState: ticket.state,
-      ticketTrashedAt: ticket.trashedAt,
-      latestTurnId: latestTurn.id,
-      latestTurnInput: latestTurn.input,
-      latestTurnState: latestTurn.state,
-      verificationId: verified.id,
-      verificationCommitSha: verified.commitSha,
-      verificationState: verified.state,
-      verificationSummary: verified.summary,
-      verificationActionRunId: verified.actionRunId,
-      actionRunUrl: verified.actionRunUrl,
-      verificationCompletedAt: verified.completedAt,
-      verificationCreatedBy: verified.createdBy,
-      verificationMeta: verified.meta,
-      vrId: verificationRuntime.id,
-      vrVerificationId: verificationRuntime.verificationId,
-      vrState: verificationRuntime.state,
-      vrFailure: verificationRuntime.failure,
-      vrReadyAt: verificationRuntime.readyAt,
-      vrMeta: verificationRuntime.meta,
-      reviewId: latestReview.id,
-      reviewState: latestReview.state,
-      reviewTurnId: latestReview.turnId,
-      reviewResult: latestReview.result,
-      reviewTurnState: reviewTurn.state,
-      reviewTurnOutcomeSummary: reviewTurn.outcomeSummary,
-      openReviewThreads: query<number>`(
-        SELECT count(*)::int FROM kabiro.review_feedback
-        WHERE change_id = ${changeTable.id} AND kind = 'thread' AND state <> 'resolved'
-      )`,
-      approvedAt: latestDeliveryApprovalAt(changeTable, verified.id, verified.commitSha),
-      promotion: changeTable.stagingPromotion,
-      replacementRuntimeState: replacement.state,
-      replacementFailure: replacement.failure,
-    })
-    .from(changeTable)
-    .leftJoin(ticket, eq(ticket.id, changeTable.ticketId))
-    .leftJoinLateral(latestTurn, query`true`)
-    .leftJoinLateral(verified, query`true`)
-    .leftJoin(verificationRuntime, eq(verificationRuntime.id, verified.runtimeAttemptId))
-    .leftJoinLateral(latestReview, query`true`)
-    .leftJoin(reviewTurn, eq(reviewTurn.id, latestReview.turnId))
-    .leftJoin(
-      replacement,
-      eq(
-        replacement.id,
-        query<string>`(${changeTable.stagingPromotion}->>'replacementRuntimeAttemptId')::uuid`,
-      ),
-    )
-    .where(eq(changeTable.id, changeID));
-  return row;
-}
-
-type DeliveryViewQueryRow = NonNullable<Awaited<ReturnType<typeof loadDeliveryViewRow>>>;
+type DeliveryViewRow = {
+  projectId: string;
+  changeState: string;
+  cancelRequestedAt: Date | null;
+  sessionState: string | null;
+  sessionStopPending: boolean;
+  changeMeta: Record<string, unknown> | null;
+  ticketId: string | null;
+  ticketState: string | null;
+  ticketTrashedAt: Date | null;
+  latestTurnId: string | null;
+  latestTurnInput: { kind?: string } | null;
+  latestTurnState: string | null;
+  verificationId: string | null;
+  verificationCommitSha: string | null;
+  verificationState: string | null;
+  verificationSummary: string | null;
+  verificationActionRunId: string | null;
+  actionRunUrl: string | null;
+  verificationCompletedAt: Date | null;
+  verificationCreatedBy: string | null;
+  verificationMeta: Record<string, unknown> | null;
+  vrId: string | null;
+  vrVerificationId: string | null;
+  vrState: string | null;
+  vrFailure: string | null;
+  vrReadyAt: Date | null;
+  vrMeta: Record<string, unknown> | null;
+  reviewId: string | null;
+  reviewState: string | null;
+  reviewTurnId: string | null;
+  reviewResult: {
+    summary?: string | null;
+    ui?: string | null;
+    criteria?: unknown;
+    findings?: unknown;
+  } | null;
+  reviewTurnState: string | null;
+  reviewTurnOutcomeSummary: string | null;
+  openReviewThreads: number;
+  approvedAt: Date | null;
+  promotion: StagingPromotionRecord | null;
+  replacementRuntimeState: string | null;
+  replacementFailure: string | null;
+};
 
 function evaluateDeliveryCandidates(
-  row: DeliveryViewQueryRow,
+  row: DeliveryViewRow,
   vMeta: Record<string, unknown> | null,
   diagnosis: VerificationDiagnosisMeta,
   vrMeta: Record<string, unknown> | null,
@@ -475,10 +291,7 @@ function evaluateDeliveryCandidates(
   };
 }
 
-function projectVerificationFields(
-  row: DeliveryViewQueryRow,
-  diagnosis: VerificationDiagnosisMeta,
-) {
+function projectVerificationAndReview(row: DeliveryViewRow, diagnosis: VerificationDiagnosisMeta) {
   const failedRuntime =
     row.vrId !== null &&
     row.verificationState !== null &&
@@ -487,6 +300,10 @@ function projectVerificationFields(
   const preparing =
     (row.verificationState === "pending" || row.verificationState === "runner-starting") &&
     (row.vrState === "create-intended" || row.vrState === "starting");
+  const reviewInterrupted =
+    (row.reviewState === "pending" || row.reviewState === "running") &&
+    row.reviewTurnState !== null &&
+    ["failed", "stopped", "uncertain"].includes(row.reviewTurnState);
   return {
     verificationState: failedRuntime ? "failed" : row.verificationState,
     verificationSummary: failedRuntime
@@ -499,32 +316,18 @@ function projectVerificationFields(
       : row.verificationState === "failed"
         ? (diagnosis?.kind ?? null)
         : null,
-  };
-}
-
-function projectReviewFields(row: DeliveryViewQueryRow) {
-  const reviewResult = (row.reviewResult ?? null) as {
-    summary?: string | null;
-    ui?: string | null;
-    criteria?: unknown;
-    findings?: unknown;
-  } | null;
-  const reviewStateInterrupted =
-    (row.reviewState === "pending" || row.reviewState === "running") &&
-    row.reviewTurnState !== null &&
-    ["failed", "stopped", "uncertain"].includes(row.reviewTurnState);
-  return {
+    correctionState: row.latestTurnInput?.kind === "change-repair" ? row.latestTurnState : null,
     reviewId: row.reviewId,
-    reviewState: reviewStateInterrupted ? row.reviewTurnState : row.reviewState,
+    reviewState: reviewInterrupted ? row.reviewTurnState : row.reviewState,
     reviewCurrent: Boolean(row.reviewTurnId && row.reviewTurnId === row.latestTurnId),
-    reviewSummary: reviewResult?.summary ?? row.reviewTurnOutcomeSummary ?? null,
-    reviewUi: reviewResult?.ui ?? null,
-    reviewCriteria: reviewResult?.criteria ?? null,
-    reviewFindings: reviewResult?.findings ?? null,
+    reviewSummary: row.reviewResult?.summary ?? row.reviewTurnOutcomeSummary ?? null,
+    reviewUi: row.reviewResult?.ui ?? null,
+    reviewCriteria: row.reviewResult?.criteria ?? null,
+    reviewFindings: row.reviewResult?.findings ?? null,
   };
 }
 
-function projectPromotionAndMergeFields(row: DeliveryViewQueryRow, meta: Record<string, unknown>) {
+function projectMergeAndPromotion(row: DeliveryViewRow, meta: Record<string, unknown>) {
   const pr = (meta["pullRequest"] ?? null) as {
     number?: number | string | null;
     url?: string | null;
@@ -541,9 +344,10 @@ function projectPromotionAndMergeFields(row: DeliveryViewQueryRow, meta: Record<
   const promotion = row.promotion;
   const promotionState = promotion?.state ?? null;
   const promotionLastError = promotion?.lastError ?? null;
-  const promotionCompletedAt = promotion?.completedAt ?? null;
   const cleanupPending =
-    promotionState === "succeeded" && promotionCompletedAt === null && promotionLastError === null;
+    promotionState === "succeeded" &&
+    (promotion?.completedAt ?? null) === null &&
+    promotionLastError === null;
   return {
     pullRequestNumber: pr?.number ?? null,
     pullRequestUrl: pr?.url ?? null,
@@ -561,22 +365,46 @@ function projectPromotionAndMergeFields(row: DeliveryViewQueryRow, meta: Record<
 }
 
 export async function getDeliveryView(database: Database, changeID: string) {
-  const db = drizzleTransaction(database.client);
-  const row = await loadDeliveryViewRow(db, changeID);
+  const [row] = await database.client<DeliveryViewRow[]>`
+    SELECT c.project_id AS "projectId", c.state AS "changeState", c.cancel_requested_at AS "cancelRequestedAt",
+      c.session_state AS "sessionState", c.session_stop_pending AS "sessionStopPending", c.meta AS "changeMeta",
+      t.id AS "ticketId", t.state AS "ticketState", t.trashed_at AS "ticketTrashedAt",
+      lt.id AS "latestTurnId", lt.input AS "latestTurnInput", lt.state AS "latestTurnState",
+      v.id AS "verificationId", v.commit_sha AS "verificationCommitSha", v.state AS "verificationState",
+      v.summary AS "verificationSummary", v.action_run_id::text AS "verificationActionRunId",
+      v.action_run_url AS "actionRunUrl", v.completed_at AS "verificationCompletedAt",
+      v.created_by AS "verificationCreatedBy", v.meta AS "verificationMeta",
+      vr.id AS "vrId", vr.verification_id AS "vrVerificationId", vr.state AS "vrState",
+      vr.failure AS "vrFailure", vr.ready_at AS "vrReadyAt", vr.meta AS "vrMeta",
+      r.id AS "reviewId", r.state AS "reviewState", r.turn_id AS "reviewTurnId", r.result AS "reviewResult",
+      rt.state AS "reviewTurnState", rt.outcome_summary AS "reviewTurnOutcomeSummary",
+      (SELECT count(*)::int FROM kabiro.review_feedback WHERE change_id=c.id AND kind='thread' AND state<>'resolved') AS "openReviewThreads",
+      CASE WHEN c.delivery_approval->>'verificationId'=v.id::text AND (
+        CASE WHEN c.meta->'merge'->>'commitSha'=v.commit_sha THEN c.meta->'merge'->>'approvalId' END IS NULL
+        OR c.delivery_approval->>'id'=c.meta->'merge'->>'approvalId'
+      ) THEN (c.delivery_approval->>'approvedAt')::timestamptz ELSE NULL END AS "approvedAt",
+      c.staging_promotion AS promotion, rep.state AS "replacementRuntimeState", rep.failure AS "replacementFailure"
+    FROM kabiro.change c
+    LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id
+    LEFT JOIN LATERAL (SELECT id, input, state FROM kabiro.agent_turn WHERE change_id=c.id ORDER BY created_at DESC, id DESC LIMIT 1) lt ON true
+    LEFT JOIN LATERAL (SELECT id, commit_sha, state, summary, action_run_id, action_run_url, completed_at, runtime_attempt_id, created_by, meta
+      FROM kabiro.verification WHERE change_id=c.id AND commit_sha=c.head_sha ORDER BY created_at DESC LIMIT 1) v ON true
+    LEFT JOIN kabiro.runtime_attempt vr ON vr.id=v.runtime_attempt_id
+    LEFT JOIN LATERAL (SELECT id, state, turn_id, result FROM kabiro.candidate_review WHERE verification_id=v.id ORDER BY ordinal DESC LIMIT 1) r ON true
+    LEFT JOIN kabiro.agent_turn rt ON rt.id=r.turn_id
+    LEFT JOIN kabiro.runtime_attempt rep ON rep.id=(c.staging_promotion->>'replacementRuntimeAttemptId')::uuid
+    WHERE c.id=${changeID}`;
   if (!row) return null;
 
-  const meta = (row.changeMeta ?? {}) as Record<string, unknown>;
-  const vMeta = (row.verificationMeta ?? null) as Record<string, unknown> | null;
+  const meta = row.changeMeta ?? {};
+  const vMeta = row.verificationMeta;
   const diagnosis = (vMeta?.["diagnosis"] ?? null) as VerificationDiagnosisMeta;
-  const vrMeta = (row.vrMeta ?? null) as Record<string, unknown> | null;
   const { checksStopCandidate, checksRetryCandidate, computeWaitCandidate } =
-    evaluateDeliveryCandidates(row, vMeta, diagnosis, vrMeta);
-
+    evaluateDeliveryCandidates(row, vMeta, diagnosis, row.vrMeta);
   const [submitted, verificationComputeWait] = await Promise.all([
     checksStopCandidate || checksRetryCandidate
-      ? database.client<Array<{ submitted: boolean }>>`
-          SELECT (${submittedCandidate(database.client)}) AS submitted
-          FROM kabiro.change change WHERE change.id = ${changeID}
+      ? database.client<{ submitted: boolean }[]>`
+          SELECT (${submittedCandidate(database.client)}) AS submitted FROM kabiro.change change WHERE change.id=${changeID}
         `.then((rows) => rows[0]?.submitted === true)
       : Promise.resolve(false),
     computeWaitCandidate && row.verificationCreatedBy
@@ -592,16 +420,11 @@ export async function getDeliveryView(database: Database, changeID: string) {
       checksStopCandidate && submitted ? ((meta["sessionStopId"] as string | null) ?? null) : null,
     checksRetryAttemptId: checksRetryCandidate && submitted ? row.vrId : null,
     verificationCommitSha: row.verificationCommitSha,
-    ...projectVerificationFields(row, diagnosis),
     verificationComputeWait,
-    correctionState:
-      (row.latestTurnInput as { kind?: string } | null)?.kind === "change-repair"
-        ? row.latestTurnState
-        : null,
     actionRunUrl: row.actionRunUrl,
-    ...projectReviewFields(row),
     openReviewThreads: row.openReviewThreads,
     approvedAt: row.approvedAt,
-    ...projectPromotionAndMergeFields(row, meta),
+    ...projectVerificationAndReview(row, diagnosis),
+    ...projectMergeAndPromotion(row, meta),
   };
 }

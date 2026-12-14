@@ -72,10 +72,7 @@ export class RuntimeProcessEvents {
         };
         this.#subscriptions.add(subscription);
         signal.addEventListener("abort", close, { once: true });
-        if (signal.aborted) {
-          close();
-          return;
-        }
+        if (signal.aborted) return close();
         send();
         keepalive = setInterval(() => {
           if (!ended && (controller.desiredSize ?? 0) > 0)
@@ -83,7 +80,7 @@ export class RuntimeProcessEvents {
         }, 30_000);
         keepalive.unref();
       },
-      pull: () => send(),
+      pull: send,
       cancel: cleanup,
     });
     return new Response(body, {
@@ -194,8 +191,8 @@ export function createControlledStream<T>(
   let controller: ReadableStreamDefaultController<T> | undefined;
   const stream = new ReadableStream<T>(
     {
-      start(value) {
-        controller = value;
+      start(v) {
+        controller = v;
       },
       cancel,
     },
@@ -266,9 +263,8 @@ export function runtimeResponseHeaders(message: ConnectorMessage) {
   return headers;
 }
 
-export function isAppProcessName(value: string | undefined): value is string {
-  return value === "app" || /^app-[a-z][a-z0-9-]{0,26}$/.test(value ?? "");
-}
+export const isAppProcessName = (value: string | undefined): value is string =>
+  value === "app" || /^app-[a-z][a-z0-9-]{0,26}$/.test(value ?? "");
 
 const STRIPPED_RUNTIME_HEADERS = new Set([
   "authorization",
@@ -322,17 +318,19 @@ function isSameAttemptAppOrigin(
     !targetSuffix.startsWith(".runtime.")
   )
     return undefined;
-  const appLabelPattern = new RegExp(
+  const appLabel = new RegExp(
     `^${attemptID.replaceAll("-", "")}(?:-app|app-[a-z][a-z0-9-]{0,26})$`,
   );
-  return appLabelPattern.test(targetURL.hostname.slice(0, targetDot)) &&
-    appLabelPattern.test(candidate.hostname.slice(0, candidateDot))
+  return appLabel.test(targetURL.hostname.slice(0, targetDot)) &&
+    appLabel.test(candidate.hostname.slice(0, candidateDot))
     ? candidate.origin
     : undefined;
 }
 
 const SCOPED_APP_PATH =
   /^\/runtime\/([a-f0-9-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
+const PROTECTED_COOKIE =
+  /^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token)/i;
 
 export function appRuntimeHeaders(request: Request, path: string, originScoped = false) {
   const headers = safeRuntimeHeaders(request.headers);
@@ -355,12 +353,7 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
     .map((v) => v.trim())
     .filter((v) => {
       const name = v.slice(0, v.indexOf("="));
-      return (
-        /^[A-Za-z0-9._~-]+$/.test(name) &&
-        !/^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token)/i.test(
-          name,
-        )
-      );
+      return /^[A-Za-z0-9._~-]+$/.test(name) && !PROTECTED_COOKIE.test(name);
     });
   if (cookies?.length) headers["cookie"] = cookies.join("; ");
   return headers;
@@ -375,12 +368,12 @@ export function appRuntimeSocketContext(request: Request, path: string, originSc
 }
 
 export function theiaConnectionToken(headers: Headers) {
-  const cookie = headers
+  const token = headers
     .get("cookie")
     ?.split(";")
     .map((part) => part.trim())
-    .find((part) => part.startsWith("theia-connection-token="));
-  const token = cookie?.slice("theia-connection-token=".length);
+    .find((part) => part.startsWith("theia-connection-token="))
+    ?.slice("theia-connection-token=".length);
   return token && token.length <= 256 && /^[A-Za-z0-9._~-]+$/.test(token) ? token : undefined;
 }
 
@@ -393,12 +386,7 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
     const [pair, ...attributes] = cookie.split(";").map((v) => v.trim());
     if (!pair) continue;
     const name = pair.slice(0, pair.indexOf("="));
-    if (
-      !/^[A-Za-z0-9._~-]+$/.test(name) ||
-      /^(?:__Host-|(?:__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token))/i.test(
-        name,
-      )
-    )
+    if (!/^[A-Za-z0-9._~-]+$/.test(name) || /^__Host-/i.test(name) || PROTECTED_COOKIE.test(name))
       continue;
     const safe = attributes.filter(
       (v) => !/^(?:domain|path|samesite|secure|partitioned)(?:\s*=|$)/i.test(v),
@@ -439,9 +427,9 @@ export function scopeTheiaConnectionCookie(response: Response, runtimePath: stri
   });
 }
 
-export function validateBrowserAppSocketPath(path: string): void {
+export const validateBrowserAppSocketPath = (path: string): void => {
   validateLocalAppPath(path, "Browser App WebSocket path is invalid");
-}
+};
 
 export function parseBrowserAppSocketProtocol(headers: Headers): string {
   const protocols = headers.get("sec-websocket-protocol")?.split(",") ?? [];

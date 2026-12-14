@@ -60,9 +60,6 @@ export type AgentDispatchDeps = {
   monitor: MonitorTurn;
 };
 
-const CAPACITY_RETRY_BASE_MS = 5_000;
-const CAPACITY_RETRY_MAX_MS = 15_000;
-
 export function createAgentDispatcher(deps: AgentDispatchDeps): {
   execute: ExecuteTurn;
   isStarting(turnID: string): boolean;
@@ -80,45 +77,45 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     monitor,
   } = deps;
   const starters = new Set<string>();
-  const capacityRetries = new Map<string, ReturnType<typeof setTimeout>>();
-  const capacityRetryAttempts = new Map<string, number>();
+  const capacityRetries = new Map<
+    string,
+    { timer?: ReturnType<typeof setTimeout> | undefined; attempts: number }
+  >();
 
   function clearCapacityRetry(turnID: string) {
-    const existing = capacityRetries.get(turnID);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      capacityRetries.delete(turnID);
-    }
-    capacityRetryAttempts.delete(turnID);
+    const entry = capacityRetries.get(turnID);
+    if (entry?.timer !== undefined) clearTimeout(entry.timer);
+    capacityRetries.delete(turnID);
   }
 
   function scheduleCapacityRetry(turnID: string) {
-    if (activity.isClosed() || capacityRetries.has(turnID)) return;
-    const attempt = capacityRetryAttempts.get(turnID) ?? 0;
-    const delayMS = Math.min(CAPACITY_RETRY_BASE_MS * (attempt + 1), CAPACITY_RETRY_MAX_MS);
-    capacityRetryAttempts.set(turnID, attempt + 1);
-    const timer = setTimeout(() => {
-      capacityRetries.delete(turnID);
-      if (activity.isClosed()) return;
-      activity.run(execute(turnID));
-    }, delayMS);
+    const existing = capacityRetries.get(turnID);
+    if (activity.isClosed() || existing?.timer !== undefined) return;
+    const attempts = (existing?.attempts ?? 0) + 1;
+    const timer = setTimeout(
+      () => {
+        const current = capacityRetries.get(turnID);
+        if (current) current.timer = undefined;
+        if (!activity.isClosed()) activity.run(execute(turnID));
+      },
+      Math.min(5_000 * attempts, 15_000),
+    );
     timer.unref?.();
-    capacityRetries.set(turnID, timer);
+    capacityRetries.set(turnID, { timer, attempts });
   }
 
   activity.signal.addEventListener(
     "abort",
     () => {
-      for (const timer of capacityRetries.values()) clearTimeout(timer);
+      for (const { timer } of capacityRetries.values()) {
+        if (timer !== undefined) clearTimeout(timer);
+      }
       capacityRetries.clear();
-      capacityRetryAttempts.clear();
     },
     { once: true },
   );
 
-  async function readAttemptComputeWait(
-    attemptID: string,
-  ): Promise<{ state: string; reason: string | null } | null> {
+  async function readAttemptComputeWait(attemptID: string) {
     const [row] = await database.db
       .select({
         state: runtimeAttempt.state,
@@ -134,11 +131,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     return row ?? null;
   }
 
-  async function releaseForComputeWait(
-    turnID: string,
-    ownerToken: string,
-    reason: string,
-  ): Promise<null> {
+  async function releaseForComputeWait(turnID: string, ownerToken: string, reason: string) {
     await turns.releasePending(turnID, ownerToken);
     if (reason === "compute-capacity") scheduleCapacityRetry(turnID);
     else clearCapacityRetry(turnID);
@@ -155,7 +148,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     skillRevisionIDs: readonly string[],
   ) {
     const manifest = intent.skillManifest;
-    if (manifest.files.length > 0)
+    if (manifest.files.length > 0) {
       await hub.parentOperation(
         attemptID,
         {
@@ -164,14 +157,20 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           data: JSON.stringify(manifest),
         },
         async (send) => {
-          if (!(await turns.validateExecution(turnID, ownerToken, async () => send())))
+          if (!(await turns.validateExecution(turnID, ownerToken, async () => send()))) {
             throw new CommandError("conflict", "Build authority changed before skill installation");
+          }
         },
       );
-    const expected = skillRevisionIDs.map((id) => `kabiro-${id}`).sort();
+    }
+    const expected = JSON.stringify(skillRevisionIDs.map((id) => `kabiro-${id}`).sort());
     for (let probe = 0; probe < 40; probe++) {
-      const observed = installedOpenCodeSkillIDs((await client.skill.list({ location })).data);
-      if (JSON.stringify(observed) === JSON.stringify(expected)) return;
+      if (
+        JSON.stringify(installedOpenCodeSkillIDs((await client.skill.list({ location })).data)) ===
+        expected
+      ) {
+        return;
+      }
       await Bun.sleep(250);
     }
     throw new Error("Native skills do not match the exact admitted packages");
@@ -187,30 +186,32 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
   ) {
     const apps = current.declaredApps;
     const advertised = hub.appChannels(attemptID);
-    if (apps.length !== advertised.length || apps.some((app) => !advertised.includes(app)))
+    if (apps.length !== advertised.length || apps.some((app) => !advertised.includes(app))) {
       throw new CommandError("unavailable", "Review declared Apps are not connected");
+    }
     if (!apps.length) return;
     const processAction = runtime.processAction;
-    if (!processAction)
+    if (!processAction) {
       throw new CommandError("unavailable", "Review App preparation is not configured");
+    }
     const beforeSend = async (send: () => void) => {
-      if (
-        !(await turns.validateExecution(turnID, ownerToken, async (sql) => {
-          activity.signal.throwIfAborted();
-          if (apps.some((app) => !hub.hasAppChannel(attemptID, app)))
-            throw new CommandError("unavailable", "Review declared Apps are not connected");
-          await assertActiveBuildTurnIn(sql, {
-            turnID,
-            attemptID,
-            sessionID: intent.sessionID,
-            ownerToken,
-            sessionStates: ["starting"],
-            lock: "share",
-            errorMessage: "Review Runtime Attempt changed before App preparation",
-          });
-          send();
-        }))
-      )
+      const ok = await turns.validateExecution(turnID, ownerToken, async (sql) => {
+        activity.signal.throwIfAborted();
+        if (apps.some((app) => !hub.hasAppChannel(attemptID, app))) {
+          throw new CommandError("unavailable", "Review declared Apps are not connected");
+        }
+        await assertActiveBuildTurnIn(sql, {
+          turnID,
+          attemptID,
+          sessionID: intent.sessionID,
+          ownerToken,
+          sessionStates: ["starting"],
+          lock: "share",
+          errorMessage: "Review Runtime Attempt changed before App preparation",
+        });
+        send();
+      });
+      if (!ok)
         throw new CommandError("conflict", "Review authority changed before App preparation");
     };
     const confirmCheckout = async () => {
@@ -228,27 +229,21 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         checkout.head !== candidate ||
         checkout.branch !== current.branchName ||
         checkout.files.length
-      )
+      ) {
         throw new CommandError("conflict", "Review App needs the clean submitted candidate");
+      }
     };
     await confirmCheckout();
-    // Non-watch commands still hold bootstrap code after submission.
-    // Refresh before creating the independent Session. An unknown effect
-    // leaves no Session for recovery to resume and is never replayed.
     const signal = AbortSignal.any([activity.signal, AbortSignal.timeout(nativeLifecycleWindowMS)]);
     await Promise.all(
       apps.map((app) =>
-        processAction(attemptID, app, "restart", {
-          beforeSend,
-          waitForReady: true,
-          signal,
-        }),
+        processAction(attemptID, app, "restart", { beforeSend, waitForReady: true, signal }),
       ),
     );
     await confirmCheckout();
   }
 
-  async function prepareTurnSession(
+  function prepareTurnSession(
     turnID: string,
     ownerToken: string,
     changeID: string,
@@ -282,7 +277,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
             isNull(agentTurn.codingRuntimeAttemptId),
           ),
         );
-      const implementationSessionID = isReview ? null : intent.sessionID;
+      const implSessionID = isReview ? null : intent.sessionID;
       await db
         .update(changeTable)
         .set({
@@ -294,7 +289,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           sessionUpdatedAt: expression`now()`,
           meta: expression`${changeTable.meta} || jsonb_build_object(
             'sessionCreatedAt', COALESCE(${changeTable.meta}->>'sessionCreatedAt', now()::text),
-            'sessionImplementationSessionId', COALESCE(${implementationSessionID}::text, ${changeTable.meta}->>'sessionImplementationSessionId', ${changeTable.opencodeSessionId}),
+            'sessionImplementationSessionId', COALESCE(${implSessionID}::text, ${changeTable.meta}->>'sessionImplementationSessionId', ${changeTable.opencodeSessionId}),
             'sessionImplementationSessionConfirmedAt', COALESCE(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt',
               CASE WHEN (${changeTable.meta}->>'sessionImplementationSessionId') IS NULL THEN ${changeTable.meta}->>'sessionNativeSessionConfirmedAt' END),
             'sessionNativeSessionConfirmedAt', CASE WHEN ${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${intent.sessionID}::text
@@ -312,15 +307,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
   async function settleDispatchFailure(
     turnID: string,
     owned: AgentTurnRecord | null,
-    dispatched: boolean,
-    promptSubmitted: boolean,
-    startupRejected: boolean,
+    flags: { dispatched: boolean; promptSubmitted: boolean; startupRejected: boolean },
     cause: unknown,
   ) {
     if (activity.isClosed() || !owned?.ownerToken || !("changeId" in owned.command)) return;
     const changeID = owned.command.changeId;
     const summary = bounded(readableError(cause), 2_000);
-    const lastError = dispatched
+    const lastError = flags.dispatched
       ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
       : summary;
     const markFailedIn = (sql: Parameters<typeof markSessionFailedIn>[0]) =>
@@ -335,53 +328,56 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         ),
         true,
       );
-    let changed = dispatched
+    let changed = flags.dispatched
       ? await turns.settle(turnID, owned.ownerToken, "uncertain", summary, undefined, markFailedIn)
       : (await turns.failPending(turnID, owned.ownerToken, summary, markFailedIn)) ||
         (await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn));
-    if (!changed && startupRejected) {
+    if (!changed && flags.startupRejected) {
       changed = await turns.failUnboundStartup(turnID, owned.ownerToken, summary);
       if (changed) await markFailedIn(database.client);
     }
-    if (!changed) return;
-    // A pre-prompt failure never reaches the review tools or native
-    // finish path. Settle only this still-current, unreported review.
-    if (!promptSubmitted && owned.authority.mode === "build" && owned.authority.review) {
-      const superseding = alias(candidateReview, "superseding_review");
-      await database.db
-        .update(candidateReview)
-        .set({ state: "incomplete", completedAt: expression`now()` })
-        .from(changeTable)
-        .where(
-          and(
-            eq(candidateReview.id, owned.authority.review.reviewId),
-            eq(candidateReview.turnId, turnID),
-            eq(candidateReview.changeId, changeTable.id),
-            eq(changeTable.id, changeID),
-            inArray(candidateReview.state, ["pending", "running"]),
-            isNull(candidateReview.result),
-            isNull(candidateReview.completedAt),
-            isNull(changeTable.cancelRequestedAt),
-            inArray(changeTable.state, ["starting", "active", "failed"]),
-            notExists(
-              database.db
-                .select({ id: superseding.id })
-                .from(superseding)
-                .where(eq(superseding.supersedesId, candidateReview.id)),
-            ),
-          ),
-        );
+    if (
+      !changed ||
+      flags.promptSubmitted ||
+      owned.authority.mode !== "build" ||
+      !owned.authority.review
+    ) {
+      return;
     }
+    const superseding = alias(candidateReview, "superseding_review");
+    await database.db
+      .update(candidateReview)
+      .set({ state: "incomplete", completedAt: expression`now()` })
+      .from(changeTable)
+      .where(
+        and(
+          eq(candidateReview.id, owned.authority.review.reviewId),
+          eq(candidateReview.turnId, turnID),
+          eq(candidateReview.changeId, changeTable.id),
+          eq(changeTable.id, changeID),
+          inArray(candidateReview.state, ["pending", "running"]),
+          isNull(candidateReview.result),
+          isNull(candidateReview.completedAt),
+          isNull(changeTable.cancelRequestedAt),
+          inArray(changeTable.state, ["starting", "active", "failed"]),
+          notExists(
+            database.db
+              .select({ id: superseding.id })
+              .from(superseding)
+              .where(eq(superseding.supersedesId, candidateReview.id)),
+          ),
+        ),
+      );
   }
 
-  async function ensureRuntimeAttemptStarted(
+  async function ensureStarted(
     changeID: string,
     userID: string,
-    current: CurrentChange,
-    markStartupRejected: () => void,
-  ): Promise<{ current: CurrentChange; capacityWaiting: boolean }> {
-    if (current.runtimeAttemptID && current.runtimeState === "ready") {
-      return { current, capacityWaiting: false };
+    initial: CurrentChange,
+    flags: { startupRejected: boolean },
+  ) {
+    if (initial.runtimeAttemptID && initial.runtimeState === "ready") {
+      return { current: initial, capacityWaiting: false };
     }
     try {
       await runtime.startPersisted(changeID, userID);
@@ -396,7 +392,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           return { current: updated, capacityWaiting: true };
         }
       }
-      markStartupRejected();
+      flags.startupRejected = true;
       throw cause;
     }
   }
@@ -408,10 +404,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     ownerToken: string,
     intent: AgentIntent,
     isReview: boolean,
-    markStartupRejected: () => void,
+    flags: { startupRejected: boolean },
   ) {
-    if (!(await turns.validateExecution(turnID, ownerToken)))
+    if (!(await turns.validateExecution(turnID, ownerToken))) {
       throw new CommandError("conflict", "Build authority changed before runtime startup");
+    }
     const initial = await readCurrentChange(database, changeID);
     if (initial.changeState === "starting" && !initial.runtimeAttemptID) {
       await turns.releasePending(turnID, ownerToken);
@@ -421,12 +418,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     if (intent.attemptID && intent.attemptID !== initial.runtimeAttemptID) {
       throw new Error("The recorded runtime generation changed before Build dispatch");
     }
-    const { current, capacityWaiting } = await ensureRuntimeAttemptStarted(
-      changeID,
-      userID,
-      initial,
-      markStartupRejected,
-    );
+    const { current, capacityWaiting } = await ensureStarted(changeID, userID, initial, flags);
     if (!current.runtimeAttemptID) throw new Error("Ticket Sandbox was not created");
     const attemptID = current.runtimeAttemptID;
     if (
@@ -450,24 +442,25 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     attemptID: string,
     current: CurrentChange,
     intent: AgentIntent,
-    markDispatched: () => void,
-    markPromptSubmitted: () => void,
+    flags: { dispatched: boolean; promptSubmitted: boolean },
   ) {
     const turnID = owned.id;
     if (owned.authority.mode !== "build") return;
-    const skillRevisionIDs = owned.authority.skillRevisionIds;
-    const reviewAuthority = owned.authority.review;
-    const change = await awaitReadyChange(database, changeID, turnID, attemptID, activity.isClosed);
-    const client = createOpenCodeClient(
-      createChangeAgentTransport(database, hub, change.runtimeAttemptID, turnID, ownerToken),
+    const { skillRevisionIds, review: reviewAuthority, modelId } = owned.authority;
+    const readyChange = await awaitReadyChange(
+      database,
+      changeID,
+      turnID,
+      attemptID,
+      activity.isClosed,
     );
-    await awaitConfiguredModel(client, owned.authority.modelId, () =>
+    const client = createOpenCodeClient(
+      createChangeAgentTransport(database, hub, readyChange.runtimeAttemptID, turnID, ownerToken),
+    );
+    await awaitConfiguredModel(client, modelId, () =>
       activity.isClosed() ? Promise.resolve(false) : turns.validateExecution(turnID, ownerToken),
     );
     const { location } = await readOpenCodeWorkspace(client);
-    // Review turns reuse the Change's Actor (whose read-only skill mount already holds
-    // the Build turn's sealed skill packages) with candidateReviewPermissions denying
-    // all skill tools, so Build skill installation/matching only applies to Build turns.
     if (!reviewAuthority) {
       await installNativeSkills(
         attemptID,
@@ -476,13 +469,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         client,
         location,
         intent,
-        skillRevisionIDs,
+        skillRevisionIds,
       );
     }
     if (!(await turns.beginDispatch(turnID, ownerToken))) {
       throw new CommandError("conflict", "Build authority changed before dispatch");
     }
-    markDispatched();
+    flags.dispatched = true;
     if (reviewAuthority) {
       await prepareReviewApps(
         attemptID,
@@ -498,13 +491,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           id: intent.sessionID,
           title: intent.title,
           location,
-          model: { providerID: "kabiro", id: owned.authority.modelId },
+          model: { providerID: "kabiro", id: modelId },
           permissions: reviewAuthority
             ? candidateReviewPermissions
             : [
                 { action: "*", resource: "*", effect: "allow" },
                 { action: "skill", resource: "*", effect: "deny" as const },
-                ...skillRevisionIDs.map((id) => ({
+                ...skillRevisionIds.map((id) => ({
                   action: "skill",
                   resource: `kabiro-${id}`,
                   effect: "allow" as const,
@@ -514,14 +507,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       : await client.session.get({ sessionID: intent.sessionID });
     assertOpenCodeSessionMatches(
       session,
-      {
-        sessionID: intent.sessionID,
-        directory: location.directory,
-        modelID: owned.authority.modelId,
-      },
+      { sessionID: intent.sessionID, directory: location.directory, modelID: modelId },
       "The retained OpenCode session does not match its recorded configuration",
     );
     await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
+    // CRITICAL INVARIANT: revalidate turn execution authority before usageJournal.prepare & prompt submission.
     if (!(await turns.validateExecution(turnID, ownerToken))) {
       throw new CommandError("conflict", "Build authority changed before prompt submission");
     }
@@ -537,12 +527,12 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         isReview: Boolean(reviewAuthority),
       }),
     ]);
-    markPromptSubmitted();
+    flags.promptSubmitted = true;
     const inbox = await promptRecordedOpenCodeInput(client, intent, true);
     if (inbox.id !== intent.promptID) throw new Error("OpenCode returned another prompt identity");
     const running = await turns.markRunning(turnID, ownerToken, async (sql) => {
       const db = drizzleTransaction(sql);
-      const rows = await db
+      const [row] = await db
         .update(changeTable)
         .set({
           sessionState: "working",
@@ -560,9 +550,9 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           ),
         )
         .returning({ id: changeTable.id });
-      if (!rows[0])
+      if (!row)
         throw new CommandError("conflict", "Build ownership changed before recording dispatch");
-      if (reviewAuthority?.reviewId)
+      if (reviewAuthority?.reviewId) {
         await db
           .update(candidateReview)
           .set({ state: "running" })
@@ -573,26 +563,20 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
               eq(candidateReview.state, "pending"),
             ),
           );
+      }
       await notifyChangeById(sql, changeID);
     });
-    if (!running) {
-      // The accepted prompt may still be running, or Stop may already have
-      // released this Session to another turn. Only settle our owned record;
-      // a late response must never interrupt the Session's newer work.
+    if (!running)
       throw new CommandError("conflict", "Build authority changed after prompt acceptance");
-    }
-    // Keep the independent renewal timer alive while monitoring this exact turn.
     await monitor(changeID, userID, owned.id, ownerToken);
   }
 
   async function execute(turnID: string) {
     if (activity.isClosed() || starters.has(turnID)) return;
     starters.add(turnID);
-    let dispatched = false;
-    let promptSubmitted = false;
+    const flags = { dispatched: false, promptSubmitted: false, startupRejected: false };
     let owned: AgentTurnRecord | null = null;
     let stopRenewal: (() => Promise<void>) | undefined;
-    let startupRejected = false;
     try {
       owned = await turns.claimPending(turnID);
       if (
@@ -603,9 +587,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         clearCapacityRetry(turnID);
         return;
       }
-      const ownerToken = owned.ownerToken;
-      const userID = owned.command.createdBy;
-      const changeID = owned.command.changeId;
+      const { ownerToken } = owned;
+      const { createdBy: userID, changeId: changeID } = owned.command;
       const intent = await admission.intent(turnID);
       stopRenewal = startExecutionRenewal(activity, renewExecution, turnID, ownerToken);
       const ready = await prepareRuntimeAttempt(
@@ -615,9 +598,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         ownerToken,
         intent,
         Boolean(owned.authority.review),
-        () => {
-          startupRejected = true;
-        },
+        flags,
       );
       if (!ready) return;
       await submitPromptForTurn(
@@ -628,23 +609,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         ready.attemptID,
         ready.current,
         intent,
-        () => {
-          dispatched = true;
-        },
-        () => {
-          promptSubmitted = true;
-        },
+        flags,
       );
     } catch (cause) {
       clearCapacityRetry(turnID);
-      await settleDispatchFailure(
-        turnID,
-        owned,
-        dispatched,
-        promptSubmitted,
-        startupRejected,
-        cause,
-      );
+      await settleDispatchFailure(turnID, owned, flags, cause);
     } finally {
       await stopRenewal?.();
       await browser?.closeTurn(turnID);
@@ -652,8 +621,5 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     }
   }
 
-  return {
-    execute,
-    isStarting: (turnID: string) => starters.has(turnID),
-  };
+  return { execute, isStarting: (turnID: string) => starters.has(turnID) };
 }

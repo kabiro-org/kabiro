@@ -1,7 +1,7 @@
 import { createReconnectTimer } from "./kabiro-runtime-context";
 
 export const workspaceScheme = "kabiro-workspace";
-export const workspaceAuthorityPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const workspaceAuthorityPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const isTemporarySaveEntry = (name: string) => name.startsWith(".kabiro-save-");
 
 export function validateWorkspaceResource(
@@ -37,7 +37,7 @@ export function validateWorkspaceResource(
   return { workspaceID: authority, path };
 }
 
-export type SourceOperation =
+type SourceOperation =
   | "stat"
   | "list"
   | "read"
@@ -80,7 +80,7 @@ export class SourceResponseError extends Error {
   }
 }
 
-export function sourceChange(value: unknown): SourceChange {
+function sourceChange(value: unknown): SourceChange {
   if (
     typeof value !== "object" ||
     value === null ||

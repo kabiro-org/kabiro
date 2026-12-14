@@ -79,7 +79,14 @@ func nativeBrowserUnitGateway(t *testing.T) (*nativeBrowserGateway, string, http
 	mustOK(t, b.validate())
 	gw := newNativeBrowserGateway(ctx, b, nativeBrowserUnitUID)
 	srv := httptest.NewServer(gw)
-	t.Cleanup(func() { gw.mu.Lock(); gw.closing = true; gw.mu.Unlock(); cancel(); srv.Close(); gw.handlers.Wait() })
+	t.Cleanup(func() {
+		gw.mu.Lock()
+		gw.closing = true
+		gw.mu.Unlock()
+		cancel()
+		srv.Close()
+		gw.handlers.Wait()
+	})
 	addr := "ws" + strings.TrimPrefix(srv.URL, "http")
 	baseHeaders := http.Header{
 		"Authorization": {"Bearer " + b.Token}, "X-Kabiro-Actor-Uid": {nativeBrowserUnitUID}, "X-Kabiro-Browser-Session": {b.Scope.SessionID},
@@ -175,8 +182,14 @@ func nativeBrowserUnitWorker(t *testing.T, opened bool) (*nativeBrowserWorker, n
 	w := newNativeBrowserWorker(context.Background(), protocol.Assignment{RuntimeAttemptID: b.AttemptID, Generation: b.Generation, Channels: b.Apps}, b.Scope)
 	w.directory = filepath.Join(t.TempDir(), "not-created")
 	in := &nativeBrowserUnitInput{}
-	w.startProxy = func(context.Context) (func(), error) { t.Error("unexpected proxy start"); return nil, errors.New("forbidden") }
-	w.command = func(context.Context, string, ...string) ([]byte, error) { t.Error("unexpected command"); return nil, errors.New("forbidden") }
+	w.startProxy = func(context.Context) (func(), error) {
+		t.Error("unexpected proxy start")
+		return nil, errors.New("forbidden")
+	}
+	w.command = func(context.Context, string, ...string) ([]byte, error) {
+		t.Error("unexpected command")
+		return nil, errors.New("forbidden")
+	}
 	if opened {
 		w.directory, w.process, w.input, w.responses, w.pageID, w.app = t.TempDir(), &exec.Cmd{}, in, make(chan browserMCPReply, 4), 7, "web"
 	}
@@ -225,7 +238,9 @@ func TestNativeBrowserWorkerUnitRejectsUnadmittedOrEndedScopeWithoutExecution(t 
 		{name: "unknown-field", msg: func(m *protocol.Message) { m.Data = strings.Replace(m.Data, `"ownerId"`, `"unknown"`, 1) }},
 		{name: "trailing-json", msg: func(m *protocol.Message) { m.Data += "{}" }},
 		{name: "oversize", msg: func(m *protocol.Message) { m.Data = strings.Repeat(" ", 16385) }},
-		{name: "caller-cancelled", end: "caller", scope: func(s *RuntimeRequest) { s.Call = ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web"}`)} }, msg: func(m *protocol.Message) { m.Action = "browser-call" }},
+		{name: "caller-cancelled", end: "caller", scope: func(s *RuntimeRequest) {
+			s.Call = ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web"}`)}
+		}, msg: func(m *protocol.Message) { m.Action = "browser-call" }},
 		{name: "worker-cancelled", end: "worker"},
 		{name: "unsupported-action", msg: func(m *protocol.Message) { m.Action = "browser-other" }},
 		{name: "unopened-snapshot", scope: func(s *RuntimeRequest) { s.Call = ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)} }, msg: func(m *protocol.Message) { m.Action = "browser-call" }},
@@ -474,7 +489,11 @@ func (f *nativeBrowserUnitPeer) roundTrip(req *http.Request) <-chan nativeBrowse
 func (f *nativeBrowserUnitPeer) observe(ctx context.Context, scope RuntimeRequest, app string) <-chan nativeBrowserUnitObs {
 	res := make(chan nativeBrowserUnitObs, 1)
 	f.jobs.Add(1)
-	go func() { defer f.jobs.Done(); v, err := f.peer.observation(ctx, scope, app); res <- nativeBrowserUnitObs{v, err} }()
+	go func() {
+		defer f.jobs.Done()
+		v, err := f.peer.observation(ctx, scope, app)
+		res <- nativeBrowserUnitObs{v, err}
+	}()
 	return res
 }
 

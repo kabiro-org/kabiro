@@ -264,7 +264,10 @@ func TestBrowserProxyRefusesInvalidOrAmbiguousChannels(t *testing.T) {
 
 func TestBrowserLoopbackBridgeRetainsOriginAndUsesOnlyAssignedUnixSocket(t *testing.T) {
 	var hits atomic.Int32
-	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); io.WriteString(w, "declared App through Unix") }))
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		io.WriteString(w, "declared App through Unix")
+	}))
 	defer app.Close()
 	dir, err := os.MkdirTemp("", "fbp-")
 	mustOK(t, err)
@@ -426,10 +429,14 @@ func TestBrowserToolAllowlistAndFixedBounds(t *testing.T) {
 		name, args, upstream string
 		verify               func(browserToolDispatch) bool
 	}{
-		{"browser_open", `{"app":"web","path":"/settings?panel=general"}`, "navigate_page", func(c browserToolDispatch) bool { return c.Arguments["url"] == "http://web.kabiro.invalid/settings?panel=general" }},
+		{"browser_open", `{"app":"web","path":"/settings?panel=general"}`, "navigate_page", func(c browserToolDispatch) bool {
+			return c.Arguments["url"] == "http://web.kabiro.invalid/settings?panel=general"
+		}},
 		{"browser_snapshot", `{}`, "take_snapshot", nil},
 		{"browser_console", `{}`, "list_console_messages", nil},
-		{"browser_screenshot", `{}`, "take_screenshot", func(c browserToolDispatch) bool { return c.Arguments["fullPage"] == false && c.Arguments["format"] == "jpeg" && c.Arguments["quality"] == 75 }},
+		{"browser_screenshot", `{}`, "take_screenshot", func(c browserToolDispatch) bool {
+			return c.Arguments["fullPage"] == false && c.Arguments["format"] == "jpeg" && c.Arguments["quality"] == 75
+		}},
 		{"browser_http_observations", `{"after":12}`, "kabiro_http_observations", func(c browserToolDispatch) bool { return c.After == 12 }},
 		{"browser_click", `{"uid":"1_12"}`, "click", nil},
 		{"browser_fill", `{"uid":"1_12","value":"New title"}`, "fill", nil},

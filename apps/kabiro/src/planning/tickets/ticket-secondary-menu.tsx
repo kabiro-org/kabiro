@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createContext, createSignal, For, Show, useContext } from "solid-js";
-import { t } from "../../app/i18n/client";
+import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -28,9 +28,8 @@ type TicketSecondaryMenuHost = {
 
 const TicketSecondaryMenuContext = createContext<TicketSecondaryMenuHost | null>(null);
 
-export function useTicketSecondaryMenu(): TicketSecondaryMenuHost | null {
-  return useContext(TicketSecondaryMenuContext);
-}
+export const useTicketSecondaryMenu = (): TicketSecondaryMenuHost | null =>
+  useContext(TicketSecondaryMenuContext);
 
 const menuItemBaseClass =
   "flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent bg-none px-3 py-1.5 text-left font-[inherit] font-normal no-underline shadow-none backdrop-blur-none transition-[background-color,color] duration-150 ease-standard focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:min-h-[var(--touch-target)] [&>span:not([data-menu-chevron])]:min-w-0 [&>span:not([data-menu-chevron])]:flex-1 [&>span:not([data-menu-chevron])]:[overflow-wrap:anywhere]";
@@ -40,6 +39,15 @@ const pickerOptionClass = `${menuItemBaseClass} text-ink hover:not-disabled:bg-a
 const menuGroupLabelClass =
   "ticket-menu-group-label select-none px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint";
 const menuSeparatorClass = "ticket-menu-separator mx-2 my-1 h-px border-0 bg-line-subtle";
+
+const ACTION_VIEW_KEYS: Record<ActionView, TranslationKey> = {
+  actions: "tickets.ticketActions",
+  people: "knowledge.inboxResponsible",
+  epic: "tickets.assignToEpic",
+  dependency: "tickets.addDependency",
+  request: "tickets.requestDetails",
+  diagnostics: "tickets.diagnostics",
+};
 
 function SecondaryMenuButton(props: {
   icon: Parameters<typeof Icon>[0]["name"];
@@ -88,23 +96,14 @@ function SecondaryMenuSectionHeader(props: { label: string; divider?: boolean })
   );
 }
 
-function actionViewLabel(view: ActionView | undefined): string {
-  if (view === "actions") return t("tickets.ticketActions");
-  if (view === "people") return t("knowledge.inboxResponsible");
-  if (view === "epic") return t("tickets.assignToEpic");
-  if (view === "dependency") return t("tickets.addDependency");
-  if (view === "request") return t("tickets.requestDetails");
-  return t("tickets.diagnostics");
-}
-
-export function matchesSearchTerms(text: string, query: string): boolean {
+export const matchesSearchTerms = (text: string, query: string): boolean => {
   const lower = text.toLocaleLowerCase();
   return query
     .toLocaleLowerCase()
     .trim()
     .split(/\s+/)
     .every((term) => lower.includes(term));
-}
+};
 
 export function SearchablePopoverPicker<T extends { readonly id: string }>(props: {
   focusTrigger: unknown;
@@ -155,8 +154,8 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
       <div class="ticket-picker-search mx-1 mb-1 flex min-w-0 items-center gap-2 rounded-menu-item border border-line-subtle bg-input px-2.5 py-1 text-ink-muted focus-within:border-focus [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted">
         <Icon name="search" />
         <Input
-          ref={(element) => {
-            searchInput = element;
+          ref={(el) => {
+            searchInput = el;
           }}
           type="search"
           class="min-h-0 w-full min-w-0 rounded-none border-0 bg-transparent px-0 py-1 [font:inherit] shadow-none outline-none pointer-coarse:min-h-11 pointer-coarse:text-lg"
@@ -167,9 +166,9 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
         />
       </div>
       <Show when={props.error}>
-        {(message) => (
+        {(msg) => (
           <p class="form-error mx-1 mb-1 text-xs" role="alert">
-            {message()}
+            {msg()}
           </p>
         )}
       </Show>
@@ -225,109 +224,6 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
   );
 }
 
-function TicketSecondaryPicker(props: {
-  view: "epic" | "dependency";
-  query: string;
-  onQuery(value: string): void;
-  epics: readonly Epic[];
-  epicID: string | null | undefined;
-  pending: boolean;
-  trashed: boolean;
-  onAssignEpic(id: string | null): void;
-  dependencies: readonly { id: string; title: string }[];
-  dependenciesAdmitted: boolean;
-  onAddDependency(id: string): Promise<boolean>;
-  onFinish(): void;
-}) {
-  const [addingDependency, setAddingDependency] = createSignal(false);
-  const [dependencyError, setDependencyError] = createSignal("");
-
-  createChangeEffect(
-    () => [props.view, props.query] as const,
-    () => {
-      setDependencyError("");
-    },
-  );
-
-  async function addDependency(id: string) {
-    if (addingDependency() || props.pending || props.trashed || props.dependenciesAdmitted) return;
-    setAddingDependency(true);
-    setDependencyError("");
-    try {
-      if (await props.onAddDependency(id)) {
-        props.onFinish();
-        return;
-      }
-      setDependencyError(t("knowledge.inboxChangeNotSaved"));
-    } catch (cause) {
-      setDependencyError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("knowledge.inboxChangeNotSaved"),
-      );
-    } finally {
-      setAddingDependency(false);
-    }
-  }
-
-  return (
-    <Show
-      when={props.view === "epic"}
-      fallback={
-        <SearchablePopoverPicker
-          focusTrigger={props.view}
-          query={props.query}
-          onQuery={props.onQuery}
-          helperText={t("tickets.dependencyPickerHelper")}
-          searchAriaLabel={t("tickets.searchTicketsAria")}
-          searchPlaceholder={t("tickets.searchTicketsPlaceholder")}
-          error={dependencyError()}
-          items={props.dependencies}
-          itemLabel={(candidate) => candidate.title}
-          ariaBusy={addingDependency()}
-          isDisabled={() =>
-            addingDependency() || props.pending || props.trashed || props.dependenciesAdmitted
-          }
-          onSelect={(candidate) => void addDependency(candidate.id)}
-          emptyMessage={t("tickets.noMatchingTickets")}
-          footer={
-            <p class="ticket-picker-empty m-0 px-3 py-2 text-xs text-ink-muted">
-              {t("tickets.depsAlreadyDependentHint")}
-            </p>
-          }
-        />
-      }
-    >
-      <SearchablePopoverPicker
-        focusTrigger={props.view}
-        query={props.query}
-        onQuery={props.onQuery}
-        helperText={t("tickets.epicPickerHelper")}
-        searchAriaLabel={t("tickets.searchEpicsAria")}
-        searchPlaceholder={t("tickets.searchEpicsPlaceholder")}
-        emptyOption={{
-          label: t("tickets.noEpic"),
-          selected: !props.epicID,
-          disabled: props.pending || props.trashed,
-          onSelect: () => {
-            if (props.epicID) props.onAssignEpic(null);
-            props.onFinish();
-          },
-        }}
-        items={props.epics}
-        itemLabel={(candidate) => candidate.title}
-        isSelected={(candidate) => props.epicID === candidate.id}
-        isDisabled={() => props.pending || props.trashed}
-        onSelect={(candidate) => {
-          if (candidate.id !== props.epicID) props.onAssignEpic(candidate.id);
-          props.onFinish();
-        }}
-        emptyMessage={t("tickets.noMatchingEpics")}
-      />
-    </Show>
-  );
-}
-
 export function TicketSecondaryActions(props: {
   epics: readonly Epic[];
   epicID: string | null | undefined;
@@ -355,11 +251,19 @@ export function TicketSecondaryActions(props: {
 }) {
   const [view, setView] = createSignal<ActionView | undefined>();
   const [query, setQuery] = createSignal("");
+  const [addingDependency, setAddingDependency] = createSignal(false);
+  const [dependencyError, setDependencyError] = createSignal("");
   let contentElement: HTMLElement | undefined;
-  const matches = (title: string) => matchesSearchTerms(title, query());
-  const epics = () => props.epics.filter((candidate) => matches(candidate.title));
+
+  createChangeEffect(
+    () => [view(), query()] as const,
+    () => setDependencyError(""),
+  );
+
+  const viewLabel = () => t(ACTION_VIEW_KEYS[view() ?? "diagnostics"]);
+  const epics = () => props.epics.filter((c) => matchesSearchTerms(c.title, query()));
   const dependencies = () =>
-    props.dependencies.candidates.filter((candidate) => matches(candidate.title));
+    props.dependencies.candidates.filter((c) => matchesSearchTerms(c.title, query()));
   const gitURL = () =>
     props.canDevelop ? forgejoSsoURL(props.reviewSourceURL ?? props.pullRequestUrl) : undefined;
   const showBlockedBy = () =>
@@ -387,6 +291,24 @@ export function TicketSecondaryActions(props: {
     close,
   };
 
+  async function addDependency(id: string) {
+    if (addingDependency() || props.pending || props.trashed || props.dependencies.admitted) return;
+    setAddingDependency(true);
+    setDependencyError("");
+    try {
+      if (await props.dependencies.onAdd(id)) return close();
+      setDependencyError(t("knowledge.inboxChangeNotSaved"));
+    } catch (cause) {
+      setDependencyError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("knowledge.inboxChangeNotSaved"),
+      );
+    } finally {
+      setAddingDependency(false);
+    }
+  }
+
   function handleMenuKeyDown(event: KeyboardEvent) {
     const current = view();
     if (!current) return;
@@ -395,31 +317,21 @@ export function TicketSecondaryActions(props: {
       event.stopPropagation();
       show("actions");
       queueMicrotask(() => {
-        if (!contentElement?.isConnected) return;
-        focusableMenuElements(contentElement, '[role="menuitem"]')[0]?.focus({
-          preventScroll: true,
-        });
+        if (contentElement?.isConnected)
+          focusableMenuElements(contentElement, '[role="menuitem"]')[0]?.focus({
+            preventScroll: true,
+          });
       });
       return;
     }
-    if (current === "actions") {
-      navigatePopoverList(contentElement, '[role="menuitem"]', event);
-      return;
-    }
-    if (current === "epic" || current === "dependency" || current === "people") {
+    if (current === "actions") navigatePopoverList(contentElement, '[role="menuitem"]', event);
+    else if (current === "epic" || current === "dependency" || current === "people")
       navigatePopoverList(contentElement, "[data-popover-option]", event, { allowFromInput: true });
-    }
   }
 
   return (
     <div class="ticket-secondary-actions flex items-center gap-1">
-      <Popover
-        open={Boolean(view())}
-        onOpenChange={(next) => {
-          if (next) show("actions");
-          else close();
-        }}
-      >
+      <Popover open={Boolean(view())} onOpenChange={(next) => (next ? show("actions") : close())}>
         <PopoverTrigger
           class="workspace-action workspace-menu-trigger"
           aria-label={t("tickets.ticketActions")}
@@ -428,8 +340,8 @@ export function TicketSecondaryActions(props: {
           <Icon name="more" />
         </PopoverTrigger>
         <PopoverContent
-          ref={(element) => {
-            contentElement = element;
+          ref={(el) => {
+            contentElement = el;
           }}
           class={`ticket-action-menu grid max-h-96 grid-cols-[minmax(0,1fr)] gap-0.5 rounded-menu p-1.5 font-sans text-sm font-normal leading-[var(--leading-body)] text-ink [&_svg]:size-4 [&_svg]:flex-none ${
             view() === "actions"
@@ -437,7 +349,7 @@ export function TicketSecondaryActions(props: {
               : "w-[min(21rem,calc(100vw-var(--space-12)))]"
           }`}
           align="end"
-          aria-label={actionViewLabel(view())}
+          aria-label={viewLabel()}
           onKeyDown={handleMenuKeyDown}
         >
           <TicketSecondaryMenuContext value={menuHost}>
@@ -451,16 +363,16 @@ export function TicketSecondaryActions(props: {
                 >
                   <Icon name="chevron" />
                 </button>
-                <span class="min-w-0 truncate">{actionViewLabel(view())}</span>
+                <span class="min-w-0 truncate">{viewLabel()}</span>
               </header>
             </Show>
             <Show when={view() === "actions"}>
-              <For each={props.compactActions ?? []} keyed={(action) => action.id}>
+              <For each={props.compactActions ?? []} keyed={(a) => a.id}>
                 {(action) => (
                   <button
                     type="button"
                     role="menuitem"
-                    class={`ticket-compact-action hidden min-h-[var(--control-height)] w-full min-w-0 items-center gap-2 rounded-menu-item border-0 bg-transparent bg-none py-1.5 pe-3 ps-[calc(var(--space-3)+var(--space-4)+var(--space-2))] text-left font-[inherit] font-normal text-ink no-underline shadow-none backdrop-blur-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45 max-[760px]:flex pointer-coarse:min-h-[var(--touch-target)] [&>span]:min-w-0 [&>span]:flex-1 [&>span]:[overflow-wrap:anywhere]`}
+                    class="ticket-compact-action hidden min-h-[var(--control-height)] w-full min-w-0 items-center gap-2 rounded-menu-item border-0 bg-transparent bg-none py-1.5 pe-3 ps-[calc(var(--space-3)+var(--space-4)+var(--space-2))] text-left font-[inherit] font-normal text-ink no-underline shadow-none backdrop-blur-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45 max-[760px]:flex pointer-coarse:min-h-[var(--touch-target)] [&>span]:min-w-0 [&>span]:flex-1 [&>span]:[overflow-wrap:anywhere]"
                     disabled={action().disabled}
                     title={action().title}
                     onClick={() => {
@@ -599,20 +511,59 @@ export function TicketSecondaryActions(props: {
             <Show when={view() === "request"}>
               <div class="ticket-request-details min-w-0 px-1 pb-1">{props.requestDetails}</div>
             </Show>
-            <Show when={view() === "epic" || view() === "dependency"}>
-              <TicketSecondaryPicker
-                view={view() === "epic" ? "epic" : "dependency"}
+            <Show when={view() === "epic"}>
+              <SearchablePopoverPicker
+                focusTrigger={view()}
                 query={query()}
                 onQuery={setQuery}
-                epics={epics()}
-                epicID={props.epicID}
-                pending={props.pending}
-                trashed={props.trashed}
-                onAssignEpic={props.onAssignEpic}
-                dependencies={dependencies()}
-                dependenciesAdmitted={props.dependencies.admitted}
-                onAddDependency={props.dependencies.onAdd}
-                onFinish={close}
+                helperText={t("tickets.epicPickerHelper")}
+                searchAriaLabel={t("tickets.searchEpicsAria")}
+                searchPlaceholder={t("tickets.searchEpicsPlaceholder")}
+                emptyOption={{
+                  label: t("tickets.noEpic"),
+                  selected: !props.epicID,
+                  disabled: props.pending || props.trashed,
+                  onSelect: () => {
+                    if (props.epicID) props.onAssignEpic(null);
+                    close();
+                  },
+                }}
+                items={epics()}
+                itemLabel={(c) => c.title}
+                isSelected={(c) => props.epicID === c.id}
+                isDisabled={() => props.pending || props.trashed}
+                onSelect={(c) => {
+                  if (c.id !== props.epicID) props.onAssignEpic(c.id);
+                  close();
+                }}
+                emptyMessage={t("tickets.noMatchingEpics")}
+              />
+            </Show>
+            <Show when={view() === "dependency"}>
+              <SearchablePopoverPicker
+                focusTrigger={view()}
+                query={query()}
+                onQuery={setQuery}
+                helperText={t("tickets.dependencyPickerHelper")}
+                searchAriaLabel={t("tickets.searchTicketsAria")}
+                searchPlaceholder={t("tickets.searchTicketsPlaceholder")}
+                error={dependencyError()}
+                items={dependencies()}
+                itemLabel={(c) => c.title}
+                ariaBusy={addingDependency()}
+                isDisabled={() =>
+                  addingDependency() ||
+                  props.pending ||
+                  props.trashed ||
+                  props.dependencies.admitted
+                }
+                onSelect={(c) => void addDependency(c.id)}
+                emptyMessage={t("tickets.noMatchingTickets")}
+                footer={
+                  <p class="ticket-picker-empty m-0 px-3 py-2 text-xs text-ink-muted">
+                    {t("tickets.depsAlreadyDependentHint")}
+                  </p>
+                }
               />
             </Show>
             <Show when={view() === "diagnostics"}>

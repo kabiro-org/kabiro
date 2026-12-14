@@ -1,20 +1,19 @@
 import { expect } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeConnectorTokens } from "#domain/runtime";
-import {
-  nativeActor,
-  type SubstrateCall,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { envForgejoClient } from "./forge";
+import { initGitRepo } from "./integration-helpers";
 import { eventually } from "./kabiro-process";
 import { nativeProjectTemplate } from "./native-project";
-import { substrateFixture } from "./substrate";
+import {
+  createControlledSubstrateRpc,
+  substrateFixture,
+  substrateInstallConfig,
+} from "./substrate";
 
 // Actual Kabiro owners/PostgreSQL with controlled official RPC responses.
 // This creates no Substrate resource and is not native runtime acceptance.
@@ -24,33 +23,35 @@ export async function nativeRuntimeFixture(
 ) {
   const directory = await mkdtemp(join(tmpdir(), "kabiro-native-runtime-"));
   const repository = join(directory, "repository");
-  await Bun.$`git init -b main ${repository}`.quiet();
-  await writeFile(join(repository, "README"), "Owned native Runtime fixture\n");
-  await mkdir(join(repository, ".kabiro"));
-  await writeFile(join(repository, nativeProjectTemplate.path), nativeProjectTemplate.content);
-  if (contract) {
-    await writeFile(
-      join(repository, ".kabiro/system.json"),
-      JSON.stringify({
-        version: 1,
-        primaryApp: "web",
-        apps: [
-          { id: "web", label: "Website", command: ["node", "web.js"], port: 4321, healthPath: "/" },
-          {
-            id: "editor",
-            label: "Editor",
-            command: ["node", "editor.js"],
-            port: 3002,
-            healthPath: "/",
-          },
-          { id: "api", label: "API", command: ["node", "api.js"], port: 3001, healthPath: "/" },
-        ],
-      }),
-    );
-  }
-  await Bun.$`git -C ${repository} add .`.quiet();
-  await Bun.$`git -C ${repository} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
-  const revision = (await Bun.$`git -C ${repository} rev-parse HEAD`.text()).trim();
+  const revision = await initGitRepo(repository, {
+    README: "Owned native Runtime fixture\n",
+    [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+    ...(contract
+      ? {
+          ".kabiro/system.json": JSON.stringify({
+            version: 1,
+            primaryApp: "web",
+            apps: [
+              {
+                id: "web",
+                label: "Website",
+                command: ["node", "web.js"],
+                port: 4321,
+                healthPath: "/",
+              },
+              {
+                id: "editor",
+                label: "Editor",
+                command: ["node", "editor.js"],
+                port: 3002,
+                healthPath: "/",
+              },
+              { id: "api", label: "API", command: ["node", "api.js"], port: 3001, healthPath: "/" },
+            ],
+          }),
+        }
+      : {}),
+  });
   const f = await substrateFixture(revision, kind);
   const previousSecret = process.env["KABIRO_AUTH_SECRET"];
   const signingSecret = "owned-native-runtime-private-signing-secret-0123456789";
@@ -62,108 +63,23 @@ export async function nativeRuntimeFixture(
   );
   await f.database
     .client`UPDATE kabiro.project SET repository_url=${`file://${repository}`} WHERE id=${f.projectID}`;
-  const configuration: SubstrateInstallationConfiguration = {
-    deployment: "owned-test",
-    database: f.config.database,
-    connection: f.config.connection,
+  const configuration = {
+    ...substrateInstallConfig(f, ca, "owned-test"),
     provisioner: { ...f.config.connection, tokenFile: "/owned/native-owner" },
-    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
-    connectorURL: f.config.connectorURL,
-    kabiroCAFile: ca,
-    workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
-    profile: f.config.profile,
-    runtime: f.config.runtime,
-    workerSelector: {
-      "kabiro.runtime/profile": f.config.profile,
-      "kabiro.dev/deployment": "owned",
-    },
-    egressHosts: [],
   };
-  const resources = new Map<string, Map<string, Record<string, unknown>>>();
-  const calls: { method: string; scope: string }[] = [];
   let lose: string | undefined;
   let before: ((method: string) => Promise<void>) | undefined;
-  const call: SubstrateCall = async (method, input) => {
-    const request = input as Record<string, Record<string, unknown>>;
-    const kind = method.replace(/^(Get|Create|Resume|Suspend|Delete)/, "");
-    const declaration =
-      request["accessPolicy"] ??
-      request["egressPolicy"] ??
-      request[`${kind[0]?.toLowerCase()}${kind.slice(1)}`];
-    const metadata = declaration?.["metadata"] as Record<string, unknown> | undefined;
-    const scope =
-      request["atespace"]?.["name"] ??
-      metadata?.["atespace"] ??
-      request["actorTemplate"]?.["atespace"] ??
-      request["actor"]?.["atespace"] ??
-      (kind === "Atespace" ? metadata?.["name"] : undefined);
-    if (typeof scope !== "string") throw Error(`Missing owned native scope for ${method}`);
-    const objectName =
-      kind === "ActorTemplate"
-        ? String(request["actorTemplate"]?.["name"] ?? metadata?.["name"] ?? "")
-        : kind === "Actor" || kind === "ActorEgressPolicy"
-          ? String(request["actor"]?.["name"] ?? metadata?.["name"] ?? "")
-          : "";
-    const key = objectName ? `${kind}:${objectName}` : kind;
-    calls.push({ method, scope });
-    await before?.(method);
-    let objects = resources.get(scope);
-    if (!objects) {
-      objects = new Map();
-      resources.set(scope, objects);
-    }
-    if (method.startsWith("Get")) {
-      const saved = objects.get(key);
-      if (!saved) throw new SubstrateRPCError("NotFound", "Owned native resource absent");
-      return structuredClone(saved);
-    }
-    if (method.startsWith("Create")) {
-      if (!declaration) throw Error(`Missing owned ${kind} declaration`);
-      // The simulated server shares the dispatch fact's clock. Host/VM clock
-      // skew must not make a newly created test object appear pre-existing.
-      const [clock] = await f.database.client<{ createdAt: string }[]>`
-        SELECT clock_timestamp()::text AS "createdAt"`;
-      if (!clock) throw Error("Owned native fixture clock is unavailable");
-      const value = {
-        ...declaration,
-        metadata: {
-          ...metadata,
-          uid: crypto.randomUUID(),
-          version: "1",
-          createTime: new Date(clock.createdAt).toISOString(),
-        },
-      };
-      if (kind === "Actor") Object.assign(value, { status: { state: "ACTOR_STATE_SUSPENDED" } });
-      objects.set(key, value);
-      if (lose === method) {
-        lose = undefined;
-        throw new SubstrateRPCError("Unavailable", "Owned lost native reply");
-      }
-      return structuredClone(value);
-    }
-    if (method === "ResumeActor") {
-      const actor = nativeActor.parse(objects.get(key));
-      actor.metadata.version = String(BigInt(actor.metadata.version) + 1n);
-      actor.status = {
-        ...actor.status,
-        state: "ACTOR_STATE_RUNNING",
-        workerAssignment: { sandboxRuntime: f.config.runtime },
-      };
-      objects.set(key, actor);
-      return { actor: structuredClone(actor) };
-    }
-    if (method === "DeleteActor") {
-      const actor = nativeActor.parse(objects.get(key));
-      if (
-        request["options"]?.["uid"] !== actor.metadata.uid ||
-        request["options"]?.["version"] !== actor.metadata.version
-      )
-        throw Error("Foreign or stale native Delete");
-      objects.delete(key);
-      return {};
-    }
-    throw Error(`Uncommissioned controlled native method ${method}`);
-  };
+  const { resources, calls, call } = createControlledSubstrateRpc(f.database, f.config.runtime, {
+    allowOverwrite: true,
+    beforeCall: async (method) => {
+      await before?.(method);
+    },
+    shouldLose: (method) => {
+      if (lose !== method) return undefined;
+      lose = undefined;
+      return "Owned lost native reply";
+    },
+  });
   return {
     ...f,
     configuration,

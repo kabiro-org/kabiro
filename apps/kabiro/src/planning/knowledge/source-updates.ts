@@ -26,36 +26,23 @@ const push = z.object({
   after: z.string().regex(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/),
   repository: z.object({ full_name: z.string().max(300), default_branch: z.string().max(200) }),
 });
-const repositoryEnvelope = z.object({
-  repository: z.object({ full_name: z.string().max(300) }),
-});
+const repositoryEnvelope = z.object({ repository: z.object({ full_name: z.string().max(300) }) });
 
-function isValidWebhookSignature(
-  request: Request,
-  body: Buffer,
-  signingKey: string,
-  projectID: string,
-): boolean {
-  const signature =
-    request.headers.get("x-forgejo-signature") ?? request.headers.get("x-gitea-signature") ?? "";
-  const expected = createHmac("sha256", wikiHookSecret(signingKey, projectID))
-    .update(body)
-    .digest();
-  return (
-    /^[a-f0-9]{64}$/i.test(signature) && timingSafeEqual(Buffer.from(signature, "hex"), expected)
-  );
-}
+export const wikiHookSecret = (key: string, projectID: string) =>
+  createHmac("sha256", key).update(`kabiro-wiki-push:${projectID}`).digest("hex");
 
-function parseWebhookJson(body: Buffer): { ok: true; value: unknown } | { ok: false } {
-  try {
-    return { ok: true, value: JSON.parse(body.toString("utf8")) };
-  } catch {
-    return { ok: false };
-  }
-}
-
-export function wikiHookSecret(key: string, projectID: string) {
-  return createHmac("sha256", key).update(`kabiro-wiki-push:${projectID}`).digest("hex");
+export function sourceUpdateConfigDigest(
+  target: string,
+  branchFilter: string,
+  events: readonly string[],
+  secret: string,
+): string {
+  const secretHash = createHash("sha256").update(secret).digest("hex");
+  return createHash("sha256")
+    .update(
+      JSON.stringify({ target, branchFilter, events: [...new Set(events)].sort(), secretHash }),
+    )
+    .digest("hex");
 }
 
 function nextSourceUpdate(
@@ -80,35 +67,16 @@ function nextSourceUpdate(
       };
 }
 
-export function sourceUpdateConfigDigest(
-  target: string,
-  branchFilter: string,
-  events: readonly string[],
-  secret: string,
-): string {
-  const secretHash = createHash("sha256").update(secret).digest("hex");
-  const normalizedEvents = [...new Set(events)].sort();
-  return createHash("sha256")
-    .update(JSON.stringify({ target, branchFilter, events: normalizedEvents, secretHash }))
-    .digest("hex");
-}
-
 function hookMatchesDesired(
   hook: { active: boolean; events: string[]; targetURL: string; branchFilter: string },
   target: string,
   branchFilter: string,
   events: readonly string[],
 ): boolean {
-  if (!hook.active || hook.targetURL !== target || hook.branchFilter !== branchFilter) {
-    return false;
-  }
+  if (!hook.active || hook.targetURL !== target || hook.branchFilter !== branchFilter) return false;
   const desired = new Set(events);
   const actual = new Set(hook.events);
-  if (actual.size !== desired.size) return false;
-  for (const event of actual) {
-    if (!desired.has(event)) return false;
-  }
-  return true;
+  return actual.size === desired.size && [...actual].every((e) => desired.has(e));
 }
 
 export function createWikiSourceUpdates(options: {
@@ -139,7 +107,9 @@ export function createWikiSourceUpdates(options: {
     throw new Error("Wiki webhook receiver and signing key must be configured securely");
   const targetPrefix = new URL("/api/wiki/source-events/", receiver).href;
   const ensureQueue = createKeyedQueue();
+  const desiredEvents = [...new Set(options.hookEvents ?? ["push"])].sort();
   let draining: Promise<boolean> | undefined;
+
   async function project(projectID: string) {
     const [row] = await db
       .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
@@ -151,37 +121,50 @@ export function createWikiSourceUpdates(options: {
       repository: kabiroForgeSource(row.url, options.apiURL, options.owner, options.publicURL),
     };
   }
-  async function mutateLatestSourceUpdate<T>(
+
+  const mutateLatest = <T>(
     projectID: string,
     mutate: (
       entry: KnowledgeSourceUpdateRecord | undefined,
     ) => { next: KnowledgeSourceUpdateRecord; result: T } | { skip: true; result: T },
-  ): Promise<T | undefined> {
-    return mutateProjectKnowledgeState(options.database, projectID, (state) => {
+  ) =>
+    mutateProjectKnowledgeState(options.database, projectID, (state) => {
       const outcome = mutate(state.sourceUpdates.at(-1));
-      if ("skip" in outcome) return outcome;
-      return { state: { ...state, sourceUpdates: [outcome.next] }, result: outcome.result };
+      return "skip" in outcome
+        ? outcome
+        : { state: { ...state, sourceUpdates: [outcome.next] }, result: outcome.result };
     });
-  }
+
+  const patchLatest = (
+    projectID: string,
+    patch: (entry: KnowledgeSourceUpdateRecord) => Partial<KnowledgeSourceUpdateRecord>,
+  ) =>
+    mutateLatest(projectID, (entry) =>
+      entry
+        ? {
+            next: { ...entry, ...patch(entry), updatedAt: new Date().toISOString() },
+            result: undefined,
+          }
+        : { skip: true, result: undefined },
+    );
+
   function ensure(projectID: string) {
     return ensureQueue.run(projectID, async () => {
       const current = await project(projectID);
       const target = `${targetPrefix}${projectID}`;
       try {
         const matches = (await options.forge.listPushHooks(current.repository)).filter(
-          (hook) => hook.targetURL === target,
+          (h) => h.targetURL === target,
         );
         if (matches.length > 1) throw new Error("Multiple Kabiro hooks share one identity");
         const secret = wikiHookSecret(options.signingKey, projectID);
-        const events = [...new Set(options.hookEvents ?? ["push"])].sort();
-        const branchFilter = events.length > 1 ? "*" : current.branch;
-        const configDigest = sourceUpdateConfigDigest(target, branchFilter, events, secret);
-        const existingState = await readProjectKnowledgeState(db, projectID);
-        const existingLatest = existingState.sourceUpdates.at(-1);
-        const digestMatches = existingLatest?.configDigest === configDigest;
+        const branchFilter = desiredEvents.length > 1 ? "*" : current.branch;
+        const configDigest = sourceUpdateConfigDigest(target, branchFilter, desiredEvents, secret);
+        const latest = (await readProjectKnowledgeState(db, projectID)).sourceUpdates.at(-1);
         const observed = matches[0];
         const id = observed
-          ? digestMatches && hookMatchesDesired(observed, target, branchFilter, events)
+          ? latest?.configDigest === configDigest &&
+            hookMatchesDesired(observed, target, branchFilter, desiredEvents)
             ? observed.id
             : await options.forge.configurePushHook(
                 current.repository,
@@ -189,40 +172,36 @@ export function createWikiSourceUpdates(options: {
                 target,
                 secret,
                 branchFilter,
-                events,
+                desiredEvents,
               )
           : await options.forge.createPushHook(
               current.repository,
               target,
               secret,
               branchFilter,
-              events,
+              desiredEvents,
             );
-        await mutateLatestSourceUpdate(projectID, (existing) => {
-          if (
-            existing &&
-            existing.state === "ready" &&
-            existing.targetUrl === target &&
-            existing.hookId === id &&
-            existing.configDigest === configDigest &&
-            existing.error === null
-          ) {
-            return { skip: true, result: undefined };
-          }
-          return {
-            next: nextSourceUpdate(projectID, existing, {
-              state: "ready",
-              targetUrl: target,
-              hookId: id,
-              configDigest,
-              error: null,
-            }),
-            result: undefined,
-          };
-        });
+        await mutateLatest(projectID, (existing) =>
+          existing &&
+          existing.state === "ready" &&
+          existing.targetUrl === target &&
+          existing.hookId === id &&
+          existing.configDigest === configDigest &&
+          existing.error === null
+            ? { skip: true, result: undefined }
+            : {
+                next: nextSourceUpdate(projectID, existing, {
+                  state: "ready",
+                  targetUrl: target,
+                  hookId: id,
+                  configDigest,
+                  error: null,
+                }),
+                result: undefined,
+              },
+        );
       } catch {
-        // Never blind-retry an ambiguous create. The next ensure discovers the exact target first.
-        await mutateLatestSourceUpdate(projectID, (existing) => ({
+        await mutateLatest(projectID, (existing) => ({
           next: nextSourceUpdate(projectID, existing, {
             state: "failed",
             targetUrl: target,
@@ -233,83 +212,81 @@ export function createWikiSourceUpdates(options: {
       }
     });
   }
-  async function handleRepositoryEvent(
-    projectID: string,
-    event: string,
-    deliveryID: string,
-    value: unknown,
-  ): Promise<Response> {
-    if (!options.onRepositoryEvent) return new Response(null, { status: 400 });
-    const env = repositoryEnvelope.safeParse(value);
-    if (!env.success) return new Response(null, { status: 400 });
-    const current = await project(projectID);
-    if (env.data.repository.full_name !== `${current.repository.owner}/${current.repository.name}`)
-      return new Response(null, { status: 403 });
-    const outcome = await options.onRepositoryEvent({
-      projectID,
-      event,
-      deliveryID,
-      payload: value,
-    });
-    return new Response(null, { status: outcome.disposition === "ignored" ? 204 : 202 });
-  }
-  async function handlePushEvent(projectID: string, value: unknown): Promise<Response> {
+
+  async function handlePush(projectID: string, value: unknown): Promise<Response> {
     const parsed = push.safeParse(value);
     if (!parsed.success) return new Response(null, { status: 400 });
-    const current = await project(projectID);
+    const cur = await project(projectID);
     if (
-      parsed.data.repository.full_name !==
-        `${current.repository.owner}/${current.repository.name}` ||
-      parsed.data.repository.default_branch !== current.branch
+      parsed.data.repository.full_name !== `${cur.repository.owner}/${cur.repository.name}` ||
+      parsed.data.repository.default_branch !== cur.branch
     )
       return new Response(null, { status: 403 });
-    if (parsed.data.ref !== `refs/heads/${current.branch}` || /^0+$/.test(parsed.data.after))
+    if (parsed.data.ref !== `refs/heads/${cur.branch}` || /^0+$/.test(parsed.data.after))
       return new Response(null, { status: 204 });
-    const updated = await mutateLatestSourceUpdate(projectID, (entry) => {
+    const updated = await mutateLatest(projectID, (entry) => {
       if (!entry) return { skip: true, result: false };
       const nowMs = Date.now();
-      const now = new Date(nowMs).toISOString();
-      const oneSecondLaterMs = nowMs + 1_000;
-      const eventVersion = BigInt(entry.eventVersion);
-      const handledVersion = BigInt(entry.handledVersion);
-      const currentNextMs = Date.parse(entry.nextAttemptAt);
+      const soonMs = nowMs + 1_000;
+      const ev = BigInt(entry.eventVersion);
+      const curNext = Date.parse(entry.nextAttemptAt);
       const nextAttemptAt =
-        handledVersion === eventVersion || Number.isNaN(currentNextMs)
-          ? new Date(oneSecondLaterMs).toISOString()
-          : new Date(Math.min(currentNextMs, oneSecondLaterMs)).toISOString();
+        BigInt(entry.handledVersion) === ev || Number.isNaN(curNext)
+          ? new Date(soonMs).toISOString()
+          : new Date(Math.min(curNext, soonMs)).toISOString();
       return {
         next: {
           ...entry,
-          eventVersion: (eventVersion + 1n).toString(),
+          eventVersion: (ev + 1n).toString(),
           nextAttemptAt,
-          updatedAt: now,
+          updatedAt: new Date(nowMs).toISOString(),
         },
         result: true,
       };
     });
     if (!updated) return new Response(null, { status: 503 });
-    // This wake-up is expendable. Persisted versions recover after restart and before acknowledgement.
     void drain().catch(reportFailure("Wiki event reconciliation needs retry"));
     return new Response(null, { status: 202 });
   }
+
   async function receive(request: Request, projectID: string): Promise<Response> {
     if (request.method !== "POST") return new Response(null, { status: 405 });
-    const bodyResult = await readBoundedRequestBody(request, { maxBytes: 1024 * 1024 });
-    if (!bodyResult.ok)
-      return new Response(null, { status: bodyResult.reason === "too-large" ? 413 : 400 });
-    const body = Buffer.from(bodyResult.bytes);
-    if (!isValidWebhookSignature(request, body, options.signingKey, projectID))
+    const bodyRes = await readBoundedRequestBody(request, { maxBytes: 1024 * 1024 });
+    if (!bodyRes.ok)
+      return new Response(null, { status: bodyRes.reason === "too-large" ? 413 : 400 });
+    const body = Buffer.from(bodyRes.bytes);
+    const sig =
+      request.headers.get("x-forgejo-signature") ?? request.headers.get("x-gitea-signature") ?? "";
+    const expected = createHmac("sha256", wikiHookSecret(options.signingKey, projectID))
+      .update(body)
+      .digest();
+    if (!/^[a-f0-9]{64}$/i.test(sig) || !timingSafeEqual(Buffer.from(sig, "hex"), expected))
       return new Response(null, { status: 403 });
+    let value: unknown;
+    try {
+      value = JSON.parse(body.toString("utf8"));
+    } catch {
+      return new Response(null, { status: 400 });
+    }
     const event =
       request.headers.get("x-forgejo-event") ?? request.headers.get("x-gitea-event") ?? "";
+    if (event === "push") return handlePush(projectID, value);
+    const env = options.onRepositoryEvent ? repositoryEnvelope.safeParse(value) : undefined;
+    if (!env?.success) return new Response(null, { status: 400 });
+    const cur = await project(projectID);
+    if (env.data.repository.full_name !== `${cur.repository.owner}/${cur.repository.name}`)
+      return new Response(null, { status: 403 });
     const deliveryID =
       request.headers.get("x-forgejo-delivery") ?? request.headers.get("x-gitea-delivery") ?? "";
-    const parsedBody = parseWebhookJson(body);
-    if (!parsedBody.ok) return new Response(null, { status: 400 });
-    if (event !== "push")
-      return handleRepositoryEvent(projectID, event, deliveryID, parsedBody.value);
-    return handlePushEvent(projectID, parsedBody.value);
+    const outcome = await options.onRepositoryEvent?.({
+      projectID,
+      event,
+      deliveryID,
+      payload: value,
+    });
+    return new Response(null, { status: outcome?.disposition === "ignored" ? 204 : 202 });
   }
+
   async function drain(): Promise<boolean> {
     if (draining) return draining;
     const task = (async (): Promise<boolean> => {
@@ -318,19 +295,20 @@ export function createWikiSourceUpdates(options: {
         .from(projectTable)
         .where(
           expression`EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements(COALESCE(${projectTable.knowledgeState}->'sourceUpdates', '[]'::jsonb)) AS su
-            WHERE (su->>'handledVersion')::bigint < (su->>'eventVersion')::bigint
-              AND (su->>'nextAttemptAt')::timestamptz <= now()
+            SELECT 1 FROM jsonb_array_elements(COALESCE(${projectTable.knowledgeState}->'sourceUpdates', '[]'::jsonb)) AS su
+            WHERE (su->>'handledVersion')::bigint < (su->>'eventVersion')::bigint AND (su->>'nextAttemptAt')::timestamptz <= now()
           )`,
         );
       const nowMs = Date.now();
       const pending = candidateRows
         .flatMap((row) => {
           const latest = parseKnowledgeState(row.knowledgeState).sourceUpdates.at(-1);
-          if (!latest) return [];
-          if (BigInt(latest.handledVersion) >= BigInt(latest.eventVersion)) return [];
-          if ((Date.parse(latest.nextAttemptAt) || 0) > nowMs) return [];
+          if (
+            !latest ||
+            BigInt(latest.handledVersion) >= BigInt(latest.eventVersion) ||
+            (Date.parse(latest.nextAttemptAt) || 0) > nowMs
+          )
+            return [];
           return [
             {
               id: row.id,
@@ -339,65 +317,37 @@ export function createWikiSourceUpdates(options: {
             },
           ];
         })
-        .sort((left, right) => left.updatedAt - right.updatedAt)
+        .sort((a, b) => a.updatedAt - b.updatedAt)
         .slice(0, 20);
       for (const row of pending) {
         try {
           await options.reconcile(row.id);
-          const current = await project(row.id);
-          const head = await options.forge.getDefaultBranch(current.repository);
-          const state = await readProjectKnowledgeState(db, row.id);
-          const hasActiveForHead = state.generations.some(
-            (entry) =>
-              entry.sourceCommitSha === head.headSha &&
-              (entry.state === "pending" || entry.state === "running"),
+          const cur = await project(row.id);
+          const head = await options.forge.getDefaultBranch(cur.repository);
+          const gens = (await readProjectKnowledgeState(db, row.id)).generations.filter(
+            (g) => g.sourceCommitSha === head.headSha,
           );
-          const hasTerminalForHead = state.generations.some(
-            (entry) =>
-              entry.sourceCommitSha === head.headSha &&
-              (entry.state === "succeeded" || entry.state === "failed"),
-          );
-          if (head.name !== current.branch || hasActiveForHead || !hasTerminalForHead) {
-            await mutateLatestSourceUpdate(row.id, (entry) => {
-              if (!entry) return { skip: true, result: undefined };
-              return {
-                next: {
-                  ...entry,
-                  nextAttemptAt: new Date(Date.now() + 15_000).toISOString(),
-                  updatedAt: new Date().toISOString(),
-                },
-                result: undefined,
-              };
-            });
+          const hasActive = gens.some((g) => g.state === "pending" || g.state === "running");
+          const hasTerminal = gens.some((g) => g.state === "succeeded" || g.state === "failed");
+          if (head.name !== cur.branch || hasActive || !hasTerminal) {
+            await patchLatest(row.id, () => ({
+              nextAttemptAt: new Date(Date.now() + 15_000).toISOString(),
+            }));
             continue;
           }
-          await mutateLatestSourceUpdate(row.id, (entry) => {
-            if (!entry) return { skip: true, result: undefined };
-            const handled = BigInt(entry.handledVersion);
+          await patchLatest(row.id, (e) => {
+            const handled = BigInt(e.handledVersion);
             const target = BigInt(row.version);
             return {
-              next: {
-                ...entry,
-                handledVersion: (handled > target ? handled : target).toString(),
-                error: null,
-                updatedAt: new Date().toISOString(),
-              },
-              result: undefined,
+              handledVersion: (handled > target ? handled : target).toString(),
+              error: null,
             };
           });
         } catch {
-          await mutateLatestSourceUpdate(row.id, (entry) => {
-            if (!entry) return { skip: true, result: undefined };
-            return {
-              next: {
-                ...entry,
-                nextAttemptAt: new Date(Date.now() + 30_000).toISOString(),
-                error: "Wiki source update will retry.",
-                updatedAt: new Date().toISOString(),
-              },
-              result: undefined,
-            };
-          });
+          await patchLatest(row.id, () => ({
+            nextAttemptAt: new Date(Date.now() + 30_000).toISOString(),
+            error: "Wiki source update will retry.",
+          }));
         }
       }
       return pending.length > 0;
@@ -409,6 +359,7 @@ export function createWikiSourceUpdates(options: {
       if (draining === task) draining = undefined;
     }
   }
+
   async function repair(): Promise<boolean> {
     const latest = expression`(COALESCE(${projectTable.knowledgeState}->'sourceUpdates', '[]'::jsonb)->-1)`;
     const rows = await db
@@ -421,19 +372,15 @@ export function createWikiSourceUpdates(options: {
       })
       .from(projectTable)
       .orderBy(asc(projectTable.id));
-    const events = [...new Set(options.hookEvents ?? ["push"])].sort();
-    const projects = rows.filter((row) => {
-      const target = `${targetPrefix}${row.id}`;
-      const branchFilter = events.length > 1 ? "*" : row.branch;
-      const desiredDigest = sourceUpdateConfigDigest(
+    const projects = rows.filter((r) => {
+      const target = `${targetPrefix}${r.id}`;
+      const digest = sourceUpdateConfigDigest(
         target,
-        branchFilter,
-        events,
-        wikiHookSecret(options.signingKey, row.id),
+        desiredEvents.length > 1 ? "*" : r.branch,
+        desiredEvents,
+        wikiHookSecret(options.signingKey, r.id),
       );
-      return (
-        row.state !== "ready" || row.targetUrl !== target || row.configDigest !== desiredDigest
-      );
+      return r.state !== "ready" || r.targetUrl !== target || r.configDigest !== digest;
     });
     for (const row of projects) {
       try {
@@ -442,8 +389,7 @@ export function createWikiSourceUpdates(options: {
         /* Unsupported source is rejected, never read through Forgejo. */
       }
     }
-    const drained = await drain();
-    return projects.length > 0 || drained;
+    return projects.length > 0 || (await drain());
   }
   return { ensure, receive, drain, repair };
 }

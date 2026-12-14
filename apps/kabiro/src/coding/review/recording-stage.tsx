@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { resolvedLocale, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import {
   buildWebVttCaptions,
@@ -206,7 +205,6 @@ export function RecordingStage(props: {
   view: VisualReview;
   viewKey: string;
   mediaURL(id: string): string;
-  active?: boolean | undefined;
   readOnly: boolean;
   locked: boolean;
   hasDraftBody: boolean;
@@ -224,19 +222,30 @@ export function RecordingStage(props: {
   onStageReady(handle: RecordingStageHandle): void;
   onRequestStageFullscreen?: (() => void) | undefined;
 }) {
-  const [media, setMedia] = createSignal<RecordingMediaState>({
-    kind: "loading",
-    playhead: 0,
-    duration: 0,
-    ratio: 16 / 9,
+  const recordingIdentity = createMemo(() => props.view.recording?.id);
+  const recordingSource = createMemo(() => {
+    const id = recordingIdentity();
+    return id ? props.mediaURL(id) : undefined;
   });
-  const resetMedia = () =>
+
+  const [media, setMedia] = createSignal<RecordingMediaState>((prev) => {
+    recordingIdentity();
+    return {
+      kind: "loading",
+      playhead: prev?.playhead ?? 0,
+      duration: 0,
+      ratio: prev?.ratio ?? 16 / 9,
+    };
+  });
+  const resetMedia = () => {
+    restoredRecording = undefined;
     setMedia((prev) => ({
       kind: "loading",
       playhead: prev.playhead,
       duration: 0,
       ratio: prev.ratio,
     }));
+  };
   const setPaused = (paused: boolean) =>
     setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused } : prev));
   const [fullscreen, setFullscreen] = createSignal(false);
@@ -254,29 +263,11 @@ export function RecordingStage(props: {
   const playhead = () => media().playhead;
   const duration = () => media().duration;
 
-  const recordingIdentity = createMemo(() => props.view.recording?.id);
-  const recordingSource = createMemo(() => {
-    const id = recordingIdentity();
-    return id ? props.mediaURL(id) : undefined;
-  });
-
-  createChangeEffect(recordingIdentity, () => {
-    resetMedia();
-    restoredRecording = undefined;
-  });
-
   const captionsVtt = createMemo(() =>
     buildWebVttCaptions(props.view.scenarios, props.view.recording?.durationMs ?? 0),
   );
   const captionsBlob = createMemo(() => new Blob([captionsVtt()], { type: "text/vtt" }));
   const captionsURL = createObjectURL(captionsBlob);
-
-  createChangeEffect(
-    () => props.active,
-    (active) => {
-      if (active === false) video?.pause();
-    },
-  );
 
   onSettled(() => {
     const pauseHidden = () => {

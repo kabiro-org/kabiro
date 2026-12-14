@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, createStore, For, Show } from "solid-js";
 import type {
   SpendingCapOverride,
   UsageDeveloperBreakdownRow,
@@ -131,7 +131,6 @@ export function UsageProjectsCard(props: {
 }
 
 type CapMode = "inherit" | "unlimited" | "usd";
-const capModeFor = (override: SpendingCapOverride): CapMode => override?.mode ?? "inherit";
 
 function DeveloperCapCell(props: {
   row: UsageDeveloperBreakdownRow;
@@ -141,25 +140,22 @@ function DeveloperCapCell(props: {
   onSave: (userID: string, version: number, cap: SpendingCapOverride) => Promise<boolean>;
 }) {
   const [editing, setEditing] = createSignal(false);
-  const [mode, setMode] = createSignal<CapMode>(capModeFor(props.row.capOverride));
+  const [mode, setMode] = createSignal<CapMode>(props.row.capOverride?.mode ?? "inherit");
   const [usdDraft, setUsdDraft] = createSignal(
     props.row.capOverride?.mode === "usd" ? String(props.row.capOverride.usd) : "",
   );
   const [saving, setSaving] = createSignal(false);
 
   const displayLabel = () => {
-    const override = props.row.capOverride;
-    if (override === null) {
-      if (props.defaultCapUSD === null && props.row.effectiveCapUSD !== null) {
+    const ov = props.row.capOverride;
+    if (ov === null) {
+      if (props.defaultCapUSD === null && props.row.effectiveCapUSD !== null)
         return usdCap(props.row.effectiveCapUSD);
-      }
       return props.defaultCapUSD === null
         ? t("settingsCore.usageCapNoDefault")
         : t("settingsCore.usageCapDefaultTag", { cap: usdCap(props.defaultCapUSD) });
     }
-    return override.mode === "unlimited"
-      ? t("settingsCore.usageCapUnlimited")
-      : usdCap(override.usd);
+    return ov.mode === "unlimited" ? t("settingsCore.usageCapUnlimited") : usdCap(ov.usd);
   };
 
   const editable = () =>
@@ -169,7 +165,7 @@ function DeveloperCapCell(props: {
     !props.row.formerMember;
 
   function openEditor() {
-    setMode(capModeFor(props.row.capOverride));
+    setMode(props.row.capOverride?.mode ?? "inherit");
     setUsdDraft(
       props.row.capOverride?.mode === "usd"
         ? String(props.row.capOverride.usd)
@@ -197,6 +193,10 @@ function DeveloperCapCell(props: {
       setSaving(false);
     }
   }
+
+  const invalidUsd = () =>
+    mode() === "usd" &&
+    (usdDraft().trim() === "" || !Number.isFinite(Number(usdDraft())) || Number(usdDraft()) < 0);
 
   return (
     <Show
@@ -258,13 +258,7 @@ function DeveloperCapCell(props: {
             <button
               type="button"
               class="primary-button h-7! min-h-0! px-2.5! text-xs!"
-              disabled={
-                saving() ||
-                (mode() === "usd" &&
-                  (usdDraft().trim() === "" ||
-                    !Number.isFinite(Number(usdDraft())) ||
-                    Number(usdDraft()) < 0))
-              }
+              disabled={saving() || invalidUsd()}
               onClick={() => void commit()}
             >
               {saving() ? t("common.saving") : t("settingsCore.usageSaveChanges")}
@@ -419,47 +413,54 @@ export function UsageExportDialog(props: {
   canAnonymize: boolean;
   onClose: () => void;
 }) {
-  const [format, setFormat] = createSignal<"csv" | "json">("csv");
-  const [granularity, setGranularity] = createSignal<"summary" | "detailed">("summary");
-  const [rangeKind, setRangeKind] = createSignal<"month" | "custom">("month");
-  const [fromDate, setFromDate] = createSignal(monthEdgeDates(props.selectedMonth).from);
-  const [toDate, setToDate] = createSignal(monthEdgeDates(props.selectedMonth).to);
-  const [anonymize, setAnonymize] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [notice, setNotice] = createSignal("");
+  const edges0 = monthEdgeDates(props.selectedMonth);
+  const [form, setForm] = createStore({
+    format: "csv" as "csv" | "json",
+    granularity: "summary" as "summary" | "detailed",
+    rangeKind: "month" as "month" | "custom",
+    fromDate: edges0.from,
+    toDate: edges0.to,
+    anonymize: false,
+    busy: false,
+    error: "",
+    notice: "",
+  });
 
   createChangeEffect(
     () => [props.open, props.selectedMonth] as const,
     ([open, month]) => {
       const edges = monthEdgeDates(month);
-      setFromDate(edges.from);
-      setToDate(edges.to);
-      if (open) {
-        setError("");
-        setNotice("");
-      }
+      setForm((s) => {
+        s.fromDate = edges.from;
+        s.toDate = edges.to;
+        if (open) {
+          s.error = "";
+          s.notice = "";
+        }
+      });
     },
   );
 
   async function runExport() {
-    if (busy()) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
+    if (form.busy) return;
+    setForm((s) => {
+      s.busy = true;
+      s.error = "";
+      s.notice = "";
+    });
     try {
       const range =
-        rangeKind() === "month"
+        form.rangeKind === "month"
           ? ({ kind: "month", month: props.selectedMonth } as const)
-          : ({ kind: "custom", from: fromDate(), to: toDate() } as const);
+          : ({ kind: "custom", from: form.fromDate, to: form.toDate } as const);
       const result = await exportUsage({
         data: [
           {
             projectID: props.projectID,
-            format: format(),
-            granularity: granularity(),
+            format: form.format,
+            granularity: form.granularity,
             range,
-            anonymizeDevelopers: props.canAnonymize ? anonymize() : false,
+            anonymizeDevelopers: props.canAnonymize ? form.anonymize : false,
           },
         ],
       });
@@ -471,15 +472,19 @@ export function UsageExportDialog(props: {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      setNotice(
-        result.truncated
+      setForm((s) => {
+        s.notice = result.truncated
           ? t("settingsCore.usageExportTruncated", { count: result.rowCount })
-          : t("settingsCore.usageExportDone", { count: result.rowCount }),
-      );
+          : t("settingsCore.usageExportDone", { count: result.rowCount });
+      });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("settingsCore.usageExportFailed"));
+      setForm((s) => {
+        s.error = cause instanceof Error ? cause.message : t("settingsCore.usageExportFailed");
+      });
     } finally {
-      setBusy(false);
+      setForm((s) => {
+        s.busy = false;
+      });
     }
   }
 
@@ -497,10 +502,14 @@ export function UsageExportDialog(props: {
             { value: "csv", label: "CSV" },
             { value: "json", label: "JSON" },
           ]}
-          value={format()}
-          disabled={busy()}
+          value={form.format}
+          disabled={form.busy}
           ariaPressed
-          onChange={setFormat}
+          onChange={(v) =>
+            setForm((s) => {
+              s.format = v;
+            })
+          }
         />
         <CompactPillGroup
           label={t("settingsCore.usageExportGranularityLabel")}
@@ -508,10 +517,14 @@ export function UsageExportDialog(props: {
             { value: "summary", label: t("settingsCore.usageExportGranularitySummary") },
             { value: "detailed", label: t("settingsCore.usageExportGranularityDetailed") },
           ]}
-          value={granularity()}
-          disabled={busy()}
+          value={form.granularity}
+          disabled={form.busy}
           ariaPressed
-          onChange={setGranularity}
+          onChange={(v) =>
+            setForm((s) => {
+              s.granularity = v;
+            })
+          }
         />
         <div class="grid gap-1.5">
           <CompactPillGroup
@@ -523,32 +536,47 @@ export function UsageExportDialog(props: {
               },
               { value: "custom", label: t("settingsCore.usageExportRangeCustom") },
             ]}
-            value={rangeKind()}
-            disabled={busy()}
+            value={form.rangeKind}
+            disabled={form.busy}
             ariaPressed
-            onChange={(next) => {
-              if (next === "custom") {
-                const edges = monthEdgeDates(props.selectedMonth);
-                setFromDate(edges.from);
-                setToDate(edges.to);
-              }
-              setRangeKind(next);
-            }}
+            onChange={(next) =>
+              setForm((s) => {
+                if (next === "custom") {
+                  const edges = monthEdgeDates(props.selectedMonth);
+                  s.fromDate = edges.from;
+                  s.toDate = edges.to;
+                }
+                s.rangeKind = next;
+              })
+            }
           />
-          <Show when={rangeKind() === "custom"}>
+          <Show when={form.rangeKind === "custom"}>
             <div class="grid grid-cols-2 gap-3 mt-1 max-[520px]:grid-cols-1">
               <label class="grid gap-1 text-xs font-medium text-ink">
                 {t("settingsCore.usageExportFromLabel")}
                 <Input
                   type="date"
-                  value={fromDate()}
-                  disabled={busy()}
-                  onValueChange={setFromDate}
+                  value={form.fromDate}
+                  disabled={form.busy}
+                  onValueChange={(v) =>
+                    setForm((s) => {
+                      s.fromDate = v;
+                    })
+                  }
                 />
               </label>
               <label class="grid gap-1 text-xs font-medium text-ink">
                 {t("settingsCore.usageExportToLabel")}
-                <Input type="date" value={toDate()} disabled={busy()} onValueChange={setToDate} />
+                <Input
+                  type="date"
+                  value={form.toDate}
+                  disabled={form.busy}
+                  onValueChange={(v) =>
+                    setForm((s) => {
+                      s.toDate = v;
+                    })
+                  }
+                />
               </label>
             </div>
           </Show>
@@ -556,34 +584,38 @@ export function UsageExportDialog(props: {
         <Show when={props.canAnonymize}>
           <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
             <Checkbox
-              checked={anonymize()}
-              disabled={busy()}
-              onCheckedChange={(checked) => setAnonymize(Boolean(checked))}
+              checked={form.anonymize}
+              disabled={form.busy}
+              onCheckedChange={(checked) =>
+                setForm((s) => {
+                  s.anonymize = Boolean(checked);
+                })
+              }
             />
             <span>{t("settingsCore.usageExportAnonymize")}</span>
           </label>
         </Show>
-        <Show when={error()}>
+        <Show when={form.error}>
           <p role="alert" class="m-0 text-xs text-danger">
-            {error()}
+            {form.error}
           </p>
         </Show>
-        <Show when={notice()}>
+        <Show when={form.notice}>
           <p role="status" class="m-0 text-xs text-ink-muted">
-            {notice()}
+            {form.notice}
           </p>
         </Show>
         <div class="flex items-center justify-end gap-2 pt-1">
-          <DialogClose class="quiet-button" disabled={busy()}>
+          <DialogClose class="quiet-button" disabled={form.busy}>
             {t("common.close")}
           </DialogClose>
           <button
             type="button"
             class="primary-button"
-            disabled={busy()}
+            disabled={form.busy}
             onClick={() => void runExport()}
           >
-            {busy() ? t("settingsCore.usageExporting") : t("settingsCore.usageExportDownload")}
+            {form.busy ? t("settingsCore.usageExporting") : t("settingsCore.usageExportDownload")}
           </button>
         </div>
       </div>

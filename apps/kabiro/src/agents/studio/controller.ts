@@ -1,7 +1,6 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
 import {
   monitoringHook,
   project,
@@ -36,8 +35,10 @@ import {
 } from "./controller-runs";
 import {
   type AgentRow,
+  emptyRepoInfo,
   hydrateAgentRow,
   hydrateRunRow,
+  invalidateAgentScopes,
   normalizeKnowledgeMediaType,
   type ProjectAgentsContext,
   type ProjectAgentsControllerDependencies,
@@ -52,7 +53,7 @@ import {
   toRunView,
   uniqueAgentSlug,
 } from "./controller-views";
-import { createProjectAgentRepoSync, type RepoInspectionResult } from "./repo-sync";
+import { createProjectAgentRepoSync } from "./repo-sync";
 
 export type { ProjectAgentsControllerDependencies } from "./controller-views";
 
@@ -69,19 +70,6 @@ type ProjectAgentsSnapshotOptions = {
 };
 
 const SNAPSHOT_HYDRATED_RUN_LIMIT = 12;
-
-function emptyRepoInfo(): RepoInspectionResult {
-  return {
-    mastraRoots: [],
-    repoTargetFolders: [],
-    installedMastraPackages: [],
-    repoAgents: [],
-    repoWorkflows: [],
-    repoTools: [],
-    repoProcessors: [],
-    repoScorers: [],
-  };
-}
 
 async function extractKnowledgeText(
   bytes: Uint8Array,
@@ -336,10 +324,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           .where(eq(projectAgent.id, locked.id))
           .returning();
         if (!updated) throw new CommandError("conflict", failMessage);
-        await notifyInvalidation(sql, [
-          { projectId: projectID, scope: "agents" },
-          { projectId: projectID, scope: "system" },
-        ]);
+        await invalidateAgentScopes(db, projectID);
         return toAgentView({
           ...updated,
           skills: snapshot.skills,
@@ -396,10 +381,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           })
           .returning();
         if (!created) throw new CommandError("conflict", "Failed to create agent.");
-        await notifyInvalidation(sql, [
-          { projectId: projectID, scope: "agents" },
-          { projectId: projectID, scope: "system" },
-        ]);
+        await invalidateAgentScopes(db, projectID);
         return toAgentView({
           ...created,
           skills: input.skills,
@@ -436,10 +418,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
           .returning();
         if (!row) throw new CommandError("not-found", "Agent not found.");
-        await notifyInvalidation(sql, [
-          { projectId: projectID, scope: "agents" },
-          { projectId: projectID, scope: "system" },
-        ]);
+        await invalidateAgentScopes(db, projectID);
         return row;
       });
       const [skills, knowledgeDocs] = await Promise.all([
@@ -456,12 +435,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         .delete(projectAgent)
         .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
         .returning({ id: projectAgent.id });
-      if (deleted.length > 0) {
-        await notifyInvalidation(database.db, [
-          { projectId: projectID, scope: "agents" },
-          { projectId: projectID, scope: "system" },
-        ]);
-      }
+      if (deleted.length > 0) await invalidateAgentScopes(database.db, projectID);
       return { ok: true as const };
     },
     async uploadKnowledge(

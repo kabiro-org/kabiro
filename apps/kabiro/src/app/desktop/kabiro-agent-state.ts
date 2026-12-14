@@ -414,6 +414,29 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     setCommandAcknowledgements((v) => v + 1);
   }
 
+  const agentFollower = createAgentFollower();
+  function followAgentActivity(changeID: string | undefined, messages: AgentView["messages"]) {
+    const target = agentFollower.next(changeID, messages);
+    const tab = untrack(windowState.activeWorkspaceTab);
+    if (
+      !target ||
+      !changeID ||
+      !untrack(permissions.canDevelopProject) ||
+      tab?.view !== "ide" ||
+      tab.changeID !== changeID ||
+      !tab.workspaceID ||
+      untrack(signals.ideNavigation)
+    )
+      return;
+    signals.setIDENavigation({
+      id: crypto.randomUUID(),
+      workspaceID: tab.workspaceID,
+      path: target.path,
+      kind: "follow",
+      ...(target.line ? { line: target.line } : {}),
+    });
+  }
+
   function publishAgentView(
     changeID: string,
     view: AgentView,
@@ -451,6 +474,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     lastAgentSnapshot = retainAgentActivity(lastAgentSnapshot, changeID, view, historyRequested);
     setAgent(lastAgentSnapshot.view);
     setObservedAgentChangeID(changeID);
+    followAgentActivity(changeID, lastAgentSnapshot.view.messages);
   }
 
   function resetAgentView() {
@@ -459,6 +483,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     lastAgentSnapshot = undefined;
     setObservedAgentChangeID(undefined);
     setAgent({ ...idleAgentView });
+    agentFollower.next(undefined, []);
   }
 
   function acknowledgeConversation(value: ConversationView) {
@@ -564,33 +589,6 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
 
   let conversationScroll: ReturnType<typeof followConversation> | undefined;
   onCleanup(() => conversationScroll?.dispose());
-  createChangeEffect(conversationSelection.key, () => conversationScroll?.reset());
-
-  const agentFollower = createAgentFollower();
-  createChangeEffect(
-    () => ({ changeID: observedAgentChangeID(), messages: agent().messages }),
-    ({ changeID, messages }) => {
-      const target = agentFollower.next(changeID, messages);
-      const tab = untrack(windowState.activeWorkspaceTab);
-      if (
-        !target ||
-        !changeID ||
-        !untrack(permissions.canDevelopProject) ||
-        tab?.view !== "ide" ||
-        tab.changeID !== changeID ||
-        !tab.workspaceID ||
-        untrack(signals.ideNavigation)
-      )
-        return;
-      signals.setIDENavigation({
-        id: crypto.randomUUID(),
-        workspaceID: tab.workspaceID,
-        path: target.path,
-        kind: "follow",
-        ...(target.line ? { line: target.line } : {}),
-      });
-    },
-  );
 
   let observedProposalContext = "";
   let observedProposalID: string | undefined;
@@ -598,6 +596,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     () => ({ key: conversationSelection.key(), proposal: signals.detail()?.proposal?.id }),
     ({ key, proposal }) => {
       if (key !== observedProposalContext) {
+        conversationScroll?.reset();
         observedProposalContext = key;
         observedProposalID = proposal;
         return;

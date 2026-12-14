@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
 import { readAttachmentContent } from "../../planning/attachments/composer";
@@ -8,6 +8,7 @@ import { type TranslationKey, t } from "../i18n/client";
 import { browserOnline, createChangeEffect } from "../realtime/reads";
 import {
   COMPOSER_FORM_CLASS,
+  COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
   resizeComposer,
@@ -21,14 +22,6 @@ import type { ComposerRequest, DesktopContext, InterviewReplyTarget } from "./ka
 import { insertTicketIntoComposer } from "./orchestrator-objects";
 import { StudioFocusChip } from "./studio-focus-chip";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
-
-const COMPOSER_INPUT_SHELL_BASE_CLASS = [
-  "agent-input-shell pointer-events-auto flex flex-col shrink-0",
-  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
-  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
-  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
-  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
-].join(" ");
 
 const STOP_BUTTON_BASE_CLASS =
   "agent-control inline-flex items-center justify-center gap-1 border border-line-subtle text-ink-muted text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
@@ -67,8 +60,15 @@ export function ChatScrollViewport(props: {
   onScroller?: ((scroller: ReturnType<typeof followConversation> | undefined) => void) | undefined;
   children: JSX.Element;
 }) {
-  const [atBottom, setAtBottom] = createSignal(true);
-  const [unreadWhileScrolled, setUnreadWhileScrolled] = createSignal(0);
+  const resetKey = createMemo(() => props.resetKey);
+  const [atBottom, setAtBottom] = createSignal(() => {
+    resetKey();
+    return true;
+  });
+  const [unreadWhileScrolled, setUnreadWhileScrolled] = createSignal(() => {
+    resetKey();
+    return 0;
+  });
   let scroller: ReturnType<typeof followConversation> | undefined;
   let lastCount = 0;
 
@@ -79,22 +79,17 @@ export function ChatScrollViewport(props: {
   });
 
   createChangeEffect(
-    () => props.resetKey,
-    () => {
-      lastCount = props.itemCount;
-      setUnreadWhileScrolled(0);
-      setAtBottom(true);
-      scroller?.reset();
-    },
-  );
-
-  createChangeEffect(
-    () => props.itemCount,
-    (count) => {
+    () => [props.resetKey, props.itemCount] as const,
+    ([key, count], prev) => {
+      if (!prev || prev[0] !== key) {
+        lastCount = count;
+        scroller?.reset();
+        return;
+      }
       if (atBottom()) {
         setUnreadWhileScrolled(0);
       } else if (count > lastCount) {
-        setUnreadWhileScrolled((prev) => prev + (count - lastCount));
+        setUnreadWhileScrolled((prevCount) => prevCount + (count - lastCount));
       }
       lastCount = count;
     },

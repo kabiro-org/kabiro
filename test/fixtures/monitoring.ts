@@ -12,7 +12,7 @@ import { createMonitoringController } from "../../apps/kabiro/src/integrations/m
 import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
 import type { MonitoringRateLimiter } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
-import { withMockHttpServer } from "./integration-helpers";
+import { seedProjectGraph, withMockHttpServer } from "./integration-helpers";
 import { eventually, kabiroProcess } from "./kabiro-process";
 
 // Exact synthetic authorization state for the existing native Build/reviewer
@@ -179,12 +179,17 @@ export async function monitoringFixture(
     return { id, revisionId };
   }
   try {
-    await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${userId},'Owned Autofix manager',${`${userId}@monitoring.test`},true)`;
-    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userId}`;
-    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      VALUES(${projectId},${`monitoring-${projectId}`},'Owned Autofix Project',
-      'https://forge.example/owned/monitoring.git','main','.kabiro/actor-template.json',${userId})`;
+    await seedProjectGraph(database.client, {
+      userId,
+      userName: "Owned Autofix manager",
+      email: `${userId}@monitoring.test`,
+      admin: true,
+      projectId,
+      projectSlug: `monitoring-${projectId}`,
+      projectName: "Owned Autofix Project",
+      repositoryUrl: "https://forge.example/owned/monitoring.git",
+      membership: false,
+    });
     const source = await addSource("project");
     const saved = await controller.save(projectId, userId, {
       id: hookId,

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmod, lstat, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
+import type { ServerWebSocket } from "bun";
 import { and, eq, sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import { createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -25,7 +26,7 @@ import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-pro
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/runtime-lifecycle";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   createSubstrateExecution,
   type SubstrateConfiguration,
@@ -38,7 +39,7 @@ import {
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "./forge";
-import { seedProjectGraph, uid, withEnv } from "./integration-helpers";
+import { approveTicketRequirement, seedProjectGraph, uid, withEnv } from "./integration-helpers";
 import { nativeProjectBootstrap } from "./native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 
@@ -102,9 +103,7 @@ export async function substrateFixture(
         acceptanceCriteria: ["Stale Source writers are rejected"],
         nonGoals: [],
       });
-      const revisionID = uid();
-      await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionID},${ticketID},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${userID})`;
-      await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
+      const revisionID = await approveTicketRequirement(sql, ticketID, userID, content);
       await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
         VALUES(${changeID},${projectID},${ticketID},${revisionID},${branch},${sourceRevision},'active',${userID})`;
     }
@@ -1040,4 +1039,159 @@ export async function prepareSubstrateBrowserRuntime(
   };
 
   return { installation, admitTurn, bindReadyTurn, wireHubAppInspection };
+}
+
+export type SubstrateFixtureHandle = Awaited<ReturnType<typeof substrateFixture>>;
+
+export const substrateInstallConfig = (
+  f: SubstrateFixtureHandle,
+  kabiroCAFile: string,
+  deployment: SubstrateInstallationConfiguration["deployment"] = "fresh-workspaces",
+): SubstrateInstallationConfiguration => ({
+  deployment,
+  database: f.config.database,
+  connection: f.config.connection,
+  provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
+  editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
+  connectorURL: f.config.connectorURL,
+  kabiroCAFile,
+  workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
+  profile: f.config.profile,
+  runtime: f.config.runtime,
+  workerSelector: { "kabiro.runtime/profile": f.config.profile, "kabiro.dev/deployment": "owned" },
+  egressHosts: [],
+});
+
+export const makeSubstrateRuntime = (
+  f: SubstrateFixtureHandle,
+  configuration: SubstrateInstallationConfiguration,
+  call: SubstrateCall,
+  secret = "owned-native-secret",
+) =>
+  createRuntimeController(f.database, f.hub, secret, {
+    configuration,
+    call,
+    provisionerCall: call,
+    forge: envForgejoClient(),
+  });
+
+export const markHubReady = (f: Pick<SubstrateFixtureHandle, "hub">, apps: string[] = ["app"]) => {
+  f.hub.ready = () => true;
+  f.hub.appChannels = () => apps;
+  f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
+};
+
+export const makeRuntimeSocket = (
+  data: Record<string, unknown>,
+  send: (raw: string | Buffer | Uint8Array) => number = () => 1,
+) =>
+  ({
+    data,
+    send,
+    close() {},
+    getBufferedAmount: () => 0,
+  }) as unknown as ServerWebSocket<RuntimeSocketData>;
+
+export function createControlledSubstrateRpc(
+  database: ReturnType<typeof createDatabase>,
+  runtime: SubstrateConfiguration["runtime"],
+  opts: {
+    requireScopedAtespace?: boolean;
+    allowOverwrite?: boolean;
+    allowedMethods?: (method: string) => boolean;
+    verifyActorName?: boolean;
+    beforeCall?: (method: string) => Promise<void>;
+    shouldLose?: (method: string) => string | undefined;
+  } = {},
+) {
+  const resources = new Map<string, Map<string, Record<string, unknown>>>();
+  const calls: { method: string; scope: string }[] = [];
+  const call: SubstrateCall = async (method, input) => {
+    if (opts.allowedMethods && !opts.allowedMethods(method))
+      throw Error(`Uncommissioned controlled native method ${method}`);
+    const request = input as Record<string, Record<string, unknown>>;
+    const kind = method.replace(/^(Get|Create|Resume|Suspend|Delete)/, "");
+    const declaration =
+      request["accessPolicy"] ??
+      request["egressPolicy"] ??
+      request[`${kind[0]?.toLowerCase()}${kind.slice(1)}`];
+    const metadata = declaration?.["metadata"] as Record<string, unknown> | undefined;
+    const scope =
+      request["atespace"]?.["name"] ??
+      metadata?.["atespace"] ??
+      request["actorTemplate"]?.["atespace"] ??
+      request["actor"]?.["atespace"] ??
+      (kind === "Atespace" ? metadata?.["name"] : undefined);
+    if (
+      typeof scope !== "string" ||
+      (opts.requireScopedAtespace && !/^(?:fa|proj)-[a-f0-9]{32}$/.test(scope))
+    )
+      throw Error(`Controlled native RPC has no exact scope for ${method}`);
+    const objectName =
+      kind === "ActorTemplate"
+        ? String(request["actorTemplate"]?.["name"] ?? metadata?.["name"] ?? "")
+        : kind === "Actor" || kind === "ActorEgressPolicy"
+          ? String(request["actor"]?.["name"] ?? metadata?.["name"] ?? "")
+          : "";
+    const key = objectName ? `${kind}:${objectName}` : kind;
+    calls.push({ method, scope });
+    await opts.beforeCall?.(method);
+    let objects = resources.get(scope);
+    if (!objects) {
+      objects = new Map();
+      resources.set(scope, objects);
+    }
+    if (method.startsWith("Get")) {
+      const saved = objects.get(key);
+      if (!saved) throw new SubstrateRPCError("NotFound", "Controlled native resource absent");
+      return structuredClone(saved);
+    }
+    if (method.startsWith("Create")) {
+      if (!declaration || (!opts.allowOverwrite && objects.has(key)))
+        throw Error("Controlled native Create cannot replace an existing resource");
+      const [clock] = await database.client<{ created: string }[]>`
+        SELECT clock_timestamp()::text AS created`;
+      if (!clock) throw Error("Controlled native resource clock is unavailable");
+      const value = {
+        ...declaration,
+        metadata: {
+          ...metadata,
+          uid: crypto.randomUUID(),
+          version: "1",
+          createTime: new Date(clock.created).toISOString(),
+        },
+        ...(kind === "Actor" ? { status: { state: "ACTOR_STATE_SUSPENDED" } } : {}),
+      };
+      objects.set(key, value);
+      const lost = opts.shouldLose?.(method);
+      if (lost) throw new SubstrateRPCError("Unavailable", lost);
+      return structuredClone(value);
+    }
+    if (method !== "ResumeActor" && method !== "DeleteActor")
+      throw Error(`Uncommissioned controlled native RPC ${method}`);
+    const actor = nativeActor.parse(objects.get(key));
+    if (opts.verifyActorName && request["actor"]?.["name"] !== actor.metadata.name)
+      throw Error("Controlled native operation names another Actor");
+    if (method === "ResumeActor") {
+      actor.metadata.version = String(BigInt(actor.metadata.version) + 1n);
+      actor.status = {
+        ...actor.status,
+        state: "ACTOR_STATE_RUNNING",
+        workerAssignment: { sandboxRuntime: runtime },
+      };
+      objects.set(key, actor);
+      return { actor: structuredClone(actor) };
+    }
+    if (method === "DeleteActor") {
+      if (
+        request["options"]?.["uid"] !== actor.metadata.uid ||
+        request["options"]?.["version"] !== actor.metadata.version
+      )
+        throw Error("Controlled native Delete must name its original UID and version");
+      objects.delete(key);
+      return {};
+    }
+    throw Error(`Uncommissioned controlled native RPC ${method}`);
+  };
+  return { resources, calls, call };
 }

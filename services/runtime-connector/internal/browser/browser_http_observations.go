@@ -9,9 +9,18 @@ import (
 	"time"
 )
 
-const browserHTTPHistorySize = 64
-const browserHTTPPageSize = 8
-const maxBrowserObservationCursor = 9_007_199_254_740_991
+const (
+	browserHTTPHistorySize      = 64
+	browserHTTPPageSize         = 8
+	maxBrowserObservationCursor = 9_007_199_254_740_991
+)
+
+var sameSiteLabels = map[http.SameSite]string{
+	http.SameSiteDefaultMode: "default-or-invalid",
+	http.SameSiteLaxMode:     "lax",
+	http.SameSiteStrictMode:  "strict",
+	http.SameSiteNoneMode:    "none",
+}
 
 type browserCookieAttributes struct {
 	Name        string `json:"name"`
@@ -50,8 +59,6 @@ type browserHTTPObservation struct {
 	OmittedCookieHeaders int                       `json:"omittedCookieHeaders"`
 }
 
-// Only sanitized attributes enter this ring. Raw headers, cookie values, query
-// strings and bodies are never retained. A fresh browser gets a fresh ring.
 type browserHTTPHistory struct {
 	mu       sync.Mutex
 	sequence uint64
@@ -113,11 +120,9 @@ func (proxy *browserAppProxy) observeHTTP(route browserAppRoute, request *http.R
 	default:
 		record.Method = "OTHER"
 	}
-	switch response.Header.Get("Access-Control-Allow-Credentials") {
-	case "":
-	case "true":
+	if creds := response.Header.Get("Access-Control-Allow-Credentials"); creds == "true" {
 		record.CORS.AllowCredentials = "true"
-	default:
+	} else if creds != "" {
 		record.CORS.AllowCredentials = "invalid"
 	}
 	if record.CORS.AllowOriginHeaders > 1 {
@@ -136,8 +141,8 @@ func (proxy *browserAppProxy) observeHTTP(route browserAppRoute, request *http.R
 	}
 	headers := response.Header.Values("Set-Cookie")
 	record.OmittedCookieHeaders = len(headers)
-	for index, raw := range headers {
-		if index >= 4 {
+	for i, raw := range headers {
+		if i >= 4 {
 			break
 		}
 		if len(raw) > 4096 {
@@ -147,38 +152,32 @@ func (proxy *browserAppProxy) observeHTTP(route browserAppRoute, request *http.R
 		if err != nil || len(cookie.Name) > 128 {
 			continue
 		}
-		attributes := browserCookieAttributes{
+		attrs := browserCookieAttributes{
 			Name: cookie.Name, Path: cookie.Path, Domain: "host-only",
 			HTTPOnly: cookie.HttpOnly, Secure: cookie.Secure, Partitioned: cookie.Partitioned,
 			MaxAge: cookie.MaxAge, SameSite: "unspecified", Valid: cookie.Valid() == nil,
 			Unparsed: len(cookie.Unparsed) > 0,
 		}
+		if label, ok := sameSiteLabels[cookie.SameSite]; ok {
+			attrs.SameSite = label
+		}
 		if cookie.Path != "" {
-			attributes.Path = boundedBrowserHTTPPath(cookie.Path)
+			attrs.Path = boundedBrowserHTTPPath(cookie.Path)
 		}
 		if cookie.Domain != "" {
-			attributes.Domain = "redacted-or-invalid"
+			attrs.Domain = "redacted-or-invalid"
+			trimmed := strings.TrimPrefix(cookie.Domain, ".")
 			for _, declared := range proxy.routes {
-				if strings.EqualFold(strings.TrimPrefix(cookie.Domain, "."), declared.target.Hostname()) ||
-					strings.EqualFold(strings.TrimPrefix(cookie.Domain, "."), strings.TrimPrefix(declared.origin, "http://")) {
-					attributes.Domain = cookie.Domain
+				if strings.EqualFold(trimmed, declared.target.Hostname()) ||
+					strings.EqualFold(trimmed, strings.TrimPrefix(declared.origin, "http://")) {
+					attrs.Domain = cookie.Domain
 				}
 			}
 		}
-		switch cookie.SameSite {
-		case http.SameSiteDefaultMode:
-			attributes.SameSite = "default-or-invalid"
-		case http.SameSiteLaxMode:
-			attributes.SameSite = "lax"
-		case http.SameSiteStrictMode:
-			attributes.SameSite = "strict"
-		case http.SameSiteNoneMode:
-			attributes.SameSite = "none"
-		}
 		if !cookie.Expires.IsZero() {
-			attributes.ExpiresAt = cookie.Expires.UTC().Format(time.RFC3339)
+			attrs.ExpiresAt = cookie.Expires.UTC().Format(time.RFC3339)
 		}
-		record.Cookies = append(record.Cookies, attributes)
+		record.Cookies = append(record.Cookies, attrs)
 		record.OmittedCookieHeaders--
 	}
 	proxy.observations.mu.Lock()
@@ -187,20 +186,19 @@ func (proxy *browserAppProxy) observeHTTP(route browserAppRoute, request *http.R
 	record.Sequence = proxy.observations.sequence
 	if len(proxy.observations.records) == browserHTTPHistorySize {
 		copy(proxy.observations.records, proxy.observations.records[1:])
-		proxy.observations.records[len(proxy.observations.records)-1] = record
+		proxy.observations.records[browserHTTPHistorySize-1] = record
 	} else {
 		proxy.observations.records = append(proxy.observations.records, record)
 	}
 }
 
-// Native Browser control reads the sanitized ring directly. The App
-// listener cannot route an absolute-form page request to this method.
 func (proxy *browserAppProxy) observationPage(app string, after uint64) browserHTTPObservationPage {
 	page := browserHTTPObservationPage{
 		Observations: []browserHTTPObservation{}, NextAfter: after,
 		Limits: "Ephemeral proxied HTTP responses only. Attributes do not prove browser cookie acceptance, an exhaustive write audit or traffic outside this browser. Omitted cookies and truncated history are unknown.",
 	}
 	proxy.observations.mu.Lock()
+	defer proxy.observations.mu.Unlock()
 	if records := proxy.observations.records; len(records) > 0 {
 		page.HistoryTruncated = records[0].Sequence > after+1
 	}
@@ -221,6 +219,5 @@ func (proxy *browserAppProxy) observationPage(app string, after uint64) browserH
 	if !page.More && proxy.observations.sequence > page.NextAfter {
 		page.NextAfter = proxy.observations.sequence
 	}
-	proxy.observations.mu.Unlock()
 	return page
 }

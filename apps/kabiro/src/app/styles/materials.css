@@ -1,7 +1,6 @@
 /* Central Apple Liquid Glass Material & Interactive Motion System.
    Provides Tailwind v4 @utility optical surfaces plus the unified pointer-responsive
-   lift/specular motion layer. All reduced-transparency & fallback behavior is
-   driven automatically by tokens.css. */
+   lift/specular motion layer. All reduced-transparency & fallback behavior is driven by tokens.css. */
 
 :root[data-theme-switching="true"],
 :root[data-theme-switching="true"] [data-background] {
@@ -17,7 +16,6 @@
     scale: var(--motion-menu-scale);
   }
 }
-
 @keyframes glass-impact-ring {
   0% {
     scale: 0.95;
@@ -32,7 +30,6 @@
     box-shadow: 0 0 0 0 transparent;
   }
 }
-
 @keyframes glass-impact-danger {
   0%,
   100% {
@@ -47,21 +44,23 @@
     translate: 2px 0;
   }
 }
+@keyframes kabiro-toast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 
 [data-impact="success"] {
   --impact-color: var(--color-success);
   animation: glass-impact-ring calc(var(--duration-hitstop) * 2.5) var(--ease-glass-spring);
 }
-
 [data-impact="accent"] {
   --impact-color: var(--color-river-deep);
   animation: glass-impact-ring calc(var(--duration-hitstop) * 2.2) var(--ease-glass-spring);
 }
-
 [data-impact="danger"] {
   animation: glass-impact-danger calc(var(--duration-hitstop) * 2.5) var(--ease-standard);
 }
-
 [data-exiting="true"] {
   opacity: 0;
   scale: 0.96;
@@ -70,15 +69,13 @@
     opacity 110ms var(--ease-standard),
     scale 110ms var(--ease-standard);
 }
-
 .runtime-frame-state {
   opacity: 1;
   transition: opacity 140ms var(--ease-standard);
-}
-
-.runtime-frame-state[data-settled="true"] {
-  opacity: 0;
-  pointer-events: none;
+  &[data-settled="true"] {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 /* Reusable Tailwind v4 Optical Surface Utilities */
@@ -89,7 +86,6 @@
   box-shadow: var(--shadow-control);
   backdrop-filter: var(--backdrop-chrome);
 }
-
 @utility glass-document-popover {
   border: 1px solid var(--glass-border);
   background-color: var(--material-document-popover);
@@ -97,7 +93,6 @@
   box-shadow: var(--shadow-float);
   backdrop-filter: var(--backdrop-popover);
 }
-
 @utility glass-popover {
   @apply glass-document-popover;
   padding: var(--popover-padding);
@@ -108,13 +103,11 @@
     animation: glass-materialize var(--duration-fast) var(--ease-enter);
   }
 }
-
 @utility glass-menu {
   @apply glass-popover;
   padding: var(--menu-padding);
   border-radius: var(--menu-radius);
 }
-
 @utility glass-dialog {
   @apply glass-document-popover;
   border-color: var(--glass-border-strong);
@@ -123,7 +116,6 @@
   background-color: var(--material-popover);
   box-shadow: var(--shadow-window);
 }
-
 @utility glass-window {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-window);
@@ -132,7 +124,6 @@
   box-shadow: var(--shadow-window);
   backdrop-filter: var(--backdrop-window);
 }
-
 @utility glass-card {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-md);
@@ -149,7 +140,6 @@
   .editor-recovery {
     @apply glass-document-popover;
   }
-
   .tiled-split-pane:not(.is-solo-board) {
     border-color: var(--glass-border);
     box-shadow: var(--shadow-window);
@@ -157,7 +147,7 @@
   }
 }
 
-/* 5. Pure-CSS Liquid Glass Interactive Motion (HIG Lift + Specular Sheen) */
+/* Pure-CSS Liquid Glass Interactive Motion (HIG Lift + Specular Sheen) */
 :is(
   [data-glass-interactive="lift"],
   .dock-icon-pill,
@@ -170,8 +160,7 @@
   .primary-button,
   .quiet-button,
   .danger-button,
-  .stage-drop-pill,
-  .chat-starter-chip
+  .stage-drop-pill
 ) {
   transition:
     translate 200ms var(--ease-glass-spring),
@@ -181,7 +170,6 @@
     color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard),
     opacity var(--duration-fast) var(--ease-standard);
-
   @media (hover: hover) and (pointer: fine) {
     &:hover:not(:disabled, [aria-disabled="true"], [role="menuitem"], .translate-none) {
       translate: 0 -0.5px;
@@ -198,13 +186,11 @@
       }
     }
   }
-
   &:active:not(:disabled, [aria-disabled="true"], .stage-drop-pill) {
     translate: 0 0;
     scale: var(--glass-press-scale);
     transition-duration: 70ms;
   }
-
   @media (prefers-reduced-motion: reduce) {
     &:is(:hover, :active) {
       translate: none;
@@ -220,13 +206,11 @@
     border-color var(--duration-fast) var(--ease-standard),
     box-shadow 180ms var(--ease-standard),
     opacity var(--duration-fast) var(--ease-standard);
-
   @media (hover: hover) and (pointer: fine) {
     &:hover:not([data-dragging="true"]) {
       translate: 0 -1px;
     }
   }
-
   @media (prefers-reduced-motion: reduce) {
     &:is(:hover, :active) {
       translate: none;
@@ -239,54 +223,31 @@
     background-image: var(--material-primary-sheen-hover);
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  [data-impact] {
-    animation: none;
-  }
-
-  [data-exiting="true"] {
-    scale: 1;
-    transition-duration: 1ms;
-  }
-
-  .runtime-frame-state {
-    transition-duration: 1ms;
-  }
-}
-
-/* Native dialog backdrops cannot inherit custom-property transitions reliably in all engines */
 @media (prefers-reduced-transparency: reduce) {
   dialog::backdrop {
     backdrop-filter: none;
   }
 }
 
-/* ==========================================================================
-   Unified Liquid Glass Notification & Toast Stack (Zero Layout Shift)
-   ========================================================================== */
-@keyframes kabiro-toast-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
+/* Unified Liquid Glass Notification & Toast Stack (Zero Layout Shift) */
 [data-slot="toast-region"].kabiro-toast-region {
   z-index: var(--layer-toast);
   width: min(376px, calc(100vw - 24px));
   height: var(--toast-front-height, 0px);
   margin: 0 14px 14px 0;
   pointer-events: none;
-}
-
-[data-slot="toast-region"].kabiro-toast-region[data-expanded] {
-  height: calc(var(--toast-stack-height, 0px) + max(0, var(--toast-count, 1) - 1) * 10px);
-}
-
-[data-slot="toast-region"].kabiro-toast-region [data-slot="toast-list"] {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  &[data-expanded] {
+    height: calc(var(--toast-stack-height, 0px) + max(0, var(--toast-count, 1) - 1) * 10px);
+  }
+  [data-slot="toast-list"] {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+  @media (max-width: 640px) {
+    width: calc(100vw - 20px);
+    margin: 0 10px 10px 10px;
+  }
 }
 
 [data-slot="toast"].kabiro-toast {
@@ -318,46 +279,34 @@
     scale 280ms var(--ease-enter),
     opacity 220ms var(--ease-standard),
     height 280ms var(--ease-enter);
-}
-
-[data-slot="toast"].kabiro-toast[data-type="error"] {
-  border-color: var(--line-danger);
-}
-
-[data-slot="toast"].kabiro-toast[data-type="warning"] {
-  border-color: color-mix(in srgb, var(--color-warning) 36%, var(--glass-border));
-}
-
-[data-slot="toast"].kabiro-toast[data-type="success"] {
-  border-color: color-mix(in srgb, var(--color-success) 34%, var(--glass-border));
-}
-
-[data-slot="toast"].kabiro-toast:not([data-front], [data-expanded]) {
-  height: var(--toast-front-height);
-  opacity: calc(1 - var(--toast-index, 0) * 0.14);
-}
-
-[data-slot="toast"].kabiro-toast[data-expanded] {
-  --y: calc(-1 * (var(--toast-offset, 0px) + var(--toast-index, 0) * 10px));
-  scale: 1;
-  opacity: 1;
-}
-
-[data-slot="toast"].kabiro-toast[data-starting-style] {
-  transition: none;
-}
-
-[data-slot="toast"].kabiro-toast[data-starting-style][data-front] {
-  --y: 100%;
-  opacity: 0;
-}
-
-[data-slot="toast"].kabiro-toast:is([data-starting-style]:not([data-front]), [data-ending-style]) {
-  opacity: 0;
-}
-
-[data-slot="toast"].kabiro-toast[data-swiping] {
-  transition: none;
+  &[data-type="error"] {
+    border-color: var(--line-danger);
+  }
+  &[data-type="warning"] {
+    border-color: color-mix(in srgb, var(--color-warning) 36%, var(--glass-border));
+  }
+  &[data-type="success"] {
+    border-color: color-mix(in srgb, var(--color-success) 34%, var(--glass-border));
+  }
+  &:not([data-front], [data-expanded]) {
+    height: var(--toast-front-height);
+    opacity: calc(1 - var(--toast-index, 0) * 0.14);
+  }
+  &[data-expanded] {
+    --y: calc(-1 * (var(--toast-offset, 0px) + var(--toast-index, 0) * 10px));
+    scale: 1;
+    opacity: 1;
+  }
+  &:is([data-starting-style], [data-swiping]) {
+    transition: none;
+  }
+  &[data-starting-style][data-front] {
+    --y: 100%;
+    opacity: 0;
+  }
+  &:is([data-starting-style]:not([data-front]), [data-ending-style]) {
+    opacity: 0;
+  }
 }
 
 .kabiro-toast-icon {
@@ -370,26 +319,22 @@
   border-radius: var(--radius-pill);
   background: var(--color-river-soft);
   color: var(--color-river-deep);
-}
-
-.kabiro-toast-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.kabiro-toast-icon[data-type="error"] {
-  background: var(--color-danger-soft);
-  color: var(--color-danger);
-}
-
-.kabiro-toast-icon[data-type="warning"] {
-  background: var(--color-warning-soft);
-  color: var(--color-warning);
-}
-
-.kabiro-toast-icon[data-type="success"] {
-  background: var(--color-success-soft);
-  color: var(--color-success);
+  svg {
+    width: 14px;
+    height: 14px;
+  }
+  &[data-type="error"] {
+    background: var(--color-danger-soft);
+    color: var(--color-danger);
+  }
+  &[data-type="warning"] {
+    background: var(--color-warning-soft);
+    color: var(--color-warning);
+  }
+  &[data-type="success"] {
+    background: var(--color-success-soft);
+    color: var(--color-success);
+  }
 }
 
 .kabiro-toast-spinner {
@@ -401,7 +346,6 @@
   border-radius: var(--radius-pill);
   animation: kabiro-toast-spin 800ms linear infinite;
 }
-
 .kabiro-toast-body {
   display: flex;
   min-width: 0;
@@ -410,35 +354,26 @@
   gap: 2px;
   padding-top: 2px;
 }
-
 .kabiro-toast-heading {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
-
 .kabiro-toast-badge {
   flex: none;
   padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--color-river-soft);
   color: var(--color-river-deep);
-  font-family: var(--font-technical);
-  font-size: 10.5px;
-  font-weight: var(--weight-semibold);
-  line-height: 1.35;
+  font: var(--weight-semibold) 10.5px / 1.35 var(--font-technical);
 }
-
 .kabiro-toast-title {
   min-width: 0;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  line-height: 1.4;
+  font: var(--weight-medium) var(--text-sm) / 1.4 var(--font-interface);
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
-
 .kabiro-toast-description {
   font-size: var(--text-xs);
   line-height: 1.45;
@@ -449,7 +384,6 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-
 .kabiro-toast-controls {
   display: inline-flex;
   flex: none;
@@ -457,7 +391,10 @@
   gap: 4px;
   margin-left: 2px;
 }
-
+:is(.kabiro-toast-action, .kabiro-toast-close):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
 .kabiro-toast-action {
   display: inline-flex;
   align-items: center;
@@ -468,27 +405,17 @@
   border-radius: var(--radius-pill);
   background: var(--material-chrome);
   color: var(--color-ink);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  line-height: 1;
+  font: var(--weight-medium) var(--text-xs) / 1 var(--font-interface);
   white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard);
+  &:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--material-chrome-hover);
+  }
 }
-
-.kabiro-toast-action:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  background: var(--material-chrome-hover);
-}
-
-.kabiro-toast-action:focus-visible,
-.kabiro-toast-close:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
-}
-
 .kabiro-toast-close {
   display: inline-grid;
   place-items: center;
@@ -503,30 +430,29 @@
   transition:
     background-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard);
-}
-
-.kabiro-toast-close svg {
-  width: 13px;
-  height: 13px;
-}
-
-.kabiro-toast-close:hover {
-  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
-  color: var(--color-ink);
-}
-
-@media (max-width: 640px) {
-  [data-slot="toast-region"].kabiro-toast-region {
-    width: calc(100vw - 20px);
-    margin: 0 10px 10px 10px;
+  svg {
+    width: 13px;
+    height: 13px;
+  }
+  &:hover {
+    background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+    color: var(--color-ink);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-slot="toast"].kabiro-toast {
-    transition: opacity var(--duration-reduced) linear;
-  }
+  [data-impact],
   .kabiro-toast-spinner {
     animation: none;
+  }
+  [data-exiting="true"] {
+    scale: 1;
+    transition-duration: 1ms;
+  }
+  .runtime-frame-state {
+    transition-duration: 1ms;
+  }
+  [data-slot="toast"].kabiro-toast {
+    transition: opacity var(--duration-reduced) linear;
   }
 }

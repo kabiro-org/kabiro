@@ -9,7 +9,7 @@ import {
   preemptIdleAttemptForCapacity,
 } from "../../apps/kabiro/src/coding/runtime/idle";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { type TestDb, withTestDb } from "../fixtures/integration-helpers";
+import { seedUser, type TestDb, uid, withTestDb } from "../fixtures/integration-helpers";
 
 type Db = TestDb;
 type Owned = Awaited<ReturnType<typeof fixture>>;
@@ -387,12 +387,8 @@ test(
   () =>
     withIdleHost(async ({ database, owned }) => {
       const excludeID = crypto.randomUUID();
-      const [personalUserID, personalWorkspaceID, personalAttemptID] = [
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-        crypto.randomUUID(),
-      ];
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${personalUserID},'preempt-personal',${`${personalUserID}@preempt.test`},true)`;
+      const [personalWorkspaceID, personalAttemptID] = [uid(), uid()];
+      const personalUserID = await seedUser(database.client, { name: "preempt-personal" });
       await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
       VALUES(${personalWorkspaceID},${owned.projectID},'personal',${personalUserID},'main',${"a".repeat(40)},${personalUserID})`;
       await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,meta)

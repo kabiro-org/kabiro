@@ -52,7 +52,6 @@ export type AgentMonitorDeps = {
 
 type AgentIntent = Awaited<ReturnType<AgentAdmission["intent"]>>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
-type TurnOutcome = ReturnType<typeof classifyAgentTurn>;
 
 export function createAgentMonitor(deps: AgentMonitorDeps): {
   monitor: MonitorTurn;
@@ -74,32 +73,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   } = deps;
   const monitors = new Set<string>();
 
-  async function handleOwnershipRefusal(changeID: string, turnID: string, ownerToken: string) {
-    const [current] = await database.client<
-      { ownerExpiresAt: string | null; observedAt: string; expired: boolean }[]
-    >`WITH observation AS MATERIALIZED (SELECT clock_timestamp() AS at)
-      SELECT turn.owner_expires_at::text AS "ownerExpiresAt",
-        observation.at::text AS "observedAt",
-        COALESCE(turn.owner_expires_at <= observation.at,false) AS expired
-      FROM kabiro.agent_turn turn CROSS JOIN observation
-      WHERE turn.id=${turnID} AND turn.change_id=${changeID}
-        AND turn.owner_token=${ownerToken} AND turn.state='running'`;
-    // A completed Stop or another owner is not a new Stop request. Actual
-    // revoked execution is fenced before asking the engine to settle.
-    if (current) {
-      console.warn("[kabiro] Coding ownership renewal refused", {
-        turnID,
-        changeID,
-        ownerExpiresAt: current.ownerExpiresAt,
-        observedAt: current.observedAt,
-        expired: current.expired,
-      });
-      await stop.persist(changeID, "authority-loss");
-      activity.run(reconcileStop(changeID));
-    }
-  }
-
-  const workingSessionWhere = (changeID: string, turnID: string, activeInboxID: string | null) =>
+  const workingWhere = (changeID: string, turnID: string, activeInboxID: string | null) =>
     and(
       eq(change.id, changeID),
       eq(change.sessionState, "working"),
@@ -107,40 +81,27 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       expression`(${change.meta}->>'sessionActiveInboxId') = ${activeInboxID}::text`,
     );
 
-  type StepContext = {
-    client: OpenCodeClient;
-    intent: AgentIntent;
-    changeID: string;
-    userID: string;
-    turnID: string;
-    ownerToken: string;
-    session: AgentRow;
-    sessionID: string;
-  };
+  async function handleOwnershipRefusal(changeID: string, turnID: string, ownerToken: string) {
+    const [current] = await database.client<
+      { ownerExpiresAt: string | null; observedAt: string; expired: boolean }[]
+    >`WITH observation AS MATERIALIZED (SELECT clock_timestamp() AS at)
+      SELECT turn.owner_expires_at::text AS "ownerExpiresAt", observation.at::text AS "observedAt",
+        COALESCE(turn.owner_expires_at <= observation.at,false) AS expired
+      FROM kabiro.agent_turn turn CROSS JOIN observation
+      WHERE turn.id=${turnID} AND turn.change_id=${changeID}
+        AND turn.owner_token=${ownerToken} AND turn.state='running'`;
+    if (!current) return;
+    console.warn("[kabiro] Coding ownership renewal refused", { turnID, changeID, ...current });
+    await stop.persist(changeID, "authority-loss");
+    activity.run(reconcileStop(changeID));
+  }
 
-  async function settleFailedTurn(
+  async function settleSucceededTurn(
     changeID: string,
     turnID: string,
     ownerToken: string,
     activeInboxID: string | null,
-    error: unknown,
   ) {
-    await usageJournal.settle(turnID, "failed");
-    const summary = bounded(readableError(error), 2_000);
-    await turns.settle(turnID, ownerToken, "failed", summary, undefined, async (sql) => {
-      await markSessionFailedIn(
-        sql,
-        changeID,
-        summary,
-        workingSessionWhere(changeID, turnID, activeInboxID),
-      );
-    });
-  }
-
-  async function settleSucceededTurn(ctx: StepContext, summaryText?: string) {
-    const { changeID, turnID, ownerToken, session } = ctx;
-    // Shutdown can start during the final native settlement reads.
-    // Join that observation without publishing its late result.
     if (activity.isClosed()) return;
     await usageJournal.settle(turnID, "completed");
     const reviewTurn = await turns.get(turnID);
@@ -177,13 +138,10 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
             .update(change)
             .set({
               sessionState: "committed",
-              meta: expression`${change.meta} || jsonb_build_object(
-                'sessionActiveInboxId', NULL::text,
-                'sessionLastError', NULL::text
-              )`,
+              meta: expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text)`,
               sessionUpdatedAt: expression`now()`,
             })
-            .where(workingSessionWhere(changeID, turnID, session.activeInboxID));
+            .where(workingWhere(changeID, turnID, activeInboxID));
           await notifyChangeById(sql, changeID);
         },
       );
@@ -197,27 +155,27 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       turnID,
       ownerToken,
       "completed",
-      summaryText
-        ? bounded(`Agent reports completion: ${summaryText}`, 2_000)
-        : "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
+      "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
       async (sql) => {
-        const accepted = await drizzleTransaction(sql)
+        const [accepted] = await drizzleTransaction(sql)
           .update(change)
           .set({
             sessionState: "waiting",
             meta: expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text)`,
             sessionUpdatedAt: expression`now()`,
           })
-          .where(workingSessionWhere(changeID, turnID, session.activeInboxID))
+          .where(workingWhere(changeID, turnID, activeInboxID))
           .returning({ id: change.id });
-        if (!accepted[0])
+        if (!accepted) {
           throw new CommandError("conflict", "Build outcome no longer owns this session");
+        }
         await candidates.assertCommitAuthority(sql, turnID);
         await notifyChangeById(sql, changeID);
       },
     );
-    if (!settled)
+    if (!settled) {
       throw new CommandError("conflict", "Build outcome no longer owns its current authority");
+    }
     activity.notifyActivity(changeID);
     activity.run(archives.savePending());
     await candidates.commitTurn(turnID);
@@ -237,9 +195,9 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       const stopped = await readAgentRow(database, changeID);
       if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
         activity.run(reconcileStop(changeID));
-        return { status: "stop" };
+      } else {
+        await handleOwnershipRefusal(changeID, turnID, ownerToken);
       }
-      await handleOwnershipRefusal(changeID, turnID, ownerToken);
       return { status: "stop" };
     }
     const session = await readAgentRow(database, changeID);
@@ -252,40 +210,61 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (["failed", "stopped"].includes(session.runtimeState)) {
       throw new Error("The Ticket Workspace stopped during implementation");
     }
-    // Ownership renewal is not evidence that the admitted execution is
-    // observable. Keep this deadline outside the transport retry catch.
-    if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS)
+    if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS) {
       throw new Error(
         "OpenCode execution could not be observed within the recovery window; its outcome is uncertain",
       );
-    if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready")
+    }
+    if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready") {
       return { status: "wait" };
+    }
     return { status: "observe", session, sessionID: session.sessionID };
   }
 
-  async function settleObservedOutcome(outcome: TurnOutcome, ctx: StepContext): Promise<boolean> {
-    if (outcome.state === "failed") {
-      await settleFailedTurn(
-        ctx.changeID,
-        ctx.turnID,
-        ctx.ownerToken,
-        ctx.session.activeInboxID,
-        outcome.error,
-      );
-      return true;
-    }
-    if (outcome.state === "succeeded") {
-      await settleSucceededTurn(ctx);
-      return true;
-    }
-    return false;
-  }
-
-  async function observeSessionStep(
-    ctx: StepContext,
+  async function observeStep(
+    client: OpenCodeClient,
+    intent: AgentIntent,
+    changeID: string,
+    turnID: string,
+    ownerToken: string,
+    session: AgentRow,
+    sessionID: string,
     state: { inactiveObservations: number; lastObservedAt: number },
   ): Promise<"continue" | "return" | "sleep"> {
-    const { client, intent, turnID, ownerToken, session, sessionID } = ctx;
+    try {
+      return await runObservation(
+        client,
+        intent,
+        changeID,
+        turnID,
+        ownerToken,
+        session,
+        sessionID,
+        state,
+      );
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "";
+      if (
+        !hub.connected(session.runtimeAttemptID) ||
+        isOpenCodeObservationTransportError(cause) ||
+        msg.includes("timed out")
+      ) {
+        return "sleep";
+      }
+      throw cause;
+    }
+  }
+
+  async function runObservation(
+    client: OpenCodeClient,
+    intent: AgentIntent,
+    changeID: string,
+    turnID: string,
+    ownerToken: string,
+    session: AgentRow,
+    sessionID: string,
+    state: { inactiveObservations: number; lastObservedAt: number },
+  ): Promise<"continue" | "return" | "sleep"> {
     const work = await observeOpenCodeWork(client, sessionID);
     const [, messages] = await Promise.all([
       usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
@@ -296,8 +275,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
       ),
     ]);
-    // Successful long-running inference needs no new tokens or terminal
-    // answer: a complete work/history observation renews this window.
     state.lastObservedAt = performance.now();
     await recordNativeSkillLoads(
       database,
@@ -310,10 +287,11 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (!work.running) {
       const outcome = classifyAgentTurn(messages.data, intent.promptID, false);
       if (activity.isClosed()) return "return";
-      if (await settleObservedOutcome(outcome, ctx)) return "return";
+      if (await settleIfDone(outcome, changeID, turnID, ownerToken, session.activeInboxID)) {
+        return "return";
+      }
     } else if (!work.sessionsRunning && !work.unknownShell && work.shells.length > 0) {
-      const outcome = classifyAgentTurn(messages.data, intent.promptID, false);
-      if (outcome.state !== "pending") {
+      if (classifyAgentTurn(messages.data, intent.promptID, false).state !== "pending") {
         for (const shell of work.shells) {
           await client.shell.remove(
             { id: shell.id, location: work.location },
@@ -324,40 +302,35 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       }
     }
     if (activity.isClosed()) return "return";
-    // A single active/history pair can straddle upstream promotion or
-    // completion. A second inactive observation, one interval later,
-    // cannot justify renewing a stranded turn indefinitely. Keep the
-    // result uncertain and require explicit recovery, never paid replay.
     state.inactiveObservations = work.running ? 0 : state.inactiveObservations + 1;
-    if (state.inactiveObservations >= 2)
+    if (state.inactiveObservations >= 2) {
       throw new Error(
         "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
       );
+    }
     return "sleep";
   }
 
-  function isRecoverableObservationError(attemptID: string, cause: unknown) {
-    const error = cause instanceof Error ? cause.message : "OpenCode status failed";
-    return (
-      !hub.connected(attemptID) ||
-      isOpenCodeObservationTransportError(cause) ||
-      error.includes("timed out")
-    );
-  }
-
-  async function observeStepSafely(
-    ctx: StepContext,
-    state: { inactiveObservations: number; lastObservedAt: number },
-  ): Promise<"continue" | "return" | "sleep"> {
-    try {
-      return await observeSessionStep(ctx, state);
-    } catch (cause) {
-      // These are read-only observations of the recorded execution. Losing
-      // one response is not a lost prompt receipt and must not fence a live
-      // turn. Renewal and Stop checks still run before the next observation.
-      if (!isRecoverableObservationError(ctx.session.runtimeAttemptID, cause)) throw cause;
-      return "sleep";
+  async function settleIfDone(
+    outcome: ReturnType<typeof classifyAgentTurn>,
+    changeID: string,
+    turnID: string,
+    ownerToken: string,
+    activeInboxID: string | null,
+  ): Promise<boolean> {
+    if (outcome.state === "failed") {
+      await usageJournal.settle(turnID, "failed");
+      const summary = bounded(readableError(outcome.error), 2_000);
+      await turns.settle(turnID, ownerToken, "failed", summary, undefined, (sql) =>
+        markSessionFailedIn(sql, changeID, summary, workingWhere(changeID, turnID, activeInboxID)),
+      );
+      return true;
     }
+    if (outcome.state === "succeeded") {
+      await settleSucceededTurn(changeID, turnID, ownerToken, activeInboxID);
+      return true;
+    }
+    return false;
   }
 
   async function runMonitorLoop(
@@ -365,35 +338,39 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     intent: AgentIntent,
     initialAttemptID: string,
     changeID: string,
-    userID: string,
     turnID: string,
     ownerToken: string,
     wake: ReturnType<typeof createActivityWake>,
   ) {
     const state = { inactiveObservations: 0, lastObservedAt: performance.now() };
     while (!activity.isClosed()) {
-      const revision = wake.revision();
+      const rev = wake.revision();
       const check = await verifyMonitorSession(changeID, turnID, ownerToken, state.lastObservedAt);
       if (check.status === "stop") return;
       if (check.status === "wait") {
         await Bun.sleep(1_000);
         continue;
       }
-      const { session, sessionID } = check;
-      if (session.runtimeAttemptID !== initialAttemptID) return;
-      const step = await observeStepSafely(
-        { client, intent, changeID, userID, turnID, ownerToken, session, sessionID },
+      if (check.session.runtimeAttemptID !== initialAttemptID) return;
+      const step = await observeStep(
+        client,
+        intent,
+        changeID,
+        turnID,
+        ownerToken,
+        check.session,
+        check.sessionID,
         state,
       );
       if (step === "continue") continue;
       if (step === "return") return;
       if (state.inactiveObservations) await Bun.sleep(1_000);
-      else await wake.wait(revision, 15_000);
+      else await wake.wait(rev, 15_000);
       if (!activity.isClosed()) await Bun.sleep(100);
     }
   }
 
-  async function monitor(changeID: string, userID: string, turnID: string, ownerToken: string) {
+  async function monitor(changeID: string, _userID: string, turnID: string, ownerToken: string) {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);
     const wake = createActivityWake(activity.signal);
@@ -406,7 +383,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         createChangeAgentTransport(database, hub, initial.runtimeAttemptID, turnID, ownerToken),
       );
       detach = activity.subscribeAttemptEvents(initial.runtimeAttemptID, (type) => {
-        // Token deltas update the panel, not durable usage/settlement reads.
         if (!type.endsWith(".delta") && type !== "session.tool.progress") wake.notify();
       });
       await runMonitorLoop(
@@ -414,7 +390,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         intent,
         initial.runtimeAttemptID,
         changeID,
-        userID,
         turnID,
         ownerToken,
         wake,
@@ -428,8 +403,5 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     }
   }
 
-  return {
-    monitor,
-    isMonitoring: (turnID: string) => monitors.has(turnID),
-  };
+  return { monitor, isMonitoring: (turnID: string) => monitors.has(turnID) };
 }

@@ -6,15 +6,9 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { selectedWorkspaceTab, type WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
-import {
-  createChangeEffect,
-  deleteLiveQueryCache,
-  getLiveQueryCache,
-  seedLiveQueryCache,
-} from "../realtime/reads";
-import type { ReadTicketDetail, TicketDetail } from "./contracts";
+import { deleteLiveQueryCache, getLiveQueryCache, seedLiveQueryCache } from "../realtime/reads";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
-import type { DesktopCore } from "./kabiro-workspace-state";
+import type { DesktopCore, ReadTicketDetail, TicketDetail } from "./kabiro-workspace-state";
 
 interface CachedTicketContext {
   detail?: TicketDetail | undefined;
@@ -87,20 +81,18 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     dependencies.agentState.resetAgentView();
   }
 
-  createChangeEffect(
-    () => windowState.activeWorkspaceTab()?.proposalID,
-    (proposalID) => {
-      if (proposalID && !signals.epicProposals()[proposalID]) {
-        void dependencies.refreshConversation();
-      }
-    },
-  );
+  const ensureProposalLoaded = (proposalID?: string) => {
+    if (proposalID && !signals.epicProposals()[proposalID]) {
+      void dependencies.refreshConversation();
+    }
+  };
 
   function openWorkspaceTab(tab: WorkspaceTab, publish = true) {
     windowState.captureWorkspaceOpener();
     workspaces.open(tab);
     windowState.openStageTab(tab.view);
     windowState.setWorkspaceFocusTarget(tab.id);
+    ensureProposalLoaded(tab.proposalID);
     if (publish) dependencies.publishWorkspaceLocation(tab);
   }
 
@@ -182,6 +174,7 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     if (tab.ticketID && tab.ticketID !== signals.selectedTicketID()) {
       loadTicketContext(tab.ticketID);
     }
+    ensureProposalLoaded(tab.proposalID);
     if (publish) dependencies.publishWorkspaceLocation(tab);
   }
 

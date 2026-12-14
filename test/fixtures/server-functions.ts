@@ -441,3 +441,19 @@ export async function kabiroFunctionMatcher(name: string) {
 export async function kabiroFunctionMatches(url: string, name: string) {
   return (await kabiroFunctionMatcher(name))(new URL(url));
 }
+
+export async function createCompiledCaller(
+  options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle" | "publicFunctionIDs">,
+  entrypoint?: string,
+) {
+  const endpoint = await compiledKabiroEndpoint(options, entrypoint);
+  return async <T = unknown>(
+    name: string,
+    args: unknown[],
+    headers?: HeadersInit,
+    signal?: AbortSignal,
+  ) =>
+    decodeKabiroResponse<T>(
+      await endpoint(await kabiroFunctionRequest(options.origin, name, args, headers, signal)),
+    );
+}

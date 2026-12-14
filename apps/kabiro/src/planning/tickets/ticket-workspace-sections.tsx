@@ -1,5 +1,4 @@
 import { type Accessor, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import type { RequirementContent } from "#domain/requirement";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
@@ -15,136 +14,9 @@ import { formatRequirementMarkdown, type TicketDraftController } from "./ticket-
 import {
   parseRequirement,
   type RequirementRevisionView,
-  type TicketDependenciesProps,
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
 import { VersionHistory } from "./version-history";
-
-function RequirementDocument(props: {
-  title: string;
-  content: RequirementContent | undefined;
-  ordinal: number;
-  description?: string | undefined;
-  canRestore?: boolean | undefined;
-  saving?: boolean | undefined;
-  onBackToCurrent?: (() => void) | undefined;
-  onRestore?: (() => void) | undefined;
-}) {
-  return (
-    <article
-      class="ticket-document historical-document relative mx-auto w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_li_p]:m-0 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4"
-      aria-label={t("tickets.revisionDocAria")}
-    >
-      <header class="ticket-document-heading mb-3 grid gap-2 border-b border-line-subtle pb-4">
-        <h2 class="my-0 -mx-1 min-h-8 p-1 font-sans text-xl font-medium leading-[1.3] tracking-[var(--tracking-tight)] text-ink [overflow-wrap:anywhere]">
-          {props.title}
-        </h2>
-        <div class="ticket-status-context mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs leading-[var(--leading-label)] text-ink-muted">
-          <small class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-none bg-transparent p-0 text-xs font-normal leading-[var(--leading-label)] text-ink-muted">
-            {t("tickets.revisionReadOnly", { version: props.ordinal })}
-          </small>
-          <Show when={props.onBackToCurrent || (props.canRestore && props.onRestore)}>
-            <div class="flex flex-wrap items-center gap-2">
-              <Show when={props.onBackToCurrent}>
-                {(onBack) => (
-                  <Button variant="quiet" size="xs" onClick={() => onBack()()}>
-                    {t("tickets.backToCurrentVersion")}
-                  </Button>
-                )}
-              </Show>
-              <Show when={props.canRestore && props.onRestore}>
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={Boolean(props.saving)}
-                  onClick={() => props.onRestore?.()}
-                >
-                  {t("common.restoreVersion")}
-                </Button>
-              </Show>
-            </div>
-          </Show>
-        </div>
-      </header>
-      <Show
-        when={props.content}
-        fallback={
-          props.description ? (
-            <div class="markdown-body" innerHTML={markdownHTML(props.description)} />
-          ) : (
-            <p>{t("tickets.revisionContentUnavailable")}</p>
-          )
-        }
-      >
-        {(content) => (
-          <>
-            <Show when={props.description && content().summary !== props.description}>
-              <div class="markdown-body" innerHTML={markdownHTML(props.description ?? "")} />
-            </Show>
-            <div
-              class="markdown-body"
-              innerHTML={markdownHTML(formatRequirementMarkdown(content()))}
-            />
-          </>
-        )}
-      </Show>
-    </article>
-  );
-}
-
-function TicketDependencies(props: TicketDependenciesProps) {
-  const blockers = () => props.prerequisites.filter((prerequisite) => !prerequisite.delivered);
-  return (
-    <Show when={props.prerequisites.length}>
-      <section
-        class="ticket-dependencies mt-4 grid gap-1.5 border-t border-line-subtle py-3 text-sm"
-        aria-label={t("tickets.blockedBy")}
-      >
-        <header class="flex flex-wrap justify-between gap-2">
-          <span>{t("tickets.blockedBy")}</span>
-          <Show when={blockers().length}>
-            <small class="text-xs text-ink-muted" role="status">
-              {t("tickets.depsAwaitingLinked")}
-            </small>
-          </Show>
-        </header>
-        <ul class="m-0 grid list-none gap-1.5 p-0">
-          <For each={props.prerequisites}>
-            {(prerequisite) => (
-              <li class="flex items-center justify-between gap-2">
-                <div class="grid min-w-0 gap-1">
-                  <button
-                    type="button"
-                    class="dependency-link min-h-0 min-w-0 border-0 bg-transparent p-0 text-left text-ink [overflow-wrap:anywhere] hover:bg-transparent hover:underline"
-                    onClick={() => props.onOpen(prerequisite.id)}
-                  >
-                    {prerequisite.title}
-                  </button>
-                  <small class="text-xs text-ink-muted">
-                    {prerequisite.delivered
-                      ? t("common.published")
-                      : prerequisite.state === "cancelled"
-                        ? t("tickets.depsCancelledBlocking")
-                        : t("tickets.depsAwaitingDelivery")}
-                  </small>
-                </div>
-                <button
-                  type="button"
-                  class="bare-icon"
-                  aria-label={t("tickets.depsRemoveAria", { title: prerequisite.title })}
-                  disabled={props.pending}
-                  onClick={() => props.onRemove(prerequisite.id)}
-                >
-                  <Icon name="close" />
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
-      </section>
-    </Show>
-  );
-}
 
 export function TicketHistoricalDocument(props: {
   revision: RequirementRevisionView | undefined;
@@ -157,18 +29,71 @@ export function TicketHistoricalDocument(props: {
 }) {
   return (
     <Show when={props.revision}>
-      {(revision) => (
-        <RequirementDocument
-          title={revision().title ?? props.fallbackTitle}
-          description={revision().description}
-          content={parseRequirement(revision())}
-          ordinal={props.versions.length - props.versions.indexOf(revision())}
-          canRestore={props.canRestore}
-          saving={props.saving}
-          onBackToCurrent={props.onBackToCurrent}
-          onRestore={props.onRestore ? () => props.onRestore?.(revision()) : undefined}
-        />
-      )}
+      {(rev) => {
+        const content = () => parseRequirement(rev());
+        return (
+          <article
+            class="ticket-document historical-document relative mx-auto w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_li_p]:m-0 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4"
+            aria-label={t("tickets.revisionDocAria")}
+          >
+            <header class="ticket-document-heading mb-3 grid gap-2 border-b border-line-subtle pb-4">
+              <h2 class="my-0 -mx-1 min-h-8 p-1 font-sans text-xl font-medium leading-[1.3] tracking-[var(--tracking-tight)] text-ink [overflow-wrap:anywhere]">
+                {rev().title ?? props.fallbackTitle}
+              </h2>
+              <div class="ticket-status-context mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs leading-[var(--leading-label)] text-ink-muted">
+                <small class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-none bg-transparent p-0 text-xs font-normal leading-[var(--leading-label)] text-ink-muted">
+                  {t("tickets.revisionReadOnly", {
+                    version: props.versions.length - props.versions.indexOf(rev()),
+                  })}
+                </small>
+                <Show when={props.onBackToCurrent || (props.canRestore && props.onRestore)}>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Show when={props.onBackToCurrent}>
+                      {(onBack) => (
+                        <Button variant="quiet" size="xs" onClick={() => onBack()()}>
+                          {t("tickets.backToCurrentVersion")}
+                        </Button>
+                      )}
+                    </Show>
+                    <Show when={props.canRestore && props.onRestore}>
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        disabled={Boolean(props.saving)}
+                        onClick={() => props.onRestore?.(rev())}
+                      >
+                        {t("common.restoreVersion")}
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </header>
+            <Show
+              when={content()}
+              fallback={
+                rev().description ? (
+                  <div class="markdown-body" innerHTML={markdownHTML(rev().description ?? "")} />
+                ) : (
+                  <p>{t("tickets.revisionContentUnavailable")}</p>
+                )
+              }
+            >
+              {(c) => (
+                <>
+                  <Show when={rev().description && c().summary !== rev().description}>
+                    <div class="markdown-body" innerHTML={markdownHTML(rev().description ?? "")} />
+                  </Show>
+                  <div
+                    class="markdown-body"
+                    innerHTML={markdownHTML(formatRequirementMarkdown(c()))}
+                  />
+                </>
+              )}
+            </Show>
+          </article>
+        );
+      }}
     </Show>
   );
 }
@@ -237,16 +162,16 @@ export function TicketReviewSection(props: {
   onThreadCount: (count: number) => void;
   onActions: (read: Accessor<ReviewActions | undefined> | undefined) => void;
 }) {
-  const showReview = () =>
-    props.show ??
-    canShowReviewFeedback({
-      change: props.workspace.change,
-      delivery: props.workspace.delivery,
-      feedbackID: props.workspace.feedbackID,
-    });
-  const showSection = createMemo(() =>
-    Boolean(showReview() && props.workspace.change && props.workspace.userID),
-  );
+  const showSection = createMemo(() => {
+    const allowed =
+      props.show ??
+      canShowReviewFeedback({
+        change: props.workspace.change,
+        delivery: props.workspace.delivery,
+        feedbackID: props.workspace.feedbackID,
+      });
+    return Boolean(allowed && props.workspace.change && props.workspace.userID);
+  });
   return (
     <Show when={showSection()}>
       <section
@@ -290,22 +215,21 @@ export function TicketSpecificationSection(props: {
   onEditBody: (value: string) => void;
   onEditorKeyDown: (event: KeyboardEvent) => void;
 }) {
-  const [expandedInReview, setExpandedInReview] = createSignal(false);
-  const bodyText = () => props.draft.bodyMarkdown();
-  const isLongBody = () => {
-    const text = bodyText().trim();
-    if (!text) return false;
-    return text.length > 320 || text.split("\n").length > 6;
+  const [expanded, setExpanded] = createSignal(false);
+  const body = () => props.draft.bodyMarkdown();
+  const canClamp = () => {
+    if (!props.clampedUnderReview) return false;
+    const text = body().trim();
+    return Boolean(text && (text.length > 320 || text.split("\n").length > 6));
   };
-  const canClamp = () => Boolean(props.clampedUnderReview && isLongBody());
-  const showClamped = () => Boolean(canClamp() && !expandedInReview());
-  const isOpenCanvas = () => !props.showChapterHeading;
+  const showClamped = () => Boolean(canClamp() && !expanded());
+  const deps = () => props.workspace.dependencies;
 
   return (
     <section
       id="ticket-product"
       tabindex="-1"
-      class={`ticket-requirements ticket-chapter mt-0 min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-6 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-5${props.workspace.change ? " is-review-context" : ""}${isOpenCanvas() ? " is-open-canvas pt-1" : ""}${showClamped() ? " is-clamped" : ""}`}
+      class={`ticket-requirements ticket-chapter mt-0 min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-6 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-5${props.workspace.change ? " is-review-context" : ""}${!props.showChapterHeading ? " is-open-canvas pt-1" : ""}${showClamped() ? " is-clamped" : ""}`}
       aria-label={t("tickets.ticketRequirementsAria")}
     >
       <Show when={props.showChapterHeading}>
@@ -321,41 +245,84 @@ export function TicketSpecificationSection(props: {
         >
           <DocumentEditor
             attachmentScopeKey={`ticket:${props.workspace.current.ticket.id}:summary`}
-            value={bodyText()}
-            label={
+            value={body()}
+            label={t(
               props.draft.separateSummary()
-                ? t("tickets.specSummaryLabel")
-                : t("tickets.ticketDescriptionLabel")
-            }
+                ? "tickets.specSummaryLabel"
+                : "tickets.ticketDescriptionLabel",
+            )}
             field="summary"
             editable={props.canEditSpecification}
             placeholder={t("tickets.specBodyPlaceholder")}
-            surfaceClass={`ticket-inline-description ticket-specification-summary -mx-1.5 min-h-6 px-1.5 py-2${isOpenCanvas() ? " min-h-10" : ""}`}
+            surfaceClass={`ticket-inline-description ticket-specification-summary -mx-1.5 min-h-6 px-1.5 py-2${!props.showChapterHeading ? " min-h-10" : ""}`}
             extraSlashItems={localizedDocumentBlocks("ticket")}
             slashMenuAriaLabel={t("tickets.specBlocksAria")}
-            onHandle={(handle) => props.onRegisterBody?.(handle.element)}
+            onHandle={(h) => props.onRegisterBody?.(h.element)}
             onChange={props.onEditBody}
-            onKeyDown={(event) => props.onEditorKeyDown(event)}
+            onKeyDown={(e) => props.onEditorKeyDown(e)}
           />
         </div>
         <Show when={canClamp()}>
           <button
             type="button"
             class="ticket-body-clamp-toggle mt-1 inline-flex w-fit cursor-pointer items-center border-0 bg-transparent p-0 font-sans text-xs font-medium leading-[1.4] text-ink-muted shadow-none hover:text-ink"
-            aria-expanded={expandedInReview() ? "true" : "false"}
-            onClick={() => setExpandedInReview((open) => !open)}
+            aria-expanded={expanded() ? "true" : "false"}
+            onClick={() => setExpanded((open) => !open)}
           >
-            {expandedInReview() ? t("tickets.showLess") : t("tickets.showMore")}
+            {t(expanded() ? "tickets.showLess" : "tickets.showMore")}
           </button>
         </Show>
       </div>
-
-      <TicketDependencies
-        prerequisites={props.workspace.dependencies.prerequisites}
-        pending={props.workspace.pending || Boolean(props.workspace.dependencies.pending)}
-        onOpen={props.workspace.dependencies.onOpen}
-        onRemove={props.workspace.dependencies.onRemove}
-      />
+      <Show when={deps().prerequisites.length}>
+        <section
+          class="ticket-dependencies mt-4 grid gap-1.5 border-t border-line-subtle py-3 text-sm"
+          aria-label={t("tickets.blockedBy")}
+        >
+          <header class="flex flex-wrap justify-between gap-2">
+            <span>{t("tickets.blockedBy")}</span>
+            <Show when={deps().prerequisites.some((p) => !p.delivered)}>
+              <small class="text-xs text-ink-muted" role="status">
+                {t("tickets.depsAwaitingLinked")}
+              </small>
+            </Show>
+          </header>
+          <ul class="m-0 grid list-none gap-1.5 p-0">
+            <For each={deps().prerequisites}>
+              {(p) => (
+                <li class="flex items-center justify-between gap-2">
+                  <div class="grid min-w-0 gap-1">
+                    <button
+                      type="button"
+                      class="dependency-link min-h-0 min-w-0 border-0 bg-transparent p-0 text-left text-ink [overflow-wrap:anywhere] hover:bg-transparent hover:underline"
+                      onClick={() => deps().onOpen(p.id)}
+                    >
+                      {p.title}
+                    </button>
+                    <small class="text-xs text-ink-muted">
+                      {t(
+                        p.delivered
+                          ? "common.published"
+                          : p.state === "cancelled"
+                            ? "tickets.depsCancelledBlocking"
+                            : "tickets.depsAwaitingDelivery",
+                      )}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    class="bare-icon"
+                    aria-label={t("tickets.depsRemoveAria", { title: p.title })}
+                    disabled={props.workspace.pending || Boolean(deps().pending)}
+                    onClick={() => deps().onRemove(p.id)}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
     </section>
   );
 }
@@ -369,9 +336,9 @@ export function TicketTechnicalSection(props: {
   return (
     <Show when={props.show}>
       <Show when={props.technical}>
-        {(revision) => (
+        {(rev) => (
           <TechnicalDesignSections
-            revision={revision()}
+            revision={rev()}
             productRevisionID={props.workspace.latestRevision?.id}
             editable={!props.workspace.change && !props.workspace.latestRevision?.approvedAt}
             storageKey={`ticket-edit:${props.workspace.userID ?? "anonymous"}:${props.workspace.current.ticket.id}:technical`}
@@ -410,23 +377,24 @@ export function TicketVersionHistoryDrawer(props: {
         }
         label={t("tickets.specHistoryAria")}
         selectedID={props.selectedID}
-        versions={props.versions.map((revision) => ({
-          id: revision.id,
-          label: t("common.versionNumber", {
-            version: props.versions.length - props.versions.indexOf(revision),
-          }),
-          author: revision.author ?? undefined,
-          createdAt: revision.createdAt,
+        versions={props.versions.map((r, i) => ({
+          id: r.id,
+          label: t("common.versionNumber", { version: props.versions.length - i }),
+          author: r.author ?? undefined,
+          createdAt: r.createdAt,
           state: t("tickets.versionStateCombined", {
-            recency:
-              revision.id === props.currentRevisionID
-                ? t("tickets.versionStateCurrent")
-                : t("tickets.versionStateEarlier"),
-            kind: revision.approvedAt
-              ? t("tickets.versionKindImplScope")
-              : revision.authorKind === "ai"
-                ? t("tickets.versionKindAiElaboration")
-                : t("tickets.versionKindHumanEdit"),
+            recency: t(
+              r.id === props.currentRevisionID
+                ? "tickets.versionStateCurrent"
+                : "tickets.versionStateEarlier",
+            ),
+            kind: t(
+              r.approvedAt
+                ? "tickets.versionKindImplScope"
+                : r.authorKind === "ai"
+                  ? "tickets.versionKindAiElaboration"
+                  : "tickets.versionKindHumanEdit",
+            ),
           }),
         }))}
         onSelect={props.onSelect}

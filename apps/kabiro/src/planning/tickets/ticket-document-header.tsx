@@ -31,6 +31,9 @@ const META_ACCENT_PILL_CLASS =
 const RELATED_LINK_CLASS =
   "ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:bg-transparent hover:underline";
 
+const isBannerActionable = (kind: string) =>
+  kind === "technical-dirty" || kind === "proposal-review" || kind === "incomplete";
+
 export function TicketDocumentHeader(props: {
   workspace: TicketWorkspaceProps;
   draft: TicketDraftController;
@@ -58,13 +61,6 @@ export function TicketDocumentHeader(props: {
       props.openReviewThreads,
       props.workspace.delivery?.openReviewThreads,
     );
-  const technicalBadge = () =>
-    resolveTicketTechnicalBadge({
-      workspace: props.workspace,
-      hasProposal: Boolean(props.draft.proposal()),
-      technical: props.technical,
-      technicalDirty: props.technicalDirty,
-    });
   const saveFeedback = () =>
     resolveTicketSaveFeedback({
       hasProposal: Boolean(props.draft.proposal()),
@@ -74,17 +70,14 @@ export function TicketDocumentHeader(props: {
       editorError: props.draft.editorError(),
       savedDocument: props.draft.savedDocument(),
     });
-  const progressBanner = () =>
-    resolveTicketProgressBanner({
-      workspace: props.workspace,
-      hasProposal: Boolean(props.draft.proposal()),
-      technicalDirty: props.technicalDirty,
-      requirementsIncomplete: props.actions.requirementsIncomplete(),
-      incompleteReason: props.actions.incompleteReason,
-    });
   const planningBadges = () =>
     resolveHeaderPlanningBadges({
-      technicalBadge: technicalBadge(),
+      technicalBadge: resolveTicketTechnicalBadge({
+        workspace: props.workspace,
+        hasProposal: Boolean(props.draft.proposal()),
+        technical: props.technical,
+        technicalDirty: props.technicalDirty,
+      }),
       hasChange: Boolean(props.workspace.change),
       hasProposal: Boolean(props.draft.proposal()),
       technicalPlanningPending: Boolean(props.workspace.current.technicalPlanningPending),
@@ -92,24 +85,17 @@ export function TicketDocumentHeader(props: {
       canInterview: props.actions.canInterview(),
       clarificationAction: props.workspace.clarificationAction,
     });
-  const visibleTechnicalBadge = () => planningBadges().technicalBadge;
-  const visibleClarificationStatus = () => planningBadges().clarificationStatus;
-  const standardSaveFeedback = () => {
-    const feedback = saveFeedback();
-    return feedback.kind === "standard" ? feedback.state : undefined;
-  };
-  const visibleProgressBanner = () => {
-    const banner = progressBanner();
-    return banner.kind === "hidden" ? undefined : banner;
-  };
-  const progressBannerActionable = (kind: string) =>
-    kind === "technical-dirty" || kind === "proposal-review" || kind === "incomplete";
-  const actionableProgressBanner = () => {
-    const banner = visibleProgressBanner();
-    if (!banner) return undefined;
-    if (progressBannerActionable(banner.kind)) return banner;
-    if (banner.hasActionReasonId && !props.actions.visibleDisabledReason()) return banner;
-    return undefined;
+  const actionableBanner = () => {
+    const banner = resolveTicketProgressBanner({
+      workspace: props.workspace,
+      hasProposal: Boolean(props.draft.proposal()),
+      technicalDirty: props.technicalDirty,
+      requirementsIncomplete: props.actions.requirementsIncomplete(),
+      incompleteReason: props.actions.incompleteReason,
+    });
+    if (banner.kind === "hidden") return undefined;
+    if (isBannerActionable(banner.kind)) return banner;
+    return banner.hasActionReasonId && !props.actions.visibleDisabledReason() ? banner : undefined;
   };
   const workflowSteps = () =>
     resolveTicketWorkflowSteps({
@@ -123,7 +109,7 @@ export function TicketDocumentHeader(props: {
         props.workspace.people,
     );
   const assignedEpic = () =>
-    props.workspace.epics.find((epic) => epic.id === props.workspace.current.ticket.epicId);
+    props.workspace.epics.find((e) => e.id === props.workspace.current.ticket.epicId);
   const activeBlockers = () =>
     props.workspace.dependencies.prerequisites.filter((item) => !item.delivered);
   const buildStatus = () =>
@@ -136,14 +122,12 @@ export function TicketDocumentHeader(props: {
       buildTodos: props.workspace.buildTodos,
       buildActivity: props.workspace.buildActivity,
     });
-  const recoveryAction = () =>
-    resolveTicketRecoveryAction({
+  const visibleRecovery = () => {
+    const recovery = resolveTicketRecoveryAction({
       workspace: props.workspace,
       implementationBusy: props.actions.implementationBusy(),
       canDeliver: props.actions.canDeliver(),
     });
-  const visibleRecovery = () => {
-    const recovery = recoveryAction();
     if (!recovery) return undefined;
     if (!buildStatus()) return recovery;
     return recovery.kind === "checks-alert" &&
@@ -151,12 +135,13 @@ export function TicketDocumentHeader(props: {
       ? recovery
       : undefined;
   };
-  const hasActions = () => props.actions.headerActions().length > 0;
   const hasFlowStatus = () =>
     Boolean(
       (props.workspace.change && (openThreads() ?? 0) > 0) ||
         (!props.workspace.change &&
-          (visibleTechnicalBadge() || props.draft.proposal() || visibleClarificationStatus())),
+          (planningBadges().technicalBadge ||
+            props.draft.proposal() ||
+            planningBadges().clarificationStatus)),
     );
 
   return (
@@ -186,7 +171,7 @@ export function TicketDocumentHeader(props: {
                   class="ticket-workflow-steps m-0 inline-flex min-w-0 list-none flex-wrap items-center gap-x-1.5 gap-y-1 p-0"
                   aria-label={t("tickets.workflowAria")}
                 >
-                  <For each={steps()} keyed={(step) => step.id}>
+                  <For each={steps()} keyed={(s) => s.id}>
                     {(step) => (
                       <li
                         class="ticket-workflow-step inline-flex items-center gap-1 whitespace-nowrap text-xs font-normal leading-[var(--leading-label)] text-ink-faint not-last:after:ms-0.5 not-last:after:font-normal not-last:after:text-line-strong not-last:after:content-['›'] data-[state=done]:font-medium data-[state=done]:text-ink-muted data-[state=current]:font-semibold data-[state=current]:text-river-deep"
@@ -223,7 +208,12 @@ export function TicketDocumentHeader(props: {
                   message={t("tickets.proposalEditsPrivate")}
                 />
               </Match>
-              <Match when={standardSaveFeedback()}>
+              <Match
+                when={(() => {
+                  const fb = saveFeedback();
+                  return fb.kind === "standard" ? fb.state : undefined;
+                })()}
+              >
                 {(state) => <SaveFeedback state={state()} />}
               </Match>
             </Switch>
@@ -245,7 +235,7 @@ export function TicketDocumentHeader(props: {
                       placeholder={t("tickets.requestDetailsPlaceholder")}
                       surfaceClass="ticket-inline-description"
                       onChange={props.onEditDescription}
-                      onKeyDown={(event) => props.onEditorKeyDown(event)}
+                      onKeyDown={(e) => props.onEditorKeyDown(e)}
                     />
                   ) : undefined
                 }
@@ -291,7 +281,7 @@ export function TicketDocumentHeader(props: {
             class="ticket-inline-title"
             onChange={props.onEditTitle}
             onEnter={props.onFocusBody}
-            onKeyDown={(event) => props.onEditorKeyDown(event)}
+            onKeyDown={(e) => props.onEditorKeyDown(e)}
           />
           <Show when={assignedEpic() || activeBlockers().length > 0}>
             <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
@@ -328,9 +318,9 @@ export function TicketDocumentHeader(props: {
             </div>
           </Show>
         </div>
-        <Show when={hasActions() || hasFlowStatus()}>
+        <Show when={props.actions.headerActions().length > 0 || hasFlowStatus()}>
           <div class="ticket-flow-bar flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2.5 [&>.ticket-header-actions]:w-auto [&>.ticket-header-actions]:flex-[0_1_auto] [&>.ticket-header-actions]:justify-start [&>.ticket-header-actions]:gap-2 [&>.ticket-header-actions]:p-0">
-            <Show when={hasActions()}>
+            <Show when={props.actions.headerActions().length > 0}>
               <TicketActionBar
                 actions={props.actions.headerActions()}
                 collapsible={hasSecondaryMenu()}
@@ -341,7 +331,7 @@ export function TicketDocumentHeader(props: {
                 <Show when={props.workspace.change && (openThreads() ?? 0) > 0}>
                   <ReviewThreadStatus count={openThreads() ?? 0} />
                 </Show>
-                <Show when={!props.workspace.change && visibleTechnicalBadge()}>
+                <Show when={!props.workspace.change ? planningBadges().technicalBadge : undefined}>
                   {(badge) => (
                     <span class={META_ACCENT_PILL_CLASS} role={badge().live ? "status" : undefined}>
                       {t(badge().labelKey)}
@@ -351,7 +341,9 @@ export function TicketDocumentHeader(props: {
                 <Show when={!props.workspace.change && props.draft.proposal()}>
                   <span class={META_ACCENT_PILL_CLASS}>{t("tickets.reviewProposalPill")}</span>
                 </Show>
-                <Show when={!props.workspace.change && visibleClarificationStatus()}>
+                <Show
+                  when={!props.workspace.change ? planningBadges().clarificationStatus : undefined}
+                >
                   {(label) => (
                     <span
                       class="clarification-status inline-flex min-h-[28px] min-w-0 items-center whitespace-normal rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep"
@@ -379,11 +371,11 @@ export function TicketDocumentHeader(props: {
             <TicketRecoveryAlert recovery={recovery()} pending={props.workspace.pending} />
           )}
         </Show>
-        <Show when={actionableProgressBanner()}>
+        <Show when={actionableBanner()}>
           {(banner) => (
             <p
               class={PROGRESS_BANNER_CLASS}
-              data-actionable={progressBannerActionable(banner().kind) ? "true" : undefined}
+              data-actionable={isBannerActionable(banner().kind) ? "true" : undefined}
               role="status"
               aria-label={t("tickets.ticketProgressAria")}
             >
@@ -395,7 +387,7 @@ export function TicketDocumentHeader(props: {
         </Show>
         <Show
           when={
-            !actionableProgressBanner()?.hasActionReasonId &&
+            !actionableBanner()?.hasActionReasonId &&
             props.actions.canImplement() &&
             !props.workspace.codingOptionsOpen &&
             props.actions.visibleDisabledReason()

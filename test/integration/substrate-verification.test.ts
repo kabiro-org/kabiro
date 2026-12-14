@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runtimeIdentity, runtimeProjectParentBootstrapToken } from "#domain/runtime";
 import { createForgejoClient } from "#forge/forge";
@@ -9,7 +7,6 @@ import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createTicketTrashController } from "../../apps/kabiro/src/coding/change/trash";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
-import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/coding/runtime/git-http";
 import {
   authorizeRuntimeSourceIn,
@@ -20,18 +17,25 @@ import {
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { fixture } from "../fixtures/change-agent-turns";
-import { envForgejoClient } from "../fixtures/forge";
 import {
   type SqlExecutor,
+  sha,
+  sha256,
+  uid,
   withMockHttpServer,
   withOwnedResource,
+  withTempDir,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import { nativeProjectDefinition, nativeProjectTemplate } from "../fixtures/native-project";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
-import { createMockSubstrateStore, substrateFixture, withEnv } from "../fixtures/substrate";
-
-const uid = () => crypto.randomUUID();
+import {
+  createMockSubstrateStore,
+  makeSubstrateRuntime,
+  substrateFixture,
+  substrateInstallConfig,
+  withEnv,
+} from "../fixtures/substrate";
 
 const seedCommittedSession = (
   sql: SqlExecutor,
@@ -46,307 +50,302 @@ test(
   "native Verification provisions isolated Actor, handles capacity retry, preserves workloadImage on upgrade, and cleans up on stop",
   () =>
     withOwnedResource(
-      () => substrateFixture("a".repeat(40), "ticket"),
-      async (f) => {
-        const sql = f.database.client;
-        const directory = await mkdtemp(join(tmpdir(), "native-verification-"));
-        const repo = join(directory, "repository");
-        await Bun.$`git init -b main ${repo}`.quiet();
-        await mkdir(join(repo, ".kabiro"));
-        const commitTemplate = async (content: string, message: string) => {
-          await writeFile(join(repo, nativeProjectTemplate.path), content);
-          await Bun.$`git -C ${repo} add .`.quiet();
-          await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m ${message}`.quiet();
-          return (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
-        };
-        const revision = await commitTemplate(nativeProjectTemplate.content, "initial");
-        const distinctContent = `${nativeProjectTemplate.content}\n`;
-        const distinctTemplate = {
-          ...nativeProjectTemplate,
-          content: distinctContent,
-          sha256: createHash("sha256").update(distinctContent).digest("hex"),
-        };
-        const distinctRevision = await commitTemplate(distinctContent, "distinct");
+      () => substrateFixture(sha("a"), "ticket"),
+      (f) =>
+        withTempDir("native-verification-", async (directory) => {
+          const sql = f.database.client;
+          const repo = join(directory, "repository");
+          await Bun.$`git init -b main ${repo}`.quiet();
+          await mkdir(join(repo, ".kabiro"));
+          const commitTemplate = async (content: string, message: string) => {
+            await writeFile(join(repo, nativeProjectTemplate.path), content);
+            await Bun.$`git -C ${repo} add .`.quiet();
+            await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m ${message}`.quiet();
+            return (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
+          };
+          const revision = await commitTemplate(nativeProjectTemplate.content, "initial");
+          const distinctContent = `${nativeProjectTemplate.content}\n`;
+          const distinctTemplate = {
+            ...nativeProjectTemplate,
+            content: distinctContent,
+            sha256: sha256(distinctContent),
+          };
+          const distinctRevision = await commitTemplate(distinctContent, "distinct");
 
-        const ca = join(directory, "ca.pem");
-        await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n");
-        const registryCA =
-          "-----BEGIN CERTIFICATE-----\nowned-extra-registry-ca\n-----END CERTIFICATE-----\n";
-        const registryCAFile = join(directory, "registry-ca.pem");
-        await writeFile(registryCAFile, registryCA);
+          const ca = join(directory, "ca.pem");
+          await writeFile(
+            ca,
+            "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n",
+          );
+          const registryCA =
+            "-----BEGIN CERTIFICATE-----\nowned-extra-registry-ca\n-----END CERTIFICATE-----\n";
+          const registryCAFile = join(directory, "registry-ca.pem");
+          await writeFile(registryCAFile, registryCA);
 
-        let verificationID = uid();
-        const attemptID = runtimeIdentity(verificationID, 1).attemptID;
-        let provisioningAttemptID = attemptID;
-        try {
-          await withMockHttpServer(
-            async (request) => {
-              const url = new URL(request.url);
-              const path = url.pathname.slice("/api/v1/repos/owned/native-verification/".length);
-              const tree = path.startsWith("git/trees/");
-              const ref = tree
-                ? path.slice("git/trees/".length)
-                : (url.searchParams.get("ref") ?? "");
-              if (path === "contents/.kabiro/system.json")
-                return new Response(null, { status: 404 });
-              const sha = (
-                await Bun.$`git -C ${repo} rev-parse ${`${ref}:${nativeProjectTemplate.path}`}`.text()
-              ).trim();
-              if (tree)
-                return Response.json({
-                  tree: [{ path: nativeProjectTemplate.path, type: "blob", sha }],
-                });
-              const content = await readRepositoryFileAtRevision(
-                `file://${repo}`,
-                ref,
-                nativeProjectTemplate.path,
-              );
-              return Response.json({
-                content: Buffer.from(content).toString("base64"),
-                encoding: "base64",
-                sha,
-              });
-            },
-            ({ url: forgeOrigin }) =>
-              withEnv(
-                {
-                  KABIRO_FORGEJO_API_URL: `${forgeOrigin}/api/v1/`,
-                  KABIRO_FORGEJO_PUBLIC_URL: "https://git.native.test",
-                  KABIRO_FORGEJO_OWNER: "owned",
-                  KABIRO_REGISTRY_CA_FILE: registryCAFile,
-                },
-                async () => {
-                  const repository = `${forgeOrigin}/owned/native-verification.git`;
-                  const configuration: SubstrateInstallationConfiguration = {
-                    deployment: "owned-test",
-                    database: f.config.database,
-                    connection: f.config.connection,
-                    provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-                    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
-                    connectorURL: f.config.connectorURL,
-                    kabiroCAFile: ca,
-                    workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
-                    resources: { cpuMilli: 2000, memoryMiB: 4096 },
-                    profile: f.config.profile,
-                    runtime: f.config.runtime,
-                    workerSelector: {
-                      "kabiro.runtime/profile": f.config.profile,
-                      "kabiro.dev/deployment": "owned",
-                    },
-                    egressHosts: ["git.native.test"],
-                  };
-
-                  const deletedActors: Array<{
-                    atespace: string;
-                    name: string;
-                    uid: string;
-                    version: string;
-                  }> = [];
-                  let rejectInitialResume = true;
-                  const store = createMockSubstrateStore(f.config.runtime, {
-                    deletedActors,
-                    onResume: () => {
-                      if (rejectInitialResume) {
-                        rejectInitialResume = false;
-                        throw new SubstrateRPCError(
-                          "ResourceExhausted",
-                          "no worker has room for the actor",
-                        );
-                      }
-                      return undefined;
-                    },
+          let verificationID = uid();
+          const attemptID = runtimeIdentity(verificationID, 1).attemptID;
+          let provisioningAttemptID = attemptID;
+          try {
+            await withMockHttpServer(
+              async (request) => {
+                const url = new URL(request.url);
+                const path = url.pathname.slice("/api/v1/repos/owned/native-verification/".length);
+                const tree = path.startsWith("git/trees/");
+                const ref = tree
+                  ? path.slice("git/trees/".length)
+                  : (url.searchParams.get("ref") ?? "");
+                if (path === "contents/.kabiro/system.json")
+                  return new Response(null, { status: 404 });
+                const blobSha = (
+                  await Bun.$`git -C ${repo} rev-parse ${`${ref}:${nativeProjectTemplate.path}`}`.text()
+                ).trim();
+                if (tree)
+                  return Response.json({
+                    tree: [{ path: nativeProjectTemplate.path, type: "blob", sha: blobSha }],
                   });
-                  const controller = (selected: SubstrateInstallationConfiguration) =>
-                    createRuntimeController(f.database, f.hub, "owned-native-secret", {
-                      configuration: selected,
-                      call: store.call,
-                      provisionerCall: store.call,
-                      forge: envForgejoClient(),
-                    });
+                const content = await readRepositoryFileAtRevision(
+                  `file://${repo}`,
+                  ref,
+                  nativeProjectTemplate.path,
+                );
+                return Response.json({
+                  content: Buffer.from(content).toString("base64"),
+                  encoding: "base64",
+                  sha: blobSha,
+                });
+              },
+              ({ url: forgeOrigin }) =>
+                withEnv(
+                  {
+                    KABIRO_FORGEJO_API_URL: `${forgeOrigin}/api/v1/`,
+                    KABIRO_FORGEJO_PUBLIC_URL: "https://git.native.test",
+                    KABIRO_FORGEJO_OWNER: "owned",
+                    KABIRO_REGISTRY_CA_FILE: registryCAFile,
+                  },
+                  async () => {
+                    const repository = `${forgeOrigin}/owned/native-verification.git`;
+                    const configuration: SubstrateInstallationConfiguration = {
+                      ...substrateInstallConfig(f, ca, "owned-test"),
+                      resources: { cpuMilli: 2000, memoryMiB: 4096 },
+                      egressHosts: ["git.native.test"],
+                    };
 
-                  let runtime = controller(configuration);
-                  await sql`UPDATE kabiro.change SET state='active',head_sha=${revision} WHERE id=${f.changeID}`;
-                  await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-                  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+                    const deletedActors: Array<{
+                      atespace: string;
+                      name: string;
+                      uid: string;
+                      version: string;
+                    }> = [];
+                    let rejectInitialResume = true;
+                    const store = createMockSubstrateStore(f.config.runtime, {
+                      deletedActors,
+                      onResume: () => {
+                        if (rejectInitialResume) {
+                          rejectInitialResume = false;
+                          throw new SubstrateRPCError(
+                            "ResourceExhausted",
+                            "no worker has room for the actor",
+                          );
+                        }
+                        return undefined;
+                      },
+                    });
+                    const controller = (selected: SubstrateInstallationConfiguration) =>
+                      makeSubstrateRuntime(f, selected, store.call);
+
+                    let runtime = controller(configuration);
+                    await sql`UPDATE kabiro.change SET state='active',head_sha=${revision} WHERE id=${f.changeID}`;
+                    await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
+                    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
                   VALUES(${verificationID},${f.changeID},${revision},1,1,${f.userID},
                     ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-private-runner-token", runnerJobHandle: "owned-exact-job" })}::jsonb)`;
 
-                  await expect(runtime.startVerification(verificationID, uid())).rejects.toThrow();
-                  expect(store.creates.size).toBe(0);
+                    await expect(
+                      runtime.startVerification(verificationID, uid()),
+                    ).rejects.toThrow();
+                    expect(store.creates.size).toBe(0);
 
-                  await expect(runtime.startVerification(verificationID, f.userID)).rejects.toThrow(
-                    "no worker has room for the actor",
-                  );
-                  const [started, coalesced] = await Promise.all([
-                    runtime.startVerification(verificationID, f.userID),
-                    runtime.startVerification(verificationID, f.userID),
-                  ]);
-                  expect(coalesced?.id).toBe(attemptID);
-                  expect(started).toMatchObject({
-                    id: attemptID,
-                    state: "starting",
-                    revision,
-                    workspaceId: null,
-                    changeId: null,
-                    native: { state: "ACTOR_STATE_RUNNING", portable: false },
-                  });
+                    await expect(
+                      runtime.startVerification(verificationID, f.userID),
+                    ).rejects.toThrow("no worker has room for the actor");
+                    const [started, coalesced] = await Promise.all([
+                      runtime.startVerification(verificationID, f.userID),
+                      runtime.startVerification(verificationID, f.userID),
+                    ]);
+                    expect(coalesced?.id).toBe(attemptID);
+                    expect(started).toMatchObject({
+                      id: attemptID,
+                      state: "starting",
+                      revision,
+                      workspaceId: null,
+                      changeId: null,
+                      native: { state: "ACTOR_STATE_RUNNING", portable: false },
+                    });
 
-                  const readSource = (id = attemptID) =>
-                    sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, id));
-                  expect(
-                    await sql.begin((tx) => substrateVerificationPrincipalIn(tx, attemptID)),
-                  ).toBe(f.userID);
-                  expect(await readSource()).toBe(repository);
-                  for (const kind of ["Atespace", "AtespaceAccessPolicy", "ActorTemplate", "Actor"])
-                    expect(store.creates.get(kind)).toBe(1);
+                    const readSource = (id = attemptID) =>
+                      sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, id));
+                    expect(
+                      await sql.begin((tx) => substrateVerificationPrincipalIn(tx, attemptID)),
+                    ).toBe(f.userID);
+                    expect(await readSource()).toBe(repository);
+                    for (const kind of [
+                      "Atespace",
+                      "AtespaceAccessPolicy",
+                      "ActorTemplate",
+                      "Actor",
+                    ])
+                      expect(store.creates.get(kind)).toBe(1);
 
-                  const projectSpace = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
-                  const [gen1Row] = await sql<{ actorUID: string; templateName: string }[]>`
+                    const projectSpace = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
+                    const [gen1Row] = await sql<{ actorUID: string; templateName: string }[]>`
                   SELECT actor_uid AS "actorUID", provision_resources#>>'{template,value,metadata,name}' AS "templateName"
                   FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
-                  const template = projectSpace.get(`ActorTemplate:${gen1Row?.templateName}`) as {
-                    containers: { env: { value: string }[] }[];
-                  };
-                  const templateBootstrap = JSON.parse(
-                    template.containers[0]?.env[0]?.value ?? "null",
-                  );
-                  const kabiroCA = await Bun.file(configuration.kabiroCAFile ?? "").text();
-                  expect(templateBootstrap.version).toBe(2);
-                  expect(templateBootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
-                  expect(JSON.stringify(template)).not.toContain("owned-private-runner-token");
-                  const bootstrapRes = await createRuntimeBootstrapEndpoint(
-                    f.database,
-                    "owned-native-secret",
-                  )(
-                    new Request("https://kabiro.test/internal/runtime-bootstrap", {
-                      headers: {
-                        authorization: `Bearer ${runtimeProjectParentBootstrapToken("owned-native-secret", f.projectID)}`,
-                        "X-Kabiro-Project-ID": f.projectID,
-                        "X-Kabiro-Runtime-Actor-UID": gen1Row?.actorUID ?? "",
+                    const template = projectSpace.get(`ActorTemplate:${gen1Row?.templateName}`) as {
+                      containers: { env: { value: string }[] }[];
+                    };
+                    const templateBootstrap = JSON.parse(
+                      template.containers[0]?.env[0]?.value ?? "null",
+                    );
+                    const kabiroCA = await Bun.file(configuration.kabiroCAFile ?? "").text();
+                    expect(templateBootstrap.version).toBe(2);
+                    expect(templateBootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
+                    expect(JSON.stringify(template)).not.toContain("owned-private-runner-token");
+                    const bootstrapRes = await createRuntimeBootstrapEndpoint(
+                      f.database,
+                      "owned-native-secret",
+                    )(
+                      new Request("https://kabiro.test/internal/runtime-bootstrap", {
+                        headers: {
+                          authorization: `Bearer ${runtimeProjectParentBootstrapToken("owned-native-secret", f.projectID)}`,
+                          "X-Kabiro-Project-ID": f.projectID,
+                          "X-Kabiro-Runtime-Actor-UID": gen1Row?.actorUID ?? "",
+                        },
+                      }),
+                    );
+                    expect(bootstrapRes.status).toBe(200);
+                    const bootstrap = await bootstrapRes.json();
+                    expect(bootstrap.assignment.revision).toBe(revision);
+                    expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_HANDLE).toBe(
+                      "owned-exact-job",
+                    );
+                    const [persisted] =
+                      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE verification_id=${verificationID} AND isolated_kind='verification'`;
+                    expect(JSON.stringify(persisted)).not.toContain("owned-private-runner-token");
+
+                    f.hub.ready = () => true;
+                    await runtime.status(attemptID, "ready");
+                    expect((await runtime.get(attemptID))?.state).toBe("ready");
+                    await expect(readSource()).rejects.toThrow(
+                      "Verification Source grant required",
+                    );
+
+                    const upgradedImage = `registry.test/native@sha256:${"b".repeat(64)}`;
+                    runtime = controller({
+                      ...configuration,
+                      workloadImage: upgradedImage,
+                      resources: { cpuMilli: 3000, memoryMiB: 6144 },
+                    });
+                    expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(
+                      attemptID,
+                    );
+                    expect(store.creates.get("Actor")).toBe(1);
+
+                    expect((await runtime.stop(attemptID))?.state).toBe("stopped");
+                    expect(deletedActors).toHaveLength(1);
+                    await expect(
+                      sql.begin((tx) => substrateVerificationPrincipalIn(tx, attemptID)),
+                    ).rejects.toThrow("Verification principal is unavailable");
+
+                    await sql`UPDATE kabiro.verification SET state='pending',runtime_attempt_id=NULL,meta=meta||jsonb_build_object('runnerUuid',${uid()}::text,'runnerToken','owned-successor-token','retryablePredecessorAttemptId',${attemptID}::text) WHERE id=${verificationID}`;
+                    const successorID = runtimeIdentity(verificationID, 2).attemptID;
+                    provisioningAttemptID = successorID;
+                    expect(await runtime.startVerification(verificationID, f.userID)).toMatchObject(
+                      {
+                        id: successorID,
+                        state: "starting",
+                        generation: "2",
+                        revision,
                       },
-                    }),
-                  );
-                  expect(bootstrapRes.status).toBe(200);
-                  const bootstrap = await bootstrapRes.json();
-                  expect(bootstrap.assignment.revision).toBe(revision);
-                  expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_HANDLE).toBe(
-                    "owned-exact-job",
-                  );
-                  const [persisted] =
-                    await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE verification_id=${verificationID} AND isolated_kind='verification'`;
-                  expect(JSON.stringify(persisted)).not.toContain("owned-private-runner-token");
-
-                  f.hub.ready = () => true;
-                  await runtime.status(attemptID, "ready");
-                  expect((await runtime.get(attemptID))?.state).toBe("ready");
-                  await expect(readSource()).rejects.toThrow("Verification Source grant required");
-
-                  const upgradedImage = `registry.test/native@sha256:${"b".repeat(64)}`;
-                  runtime = controller({
-                    ...configuration,
-                    workloadImage: upgradedImage,
-                    resources: { cpuMilli: 3000, memoryMiB: 6144 },
-                  });
-                  expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(
-                    attemptID,
-                  );
-                  expect(store.creates.get("Actor")).toBe(1);
-
-                  expect((await runtime.stop(attemptID))?.state).toBe("stopped");
-                  expect(deletedActors).toHaveLength(1);
-                  await expect(
-                    sql.begin((tx) => substrateVerificationPrincipalIn(tx, attemptID)),
-                  ).rejects.toThrow("Verification principal is unavailable");
-
-                  await sql`UPDATE kabiro.verification SET state='pending',runtime_attempt_id=NULL,meta=meta||jsonb_build_object('runnerUuid',${uid()}::text,'runnerToken','owned-successor-token','retryablePredecessorAttemptId',${attemptID}::text) WHERE id=${verificationID}`;
-                  const successorID = runtimeIdentity(verificationID, 2).attemptID;
-                  provisioningAttemptID = successorID;
-                  expect(await runtime.startVerification(verificationID, f.userID)).toMatchObject({
-                    id: successorID,
-                    state: "starting",
-                    generation: "2",
-                    revision,
-                  });
-                  const [gen2Row] = await sql<{ templateName: string }[]>`
+                    );
+                    const [gen2Row] = await sql<{ templateName: string }[]>`
                   SELECT provision_resources#>>'{template,value,metadata,name}' AS "templateName"
                   FROM kabiro.runtime_attempt WHERE id=${successorID}`;
-                  const successorTemplate = projectSpace.get(
-                    `ActorTemplate:${gen2Row?.templateName}`,
-                  ) as { containers: { name: string; image: string }[] };
-                  expect(
-                    successorTemplate.containers.map(({ name, image }) => ({ name, image })),
-                  ).toEqual([
-                    { name: "kabiro-control", image: upgradedImage },
-                    ...nativeProjectDefinition.containers.map(({ name, image }) => ({
-                      name,
-                      image,
-                    })),
-                  ]);
-                  expect((await runtime.stop(successorID))?.state).toBe("stopped");
-                  expect(deletedActors).toHaveLength(2);
+                    const successorTemplate = projectSpace.get(
+                      `ActorTemplate:${gen2Row?.templateName}`,
+                    ) as { containers: { name: string; image: string }[] };
+                    expect(
+                      successorTemplate.containers.map(({ name, image }) => ({ name, image })),
+                    ).toEqual([
+                      { name: "kabiro-control", image: upgradedImage },
+                      ...nativeProjectDefinition.containers.map(({ name, image }) => ({
+                        name,
+                        image,
+                      })),
+                    ]);
+                    expect((await runtime.stop(successorID))?.state).toBe("stopped");
+                    expect(deletedActors).toHaveLength(2);
 
-                  await sql`UPDATE kabiro.verification SET state='cancelled',completed_at=now() WHERE id=${verificationID}`;
-                  await sql`UPDATE kabiro.change SET head_sha=${distinctRevision} WHERE id=${f.changeID}`;
-                  verificationID = uid();
-                  provisioningAttemptID = runtimeIdentity(verificationID, 1).attemptID;
-                  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+                    await sql`UPDATE kabiro.verification SET state='cancelled',completed_at=now() WHERE id=${verificationID}`;
+                    await sql`UPDATE kabiro.change SET head_sha=${distinctRevision} WHERE id=${f.changeID}`;
+                    verificationID = uid();
+                    provisioningAttemptID = runtimeIdentity(verificationID, 1).attemptID;
+                    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
                   VALUES(${verificationID},${f.changeID},${distinctRevision},2,102,${f.userID},
                     ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-distinct-runner-token", runnerJobHandle: "owned-distinct-job" })}::jsonb)`;
-                  runtime = controller(configuration);
-                  expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(
-                    provisioningAttemptID,
-                  );
-                  const [distinctProvision] =
-                    await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
-                  expect(distinctProvision?.["intent"].projectTemplate).toEqual(distinctTemplate);
-                  expect(distinctProvision?.["intent"].sourceTag).toBeUndefined();
-
-                  const checkGrant = () =>
-                    sql.begin((tx) =>
-                      substrateVerificationGrantIn(
-                        tx,
-                        f.projectID,
-                        verificationID,
-                        provisioningAttemptID,
-                        f.userID,
-                      ),
+                    runtime = controller(configuration);
+                    expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(
+                      provisioningAttemptID,
                     );
-                  await checkGrant();
-                  for (const [label, patch] of [
-                    [
-                      "missing-template",
-                      () =>
-                        sql`UPDATE kabiro.runtime_attempt SET provision_resources = provision_resources - 'template' WHERE id=${provisioningAttemptID}`,
-                    ],
-                    [
-                      "mismatched-revision",
-                      () =>
-                        sql`UPDATE kabiro.runtime_attempt SET revision = ${"f".repeat(40)} WHERE id=${provisioningAttemptID}`,
-                    ],
-                  ] as const) {
-                    const [snapshot] = await sql<{ revision: string; resources: unknown }[]>`
+                    const [distinctProvision] =
+                      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
+                    expect(distinctProvision?.["intent"].projectTemplate).toEqual(distinctTemplate);
+                    expect(distinctProvision?.["intent"].sourceTag).toBeUndefined();
+
+                    const checkGrant = () =>
+                      sql.begin((tx) =>
+                        substrateVerificationGrantIn(
+                          tx,
+                          f.projectID,
+                          verificationID,
+                          provisioningAttemptID,
+                          f.userID,
+                        ),
+                      );
+                    await checkGrant();
+                    for (const [label, patch] of [
+                      [
+                        "missing-template",
+                        () =>
+                          sql`UPDATE kabiro.runtime_attempt SET provision_resources = provision_resources - 'template' WHERE id=${provisioningAttemptID}`,
+                      ],
+                      [
+                        "mismatched-revision",
+                        () =>
+                          sql`UPDATE kabiro.runtime_attempt SET revision = ${"f".repeat(40)} WHERE id=${provisioningAttemptID}`,
+                      ],
+                    ] as const) {
+                      const [snapshot] = await sql<{ revision: string; resources: unknown }[]>`
                     SELECT revision, provision_resources AS resources
                     FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
-                    await patch();
-                    await expect(checkGrant(), label).rejects.toThrow(
-                      "Confirmed native Verification provisioning is required",
-                    );
-                    await sql`UPDATE kabiro.runtime_attempt
+                      await patch();
+                      await expect(checkGrant(), label).rejects.toThrow(
+                        "Confirmed native Verification provisioning is required",
+                      );
+                      await sql`UPDATE kabiro.runtime_attempt
                     SET revision=${snapshot?.revision ?? distinctRevision},
                         provision_resources=${JSON.stringify(snapshot?.resources)}::jsonb
                     WHERE id=${provisioningAttemptID}`;
-                  }
+                    }
 
-                  expect((await runtime.stop(provisioningAttemptID))?.state).toBe("stopped");
-                },
-              ),
-          );
-        } finally {
-          f.hub.revoke(attemptID);
-          f.hub.revoke(provisioningAttemptID);
-          await rm(directory, { recursive: true, force: true });
-        }
-      },
+                    expect((await runtime.stop(provisioningAttemptID))?.state).toBe("stopped");
+                  },
+                ),
+            );
+          } finally {
+            f.hub.revoke(attemptID);
+            f.hub.revoke(provisioningAttemptID);
+          }
+        }),
     ),
   120_000,
 );

@@ -133,7 +133,7 @@ export function useAgentWorkbenchState(
 
   const agentChatRuns = createMemo(() =>
     props.agent?.id
-      ? props.runs
+      ? props.snapshot.runs
           .filter(
             (r) => r.agentId === props.agent?.id && r.kind === "chat" && r.source !== "production",
           )
@@ -153,27 +153,25 @@ export function useAgentWorkbenchState(
   };
 
   createChangeEffect(
-    () => props.activeOptionKey,
-    () => {
-      closeLiveVoice();
-      stopVoicePlayback();
-      const first = chatThreads()[0];
-      if (first) loadThreadTurns(first.id);
-      else {
+    () => [props.activeOptionKey, props.replayPrompt?.id] as const,
+    ([optionKey, replayId], prev) => {
+      if (!prev || prev[0] !== optionKey) {
+        closeLiveVoice();
+        stopVoicePlayback();
+        const first = chatThreads()[0];
+        if (first) loadThreadTurns(first.id);
+        else {
+          setThreadId(newChatThreadId());
+          setTurns(() => []);
+        }
+      }
+      if (replayId && (!prev || prev[1] !== replayId) && props.replayPrompt?.text) {
+        setWorkbenchTab("chat");
         setThreadId(newChatThreadId());
         setTurns(() => []);
+        setChatInput(props.replayPrompt.text);
+        setReplayHintVisible(true);
       }
-    },
-  );
-  createChangeEffect(
-    () => props.replayPrompt?.id,
-    (replayId) => {
-      if (!replayId || !props.replayPrompt?.text) return;
-      setWorkbenchTab("chat");
-      setThreadId(newChatThreadId());
-      setTurns(() => []);
-      setChatInput(props.replayPrompt.text);
-      setReplayHintVisible(true);
     },
   );
 
@@ -447,7 +445,8 @@ function readEditableDraftValues(props: AgentStudioDetailProps) {
     memoryEnabled: props.agent?.memoryEnabled ?? true,
     lastPrUrl: props.agent?.publishedPrUrl ?? null,
     lastBranch: props.agent?.publishedBranch ?? null,
-    selectedMastraRoot: props.repoAgent?.mastraRoot ?? props.mastraRoots[0] ?? "src/mastra",
+    selectedMastraRoot:
+      props.repoAgent?.mastraRoot ?? props.snapshot.mastraRoots[0] ?? "src/mastra",
   };
 }
 

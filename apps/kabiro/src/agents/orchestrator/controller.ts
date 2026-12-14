@@ -43,6 +43,7 @@ import {
   type ProjectAgentDatabase,
   type ProjectKnowledgeTools,
   type ProjectResponseObserver,
+  type ProjectTurnRequest,
   type RetainedMessagesReader,
   type WorkerCoordinator,
 } from "./turn-admission";
@@ -50,6 +51,18 @@ import { executeProjectTurn } from "./turn-execution";
 import { ProjectTurnStoppedError } from "./turn-publication";
 
 export type { ProjectResponseObserver } from "./turn-admission";
+
+async function waitForTurn(done: Promise<void>, signal: AbortSignal) {
+  if (signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    signal.addEventListener("abort", finish, { once: true });
+    void done.then(finish, finish);
+  });
+}
 
 export function createProjectAgentController(
   database: ProjectAgentDatabase,
@@ -64,7 +77,6 @@ export function createProjectAgentController(
     coordinator?: WorkerCoordinator;
   },
 ) {
-  const coordinator = deps?.coordinator;
   const access = deps?.access ?? createAccessController(database);
   const turns = createAgentTurnStore(database);
   const modelSettings = deps?.modelSettings ?? createModelSettingsController(database);
@@ -79,50 +91,26 @@ export function createProjectAgentController(
   const pending = new Set<Promise<void>>();
   const responses = new Set<AbortController>();
   const streamRuntime = createProjectStreamRuntime();
-  const getStreamRuntime = () => Promise.resolve(streamRuntime);
   const activeTurns = new Map<
     string,
-    {
-      done: Promise<void>;
-      abort: AbortController;
-      isDeveloperRestricted: () => boolean;
-    }
+    { done: Promise<void>; abort: AbortController; isDeveloperRestricted: () => boolean }
   >();
-  let closed = false;
-  let closing: Promise<void> | undefined;
-
-  async function waitForTurn(done: Promise<void>, signal: AbortSignal) {
-    if (signal.aborted) return;
-    await new Promise<void>((resolve) => {
-      const finish = () => {
-        signal.removeEventListener("abort", finish);
-        resolve();
-      };
-      signal.addEventListener("abort", finish, { once: true });
-      void done.then(finish, finish);
-    });
-  }
-
-  function track(work: Promise<void>) {
-    pending.add(work);
-    const settled = () => {
-      pending.delete(work);
-    };
-    void work.then(settled, settled);
-    return work;
-  }
-
-  const admissionDeps = { database, turns, modelSettings, modelConnections, skills };
   const recoveryDeadlines = new Map<string, number>();
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let recoverySweep: Promise<void> | undefined;
+  let closed = false;
+  let closing: Promise<void> | undefined;
+
+  const track = (work: Promise<void>) => {
+    pending.add(work);
+    void work.finally(() => pending.delete(work));
+    return work;
+  };
 
   async function pollRecoverableTurnOnce(id: string): Promise<number | null> {
     const record = await turns.get(id);
     if (!record || record.authority.mode === "build" || "changeId" in record.command) return null;
     if (record.state === "pending") {
-      // Dispatch is tracked independently. Awaiting a provider here would
-      // stop this very watcher from observing its lost lease.
       void respond(record).catch(reportFailure("Project agent dispatch"));
     } else if (record.state === "dispatching" || record.state === "running") {
       if (await turns.quarantineExpiredProject(id)) {
@@ -132,50 +120,44 @@ export function createProjectAgentController(
     } else {
       return null;
     }
-    const expiry = record.ownerExpiresAt ? new Date(record.ownerExpiresAt).getTime() : Date.now();
+    const expiry = record.ownerExpiresAt ? Date.parse(record.ownerExpiresAt) : Date.now();
     return Math.max(25, Math.min(30_000, expiry - Date.now() + 25));
   }
 
-  const clearRecoveryTimer = () => {
+  function scheduleRecovery() {
     clearTimeout(recoveryTimer);
     recoveryTimer = undefined;
-  };
-
-  function scheduleRecovery() {
-    clearRecoveryTimer();
     if (closed || recoverySweep || !recoveryDeadlines.size) return;
     const delay = Math.max(0, Math.min(...recoveryDeadlines.values()) - Date.now());
-    if (delay === 0) {
-      recoverySweep = track(runRecoverySweep().catch(reportFailure("Project agent turn recovery")));
+    if (delay > 0) {
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined;
+        scheduleRecovery();
+      }, delay);
+      recoveryTimer.unref();
       return;
     }
-    recoveryTimer = setTimeout(() => {
-      recoveryTimer = undefined;
-      scheduleRecovery();
-    }, delay);
-    recoveryTimer.unref();
-  }
-
-  // Single shared scheduler across all open turns: rechecks each turn at its
-  // lease boundary until terminal without per-turn watcher loops.
-  async function runRecoverySweep() {
-    try {
-      while (!closed) {
-        const now = Date.now();
-        const due = [...recoveryDeadlines].filter(([, at]) => at <= now).map(([id]) => id);
-        if (!due.length) break;
-        await Promise.all(
-          due.map(async (id) => {
-            const delayMs = await pollRecoverableTurnOnce(id).catch(() => 30_000);
-            if (delayMs === null) recoveryDeadlines.delete(id);
-            else recoveryDeadlines.set(id, Date.now() + delayMs);
-          }),
-        );
-      }
-    } finally {
-      recoverySweep = undefined;
-      scheduleRecovery();
-    }
+    recoverySweep = track(
+      (async () => {
+        try {
+          while (!closed) {
+            const now = Date.now();
+            const due = [...recoveryDeadlines].filter(([, at]) => at <= now).map(([id]) => id);
+            if (!due.length) break;
+            await Promise.all(
+              due.map(async (id) => {
+                const delayMs = await pollRecoverableTurnOnce(id).catch(() => 30_000);
+                if (delayMs === null) recoveryDeadlines.delete(id);
+                else recoveryDeadlines.set(id, Date.now() + delayMs);
+              }),
+            );
+          }
+        } finally {
+          recoverySweep = undefined;
+          scheduleRecovery();
+        }
+      })().catch(reportFailure("Project agent turn recovery")),
+    );
   }
 
   const observeTurnRecovery = (id: string) => {
@@ -184,6 +166,7 @@ export function createProjectAgentController(
     scheduleRecovery();
   };
 
+  const admissionDeps = { database, turns, modelSettings, modelConnections, skills };
   const executionDeps = {
     database,
     access,
@@ -193,7 +176,7 @@ export function createProjectAgentController(
     usage,
     progress,
     responses,
-    getStreamRuntime,
+    getStreamRuntime: () => Promise.resolve(streamRuntime),
     setDeveloperRestricted: (turnID: string, check: () => boolean) => {
       const active = activeTurns.get(turnID);
       if (active) active.isDeveloperRestricted = check;
@@ -202,27 +185,25 @@ export function createProjectAgentController(
     onDispatchStarted: observeTurnRecovery,
     ...(knowledge ? { knowledge } : {}),
     ...(mcp ? { mcp } : {}),
-    ...(coordinator ? { coordinator } : {}),
+    ...(deps?.coordinator ? { coordinator: deps.coordinator } : {}),
   };
-
-  async function readArchivedCodingHistory(current: ConversationRow, developer: boolean) {
-    if (
-      !developer ||
-      current.mode !== "build" ||
-      (current.contextId ?? null) === (current.activeCodingContextId ?? null)
-    )
-      return null;
-    const archive = await contextTranscriptIn(database.client, current.id, current.contextId);
-    if (!archive) return null;
-    if (archive.transcript["messagesAvailable"] === true || !retainedMessages)
-      return archive.transcript;
-    const observed = await retainedMessages(current.id, current.contextId);
-    return observed ? { ...archive.transcript, ...observed } : archive.transcript;
-  }
 
   async function view(current: ConversationRow | undefined, userID: string) {
     if (!current) return null;
     const developer = await access.canDevelop(userID, current.projectId);
+    const isActiveCoding =
+      current.mode === "build" &&
+      (current.contextId ?? null) === (current.activeCodingContextId ?? null);
+    const readArchive = async () => {
+      if (!developer || current.mode !== "build" || isActiveCoding) return null;
+      const archive = await contextTranscriptIn(database.client, current.id, current.contextId);
+      if (!archive) return null;
+      if (archive.transcript["messagesAvailable"] === true || !retainedMessages) {
+        return archive.transcript;
+      }
+      const observed = await retainedMessages(current.id, current.contextId);
+      return observed ? { ...archive.transcript, ...observed } : archive.transcript;
+    };
     const [history, turn, contexts, codingHistory] = await Promise.all([
       readConversationEntries(database, current.id, current.contextId),
       readTurnObservation(database, {
@@ -230,7 +211,7 @@ export function createProjectAgentController(
         ...(current.contextId ? { contextID: current.contextId } : {}),
       }),
       database.client.begin((tx) => contextsIn(tx, current.id)),
-      readArchivedCodingHistory(current, developer),
+      readArchive(),
     ]);
     return {
       ...current,
@@ -238,9 +219,7 @@ export function createProjectAgentController(
       activeCodingContextId: current.activeCodingContextId ?? null,
       contexts,
       codingHistory,
-      isActiveCoding:
-        current.mode === "build" &&
-        (current.contextId ?? null) === (current.activeCodingContextId ?? null),
+      isActiveCoding,
       entries: filterVisibleEntries(history, developer),
       turn: turn
         ? {
@@ -271,6 +250,21 @@ export function createProjectAgentController(
     return work;
   }
 
+  async function admitRespondAndView(
+    request: ProjectTurnRequest,
+    userID: string,
+    observer?: ProjectResponseObserver,
+  ) {
+    const { turn } = await admitProjectTurn(admissionDeps, request);
+    observer?.admitted(turn.id);
+    await respond(turn, observer);
+    if (!turn.command.conversationId) throw new Error("Project conversation required");
+    return view(
+      await readConversation(database, turn.command.conversationId, turn.command.contextId),
+      userID,
+    );
+  }
+
   async function resolveContextID(rootID: string, contextID: string | undefined) {
     if (contextID === "original") return undefined;
     if (contextID !== undefined) return contextID;
@@ -296,8 +290,9 @@ export function createProjectAgentController(
       record.command.projectId !== projectID ||
       record.command.conversationId !== root.id ||
       (record.command.contextId ?? undefined) !== resolvedContextID
-    )
+    ) {
       throw new CommandError("not-found", "Conversation turn not found");
+    }
     return { root, resolvedContextID, record };
   }
 
@@ -311,9 +306,9 @@ export function createProjectAgentController(
   ): Promise<string | undefined> {
     if (intent === "full-planning" || intent === "technical-planning") {
       await access.requireDevelopment(userID, projectID);
-      const previous = await turns.getByCommand(commandID);
-      if (previous?.command.kind === "project-message" && previous.command.sourceCommit) {
-        return previous.command.sourceCommit;
+      const prev = await turns.getByCommand(commandID);
+      if (prev?.command.kind === "project-message" && prev.command.sourceCommit) {
+        return prev.command.sourceCommit;
       }
       if (!knowledge)
         throw new CommandError("unavailable", "Project code research is unavailable.");
@@ -328,8 +323,8 @@ export function createProjectAgentController(
     ) {
       return undefined;
     }
-    const previous = await turns.getByCommand(commandID);
-    if (previous?.command.kind === "project-message") return previous.command.sourceCommit;
+    const prev = await turns.getByCommand(commandID);
+    if (prev?.command.kind === "project-message") return prev.command.sourceCommit;
     return (await hasCurrentTechnicalDesign(database, ticketID))
       ? (await knowledge.codePaths(projectID, "", userID)).commitSha
       : undefined;
@@ -359,7 +354,6 @@ export function createProjectAgentController(
     if (currentProgress) observer.progress?.(turnID, currentProgress);
     let unsubscribeProgress: (() => Promise<void>) | undefined;
     try {
-      const streamRuntime = await getStreamRuntime();
       unsubscribeProgress = await streamRuntime.subscribeProgress(turnID, (value) => {
         if (!observeAbort.signal.aborted) observer.progress?.(turnID, value);
       });
@@ -369,8 +363,7 @@ export function createProjectAgentController(
         onText: (text) => observer.answerText(turnID, text),
       });
     } catch (cause) {
-      const settled = observeAbort.signal.aborted && observeAbort.signal.reason === settledReason;
-      if (!settled) {
+      if (!(observeAbort.signal.aborted && observeAbort.signal.reason === settledReason)) {
         if (signal.aborted) return false;
         throw cause;
       }
@@ -385,7 +378,8 @@ export function createProjectAgentController(
   return {
     shutdown() {
       closed = true;
-      clearRecoveryTimer();
+      clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
       recoveryDeadlines.clear();
       for (const response of responses) response.abort();
       closing ??= (async () => {
@@ -502,29 +496,26 @@ export function createProjectAgentController(
         intent,
         contextID,
       );
-      const { turn } = await admitProjectTurn(admissionDeps, {
-        kind: "project-message",
-        commandId: commandID,
-        projectId: projectID,
-        ticketId: ticketID ?? null,
-        createdBy: userID,
-        text,
-        ...(space ? { space } : {}),
-        ...(studioFocus ? { studioFocus } : {}),
-        ...(intent ? { intent } : {}),
-        ...(sourceCommit ? { sourceCommit } : {}),
-        ...(contextID ? { contextId: contextID } : {}),
-        ...(locale ? { locale } : {}),
-      });
-      observer?.admitted(turn.id);
-      await respond(turn, observer);
-      if (!turn.command.conversationId) throw new Error("Project conversation required");
-      return view(
-        await readConversation(database, turn.command.conversationId, turn.command.contextId),
+      return admitRespondAndView(
+        {
+          kind: "project-message",
+          commandId: commandID,
+          projectId: projectID,
+          ticketId: ticketID ?? null,
+          createdBy: userID,
+          text,
+          ...(space ? { space } : {}),
+          ...(studioFocus ? { studioFocus } : {}),
+          ...(intent ? { intent } : {}),
+          ...(sourceCommit ? { sourceCommit } : {}),
+          ...(contextID ? { contextId: contextID } : {}),
+          ...(locale ? { locale } : {}),
+        },
         userID,
+        observer,
       );
     },
-    async answer(
+    answer: (
       projectID: string,
       ticketID: string | undefined,
       questionEntryID: string,
@@ -534,26 +525,22 @@ export function createProjectAgentController(
       contextID?: string,
       space?: NonTicketConversationSpace,
       locale?: ResponseLocale,
-    ) {
-      const { turn } = await admitProjectTurn(admissionDeps, {
-        kind: "project-answer",
-        commandId: commandID,
-        projectId: projectID,
-        ticketId: ticketID ?? null,
-        createdBy: userID,
-        questionEntryId: questionEntryID,
-        answer,
-        ...(space ? { space } : {}),
-        ...(contextID ? { contextId: contextID } : {}),
-        ...(locale ? { locale } : {}),
-      });
-      await respond(turn);
-      if (!turn.command.conversationId) throw new Error("Project conversation required");
-      return view(
-        await readConversation(database, turn.command.conversationId, turn.command.contextId),
+    ) =>
+      admitRespondAndView(
+        {
+          kind: "project-answer",
+          commandId: commandID,
+          projectId: projectID,
+          ticketId: ticketID ?? null,
+          createdBy: userID,
+          questionEntryId: questionEntryID,
+          answer,
+          ...(space ? { space } : {}),
+          ...(contextID ? { contextId: contextID } : {}),
+          ...(locale ? { locale } : {}),
+        },
         userID,
-      );
-    },
+      ),
     async observe(
       projectID: string,
       turnID: string,
@@ -597,9 +584,9 @@ export function createProjectAgentController(
         userID,
         space,
       );
-      if (record.command.ticketId === null && record.command.createdBy !== userID)
+      if (record.command.ticketId === null && record.command.createdBy !== userID) {
         throw new CommandError("forbidden", "You can only stop your own Project chat turn.");
-
+      }
       const active = activeTurns.get(turnID);
       if (active) {
         active.abort.abort(new ProjectTurnStoppedError());

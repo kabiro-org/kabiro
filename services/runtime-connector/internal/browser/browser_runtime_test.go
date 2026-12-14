@@ -250,7 +250,9 @@ func TestRecordingFinishPollsOnceAndCancellationEndsIt(t *testing.T) {
 	poll := func() protocol.Message {
 		t.Helper()
 		res := make(chan protocol.Message, 1)
-		go func() { res <- w.handle(context.Background(), browserScopeMessage(w, scope, "browser-recording-finish")) }()
+		go func() {
+			res <- w.handle(context.Background(), browserScopeMessage(w, scope, "browser-recording-finish"))
+		}()
 		select {
 		case v := <-res:
 			return v

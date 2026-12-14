@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { ServerWebSocket } from "bun";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, libraryItem } from "#db/schema";
@@ -15,12 +14,19 @@ import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-obs
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import { lockChangeIn } from "../../apps/kabiro/src/platform/access/workspace";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { uid, withOwnedResource, withTestDb } from "../fixtures/integration-helpers";
+import {
+  uid,
+  waitBlockedBy,
+  withEnv,
+  withOwnedResource,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
+import { makeRuntimeSocket } from "../fixtures/substrate";
 
 type OwnedFixture = Awaited<ReturnType<typeof fixture>>;
 type HubRequest = OwnedFixture["hub"]["request"];
@@ -108,14 +114,9 @@ async function withDbLock<T>(
 }
 
 const waitForBlocker = (owned: OwnedFixture, pid: number, n = 100) =>
-  until(
-    async () =>
-      (
-        await owned.database
-          .client`SELECT pid FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))`
-      ).length > 0,
-    n,
-  );
+  waitBlockedBy(owned.database.client, pid, "Owned Build assertion did not become true", {
+    timeoutMs: n * 50,
+  });
 
 const admit = (owned: OwnedFixture, input: AdmitInput, model = buildModelID) =>
   createChangeAdmission(owned.database, model).admit(owned.changeID, owned.userID, input);
@@ -1342,15 +1343,9 @@ describe("pending preparation authority", () => {
 
   async function withPrep<T>(fn: (owned: OwnedFixture) => Promise<T>) {
     if (!postgres) throw new Error("Owned preparation database is unavailable");
-    const previousURL = process.env["DATABASE_URL"];
-    let database: ReturnType<typeof createDatabase>;
-    try {
-      process.env["DATABASE_URL"] = postgres.identity.url;
-      database = createDatabase(3);
-    } finally {
-      if (previousURL === undefined) delete process.env["DATABASE_URL"];
-      else process.env["DATABASE_URL"] = previousURL;
-    }
+    const database = await withEnv({ DATABASE_URL: postgres.identity.url }, () =>
+      createDatabase(3),
+    );
     return withOwned(fn, undefined, database);
   }
 
@@ -1619,17 +1614,16 @@ describe("change agent transport forwarding", () => {
       hub.message(child, JSON.stringify({ type: "http-response", streamId, status: 204 }));
       hub.message(child, JSON.stringify({ type: "stream-end", streamId }));
     };
-    const child = {
-      data: { kind: "connector", role: "child", attemptID: owned.attemptID, generation: 1 },
-      close() {},
-      send(raw: string) {
-        const frame = JSON.parse(raw) as (typeof frames)[number];
+    const child = makeRuntimeSocket(
+      { kind: "connector", role: "child", attemptID: owned.attemptID, generation: 1 },
+      (raw) => {
+        const frame = JSON.parse(String(raw)) as (typeof frames)[number];
         frames.push(frame);
         if (databaseConnections !== 1 && frame.type === "http-request")
           queueMicrotask(() => send204(frame.streamId));
         return 1;
       },
-    } as unknown as ServerWebSocket<RuntimeSocketData>;
+    );
     hub.open(child);
     return {
       owned,

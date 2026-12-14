@@ -1,28 +1,8 @@
 import { createHash } from "node:crypto";
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  ne,
-  notInArray,
-  or,
-  sql as query,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyChangeById, notifyRuntimeAttemptById } from "#db/invalidation";
-import {
-  accountAccess,
-  change as changeModel,
-  developmentWorkspace,
-  project,
-  projectMembership,
-  runtimeAttempt,
-  verification as verificationModel,
-} from "#db/schema";
+import { change as changeModel, runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { parseSystemContract, SystemContractError } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
@@ -122,35 +102,22 @@ export async function resolveVerificationJobHandle(
   forgeBinding: ForgeBinding,
   verificationID: string,
 ) {
-  const [row] = await database.db
-    .select({
-      handle: query<string | null>`${verificationModel.meta}->>'runnerJobHandle'`,
-      runID: verificationModel.actionRunId,
-      commit: verificationModel.commitSha,
-      repository: project.repositoryUrl,
-    })
-    .from(verificationModel)
-    .innerJoin(changeModel, eq(changeModel.id, verificationModel.changeId))
-    .innerJoin(project, eq(project.id, changeModel.projectId))
-    .where(eq(verificationModel.id, verificationID));
+  const [row] = await database.client<
+    { handle: string | null; runID: string | null; commit: string; repository: string }[]
+  >`
+    SELECT v.meta->>'runnerJobHandle' AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
+    FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.project p ON p.id=c.project_id
+    WHERE v.id=${verificationID}`;
   if (!row) return undefined;
   const repository = boundForgeRepositoryFromURL(row.repository, forgeBinding);
   if (row.handle || !row.runID) return row.handle ?? undefined;
   const handle = await forge.verificationJobHandle(repository, Number(row.runID), row.commit);
-  const [saved] = await database.db
-    .update(verificationModel)
-    .set({
-      meta: query`${verificationModel.meta} || jsonb_build_object('runnerJobHandle', coalesce(${verificationModel.meta}->>'runnerJobHandle', ${handle}))`,
-    })
-    .where(
-      and(
-        eq(verificationModel.id, verificationID),
-        eq(verificationModel.actionRunId, row.runID),
-        eq(verificationModel.commitSha, row.commit),
-        inArray(verificationModel.state, ["pending", "runner-starting", "running"]),
-      ),
-    )
-    .returning({ handle: query<string | null>`${verificationModel.meta}->>'runnerJobHandle'` });
+  const [saved] = await database.client<{ handle: string | null }[]>`
+    UPDATE kabiro.verification
+    SET meta = meta || jsonb_build_object('runnerJobHandle', COALESCE(meta->>'runnerJobHandle', ${handle}))
+    WHERE id=${verificationID} AND action_run_id=${row.runID} AND commit_sha=${row.commit}
+      AND state IN ('pending','runner-starting','running')
+    RETURNING meta->>'runnerJobHandle' AS handle`;
   if (!saved || saved.handle !== handle)
     throw new Error("Verification job authority changed before execution");
   return saved.handle;
@@ -184,17 +151,14 @@ function resolveObservedAttemptPatch(
           .map((p) => [p.name, new Date().toISOString()]),
       )
     : {};
-  let failure: string | null = null;
-  if (!ready) {
-    if (reconnecting && phase === "disconnected" && observedState === "ACTOR_STATE_RUNNING")
-      failure = RECONNECT_WAITING_MESSAGE;
-    else
-      failure =
-        error ??
+  const failure = ready
+    ? null
+    : reconnecting && phase === "disconnected" && observedState === "ACTOR_STATE_RUNNING"
+      ? RECONNECT_WAITING_MESSAGE
+      : (error ??
         (reconnecting
           ? RECONNECT_WAITING_MESSAGE
-          : `Native observation: ${observedState}; Connector ${phase}`);
-  }
+          : `Native observation: ${observedState}; Connector ${phase}`));
   return {
     ready,
     values: {
@@ -223,19 +187,9 @@ export function createStatusObserver(
   ) => Promise<{ recover(): Promise<void>; get(): Promise<{ state: string }> }>,
 ) {
   hub.onAppRunning((attemptID, app) => {
-    void database.db
-      .update(runtimeAttempt)
-      .set({
-        appReadyAt: query`jsonb_set(${runtimeAttempt.appReadyAt}, ARRAY[${app}]::text[], to_jsonb(now()::text))`,
-      })
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          eq(runtimeAttempt.state, "ready"),
-          query`NOT ${runtimeAttempt.appReadyAt} ? ${app}`,
-        ),
-      )
-      .returning({ id: runtimeAttempt.id })
+    void database.client<{ id: string }[]>`
+      UPDATE kabiro.runtime_attempt SET app_ready_at = jsonb_set(app_ready_at, ARRAY[${app}]::text[], to_jsonb(now()::text))
+      WHERE id=${attemptID} AND state='ready' AND NOT app_ready_at ? ${app} RETURNING id`
       .then((rows) =>
         rows.length > 0 ? notifyRuntimeAttemptById(database.db, attemptID) : undefined,
       )
@@ -247,8 +201,7 @@ export function createStatusObserver(
     const native = await execution(attemptID);
     if (phase === "source-ready") return native.recover();
     const kind = OBSERVED_PHASE_KIND[phase];
-    if (!kind) return;
-    if (kind === "reconnecting" && hub.ready(attemptID)) return;
+    if (!kind || (kind === "reconnecting" && hub.ready(attemptID))) return;
     const observed = await native.get();
     if (kind === "reconnecting" && hub.ready(attemptID)) return;
     const { ready, values } = resolveObservedAttemptPatch(
@@ -279,54 +232,31 @@ export function createStatusObserver(
   };
 }
 
-// The public inventory uses the driver's existing text timestamps/bigints.
-const runtimeAttemptFields = {
-  id: runtimeAttempt.id,
-  projectId: runtimeAttempt.projectId,
-  changeId: runtimeAttempt.changeId,
-  workspaceId: runtimeAttempt.workspaceId,
-  workspaceKind: developmentWorkspace.kind,
-  ownerUserId: developmentWorkspace.ownerUserId,
-  generation: query<string>`${runtimeAttempt.generation}::text`,
-  revision: runtimeAttempt.revision,
-  runtimeKind: query<
-    RuntimeAttemptView["runtimeKind"]
-  >`coalesce(${runtimeAttempt.isolatedKind}::text, ${developmentWorkspace.kind}::text)`,
-  currentStaging: query<boolean>`coalesce((${project.stagingPreview}->>'runtimeAttemptId')::uuid = ${runtimeAttempt.id}, false)`,
-  state: runtimeAttempt.state,
-  failure: runtimeAttempt.failure,
-  createdAt: query<string>`${runtimeAttempt.createdAt}`,
-  updatedAt: query<string>`${runtimeAttempt.updatedAt}`,
-  readyAt: query<string | null>`${runtimeAttempt.readyAt}`,
-  appReadyAt: query<Record<string, string>>`${runtimeAttempt.appReadyAt}`,
-};
-
-const attemptInventoryQuery = (database: Database) =>
-  database.db
-    .select(runtimeAttemptFields)
-    .from(runtimeAttempt)
-    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .leftJoin(project, eq(project.id, runtimeAttempt.projectId));
+const INVENTORY_SELECT = (sql: Database["client"]) => sql`
+  SELECT a.id, a.project_id AS "projectId", a.change_id AS "changeId", a.workspace_id AS "workspaceId",
+    w.kind AS "workspaceKind", w.owner_user_id AS "ownerUserId", a.generation::text AS generation,
+    a.revision, COALESCE(a.isolated_kind::text, w.kind::text) AS "runtimeKind",
+    COALESCE((p.staging_preview->>'runtimeAttemptId')::uuid = a.id, false) AS "currentStaging",
+    a.state, a.failure, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+    a.ready_at AS "readyAt", a.app_ready_at AS "appReadyAt"
+  FROM kabiro.runtime_attempt a
+  LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+  LEFT JOIN kabiro.project p ON p.id=a.project_id`;
 
 export async function getRuntimeAttempt<Native extends { state: string }>(
   database: Database,
   observeNative: (attemptID: string) => Promise<Native>,
   attemptID: string,
 ) {
-  const [attempt] = await attemptInventoryQuery(database).where(
-    and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")),
-  );
+  const [attempt] = await database.client<Omit<RuntimeAttemptView, "native">[]>`
+    ${INVENTORY_SELECT(database.client)} WHERE a.id=${attemptID} AND a.state<>'provisioning'`;
   if (!attempt) return null;
   const observation = await observeNative(attempt.id);
   if (observation.state !== "ACTOR_STATE_CRASHED") return { ...attempt, native: observation };
-  const [recorded] = await database.db
-    .select({
-      state: runtimeAttempt.state,
-      failure: runtimeAttempt.failure,
-      updatedAt: runtimeAttemptFields.updatedAt,
-    })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.id, attempt.id));
+  const [recorded] = await database.client<
+    { state: RuntimeAttemptView["state"]; failure: string | null; updatedAt: string }[]
+  >`
+    SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
   if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
   return { ...attempt, ...recorded, native: observation };
 }
@@ -336,63 +266,30 @@ export async function listRuntimeAttempts(
   projectID: string | undefined,
   userID: string,
 ) {
-  const history = alias(runtimeAttempt, "history_attempt");
-  const historyOwner = query`coalesce(${history.workspaceId}::text, ${history.isolatedKind}::text || ':' || coalesce(${history.changeId}::text, ${history.projectId}::text))`;
-  const attempts = await attemptInventoryQuery(database)
-    .where(
-      and(
-        ne(runtimeAttempt.state, "provisioning"),
-        projectID === undefined ? undefined : eq(runtimeAttempt.projectId, projectID),
-        or(
-          query`${developmentWorkspace.kind} IS DISTINCT FROM 'personal'`,
-          eq(developmentWorkspace.ownerUserId, userID),
-        ),
-        or(
-          exists(
-            database.db
-              .select({ id: accountAccess.userId })
-              .from(accountAccess)
-              .where(
-                and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
-              ),
-          ),
-          exists(
-            database.db
-              .select({ id: projectMembership.projectId })
-              .from(projectMembership)
-              .where(
-                and(
-                  eq(projectMembership.projectId, runtimeAttempt.projectId),
-                  eq(projectMembership.userId, userID),
-                ),
-              ),
-          ),
-        ),
+  const sql = database.client;
+  const attempts = await sql<Omit<RuntimeAttemptView, "native">[]>`
+    ${INVENTORY_SELECT(sql)}
+    WHERE a.state<>'provisioning'
+      ${projectID === undefined ? sql`` : sql`AND a.project_id=${projectID}`}
+      AND (w.kind IS DISTINCT FROM 'personal' OR w.owner_user_id=${userID})
+      AND (EXISTS(SELECT 1 FROM kabiro.account_access aa WHERE aa.user_id=${userID} AND aa.administrator_since IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM kabiro.project_membership pm WHERE pm.project_id=a.project_id AND pm.user_id=${userID}))
+      ${
         projectID === undefined
-          ? undefined
-          : or(
-              notInArray(runtimeAttempt.state, ["stopped", "failed"]),
-              query<boolean>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid = ${runtimeAttempt.id}`,
-              inArray(
-                runtimeAttempt.id,
-                database.db
-                  .selectDistinctOn([historyOwner], { id: history.id })
-                  .from(history)
-                  .where(and(eq(history.projectId, projectID), ne(history.state, "provisioning")))
-                  .orderBy(historyOwner, desc(history.generation), desc(history.createdAt)),
-              ),
-            ),
-      ),
-    )
-    .orderBy(desc(runtimeAttempt.createdAt));
+          ? sql``
+          : sql`AND (a.state NOT IN ('stopped','failed') OR (p.staging_preview->>'runtimeAttemptId')::uuid=a.id
+              OR a.id IN (SELECT DISTINCT ON (COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text))) h.id
+                FROM kabiro.runtime_attempt h WHERE h.project_id=${projectID} AND h.state<>'provisioning'
+                ORDER BY COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text)), h.generation DESC, h.created_at DESC))`
+      }
+    ORDER BY a.created_at DESC`;
   return [...attempts];
 }
 
 export async function readProcessOutput(database: Database, hub: RuntimeHub, attemptID: string) {
-  const [attempt] = await database.db
-    .select({ state: runtimeAttempt.state })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.id, attemptID));
+  const [attempt] = await database.client<
+    { state: string }[]
+  >`SELECT state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
   if (!["starting", "ready"].includes(attempt.state))
     return { processes: [{ name: "app", state: attempt.state, output: "" }] };
@@ -411,14 +308,11 @@ type ProcessActionOptions = {
 };
 
 async function requireReadyWorkspaceAttempt(database: Database, attemptID: string) {
-  const [attempt] = await database.db
-    .select({
-      ready: query<boolean>`${runtimeAttempt.state} = 'ready'`,
-      development: isNotNull(runtimeAttempt.workspaceId),
-      contract: query<unknown>`${runtimeAttempt.provisionIntent}->'systemContract'`,
-    })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.id, attemptID));
+  const [attempt] = await database.client<
+    { ready: boolean; development: boolean; contract: unknown }[]
+  >`
+    SELECT state='ready' AS ready, workspace_id IS NOT NULL AS development, provision_intent->'systemContract' AS contract
+    FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (!attempt?.ready || !attempt.development)
     throw new Error("Development Workspace is not ready");
   return attempt;
@@ -439,7 +333,7 @@ async function waitForDeclaredAppReadiness(
     if (
       hub
         .processes(attemptID)
-        .some((item) => item.name === process && ["failed", "stopped"].includes(item.state))
+        .some((i) => i.name === process && ["failed", "stopped"].includes(i.state))
     )
       throw new CommandError("unavailable", "Declared App stopped before readiness");
     const remaining = deadline - performance.now();
@@ -479,7 +373,7 @@ export async function runProcessAction(
   if (options?.waitForReady && action !== "stop") {
     const contract = parseSystemContract(JSON.stringify(attempt.contract));
     const matched = contract.apps.find(
-      (item) => (item.id === contract.primaryApp ? "app" : `app-${item.id}`) === process,
+      (i) => (i.id === contract.primaryApp ? "app" : `app-${i.id}`) === process,
     );
     if (!matched) throw new Error("Declared App readiness is unavailable");
     healthPath = matched.healthPath;

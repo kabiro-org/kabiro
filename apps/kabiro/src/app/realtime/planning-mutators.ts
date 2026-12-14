@@ -8,6 +8,7 @@ import {
   knowledgePageIconInput,
   moveKnowledgePageInput,
   moveTicketInput,
+  type PlanningEpic,
   type PlanningKnowledgeOutlineSnapshot,
   type PlanningKnowledgePage,
   type PlanningProject,
@@ -56,7 +57,6 @@ export function createMutationGate(onFlush: (key: string) => void): PlanningMuta
   const latestSeq = new Map<string, number>();
   const pending = new Set<string>();
   let seq = 0;
-
   return {
     begin(key) {
       const token = ++seq;
@@ -71,9 +71,7 @@ export function createMutationGate(onFlush: (key: string) => void): PlanningMuta
       if (busy) pending.add(key);
       return !busy;
     },
-    requestRefresh: (key) => {
-      pending.add(key);
-    },
+    requestRefresh: (key) => void pending.add(key),
     finish(key) {
       const remaining = Math.max(0, (active.get(key) ?? 1) - 1);
       if (remaining === 0) active.delete(key);
@@ -133,12 +131,23 @@ function upsertTicketInBoard(draft: PlanningProjectBoardSnapshot, ticket: Planni
   if (prereqIdx >= 0) draft.prerequisiteTickets[prereqIdx] = ticket;
 }
 
-const shallowCopyBoard = (board: PlanningProjectBoardSnapshot): PlanningProjectBoardSnapshot => ({
-  activeTickets: [...board.activeTickets],
-  historyTickets: [...board.historyTickets],
-  prerequisiteTickets: [...board.prerequisiteTickets],
-  epics: [...board.epics],
-  dependencies: [...board.dependencies],
+function upsertEpicInBoard(
+  draft: PlanningProjectBoardSnapshot,
+  epic: PlanningEpic,
+  insert = false,
+) {
+  const idx = draft.epics.findIndex((item) => item.id === epic.id);
+  if (idx >= 0) draft.epics[idx] = epic;
+  else if (insert) draft.epics.push(epic);
+  draft.epics.sort((a, b) => a.title.localeCompare(b.title));
+}
+
+const shallowCopyBoard = (b: PlanningProjectBoardSnapshot): PlanningProjectBoardSnapshot => ({
+  activeTickets: [...b.activeTickets],
+  historyTickets: [...b.historyTickets],
+  prerequisiteTickets: [...b.prerequisiteTickets],
+  epics: [...b.epics],
+  dependencies: [...b.dependencies],
 });
 
 function setTicketVersionInBoard(
@@ -211,37 +220,34 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
     const current = untrack(projects.read);
     if (current) projects.mutate({ ...current, projects: current.projects.map(replace) });
   };
-
-  function patchActiveBoard(
+  const patchActiveBoard = (
     projectId: string,
     patch: (draft: PlanningProjectBoardSnapshot) => void,
-  ) {
+  ) => {
     if (untrack(board.activeProjectId) !== projectId) return;
     const current = untrack(board.read);
     if (!current) return;
     const next = shallowCopyBoard(current);
     patch(next);
     board.mutate(next);
-  }
-
-  function patchKnowledgePage(
+  };
+  const patchKnowledgePage = (
     projectId: string,
     pageId: string,
     fields: Partial<Pick<PlanningKnowledgePage, "parentId" | "icon" | "version">>,
-  ) {
+  ) => {
     if (untrack(knowledge.outline.activeProjectId) === projectId) {
       const cur = untrack(knowledge.outline.read);
-      if (cur) {
+      if (cur)
         knowledge.outline.mutate({
           pages: cur.pages.map((row) => (row.id === pageId ? { ...row, ...fields } : row)),
         });
-      }
     }
     if (untrack(knowledge.page.activeProjectId) === projectId) {
       const cur = untrack(knowledge.page.read);
       if (cur) knowledge.page.mutate(cur.id === pageId ? { ...cur, ...fields } : cur);
     }
-  }
+  };
 
   return {
     projects: {
@@ -253,9 +259,8 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
           keyOf: (args) => args.projectId,
           optimistic(args) {
             const row = untrack(projects.read)?.projects.find((item) => item.id === args.projectId);
-            if (row && !pendingBackgroundBase.has(args.projectId)) {
+            if (row && !pendingBackgroundBase.has(args.projectId))
               pendingBackgroundBase.set(args.projectId, { ...row });
-            }
             patchProjects((item) =>
               item.id === args.projectId
                 ? { ...item, desktopBackgroundKey: args.desktopBackgroundKey }
@@ -277,7 +282,6 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
           onUnauth: () => pendingBackgroundBase.clear(),
         }),
     },
-
     tickets: {
       create: (rawInput) =>
         runDirect(
@@ -313,9 +317,8 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
           commit: (args, updated) =>
             patchActiveBoard(args.projectId, (draft) => upsertTicketInBoard(draft, updated)),
           rollback(args, before, isLatest) {
-            if (before && isLatest && untrack(board.activeProjectId) === args.projectId) {
+            if (before && isLatest && untrack(board.activeProjectId) === args.projectId)
               board.mutate(before);
-            }
           },
         }),
       assignEpic: (rawInput) =>
@@ -327,7 +330,6 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
             patchActiveBoard(args.projectId, (d) => upsertTicketInBoard(d, updated)),
         ),
     },
-
     epics: {
       create: (rawInput) =>
         runDirect(
@@ -335,27 +337,16 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
           rawInput,
           (args) => transport().createEpic(args),
           (args, created) =>
-            patchActiveBoard(args.projectId, (draft) => {
-              const idx = draft.epics.findIndex((item) => item.id === created.id);
-              if (idx >= 0) draft.epics[idx] = created;
-              else draft.epics.push(created);
-              draft.epics.sort((a, b) => a.title.localeCompare(b.title));
-            }),
+            patchActiveBoard(args.projectId, (d) => upsertEpicInBoard(d, created, true)),
         ),
       update: (rawInput) =>
         runDirect(
           updateEpicInput,
           rawInput,
           (args) => transport().updateEpic(args),
-          (args, updated) =>
-            patchActiveBoard(args.projectId, (draft) => {
-              const idx = draft.epics.findIndex((item) => item.id === updated.id);
-              if (idx >= 0) draft.epics[idx] = updated;
-              draft.epics.sort((a, b) => a.title.localeCompare(b.title));
-            }),
+          (args, updated) => patchActiveBoard(args.projectId, (d) => upsertEpicInBoard(d, updated)),
         ),
     },
-
     dependencies: {
       add: (rawInput) =>
         runDirect(
@@ -368,12 +359,10 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
                 edges.some(
                   (e) => e.ticketId === args.ticketId && e.prerequisiteId === args.prerequisiteId,
                 )
-              ) {
+              )
                 throw new Error("This prerequisite is already linked");
-              }
-              if (dependencyWouldCycle(edges, args.ticketId, args.prerequisiteId)) {
+              if (dependencyWouldCycle(edges, args.ticketId, args.prerequisiteId))
                 throw new Error("Ticket dependencies cannot contain a cycle");
-              }
             }
             return transport().addTicketDependency(args);
           },
@@ -408,7 +397,6 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
             }),
         ),
     },
-
     knowledge: {
       move: (rawInput) =>
         runGated({
@@ -426,8 +414,11 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
                 ? untrack(knowledge.page.read)
                 : undefined;
             if (outline) {
-              const order = movePageOrder(outline.pages, args.pageId, args.parentId, args.beforeId);
-              const idxMap = new Map(order.map((id, i) => [id, i]));
+              const idxMap = new Map(
+                movePageOrder(outline.pages, args.pageId, args.parentId, args.beforeId).map(
+                  (id, i) => [id, i],
+                ),
+              );
               knowledge.outline.mutate({
                 pages: outline.pages.map((row) => {
                   const sortOrder = idxMap.get(row.id);
@@ -437,9 +428,8 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
                 }),
               });
               const nextOrder = page ? idxMap.get(page.id) : undefined;
-              if (page && nextOrder !== undefined) {
+              if (page && nextOrder !== undefined)
                 knowledge.page.mutate({ ...page, parentId: args.parentId, sortOrder: nextOrder });
-              }
             }
             return { outline, page };
           },
@@ -453,12 +443,10 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
           },
           rollback(args, snap, isLatest) {
             if (!isLatest) return;
-            if (snap.outline && untrack(knowledge.outline.activeProjectId) === args.projectId) {
+            if (snap.outline && untrack(knowledge.outline.activeProjectId) === args.projectId)
               knowledge.outline.mutate(snap.outline);
-            }
-            if (snap.page && untrack(knowledge.page.activeProjectId) === args.projectId) {
+            if (snap.page && untrack(knowledge.page.activeProjectId) === args.projectId)
               knowledge.page.mutate(snap.page);
-            }
           },
         }),
       setIcon: (rawInput) =>

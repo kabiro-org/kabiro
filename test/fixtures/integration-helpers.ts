@@ -1,7 +1,15 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type postgres from "postgres";
 import type { TicketState } from "#db/schema";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import type {
+  createReadInvalidationHub,
+  ReadInvalidationEvent,
+} from "../../apps/kabiro/src/platform/server/invalidation-hub";
 import type { kabiroProcess } from "./kabiro-process";
 
 type DisposableResource = {
@@ -12,7 +20,215 @@ export type SqlExecutor = postgres.Sql | postgres.TransactionSql | postgres.Rese
 export type TestHost = Awaited<ReturnType<typeof kabiroProcess>>;
 export type TestDb = ReturnType<TestHost["connect"]>;
 
-export const uid = () => crypto.randomUUID();
+export const uid = (): string => crypto.randomUUID();
+export const sha = (ch: string) => ch.repeat(40);
+export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** Run `fn` with an ephemeral temporary directory and guaranteed cleanup. */
+export async function withTempDir<T>(
+  prefix: string,
+  fn: (dir: string) => Promise<T>,
+  parent = tmpdir(),
+): Promise<T> {
+  const dir = await mkdtemp(join(parent, prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Initialize a single-commit local Git repository on `main` and return its HEAD SHA. */
+export async function initGitRepo(repo: string, files: Record<string, string>): Promise<string> {
+  await Bun.$`git init -b main ${repo}`.quiet();
+  for (const [rel, content] of Object.entries(files)) {
+    await mkdir(dirname(join(repo, rel)), { recursive: true });
+    await writeFile(join(repo, rel), content);
+  }
+  await Bun.$`git -C ${repo} add .`.quiet();
+  await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
+  return (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
+}
+
+/** Spawn a subprocess and capture its stdout, stderr, and exitCode. */
+export async function spawnText(
+  cmd: string[],
+  opts: { stdin?: string; env?: Record<string, string | undefined>; cwd?: string } = {},
+) {
+  const child = Bun.spawn(cmd, {
+    ...(opts.stdin !== undefined ? { stdin: new Response(opts.stdin) } : {}),
+    ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { stdout, stderr, exitCode };
+}
+
+/** Wait until PostgreSQL `pg_stat_activity` reports a query blocked by `holderPID`. */
+export async function waitBlockedBy(
+  sql: SqlExecutor,
+  holderPID: number,
+  label = "Expected PostgreSQL lock waiter",
+  opts: { currentDbOnly?: boolean; timeoutMs?: number } = {},
+) {
+  const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
+  while (Date.now() < deadline) {
+    const rows = opts.currentDbOnly
+      ? await sql`SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND ${holderPID}=ANY(pg_blocking_pids(pid))`
+      : await sql`SELECT pid FROM pg_stat_activity WHERE ${holderPID}=ANY(pg_blocking_pids(pid))`;
+    if (rows.length > 0) return;
+    await Bun.sleep(50);
+  }
+  throw new Error(label);
+}
+
+/** Open a PostgreSQL transaction, execute `lockWork`, and hold the lock until `release()`/`abort()`. */
+export async function holdTxLock(
+  db: Pick<TestDb, "client">,
+  lockWork: (sql: SqlExecutor) => Promise<void>,
+) {
+  const [held, release] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()];
+  const writer = db.client
+    .begin(async (sql) => {
+      await lockWork(sql);
+      held.resolve(
+        (await sql<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0]?.pid ?? 0,
+      );
+      await release.promise;
+    })
+    .catch((cause: unknown) => {
+      held.reject(cause);
+      throw cause;
+    });
+  void writer.catch(() => {});
+  const pid = await held.promise;
+  return {
+    pid,
+    waitBlocked: (label?: string, timeoutMs?: number) =>
+      waitBlockedBy(db.client, pid, label, timeoutMs ? { timeoutMs } : undefined),
+    release: async () => {
+      release.resolve();
+      await writer;
+    },
+    abort: () => {
+      release.resolve();
+      return writer.catch(() => {});
+    },
+  };
+}
+
+/** Insert a kabiro.ticket_revision requirement row and return its ID. */
+export async function seedRequirement(
+  sql: SqlExecutor,
+  ticketId: string,
+  userId: string,
+  content: string,
+  ordinal = 1,
+  revisionId: string = uid(),
+): Promise<string> {
+  await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+    VALUES(${revisionId},${ticketId},'requirement',${ordinal},${content},${sha256(content)},${userId})`;
+  return revisionId;
+}
+
+/** Insert a requirement revision and mark it approved on kabiro.ticket. */
+export async function approveTicketRequirement(
+  sql: SqlExecutor,
+  ticketId: string,
+  userId: string,
+  content: string,
+  ordinal = 1,
+  revisionId: string = uid(),
+): Promise<string> {
+  await seedRequirement(sql, ticketId, userId, content, ordinal, revisionId);
+  await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now() WHERE id=${ticketId}`;
+  return revisionId;
+}
+
+/** Subscribe to `/api/events/invalidation` SSE frames from a `ReadInvalidationHub`. */
+export async function subscribeInvalidationSse(
+  hub: ReturnType<typeof createReadInvalidationHub>,
+  userID: string,
+  onEvent: (event: ReadInvalidationEvent) => void,
+): Promise<() => void> {
+  const controller = new AbortController();
+  const response = await hub.handleRoute(
+    new Request("http://localhost/api/events/invalidation", {
+      method: "GET",
+      signal: controller.signal,
+    }),
+    userID,
+  );
+  if (response?.status !== 200 || !response.body) return () => {};
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  void (async () => {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        for (let sep = buffer.indexOf("\n\n"); sep >= 0; sep = buffer.indexOf("\n\n")) {
+          const frame = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          let eventName = "",
+            data = "";
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event: ")) eventName = line.slice(7);
+            else if (line.startsWith("data: ")) data = line.slice(6);
+          }
+          if (eventName === "invalidate" && data)
+            onEvent(JSON.parse(data) as ReadInvalidationEvent);
+        }
+      }
+    } catch {
+      /* Stream aborted on cleanup. */
+    }
+  })();
+  return () => {
+    controller.abort();
+    void reader.cancel().catch(() => {});
+  };
+}
+
+/** Poll an accumulated `ReadInvalidationEvent[]` array until `predicate` matches. */
+export async function waitForInvalidation(
+  events: ReadInvalidationEvent[],
+  predicate: (event: ReadInvalidationEvent) => boolean,
+  timeoutMs = 3_000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = events.find(predicate);
+    if (found) return found;
+    await Bun.sleep(20);
+  }
+  return undefined;
+}
+
+/** Stamp a succeeded pullRequest metadata block onto kabiro.change. */
+export async function seedChangePullRequest(
+  sql: SqlExecutor,
+  changeId: string,
+  commitSha: string,
+  opts: { repositoryName?: string; title?: string; url?: string } = {},
+) {
+  await sql`UPDATE kabiro.change SET meta = meta || jsonb_build_object(
+    'pullRequest', jsonb_build_object(
+      'id', ${uid()}::text, 'state', 'succeeded', 'repositoryOwner', 'owned', 'repositoryName', ${opts.repositoryName ?? "review"}::text,
+      'baseBranch', 'main', 'headBranch', branch_name, 'commitSha', ${commitSha}::text, 'firstHeadSha', ${commitSha}::text,
+      'title', ${opts.title ?? "Owned candidate"}::text, 'body', '', 'number', 1, 'url', ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text,
+      'error', NULL::text, 'createdBy', created_by::text, 'createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text
+    )
+  ) WHERE id=${changeId}`;
+}
 
 export type OpenAIUsage = {
   prompt_tokens: number;
@@ -114,6 +330,21 @@ export async function withMockHttpServer<T>(
   }
 }
 
+/** Synchronously set/unset process.env variables for the duration of `fn`, restoring them in `finally`. */
+export function withEnvSync<T>(vars: Record<string, string | undefined>, fn: () => T): T {
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars))
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  try {
+    return fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  }
+}
+
 /** Temporarily set/unset process.env variables for the duration of `fn`, always restoring them in `finally`. */
 export function withEnv<T>(
   vars: Record<string, string | undefined>,
@@ -199,6 +430,34 @@ export async function seedMember(
     VALUES(${projectId}, ${userId}, ${role}, ${manageProject}, ${updatedBy})
     ON CONFLICT (project_id, user_id) DO NOTHING
   `;
+}
+
+/** Seed a user and add them as a member of `projectId` in one step. */
+export async function seedDeveloper(
+  sql: SqlExecutor,
+  projectId: string,
+  updatedBy: string,
+  opts: {
+    id?: string;
+    name?: string;
+    email?: string;
+    role?: "developer" | "product-contributor";
+    manageProject?: boolean;
+    admin?: boolean;
+  } = {},
+): Promise<string> {
+  const id = await seedUser(sql, {
+    ...(opts.id ? { id: opts.id } : {}),
+    ...(opts.name ? { name: opts.name } : {}),
+    ...(opts.email ? { email: opts.email } : {}),
+    ...(opts.admin ? { admin: true } : {}),
+  });
+  await seedMember(sql, projectId, id, {
+    role: opts.role ?? "developer",
+    manageProject: opts.manageProject ?? false,
+    updatedBy,
+  });
+  return id;
 }
 
 /** Seed a kabiro.ticket row and return the ticket ID. */

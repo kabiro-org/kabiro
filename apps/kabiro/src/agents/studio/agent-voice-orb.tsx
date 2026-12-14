@@ -1,7 +1,6 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { slugifyAgentName } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import type { DuplexAudioEngine } from "../../integrations/voice/client";
 import { type OrbPalette, resolveAgentOrbPalette } from "./agent-orb";
 
@@ -159,11 +158,94 @@ export function AgentVoiceOrb(props: {
   }
 
   onSettled(() => {
-    if (typeof document === "undefined") return;
     const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     (endButtonEl?.isConnected ? endButtonEl : dialogEl)?.focus();
-    const onTrapFocus = (e: KeyboardEvent) => {
+
+    const wsUrl = props.wsUrl;
+    const audio = props.audio;
+    let ws: WebSocket | undefined;
+    let rafId = 0;
+    let destroyed = false;
+    let failed = false;
+
+    const closeSocket = () => {
+      try {
+        ws?.close();
+      } catch {
+        /* socket already closed */
+      }
+    };
+    const teardown = () => {
+      if (destroyed) return;
+      destroyed = true;
+      flushTurn();
+      cancelAnimationFrame(rafId);
+      closeSocket();
+      audio?.destroy();
+    };
+    activeTeardown = teardown;
+    const closeLive = () => {
+      teardown();
+      props.onClose();
+    };
+
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+    const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    const ctx2d = canvasEl?.getContext("2d");
+    if (canvasEl && ctx2d) {
+      canvasEl.width = Math.round(LOGICAL_SIZE * dpr);
+      canvasEl.height = Math.round(LOGICAL_SIZE * dpr);
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    props.onAudioEvent.onMicPcmBase64 = (base64Pcm16k, rmsLevel) => {
+      userLevel = rmsLevel;
+      if (!destroyed && ws?.readyState === WebSocket.OPEN && ws.bufferedAmount <= 64_000)
+        ws.send(JSON.stringify({ type: "audio", data: base64Pcm16k }));
+    };
+    props.onAudioEvent.onPlaybackIdle = () => {
+      if (!destroyed && orbState() === "speaking")
+        setStatus("listening", t("desktop.agentsVoiceLiveListening"));
+    };
+    props.onAudioEvent.onAudioBlocked = setAudioBlocked;
+    props.onAudioEvent.onTrackEnded = () => {
+      if (!destroyed) setStatus("error", t("desktop.agentsVoiceLiveMicEnded"));
+    };
+
+    const startTime = performance.now();
+    const drawOrb = (now: number) => {
+      if (destroyed) return;
+      rafId = requestAnimationFrame(drawOrb);
+      if (!ctx2d) return;
+      const currentState = orbState();
+      const target =
+        currentState === "speaking"
+          ? Math.max(0.22, audio?.getPlaybackLevel() ?? 0)
+          : Math.max(0.06, userLevel);
+      smoothLevel += (target - smoothLevel) * 0.14;
+      paintPlasmaOrb(
+        ctx2d,
+        prefersReducedMotion ? 0 : (now - startTime) * 0.001,
+        smoothLevel,
+        currentState,
+        prefersReducedMotion,
+        palette(),
+      );
+    };
+    rafId = requestAnimationFrame(drawOrb);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeLive();
+        return;
+      }
       if (e.key !== "Tab" || !dialogEl) return;
       const focusables = dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
       if (!focusables.length) {
@@ -178,184 +260,89 @@ export function AgentVoiceOrb(props: {
         next?.focus();
       }
     };
-    window.addEventListener("keydown", onTrapFocus);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") closeLive();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", closeLive);
+
+    void (async () => {
+      if (!navigator.mediaDevices?.getUserMedia || audio.contextState === "unavailable") {
+        failed = true;
+        setStatus("error", t("desktop.agentsVoiceLiveUnsupported"));
+        return;
+      }
+      const micPromise = navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      let serverReady = false;
+      let micStream: MediaStream | undefined;
+      let micAttached = false;
+
+      const tryStartCapture = async () => {
+        if (destroyed || failed || micAttached || !serverReady || !micStream) return;
+        if (ws?.readyState !== WebSocket.OPEN) return;
+        micAttached = true;
+        await audio.attachMicrophone(micStream);
+        if (destroyed || failed) return;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (destroyed || failed) return;
+        audio.playReadyChime();
+        setStatus("listening", t("desktop.agentsVoiceLiveListening"));
+        if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "greet" }));
+      };
+
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (ev) => {
+        if (destroyed) return;
+        try {
+          handleServerMessage(audio, JSON.parse(String(ev.data)), () => {
+            serverReady = true;
+            void tryStartCapture();
+          });
+        } catch {
+          /* ignore malformed frame */
+        }
+      };
+      ws.onerror = () => {
+        failed = true;
+        if (!destroyed) setStatus("error", t("desktop.agentsVoiceLiveError"));
+      };
+      ws.onclose = () => {
+        failed = true;
+        if (!destroyed && orbState() !== "error")
+          setStatus("error", t("desktop.agentsVoiceLiveEnded"));
+      };
+
+      try {
+        micStream = await micPromise;
+        if (destroyed || failed) {
+          for (const tr of micStream.getTracks()) tr.stop();
+          return;
+        }
+        await tryStartCapture();
+      } catch {
+        failed = true;
+        closeSocket();
+        if (!destroyed) setStatus("error", t("desktop.agentsVoiceLiveMicBlocked"));
+      }
+    })();
+
     return () => {
-      window.removeEventListener("keydown", onTrapFocus);
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", closeLive);
+      teardown();
+      if (activeTeardown === teardown) activeTeardown = undefined;
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
   });
-
-  createChangeEffect(
-    () => props.wsUrl,
-    (wsUrl) => {
-      const audio = props.audio;
-      let ws: WebSocket | undefined;
-      let rafId = 0;
-      let destroyed = false;
-      let failed = false;
-
-      setStatus("connecting", t("desktop.agentsVoiceLiveConnecting"));
-      setCaptionText("");
-      setAudioBlocked(audio.contextState === "suspended");
-
-      const closeSocket = () => {
-        try {
-          ws?.close();
-        } catch {
-          /* socket already closed */
-        }
-      };
-      const teardown = () => {
-        if (destroyed) return;
-        destroyed = true;
-        flushTurn();
-        cancelAnimationFrame(rafId);
-        closeSocket();
-        audio?.destroy();
-      };
-      activeTeardown = teardown;
-      const closeLive = () => {
-        teardown();
-        props.onClose();
-      };
-
-      const prefersReducedMotion =
-        typeof window !== "undefined" &&
-        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-
-      const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
-      const ctx2d = canvasEl?.getContext("2d");
-      if (canvasEl && ctx2d) {
-        canvasEl.width = Math.round(LOGICAL_SIZE * dpr);
-        canvasEl.height = Math.round(LOGICAL_SIZE * dpr);
-        ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-      }
-
-      props.onAudioEvent.onMicPcmBase64 = (base64Pcm16k, rmsLevel) => {
-        userLevel = rmsLevel;
-        if (!destroyed && ws?.readyState === WebSocket.OPEN && ws.bufferedAmount <= 64_000)
-          ws.send(JSON.stringify({ type: "audio", data: base64Pcm16k }));
-      };
-      props.onAudioEvent.onPlaybackIdle = () => {
-        if (!destroyed && orbState() === "speaking")
-          setStatus("listening", t("desktop.agentsVoiceLiveListening"));
-      };
-      props.onAudioEvent.onAudioBlocked = setAudioBlocked;
-      props.onAudioEvent.onTrackEnded = () => {
-        if (!destroyed) setStatus("error", t("desktop.agentsVoiceLiveMicEnded"));
-      };
-
-      const startTime = performance.now();
-      const drawOrb = (now: number) => {
-        if (destroyed) return;
-        rafId = requestAnimationFrame(drawOrb);
-        if (!ctx2d) return;
-        const currentState = orbState();
-        const target =
-          currentState === "speaking"
-            ? Math.max(0.22, audio?.getPlaybackLevel() ?? 0)
-            : Math.max(0.06, userLevel);
-        smoothLevel += (target - smoothLevel) * 0.14;
-        paintPlasmaOrb(
-          ctx2d,
-          prefersReducedMotion ? 0 : (now - startTime) * 0.001,
-          smoothLevel,
-          currentState,
-          prefersReducedMotion,
-          palette(),
-        );
-      };
-      rafId = requestAnimationFrame(drawOrb);
-
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          closeLive();
-        }
-      };
-      const onVisibility = () => {
-        if (document.visibilityState === "hidden") closeLive();
-      };
-      window.addEventListener("keydown", onKeyDown);
-      document.addEventListener("visibilitychange", onVisibility);
-      window.addEventListener("pagehide", closeLive);
-
-      void (async () => {
-        if (!navigator.mediaDevices?.getUserMedia || audio.contextState === "unavailable") {
-          failed = true;
-          setStatus("error", t("desktop.agentsVoiceLiveUnsupported"));
-          return;
-        }
-        const micPromise = navigator.mediaDevices.getUserMedia({
-          audio: {
-            channelCount: 1,
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        let serverReady = false;
-        let micStream: MediaStream | undefined;
-        let micAttached = false;
-
-        const tryStartCapture = async () => {
-          if (destroyed || failed || micAttached || !serverReady || !micStream) return;
-          if (ws?.readyState !== WebSocket.OPEN) return;
-          micAttached = true;
-          await audio.attachMicrophone(micStream);
-          if (destroyed || failed) return;
-          await new Promise((resolve) => setTimeout(resolve, 150));
-          if (destroyed || failed) return;
-          audio.playReadyChime();
-          setStatus("listening", t("desktop.agentsVoiceLiveListening"));
-          if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "greet" }));
-        };
-
-        ws = new WebSocket(wsUrl);
-        ws.onmessage = (ev) => {
-          if (destroyed) return;
-          try {
-            handleServerMessage(audio, JSON.parse(String(ev.data)), () => {
-              serverReady = true;
-              void tryStartCapture();
-            });
-          } catch {
-            /* ignore malformed frame */
-          }
-        };
-        ws.onerror = () => {
-          failed = true;
-          if (!destroyed) setStatus("error", t("desktop.agentsVoiceLiveError"));
-        };
-        ws.onclose = () => {
-          failed = true;
-          if (!destroyed && orbState() !== "error")
-            setStatus("error", t("desktop.agentsVoiceLiveEnded"));
-        };
-
-        try {
-          micStream = await micPromise;
-          if (destroyed || failed) {
-            for (const tr of micStream.getTracks()) tr.stop();
-            return;
-          }
-          await tryStartCapture();
-        } catch {
-          failed = true;
-          closeSocket();
-          if (!destroyed) setStatus("error", t("desktop.agentsVoiceLiveMicBlocked"));
-        }
-      })();
-
-      return () => {
-        window.removeEventListener("keydown", onKeyDown);
-        document.removeEventListener("visibilitychange", onVisibility);
-        window.removeEventListener("pagehide", closeLive);
-        teardown();
-        if (activeTeardown === teardown) activeTeardown = undefined;
-      };
-    },
-  );
 
   return (
     <div

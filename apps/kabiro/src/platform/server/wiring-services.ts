@@ -62,18 +62,20 @@ export function applyHtmlDocumentSecurityHeaders(
   pageHint?: string,
 ): Response {
   const headers = new Headers(response.headers);
-  headers.set("cache-control", "no-store, no-transform");
-  headers.set("x-accel-buffering", "no");
-  headers.set("x-content-type-options", "nosniff");
-  headers.set("x-frame-options", "DENY");
-  headers.set("referrer-policy", "strict-origin-when-cross-origin");
-  headers.set("content-security-policy", HTML_DOCUMENT_CSP);
+  for (const [k, v] of [
+    ["cache-control", "no-store, no-transform"],
+    ["x-accel-buffering", "no"],
+    ["x-content-type-options", "nosniff"],
+    ["x-frame-options", "DENY"],
+    ["referrer-policy", "strict-origin-when-cross-origin"],
+    ["content-security-policy", HTML_DOCUMENT_CSP],
+  ] as const)
+    headers.set(k, v);
   try {
-    if (new URL(kabiroOrigin).protocol === "https:") {
+    if (new URL(kabiroOrigin).protocol === "https:")
       headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
-    }
   } catch {
-    // Ignore malformed origins; never emit HSTS on non-HTTPS origins.
+    /* Ignore malformed origins; never emit HSTS on non-HTTPS origins. */
   }
   if (pageHint) headers.append("link", pageHint);
   return new Response(response.body, {
@@ -95,10 +97,6 @@ type RevocableAgentVoiceLiveHandler = {
   ) => Promise<void>;
 };
 
-/**
- * Wires external-facing service surfaces: bootstrap, external Kabiro MCP,
- * compiled server-function RPC endpoint, and static client assets.
- */
 export async function wireServerServices({
   config,
   database,
@@ -115,8 +113,6 @@ export async function wireServerServices({
   hooks?: WiringHooks;
 }) {
   const { kabiroOrigin } = config;
-  const { transportOrigin: forgeTransportOrigin, publicOrigin: forgePublicOrigin } = config.forge;
-
   const { projectAgentsController, projectAgentRoutes, agentVoiceLiveHandler } =
     wireProjectAgentStudio({
       config,
@@ -124,7 +120,6 @@ export async function wireServerServices({
       platform,
       runtime,
     });
-
   const systemTopologyController = createSystemTopologyController({
     database,
     forge: platform.forgeClient,
@@ -132,7 +127,6 @@ export async function wireServerServices({
     mcpConnections: platform.mcpConnections,
     runtimeHub: runtime.runtimeHub,
   });
-
   const ticketService = createTicketService({
     database,
     access: platform.accessController,
@@ -142,7 +136,6 @@ export async function wireServerServices({
     agent: product.agentController,
     planning: product.projectAgentController,
   });
-
   const setupService = createSetupService({
     database,
     drafts: product.projectSetup,
@@ -150,7 +143,6 @@ export async function wireServerServices({
     readiness: product.setupReadiness,
     access: platform.accessController,
   });
-
   const { voiceRoutes, voiceStreamHandler, externalMCP, repositoryMirrors } =
     wireIntegrationSurfaces({
       config,
@@ -165,54 +157,47 @@ export async function wireServerServices({
       setup: setupService,
     });
 
-  const revocableAgentVoiceLive = agentVoiceLiveHandler as typeof agentVoiceLiveHandler &
+  const revocableVoice = agentVoiceLiveHandler as typeof agentVoiceLiveHandler &
     RevocableAgentVoiceLiveHandler;
   const sweepVoiceStreams = async (): Promise<boolean> => {
     let checked = 0;
     await Promise.allSettled([
-      voiceStreamHandler.sweep((data) => {
+      voiceStreamHandler.sweep((d) => {
         checked++;
-        return runtime.isActiveSessionAuthorized(data.userID, data.sessionID);
+        return runtime.isActiveSessionAuthorized(d.userID, d.sessionID);
       }),
-      revocableAgentVoiceLive?.sweep?.(async (data) => {
+      revocableVoice?.sweep?.(async (d) => {
         checked++;
-        if (!(await runtime.isActiveSessionAuthorized(data.userID, data.sessionID))) return false;
-        if (data.projectID && data.agentID) {
-          const allowed = await agentVoiceLiveHandler.authorizeUpgrade(
-            data.userID,
-            data.projectID,
-            data.agentID,
-          );
-          return allowed.ok;
-        }
-        return true;
+        if (!(await runtime.isActiveSessionAuthorized(d.userID, d.sessionID))) return false;
+        return d.projectID && d.agentID
+          ? (await agentVoiceLiveHandler.authorizeUpgrade(d.userID, d.projectID, d.agentID)).ok
+          : true;
       }),
     ]);
     return checked > 0;
   };
-  hooks?.registerVoiceRevocation((userID) => {
-    voiceStreamHandler.revokeUser(userID);
-    revocableAgentVoiceLive?.revokeUser?.(userID);
+  hooks?.registerVoiceRevocation((uid) => {
+    voiceStreamHandler.revokeUser(uid);
+    revocableVoice?.revokeUser?.(uid);
   });
   hooks?.registerSessionInvalidation(async () => {
     await sweepVoiceStreams();
   });
 
-  const buildDirectory = kabiroBuildDirectory();
+  const buildDir = kabiroBuildDirectory();
   const bootstrapService = createBootstrapService({
     policy: () => platform.kabiroAuth.policy,
-    forgeOrigins: { browser: forgePublicOrigin, transport: forgeTransportOrigin },
-    async modelAvailability() {
-      return Boolean(
+    forgeOrigins: { browser: config.forge.publicOrigin, transport: config.forge.transportOrigin },
+    modelAvailability: async () =>
+      Boolean(
         config.fallbackModelConfigured ||
           (await database.client.begin((tx) => platform.modelConnections.reference("build", tx))),
-      );
-    },
+      ),
   });
-
-  const serverFunctionEntry = pathToFileURL(resolve(buildDirectory, "server/entry.js")).href;
-  const serverFunctions: typeof import("../../start-server") = await import(serverFunctionEntry);
-  const contextDependencies = {
+  const serverFunctions: typeof import("../../start-server") = await import(
+    pathToFileURL(resolve(buildDir, "server/entry.js")).href
+  );
+  const contextDeps = {
     session: platform.requireSession,
     services: {
       repositoryMirrors,
@@ -260,9 +245,9 @@ export async function wireServerServices({
       monitoring: createMonitoringService(product.monitoringController),
       review: createReviewService({
         controller: runtime.visualReview,
-        admit: (changeID, userID, tx, text, commandID) =>
-          product.agentController.admitPromptIn(tx, changeID, userID, text, commandID),
-        dispatchPending: (changeID) => product.agentController.dispatchPending(changeID),
+        admit: (cid, uid, tx, text, cmd) =>
+          product.agentController.admitPromptIn(tx, cid, uid, text, cmd),
+        dispatchPending: (cid) => product.agentController.dispatchPending(cid),
       }),
       attachments: runtime.attachmentStore,
       workspaces: createWorkspaceService({
@@ -273,30 +258,32 @@ export async function wireServerServices({
       knowledge: createKnowledgeService({
         controller: product.knowledgeController,
         access: platform.accessController,
-        observeRetry: (projectID, userID, generationID) =>
-          product.setupReadiness.observeWikiRetry(projectID, userID, generationID),
+        observeRetry: (pid, uid, gid) => product.setupReadiness.observeWikiRetry(pid, uid, gid),
       }),
     },
     maintenance: () =>
       config.helmRelease ? installationInMaintenance(database) : Promise.resolve(false),
-    requireFresh: (request: Request) => platform.kabiroAuth.requireFresh(request),
+    requireFresh: (req: Request) => platform.kabiroAuth.requireFresh(req),
   };
-  const buildKabiroContext = createKabiroContextBuilder(contextDependencies);
+  const buildKabiroContext = createKabiroContextBuilder(contextDeps);
   const serverFunctionEndpoint = createServerFunctionEndpoint({
     origin: kabiroOrigin,
-    ...contextDependencies,
-    handle: async (request, options) => serverFunctions.default.fetch(request, options),
+    ...contextDeps,
+    handle: async (req, opts) => serverFunctions.default.fetch(req, opts),
     publicFunctionIDs: serverFunctions.publicFunctionIDs,
     functionIDs: serverFunctions.functionIDs,
   });
-
-  const clientDirectory = resolve(buildDirectory, "client");
-  const pageHint = createPageHint(clientDirectory);
-  const staticAssets = createStaticAssets(clientDirectory, async (request) => {
-    const kabiro = await buildKabiroContext(request);
-    const response = await serverFunctions.default.fetch(request, { context: { kabiro } });
-    return applyHtmlDocumentSecurityHeaders(response, kabiroOrigin, pageHint);
-  });
+  const clientDir = resolve(buildDir, "client");
+  const pageHint = createPageHint(clientDir);
+  const staticAssets = createStaticAssets(clientDir, async (req) =>
+    applyHtmlDocumentSecurityHeaders(
+      await serverFunctions.default.fetch(req, {
+        context: { kabiro: await buildKabiroContext(req) },
+      }),
+      kabiroOrigin,
+      pageHint,
+    ),
+  );
 
   return {
     externalMCP,

@@ -24,13 +24,13 @@ import {
   visibleRunSteps,
 } from "./agent-detail-helpers";
 import { AgentOrb } from "./agent-orb";
+import { EvalStatusTitle } from "./agent-studio-evals-pane";
 import {
-  EvalStatusTitle,
   STUDIO_INLINE_BTN,
   STUDIO_LIST_DIVIDER,
   STUDIO_ROW_HOVER,
   statusDotColor,
-} from "./agent-studio-evals-pane";
+} from "./agents-workspace-catalog";
 
 export function ActivityCatalogView(props: {
   projectID: string;

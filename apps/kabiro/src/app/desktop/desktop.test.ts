@@ -9,6 +9,7 @@ import type { PersonalCodingSessionSummary } from "../../coding/workspace/contra
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { createAssistantPresentation, resolveWorkerBroadcastState } from "./assistant-presentation";
+import type { createTicketCommands as CreateTicketCommands } from "./kabiro-workspace-commands";
 import {
   clearProvisionalUserMessage,
   createConversationState,
@@ -1477,6 +1478,9 @@ describe("first-conversation and promotion-retry command fixtures", () => {
       `,
   }));
 
+  const ticketCommandsExportName: keyof {
+    createTicketCommands: typeof CreateTicketCommands;
+  } = "createTicketCommands";
   const loadPromotionRetryResults = memoBrowserEval<ScenarioResults>(() => ({
     code: `
         import { mock } from "bun:test";
@@ -1486,7 +1490,11 @@ describe("first-conversation and promotion-retry command fixtures", () => {
 
         const unused = () => { throw new Error("Uncommissioned command"); };
         let active = null;
-        mock.module(${JSON.stringify(relPath("../../platform/server-functions/agents.ts"))}, () => ({ confirmEpicProposal: unused }));
+        mock.module(${JSON.stringify(relPath("../../platform/server-functions/agents.ts"))}, () => ({
+          confirmEpicProposal: unused, getAgentView: unused, requestCodingChanges: unused,
+          sendCodingPrompt: unused, startCoding: unused, stopCoding: unused,
+          answerConversationQuestion: unused, sendConversationMessage: unused, getConversation: unused, stopConversationTurn: unused,
+        }));
         mock.module(${JSON.stringify(relPath("../../platform/server-functions/planning.ts"))}, () => ({
           createTicketFollowUp: unused, getTicketDetail: unused, implementTicket: unused,
           restoreTicket: unused, saveTicketDocument: unused, saveTicketTechnicalDesign: unused, trashTicket: unused,
@@ -1497,8 +1505,9 @@ describe("first-conversation and promotion-retry command fixtures", () => {
           resumeVerification: unused,
           retryCandidateReview: unused,
           retryStagingPromotion: (args) => active.retry(args),
+          ensureChangeSource: unused, ensurePersonalSource: unused, ensureStaging: unused, ensureWorkspaceSource: unused, startTicketWorkspace: unused,
         }));
-        const { createTicketCommands } = await import(${JSON.stringify(relPath("./ticket-commands.ts"))});
+        const { ${ticketCommandsExportName} } = await import(${JSON.stringify(relPath("./kabiro-workspace-commands.ts"))});
 
         const out = {};
         for (const scenario of ${JSON.stringify(promotionRetryScenarios)}) {

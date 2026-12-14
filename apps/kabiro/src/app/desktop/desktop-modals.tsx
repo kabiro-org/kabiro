@@ -5,7 +5,7 @@ import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
-import { type createProjectSetupInteraction, ProjectSetupPanel } from "../../platform/setup/panel";
+import { ProjectSetupPanel } from "../../platform/setup/panel";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
@@ -14,8 +14,7 @@ import { PlanningSyncStatus } from "../realtime/sync-status";
 import { selectNewInboxNotifications } from "../ui/client";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { KabiroToastHost, notify } from "../ui/toast";
-
-type SyncQueries = Parameters<typeof PlanningSyncStatus>[0]["queries"];
+import { useDesktopWorkspace } from "./kabiro-view-models";
 
 const TERMINAL_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
 
@@ -68,18 +67,17 @@ export function SkipToBoard() {
   );
 }
 
-export function ProjectSetupDialog(props: {
-  setup: ReturnType<typeof createProjectSetupInteraction> | undefined;
-  open: () => boolean;
-  onClose: () => void;
-  onSettings: () => void;
-  onProject: (projectID: string) => void;
-}) {
+export function ProjectSetupDialog() {
+  const {
+    core: { projectSetup, setupVisible },
+    controllers: { workspaceActions },
+  } = useDesktopWorkspace();
+  const close = () => projectSetup?.show(false);
   return (
-    <Show when={props.setup}>
+    <Show when={projectSetup}>
       {(setup) => (
         <SettingsDialog
-          open={props.open()}
+          open={setupVisible()}
           title={
             setup().draft()?.state === "created"
               ? (setup().draft()?.name ?? t("common.projectSetup"))
@@ -91,17 +89,17 @@ export function ProjectSetupDialog(props: {
               : t("desktop.projectSetupNewSubtitle")
           }
           wide
-          onClose={props.onClose}
+          onClose={close}
         >
           <ProjectSetupPanel
             setup={setup()}
             onSettings={() => {
-              props.onClose();
-              props.onSettings();
+              close();
+              workspaceActions.openSettings();
             }}
             onProject={(projectID) => {
-              props.onClose();
-              props.onProject(projectID);
+              close();
+              workspaceActions.selectProject(projectID);
             }}
           />
         </SettingsDialog>
@@ -110,15 +108,16 @@ export function ProjectSetupDialog(props: {
   );
 }
 
-export function DesktopMenuBackdrop(props: { open: () => boolean; onClose: () => void }) {
+export function DesktopMenuBackdrop() {
+  const { windowState } = useDesktopWorkspace().core;
   return (
-    <Show when={props.open()}>
+    <Show when={windowState.activeMenu() !== "none"}>
       <button
         type="button"
         class="popover-backdrop"
         aria-label={t("desktop.closeMenu")}
         tabindex={-1}
-        onClick={() => props.onClose()}
+        onClick={windowState.closeMenus}
       />
     </Show>
   );
@@ -174,114 +173,105 @@ function showInboxNotificationToast(
   else notify.info(title, options);
 }
 
-export function DesktopNotices(props: {
-  selectedProjectID?: (() => string | undefined) | undefined;
-  pendingNavigation: () => boolean;
-  navigationFailure: () => string | undefined;
-  onRetryNavigation: () => void;
-  error: () => string;
-  onDismissError?: (() => void) | undefined;
-  syncQueries: () => SyncQueries;
-  syncError: () => string;
-  onRetrySync: () => Promise<void>;
-  needsYouItems?: (() => readonly InboxItem[]) | undefined;
-  chatOpen?: (() => boolean) | undefined;
-  chatTargetKind?: (() => "orchestrator" | "ticket" | "coding") | undefined;
-  assistantTicketID?: (() => string | undefined) | undefined;
-  onOpenInboxItem?: ((item: InboxItem) => void | Promise<void>) | undefined;
-}) {
-  createChangeEffect(
-    () => props.pendingNavigation(),
-    (pending) => {
-      if (!pending) {
-        notify.dismiss(NAV_PENDING_TOAST_ID);
-        return;
-      }
-      notify.loading(t("desktop.openingLinkedView"), {
-        id: NAV_PENDING_TOAST_ID,
-        duration: Infinity,
-        dismissible: false,
-        meta: {
-          role: "status",
-          className: "sync-notice",
-          transient: true,
-        },
-      });
-    },
-  );
+export function DesktopNotices() {
+  const {
+    trashTickets,
+    core: { signals, windowState, navigation, planning, workspaces, error, setError },
+    controllers: { urlSync, knowledge, reads },
+    derived,
+  } = useDesktopWorkspace();
 
-  createChangeEffect(
-    () => props.navigationFailure(),
-    (failure) => {
-      if (!failure) {
-        notify.dismiss(NAV_FAILURE_TOAST_ID);
-        return;
-      }
-      const message =
-        !failure || failure === unavailableLink ? t("desktop.unavailableLink") : failure;
-      notify.error(message, {
-        id: NAV_FAILURE_TOAST_ID,
-        duration: Infinity,
-        dismissible: true,
-        action: {
-          label: t("desktop.retryLink"),
-          onAction: () => props.onRetryNavigation(),
-        },
-        meta: {
-          role: "alert",
-          className: "sync-notice",
-        },
-      });
-    },
-  );
-
-  createChangeEffect(
-    () => props.error(),
-    (rawError) => {
-      const cleaned = rawError ? plainErrorMessage(rawError) : "";
-      if (!cleaned) {
-        notify.dismiss(DESKTOP_ERROR_TOAST_ID);
-        return;
-      }
-      notify.error(cleaned, {
-        id: DESKTOP_ERROR_TOAST_ID,
-        duration: 7_500,
-        dismissible: true,
-        onDismiss: () => props.onDismissError?.(),
-        meta: {
-          role: "alert",
-          className: "error-toast",
-        },
-      });
-    },
-  );
+  const syncQueries = () => {
+    const knowledgeOpen = workspaces.tabs().some((tab) => tab.view === "knowledge");
+    return [
+      planning.projects,
+      ...(signals.selectedProjectID() ? [planning.tickets] : []),
+      ...(knowledgeOpen ? [knowledge.pages] : []),
+      ...(workspaces.tabs().some((tab) => tab.view === "trash") ? [trashTickets] : []),
+      ...(knowledge.selectedPageID() && knowledgeOpen ? [knowledge.page] : []),
+    ];
+  };
+  const navigationFailure = () =>
+    urlSync.desktopNavigation.failure() ||
+    navigation?.failure() ||
+    (urlSync.missingWikiLink() ? unavailableLink : undefined);
 
   // Surface live agent changes / orchestrator input requests across all projects
   // without replaying already-present items on initial load.
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();
 
-  const emptyInboxItems: readonly InboxItem[] = [];
+  const syncPendingToast = (pending: boolean) =>
+    pending
+      ? notify.loading(t("desktop.openingLinkedView"), {
+          id: NAV_PENDING_TOAST_ID,
+          duration: Infinity,
+          dismissible: false,
+          meta: { role: "status", className: "sync-notice", transient: true },
+        })
+      : notify.dismiss(NAV_PENDING_TOAST_ID);
+
+  const syncFailureToast = (failure: string | undefined) =>
+    failure
+      ? notify.error(failure === unavailableLink ? t("desktop.unavailableLink") : failure, {
+          id: NAV_FAILURE_TOAST_ID,
+          duration: Infinity,
+          dismissible: true,
+          action: {
+            label: t("desktop.retryLink"),
+            onAction: () => urlSync.desktopNavigation.retry(),
+          },
+          meta: { role: "alert", className: "sync-notice" },
+        })
+      : notify.dismiss(NAV_FAILURE_TOAST_ID);
+
+  const syncErrorToast = (rawError: string) => {
+    const cleaned = rawError ? plainErrorMessage(rawError) : "";
+    if (!cleaned) notify.dismiss(DESKTOP_ERROR_TOAST_ID);
+    else
+      notify.error(cleaned, {
+        id: DESKTOP_ERROR_TOAST_ID,
+        duration: 7_500,
+        dismissible: true,
+        onDismiss: () => setError(""),
+        meta: { role: "alert", className: "error-toast" },
+      });
+  };
+
+  const syncInboxToasts = (items: readonly InboxItem[]) => {
+    if (!baselinePrimed) {
+      for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
+      baselinePrimed = true;
+      return;
+    }
+    const projectID = untrack(signals.selectedProjectID);
+    const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
+      chatOpen: untrack(windowState.agentOpen),
+      assistantTicketID: untrack(signals.assistantTicketID),
+      selectedProjectID: projectID,
+      chatTargetKind: untrack(() => signals.chatTarget().kind),
+    });
+    for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
+    for (const item of fresh.slice(0, 3)) {
+      showInboxNotificationToast(item, projectID, (next) =>
+        derived.openCrossProjectInboxItem(next),
+      );
+    }
+  };
 
   createChangeEffect(
-    () => props.needsYouItems?.() ?? emptyInboxItems,
-    (items) => {
-      if (!baselinePrimed) {
-        for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
-        baselinePrimed = true;
-        return;
-      }
-      const projectID = untrack(() => props.selectedProjectID?.());
-      const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
-        chatOpen: untrack(() => props.chatOpen?.() ?? false),
-        assistantTicketID: untrack(() => props.assistantTicketID?.()),
-        selectedProjectID: projectID,
-        chatTargetKind: untrack(() => props.chatTargetKind?.()),
-      });
-      for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
-      for (const item of fresh.slice(0, 3)) {
-        showInboxNotificationToast(item, projectID, props.onOpenInboxItem);
-      }
+    () =>
+      [
+        urlSync.desktopNavigation.pending(),
+        navigationFailure(),
+        error(),
+        derived.allNeedsYouItems(),
+      ] as const,
+    ([pending, failure, rawError, items], prev) => {
+      if (!prev || prev[0] !== pending) syncPendingToast(pending);
+      if (!prev || prev[1] !== failure) syncFailureToast(failure);
+      if (!prev || prev[2] !== rawError) syncErrorToast(rawError);
+      if (!prev || prev[3] !== items) syncInboxToasts(items);
     },
   );
 
@@ -294,9 +284,9 @@ export function DesktopNotices(props: {
   return (
     <>
       <PlanningSyncStatus
-        queries={props.syncQueries()}
-        readError={props.syncError()}
-        onRetry={props.onRetrySync}
+        queries={syncQueries()}
+        readError={signals.syncError()}
+        onRetry={reads.refreshServerState}
       />
       <KabiroToastHost />
     </>

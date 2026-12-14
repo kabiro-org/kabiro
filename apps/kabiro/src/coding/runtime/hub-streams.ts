@@ -39,7 +39,6 @@ type AppStream = {
   detach(): void;
   assertCurrent(): void;
 };
-type WebSocketStream = SocketStream | AppStream;
 type HTTPStream = {
   attemptID: string;
   connector: ServerWebSocket<RuntimeSocketData>;
@@ -67,7 +66,7 @@ function sendStreamClose(connector: ServerWebSocket<RuntimeSocketData>, streamID
 
 export class RuntimeStreamManager {
   readonly #channels: RuntimeChannelState;
-  readonly #browsers = new Map<string, WebSocketStream>();
+  readonly #browsers = new Map<string, SocketStream | AppStream>();
   readonly #browserStreams = new Map<ServerWebSocket<RuntimeSocketData>, string>();
   readonly #httpPending = new Map<string, HTTPStream>();
   #appStreamCount = 0;
@@ -78,15 +77,10 @@ export class RuntimeStreamManager {
 
   openBrowser(socket: ServerWebSocket<RuntimeSocketData>) {
     if (socket.data.kind !== "browser") return;
-    if (this.#channels.isIdleClaimed(socket.data.attemptID)) {
-      socket.close(1013, "Runtime is stopping");
-      return;
-    }
+    if (this.#channels.isIdleClaimed(socket.data.attemptID))
+      return socket.close(1013, "Runtime is stopping");
     const child = this.#channels.connector(socket.data.attemptID, "child");
-    if (!child) {
-      socket.close(1013, "Runtime is not ready");
-      return;
-    }
+    if (!child) return socket.close(1013, "Runtime is not ready");
     const streamID = crypto.randomUUID();
     this.#browsers.set(streamID, {
       kind: "socket",
@@ -111,9 +105,6 @@ export class RuntimeStreamManager {
     );
   }
 
-  // Isolated Browser App WebSockets share the Child websocket-* stream protocol.
-  // Initial authorization runs before opening; push revocation + live identity checks
-  // terminate streams without per-frame DB lock callbacks.
   async openBrowserApp(
     attemptID: string,
     channel: string,
@@ -255,14 +246,13 @@ export class RuntimeStreamManager {
     reason: string,
     connector?: ServerWebSocket<RuntimeSocketData>,
   ) {
-    for (const [streamID, entry] of this.#browsers) {
+    for (const [streamID, entry] of this.#browsers)
       if (
         entry.kind === "app" &&
         entry.attemptID === attemptID &&
         (!connector || entry.connector === connector)
       )
         this.#closeAppStream(streamID, reason);
-    }
   }
 
   messageBrowser(socket: ServerWebSocket<RuntimeSocketData>, raw: string | Buffer) {
@@ -333,15 +323,15 @@ export class RuntimeStreamManager {
     const { promise, resolve, reject } = Promise.withResolvers<Response>();
     const { stream: responseBody, controller } = createControlledStream<Uint8Array>(
       () => {
-        const entry = this.#httpPending.get(streamID);
-        if (entry) this.#releaseHTTP(streamID, entry);
+        const e = this.#httpPending.get(streamID);
+        if (e) this.#releaseHTTP(streamID, e);
         sendStreamClose(child, streamID);
       },
       { highWaterMark: 1 << 20, size: (chunk) => chunk?.byteLength ?? 0 },
     );
     const abort = () => {
-      const entry = this.#httpPending.get(streamID);
-      if (entry) this.#failHTTP(streamID, entry, "Runtime request was cancelled");
+      const e = this.#httpPending.get(streamID);
+      if (e) this.#failHTTP(streamID, e, "Runtime request was cancelled");
     };
     request.signal.addEventListener("abort", abort, { once: true });
     const entry: HTTPStream = {
@@ -408,7 +398,10 @@ export class RuntimeStreamManager {
       const status = message.status ?? 502;
       const response = new Response(
         entry.head || [204, 205, 304].includes(status) ? null : entry.body,
-        { status, headers: runtimeResponseHeaders(message) },
+        {
+          status,
+          headers: runtimeResponseHeaders(message),
+        },
       );
       entry.resolve(
         entry.appPath
@@ -435,9 +428,8 @@ export class RuntimeStreamManager {
       this.#channels.connector(socket.data.attemptID, socket.data.role) !== socket
     )
       return true;
-    if (message.type === "http-response") {
-      this.#resolveHTTPHeaders(streamID, entry, message);
-    } else if (message.type === "stream-data" && message.data) {
+    if (message.type === "http-response") this.#resolveHTTPHeaders(streamID, entry, message);
+    else if (message.type === "stream-data" && message.data) {
       const chunk = Buffer.from(message.data, "base64");
       if (
         !entry.streaming ||
@@ -459,9 +451,8 @@ export class RuntimeStreamManager {
         this.#releaseHTTP(streamID, entry);
         entry.controller.close();
       }
-    } else if (message.type === "stream-error") {
+    } else if (message.type === "stream-error")
       this.#failHTTP(streamID, entry, message.error ?? "Runtime request failed");
-    }
     return true;
   }
 
@@ -488,18 +479,14 @@ export class RuntimeStreamManager {
           !entry.ready ||
           (message.messageType !== 1 && message.messageType !== 2) ||
           entry.bytes + data.byteLength > 16 << 20 ||
-          // Count empty frames as well, so they cannot make an unbounded queue.
           Math.max(1, data.byteLength) > (entry.controller.desiredSize ?? 0)
         )
           throw new Error("Browser App WebSocket output exceeds its bound");
         entry.bytes += data.byteLength;
         entry.controller.enqueue({ messageType: message.messageType, data });
-      } else if (message.type === "stream-close") {
-        this.#closeAppStream(streamID);
-      } else if (message.type === "stream-error") {
-        // App/infrastructure diagnostics can contain credentials.
+      } else if (message.type === "stream-close") this.#closeAppStream(streamID);
+      else if (message.type === "stream-error")
         this.#closeAppStream(streamID, "Browser App WebSocket ended");
-      }
     } catch {
       this.#closeAppStream(streamID, "Browser App WebSocket output was not confirmed");
     }
@@ -562,14 +549,14 @@ export class RuntimeStreamManager {
   }
 
   attended(attemptID: string) {
-    for (const entry of this.#browsers.values()) if (entry.attemptID === attemptID) return true;
-    for (const entry of this.#httpPending.values()) if (entry.attemptID === attemptID) return true;
+    for (const e of this.#browsers.values()) if (e.attemptID === attemptID) return true;
+    for (const e of this.#httpPending.values()) if (e.attemptID === attemptID) return true;
     return false;
   }
 
   hasAwakeHTTP(attemptID: string) {
-    for (const entry of this.#httpPending.values())
-      if (entry.attemptID === attemptID && entry.keepsAwake) return true;
+    for (const e of this.#httpPending.values())
+      if (e.attemptID === attemptID && e.keepsAwake) return true;
     return false;
   }
 

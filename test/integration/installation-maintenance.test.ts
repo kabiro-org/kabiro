@@ -14,9 +14,9 @@ import {
   type SqlExecutor,
   seedProjectGraph,
   type TestDb,
+  waitBlockedBy,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually } from "../fixtures/kabiro-process";
 
 type Db = TestDb;
 
@@ -77,16 +77,11 @@ test(
           () => ({ allowed: true, message: "" }),
           (cause: Error) => ({ allowed: false, message: cause.message }),
         );
-        await eventually(
-          async () =>
-            (
-              await database.client<{ waiting: boolean }[]>`
-              SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                WHERE datname=current_database() AND wait_event_type='Lock'
-                  AND ${writerPID}=ANY(pg_blocking_pids(pid))) AS waiting`
-            )[0]?.waiting,
-          Boolean,
+        await waitBlockedBy(
+          database.client,
+          writerPID,
           "Maintenance did not wait for the actual concurrent admission transaction",
+          { currentDbOnly: true },
         );
         release.resolve();
         await writing;

@@ -47,20 +47,29 @@ export type InvalidationTarget =
   | postgres.ReservedSql
   | DrizzleExecutor;
 
+const ev = (
+  projectId: string,
+  scope: ReadInvalidationScope,
+  resourceId?: string,
+  audience?: string,
+): InvalidationEvent => ({
+  projectId,
+  scope,
+  ...(resourceId !== undefined ? { resourceId } : {}),
+  ...(audience !== undefined ? { audience } : {}),
+});
+
+const compact = (list: readonly (InvalidationEvent | false | "" | null | undefined)[]) =>
+  list.filter((item): item is InvalidationEvent => Boolean(item));
+
 function serializeEvent(event: InvalidationEvent): string | null {
   if ("kind" in event) {
-    if (!event.userId) return null;
-    return JSON.stringify({ kind: "auth", userId: event.userId });
+    return event.userId ? JSON.stringify({ kind: "auth", userId: event.userId }) : null;
   }
   const resourceId = event.resourceId ?? event.projectId;
   const audience = event.audience ?? "shared";
   if (!event.projectId || !resourceId || !audience) return null;
-  return JSON.stringify({
-    projectId: event.projectId,
-    scope: event.scope,
-    resourceId,
-    audience,
-  });
+  return JSON.stringify({ projectId: event.projectId, scope: event.scope, resourceId, audience });
 }
 
 function asDrizzle(target: InvalidationTarget): DrizzleExecutor {
@@ -69,18 +78,15 @@ function asDrizzle(target: InvalidationTarget): DrizzleExecutor {
 
 /**
  * Emit deduplicated, transaction-scoped `pg_notify('kabiro_read_invalidation', ...)`
- * notifications. PostgreSQL buffers NOTIFY in memory and delivers only on COMMIT
- * (discarding automatically on ROLLBACK), preserving atomic read invalidation.
+ * notifications (delivered on COMMIT, discarded on ROLLBACK).
  */
 export async function notifyInvalidation(
   target: InvalidationTarget | { readonly execute: (query: SQL) => Promise<unknown> },
   events: InvalidationEvent | readonly (InvalidationEvent | null | undefined | false)[],
 ): Promise<void> {
-  const list = Array.isArray(events) ? events : [events];
   const unique = new Set<string>();
-  for (const event of list) {
-    if (!event) continue;
-    const serialized = serializeEvent(event);
+  for (const event of Array.isArray(events) ? events : [events]) {
+    const serialized = event ? serializeEvent(event) : null;
     if (serialized) unique.add(serialized);
   }
   if (unique.size === 0) return;
@@ -91,10 +97,21 @@ export async function notifyInvalidation(
     : target.execute(query));
 }
 
-/**
- * Notify auth refresh (optional) and `inbox` invalidation for every project
- * currently accessible to `userId` (either by membership or administrator access).
- */
+async function notifyResolved<Row>(
+  target: InvalidationTarget,
+  id: string,
+  load: (db: DrizzleExecutor) => Promise<readonly Row[]>,
+  toEvents: (
+    row: Row,
+  ) => InvalidationEvent | readonly (InvalidationEvent | false | null | undefined)[],
+): Promise<void> {
+  if (!id) return;
+  const db = asDrizzle(target);
+  const [row] = await load(db);
+  if (row) await notifyInvalidation(db, toEvents(row));
+}
+
+/** Notify auth refresh (optional) and `inbox` invalidation for every project accessible to `userId`. */
 export async function notifyUserInboxInvalidation(
   target: InvalidationTarget,
   userId: string,
@@ -107,32 +124,24 @@ export async function notifyUserInboxInvalidation(
     .from(accountAccess)
     .where(eq(accountAccess.userId, userId))
     .limit(1);
-  const projectIds = access?.admin
-    ? (await db.select({ id: project.id }).from(project)).map((row) => row.id)
-    : (
-        await db
-          .select({ id: projectMembership.projectId })
-          .from(projectMembership)
-          .where(eq(projectMembership.userId, userId))
-      ).map((row) => row.id);
+  const rows = access?.admin
+    ? await db.select({ id: project.id }).from(project)
+    : await db
+        .select({ id: projectMembership.projectId })
+        .from(projectMembership)
+        .where(eq(projectMembership.userId, userId));
   const audiences = options?.includeShared ? [userId, "shared"] : [userId];
   await notifyInvalidation(db, [
     options?.includeAuth ? { kind: "auth", userId } : null,
-    ...projectIds.flatMap((projectId) =>
-      audiences.map((audience) => ({ projectId, scope: "inbox" as const, audience })),
-    ),
+    ...rows.flatMap(({ id }) => audiences.map((audience) => ev(id, "inbox", undefined, audience))),
   ]);
 }
 
-/**
- * Notify personal-coding invalidation for a personal `development_workspace`
- * (resolved by `workspaceId` or `runtime_attempt.id`).
- */
+/** Notify `personal-coding` invalidation for a personal `development_workspace` (by workspaceId or attemptId). */
 export async function notifyPersonalWorkspaceInvalidation(
   target: InvalidationTarget,
   selector: { readonly workspaceId: string } | { readonly attemptId: string },
 ): Promise<void> {
-  const db = asDrizzle(target);
   const fields = {
     projectId: developmentWorkspace.projectId,
     id: developmentWorkspace.id,
@@ -142,113 +151,102 @@ export async function notifyPersonalWorkspaceInvalidation(
     eq(developmentWorkspace.kind, "personal"),
     isNotNull(developmentWorkspace.ownerUserId),
   );
-  let row: { projectId: string; id: string; ownerUserId: string | null } | undefined;
-  if ("workspaceId" in selector) {
-    if (!selector.workspaceId) return;
-    [row] = await db
-      .select(fields)
-      .from(developmentWorkspace)
-      .where(and(eq(developmentWorkspace.id, selector.workspaceId), personal))
-      .limit(1);
-  } else {
-    if (!selector.attemptId) return;
-    [row] = await db
-      .select(fields)
-      .from(runtimeAttempt)
-      .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-      .where(and(eq(runtimeAttempt.id, selector.attemptId), personal))
-      .limit(1);
-  }
-  if (!row?.ownerUserId) return;
-  await notifyInvalidation(db, {
-    projectId: row.projectId,
-    scope: "personal-coding",
-    resourceId: row.id,
-    audience: row.ownerUserId,
-  });
+  const id = "workspaceId" in selector ? selector.workspaceId : selector.attemptId;
+  await notifyResolved(
+    target,
+    id,
+    (db) =>
+      "workspaceId" in selector
+        ? db
+            .select(fields)
+            .from(developmentWorkspace)
+            .where(and(eq(developmentWorkspace.id, id), personal))
+            .limit(1)
+        : db
+            .select(fields)
+            .from(runtimeAttempt)
+            .innerJoin(
+              developmentWorkspace,
+              eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
+            )
+            .where(and(eq(runtimeAttempt.id, id), personal))
+            .limit(1),
+    (row) =>
+      row.ownerUserId ? [ev(row.projectId, "personal-coding", row.id, row.ownerUserId)] : [],
+  );
 }
 
-/**
- * Resolve `project_id` and `ticket_id` from `kabiro.change` and emit standard
- * change lifecycle invalidations (`inbox`, `lifecycle`, `review`, `ticket`,
- * and optionally `releases`).
- */
+/** Resolve `project_id` and `ticket_id` from `kabiro.change` and emit change lifecycle invalidations. */
 export async function notifyChangeById(
   target: InvalidationTarget,
   changeId: string,
   options?: { readonly releases?: boolean; readonly audience?: string },
 ): Promise<void> {
-  if (!changeId) return;
-  const db = asDrizzle(target);
-  const [row] = await db
-    .select({ projectId: change.projectId, ticketId: change.ticketId })
-    .from(change)
-    .where(eq(change.id, changeId))
-    .limit(1);
-  if (!row) return;
-  await notifyInvalidation(
-    db,
-    changeInvalidationEvents({
-      projectId: row.projectId,
-      changeId,
-      ticketId: row.ticketId,
-      ...options,
-    }),
+  await notifyResolved(
+    target,
+    changeId,
+    (db) =>
+      db
+        .select({ projectId: change.projectId, ticketId: change.ticketId })
+        .from(change)
+        .where(eq(change.id, changeId))
+        .limit(1),
+    (row) =>
+      changeInvalidationEvents({
+        projectId: row.projectId,
+        changeId,
+        ticketId: row.ticketId,
+        ...options,
+      }),
   );
 }
 
-/**
- * Resolve `project_id`, `ticket_id`, `change_id`, and `workspace_id` from a
- * `runtime_attempt` row and emit `inbox`, `lifecycle`, optional `ticket`,
- * optional `review`, and optional `personal-coding`.
- */
+/** Resolve a `runtime_attempt` row and emit change/lifecycle/personal-coding invalidations. */
 export async function notifyRuntimeAttemptById(
   target: InvalidationTarget,
   attemptId: string,
 ): Promise<void> {
-  if (!attemptId) return;
-  const db = asDrizzle(target);
-  const [row] = await db
-    .select({
-      projectId: runtimeAttempt.projectId,
-      changeId: runtimeAttempt.changeId,
-      changeProjectId: change.projectId,
-      ticketId: change.ticketId,
-      workspaceId: developmentWorkspace.id,
-      workspaceProjectId: developmentWorkspace.projectId,
-      workspaceOwnerId: developmentWorkspace.ownerUserId,
-    })
-    .from(runtimeAttempt)
-    .leftJoin(change, eq(change.id, runtimeAttempt.changeId))
-    .leftJoin(
-      developmentWorkspace,
-      and(
-        eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
-        eq(developmentWorkspace.kind, "personal"),
-        isNotNull(developmentWorkspace.ownerUserId),
-      ),
-    )
-    .where(eq(runtimeAttempt.id, attemptId))
-    .limit(1);
-  if (!row) return;
-  const projectId = row.changeProjectId ?? row.projectId;
-  await notifyInvalidation(db, [
-    ...(row.changeId
-      ? changeInvalidationEvents({ projectId, changeId: row.changeId, ticketId: row.ticketId })
-      : [
-          { projectId, scope: "inbox" as const },
-          { projectId, scope: "lifecycle" as const },
-        ]),
-    row.workspaceId && row.workspaceProjectId && row.workspaceOwnerId
-      ? {
-          projectId: row.workspaceProjectId,
-          scope: "personal-coding" as const,
-          resourceId: row.workspaceId,
-          audience: row.workspaceOwnerId,
-        }
-      : null,
-  ]);
+  await notifyResolved(
+    target,
+    attemptId,
+    (db) =>
+      db
+        .select({
+          projectId: runtimeAttempt.projectId,
+          changeId: runtimeAttempt.changeId,
+          changeProjectId: change.projectId,
+          ticketId: change.ticketId,
+          workspaceId: developmentWorkspace.id,
+          workspaceProjectId: developmentWorkspace.projectId,
+          workspaceOwnerId: developmentWorkspace.ownerUserId,
+        })
+        .from(runtimeAttempt)
+        .leftJoin(change, eq(change.id, runtimeAttempt.changeId))
+        .leftJoin(
+          developmentWorkspace,
+          and(
+            eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
+            eq(developmentWorkspace.kind, "personal"),
+            isNotNull(developmentWorkspace.ownerUserId),
+          ),
+        )
+        .where(eq(runtimeAttempt.id, attemptId))
+        .limit(1),
+    (row) => {
+      const projectId = row.changeProjectId ?? row.projectId;
+      return [
+        ...(row.changeId
+          ? changeInvalidationEvents({ projectId, changeId: row.changeId, ticketId: row.ticketId })
+          : [ev(projectId, "inbox"), ev(projectId, "lifecycle")]),
+        row.workspaceId && row.workspaceProjectId && row.workspaceOwnerId
+          ? ev(row.workspaceProjectId, "personal-coding", row.workspaceId, row.workspaceOwnerId)
+          : null,
+      ];
+    },
+  );
 }
+
+const MEMBERSHIP_SCOPES = ["inbox", "agents", "system", "releases", "inputs", "sources"] as const;
 
 export function membershipInvalidationEvents(
   projectId: string,
@@ -256,13 +254,8 @@ export function membershipInvalidationEvents(
 ): InvalidationEvent[] {
   return [
     { kind: "auth", userId },
-    { projectId: SYSTEM_PROJECT_ID, scope: "projects", resourceId: projectId, audience: userId },
-    { projectId, scope: "inbox" },
-    { projectId, scope: "agents" },
-    { projectId, scope: "system" },
-    { projectId, scope: "releases" },
-    { projectId, scope: "inputs" },
-    { projectId, scope: "sources" },
+    ev(SYSTEM_PROJECT_ID, "projects", projectId, userId),
+    ...MEMBERSHIP_SCOPES.map((scope) => ev(projectId, scope)),
   ];
 }
 
@@ -271,10 +264,10 @@ export function projectCreatedInvalidationEvents(
   createdBy: string,
 ): InvalidationEvent[] {
   return [
-    { projectId, scope: "inbox" },
-    { projectId, scope: "lifecycle" },
-    { projectId, scope: "projects" },
-    { projectId: SYSTEM_PROJECT_ID, scope: "projects", resourceId: projectId, audience: createdBy },
+    ev(projectId, "inbox"),
+    ev(projectId, "lifecycle"),
+    ev(projectId, "projects"),
+    ev(SYSTEM_PROJECT_ID, "projects", projectId, createdBy),
   ];
 }
 
@@ -286,22 +279,12 @@ export function ticketInvalidationEvents(input: {
   readonly conversation?: boolean;
 }): InvalidationEvent[] {
   const audience = input.audience ?? "shared";
-  const events: InvalidationEvent[] = [
-    { projectId: input.projectId, scope: "inbox", audience },
-    { projectId: input.projectId, scope: "ticket", resourceId: input.ticketId, audience },
-  ];
-  if (input.planning) {
-    events.push({ projectId: input.projectId, scope: "planning" });
-  }
-  if (input.conversation) {
-    events.push({
-      projectId: input.projectId,
-      scope: "conversation",
-      resourceId: input.ticketId,
-      audience,
-    });
-  }
-  return events;
+  return compact([
+    ev(input.projectId, "inbox", undefined, audience),
+    ev(input.projectId, "ticket", input.ticketId, audience),
+    input.planning && ev(input.projectId, "planning"),
+    input.conversation && ev(input.projectId, "conversation", input.ticketId, audience),
+  ]);
 }
 
 export function changeInvalidationEvents(input: {
@@ -313,25 +296,13 @@ export function changeInvalidationEvents(input: {
   readonly lifecycle?: boolean;
 }): InvalidationEvent[] {
   const audience = input.audience ?? "shared";
-  const events: InvalidationEvent[] = [
-    { projectId: input.projectId, scope: "inbox", audience },
-    { projectId: input.projectId, scope: "review", resourceId: input.changeId, audience },
-  ];
-  if (input.ticketId) {
-    events.push({
-      projectId: input.projectId,
-      scope: "ticket",
-      resourceId: input.ticketId,
-      audience,
-    });
-  }
-  if (input.lifecycle !== false) {
-    events.push({ projectId: input.projectId, scope: "lifecycle" });
-  }
-  if (input.releases) {
-    events.push({ projectId: input.projectId, scope: "releases" });
-  }
-  return events;
+  return compact([
+    ev(input.projectId, "inbox", undefined, audience),
+    ev(input.projectId, "review", input.changeId, audience),
+    input.ticketId && ev(input.projectId, "ticket", input.ticketId, audience),
+    input.lifecycle !== false && ev(input.projectId, "lifecycle"),
+    input.releases && ev(input.projectId, "releases"),
+  ]);
 }
 
 export function conversationInvalidationEvents(input: {
@@ -341,35 +312,13 @@ export function conversationInvalidationEvents(input: {
   readonly audience: string;
   readonly lifecycle?: boolean;
 }): InvalidationEvent[] {
-  const events: InvalidationEvent[] = [
-    { projectId: input.projectId, scope: "inbox", audience: input.audience },
-    {
-      projectId: input.projectId,
-      scope: "conversation",
-      resourceId: input.ticketId ?? input.projectId,
-      audience: input.audience,
-    },
-  ];
-  if (input.ticketId) {
-    events.push({
-      projectId: input.projectId,
-      scope: "ticket",
-      resourceId: input.ticketId,
-      audience: input.audience,
-    });
-  }
-  if (input.changeId) {
-    events.push({
-      projectId: input.projectId,
-      scope: "review",
-      resourceId: input.changeId,
-      audience: input.audience,
-    });
-  }
-  if (input.lifecycle) {
-    events.push({ projectId: input.projectId, scope: "lifecycle" });
-  }
-  return events;
+  return compact([
+    ev(input.projectId, "inbox", undefined, input.audience),
+    ev(input.projectId, "conversation", input.ticketId ?? input.projectId, input.audience),
+    input.ticketId && ev(input.projectId, "ticket", input.ticketId, input.audience),
+    input.changeId && ev(input.projectId, "review", input.changeId, input.audience),
+    input.lifecycle && ev(input.projectId, "lifecycle"),
+  ]);
 }
 
 export function mcpSourceInvalidationEvents(input: {
@@ -378,31 +327,14 @@ export function mcpSourceInvalidationEvents(input: {
   readonly ownerId?: string | null;
   readonly grantedProjectIds?: Iterable<string>;
 }): InvalidationEvent[] {
-  if (input.scope === "system") {
-    return [{ projectId: SYSTEM_PROJECT_ID, scope: "sources", resourceId: SYSTEM_PROJECT_ID }];
-  }
-  if (input.scope === "project") {
-    return input.projectId ? [{ projectId: input.projectId, scope: "sources" }] : [];
-  }
+  if (input.scope === "system") return [ev(SYSTEM_PROJECT_ID, "sources", SYSTEM_PROJECT_ID)];
+  if (input.scope === "project") return input.projectId ? [ev(input.projectId, "sources")] : [];
   if (!input.ownerId) return [];
-  const events: InvalidationEvent[] = [
-    {
-      projectId: SYSTEM_PROJECT_ID,
-      scope: "sources",
-      resourceId: SYSTEM_PROJECT_ID,
-      audience: input.ownerId,
-    },
+  const grants = input.grantedProjectIds ? [...input.grantedProjectIds].filter(Boolean) : [];
+  return [
+    ev(SYSTEM_PROJECT_ID, "sources", SYSTEM_PROJECT_ID, input.ownerId),
+    ...grants.flatMap((id) => [ev(id, "sources"), ev(id, "inputs")]),
   ];
-  if (input.grantedProjectIds) {
-    for (const grantProjectId of input.grantedProjectIds) {
-      if (!grantProjectId) continue;
-      events.push(
-        { projectId: grantProjectId, scope: "sources" },
-        { projectId: grantProjectId, scope: "inputs" },
-      );
-    }
-  }
-  return events;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -419,19 +351,13 @@ function agentTurnAudience(input: {
 }): string | null {
   if (!input.ticketId) return input.createdBy ?? null;
   const authority = asRecord(input.authority);
-  const turnInput = asRecord(input.input);
-  const visibility = authority?.["visibility"];
-  const mode = authority?.["mode"];
-  const intent = turnInput?.["intent"];
-  if (
-    visibility === "developer" ||
-    mode === "build" ||
+  const intent = asRecord(input.input)?.["intent"];
+  return authority?.["visibility"] === "developer" ||
+    authority?.["mode"] === "build" ||
     intent === "technical-planning" ||
     intent === "full-planning"
-  ) {
-    return "developer";
-  }
-  return "shared";
+    ? "developer"
+    : "shared";
 }
 
 export function agentTurnInvalidationEvents(row: {

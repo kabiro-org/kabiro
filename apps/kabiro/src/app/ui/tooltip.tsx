@@ -22,7 +22,6 @@ const tooltipTargetFrom = (node: EventTarget | null): HTMLElement | null => {
   const match = node instanceof Element ? node.closest<HTMLElement>("[data-tip]") : null;
   return match?.getAttribute("data-tip")?.trim() ? match : null;
 };
-
 const anchorModeOf = (el: HTMLElement): TooltipAnchorMode =>
   el.getAttribute("data-tip-anchor") === "pointer" ? "pointer" : "edge";
 
@@ -57,7 +56,6 @@ export function SmartTooltipHost() {
     describedEl = el;
     updateDescribedBy(el, tooltipId, true);
   };
-
   const placeFor = (
     el: HTMLElement,
     size: { width: number; height: number },
@@ -69,9 +67,11 @@ export function SmartTooltipHost() {
       { width: window.innerWidth, height: window.innerHeight },
       8,
       8,
-      { anchorMode: anchorModeOf(el), pointerY: activePointerY },
+      {
+        anchorMode: anchorModeOf(el),
+        pointerY: activePointerY,
+      },
     );
-
   const clearPending = () => {
     clearTimeout(pendingTimer);
     pendingTimer = pendingPointerY = undefined;
@@ -87,10 +87,7 @@ export function SmartTooltipHost() {
     clearExit();
     activePointerY = undefined;
     setDescribedBy(null);
-    warmup = {
-      active: false,
-      lastHiddenAt: warmup.active && recordWarmup ? Date.now() : 0,
-    };
+    warmup = { active: false, lastHiddenAt: warmup.active && recordWarmup ? Date.now() : 0 };
     if (active()) setActive(null);
   };
 
@@ -107,10 +104,7 @@ export function SmartTooltipHost() {
     clearExit();
     const text = element.isConnected ? element.getAttribute("data-tip")?.trim() : "";
     const anchor = text ? element.getBoundingClientRect() : undefined;
-    if (!text || !anchor || (anchor.width === 0 && anchor.height === 0)) {
-      hide(false);
-      return;
-    }
+    if (!text || !anchor || (anchor.width === 0 && anchor.height === 0)) return hide(false);
     const shortcuts = (element.getAttribute("data-tip-kbd") ?? "")
       .split(",")
       .map((part) => part.trim())
@@ -150,15 +144,11 @@ export function SmartTooltipHost() {
     clearPending();
     const speed = element.getAttribute("data-tip-speed") === "quick" ? "quick" : "normal";
     const delay = resolveTooltipDelay(warmup, speed, Date.now());
-    if (delay === 0) {
-      showFor(element, true, pointerY);
-      return;
-    }
+    if (delay === 0) return showFor(element, true, pointerY);
     pendingTarget = element;
     pendingPointerY = pointerY;
     pendingTimer = setTimeout(() => {
-      const target = pendingTarget;
-      const savedY = pendingPointerY;
+      const [target, savedY] = [pendingTarget, pendingPointerY];
       clearPending();
       if (target) showFor(target, false, savedY);
     }, delay);
@@ -168,7 +158,6 @@ export function SmartTooltipHost() {
     const controller = new AbortController();
     const capture = { capture: true, signal: controller.signal };
     const dismiss = () => hide(false);
-
     const on = <K extends keyof DocumentEventMap>(
       type: K,
       handler: (event: DocumentEventMap[K]) => void,
@@ -193,17 +182,15 @@ export function SmartTooltipHost() {
         width: tooltipEl.offsetWidth,
         height: tooltipEl.offsetHeight,
       });
-      if (measured.left !== cur.left || measured.top !== cur.top || measured.side !== cur.side) {
+      if (measured.left !== cur.left || measured.top !== cur.top || measured.side !== cur.side)
         setActive((prev) => (prev?.element === cur.element ? { ...prev, ...measured } : prev));
-      }
     });
     on("pointerout", (event) => {
       if (event.pointerType === "touch") return;
       const cur = active()?.element ?? pendingTarget;
       if (!cur) return;
-      const related = event.relatedTarget;
-      if (related instanceof Node && cur.contains(related)) return;
-      const next = tooltipTargetFrom(related);
+      if (event.relatedTarget instanceof Node && cur.contains(event.relatedTarget)) return;
+      const next = tooltipTargetFrom(event.relatedTarget);
       if (next) scheduleShow(next, event.clientY);
       else scheduleHide(true);
     });
@@ -227,18 +214,9 @@ export function SmartTooltipHost() {
       "scroll",
       (event) => {
         const cur = active();
-        if (!cur) {
-          if (pendingTarget) hide(false);
-          return;
-        }
-        const scrollTarget = event.target;
-        if (
-          scrollTarget instanceof Node &&
-          scrollTarget !== document &&
-          !scrollTarget.contains(cur.element)
-        ) {
-          return;
-        }
+        if (!cur) return void (pendingTarget && hide(false));
+        const t = event.target;
+        if (t instanceof Node && t !== document && !t.contains(cur.element)) return;
         const rect = cur.element.getBoundingClientRect();
         if (Math.abs(rect.top - shownTop) >= 4 || Math.abs(rect.left - shownLeft) >= 4) hide(false);
       },

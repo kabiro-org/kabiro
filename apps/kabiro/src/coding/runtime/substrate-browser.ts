@@ -1,9 +1,8 @@
 import { createHmac } from "node:crypto";
-import { and, eq, isNotNull, sql as query } from "drizzle-orm";
-import type { z } from "zod";
+import { and, eq, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import { type BuildBrowserNativeState, browserSession, runtimeAttempt } from "#db/schema";
+import { type BuildBrowserNativeState, browserSession } from "#db/schema";
 import { nextOomStepUp } from "#domain/usage";
 import {
   connectSubstrateBrowser,
@@ -37,7 +36,7 @@ import {
   initialNativeActorState,
   loadAttemptApps,
   maxComputeSize,
-  parentInput,
+  type ParentBindingIntent,
   renderBrowserTemplate,
   resolveBrowserComputeSize,
   type StartBrowserActor,
@@ -50,7 +49,7 @@ export type { BrowserExecutionAuthority, BrowserExecutionScope };
 
 type NativeMeta = { metadata?: { uid?: string; version?: string }; status?: { state?: string } };
 type SavedIntent = {
-  parent: z.infer<typeof parentInput>;
+  parent: ParentBindingIntent;
   parentActorUID: string;
   installation: BrowserInstallation;
   apps: BrowserAppSpec[];
@@ -239,21 +238,20 @@ export function createSubstrateBrowsers(
   }
 
   async function readSavedNative(scope: BrowserExecutionScope) {
-    const [s] = await database.db
-      .select({
-        id: browserSession.id,
-        turnId: browserSession.turnId,
-        changeId: browserSession.changeId,
-        generation: browserSession.generation,
-        agentSessionId: browserSession.agentSessionId,
-        ownerId: browserSession.ownerId,
-        native: browserSession.native,
-      })
-      .from(browserSession)
-      .where(
-        and(eq(browserSession.id, scope.id), eq(browserSession.runtimeAttemptId, scope.attemptID)),
-      )
-      .limit(1);
+    const [s] = await database.client<
+      {
+        id: string;
+        turnId: string;
+        changeId: string | null;
+        generation: number;
+        agentSessionId: string;
+        ownerId: string;
+        native: BuildBrowserNativeState | null;
+      }[]
+    >`
+      SELECT id, turn_id AS "turnId", change_id AS "changeId", generation,
+        agent_session_id AS "agentSessionId", owner_id AS "ownerId", native
+      FROM kabiro.browser_session WHERE id=${scope.id} AND runtime_attempt_id=${scope.attemptID} LIMIT 1`;
     if (!s?.native) return undefined;
     if (
       !sameBrowserScope(scope, {
@@ -281,20 +279,22 @@ export function createSubstrateBrowsers(
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       // Lock runtime_attempt before browser_session to match global runtime_attempt -> browser_session lock order.
-      const [a] = await db
-        .select({
-          generation: runtimeAttempt.generation,
-          state: runtimeAttempt.state,
-          atespace: runtimeAttempt.atespace,
-          uid: runtimeAttempt.actorUid,
-          deletedAt: runtimeAttempt.deletedAt,
-          workspaceId: runtimeAttempt.workspaceId,
-          projectID: runtimeAttempt.projectId,
-          intent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
-        })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.id, scope.attemptID))
-        .for("share");
+      const [a] = await sql<
+        {
+          generation: number;
+          state: string;
+          atespace: string | null;
+          uid: string | null;
+          deletedAt: Date | null;
+          workspaceId: string | null;
+          projectID: string;
+          intent: ParentBindingIntent | null;
+        }[]
+      >`
+        SELECT generation::int AS generation, state, atespace, actor_uid AS uid, deleted_at AS "deletedAt",
+          workspace_id AS "workspaceId", project_id AS "projectID",
+          NULLIF(meta->'bindingIntent','null'::jsonb) AS intent
+        FROM kabiro.runtime_attempt WHERE id=${scope.attemptID} FOR SHARE`;
       const [session] = await db
         .select({ state: browserSession.state, native: browserSession.native })
         .from(browserSession)
@@ -320,7 +320,7 @@ export function createSubstrateBrowsers(
         !a.workspaceId
       )
         throw new Error("Native Browser requires its confirmed Workspace Actor");
-      const apps = await loadAttemptApps(db, {
+      const apps = await loadAttemptApps(sql, {
         id: scope.attemptID,
         workspaceId: a.workspaceId,
         generation: a.generation,
@@ -328,23 +328,17 @@ export function createSubstrateBrowsers(
       if (!apps) throw new Error("Native Browser requires its confirmed Workspace Actor");
       if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
         throw new Error("Native Browser requires the current declared App channels");
-      const priorSessions = await db
-        .select({ native: browserSession.native })
-        .from(browserSession)
-        .where(
-          and(
-            eq(browserSession.runtimeAttemptId, scope.attemptID),
-            isNotNull(browserSession.native),
-          ),
-        );
+      const priorSessions = await sql<{ native: BuildBrowserNativeState }[]>`
+        SELECT native FROM kabiro.browser_session WHERE runtime_attempt_id=${scope.attemptID} AND native IS NOT NULL`;
       const maxOom = maxComputeSize(
         priorSessions.map(({ native: n }) =>
-          n?.oomCrashed && n.resumeConfirmedAt && n.memoryMiB && n.cpuMilli
+          n.oomCrashed && n.resumeConfirmedAt && n.memoryMiB && n.cpuMilli
             ? { cpuMilli: n.cpuMilli, memoryMiB: n.memoryMiB }
             : null,
         ),
       );
-      const frozen = parentInput.parse(a.intent);
+      if (!a.intent?.actorSelector)
+        throw new Error("Native Browser requires its confirmed Parent binding");
       const selected = browserInstallation.parse(options.browser ?? configuredSubstrateBrowser());
       const allocated = await resolveBrowserComputeSize(
         sql,
@@ -356,7 +350,7 @@ export function createSubstrateBrowsers(
       const rendered = renderBrowserTemplate({
         atespace: a.atespace,
         image: selected.image,
-        workerSelector: frozen.actorSelector,
+        workerSelector: a.intent.actorSelector,
         resources: allocated,
         scope,
         token: token(scope.id),
@@ -366,7 +360,13 @@ export function createSubstrateBrowsers(
       created = {
         ...initialNativeActorState(a.atespace, rendered.metadata.name, allocated, reserved),
         resumeConfirmedAt: null,
-        intent: { version: 1, parent: frozen, parentActorUID: a.uid, installation: selected, apps },
+        intent: {
+          version: 1,
+          parent: a.intent,
+          parentActorUID: a.uid,
+          installation: selected,
+          apps,
+        },
       };
       await db
         .update(browserSession)

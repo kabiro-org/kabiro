@@ -21,18 +21,18 @@ export function createAgentCandidates(
   const turns = createAgentTurnStore(database);
   const commitTransport = createAgentCommitTransport(database, hub);
 
-  function waitingSessionForTurn(
+  const waitingSessionForTurn = (
     db: ReturnType<typeof drizzleTransaction>,
     target: { id: string; changeID: string; attemptID: string },
     requireCurrentChange = false,
-  ) {
-    return and(
+  ) =>
+    and(
       eq(change.id, target.changeID),
       eq(change.sessionState, "waiting"),
       eq(change.sessionActiveTurnId, target.id),
       eq(change.sessionRuntimeAttemptId, target.attemptID),
       eq(change.sessionStopPending, false),
-      ...(requireCurrentChange ? [eq(change.runtimeAttemptId, target.attemptID)] : []),
+      requireCurrentChange ? eq(change.runtimeAttemptId, target.attemptID) : undefined,
       exists(
         db
           .select({ id: agentTurn.id })
@@ -47,31 +47,6 @@ export function createAgentCandidates(
           ),
       ),
     );
-  }
-
-  async function assertCommitAuthority(sql: DatabaseTransaction, turnID: string) {
-    const allowed = await sql<
-      Array<{ conversationID: string | null }>
-    >`SELECT turn.conversation_id AS "conversationID"
-      FROM kabiro.agent_turn turn JOIN kabiro.change change ON change.id = turn.change_id
-      JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-        AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
-      WHERE turn.id = ${turnID} AND change.state IN ('starting', 'active')
-        AND ticket.trashed_at IS NULL
-        AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
-          WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)
-      FOR UPDATE OF change, ticket`;
-    if (!allowed[0]) throw new CommandError("conflict", "Build approval changed before committing");
-    if (allowed[0].conversationID) {
-      const modes = await drizzleTransaction(sql)
-        .select({ mode: ticketConversation.mode })
-        .from(ticketConversation)
-        .where(eq(ticketConversation.id, allowed[0].conversationID))
-        .for("update");
-      if (modes[0]?.mode !== "build")
-        throw new CommandError("conflict", "Build mode changed before committing");
-    }
-  }
 
   async function performCommit(turnID: string) {
     if (isClosed()) return;
@@ -130,33 +105,23 @@ export function createAgentCandidates(
         password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
       });
       if (pushed.remoteSHA !== commitSHA) throw new Error("Remote commit was not confirmed");
-      await turns.observeCommit(row.id, async (transaction, current) => {
-        const db = drizzleTransaction(transaction);
+      await turns.observeCommit(row.id, async (tx, current) => {
+        const db = drizzleTransaction(tx);
         await db
           .update(agentTurn)
           .set({
-            meta: query`${agentTurn.meta} || jsonb_build_object(
-              'committedSha', ${commitSHA}::text,
-              'parentSha', ${expectedParentSHA}::text,
-              'committedAt', now()::text
-            )`,
+            meta: query`${agentTurn.meta} || jsonb_build_object('committedSha', ${commitSHA}::text, 'parentSha', ${expectedParentSHA}::text, 'committedAt', now()::text)`,
           })
           .where(eq(agentTurn.id, row.id));
         if (!current) return;
-        const committed = await db
+        const [committed] = await db
           .update(change)
           .set({
             headSha: commitSHA,
             failure: null,
             ...(mergeParentSha ? { integrationBaseSha: mergeParentSha } : {}),
             sessionState: "committed",
-            meta: query`${change.meta} || jsonb_build_object(
-              'committedAt', now()::text,
-              'commitSource', 'agent',
-              'integrationConflictBaseSha', NULL::text,
-              'sessionActiveInboxId', NULL::text,
-              'sessionLastError', NULL::text
-            )`,
+            meta: query`${change.meta} || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent', 'integrationConflictBaseSha', NULL::text, 'sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text)`,
             sessionUpdatedAt: query`now()`,
           })
           .where(
@@ -167,7 +132,7 @@ export function createAgentCandidates(
             ),
           )
           .returning({ id: change.id });
-        if (committed.length > 0) await notifyChangeById(transaction, row.changeID);
+        if (committed) await notifyChangeById(tx, row.changeID);
       });
     } catch (cause) {
       const emptyCheckout =
@@ -176,34 +141,31 @@ export function createAgentCandidates(
         cause.message === "workspace has no changes to commit";
       if (emptyCheckout) {
         const diagnostic = noChangesToSubmit + (row.headSHA ? earlierSubmissionUnchanged : "");
-        await turns.observeCommit(row.id, async (transaction) => {
-          const db = drizzleTransaction(transaction);
+        await turns.observeCommit(row.id, async (tx) => {
+          const db = drizzleTransaction(tx);
           await db
             .update(agentTurn)
             .set({
               meta: query`${agentTurn.meta} || jsonb_build_object('emptyCommitSummary', ${diagnostic}::text)`,
             })
             .where(eq(agentTurn.id, row.id));
-          const waited = await db
+          const [waited] = await db
             .update(change)
             .set({
               sessionState: "waiting",
-              meta: query`${change.meta} || jsonb_build_object(
-                'sessionLastError', ${diagnostic}::text,
-                'sessionActiveInboxId', NULL::text
-              )`,
+              meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${diagnostic}::text, 'sessionActiveInboxId', NULL::text)`,
               sessionUpdatedAt: query`now()`,
             })
             .where(waitingSessionForTurn(db, target))
             .returning({ id: change.id });
-          if (waited.length > 0) await notifyChangeById(transaction, row.changeID);
+          if (waited) await notifyChangeById(tx, row.changeID);
         });
         return;
       }
       const detail = bounded(readableError(cause), 2_000);
-      await turns.observeCommit(row.id, async (transaction) => {
-        const db = drizzleTransaction(transaction);
-        const failed = await db
+      await turns.observeCommit(row.id, async (tx) => {
+        const db = drizzleTransaction(tx);
+        const [failed] = await db
           .update(change)
           .set({
             failure: detail,
@@ -213,24 +175,45 @@ export function createAgentCandidates(
           })
           .where(waitingSessionForTurn(db, target, true))
           .returning({ id: change.id });
-        if (failed.length > 0) await notifyChangeById(transaction, row.changeID);
+        if (failed) await notifyChangeById(tx, row.changeID);
       });
     }
   }
 
-  async function commitTurn(turnID: string) {
-    if (isClosed()) return;
-    const existing = committing.get(turnID);
-    if (existing) return existing;
-    const work = performCommit(turnID).finally(() => {
-      if (committing.get(turnID) === work) committing.delete(turnID);
-    });
-    committing.set(turnID, work);
-    await work;
-  }
-
   return {
-    assertCommitAuthority,
-    commitTurn,
+    async assertCommitAuthority(sql: DatabaseTransaction, turnID: string) {
+      const [allowed] = await sql<Array<{ conversationID: string | null }>>`
+        SELECT turn.conversation_id AS "conversationID"
+        FROM kabiro.agent_turn turn JOIN kabiro.change change ON change.id = turn.change_id
+        JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
+          AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
+        WHERE turn.id = ${turnID} AND change.state IN ('starting', 'active')
+          AND ticket.trashed_at IS NULL
+          AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
+            WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)
+        FOR UPDATE OF change, ticket`;
+      if (!allowed) throw new CommandError("conflict", "Build approval changed before committing");
+      if (allowed.conversationID) {
+        const [conv] = await drizzleTransaction(sql)
+          .select({ mode: ticketConversation.mode })
+          .from(ticketConversation)
+          .where(eq(ticketConversation.id, allowed.conversationID))
+          .for("update");
+        if (conv?.mode !== "build") {
+          throw new CommandError("conflict", "Build mode changed before committing");
+        }
+      }
+    },
+
+    async commitTurn(turnID: string) {
+      if (isClosed()) return;
+      const existing = committing.get(turnID);
+      if (existing) return existing;
+      const work = performCommit(turnID).finally(() => {
+        if (committing.get(turnID) === work) committing.delete(turnID);
+      });
+      committing.set(turnID, work);
+      await work;
+    },
   };
 }

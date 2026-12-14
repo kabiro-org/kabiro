@@ -14,14 +14,8 @@ import {
   editorPopoverPosition,
 } from "./document-model";
 
-export function isLinkShortcut(event: KeyboardEvent): boolean {
-  return (
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    !event.shiftKey &&
-    event.key.toLowerCase() === "k"
-  );
-}
+export const isLinkShortcut = (e: KeyboardEvent): boolean =>
+  (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
 
 const SLASH_BLOCK_ICONS: Readonly<Record<string, IconName>> = {
   acceptance: "check-square",
@@ -39,7 +33,6 @@ const SLASH_BLOCK_ICONS: Readonly<Record<string, IconName>> = {
   file: "file",
   voice: "mic",
 };
-
 const SLASH_BLOCK_LABELS: Readonly<Record<string, string>> = {
   paragraph: "T",
   "heading-1": "H1",
@@ -47,50 +40,33 @@ const SLASH_BLOCK_LABELS: Readonly<Record<string, string>> = {
   heading: "H2",
   "heading-3": "H3",
 };
+const SLASH_SECTION_KEYS: Readonly<Record<string, TranslationKey>> = {
+  ticket: "tickets.editorSlashGroupTicket",
+  basic: "tickets.editorSlashGroupBasic",
+  structure: "tickets.editorSlashGroupStructure",
+  document: "tickets.editorSlashGroupStructure",
+};
 
 function SlashBlockGlyph(props: { id: string }) {
-  const iconName = () => SLASH_BLOCK_ICONS[props.id];
-  const textLabel = () => SLASH_BLOCK_LABELS[props.id];
   return (
     <Show
-      when={iconName()}
+      when={SLASH_BLOCK_ICONS[props.id]}
       fallback={
-        <Show
-          when={textLabel()}
-          fallback={
-            <span class="font-mono text-[11px]" aria-hidden="true">
-              /
-            </span>
+        <span
+          class={
+            SLASH_BLOCK_LABELS[props.id]
+              ? "font-sans text-[11px] font-bold leading-none tracking-tight"
+              : "font-mono text-[11px]"
           }
+          aria-hidden="true"
         >
-          {(label) => (
-            <span
-              class="font-sans text-[11px] font-bold leading-none tracking-tight"
-              aria-hidden="true"
-            >
-              {label()}
-            </span>
-          )}
-        </Show>
+          {SLASH_BLOCK_LABELS[props.id] ?? "/"}
+        </span>
       }
     >
       {(name) => <Icon name={name()} />}
     </Show>
   );
-}
-
-function slashSectionTitle(section: string | undefined): string | undefined {
-  switch (section) {
-    case "ticket":
-      return t("tickets.editorSlashGroupTicket");
-    case "basic":
-      return t("tickets.editorSlashGroupBasic");
-    case "structure":
-    case "document":
-      return t("tickets.editorSlashGroupStructure");
-    default:
-      return undefined;
-  }
 }
 
 function DocumentLinkEditor(props: {
@@ -113,16 +89,12 @@ function DocumentLinkEditor(props: {
   function insert() {
     const value = address().trim();
     if (!value) return;
-    if (/^#wiki\/[a-z0-9-]+$/i.test(value)) {
-      props.onInsert(value);
-      return;
-    }
+    if (/^#wiki\/[a-z0-9-]+$/i.test(value)) return props.onInsert(value);
     const href = /^https?:\/\//i.test(value) ? value : `https://${value}`;
     try {
       if (!["http:", "https:"].includes(new URL(href).protocol)) throw new Error("Unsupported URL");
     } catch {
-      setError(true);
-      return;
+      return setError(true);
     }
     props.onInsert(href);
   }
@@ -130,9 +102,9 @@ function DocumentLinkEditor(props: {
   return (
     <form
       class="document-link-editor grid w-full min-w-0 gap-2"
-      aria-label={props.initialHref ? t("tickets.editorLinkUpdate") : t("tickets.editorLinkInsert")}
-      onSubmit={(event) => {
-        event.preventDefault();
+      aria-label={t(props.initialHref ? "tickets.editorLinkUpdate" : "tickets.editorLinkInsert")}
+      onSubmit={(e) => {
+        e.preventDefault();
         insert();
       }}
     >
@@ -204,7 +176,7 @@ function DocumentLinkEditor(props: {
           class="document-link-insert flex-none whitespace-nowrap"
           disabled={!address().trim()}
         >
-          {props.initialHref ? t("tickets.editorLinkUpdate") : t("tickets.editorLinkInsert")}
+          {t(props.initialHref ? "tickets.editorLinkUpdate" : "tickets.editorLinkInsert")}
         </Button>
       </div>
       <Show when={error()}>
@@ -222,13 +194,10 @@ function DocumentLinkEditor(props: {
 
 const SELECTION_TOOLBAR_CLASS =
   "selection-toolbar glass-document-popover transition-none absolute z-8 flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink [&:not([data-positioned])]:invisible";
-
 const TOOLBAR_BUTTON_CLASS =
   "selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep";
-
 const COMMAND_MENU_CLASS =
   "specification-command-menu caret-command-menu glass-menu absolute z-8 grid max-h-[min(24rem,50vh)] min-w-[15.5rem] max-w-[calc(100%-var(--space-4))] gap-0.5 overflow-y-auto p-1.5 [&:not([data-positioned])]:invisible";
-
 const COMMAND_MENU_ITEM_CLASS =
   "flex w-full items-center gap-2.5 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm text-ink shadow-none transition-colors duration-[var(--duration-fast)] hover:bg-accent";
 
@@ -250,22 +219,22 @@ export function placeFloatingEditorPopover(options: {
   const { element, anchor, root, preferBelow, setPlacementAttr } = options;
   if (!element?.isConnected || !anchor || !root) return;
   const origin = root.getBoundingClientRect();
-  const viewportRect = (options.viewport ?? root).getBoundingClientRect();
+  const vp = (options.viewport ?? root).getBoundingClientRect();
   const style = getComputedStyle(element);
   const gap = Number.parseFloat(style.getPropertyValue("--space-2"));
   const anchorBounds = anchor.getBoundingClientRect();
   const bounds = {
-    left: Math.max(viewportRect.left, 0) + gap,
-    right: Math.min(viewportRect.right, innerWidth) - gap,
-    top: Math.max(viewportRect.top, 0) + gap,
-    bottom: Math.min(viewportRect.bottom, innerHeight) - gap,
+    left: Math.max(vp.left, 0) + gap,
+    right: Math.min(vp.right, innerWidth) - gap,
+    top: Math.max(vp.top, 0) + gap,
+    bottom: Math.min(vp.bottom, innerHeight) - gap,
   };
   if (preferBelow) {
-    const minHeight = Number.parseFloat(style.getPropertyValue("--space-12")) * 2;
-    element.style.maxHeight = `${editorCommandHeight(anchorBounds, bounds, gap, minHeight)}px`;
+    const minH = Number.parseFloat(style.getPropertyValue("--space-12")) * 2;
+    element.style.maxHeight = `${editorCommandHeight(anchorBounds, bounds, gap, minH)}px`;
   }
   const size = element.getBoundingClientRect();
-  const position = editorPopoverPosition({
+  const pos = editorPopoverPosition({
     anchor: anchorBounds,
     bounds,
     width: size.width,
@@ -274,9 +243,9 @@ export function placeFloatingEditorPopover(options: {
     preferBelow,
     align: preferBelow || element.classList.contains("is-link-editing") ? "start" : "center",
   });
-  if (!position) return;
-  element.style.left = `${position.left - origin.left}px`;
-  element.style.top = `${position.top - origin.top}px`;
+  if (!pos) return;
+  element.style.left = `${pos.left - origin.left}px`;
+  element.style.top = `${pos.top - origin.top}px`;
   if (setPlacementAttr) element.setAttribute("data-placement", "floating");
   element.setAttribute("data-positioned", "true");
 }
@@ -289,20 +258,15 @@ export function observeFloatingPosition(options: {
   place: () => void;
 }): () => void {
   let disposed = false;
-  const run = () => {
-    if (!disposed) options.place();
-  };
+  const run = () => !disposed && options.place();
   const observer = new ResizeObserver(run);
-  for (const target of options.targets) {
-    if (target) observer.observe(target);
-  }
-  const scrollTargets = (options.scrollTargets ?? []).filter(
-    (target): target is HTMLElement | Window => Boolean(target),
+  for (const target of options.targets) if (target) observer.observe(target);
+  const scrollTargets = (options.scrollTargets ?? []).filter((x): x is HTMLElement | Window =>
+    Boolean(x),
   );
   const capture = options.captureScroll ?? false;
-  for (const target of scrollTargets) {
-    target.addEventListener("scroll", run, capture ? true : { passive: true });
-  }
+  for (const t of scrollTargets)
+    t.addEventListener("scroll", run, capture ? true : { passive: true });
   window.addEventListener("resize", run, { passive: true });
   queueMicrotask(() => {
     if (disposed) return;
@@ -312,9 +276,7 @@ export function observeFloatingPosition(options: {
   return () => {
     disposed = true;
     observer.disconnect();
-    for (const target of scrollTargets) {
-      target.removeEventListener("scroll", run, capture);
-    }
+    for (const t of scrollTargets) t.removeEventListener("scroll", run, capture);
     window.removeEventListener("resize", run);
   };
 }
@@ -326,22 +288,20 @@ export function bindFloatingPopoverLifecycle(options: {
   onDismiss: () => void;
   shouldKeepOpen?: () => boolean;
 }): () => void {
-  const stopPositioning = observeFloatingPosition({
+  const stopPos = observeFloatingPosition({
     targets: [options.element, options.viewport],
     scrollTargets: [options.viewport],
     place: options.position,
   });
   const unbindLayer = options.element
     ? bindSurfaceLayer(options.element, {
-        onDismiss: () => {
-          if (!options.shouldKeepOpen?.()) options.onDismiss();
-        },
+        onDismiss: () => !options.shouldKeepOpen?.() && options.onDismiss(),
         closeOnFocusOut: false,
         autoFocus: false,
       })
     : undefined;
   return () => {
-    stopPositioning();
+    stopPos();
     unbindLayer?.();
   };
 }
@@ -359,11 +319,11 @@ export function handleSlashMenuKeyDown<T>(
   if (event.isComposing) return false;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
-    if (!options.items.length) return true;
-    const delta = event.key === "ArrowDown" ? 1 : -1;
-    options.setActiveIndex(
-      (options.activeIndex + delta + options.items.length) % options.items.length,
-    );
+    if (options.items.length)
+      options.setActiveIndex(
+        (options.activeIndex + (event.key === "ArrowDown" ? 1 : -1) + options.items.length) %
+          options.items.length,
+      );
     return true;
   }
   if (event.key === "Enter") {
@@ -422,20 +382,17 @@ export function DocumentSelectionToolbar(props: {
   extraActions?: JSX.Element | undefined;
 }) {
   const blockType = () => props.activeMarks?.block ?? "paragraph";
-
   return (
     <div
       ref={props.ref}
       class={`${props.class ?? SELECTION_TOOLBAR_CLASS}${props.linkEditing ? " is-link-editing w-[var(--editor-link-width)] p-3" : ""}${props.voiceActive ? " is-voice-active" : ""}`}
       role="toolbar"
       aria-label={props.ariaLabel}
-      onMouseDown={(event) => {
-        if (!props.linkEditing) event.preventDefault();
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || props.voiceActive) return;
-        event.preventDefault();
-        event.stopPropagation();
+      onMouseDown={(e) => !props.linkEditing && e.preventDefault()}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || props.voiceActive) return;
+        e.preventDefault();
+        e.stopPropagation();
         props.onClose();
       }}
     >
@@ -523,15 +480,13 @@ export function DocumentSlashMenu<T extends EditorSlashMenuItem>(props: {
   onSelect: (item: T) => void;
 }) {
   let menuRoot: HTMLDivElement | undefined;
-
   createChangeEffect(
     () => ({ index: props.activeIndex, count: props.items.length }),
-    ({ index }) => {
-      const target = menuRoot?.querySelector<HTMLButtonElement>(`[data-slash-index="${index}"]`);
-      target?.scrollIntoView({ block: "nearest" });
-    },
+    ({ index }) =>
+      menuRoot
+        ?.querySelector<HTMLButtonElement>(`[data-slash-index="${index}"]`)
+        ?.scrollIntoView({ block: "nearest" }),
   );
-
   return (
     <div
       ref={(el) => {
@@ -541,23 +496,24 @@ export function DocumentSlashMenu<T extends EditorSlashMenuItem>(props: {
       class={props.class ?? COMMAND_MENU_CLASS}
       role="menu"
       aria-label={props.ariaLabel}
-      onMouseDown={(event) => event.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
     >
       <For each={props.items}>
         {(item, index) => {
-          const isNewSection = () =>
+          const sectionKey = () =>
             item.section !== undefined &&
-            (index() === 0 || props.items[index() - 1]?.section !== item.section);
-          const groupTitle = () => slashSectionTitle(item.section);
+            (index() === 0 || props.items[index() - 1]?.section !== item.section)
+              ? SLASH_SECTION_KEYS[item.section]
+              : undefined;
           return (
             <>
-              <Show when={isNewSection() && groupTitle()}>
-                {(title) => (
+              <Show when={sectionKey()}>
+                {(key) => (
                   <div
                     class={`slash-menu-group-label px-2 pt-1.5 pb-1 font-mono text-[10px] font-medium tracking-[0.06em] uppercase text-ink-faint${index() > 0 ? " mt-1 border-t border-line-subtle pt-2" : ""}`}
                     role="presentation"
                   >
-                    {title()}
+                    {t(key())}
                   </div>
                 )}
               </Show>
@@ -565,7 +521,7 @@ export function DocumentSlashMenu<T extends EditorSlashMenuItem>(props: {
                 role="menuitem"
                 data-slash-index={index()}
                 class={`${props.itemClass || COMMAND_MENU_ITEM_CLASS}${props.activeIndex === index() ? " active bg-accent text-river-deep" : ""}`}
-                onPointerDown={(event) => event.preventDefault()}
+                onPointerDown={(e) => e.preventDefault()}
                 onClick={() => props.onSelect(item)}
               >
                 <span
@@ -578,12 +534,12 @@ export function DocumentSlashMenu<T extends EditorSlashMenuItem>(props: {
                   {item.label}
                 </span>
                 <Show when={item.command}>
-                  {(command) => (
+                  {(cmd) => (
                     <span
                       class="slash-command-hint flex-none rounded-xs bg-metadata px-1.5 py-0.5 font-mono text-[11px] font-normal leading-none text-ink-faint"
                       aria-hidden="true"
                     >
-                      {command()}
+                      {cmd()}
                     </span>
                   )}
                 </Show>

@@ -1,22 +1,6 @@
-import {
-  and,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  notInArray,
-  or,
-  sql as query,
-} from "drizzle-orm";
+import { and, eq, isNotNull, isNull, notInArray, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  change,
-  developmentWorkspace,
-  project as projectModel,
-  runtimeAttempt,
-  ticket as ticketModel,
-} from "#db/schema";
+import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
@@ -82,27 +66,23 @@ type WorkspaceIntent = {
   systemContract: SystemContract | null;
   sourceTag?: NativeTagRef | undefined;
 };
-
 type WorkspaceProvision = BoundNativeProvisioningFacts & {
   generation: number;
   retained: SubstrateWorkspaceConfiguration;
   intent: WorkspaceIntent;
 };
-
 type WorkspaceRecord = {
   owner: string | null;
   changeID: string | null;
   branch: string;
   kind: "personal" | "ticket";
 };
-
 type PhaseBase = {
   generation: number;
   attemptID: string;
   atespace: string;
   config: SubstrateWorkspaceConfiguration;
 };
-
 type WorkspaceProvisionPhase = PhaseBase &
   (
     | { phase: "reuse-confirmed"; provision: WorkspaceProvision }
@@ -112,13 +92,8 @@ type WorkspaceProvisionPhase = PhaseBase &
         workspace: WorkspaceRecord | undefined;
         startRecorded: boolean;
       }
-    | {
-        phase: "fresh-generation";
-        workspace: WorkspaceRecord | undefined;
-        startRecorded: boolean;
-      }
+    | { phase: "fresh-generation"; workspace: WorkspaceRecord | undefined; startRecorded: boolean }
   );
-
 type RecordStart = (sql: DatabaseTransaction, workspaceID: string) => Promise<void>;
 
 const declaredAppNames = (contract: SystemContract | null) =>
@@ -152,7 +127,7 @@ async function resolveWorkspaceTarget(
 
 async function advanceUnstartedPersonalWorkspaceRevision(input: {
   sql: SubstrateDatabase["client"];
-  workspace: { owner: string | null; changeID: string | null; branch: string } | undefined;
+  workspace: WorkspaceRecord | undefined;
   hasPriorProvision: boolean;
   workspaceID: string;
   repository: string;
@@ -184,25 +159,14 @@ async function advanceUnstartedPersonalWorkspaceRevision(input: {
     .catch(() => null);
   if (!latestConfig?.actorTemplate) return { revision: input.revision, startup: currentConfig };
   const updated = await input.sql.begin(async (tx) => {
-    const db = drizzleTransaction(tx);
-    const [existingAttempt] = await db
-      .select({ id: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.workspaceId, input.workspaceID))
-      .limit(1);
+    const [existingAttempt] = await tx<
+      { id: string }[]
+    >`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${input.workspaceID} LIMIT 1`;
     if (existingAttempt) return [];
-    return db
-      .update(developmentWorkspace)
-      .set({ sourceRevision: latestRevision, updatedAt: query`now()` })
-      .where(
-        and(
-          eq(developmentWorkspace.id, input.workspaceID),
-          eq(developmentWorkspace.kind, "personal"),
-          isNull(developmentWorkspace.changeId),
-          eq(developmentWorkspace.sourceRevision, input.revision),
-        ),
-      )
-      .returning({ id: developmentWorkspace.id });
+    return tx<{ id: string }[]>`
+      UPDATE kabiro.development_workspace SET source_revision=${latestRevision}, updated_at=now()
+      WHERE id=${input.workspaceID} AND kind='personal' AND change_id IS NULL AND source_revision=${input.revision}
+      RETURNING id`;
   });
   return updated.length === 1
     ? { revision: latestRevision, startup: latestConfig }
@@ -224,28 +188,18 @@ async function advanceReplaceablePredecessor(options: {
 }) {
   const { database, sql, workspaceID, workspaceKind, userID, generation, attemptID, sourceOnly } =
     options;
-  const [predecessor] = await drizzleTransaction(sql)
-    .select({
-      state: runtimeAttempt.state,
-      readyAt: runtimeAttempt.readyAt,
-      actorUID: runtimeAttempt.actorUid,
-      deletedAt: runtimeAttempt.deletedAt,
-    })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.workspaceId, workspaceID),
-        eq(runtimeAttempt.generation, generation),
-      ),
-    );
-  if (!predecessor) return false;
+  const [pred] = await sql<
+    { state: string; readyAt: Date | null; actorUID: string | null; deletedAt: Date | null }[]
+  >`
+    SELECT state, ready_at AS "readyAt", actor_uid AS "actorUID", deleted_at AS "deletedAt"
+    FROM kabiro.runtime_attempt WHERE id=${attemptID} AND workspace_id=${workspaceID} AND generation=${generation}`;
+  if (!pred) return false;
   const replaceableFailed =
     !sourceOnly &&
-    predecessor.state === "failed" &&
-    (predecessor.readyAt === null || workspaceKind === "personal") &&
-    predecessor.actorUID !== null &&
-    predecessor.deletedAt === null;
+    pred.state === "failed" &&
+    (pred.readyAt === null || workspaceKind === "personal") &&
+    pred.actorUID !== null &&
+    pred.deletedAt === null;
   if (replaceableFailed && options.stopPredecessor) {
     await sql.begin((tx) =>
       substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, false),
@@ -253,7 +207,7 @@ async function advanceReplaceablePredecessor(options: {
     await options.stopPredecessor(workspaceID, generation, sql);
     return true;
   }
-  if (predecessor.state !== "stopped") return false;
+  if (pred.state !== "stopped") return false;
   await sql.begin((tx) =>
     substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, Boolean(sourceOnly)),
   );
@@ -289,18 +243,9 @@ export async function classifyWorkspaceProvisionPhase(options: {
     sourceOnly,
     recordStart,
   } = options;
-  const db = drizzleTransaction(sql);
-  const [latest] = await db
-    .select({
-      generation: runtimeAttempt.generation,
-      intent: query<WorkspaceIntent>`${runtimeAttempt.provisionIntent}`,
-    })
-    .from(runtimeAttempt)
-    .where(
-      and(eq(runtimeAttempt.workspaceId, workspaceID), isNotNull(runtimeAttempt.provisionIntent)),
-    )
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
+  const [latest] = await sql<{ generation: number; intent: WorkspaceIntent }[]>`
+    SELECT generation::int AS generation, provision_intent AS intent FROM kabiro.runtime_attempt
+    WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL ORDER BY generation DESC LIMIT 1`;
   const resolvedDesired = await resolveProjectSubstrateConfig(sql, desiredConfiguration);
   const originalConfig = latest
     ? retainedSubstrateConfiguration(resolvedDesired, latest.intent.configuration)
@@ -310,24 +255,17 @@ export async function classifyWorkspaceProvisionPhase(options: {
     if (changeID) await projectAuthorityIn(tx, userID, originalConfig.projectID);
     else await projectDevelopmentAuthorityIn(tx, userID, originalConfig.projectID);
     if (!recordStart) return;
-    const [existing] = await drizzleTransaction(tx)
-      .select({ id: developmentWorkspace.id })
-      .from(developmentWorkspace)
-      .where(eq(developmentWorkspace.id, workspaceID));
+    const [existing] = await tx<
+      { id: string }[]
+    >`SELECT id FROM kabiro.development_workspace WHERE id=${workspaceID}`;
     if (existing) {
       await recordStart(tx, workspaceID);
       startRecorded = true;
     }
   });
-  const [workspace] = await db
-    .select({
-      owner: developmentWorkspace.ownerUserId,
-      changeID: developmentWorkspace.changeId,
-      branch: developmentWorkspace.sourceBranch,
-      kind: developmentWorkspace.kind,
-    })
-    .from(developmentWorkspace)
-    .where(eq(developmentWorkspace.id, workspaceID));
+  const [workspace] = await sql<WorkspaceRecord[]>`
+    SELECT owner_user_id AS owner, change_id AS "changeID", source_branch AS branch, kind
+    FROM kabiro.development_workspace WHERE id=${workspaceID}`;
   if (workspace && (changeID ? workspace.changeID !== changeID : !workspace.owner))
     throw new CommandError("conflict", "Retained Workspace is never converted or adopted");
   let prior = latest;
@@ -384,47 +322,25 @@ async function prepareWorkspaceProvisionPlan(options: {
   recordStart: RecordStart | undefined;
 }) {
   const { database, sql, phase, workspaceID, userID, changeID, sourceOnly, recordStart } = options;
-  const db = drizzleTransaction(sql);
   const { config, generation, attemptID } = phase;
   const prior = phase.phase === "resume-incomplete" ? phase.prior : undefined;
   let workspace = phase.workspace;
   let startRecorded = phase.startRecorded;
 
-  const ticket = changeID
-    ? (
-        await db
-          .select({
-            id: change.ticketId,
-            revision: query<string>`coalesce(${change.headSha}, ${change.baseSha})`,
-            branch: change.branchName,
-          })
-          .from(change)
-          .innerJoin(ticketModel, eq(ticketModel.id, change.ticketId))
-          .where(
-            and(
-              eq(change.id, changeID),
-              eq(change.projectId, config.projectID),
-              or(
-                inArray(change.state, ["active", "failed"]),
-                and(eq(change.state, "starting"), isNotNull(change.runtimeAttemptId)),
-              ),
-              isNull(change.cancelRequestedAt),
-              isNull(ticketModel.trashedAt),
-            ),
-          )
-      )[0]
-    : undefined;
+  const [ticket] = changeID
+    ? await sql<{ id: string; revision: string; branch: string }[]>`
+        SELECT c.ticket_id AS id, COALESCE(c.head_sha, c.base_sha) AS revision, c.branch_name AS branch
+        FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
+        WHERE c.id=${changeID} AND c.project_id=${config.projectID}
+          AND (c.state IN ('active','failed') OR (c.state='starting' AND c.runtime_attempt_id IS NOT NULL))
+          AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL`
+    : [];
   if (changeID && !ticket)
     throw new CommandError("conflict", "Approved Ticket branch is not ready");
 
-  const [project] = await db
-    .select({
-      repository: projectModel.repositoryUrl,
-      branch: projectModel.defaultBranch,
-      actorTemplatePath: projectModel.actorTemplatePath,
-    })
-    .from(projectModel)
-    .where(eq(projectModel.id, config.projectID));
+  const [project] = await sql<{ repository: string; branch: string; actorTemplatePath: string }[]>`
+    SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath"
+    FROM kabiro.project WHERE id=${config.projectID}`;
   if (!project) throw new CommandError("not-found", "Project not found");
 
   const initialRevision = workspace
@@ -444,7 +360,7 @@ async function prepareWorkspaceProvisionPlan(options: {
     readConfiguration: options.readConfiguration,
   });
 
-  const workspaceInsertRow = (
+  const wsRow = (
     kind: "personal" | "ticket",
     extra: { ownerUserId: string } | { ticketId: string; changeId: string },
   ) => ({
@@ -461,7 +377,7 @@ async function prepareWorkspaceProvisionPlan(options: {
     await sql.begin(async (tx) => {
       await drizzleTransaction(tx)
         .insert(developmentWorkspace)
-        .values(workspaceInsertRow("personal", { ownerUserId: userID }));
+        .values(wsRow("personal", { ownerUserId: userID }));
       await recordStart(tx, workspaceID);
     });
     startRecorded = true;
@@ -504,8 +420,8 @@ async function prepareWorkspaceProvisionPlan(options: {
         .insert(developmentWorkspace)
         .values(
           ticket && changeID
-            ? workspaceInsertRow("ticket", { ticketId: ticket.id, changeId: changeID })
-            : workspaceInsertRow("personal", { ownerUserId: userID }),
+            ? wsRow("ticket", { ticketId: ticket.id, changeId: changeID })
+            : wsRow("personal", { ownerUserId: userID }),
         );
     await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, Boolean(sourceOnly));
     if ((await substrateWorkspaceRevisionIn(tx, workspaceID)) !== revision)
@@ -635,11 +551,10 @@ export function createSubstrateWorkspaces(
         await sql.begin((tx) =>
           substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, sourceOnly),
         );
-        const [project] = await drizzleTransaction(sql)
-          .select({ repository: projectModel.repositoryUrl })
-          .from(projectModel)
-          .where(eq(projectModel.id, phase.config.projectID));
-        if (project?.repository !== phase.provision.intent.repositoryURL)
+        const [proj] = await sql<
+          { repository: string }[]
+        >`SELECT repository_url AS repository FROM kabiro.project WHERE id=${phase.config.projectID}`;
+        if (proj?.repository !== phase.provision.intent.repositoryURL)
           throw new Error(
             "Native Workspace repository differs from its original provisioning intent",
           );

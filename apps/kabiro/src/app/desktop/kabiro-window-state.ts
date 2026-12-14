@@ -16,7 +16,6 @@ import {
   readCachedDesktopBackground,
   writeCachedDesktopBackground,
 } from "./artworks";
-import type { DesktopMutation, DesktopProject } from "./contracts";
 import {
   closePane as closeLayoutPane,
   createInitialDesktopLayout,
@@ -33,6 +32,7 @@ import {
   type StagePaneSlot,
   swapPanes as swapLayoutPanes,
 } from "./desktop-space-state";
+import type { DesktopMutation, DesktopProject } from "./kabiro-workspace-state";
 
 export type DesktopMenuOverlay = "none" | "project-menu" | "wallpaper-menu" | "profile-menu";
 
@@ -275,6 +275,10 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   const setActiveMenu = (menu: DesktopMenuOverlay) => {
     setActiveMenuSignal(menu);
     dependencies.setProjectMenuOpen(menu === "project-menu");
+    if (menu === "wallpaper-menu") {
+      setBackgroundPickerFirstKey(untrack(desktopBackgroundKey));
+      setBackgroundPickerExpanded(false);
+    }
   };
   const closeMenus = () => {
     if (untrack(activeMenu) !== "none") setActiveMenu("none");
@@ -328,17 +332,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     },
   );
 
-  createChangeEffect(
-    () => {
-      const tab = workspaceVisible() ? activeWorkspaceTab() : undefined;
-      const titleKey = tab ? LOCALIZED_TAB_TITLES[tab.view] : undefined;
-      return [titleKey ? t(titleKey) : tab?.label, dependencies.selectedProject()?.name] as const;
-    },
-    ([tab, project]) => {
-      document.title = [tab, project, "Kabiro"].filter(Boolean).join(" · ");
-    },
-  );
-
   const desktopBackgroundKey = () =>
     dependencies.selectedProject()?.desktopBackgroundKey ??
     readCachedDesktopBackground(
@@ -350,13 +343,20 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     defaultDesktopBackgroundKey;
 
   createChangeEffect(
-    () =>
-      [
-        dependencies.selectedProject()?.id,
-        dependencies.selectedProject()?.desktopBackgroundKey,
+    () => {
+      const tab = workspaceVisible() ? activeWorkspaceTab() : undefined;
+      const titleKey = tab ? LOCALIZED_TAB_TITLES[tab.view] : undefined;
+      const project = dependencies.selectedProject();
+      return [
+        titleKey ? t(titleKey) : tab?.label,
+        project?.name,
+        project?.id,
+        project?.desktopBackgroundKey,
         desktopBackgroundKey(),
-      ] as const,
-    ([projectID, savedKey, activeKey]) => {
+      ] as const;
+    },
+    ([tab, projectName, projectID, savedKey, activeKey]) => {
+      document.title = [tab, projectName, "Kabiro"].filter(Boolean).join(" · ");
       if (savedKey) writeCachedDesktopBackground(savedKey, projectID);
       if (typeof document !== "undefined") {
         document.documentElement.dataset["background"] = activeKey;
@@ -369,15 +369,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     createSignal<DesktopBackgroundKey>(defaultDesktopBackgroundKey);
   const [backgroundPickerExpanded, setBackgroundPickerExpanded] = createSignal(false);
   const backgroundChoices = createMemo(() => orderedDesktopBackgrounds(backgroundPickerFirstKey()));
-
-  createChangeEffect(
-    () => [activeMenu(), dependencies.selectedProjectID()] as const,
-    ([menu]) => {
-      if (menu !== "wallpaper-menu") return;
-      setBackgroundPickerFirstKey(untrack(desktopBackgroundKey));
-      setBackgroundPickerExpanded(false);
-    },
-  );
 
   return {
     layoutState,

@@ -26,10 +26,12 @@ import {
 import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import { envForgejoClient } from "../fixtures/forge";
 import {
+  initGitRepo,
   type SqlExecutor,
   seedUser as seedBaseUser,
   seedProjectGraph,
   seedMember as seedProjectMember,
+  sha,
   signInCookie,
   uid,
   withMockHttpServer,
@@ -37,12 +39,15 @@ import {
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
-import { createMockSubstrateStore, substrateFixture } from "../fixtures/substrate";
+import {
+  createMockSubstrateStore,
+  substrateFixture,
+  substrateInstallConfig,
+} from "../fixtures/substrate";
 
 type McpFixture = Awaited<ReturnType<typeof mcpFirstStartFixture>>;
 type ToolResult = Awaited<ReturnType<Client["callTool"]>>;
 
-const sha = (ch: string) => ch.repeat(40);
 const fail = (label: string) => async () => {
   throw new Error(`Unexpected ${label}`);
 };
@@ -145,11 +150,8 @@ async function mcpFirstStartFixture(
     const repository = join(directory, "repository");
     const ca = join(directory, "ca.pem");
     await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n");
-    await Bun.$`git init -b main ${repository}`.quiet();
-    await Bun.$`mkdir -p ${join(repository, ".kabiro")}`.quiet();
-    await writeFile(
-      join(repository, ".kabiro/system.json"),
-      JSON.stringify({
+    await initGitRepo(repository, {
+      ".kabiro/system.json": JSON.stringify({
         version: 1,
         primaryApp: "web",
         apps: [
@@ -162,27 +164,12 @@ async function mcpFirstStartFixture(
           },
         ],
       }),
-    );
-    await writeFile(join(repository, nativeProjectTemplate.path), templateContent);
-    await Bun.$`git -C ${repository} add .`.quiet();
-    await Bun.$`git -C ${repository} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
+      [nativeProjectTemplate.path]: templateContent,
+    });
     await sql`UPDATE kabiro.project SET repository_url=${`file://${repository}`} WHERE id=${f.projectID}`;
     const configuration: SubstrateInstallationConfiguration = {
-      deployment: "fresh-workspaces",
-      database: f.config.database,
-      connection: f.config.connection,
+      ...substrateInstallConfig(f, ca, "fresh-workspaces"),
       provisioner: { ...f.config.connection, tokenFile: "/unused/owner-token" },
-      editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
-      connectorURL: f.config.connectorURL,
-      kabiroCAFile: ca,
-      workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
-      profile: f.config.profile,
-      runtime: f.config.runtime,
-      workerSelector: {
-        "kabiro.runtime/profile": f.config.profile,
-        "kabiro.dev/deployment": "owned",
-      },
-      egressHosts: [],
     };
     const probe = {
       calls: [] as string[],
@@ -532,8 +519,10 @@ test(
         workspaces: [{ ...expected, workspaceID: f.workspaceID, prepared: true }],
       });
       await f.sql`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${guest}`;
-      await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${f.projectID},${guest},'product-contributor',${f.userID})`;
+      await seedProjectMember(f.sql, f.projectID, guest, {
+        role: "product-contributor",
+        updatedBy: f.userID,
+      });
       await wsErr(client, "list", listArgs, "forbidden");
       await f.sql`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${f.projectID} AND user_id=${guest}`;
       await f.sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;

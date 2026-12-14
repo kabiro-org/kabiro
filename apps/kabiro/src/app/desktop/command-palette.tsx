@@ -9,7 +9,6 @@ import {
   type TranslationKey,
   t,
 } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import {
   Command,
   CommandEmpty,
@@ -331,7 +330,7 @@ function buildPaletteEntries(
 
 export function CommandPalette(props: CommandPaletteProps) {
   const desktop = useDesktopWorkspace();
-  const [query, setQuery] = createSignal("");
+  const [query, setQuery] = createSignal<string>((prev) => (props.open() ? "" : (prev ?? "")));
   const quickJumpShortcut = () => formatShortcut("mod+k");
   const assistantShortcut = () => formatShortcut("mod+j");
 
@@ -364,10 +363,6 @@ export function CommandPalette(props: CommandPaletteProps) {
   });
 
   const entryById = createMemo(() => new Map(filtered().map((entry) => [entry.id, entry])));
-
-  createChangeEffect(props.open, (isOpen) => {
-    if (isOpen) setQuery("");
-  });
 
   return (
     <Dialog

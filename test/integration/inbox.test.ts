@@ -5,7 +5,7 @@ import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversati
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { fixture } from "../fixtures/change-agent-turns";
-import { type TestDb, withTestDb } from "../fixtures/integration-helpers";
+import { seedMember, seedUser, type TestDb, withTestDb } from "../fixtures/integration-helpers";
 import { fixtureValue } from "../fixtures/value";
 
 type Db = TestDb;
@@ -33,10 +33,9 @@ function makeHelpers(db: Db, svc: Svc, pid: string, owner: string, tid: string) 
     name: string,
     manage = false,
   ) => {
-    const id = crypto.randomUUID();
-    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@inbox.test`},true)`;
+    const id = await seedUser(db.client, { name });
     if (role)
-      await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},${role},${manage},${owner})`;
+      await seedMember(db.client, pid, id, { role, manageProject: manage, updatedBy: owner });
     return id;
   };
   const addEntry = (

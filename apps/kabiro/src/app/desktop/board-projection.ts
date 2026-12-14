@@ -10,7 +10,7 @@ import type { Change, Ticket } from "../../coding/change/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import { t } from "../i18n/client";
-import type { TicketDetail } from "./contracts";
+import type { TicketDetail } from "./kabiro-workspace-state";
 
 interface BoardProjectionDependencies {
   changes: Accessor<Change[]>;

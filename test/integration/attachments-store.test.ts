@@ -15,8 +15,14 @@ import {
 import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/store-context";
 import { type BlobRef, readJsonBlob } from "../../apps/kabiro/src/platform/storage/objects";
 import { attachmentReferenceCases } from "../fixtures/attachment-files";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
-import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
+import {
+  seedDeveloper,
+  seedMember,
+  seedProjectGraph,
+  uid,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
+import { ownedTestDatabase, resolveTestPostgres } from "../fixtures/postgres-server";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -27,12 +33,9 @@ async function reservedBytes(sql: postgres.Sql, projectID: string) {
   return row?.used ?? 0;
 }
 
-let server: Awaited<ReturnType<typeof ownedPostgresServer>>;
+let server: Awaited<ReturnType<typeof resolveTestPostgres>>;
 beforeAll(async () => {
-  const inherited = process.env["KABIRO_TEST_POSTGRES"];
-  server = inherited
-    ? { identity: JSON.parse(inherited), dispose: async () => {} }
-    : await ownedPostgresServer();
+  server = await resolveTestPostgres();
 }, 60_000);
 afterAll(async () => {
   await server?.dispose();
@@ -42,7 +45,7 @@ const withStore = <T>(run: (f: Awaited<ReturnType<typeof realPostgres>>) => Prom
   withOwnedResource(realPostgres, run);
 
 async function realPostgres() {
-  const owned = await ownedTestDatabase(server.identity, crypto.randomUUID());
+  const owned = await ownedTestDatabase(server.identity, uid());
   const client = postgres(owned.url, { max: 4 });
   const database = {
     client,
@@ -71,9 +74,10 @@ async function realPostgres() {
         membership: { role: "developer", manageProject: false },
       })
     ).projectId;
-    otherID = crypto.randomUUID();
-    await client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${otherID},'Owned attachment contributor',${`${otherID}@attachments.test`},true)`;
-    await client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${otherID},'developer',${userID}),(${otherProjectID},${otherID},'developer',${userID})`;
+    otherID = await seedDeveloper(client, projectID, userID, {
+      name: "Owned attachment contributor",
+    });
+    await seedMember(client, otherProjectID, otherID, { updatedBy: userID });
   } catch (cause) {
     await client.end({ timeout: 2 });
     await owned.dispose();

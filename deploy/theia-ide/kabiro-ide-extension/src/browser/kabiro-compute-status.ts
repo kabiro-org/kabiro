@@ -1,21 +1,18 @@
 import type { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
 import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-bar/status-bar";
 import { inject, injectable } from "@theia/core/shared/inversify";
-import { el, menuItem } from "./kabiro-dom";
-import {
-  type KabiroRuntimeState,
-  kabiroRuntimeContext,
-  openKabiroPreview,
-  readyRuntime,
-} from "./kabiro-runtime-context";
+import { el, menuItem, mountFloatingMenu } from "./kabiro-dom";
 import {
   computeLifecycleAction,
-  KabiroRuntimeContribution,
+  type KabiroRuntimeState,
   kabiroProcessHub,
-  mountFloatingMenu,
+  kabiroRuntimeContext,
+  openKabiroPreview,
   processLabel,
   type RuntimeProcess,
-} from "./kabiro-runtime-widget";
+  readyRuntime,
+} from "./kabiro-runtime-context";
+import { KabiroRuntimeContribution } from "./kabiro-runtime-widget";
 import { kabiroWriteContext } from "./kabiro-write-context";
 
 const STATUS_BAR_ID = "kabiro-compute-corner";

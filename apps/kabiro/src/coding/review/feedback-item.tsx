@@ -1,4 +1,4 @@
-import { type Accessor, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { type Accessor, createMemo, createSignal, For, Show } from "solid-js";
 import type { z } from "zod";
 import type { ReviewFeedback, reviewRegion } from "#domain/review";
 import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
@@ -112,20 +112,16 @@ export function ReviewComposer(props: {
   };
 
   createChangeEffect(
-    () => props.active && !props.locked,
-    (ready) => {
-      if (ready)
-        queueMicrotask(() => {
-          if (!input?.isConnected) return;
+    () => [props.active && !props.locked, props.body] as const,
+    ([ready], prev) => {
+      queueMicrotask(() => {
+        if (ready && !prev?.[0] && input?.isConnected) {
           if (props.reveal) input.form?.scrollIntoView({ block: "nearest" });
           input.focus({ preventScroll: true });
-          autoResize();
-        });
+        }
+        autoResize();
+      });
     },
-  );
-  createChangeEffect(
-    () => props.body,
-    () => queueMicrotask(autoResize),
   );
 
   const disabled = () => props.busy || props.locked;
@@ -280,21 +276,13 @@ export function FeedbackItem(props: {
   busy: boolean;
   onAction(action: string, body?: string): Promise<boolean>;
 }) {
-  const [replying, setReplying] = createSignal(untrack(() => Boolean(props.reply)));
+  const [replying, setReplying] = createSignal<boolean>((prev) =>
+    props.reply ? true : (prev ?? false),
+  );
   const [contextOpen, setContextOpen] = createSignal(false);
   const [thumbnailFailed, setThumbnailFailed] = createSignal(false);
-  let replyInput: HTMLTextAreaElement | undefined;
   let replyToggle: HTMLButtonElement | undefined;
   let source: HTMLDivElement | undefined;
-  createChangeEffect(
-    () => props.reply,
-    (value) => {
-      if (value) setReplying(true);
-    },
-  );
-  createChangeEffect(replying, (shown) => {
-    if (shown) queueMicrotask(() => replyInput?.focus());
-  });
   const annotation = () => props.item.annotation;
   const isReconstructed = () => {
     const a = annotation();
@@ -568,7 +556,7 @@ export function FeedbackItem(props: {
                   author: props.item.author,
                 })}
                 textareaRef={(el) => {
-                  replyInput = el;
+                  queueMicrotask(() => el.focus());
                 }}
                 onContentChange={props.onReply}
               />

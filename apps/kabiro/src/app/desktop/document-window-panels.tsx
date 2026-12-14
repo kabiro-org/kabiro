@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { Match, Show, Switch } from "solid-js";
 import { readPersonalTicketDraft, type Ticket } from "../../coding/change/contracts";
 import { openLocalConnect } from "../../coding/workspace/client";
@@ -11,9 +12,9 @@ import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { KeepMounted, type StudioWindowChrome } from "../ui/workspace-chrome";
 import { resolveLocalConnectContext } from "./desktop-modals";
+import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./desktop-space-actions";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
 import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
-import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
 
 const PANELS = {
   epicProposal: definePanel(
@@ -53,17 +54,31 @@ const PANELS = {
   ),
 };
 
-const EpicProposalWorkspace = PANELS.epicProposal.View;
-const TicketDraftWorkspace = PANELS.ticketDraft.View;
-const TicketWorkspace = PANELS.ticket.View;
-const TrashWorkspace = PANELS.trash.View;
-const InboxWorkspace = PANELS.inbox.View;
-const KnowledgeWorkspace = PANELS.knowledge.View;
-const AgentsWorkspace = PANELS.agents.View;
-const SystemStudioWorkspace = PANELS.system.View;
-
 export function prefetchTicketWorkspace(): void {
   PANELS.ticket.preload();
+}
+
+const loadingFallback = () => (
+  <p class="muted" role="status">
+    {t("desktop.openingWorkspace")}
+  </p>
+);
+
+function KeptPanel(props: {
+  active: boolean;
+  resetKey?: string | undefined;
+  class: string;
+  children: JSX.Element;
+}) {
+  return (
+    <KeepMounted
+      active={props.active}
+      resetKey={props.resetKey}
+      class={`${props.class} col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden`}
+    >
+      <PaneBoundary loading={loadingFallback()}>{props.children}</PaneBoundary>
+    </KeepMounted>
+  );
 }
 
 function createTicketFromWikiSelection(
@@ -179,11 +194,26 @@ export function DocumentWindowPanels(props: {
     const id = windowState.activeWorkspaceTab()?.ticketID;
     return id ? board.scopedTickets().find((candidate) => candidate.id === id) : undefined;
   };
-  const loadingFallback = () => (
-    <p class="muted" role="status">
-      {t("desktop.openingWorkspace")}
-    </p>
-  );
+  const openPersonalIDE = () => {
+    const target = agentState.ideTargets().find((entry) => !entry.changeId);
+    if (target) void runtimeNavigation.openIDETarget(target);
+  };
+  const isCodingChatOpen = (space: "system" | "agents") =>
+    windowState.agentOpen() &&
+    signals.chatTarget().kind === "coding" &&
+    (signals.chatTarget() as { space?: string }).space === space;
+  const buildWithOrchestrator = (
+    studioKind: "system" | "agents",
+    input: { title: string; prompt: string },
+  ) =>
+    void derived.openStudioOrchestrator({
+      focus:
+        studioKind === "system"
+          ? { studio: "system", kind: "topology", id: "system-topology", label: input.title }
+          : { studio: "agents", kind: "agent", id: input.title, label: input.title },
+      message: input.prompt,
+      autoSend: false,
+    });
 
   return (
     <>
@@ -200,7 +230,7 @@ export function DocumentWindowPanels(props: {
                 {(id) => (
                   <Show when={signals.epicProposals()[id]}>
                     {(proposal) => (
-                      <EpicProposalWorkspace
+                      <PANELS.epicProposal.View
                         initial={proposal()}
                         storageKey={`epic-proposal:${bootstrap.session.user.id}:${id}`}
                         pending={pending()}
@@ -234,7 +264,7 @@ export function DocumentWindowPanels(props: {
                   `ticket-draft:${bootstrap.session.user.id}:`,
                 );
                 return (
-                  <TicketDraftWorkspace
+                  <PANELS.ticketDraft.View
                     storageKey={storageKey}
                     initial={
                       signals.personalDrafts.get(tabID) ??
@@ -268,7 +298,7 @@ export function DocumentWindowPanels(props: {
           </Match>
           <Match when={windowState.workspaceView() === "ticket" ? signals.detail() : undefined}>
             {(current) => (
-              <TicketWorkspace
+              <PANELS.ticket.View
                 projectID={current().ticket.projectId}
                 people={
                   <Show when={!current().ticket.trashedAt && !current().ticket.convertedToEpicId}>
@@ -441,7 +471,7 @@ export function DocumentWindowPanels(props: {
             )}
           </Match>
           <Match when={windowState.workspaceView() === "trash"}>
-            <TrashWorkspace
+            <PANELS.trash.View
               tickets={
                 (trashTickets.data() as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ?? []
               }
@@ -455,173 +485,126 @@ export function DocumentWindowPanels(props: {
           </Match>
         </Switch>
       </PaneBoundary>
-      <KeepMounted
+      <KeptPanel
         active={Boolean(signals.selectedProjectID()) && windowState.workspaceView() === "system"}
         resetKey={signals.selectedProjectID()}
-        class="system-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+        class="system-tab-panel"
       >
-        <PaneBoundary loading={loadingFallback()}>
-          <SystemStudioWorkspace
-            projectID={signals.selectedProjectID() ?? ""}
-            projectName={board.selectedProject()?.name ?? t("common.project")}
-            projectSlug={board.selectedProject()?.slug}
-            active={windowState.workspaceVisible() && windowState.workspaceView() === "system"}
-            initialTab={derived.systemInitialTab()}
-            orchestratorOpen={windowState.agentOpen()}
-            codingChatOpen={
-              windowState.agentOpen() &&
-              signals.chatTarget().kind === "coding" &&
-              (signals.chatTarget() as { space?: string }).space === "system"
-            }
-            windowChrome={props.studioWindowChrome}
-            onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
-            onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
-            onBuildWithOrchestrator={(input) =>
-              void derived.openStudioOrchestrator({
-                focus: {
-                  studio: "system",
-                  kind: "topology",
-                  id: "system-topology",
-                  label: input.title,
-                },
-                message: input.prompt,
-                autoSend: false,
-              })
-            }
-            onOpenAgents={(target) => derived.openAgentsSpace(false, undefined, target)}
-            onOpenTicket={(ticketID) => derived.openTicketBeside(ticketID)}
-            onOpenSettings={(category) =>
-              workspaceActions.openSettings(
-                category === "environment" || category === "monitoring"
-                  ? { scope: "project", category }
-                  : undefined,
-              )
-            }
-            personalWorkspaceID={derived.personalWorkspaceID()}
-          />
-        </PaneBoundary>
-      </KeepMounted>
-      <KeepMounted
+        <PANELS.system.View
+          projectID={signals.selectedProjectID() ?? ""}
+          projectName={board.selectedProject()?.name ?? t("common.project")}
+          projectSlug={board.selectedProject()?.slug}
+          active={windowState.workspaceVisible() && windowState.workspaceView() === "system"}
+          initialTab={derived.systemInitialTab()}
+          orchestratorOpen={windowState.agentOpen()}
+          codingChatOpen={isCodingChatOpen("system")}
+          windowChrome={props.studioWindowChrome}
+          onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
+          onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
+          onBuildWithOrchestrator={(input) => buildWithOrchestrator("system", input)}
+          onOpenAgents={(target) => derived.openAgentsSpace(false, undefined, target)}
+          onOpenTicket={(ticketID) => derived.openTicketBeside(ticketID)}
+          onOpenSettings={(category) =>
+            workspaceActions.openSettings(
+              category === "environment" || category === "monitoring"
+                ? { scope: "project", category }
+                : undefined,
+            )
+          }
+          personalWorkspaceID={derived.personalWorkspaceID()}
+        />
+      </KeptPanel>
+      <KeptPanel
         active={windowState.workspaceView() === "knowledge"}
         resetKey={signals.selectedProjectID()}
-        class="knowledge-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+        class="knowledge-tab-panel"
       >
-        <PaneBoundary loading={loadingFallback()}>
-          <KnowledgeWorkspace
-            projectID={signals.selectedProjectID() ?? ""}
-            userID={bootstrap.session.user.id}
-            repositoryURL={browserRepository() ?? ""}
-            canDevelop={permissions.canDevelopProject()}
-            onOpenIDE={() => {
-              const target = agentState.ideTargets().find((entry) => !entry.changeId);
-              if (target) void runtimeNavigation.openIDETarget(target);
-            }}
-            onRestore={(pageID, revisionID, expectedVersion) =>
-              restoreKnowledgePage({ data: [pageID, revisionID, expectedVersion] })
-            }
-            drafts={knowledge.drafts}
-            pages={knowledge.pages.data() ?? []}
-            loading={knowledge.loading()}
-            selectedPage={knowledge.page.data()}
-            documents={knowledge.documents()}
-            openDocument={knowledge.document()}
-            generation={knowledge.generation()}
-            revisions={knowledge.history()}
-            searchResults={knowledge.results()}
-            searchQuery={knowledge.query()}
-            pending={pending()}
-            onSelectPage={urlSync.selectKnowledgePage}
-            onOpenDocument={(path) => void urlSync.openDocument(path)}
-            onLoadDocuments={knowledge.loadDocuments}
-            onGenerate={() => void mutate(knowledge.generate)}
-            onSearch={(query) => knowledge.search(query)}
-            onSavePage={knowledge.save}
-            onHistory={knowledge.loadHistory}
-            onSources={async (pageID) => (await getKnowledgeSources({ data: [pageID] })).citations}
-            onArchive={() => void urlSync.archiveKnowledgePage()}
-            onMove={(input) => moveKnowledgePage(desktop, input)}
-            onIcon={(icon) => updateKnowledgePageIcon(desktop, icon)}
-            onCreateTicketFromSelection={(text, title) =>
-              createTicketFromWikiSelection(desktop, text, title)
-            }
-          />
-        </PaneBoundary>
-      </KeepMounted>
-      <KeepMounted
-        active={windowState.workspaceView() === "inbox"}
-        class="inbox-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
-      >
-        <PaneBoundary loading={loadingFallback()}>
-          <InboxWorkspace
-            position={inboxState.inboxPosition()}
-            restoreKey={inboxState.inboxRestoreKey()}
-            onPosition={(patch) =>
-              inboxState.setInboxPosition((position) => ({ ...position, ...patch }))
-            }
-            view={inboxState.inbox.view()}
-            loading={inboxState.inbox.loading()}
-            error={inboxState.inbox.error()}
-            pendingActions={inboxState.inbox.pendingActions()}
-            onRefresh={() => void inboxState.inbox.refresh()}
-            onOpen={(item, queue) => void inboxState.startInboxItem(item, queue)}
-            onMark={(item, action) => inboxState.inbox.mark(item, action)}
-          />
-        </PaneBoundary>
-      </KeepMounted>
-      <KeepMounted
+        <PANELS.knowledge.View
+          projectID={signals.selectedProjectID() ?? ""}
+          userID={bootstrap.session.user.id}
+          repositoryURL={browserRepository() ?? ""}
+          canDevelop={permissions.canDevelopProject()}
+          onOpenIDE={openPersonalIDE}
+          onRestore={(pageID, revisionID, expectedVersion) =>
+            restoreKnowledgePage({ data: [pageID, revisionID, expectedVersion] })
+          }
+          drafts={knowledge.drafts}
+          pages={knowledge.pages.data() ?? []}
+          loading={knowledge.loading()}
+          selectedPage={knowledge.page.data()}
+          documents={knowledge.documents()}
+          openDocument={knowledge.document()}
+          generation={knowledge.generation()}
+          revisions={knowledge.history()}
+          searchResults={knowledge.results()}
+          searchQuery={knowledge.query()}
+          pending={pending()}
+          onSelectPage={urlSync.selectKnowledgePage}
+          onOpenDocument={(path) => void urlSync.openDocument(path)}
+          onLoadDocuments={knowledge.loadDocuments}
+          onGenerate={() => void mutate(knowledge.generate)}
+          onSearch={(query) => knowledge.search(query)}
+          onSavePage={knowledge.save}
+          onHistory={knowledge.loadHistory}
+          onSources={async (pageID) => (await getKnowledgeSources({ data: [pageID] })).citations}
+          onArchive={() => void urlSync.archiveKnowledgePage()}
+          onMove={(input) => moveKnowledgePage(desktop, input)}
+          onIcon={(icon) => updateKnowledgePageIcon(desktop, icon)}
+          onCreateTicketFromSelection={(text, title) =>
+            createTicketFromWikiSelection(desktop, text, title)
+          }
+        />
+      </KeptPanel>
+      <KeptPanel active={windowState.workspaceView() === "inbox"} class="inbox-tab-panel">
+        <PANELS.inbox.View
+          position={inboxState.inboxPosition()}
+          restoreKey={inboxState.inboxRestoreKey()}
+          onPosition={(patch) =>
+            inboxState.setInboxPosition((position) => ({ ...position, ...patch }))
+          }
+          view={inboxState.inbox.view()}
+          loading={inboxState.inbox.loading()}
+          error={inboxState.inbox.error()}
+          pendingActions={inboxState.inbox.pendingActions()}
+          onRefresh={() => void inboxState.inbox.refresh()}
+          onOpen={(item, queue) => void inboxState.startInboxItem(item, queue)}
+          onMark={(item, action) => inboxState.inbox.mark(item, action)}
+        />
+      </KeptPanel>
+      <KeptPanel
         active={Boolean(signals.selectedProjectID()) && windowState.workspaceView() === "agents"}
         resetKey={signals.selectedProjectID()}
-        class="agents-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+        class="agents-tab-panel"
       >
-        <PaneBoundary loading={loadingFallback()}>
-          <AgentsWorkspace
-            projectID={signals.selectedProjectID() ?? ""}
-            projectName={board.selectedProject()?.name ?? t("common.project")}
-            active={windowState.workspaceVisible() && windowState.workspaceView() === "agents"}
-            initialTarget={derived.agentsInitialTarget()}
-            orchestratorOpen={windowState.agentOpen()}
-            codingChatOpen={
-              windowState.agentOpen() &&
-              signals.chatTarget().kind === "coding" &&
-              (signals.chatTarget() as { space?: string }).space === "agents"
-            }
-            personalWorkspaceID={derived.personalWorkspaceID()}
-            windowChrome={props.studioWindowChrome}
-            onOpenTicket={(ticketID) => workspaceActions.selectTicket(ticketID)}
-            onBuildWithOrchestrator={(input) =>
-              void derived.openStudioOrchestrator({
-                focus: {
-                  studio: "agents",
-                  kind: "agent",
-                  id: input.title,
-                  label: input.title,
-                },
-                message: input.prompt,
-                autoSend: false,
-              })
-            }
-            onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
-            onOpenSettings={(category) =>
-              workspaceActions.openSettings(
-                category === "environment"
-                  ? { scope: "project", category: "environment" }
-                  : undefined,
-              )
-            }
-            onOpenSystem={() => derived.openSystemSpace(false, undefined, "topology")}
-            onOpenSystemSignals={() => derived.openSystemSpace(false, undefined, "signals")}
-            onOpenPreview={() => void spaceActions.openLiveApp()}
-            onOpenIDE={(file) => {
-              if (file?.path) {
-                void runtimeNavigation.openIDEFile(file.path, file.line);
-                return;
-              }
-              const target = agentState.ideTargets().find((entry) => !entry.changeId);
-              if (target) void runtimeNavigation.openIDETarget(target);
-            }}
-          />
-        </PaneBoundary>
-      </KeepMounted>
+        <PANELS.agents.View
+          projectID={signals.selectedProjectID() ?? ""}
+          projectName={board.selectedProject()?.name ?? t("common.project")}
+          active={windowState.workspaceVisible() && windowState.workspaceView() === "agents"}
+          initialTarget={derived.agentsInitialTarget()}
+          orchestratorOpen={windowState.agentOpen()}
+          codingChatOpen={isCodingChatOpen("agents")}
+          personalWorkspaceID={derived.personalWorkspaceID()}
+          windowChrome={props.studioWindowChrome}
+          onOpenTicket={(ticketID) => workspaceActions.selectTicket(ticketID)}
+          onBuildWithOrchestrator={(input) => buildWithOrchestrator("agents", input)}
+          onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
+          onOpenSettings={(category) =>
+            workspaceActions.openSettings(
+              category === "environment"
+                ? { scope: "project", category: "environment" }
+                : undefined,
+            )
+          }
+          onOpenSystem={() => derived.openSystemSpace(false, undefined, "topology")}
+          onOpenSystemSignals={() => derived.openSystemSpace(false, undefined, "signals")}
+          onOpenPreview={() => void spaceActions.openLiveApp()}
+          onOpenIDE={(file) =>
+            file?.path
+              ? void runtimeNavigation.openIDEFile(file.path, file.line)
+              : openPersonalIDE()
+          }
+        />
+      </KeptPanel>
     </>
   );
 }

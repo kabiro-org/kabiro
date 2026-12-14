@@ -106,9 +106,7 @@ export async function assertActiveBuildTurnIn(
       : options.lock === "no-key-update-attempt"
         ? await base.for("no key update", { of: attempt })
         : await base;
-  if (!row) {
-    throw new CommandError("conflict", options.errorMessage);
-  }
+  if (!row) throw new CommandError("conflict", options.errorMessage);
   return row;
 }
 
@@ -120,37 +118,9 @@ export async function lockTurnChangeIn(
     .select({ changeID: agentTurn.changeId })
     .from(agentTurn)
     .where(eq(agentTurn.id, id));
-  // The immutable linkage selects a lock, never execution authority. Lock Change
-  // before Turn so renewal and validation follow the canonical lock order.
   if (!scope?.changeID) return null;
   await lockChangeIn(sql, scope.changeID);
   return scope.changeID;
-}
-
-async function validateReviewAuthorityIn(
-  sql: DatabaseTransaction,
-  turnID: string,
-  changeID: string,
-  review: NonNullable<BuildTurnAuthority["review"]>,
-) {
-  const [candidate] = await sql`
-    SELECT review.id FROM kabiro.candidate_review review
-    JOIN kabiro.verification verification ON verification.id=review.verification_id
-    JOIN kabiro.change change ON change.id=review.change_id
-    WHERE review.id=${review.reviewId} AND review.turn_id=${turnID}
-      AND review.change_id=${changeID} AND review.verification_id=${review.verificationId}
-      AND review.commit_sha=${review.commitSha} AND review.base_sha=${review.baseSha}
-      AND COALESCE(change.integration_base_sha, change.base_sha)=review.base_sha
-      AND verification.state='succeeded'
-      AND (verification.meta->>'runnerId') IS NULL
-      AND (verification.runtime_attempt_id IS NULL OR EXISTS(
-        SELECT 1 FROM kabiro.runtime_attempt execution
-        WHERE execution.id=verification.runtime_attempt_id AND execution.state='stopped'
-          AND execution.deleted_at IS NOT NULL
-      ))
-      AND review.state IN ('pending','running')
-      AND review.commit_sha=change.head_sha`;
-  return Boolean(candidate);
 }
 
 async function validateBuildAuthorityIn(
@@ -159,28 +129,36 @@ async function validateBuildAuthorityIn(
   command: BuildTurnCommand,
   authority: BuildTurnAuthority,
 ) {
-  const db = drizzleTransaction(sql);
-  // Change and Ticket are already locked FOR UPDATE by lockChangeIn; this fresh
-  // read occurs after any lock wait and verifies current approval/revision.
-  const approved = await sql<Array<{ id: string }>>`
+  const [approved] = await sql<Array<{ id: string }>>`
     SELECT change.id FROM kabiro.change change
       JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
         AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
       WHERE change.id = ${command.changeId} AND change.project_id = ${command.projectId}
-        AND change.state IN ('starting', 'active')
-        AND NOT change.session_stop_pending
+        AND change.state IN ('starting', 'active') AND NOT change.session_stop_pending
         AND ticket.id = ${command.ticketId} AND ticket.trashed_at IS NULL
         AND ticket.approved_requirement_revision_id = ${authority.requirementRevisionId}
         AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
           WHERE ticket_id = ${command.ticketId} AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)`;
-  if (!approved[0]) return false;
-  if (
-    authority.review &&
-    !(await validateReviewAuthorityIn(sql, record.id, command.changeId, authority.review))
-  ) {
-    return false;
+  if (!approved) return false;
+  if (authority.review) {
+    const r = authority.review;
+    const [candidate] = await sql`
+      SELECT review.id FROM kabiro.candidate_review review
+      JOIN kabiro.verification verification ON verification.id=review.verification_id
+      JOIN kabiro.change change ON change.id=review.change_id
+      WHERE review.id=${r.reviewId} AND review.turn_id=${record.id}
+        AND review.change_id=${command.changeId} AND review.verification_id=${r.verificationId}
+        AND review.commit_sha=${r.commitSha} AND review.base_sha=${r.baseSha}
+        AND COALESCE(change.integration_base_sha, change.base_sha)=review.base_sha
+        AND verification.state='succeeded' AND (verification.meta->>'runnerId') IS NULL
+        AND (verification.runtime_attempt_id IS NULL OR EXISTS(
+          SELECT 1 FROM kabiro.runtime_attempt execution
+          WHERE execution.id=verification.runtime_attempt_id AND execution.state='stopped'
+            AND execution.deleted_at IS NOT NULL))
+        AND review.state IN ('pending','running') AND review.commit_sha=change.head_sha`;
+    if (!candidate) return false;
   }
-  const conversations = await db
+  const conversations = await drizzleTransaction(sql)
     .select({
       id: ticketConversation.id,
       mode: ticketConversation.mode,
@@ -208,13 +186,10 @@ export async function currentAuthorityIn(
 ) {
   const scope = classifyTurnScope(record);
   const { command, authority } = record;
-  const db = drizzleTransaction(sql);
   if (scope?.kind === "build") {
-    if (lockedChangeID !== scope.command.changeId) {
-      await lockChangeIn(sql, scope.command.changeId);
-    }
+    if (lockedChangeID !== scope.command.changeId) await lockChangeIn(sql, scope.command.changeId);
   } else if (command.ticketId) {
-    const [currentTicket] = await db
+    const [currentTicket] = await drizzleTransaction(sql)
       .select({
         trashed: expression<boolean>`${ticket.trashedAt} IS NOT NULL OR ${ticket.convertedToEpicId} IS NOT NULL`,
       })
@@ -239,10 +214,6 @@ export async function currentAuthorityIn(
   return validateBuildAuthorityIn(sql, record, scope.command, scope.authority);
 }
 
-/**
- * Offloads large turn metadata fields (codingPromptText, admittedMcp tools, attachmentContexts)
- * to S3 after the admission transaction has committed and released all SQL locks.
- */
 export async function offloadTurnMetaBlobs(database: Database, turnId: string): Promise<void> {
   if (!objectStorageConfigured()) return;
   const [row] = await database.db
@@ -250,41 +221,35 @@ export async function offloadTurnMetaBlobs(database: Database, turnId: string): 
     .from(agentTurn)
     .where(eq(agentTurn.id, turnId));
   if (!row) return;
-  const meta = row.meta;
+  const { meta } = row;
+  const patches: SQL[] = [];
 
-  let storedPromptText: string | undefined;
   if (
     typeof meta.codingPromptText === "string" &&
     !meta.codingPromptText.startsWith("s3blob:v1:")
   ) {
-    const plaintext = await readTextBlob(meta.codingPromptText);
-    const encoded = await storeTextBlob("turn-intents", plaintext);
-    if (encoded !== meta.codingPromptText) storedPromptText = encoded;
+    const encoded = await storeTextBlob("turn-intents", await readTextBlob(meta.codingPromptText));
+    if (encoded !== meta.codingPromptText) {
+      patches.push(expression`jsonb_build_object('codingPromptText', to_jsonb(${encoded}::text))`);
+    }
   }
-
-  let patchedMcp: Record<string, Record<string, unknown>> | undefined;
   if (meta.admittedMcp && typeof meta.admittedMcp === "object") {
     const entries = await Promise.all(
-      Object.entries(meta.admittedMcp).map(async ([connectionId, rawPayload]) => {
-        if (
-          !rawPayload ||
-          typeof rawPayload !== "object" ||
-          isBlobRef(rawPayload) ||
-          !Array.isArray(rawPayload["tools"])
-        ) {
+      Object.entries(meta.admittedMcp).map(async ([cid, raw]) => {
+        if (!raw || typeof raw !== "object" || isBlobRef(raw) || !Array.isArray(raw["tools"])) {
           return null;
         }
-        const storedTools = await storeJsonBlob("mcp-assignments", rawPayload["tools"]);
-        if (!isBlobRef(storedTools)) return null;
-        return [connectionId, { ...rawPayload, tools: storedTools }] as const;
+        const storedTools = await storeJsonBlob("mcp-assignments", raw["tools"]);
+        return isBlobRef(storedTools) ? ([cid, { ...raw, tools: storedTools }] as const) : null;
       }),
     );
-    const changed = entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-    if (changed.length > 0) patchedMcp = Object.fromEntries(changed);
+    const changed = entries.filter((e): e is NonNullable<typeof e> => e !== null);
+    if (changed.length > 0) {
+      patches.push(
+        expression`jsonb_build_object('admittedMcp', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(Object.fromEntries(changed))}::jsonb)`,
+      );
+    }
   }
-
-  let storedContexts: BlobRef | undefined;
-  let originalContexts: Record<string, unknown> | undefined;
   if (
     meta.attachmentContexts &&
     typeof meta.attachmentContexts === "object" &&
@@ -292,28 +257,15 @@ export async function offloadTurnMetaBlobs(database: Database, turnId: string): 
     !isBlobRef(meta.attachmentContexts) &&
     Object.keys(meta.attachmentContexts).length > 0
   ) {
-    const encoded = await storeJsonBlob("turn-attachments", meta.attachmentContexts);
+    const encoded: BlobRef | Record<string, unknown> = await storeJsonBlob(
+      "turn-attachments",
+      meta.attachmentContexts,
+    );
     if (isBlobRef(encoded)) {
-      storedContexts = encoded;
-      originalContexts = meta.attachmentContexts;
+      patches.push(
+        expression`CASE WHEN ${agentTurn.meta}->'attachmentContexts' = ${JSON.stringify(meta.attachmentContexts)}::jsonb THEN jsonb_build_object('attachmentContexts', ${JSON.stringify(encoded)}::jsonb) ELSE '{}'::jsonb END`,
+      );
     }
-  }
-
-  const patches: SQL[] = [];
-  if (storedPromptText !== undefined) {
-    patches.push(
-      expression`jsonb_build_object('codingPromptText', to_jsonb(${storedPromptText}::text))`,
-    );
-  }
-  if (patchedMcp !== undefined) {
-    patches.push(
-      expression`jsonb_build_object('admittedMcp', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(patchedMcp)}::jsonb)`,
-    );
-  }
-  if (storedContexts !== undefined && originalContexts !== undefined) {
-    patches.push(
-      expression`CASE WHEN ${agentTurn.meta}->'attachmentContexts' = ${JSON.stringify(originalContexts)}::jsonb THEN jsonb_build_object('attachmentContexts', ${JSON.stringify(storedContexts)}::jsonb) ELSE '{}'::jsonb END`,
-    );
   }
   if (patches.length === 0) return;
   const nextMeta = patches.reduce(

@@ -1,6 +1,7 @@
-import { createMemo, createSignal, For, lazy, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, lazy, onSettled, Show, untrack } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
+import { createSettledMount } from "../../app/ui/client";
 import { PaneBoundary } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -34,7 +35,6 @@ type PreviewViewport = "desktop" | "tablet" | "mobile";
 type FrameState =
   | {
       kind: "loading";
-      delayed: boolean;
       reloadGeneration: number;
       coldBootRetry?: number | undefined;
       documentFailed?: boolean | undefined;
@@ -156,7 +156,7 @@ function RuntimeFrameStatusOverlay(props: {
   onReload: () => void;
   onViewLogsInIDE?: ((process?: string) => void) | undefined;
 }) {
-  const isDelayed = () => props.frameState.kind === "loading" && props.frameState.delayed;
+  const isDelayed = () => props.frameState.kind === "loading" && props.waited >= 35_000;
   const isFailed = () => props.frameState.kind === "failed";
   const isRetryable = () => props.frameState.kind === "failed" && props.frameState.retryable;
   const status = () =>
@@ -270,21 +270,35 @@ export function AttachedRuntimeFrame(props: {
   review?: RuntimeReviewContext | undefined;
   onViewLogsInIDE?: ((process?: string) => void) | undefined;
 }) {
-  const [frameState, setFrameState] = createSignal<FrameState>({
-    kind: "loading",
-    delayed: false,
-    reloadGeneration: 0,
+  const [frameState, setFrameState] = createSignal<FrameState>((prev) => {
+    props.url;
+    return {
+      kind: "loading",
+      reloadGeneration: prev?.reloadGeneration ?? 0,
+    };
   });
-  const [routePath, setRoutePath] = createSignal("/");
-  const [draftPath, setDraftPath] = createSignal("/");
-  const [editingRoute, setEditingRoute] = createSignal(false);
+  const [routePath, setRoutePath] = createSignal(() => {
+    props.url;
+    return "/";
+  });
+  const [draftPath, setDraftPath] = createSignal(() => {
+    props.url;
+    return "/";
+  });
+  const [editingRoute, setEditingRoute] = createSignal(() => {
+    props.url;
+    return false;
+  });
   const [viewport, setViewport] = createSignal<PreviewViewport>("desktop");
   const [previewSurface, setPreviewSurface] = createSignal<"browser" | "desktop">("browser");
   const [vncStatus, setVncStatus] = createSignal<VncConnectionState>("disconnected");
   const [vncAttempt, setVncAttempt] = createSignal(0);
   const [vncCapture, setVncCapture] = createSignal<VncCapturePayload | undefined>(undefined);
   const [vncError, setVncError] = createSignal("");
-  const [hasLoadedOnce, setHasLoadedOnce] = createSignal(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = createSignal(() => {
+    props.url;
+    return false;
+  });
 
   let attached = false;
   const frameRetries = createAutoRetry([1_000, 2_000, 4_000, 8_000, 10_000]);
@@ -335,7 +349,7 @@ export function AttachedRuntimeFrame(props: {
     (Boolean(props.reconnecting) ||
       frameState().kind === "failed" ||
       (frameState().kind === "loading" && !hasLoadedOnce()));
-  const [overlayMounted, setOverlayMounted] = createSignal(untrack(overlayActive));
+  const overlayMounted = createSettledMount(overlayActive);
 
   const postToFrame = (message: Record<string, unknown>, attemptID = props.attemptID) => {
     if (!attemptID || !attached) return;
@@ -360,7 +374,6 @@ export function AttachedRuntimeFrame(props: {
     ) {
       setFrameState((prev) => ({
         kind: "loading",
-        delayed: prev.kind === "loading" ? prev.delayed : false,
         reloadGeneration: prev.reloadGeneration,
         coldBootRetry: (prev.kind === "loading" ? (prev.coldBootRetry ?? 0) : 0) + 1,
         documentFailed: true,
@@ -384,7 +397,6 @@ export function AttachedRuntimeFrame(props: {
     }
     setFrameState((prev) => ({
       kind: "loading",
-      delayed: false,
       reloadGeneration: resetBackoff ? prev.reloadGeneration + 1 : prev.reloadGeneration,
     }));
     frame.src = props.url;
@@ -422,44 +434,11 @@ export function AttachedRuntimeFrame(props: {
     notifyUse();
   }
 
-  createChangeEffect(activePreviewID, notifyUse);
-  createChangeEffect(
-    () => props.url,
-    () => {
-      attached = false;
-      frameRetries.reset();
-      setHasLoadedOnce(false);
-      setRoutePath("/");
-      setDraftPath("/");
-      setEditingRoute(false);
-      setFrameState((prev) => ({
-        kind: "loading",
-        delayed: false,
-        reloadGeneration: prev.reloadGeneration,
-      }));
-    },
-    { defer: true },
-  );
-  createChangeEffect(
-    () => {
-      const current = frameState();
-      return current.kind === "loading" && !current.delayed
-        ? `${props.url}:${current.reloadGeneration}`
-        : undefined;
-    },
-    (waitingKey) => {
-      if (!waitingKey) return;
-      const timer = setTimeout(
-        () =>
-          setFrameState((prev) => (prev.kind === "loading" ? { ...prev, delayed: true } : prev)),
-        35_000,
-      );
-      return () => clearTimeout(timer);
-    },
-  );
+  // Effect 1: URL reset of non-reactive refs, active-use heartbeat, and instant reload when app becomes ready.
   createChangeEffect(
     () => ({
       url: props.url,
+      activeID: activePreviewID(),
       ready: isPreviewAppReady({
         app: props.app,
         attempt: props.attempt,
@@ -470,6 +449,11 @@ export function AttachedRuntimeFrame(props: {
       reconnecting: Boolean(props.reconnecting),
     }),
     (current, previous) => {
+      if (previous && previous.url !== current.url) {
+        attached = false;
+        frameRetries.reset();
+      }
+      if (!previous || previous.activeID !== current.activeID) notifyUse(current.activeID);
       const previouslyReady =
         previous?.url === current.url
           ? previous.ready && previous.active && !previous.reconnecting
@@ -494,6 +478,7 @@ export function AttachedRuntimeFrame(props: {
       }
     },
   );
+  // Effect 2: Bounded auto-retries for genuine connection-refused errors.
   createChangeEffect(
     () => ({
       retryable: isRetryable(),
@@ -503,56 +488,37 @@ export function AttachedRuntimeFrame(props: {
     }),
     (current) => {
       frameRetries.cancel();
-      // Bound auto-retries to genuine connection-refused errors without flooding slow dev SSR builds.
       if (!current.retryable || !current.active || current.reconnecting) return;
       frameRetries.schedule(() => reload(false));
       return frameRetries.cancel;
     },
   );
-  createChangeEffect(
-    () => ({ attemptID: props.attemptID, appChannel: props.appChannel }),
-    (current) => {
-      if (!current.attemptID) return;
-      const origin = appRuntimeOrigin(
-        location.origin,
-        current.attemptID,
-        current.appChannel ?? "app",
-      );
-      const onMessage = (event: MessageEvent) => {
-        const parsed = parsePreviewBridgeMessage(event, origin, frame?.contentWindow);
-        if (!parsed) return;
-        if (parsed.kind === "location") {
-          setRoutePath(parsed.path);
-          if (!untrack(editingRoute)) setDraftPath(parsed.path);
-          return;
-        }
-        if (parsed.kind === "failed") {
-          markDocumentFailed(!attached && parsed.retryable);
-          return;
-        }
-        attached = true;
-        setHasLoadedOnce(true);
-        setFrameState((prev) => ({
-          kind: "loaded",
-          appStatus: parsed.status,
-          reloadGeneration: prev.reloadGeneration,
-        }));
-        notifyUse();
-      };
-      window.addEventListener("message", onMessage);
-      return () => window.removeEventListener("message", onMessage);
-    },
-  );
-  createChangeEffect(overlayActive, (active) => {
-    if (active) {
-      setOverlayMounted(true);
-      return;
-    }
-    const reducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const timer = setTimeout(() => setOverlayMounted(false), reducedMotion ? 1 : 140);
-    return () => clearTimeout(timer);
+  onSettled(() => {
+    const onMessage = (event: MessageEvent) => {
+      const origin = untrack(previewOrigin);
+      if (!origin) return;
+      const parsed = parsePreviewBridgeMessage(event, origin, frame?.contentWindow);
+      if (!parsed) return;
+      if (parsed.kind === "location") {
+        setRoutePath(parsed.path);
+        if (!untrack(editingRoute)) setDraftPath(parsed.path);
+        return;
+      }
+      if (parsed.kind === "failed") {
+        markDocumentFailed(!attached && parsed.retryable);
+        return;
+      }
+      attached = true;
+      setHasLoadedOnce(true);
+      setFrameState((prev) => ({
+        kind: "loaded",
+        appStatus: parsed.status,
+        reloadGeneration: prev.reloadGeneration,
+      }));
+      notifyUse();
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
   });
 
   const resetRouteDraft = () => {

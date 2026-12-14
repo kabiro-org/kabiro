@@ -189,6 +189,15 @@ export async function closeOwnedPostgresServer(identity: PostgresIdentity) {
     await docker(["network", "rm", name]);
   }
 }
+export async function resolveTestPostgres(): Promise<{
+  identity: PostgresIdentity;
+  dispose: () => Promise<void>;
+}> {
+  const inherited = process.env["KABIRO_TEST_POSTGRES"];
+  if (inherited) return { identity: JSON.parse(inherited), dispose: async () => {} };
+  return ownedPostgresServer();
+}
+
 export async function ownedTestDatabase(
   identity: PostgresIdentity,
   id: string,

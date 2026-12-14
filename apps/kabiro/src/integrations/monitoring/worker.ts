@@ -22,37 +22,6 @@ import {
   monitoringUsageId,
 } from "./worker-diagnose";
 
-async function expireStaleDiagnoses(database: Database): Promise<{ id: string }[]> {
-  const expired = await database.db
-    .update(monitoringIncident)
-    .set({
-      state: "uncertain",
-      reason:
-        "Diagnosis ownership expired. The provider outcome is unknown; no automatic retry was started.",
-      ownerToken: null,
-      ownerExpiresAt: null,
-      settledAt: query<Date>`now()`,
-    })
-    .where(
-      and(
-        eq(monitoringIncident.state, "diagnosing"),
-        lt(monitoringIncident.ownerExpiresAt, query`now()`),
-      ),
-    )
-    .returning({ id: monitoringIncident.id, projectId: monitoringIncident.projectId });
-  if (expired.length > 0) {
-    await notifyInvalidation(
-      database.db,
-      expired.flatMap((row) => [
-        { projectId: row.projectId, scope: "inbox" as const },
-        { projectId: row.projectId, scope: "system" as const },
-        { projectId: row.projectId, scope: "inputs" as const },
-      ]),
-    );
-  }
-  return expired;
-}
-
 export function createMonitoringWorker(
   database: Database,
   input: {
@@ -62,26 +31,22 @@ export function createMonitoringWorker(
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
     modelAllowedOrigins?: readonly string[];
-    // Controlled controller tests replace inference, never production engines.
     prepare?: typeof clarifyProjectInput;
   },
 ) {
-  const models = input.modelSettings ?? createModelSettingsController(database);
-  const skills = createSkillController(database);
-  const connections =
-    input.modelConnections ??
-    createModelConnections(
-      database,
-      createOpenBaoModelSecrets(),
-      input.signingKey,
-      input.modelAllowedOrigins ? [...input.modelAllowedOrigins] : [],
-    );
   const diagnose = createIncidentDiagnoser(database, {
     mcp: input.mcp,
     code: input.code,
-    models,
-    skills,
-    connections,
+    models: input.modelSettings ?? createModelSettingsController(database),
+    skills: createSkillController(database),
+    connections:
+      input.modelConnections ??
+      createModelConnections(
+        database,
+        createOpenBaoModelSecrets(),
+        input.signingKey,
+        input.modelAllowedOrigins ? [...input.modelAllowedOrigins] : [],
+      ),
     ...(input.prepare ? { prepare: input.prepare } : {}),
   });
 
@@ -91,17 +56,6 @@ export function createMonitoringWorker(
   let closing: Promise<void> | undefined;
   let sweeping = false;
   let sweepCursor: string | undefined;
-
-  function project(projectId: string): Promise<void> {
-    if (closed) return Promise.resolve();
-    const task = runProject(projectId);
-    pending.add(task);
-    const settled = () => {
-      pending.delete(task);
-    };
-    void task.then(settled, settled);
-    return task;
-  }
 
   async function runProject(projectId: string) {
     if (closed || running.has(projectId)) return;
@@ -124,7 +78,6 @@ export function createMonitoringWorker(
           .orderBy(asc(monitoringIncident.receivedAt), asc(monitoringIncident.id))
           .limit(1)
           .for("update", { skipLocked: true });
-        // Claim is persisted in diagnose before the first provider request.
         return next;
       });
       if (incident) await diagnose(incident, controller);
@@ -133,23 +86,56 @@ export function createMonitoringWorker(
     }
   }
 
-  function selectSweepProjects(cursorCondition: SQL | undefined, limit: number) {
-    return database.db
+  function project(projectId: string): Promise<void> {
+    if (closed) return Promise.resolve();
+    const task = runProject(projectId);
+    pending.add(task);
+    void task.finally(() => pending.delete(task));
+    return task;
+  }
+
+  const selectSweepProjects = (cursorCondition: SQL | undefined, limit: number) =>
+    database.db
       .selectDistinct({ id: monitoringIncident.projectId })
       .from(monitoringIncident)
       .where(and(eq(monitoringIncident.state, "queued"), cursorCondition))
       .orderBy(asc(monitoringIncident.projectId))
       .limit(limit);
-  }
 
   async function sweep(): Promise<boolean> {
     if (closed) return false;
     if (sweeping) return true;
     sweeping = true;
     try {
-      const expired = await expireStaleDiagnoses(database);
-      for (const item of expired)
-        await createUsageJournal(database).abandon(monitoringUsageId(item.id));
+      const expired = await database.db
+        .update(monitoringIncident)
+        .set({
+          state: "uncertain",
+          reason:
+            "Diagnosis ownership expired. The provider outcome is unknown; no automatic retry was started.",
+          ownerToken: null,
+          ownerExpiresAt: null,
+          settledAt: query<Date>`now()`,
+        })
+        .where(
+          and(
+            eq(monitoringIncident.state, "diagnosing"),
+            lt(monitoringIncident.ownerExpiresAt, query`now()`),
+          ),
+        )
+        .returning({ id: monitoringIncident.id, projectId: monitoringIncident.projectId });
+      if (expired.length > 0) {
+        await notifyInvalidation(
+          database.db,
+          expired.flatMap((r) => [
+            { projectId: r.projectId, scope: "inbox" as const },
+            { projectId: r.projectId, scope: "system" as const },
+            { projectId: r.projectId, scope: "inputs" as const },
+          ]),
+        );
+        const journal = createUsageJournal(database);
+        for (const item of expired) await journal.abandon(monitoringUsageId(item.id));
+      }
       const projects = await selectSweepProjects(
         sweepCursor ? gt(monitoringIncident.projectId, sweepCursor) : undefined,
         50,
@@ -162,45 +148,41 @@ export function createMonitoringWorker(
           )),
         );
       }
-      // Advance past busy owners too, otherwise a persistent prefix starves the tail.
       sweepCursor = projects.at(-1)?.id;
-      for (const row of projects)
+      for (const row of projects) {
         void project(row.id).catch(reportFailure("Monitoring project sweep"));
-
+      }
       return expired.length > 0 || projects.length > 0 || running.size > 0;
     } finally {
       sweeping = false;
     }
   }
 
-  async function pruneRetention(): Promise<boolean> {
-    if (closed) return false;
-    const pruned = await database.db
-      .delete(projectAgentRun)
-      .where(
-        and(
-          eq(projectAgentRun.source, "production"),
-          lt(projectAgentRun.createdAt, query`now() - interval '14 days'`),
-        ),
-      )
-      .returning({ projectId: projectAgentRun.projectId });
-    if (pruned.length === 0) return false;
-    const uniqueProjectIds = [...new Set(pruned.map((row) => row.projectId))];
-    await notifyInvalidation(
-      database.db,
-      uniqueProjectIds.flatMap((projectId) => [
-        { projectId, scope: "agents" as const },
-        { projectId, scope: "system" as const },
-        { projectId, scope: "inputs" as const },
-      ]),
-    ).catch(reportFailure("Production trace retention invalidation"));
-    return true;
-  }
-
   return {
     project,
     sweep,
-    pruneRetention,
+    async pruneRetention(): Promise<boolean> {
+      if (closed) return false;
+      const pruned = await database.db
+        .delete(projectAgentRun)
+        .where(
+          and(
+            eq(projectAgentRun.source, "production"),
+            lt(projectAgentRun.createdAt, query`now() - interval '14 days'`),
+          ),
+        )
+        .returning({ projectId: projectAgentRun.projectId });
+      if (pruned.length === 0) return false;
+      await notifyInvalidation(
+        database.db,
+        [...new Set(pruned.map((r) => r.projectId))].flatMap((projectId) => [
+          { projectId, scope: "agents" as const },
+          { projectId, scope: "system" as const },
+          { projectId, scope: "inputs" as const },
+        ]),
+      ).catch(reportFailure("Production trace retention invalidation"));
+      return true;
+    },
     async recover() {
       await sweep();
     },

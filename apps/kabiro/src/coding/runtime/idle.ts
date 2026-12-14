@@ -1,53 +1,23 @@
-import {
-  and,
-  asc,
-  eq,
-  exists,
-  sql as expression,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  ne,
-  not,
-  or,
-  type SQL,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { and, eq, sql as expression } from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import {
-  candidateReview,
-  change,
-  developmentWorkspace,
-  runtimeAttempt,
-  ticket,
-  verification,
-  workspaceCodingSession,
-} from "#db/schema";
+import { runtimeAttempt } from "#db/schema";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "./hub";
-import {
-  activeAgentTurnExistsSQL,
-  activeChangeSessionByChangeSQL,
-  withRuntimeSingleflight,
-  withTryRuntimeSingleflight,
-} from "./substrate-authority";
+import { withRuntimeSingleflight, withTryRuntimeSingleflight } from "./substrate-authority";
 
 type Database = ReturnType<typeof createDatabase>;
-type IdleDB = Database["db"] | ReturnType<typeof drizzleTransaction>;
 type IdleHub = Pick<RuntimeHub, "claimIdle" | "releaseIdle"> &
   Partial<Pick<RuntimeHub, "connected" | "isIdleCandidate">>;
 type IdlePreemptionKind = "personal" | "staging" | "ticket";
 
 function minutes(
-  environment: Readonly<Record<string, string | undefined>>,
+  env: Readonly<Record<string, string | undefined>>,
   name: string,
   fallback: string,
 ) {
-  const configured = environment[name] ?? fallback;
+  const configured = env[name] ?? fallback;
   if (!/^\d+$/.test(configured) || Number(configured) > 1440)
     throw new Error(`${name} requires 0–1440 minutes`);
   return Number(configured) * 60_000;
@@ -76,18 +46,12 @@ const PREEMPTION_KIND_PRIORITY: Record<IdlePreemptionKind, number> = {
   staging: 2,
   ticket: 3,
 };
-
-const candidateTimestampMS = (value: Date | string | number) => {
-  const n =
-    typeof value === "number" ? value : value instanceof Date ? value.getTime() : Date.parse(value);
+const candidateTimestampMS = (v: Date | string | number) => {
+  const n = typeof v === "number" ? v : v instanceof Date ? v.getTime() : Date.parse(v);
   return Number.isFinite(n) ? n : 0;
 };
 
-/**
- * Ranks idle running sandboxes for capacity preemption:
- *   1. Idle personal workspaces -> 2. Idle staging previews -> 3. Idle ticket workspaces
- * Within each tier, least-recently-used comes first, with attempt ID tie-breaking.
- */
+/** Ranks idle running sandboxes for capacity preemption: personal -> staging -> ticket, LRU first. */
 export function rankIdlePreemptionCandidates<T extends IdlePreemptionCandidate>(
   candidates: readonly T[],
   excludeAttemptID: string,
@@ -113,11 +77,10 @@ export function createExponentialBackoffMap(options?: {
   const entries = new Map<string, { attempts: number; retryAt: number }>();
   return {
     isBlocked: (id: string, at = now()) => {
-      const entry = entries.get(id);
-      return entry !== undefined && at < entry.retryAt;
+      const e = entries.get(id);
+      return e !== undefined && at < e.retryAt;
     },
-    blockedIDs: (at = now()) =>
-      [...entries].filter(([, entry]) => entry.retryAt > at).map(([id]) => id),
+    blockedIDs: (at = now()) => [...entries].filter(([, e]) => e.retryAt > at).map(([id]) => id),
     recordFailure(id: string) {
       const attempts = (entries.get(id)?.attempts ?? 0) + 1;
       entries.set(id, {
@@ -132,141 +95,23 @@ export function createExponentialBackoffMap(options?: {
   };
 }
 
-const activeTurnExists = () => activeAgentTurnExistsSQL(expression`${runtimeAttempt.changeId}`);
-const activeChangeSessionExists = (includeSessionAttempt = false) =>
-  activeChangeSessionByChangeSQL(
-    expression`${runtimeAttempt.changeId}`,
-    includeSessionAttempt ? expression`${runtimeAttempt.id}` : undefined,
-  );
-const activeVerificationExists = (db: IdleDB, extra?: SQL) => {
-  const active = inArray(verification.state, ["pending", "runner-starting", "running"]);
-  return exists(
-    db
-      .select({ id: verification.id })
-      .from(verification)
-      .where(
-        and(eq(verification.changeId, runtimeAttempt.changeId), extra ? or(active, extra) : active),
-      ),
-  );
-};
-
-function attemptIdlePredicate(
-  db: IdleDB,
-  mode: { kind: "preemption" } | { kind: "periodic"; reviewMS: number },
-): SQL {
-  const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
-  const verificationWaiting = exists(
-    db
-      .select({ id: verification.id })
-      .from(verification)
-      .innerJoin(verificationRuntime, eq(verificationRuntime.id, verification.runtimeAttemptId))
-      .where(
-        and(
-          eq(verification.changeId, runtimeAttempt.changeId),
-          inArray(verification.state, ["pending", "runner-starting"]),
-          eq(verificationRuntime.state, "starting"),
-          expression`${verificationRuntime.meta}->>'computeWaitReason' = 'compute-capacity'`,
-        ),
-      ),
-  );
-  if (mode.kind === "preemption") {
-    return (
-      or(
-        and(
-          eq(developmentWorkspace.kind, "personal"),
-          not(
-            exists(
-              db
-                .select({ id: workspaceCodingSession.id })
-                .from(workspaceCodingSession)
-                .where(
-                  and(
-                    or(
-                      eq(workspaceCodingSession.workspaceId, runtimeAttempt.workspaceId),
-                      eq(workspaceCodingSession.runtimeAttemptId, runtimeAttempt.id),
-                    ),
-                    or(
-                      eq(workspaceCodingSession.state, "working"),
-                      isNotNull(workspaceCodingSession.activePromptId),
-                    ),
-                  ),
-                ),
-            ),
-          ),
-        ),
-        and(
-          eq(runtimeAttempt.isolatedKind, "staging"),
-          isNull(runtimeAttempt.workspaceId),
-          not(
-            exists(
-              db
-                .select({ id: change.id })
-                .from(change)
-                .where(
-                  and(
-                    eq(change.projectId, runtimeAttempt.projectId),
-                    or(
-                      eq(change.state, "delivering"),
-                      expression`(${change.stagingPromotion}->>'state' IN ('pending', 'starting')
-                        AND (${change.stagingPromotion}->>'replacementRuntimeAttemptId' = ${runtimeAttempt.id}::text
-                          OR ${change.stagingPromotion}->>'previousRuntimeAttemptId' = ${runtimeAttempt.id}::text))`,
-                    ),
-                  ),
-                ),
-            ),
-          ),
-        ),
-        and(
-          eq(developmentWorkspace.kind, "ticket"),
-          not(activeTurnExists()),
-          not(activeChangeSessionExists(true)),
-          or(not(activeVerificationExists(db)), verificationWaiting),
-          not(
-            exists(
-              db
-                .select({ id: candidateReview.id })
-                .from(candidateReview)
-                .where(
-                  and(
-                    eq(candidateReview.changeId, runtimeAttempt.changeId),
-                    inArray(candidateReview.state, ["pending", "running"]),
-                  ),
-                ),
-            ),
-          ),
-        ),
-      ) ?? expression`false`
-    );
-  }
-  const reviewCutoff = expression`now() - make_interval(secs => ${mode.reviewMS / 1000})`;
-  const reviewing = and(
-    expression`${mode.reviewMS} > 0`,
-    or(
-      activeVerificationExists(db, gt(verification.updatedAt, reviewCutoff)),
-      exists(
-        db
-          .select({ id: change.id })
-          .from(change)
-          .where(
-            and(
-              eq(change.id, runtimeAttempt.changeId),
-              isNotNull(change.headSha),
-              isNull(change.failure),
-              gt(
-                expression`coalesce((${change.meta}->>'committedAt')::timestamptz, ${change.sessionUpdatedAt}, ${change.createdAt})`,
-                reviewCutoff,
-              ),
-            ),
-          ),
-      ),
-    ),
-  );
-  // Keep submitted work warm unless its own Verification is waiting for capacity.
-  return not(
-    or(activeTurnExists(), activeChangeSessionExists(), and(reviewing, not(verificationWaiting))) ??
-      expression`false`,
-  );
-}
+const PREEMPTION_IDLE_SQL = (sql: Database["client"] | DatabaseTransaction) => sql`(
+  (w.kind='personal' AND NOT EXISTS(
+    SELECT 1 FROM kabiro.workspace_coding_session s
+    WHERE (s.workspace_id=a.workspace_id OR s.runtime_attempt_id=a.id)
+      AND (s.state='working' OR s.active_prompt_id IS NOT NULL)))
+  OR (a.isolated_kind='staging' AND a.workspace_id IS NULL AND NOT EXISTS(
+    SELECT 1 FROM kabiro.change c WHERE c.project_id=a.project_id AND (c.state='delivering'
+      OR (c.staging_promotion->>'state' IN ('pending','starting')
+        AND (c.staging_promotion->>'replacementRuntimeAttemptId'=a.id::text OR c.staging_promotion->>'previousRuntimeAttemptId'=a.id::text)))))
+  OR (w.kind='ticket'
+    AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running','uncertain'))
+    AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE (s.id=a.change_id OR s.session_runtime_attempt_id=a.id) AND (s.session_stop_pending OR s.session_state IN ('starting','working')))
+    AND (NOT EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting','running'))
+      OR EXISTS(SELECT 1 FROM kabiro.verification v JOIN kabiro.runtime_attempt vr ON vr.id=v.runtime_attempt_id
+        WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting') AND vr.state='starting' AND vr.meta->>'computeWaitReason'='compute-capacity'))
+    AND NOT EXISTS(SELECT 1 FROM kabiro.candidate_review r WHERE r.change_id=a.change_id AND r.state IN ('pending','running')))
+)`;
 
 async function restorePausingAttempt(database: Database, attemptID: string): Promise<boolean> {
   const restored = await database.db
@@ -291,12 +136,6 @@ async function runWithOwnerSingleflight<T>(
   return probe.acquired ? probe.value : fallback;
 }
 
-/**
- * Shared claim-and-pause engine for capacity preemption and periodic idle sweeps.
- * Acquires owner singleflight, locks & verifies idle eligibility in a DB transaction,
- * claims the Hub idle fence, transitions `ready -> pausing`, runs SuspendActor, and
- * rolls back `pausing -> ready` on unconfirmed failure.
- */
 async function claimAndPauseAttempt(
   database: Database,
   input: {
@@ -305,7 +144,7 @@ async function claimAndPauseAttempt(
     singleflight: "blocking" | "try";
     hub?: IdleHub | undefined;
     precheck?: () => boolean;
-    lockAndCheckIdle: (db: IdleDB) => Promise<boolean>;
+    lockAndCheckIdle: (tx: DatabaseTransaction) => Promise<boolean>;
     claimHub: () => { allowed: boolean; claimed: boolean };
     executePause: () => Promise<unknown>;
     alwaysReleaseOnPauseError?: boolean;
@@ -319,19 +158,18 @@ async function claimAndPauseAttempt(
     input.singleflight,
     async () => {
       try {
-        return await database.client.begin(async (sql) => {
-          const db = drizzleTransaction(sql);
-          if (!(await input.lockAndCheckIdle(db))) return false;
+        return await database.client.begin(async (tx) => {
+          if (!(await input.lockAndCheckIdle(tx))) return false;
           const hubClaim = input.claimHub();
           if (!hubClaim.allowed) return false;
           claimed = hubClaim.claimed;
-          const pausing = await db
+          const pausing = await drizzleTransaction(tx)
             .update(runtimeAttempt)
             .set({ state: "pausing", updatedAt: expression`now()` })
             .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")))
             .returning({ id: runtimeAttempt.id });
           if (pausing.length === 0) return false;
-          await notifyRuntimeAttemptById(sql, attemptID);
+          await notifyRuntimeAttemptById(tx, attemptID);
           return true;
         });
       } catch (cause) {
@@ -373,10 +211,7 @@ export const registerRuntimeIdlePreempter = (hub: RuntimeHub, preemptIdle: IdleP
 export const isResourceExhaustedError = (cause: unknown): cause is SubstrateRPCError =>
   cause instanceof SubstrateRPCError && cause.code === "ResourceExhausted";
 
-/**
- * Executes a ResumeActor RPC and, on ResourceExhausted for a preemptable target,
- * suspends one idle running sandbox and immediately retries ResumeActor once.
- */
+/** Executes ResumeActor and, on ResourceExhausted for a preemptable target, suspends an idle sandbox and retries. */
 export async function resumeWithIdlePreemption(
   call: () => Promise<unknown>,
   attemptID: string,
@@ -423,27 +258,26 @@ export async function preemptIdleAttemptForCapacity(
   excludeAttemptID: string,
   options?: CapacityPreemptionOptions,
 ): Promise<boolean> {
-  const rows = await database.db
-    .select({
-      id: runtimeAttempt.id,
-      workspaceID: runtimeAttempt.workspaceId,
-      isolatedOwnerID: runtimeAttempt.isolatedOwnerId,
-      changeID: runtimeAttempt.changeId,
-      isolatedKind: runtimeAttempt.isolatedKind,
-      workspaceKind: developmentWorkspace.kind,
-      lastActivityAt: expression<Date>`COALESCE(${runtimeAttempt.updatedAt}, ${runtimeAttempt.readyAt}, ${runtimeAttempt.createdAt})`,
-    })
-    .from(runtimeAttempt)
-    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .where(
-      and(
-        eq(runtimeAttempt.state, "ready"),
-        ne(runtimeAttempt.id, excludeAttemptID),
-        isNull(runtimeAttempt.deletedAt),
-        attemptIdlePredicate(database.db, { kind: "preemption" }),
-      ),
-    )
-    .limit(32);
+  const sql = database.client;
+  const rows = await sql<
+    {
+      id: string;
+      workspaceID: string | null;
+      isolatedOwnerID: string | null;
+      changeID: string | null;
+      isolatedKind: string | null;
+      workspaceKind: string | null;
+      lastActivityAt: Date;
+    }[]
+  >`
+    SELECT a.id, a.workspace_id AS "workspaceID", a.isolated_owner_id AS "isolatedOwnerID",
+      a.change_id AS "changeID", a.isolated_kind AS "isolatedKind", w.kind AS "workspaceKind",
+      COALESCE(a.updated_at, a.ready_at, a.created_at) AS "lastActivityAt"
+    FROM kabiro.runtime_attempt a
+    LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+    WHERE a.state='ready' AND a.id<>${excludeAttemptID} AND a.deleted_at IS NULL
+      AND ${PREEMPTION_IDLE_SQL(sql)}
+    LIMIT 32`;
 
   const candidates = rankIdlePreemptionCandidates(
     rows.flatMap((row): IdlePreemptionCandidate[] => {
@@ -472,29 +306,15 @@ export async function preemptIdleAttemptForCapacity(
         ownerID: candidate.workspaceID ?? candidate.isolatedOwnerID ?? null,
         singleflight: "try",
         hub: options?.hub,
-        lockAndCheckIdle: async (db) => {
-          const [locked] = await db
-            .select({ id: runtimeAttempt.id })
-            .from(runtimeAttempt)
-            .where(
-              and(
-                eq(runtimeAttempt.id, candidate.id),
-                eq(runtimeAttempt.state, "ready"),
-                isNull(runtimeAttempt.deletedAt),
-              ),
-            )
-            .for("update", { skipLocked: true });
+        lockAndCheckIdle: async (tx) => {
+          const [locked] = await tx<{ id: string }[]>`
+            SELECT id FROM kabiro.runtime_attempt
+            WHERE id=${candidate.id} AND state='ready' AND deleted_at IS NULL FOR UPDATE SKIP LOCKED`;
           if (!locked) return false;
-          const [stillIdle] = await db
-            .select({ id: runtimeAttempt.id })
-            .from(runtimeAttempt)
-            .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-            .where(
-              and(
-                eq(runtimeAttempt.id, candidate.id),
-                attemptIdlePredicate(db, { kind: "preemption" }),
-              ),
-            );
+          const [stillIdle] = await tx<{ id: string }[]>`
+            SELECT a.id FROM kabiro.runtime_attempt a
+            LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+            WHERE a.id=${candidate.id} AND ${PREEMPTION_IDLE_SQL(tx)}`;
           return Boolean(stillIdle);
         },
         claimHub: () => {
@@ -546,32 +366,24 @@ export function createIdleCompute(
       singleflight: "blocking",
       hub,
       precheck: () => !hub.isIdleCandidate || hub.isIdleCandidate(attempt.id, idleMS, quietMS),
-      lockAndCheckIdle: async (db) => {
+      lockAndCheckIdle: async (tx) => {
         if (attempt.changeID) {
-          const changeTable = alias(change, "change");
-          const ticketTable = alias(ticket, "ticket");
-          await db
-            .select({ id: changeTable.id })
-            .from(changeTable)
-            .innerJoin(ticketTable, eq(ticketTable.id, changeTable.ticketId))
-            .where(eq(changeTable.id, attempt.changeID))
-            .for("update", { of: [changeTable, ticketTable] });
+          await tx`SELECT c.id FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id WHERE c.id=${attempt.changeID} FOR UPDATE OF c, t`;
         }
-        const [current] = await db
-          .select({ state: runtimeAttempt.state })
-          .from(runtimeAttempt)
-          .where(eq(runtimeAttempt.id, attempt.id))
-          .for("update");
+        const [current] = await tx<{ state: string }[]>`
+          SELECT state FROM kabiro.runtime_attempt WHERE id=${attempt.id} FOR UPDATE`;
         if (current?.state !== "ready") return false;
-        const [idle] = await db
-          .select({ id: runtimeAttempt.id })
-          .from(runtimeAttempt)
-          .where(
-            and(
-              eq(runtimeAttempt.id, attempt.id),
-              attemptIdlePredicate(db, { kind: "periodic", reviewMS }),
-            ),
-          );
+        const [idle] = await tx<{ id: string }[]>`
+          SELECT a.id FROM kabiro.runtime_attempt a
+          WHERE a.id=${attempt.id}
+            AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running','uncertain'))
+            AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE s.id=a.change_id AND (s.session_stop_pending OR s.session_state IN ('starting','working')))
+            AND NOT (${reviewMS > 0}
+              AND (EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id AND (v.state IN ('pending','runner-starting','running') OR v.updated_at > now() - make_interval(secs => ${reviewMS / 1000})))
+                OR EXISTS(SELECT 1 FROM kabiro.change c WHERE c.id=a.change_id AND c.head_sha IS NOT NULL AND c.failure IS NULL
+                  AND COALESCE((c.meta->>'committedAt')::timestamptz, c.session_updated_at, c.created_at) > now() - make_interval(secs => ${reviewMS / 1000})))
+              AND NOT EXISTS(SELECT 1 FROM kabiro.verification v JOIN kabiro.runtime_attempt vr ON vr.id=v.runtime_attempt_id
+                WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting') AND vr.state='starting' AND vr.meta->>'computeWaitReason'='compute-capacity'))`;
         return Boolean(idle);
       },
       claimHub: () => {
@@ -584,23 +396,12 @@ export function createIdleCompute(
   async function reconcileStalledPauses(
     recordError: (label: string, cause: unknown) => void,
   ): Promise<boolean> {
-    const stalled = await database.db
-      .select({
-        id: runtimeAttempt.id,
-        ownerID: expression<
-          string | null
-        >`COALESCE(${runtimeAttempt.workspaceId}, ${runtimeAttempt.isolatedOwnerId})`,
-      })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          or(isNotNull(runtimeAttempt.workspaceId), eq(runtimeAttempt.isolatedKind, "staging")),
-          eq(runtimeAttempt.state, "pausing"),
-          lt(runtimeAttempt.updatedAt, expression`now() - interval '180 seconds'`),
-        ),
-      )
-      .orderBy(asc(runtimeAttempt.updatedAt))
-      .limit(16);
+    const stalled = await database.client<{ id: string; ownerID: string | null }[]>`
+      SELECT id, COALESCE(workspace_id, isolated_owner_id) AS "ownerID"
+      FROM kabiro.runtime_attempt
+      WHERE (workspace_id IS NOT NULL OR isolated_kind='staging') AND state='pausing'
+        AND updated_at < now() - interval '180 seconds'
+      ORDER BY updated_at ASC LIMIT 16`;
     const activeIDs = new Set(stalled.map((item) => item.id));
     stalledPauseBackoff.prune((id) => activeIDs.has(id));
     const now = Date.now();
@@ -612,10 +413,9 @@ export function createIdleCompute(
         attempt.ownerID,
         "try",
         async () => {
-          const [cur] = await database.db
-            .select({ state: runtimeAttempt.state })
-            .from(runtimeAttempt)
-            .where(eq(runtimeAttempt.id, attempt.id));
+          const [cur] = await database.client<
+            { state: string }[]
+          >`SELECT state FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
           return cur?.state === "pausing";
         },
         false,
@@ -647,22 +447,13 @@ export function createIdleCompute(
 
   async function reconcile(): Promise<boolean> {
     if (!idleMS || closed) return false;
-    const candidates = await database.db
-      .select({
-        id: runtimeAttempt.id,
-        workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
-        changeID: runtimeAttempt.changeId,
-      })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          isNotNull(runtimeAttempt.workspaceId),
-          eq(runtimeAttempt.state, "ready"),
-          after ? gt(runtimeAttempt.id, after) : undefined,
-        ),
-      )
-      .orderBy(asc(runtimeAttempt.id))
-      .limit(64);
+    const candidates = await database.client<
+      { id: string; workspaceID: string; changeID: string | null }[]
+    >`
+      SELECT id, workspace_id AS "workspaceID", change_id AS "changeID"
+      FROM kabiro.runtime_attempt
+      WHERE workspace_id IS NOT NULL AND state='ready' ${after ? database.client`AND id > ${after}` : database.client``}
+      ORDER BY id ASC LIMIT 64`;
     after = candidates.length === 64 ? (candidates.at(-1)?.id ?? null) : null;
     let firstError: unknown;
     let hasError = false;

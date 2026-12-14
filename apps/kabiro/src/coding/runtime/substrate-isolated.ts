@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, sql as query, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import { project, runtimeAttempt } from "#db/schema";
@@ -40,13 +40,11 @@ import { canonicalSubstrateJSON } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
 type IsolatedScope = Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>;
-
 type StagingDeclaration = {
   actorTemplatePath: string;
   channels: ReturnType<typeof buildAppChannels>;
   processes: Array<{ name: string; label: string; command: string[] }>;
 };
-
 type IsolatedIntent = {
   configuration: SubstrateWorkspaceConfiguration;
   createdBy: string;
@@ -63,7 +61,6 @@ type IsolatedIntent = {
   systemContract?: SystemContract | null;
   templateSHA256: string;
 };
-
 type IsolatedProvision = SavedProvisionRow<IsolatedIntent>;
 
 const toStagingDeclaration = (
@@ -135,11 +132,11 @@ async function buildIsolatedPlan(opts: {
     version: rendered.envRow?.version ?? 0,
     secretKey: rendered.envRow?.secretKey ?? null,
   };
-  const appAssignment = contract
-    ? buildDeclaredAppAssignment(contract, selected, attemptID)
-    : undefined;
-  const declaration = appAssignment
-    ? toStagingDeclaration(scope.actorTemplatePath, appAssignment)
+  const declaration = contract
+    ? toStagingDeclaration(
+        scope.actorTemplatePath,
+        buildDeclaredAppAssignment(contract, selected, attemptID),
+      )
     : null;
   return {
     template: rendered.template,
@@ -212,16 +209,15 @@ export function createSubstrateIsolated(
       inArray(runtimeAttempt.state, ["create-intended", "starting", "ready", "stopping"]),
     ),
     recoverLabel: "Isolated runtime recovery skipped an attempt",
-    bindExtra: (row) => {
-      const decl = row.intent.declaration;
-      return {
-        isolatedID: row.ownerId,
-        isolatedKind: row.kind as "staging" | "publication",
-        promotionID: row.intent.promotionID,
-        environment: row.intent.environment,
-        ...(decl ? { declaredApps: decl.channels.map((c) => c.name) } : {}),
-      };
-    },
+    bindExtra: (row) => ({
+      isolatedID: row.ownerId,
+      isolatedKind: row.kind as "staging" | "publication",
+      promotionID: row.intent.promotionID,
+      environment: row.intent.environment,
+      ...(row.intent.declaration
+        ? { declaredApps: row.intent.declaration.channels.map((c) => c.name) }
+        : {}),
+    }),
     recoverRow: async (row, exec) => {
       if (row.state === "stopping") await exec?.stop();
       else if (row.state === "create-intended")
@@ -231,36 +227,22 @@ export function createSubstrateIsolated(
   });
 
   const { config, editor, owner, execution } = runtime;
-  const stagingAttemptWhere = (attemptID: string, ...extra: SQL[]) =>
-    and(
-      eq(runtimeAttempt.id, attemptID),
-      eq(runtimeAttempt.projectId, config.projectID),
-      eq(runtimeAttempt.isolatedKind, "staging"),
-      isNull(runtimeAttempt.deletedAt),
-      ...extra,
-    );
 
   async function ensureStagingPreview(sql: Database["client"], userID: string) {
-    const db = drizzleTransaction(sql);
-    const [proj] = await db
-      .select({
-        repository: project.repositoryUrl,
-        branch: project.defaultBranch,
-        stagingPreview: project.stagingPreview,
-      })
-      .from(project)
-      .where(eq(project.id, config.projectID));
+    const [proj] = await sql<
+      {
+        repository: string;
+        branch: string;
+        stagingPreview: typeof project.$inferSelect.stagingPreview;
+      }[]
+    >`
+      SELECT repository_url AS repository, default_branch AS branch, staging_preview AS "stagingPreview"
+      FROM kabiro.project WHERE id=${config.projectID}`;
     const preview = proj?.stagingPreview ?? null;
     if (preview?.runtimeAttemptId) {
-      const [cur] = await db
-        .select({
-          state: runtimeAttempt.state,
-          actorState: query<string | null>`${runtimeAttempt.observation}->>'state'`,
-        })
-        .from(runtimeAttempt)
-        .where(
-          and(eq(runtimeAttempt.id, preview.runtimeAttemptId), isNotNull(runtimeAttempt.atespace)),
-        );
+      const [cur] = await sql<{ state: string; actorState: string | null }[]>`
+        SELECT state, observation->>'state' AS "actorState" FROM kabiro.runtime_attempt
+        WHERE id=${preview.runtimeAttemptId} AND atespace IS NOT NULL`;
       if (!cur) throw new Error("Staging must use its original native execution identity");
       if (cur.state === "failed" && cur.actorState === "ACTOR_STATE_CRASHED")
         await execution(await saved(preview.runtimeAttemptId, sql)).stop();
@@ -299,12 +281,8 @@ export function createSubstrateIsolated(
       owner,
       async isReplaceable(previous) {
         if (purpose.isolatedKind !== "staging" || purpose.promotionID) return false;
-        const [retired] = await drizzleTransaction(sql)
-          .select({ id: runtimeAttempt.id })
-          .from(runtimeAttempt)
-          .where(
-            and(eq(runtimeAttempt.id, previous.attemptID), eq(runtimeAttempt.state, "stopped")),
-          );
+        const [retired] = await sql<{ id: string }[]>`
+          SELECT id FROM kabiro.runtime_attempt WHERE id=${previous.attemptID} AND state='stopped'`;
         return Boolean(retired);
       },
       applyTier: (fresh) => fresh && purpose.isolatedKind === "staging",
@@ -395,16 +373,11 @@ export function createSubstrateIsolated(
       reportFailure("Warm Main Preview rollback failed; marking existing attempt failed")(
         rollbackCause,
       );
-      const marked = await drizzleTransaction(sql)
-        .update(runtimeAttempt)
-        .set({
-          state: "failed",
-          failure:
-            "Warm Main Preview update failed and rollback could not restore the previous revision.",
-          updatedAt: query`now()`,
-        })
-        .where(stagingAttemptWhere(attemptID, ne(runtimeAttempt.state, "stopped")))
-        .returning({ id: runtimeAttempt.id });
+      const marked = await sql<{ id: string }[]>`
+        UPDATE kabiro.runtime_attempt
+        SET state='failed', failure='Warm Main Preview update failed and rollback could not restore the previous revision.', updated_at=now()
+        WHERE id=${attemptID} AND project_id=${config.projectID} AND isolated_kind='staging' AND deleted_at IS NULL AND state<>'stopped'
+        RETURNING id`;
       if (marked.length > 0) await notifyRuntimeAttemptById(sql, attemptID);
     }
   }
@@ -416,26 +389,13 @@ export function createSubstrateIsolated(
     scope: IsolatedScope,
   ): Promise<string | null> {
     try {
-      const db = drizzleTransaction(sql);
-      const [proj] = await db
-        .select({ stagingPreview: project.stagingPreview })
-        .from(project)
-        .where(eq(project.id, config.projectID));
-      const attemptID = proj?.stagingPreview?.runtimeAttemptId ?? null;
-      if (!attemptID) return null;
-
-      const [attempt] = await db
-        .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
-        .from(runtimeAttempt)
-        .where(
-          stagingAttemptWhere(
-            attemptID,
-            isNotNull(runtimeAttempt.actorUid),
-            inArray(runtimeAttempt.state, ["ready", "paused"]),
-          ),
-        );
-      if (!attempt) return null;
-
+      const [candidate] = await sql<{ id: string; state: string }[]>`
+        SELECT a.id, a.state FROM kabiro.project p
+        JOIN kabiro.runtime_attempt a ON a.id=(p.staging_preview->>'runtimeAttemptId')::uuid
+        WHERE p.id=${config.projectID} AND a.project_id=${config.projectID} AND a.isolated_kind='staging'
+          AND a.deleted_at IS NULL AND a.actor_uid IS NOT NULL AND a.state IN ('ready','paused')`;
+      if (!candidate) return null;
+      const attemptID = candidate.id;
       const existing = await saved(attemptID, sql);
       if (
         !existing.atespace ||
@@ -468,7 +428,7 @@ export function createSubstrateIsolated(
         return null;
 
       const isConnected = () => hub.parentConnected(attemptID) && hub.connected(attemptID);
-      if (attempt.state === "paused") {
+      if (candidate.state === "paused") {
         await execution(existing).resume(userID);
         const deadline = Date.now() + warmReconnectTimeoutMS;
         while (!isConnected() && Date.now() < deadline)
@@ -478,12 +438,10 @@ export function createSubstrateIsolated(
 
       return await withRuntimeSingleflight(`runtime:${existing.ownerId}`, async () => {
         if (!isConnected()) return null;
-        const [live] = await db
-          .select({ id: runtimeAttempt.id })
-          .from(runtimeAttempt)
-          .where(
-            stagingAttemptWhere(attemptID, inArray(runtimeAttempt.state, ["starting", "ready"])),
-          );
+        const [live] = await sql<{ id: string }[]>`
+          SELECT id FROM kabiro.runtime_attempt
+          WHERE id=${attemptID} AND project_id=${config.projectID} AND isolated_kind='staging'
+            AND deleted_at IS NULL AND state IN ('starting','ready')`;
         if (!live) return null;
 
         const repositoryURL = buildRuntimeSourceURL(existing.retained.connectorURL, attemptID);
@@ -528,7 +486,14 @@ export function createSubstrateIsolated(
                 failure: null,
                 updatedAt: query`now()`,
               })
-              .where(stagingAttemptWhere(attemptID))
+              .where(
+                and(
+                  eq(runtimeAttempt.id, attemptID),
+                  eq(runtimeAttempt.projectId, config.projectID),
+                  eq(runtimeAttempt.isolatedKind, "staging"),
+                  isNull(runtimeAttempt.deletedAt),
+                ),
+              )
               .returning({ id: runtimeAttempt.id });
             if (updated.length !== 1)
               throw new Error("Main Preview attempt changed during warm update");
@@ -560,42 +525,39 @@ export function createSubstrateIsolated(
     forAttempt: (attemptID: string) => runtime.forAttempt(attemptID),
     recover: runtime.recover,
     async stage(userID: string, promotionID?: string) {
-      const key = promotionID ? `native-isolated:${promotionID}` : `staging:${config.projectID}`;
-      return withRuntimeSingleflight(key, async () => {
-        const sql = database.client;
-        await sql.begin((tx) => projectAuthorityIn(tx, userID, config.projectID));
-        if (!promotionID) {
-          const reused = await ensureStagingPreview(sql, userID);
-          if (reused) return reused;
-        } else {
-          const purpose: SubstrateIsolatedOwner = {
-            isolatedID: promotionID,
-            isolatedKind: "staging",
-            promotionID,
-          };
-          const scope = await sql.begin((tx) =>
-            substrateIsolatedAuthorityIn(
-              tx,
-              config.projectID,
-              purpose,
-              userID,
-              runtimeIdentity(promotionID, 1).attemptID,
-            ),
+      return withRuntimeSingleflight(
+        promotionID ? `native-isolated:${promotionID}` : `staging:${config.projectID}`,
+        async () => {
+          const sql = database.client;
+          await sql.begin((tx) => projectAuthorityIn(tx, userID, config.projectID));
+          if (!promotionID) {
+            const reused = await ensureStagingPreview(sql, userID);
+            if (reused) return reused;
+          } else {
+            const scope = await sql.begin((tx) =>
+              substrateIsolatedAuthorityIn(
+                tx,
+                config.projectID,
+                { isolatedID: promotionID, isolatedKind: "staging", promotionID },
+                userID,
+                runtimeIdentity(promotionID, 1).attemptID,
+              ),
+            );
+            const warmAttemptID = await tryWarmStagingUpdate(sql, userID, promotionID, scope);
+            if (warmAttemptID) return warmAttemptID;
+          }
+          const row = await provision(
+            {
+              isolatedID: promotionID ?? substrateStagingOwner(config.projectID),
+              isolatedKind: "staging",
+              promotionID: promotionID ?? null,
+            },
+            userID,
+            sql,
           );
-          const warmAttemptID = await tryWarmStagingUpdate(sql, userID, promotionID, scope);
-          if (warmAttemptID) return warmAttemptID;
-        }
-        const row = await provision(
-          {
-            isolatedID: promotionID ?? substrateStagingOwner(config.projectID),
-            isolatedKind: "staging",
-            promotionID: promotionID ?? null,
-          },
-          userID,
-          sql,
-        );
-        return execution(row).start(userID);
-      });
+          return execution(row).start(userID);
+        },
+      );
     },
     publish(publicationID: string, userID: string) {
       return withRuntimeSingleflight(`native-isolated:${publicationID}`, async () => {

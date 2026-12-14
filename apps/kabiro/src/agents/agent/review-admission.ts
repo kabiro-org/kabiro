@@ -2,7 +2,11 @@ import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changes, reviewFeedback } from "#db/schema";
-import { agentTurnAuthorityInput, buildBrowserInstructions } from "#domain/agent-execution";
+import {
+  type AgentTurnAuthority,
+  agentTurnAuthorityInput,
+  buildBrowserInstructions,
+} from "#domain/agent-execution";
 import type { ModelConnectionReference } from "#domain/models";
 import {
   candidateReviewInstructions,
@@ -14,7 +18,8 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { lockChangeIn } from "../../platform/access/workspace";
 import { escapeInlineTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import { createAgentTurnStore, offloadTurnMetaBlobs } from "./turn-store";
+import { admitWithOffload } from "../turn-authority/api";
+import { createAgentTurnStore } from "./turn-store";
 
 type ReviewChangeRow = {
   projectID: string;
@@ -46,29 +51,35 @@ async function resolveReviewAuthorityIn(
   change: ReviewChangeRow,
   workspaceReview: WorkspaceReviewResolver | undefined,
 ) {
-  const [first] = await db
-    .select({ authority: agentTurn.authority })
-    .from(agentTurn)
-    .where(
-      and(eq(agentTurn.changeId, changeID), query`${agentTurn.input}->>'kind' <> 'change-review'`),
-    )
-    .orderBy(agentTurn.createdAt, agentTurn.id)
-    .limit(1);
-  const [submittedWorkspace] = await db
-    .select({ id: changes.id })
-    .from(changes)
-    .where(
-      and(
-        eq(changes.id, changeID),
-        eq(changes.headSha, change.commitSHA),
-        query`${changes.meta}->'submission'->>'state' = 'succeeded'`,
-        query`${changes.meta}->'submission'->>'commitSha' = ${change.commitSHA}`,
+  const [[first], [submittedWorkspace]] = await Promise.all([
+    db
+      .select({ authority: agentTurn.authority })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.changeId, changeID),
+          query`${agentTurn.input}->>'kind' <> 'change-review'`,
+        ),
+      )
+      .orderBy(agentTurn.createdAt, agentTurn.id)
+      .limit(1),
+    db
+      .select({ id: changes.id })
+      .from(changes)
+      .where(
+        and(
+          eq(changes.id, changeID),
+          eq(changes.headSha, change.commitSHA),
+          query`${changes.meta}->'submission'->>'state' = 'succeeded'`,
+          query`${changes.meta}->'submission'->>'commitSha' = ${change.commitSHA}`,
+        ),
       ),
-    );
-  if (!first && (!submittedWorkspace || !workspaceReview))
+  ]);
+  if (!first && (!submittedWorkspace || !workspaceReview)) {
     throw new CommandError("conflict", "Review needs the admitted Coding model");
-  const authority = first
-    ? agentTurnAuthorityInput.parse(first.authority)
+  }
+  const authority: AgentTurnAuthority = first
+    ? (first.authority as AgentTurnAuthority)
     : agentTurnAuthorityInput.parse({
         mode: "build",
         requirementRevisionId: change.revisionID,
@@ -76,23 +87,6 @@ async function resolveReviewAuthorityIn(
       });
   if (authority.mode !== "build") throw new Error("Missing Coding configuration");
   return authority;
-}
-
-function buildReviewPolicyText(change: ReviewChangeRow) {
-  const basePolicy =
-    candidateReviewInstructions(change) +
-    (change.focus
-      ? `\n\n${correctionReviewInstructions({
-          ...change.focus,
-          report: candidateReviewResultInput.parse(change.focus.report),
-        })}`
-      : "");
-  return (
-    basePolicy +
-    (change.technicalDesign
-      ? `\n\nApproved technical design. Check the implementation and evidence against these commitments as well:\n${change.technicalDesign}`
-      : "")
-  );
 }
 
 async function persistAdmittedReviewIntentIn(
@@ -103,7 +97,7 @@ async function persistAdmittedReviewIntentIn(
   userID: string,
   change: ReviewChangeRow,
 ) {
-  await lockChangeIn(transaction, changeID);
+  // Change+Ticket are already locked FOR UPDATE by lockChangeIn at the start of this transaction.
   const db = drizzleTransaction(transaction);
   const evidence = await db
     .select({
@@ -137,7 +131,17 @@ async function persistAdmittedReviewIntentIn(
     commitSha: change.commitSHA,
     comments: evidence,
   });
-  const policy = buildReviewPolicyText(change);
+  const policy =
+    candidateReviewInstructions(change) +
+    (change.focus
+      ? `\n\n${correctionReviewInstructions({
+          ...change.focus,
+          report: candidateReviewResultInput.parse(change.focus.report),
+        })}`
+      : "") +
+    (change.technicalDesign
+      ? `\n\nApproved technical design. Check the implementation and evidence against these commitments as well:\n${change.technicalDesign}`
+      : "");
   const storedPromptText = escapeInlineTextBlob(
     `${policy}\n\n${buildBrowserInstructions(recordID)}`,
   );
@@ -173,8 +177,8 @@ export function createReviewAdmission(
   workspaceReview?: WorkspaceReviewResolver,
 ) {
   const turns = createAgentTurnStore(database);
-  return async (changeID: string, reviewID: string, userID: string) => {
-    const result = await database.client.begin(async (sql) => {
+  return (changeID: string, reviewID: string, userID: string) =>
+    admitWithOffload(database, async (sql) => {
       const locked = await lockChangeIn(sql, changeID);
       const db = drizzleTransaction(sql);
       await projectAuthorityIn(sql, userID, locked.projectID);
@@ -185,8 +189,9 @@ export function createReviewAdmission(
           old.command.changeId !== changeID ||
           old.command.createdBy !== userID ||
           old.command.reviewId !== reviewID
-        )
+        ) {
           throw new CommandError("conflict", "Review command changed input");
+        }
         return turns.admitIn(sql, old.command, old.authority);
       }
       const [change] = await sql<ReviewChangeRow[]>`
@@ -214,24 +219,23 @@ export function createReviewAdmission(
           AND (change.state='active' OR (change.state IN ('starting','failed') AND review.supersedes_id IS NOT NULL
             AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt attempt
               WHERE attempt.id=change.runtime_attempt_id AND attempt.state IN ('stopped','failed'))))
-          AND change.cancel_requested_at IS NULL
-          AND ticket.trashed_at IS NULL AND verification.state='succeeded'
+          AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL AND verification.state='succeeded'
           AND (verification.meta->>'runnerId') IS NULL
           AND (verification.runtime_attempt_id IS NULL OR EXISTS(
             SELECT 1 FROM kabiro.runtime_attempt execution
             WHERE execution.id=verification.runtime_attempt_id AND execution.state='stopped'
-              AND execution.deleted_at IS NOT NULL
-          ))
+              AND execution.deleted_at IS NOT NULL))
           AND (review.focus_review_id IS NULL OR focus.id IS NOT NULL)
           AND review.base_sha=COALESCE(change.integration_base_sha, change.base_sha)
           AND review.commit_sha=change.head_sha
           AND revision.id=(SELECT id FROM kabiro.ticket_revision WHERE ticket_id=ticket.id AND kind='requirement' ORDER BY ordinal DESC LIMIT 1)
           AND (conversation.id IS NULL OR conversation.mode='build')`;
-      if (!change)
+      if (!change) {
         throw new CommandError(
           "conflict",
           "Review needs the current verified candidate and confirmed Verification cleanup",
         );
+      }
       const [session] = await db
         .select({ state: changes.sessionState, stopPending: changes.sessionStopPending })
         .from(changes)
@@ -239,11 +243,12 @@ export function createReviewAdmission(
       if (
         session?.stopPending ||
         (session?.state && !["committed", "failed", "stopped"].includes(session.state))
-      )
+      ) {
         throw new CommandError(
           "conflict",
           "Wait for the implementation and Stop to settle before review",
         );
+      }
       const authority = await resolveReviewAuthorityIn(
         sql,
         db,
@@ -252,8 +257,6 @@ export function createReviewAdmission(
         change,
         workspaceReview,
       );
-      // Only an explicit fresh review of the still-verified candidate recovers
-      // failed bootstrap. It does not resume or commission implementation.
       await db
         .update(changes)
         .set({ state: "starting", failure: null, version: query`${changes.version}+1` })
@@ -275,8 +278,6 @@ export function createReviewAdmission(
           ...authority,
           conversationVersion: change.conversationVersion,
           requirementRevisionId: change.revisionID,
-          // Reviewer guidance is fixed and read-only. Implementation packages
-          // can contain scripts and are not activated in the independent Session.
           skillRevisionIds: [],
           requiredSkillRevisionIds: [],
           review: {
@@ -286,11 +287,8 @@ export function createReviewAdmission(
             baseSha: change.baseSHA,
           },
         },
-        (transaction, record) =>
-          persistAdmittedReviewIntentIn(transaction, record.id, changeID, reviewID, userID, change),
+        (tx, record) =>
+          persistAdmittedReviewIntentIn(tx, record.id, changeID, reviewID, userID, change),
       );
     });
-    if (!result.replayed) await offloadTurnMetaBlobs(database, result.turn.id);
-    return result;
-  };
 }

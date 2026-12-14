@@ -33,8 +33,6 @@ const toolCallInput = z.strictObject({
 export function decodeBuildBrowserCall(params: unknown) {
   const envelope = toolCallInput.safeParse(params);
   if (!envelope.success) return null;
-  // Native MCP adds session/progress metadata. It is not tool input and cannot
-  // select Kabiro authority; only the authenticated endpoint determines that.
   const call = buildBrowserCallInput.safeParse({
     name: envelope.data.name,
     arguments: envelope.data.arguments,
@@ -44,18 +42,15 @@ export function decodeBuildBrowserCall(params: unknown) {
 
 export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult {
   if (result.isError || !result.structuredContent) return result;
-  // OpenCode retains structuredContent but sends explicit content to the model.
-  // Keep trusted checkout provenance visible beside images, within the same
-  // text bound, rather than relying on hidden MCP result metadata.
   const text = [
     `Kabiro observation: ${JSON.stringify(result.structuredContent)}`,
-    ...result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+    ...result.content.flatMap((p) => (p.type === "text" ? [p.text] : [])),
   ].join("\n");
   const notice = "\n[Kabiro truncated this App observation]";
   const bytes = Buffer.from(text);
   let end = 32_768 - Buffer.byteLength(notice);
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-  const images = result.content.filter((part) => part.type === "image");
+  const images = result.content.filter((p) => p.type === "image");
   if (images.length > 1) throw new Error("Browser observation contains too many images");
   return {
     ...result,
@@ -67,13 +62,6 @@ export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult
       ...images,
     ],
   };
-}
-
-async function readRPC(request: Request) {
-  const parsed = await readBoundedJSON(request, { maxBytes: 16_384, timeoutMs: 5_000 });
-  if (!parsed.ok) return null;
-  const decoded = rpcInput.safeParse(parsed.value);
-  return decoded.success ? decoded.data : null;
 }
 
 type BrowserEndpointController = Pick<
@@ -91,28 +79,13 @@ type BrowserEndpointController = Pick<
 
 type BrowserEndpointAuth = NonNullable<Awaited<ReturnType<BrowserEndpointController["authorize"]>>>;
 
-function parseFacadeToolCalls(params: unknown, hasDesktop: boolean) {
-  const call = decodeBuildBrowserCall(params);
-  const envelope = toolCallInput.safeParse(params);
-  if (!envelope.success) return { call };
-  const input = { name: envelope.data.name, arguments: envelope.data.arguments };
-  return {
-    call,
-    reviewCall: candidateReviewCallInput.safeParse(input),
-    feedbackCall: feedbackToolCallInput.safeParse(input),
-    attachmentCall: attachmentToolCallInput.safeParse(input),
-    verificationCall: verificationToolCallInput.safeParse(input),
-    desktopCall: hasDesktop ? desktopCallInput.safeParse(input) : undefined,
-  };
-}
-
-function initializeResult(params: Record<string, unknown> | undefined) {
-  const version = params?.["protocolVersion"];
+function initializePayload(params: Record<string, unknown> | undefined) {
+  const v = params?.["protocolVersion"];
   return {
     protocolVersion: ["2025-11-25", "2025-06-18", "2025-03-26"].includes(
-      typeof version === "string" ? version : "",
+      typeof v === "string" ? v : "",
     )
-      ? version
+      ? v
       : "2025-06-18",
     capabilities: { tools: { listChanged: false } },
     serverInfo: { name: "kabiro-build-browser", version: "1" },
@@ -121,23 +94,6 @@ function initializeResult(params: Record<string, unknown> | undefined) {
   };
 }
 
-function formatToolCallError(cause: unknown) {
-  return {
-    isError: true,
-    content: [
-      {
-        type: "text",
-        text:
-          cause instanceof CommandError
-            ? cause.message
-            : "Browser inspection is unavailable. Check Build authority and declared App readiness.",
-      },
-    ],
-  };
-}
-
-// Minimal stateless Streamable HTTP for Kabiro's fixed facade. No user-facing
-// registration, SSE log stream, generic resource access or host transport.
 export function createBuildBrowserEndpoint(
   controller: BrowserEndpointController,
   review?: ReturnType<typeof createCandidateReviewController>,
@@ -145,15 +101,30 @@ export function createBuildBrowserEndpoint(
   attachments?: ReturnType<typeof createAttachmentTools>,
   verification?: ReturnType<typeof createVerificationTools>,
 ) {
-  async function listTools(turnID: string) {
-    return [
-      ...buildBrowserToolCatalogue,
-      ...(controller.callDesktop && review ? desktopToolCatalogue : []),
-      ...((await review?.tools(turnID)) ?? []),
-      ...((await feedback?.tools(turnID)) ?? []),
-      ...(attachments?.tools() ?? []),
-      ...((await verification?.tools(turnID)) ?? []),
-    ];
+  async function tryFacadeTool(
+    input: { name: string; arguments: Record<string, unknown> },
+    turnID: string,
+    ownerToken: string,
+    rpcID: string | number,
+    isBrowserCall: boolean,
+  ): Promise<unknown | undefined> {
+    if (verification) {
+      const ver = verificationToolCallInput.safeParse(input);
+      if (ver.success) return verification.call(turnID, ownerToken, ver.data);
+    }
+    if (attachments) {
+      const att = attachmentToolCallInput.safeParse(input);
+      if (att.success) return attachments.call(turnID, ownerToken, att.data);
+    }
+    if (!isBrowserCall && feedback) {
+      const fb = feedbackToolCallInput.safeParse(input);
+      if (fb.success) return feedback.call(turnID, ownerToken, fb.data);
+    }
+    if (!isBrowserCall && review) {
+      const rev = candidateReviewCallInput.safeParse(input);
+      if (rev.success) return review.call(turnID, ownerToken, rev.data, rpcID);
+    }
+    return undefined;
   }
 
   async function executeToolCall(
@@ -164,54 +135,99 @@ export function createBuildBrowserEndpoint(
     reply: (result: unknown) => Response,
     fail: (code: number, message: string) => Response,
   ) {
-    const parsed = parseFacadeToolCalls(rpc.params, Boolean(controller.callDesktop));
+    const envelope = toolCallInput.safeParse(rpc.params);
+    if (!envelope.success) return fail(-32602, "Unsupported browser tool or arguments");
+    const input = { name: envelope.data.name, arguments: envelope.data.arguments };
+    const call = buildBrowserCallInput.safeParse(input);
     try {
       const { turnID } = authorized.session;
       const { ownerToken } = authorized;
-      if (controller.callDesktop && parsed.desktopCall?.success) {
-        // A closed/uncertain browser never gains App authority just because
-        // this still-running turn may retain its source findings or report.
+      const desktopCall = controller.callDesktop ? desktopCallInput.safeParse(input) : undefined;
+      if (controller.callDesktop && desktopCall?.success) {
         const browserAuth = await authorize("browser");
         if (!browserAuth) return json({ error: "No active Build browser authority" }, 403);
-        return reply(
-          browserMcpResult(
-            await controller.callDesktop(
-              browserAuth.session,
-              browserAuth.ownerToken,
-              parsed.desktopCall.data,
-              request.signal,
-            ),
-          ),
+        const res = await controller.callDesktop(
+          browserAuth.session,
+          browserAuth.ownerToken,
+          desktopCall.data,
+          request.signal,
         );
+        return reply(browserMcpResult(res));
       }
-      if (verification && parsed.verificationCall?.success)
-        return reply(await verification.call(turnID, ownerToken, parsed.verificationCall.data));
-      if (attachments && parsed.attachmentCall?.success)
-        return reply(await attachments.call(turnID, ownerToken, parsed.attachmentCall.data));
-      if (!parsed.call && feedback && parsed.feedbackCall?.success)
-        return reply(await feedback.call(turnID, ownerToken, parsed.feedbackCall.data));
-      if (!parsed.call && review && parsed.reviewCall?.success)
-        return reply(await review.call(turnID, ownerToken, parsed.reviewCall.data, rpc.id));
-      if (!parsed.call) return fail(-32602, "Unsupported browser tool or arguments");
+      const facadeResult = await tryFacadeTool(input, turnID, ownerToken, rpc.id, call.success);
+      if (facadeResult !== undefined) return reply(facadeResult);
+      if (!call.success) return fail(-32602, "Unsupported browser tool or arguments");
       const browserAuth = await authorize("browser");
       if (!browserAuth) return json({ error: "No active Build browser authority" }, 403);
       const result = await controller.call(
         browserAuth.session,
         browserAuth.ownerToken,
-        parsed.call,
+        call.data,
         rpc.id,
         request.signal,
       );
-      await review?.observeBrowser(turnID, ownerToken, parsed.call, rpc.id, result);
+      await review?.observeBrowser(turnID, ownerToken, call.data, rpc.id, result);
       return reply(browserMcpResult(result));
     } catch (cause) {
-      return reply(formatToolCallError(cause));
+      return reply({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text:
+              cause instanceof CommandError
+                ? cause.message
+                : "Browser inspection is unavailable. Check Build authority and declared App readiness.",
+          },
+        ],
+      });
     }
   }
 
+  async function dispatchRpc(
+    request: Request,
+    rpc: { id: string | number; method: string; params?: Record<string, unknown> | undefined },
+    authorized: BrowserEndpointAuth,
+    authorize: (purpose: "browser" | "facade") => Promise<BrowserEndpointAuth | null>,
+  ) {
+    const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result });
+    const fail = (code: number, message: string) =>
+      json({ jsonrpc: "2.0", id: rpc.id, error: { code, message } });
+    if (rpc.method === "initialize") return reply(initializePayload(rpc.params));
+    if (rpc.method === "ping") return reply({});
+    if (rpc.method === "tools/list") {
+      if (rpc.params && Object.keys(rpc.params).length > 0) {
+        return fail(-32602, "Browser tool pagination is not available");
+      }
+      const turnID = authorized.session.turnID;
+      return reply({
+        tools: [
+          ...buildBrowserToolCatalogue,
+          ...(controller.callDesktop && review ? desktopToolCatalogue : []),
+          ...((await review?.tools(turnID)) ?? []),
+          ...((await feedback?.tools(turnID)) ?? []),
+          ...(attachments?.tools() ?? []),
+          ...((await verification?.tools(turnID)) ?? []),
+        ],
+      });
+    }
+    if (rpc.method === "tools/call") {
+      return executeToolCall(
+        request,
+        { id: rpc.id, params: rpc.params },
+        authorized,
+        authorize,
+        reply,
+        fail,
+      );
+    }
+    return fail(-32601, "Unsupported browser method");
+  }
+
   return async (request: Request, target: string | { attemptID: string; turnID: string }) => {
-    if (request.headers.has("origin"))
+    if (request.headers.has("origin")) {
       return json({ error: "Browser-origin MCP requests are not permitted" }, 403);
+    }
     const authorize = (purpose: "browser" | "facade") =>
       typeof target === "string"
         ? controller.authorize(target, request.headers.get("authorization"), purpose)
@@ -221,44 +237,27 @@ export function createBuildBrowserEndpoint(
             request.headers.get("authorization"),
             purpose,
           );
-    // Source, Verification and report tools belong to the admitted turn, not
-    // to the lifetime of its ephemeral browser. All original execution,
-    // generation, owner, lease, Stop and Project checks remain mandatory.
     const authorized = await authorize("facade");
     if (!authorized) return json({ error: "No active Build browser authority" }, 403);
-    if (request.method !== "POST")
+    if (request.method !== "POST") {
       return new Response(null, { status: 405, headers: { allow: "POST" } });
-    if (!request.headers.get("content-type")?.startsWith("application/json"))
-      return json({ error: "Browser MCP requires JSON" }, 415);
-    const rpc = await readRPC(request);
-    if (!rpc) return json({ error: "Invalid or oversized browser request" }, 400);
-    if (rpc.method === "notifications/initialized" && rpc.id === undefined)
-      return new Response(null, { status: 204 });
-    if (rpc.id === undefined) return json({ error: "Browser request identity is required" }, 400);
-    const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result });
-    const fail = (code: number, message: string) =>
-      json({ jsonrpc: "2.0", id: rpc.id, error: { code, message } });
-    switch (rpc.method) {
-      case "initialize":
-        return reply(initializeResult(rpc.params));
-      case "ping":
-        return reply({});
-      case "tools/list": {
-        if (rpc.params && Object.keys(rpc.params).length > 0)
-          return fail(-32602, "Browser tool pagination is not available");
-        return reply({ tools: await listTools(authorized.session.turnID) });
-      }
-      case "tools/call":
-        return executeToolCall(
-          request,
-          { id: rpc.id, params: rpc.params },
-          authorized,
-          authorize,
-          reply,
-          fail,
-        );
-      default:
-        return fail(-32601, "Unsupported browser method");
     }
+    if (!request.headers.get("content-type")?.startsWith("application/json")) {
+      return json({ error: "Browser MCP requires JSON" }, 415);
+    }
+    const raw = await readBoundedJSON(request, { maxBytes: 16_384, timeoutMs: 5_000 });
+    const parsed = raw.ok ? rpcInput.safeParse(raw.value) : null;
+    const rpc = parsed?.success ? parsed.data : null;
+    if (!rpc) return json({ error: "Invalid or oversized browser request" }, 400);
+    if (rpc.method === "notifications/initialized" && rpc.id === undefined) {
+      return new Response(null, { status: 204 });
+    }
+    if (rpc.id === undefined) return json({ error: "Browser request identity is required" }, 400);
+    return dispatchRpc(
+      request,
+      { id: rpc.id, method: rpc.method, params: rpc.params },
+      authorized,
+      authorize,
+    );
   };
 }

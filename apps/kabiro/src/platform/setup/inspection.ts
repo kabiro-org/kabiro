@@ -54,34 +54,34 @@ type InspectionState =
 export type { SetupInspectionRecord };
 
 const ACTIVE_STATES: readonly InspectionState[] = ["inspecting", "proposal", "confirming"];
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v && typeof v === "object" && !Array.isArray(v));
 
 function parseSetupState(raw: unknown): {
   raw: SetupStateRecord;
   current: SetupInspectionRecord | undefined;
 } {
-  const value =
-    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as SetupStateRecord) : {};
-  const inspection = value.inspection;
-  const current =
-    inspection && typeof inspection === "object" && !Array.isArray(inspection)
-      ? (inspection as SetupInspectionRecord)
-      : undefined;
-  return { raw: value, current };
+  const value = isObj(raw) ? (raw as SetupStateRecord) : {};
+  return {
+    raw: value,
+    current: isObj(value.inspection) ? (value.inspection as SetupInspectionRecord) : undefined,
+  };
 }
 
-const toView = (record: SetupInspectionRecord) =>
+const toView = (r: SetupInspectionRecord) =>
   setupInspectionView.parse({
-    id: record.id,
-    projectID: record.projectId,
-    sourceCommit: record.sourceCommit ?? "",
-    state: record.state,
-    output: record.output ?? null,
-    failure: typeof record.failure === "string" ? record.failure : null,
+    id: r.id,
+    projectID: r.projectId,
+    sourceCommit: r.sourceCommit ?? "",
+    state: r.state,
+    output: r.output ?? null,
+    failure: typeof r.failure === "string" ? r.failure : null,
   });
 
 const SAFE_ENV_TEMPLATE = /^\.env\.(?:example|sample|template)$/i;
 const DOCKERFILE_BASENAME =
   /^(?:Dockerfile(?:\.[A-Za-z0-9._-]+)?|[A-Za-z0-9][A-Za-z0-9._-]*\.Dockerfile)$/i;
+const SECRET_PART_RE = /secret|credential|private[-_]?key/i;
 const ROOT_MANIFESTS = new Set([
   "package.json",
   "pnpm-workspace.yaml",
@@ -106,22 +106,19 @@ export function readableSetupSource(path: string, isReadableCodePath: (path: str
   const base = parts.at(-1) ?? "";
   const parentParts = parts.slice(0, -1);
   if (
-    parentParts.some((part) => /^\.env(?:$|\.)/i.test(part)) ||
+    parentParts.some((p) => /^\.env(?:$|\.)/i.test(p)) ||
     (/^\.env(?:$|\.)/i.test(base) && !SAFE_ENV_TEMPLATE.test(base))
   )
     return false;
+  const noSecretParts = () => !parts.some((p) => SECRET_PART_RE.test(p));
   if (SAFE_ENV_TEMPLATE.test(base)) {
-    const probe = [...parentParts, "env-template.txt"].join("/");
-    return (
-      !parts.some((part) => /secret|credential|private[-_]?key/i.test(part)) &&
-      isReadableCodePath(probe)
-    );
+    return noSecretParts() && isReadableCodePath([...parentParts, "env-template.txt"].join("/"));
   }
   if (isReadableCodePath(path) || configurationPath(path)) return true;
   return (
     DOCKERFILE_BASENAME.test(base) &&
     !/\.(?:pem|key|p12|pfx)$/i.test(base) &&
-    !parts.some((part) => /secret|credential|private[-_]?key/i.test(part)) &&
+    noSecretParts() &&
     isReadableCodePath(`${path}.sh`)
   );
 }
@@ -166,12 +163,12 @@ async function prefetchSetupFiles(
   prioritizedPaths: readonly string[],
   read: (path: string) => Promise<string>,
 ): Promise<{ path: string; content: string }[]> {
-  const sizes = new Map(files.map((file) => [file.path, file.size]));
+  const sizes = new Map(files.map((f) => [f.path, f.size]));
   const candidates = prioritizedPaths
     .filter(
-      (path) =>
-        setupPathPriority(path) <= 4 &&
-        (sizes.get(path) ?? Number.POSITIVE_INFINITY) <= PREFETCH_MAX_SINGLE_FILE_BYTES,
+      (p) =>
+        setupPathPriority(p) <= 4 &&
+        (sizes.get(p) ?? Number.POSITIVE_INFINITY) <= PREFETCH_MAX_SINGLE_FILE_BYTES,
     )
     .slice(0, PREFETCH_MAX_FILES);
   if (!candidates.length) return [];
@@ -180,12 +177,12 @@ async function prefetchSetupFiles(
   );
   const prefetched: { path: string; content: string }[] = [];
   let totalBytes = 0;
-  for (const result of settled) {
-    if (result.status !== "fulfilled") continue;
-    const bytes = Buffer.byteLength(result.value.content);
+  for (const r of settled) {
+    if (r.status !== "fulfilled") continue;
+    const bytes = Buffer.byteLength(r.value.content);
     if (totalBytes + bytes > PREFETCH_MAX_BYTES) continue;
     totalBytes += bytes;
-    prefetched.push(result.value);
+    prefetched.push(r.value);
   }
   return prefetched;
 }
@@ -193,11 +190,10 @@ async function prefetchSetupFiles(
 function isTimeoutError(cause: unknown, signal: AbortSignal | undefined): boolean {
   if (signal?.aborted && signal.reason instanceof Error && signal.reason.name === "TimeoutError")
     return true;
-  let current = cause;
-  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    const record = current as { name?: unknown; cause?: unknown };
-    if (record.name === "TimeoutError") return true;
-    current = record.cause;
+  for (let depth = 0, cur = cause; depth < 8 && cur && typeof cur === "object"; depth++) {
+    const rec = cur as { name?: unknown; cause?: unknown };
+    if (rec.name === "TimeoutError") return true;
+    cur = rec.cause;
   }
   return false;
 }
@@ -210,6 +206,8 @@ function formatConfirmationFailure(cause: unknown): string {
   return "Setup confirmation could not merge the files. Source was not merged; inspect the current branch before confirming again.";
 }
 
+const UNCHANGED_RETRY = "Previous answers and source are unchanged; retry when ready.";
+
 export function formatInspectionFailure(
   cause: unknown,
   signal: AbortSignal | undefined,
@@ -221,18 +219,17 @@ export function formatInspectionFailure(
     return "No planning model is connected. Ask a Kabiro administrator to connect one in Settings, then retry.";
   const bound = modelExecutionBound(cause);
   if (bound === "input")
-    return "Inspection prompt exceeded the model input size limit. Previous answers and source are unchanged; retry when ready.";
-  if (bound === "requests")
-    return "Inspection reached the model request limit. Previous answers and source are unchanged; retry when ready.";
+    return `Inspection prompt exceeded the model input size limit. ${UNCHANGED_RETRY}`;
+  if (bound === "requests") return `Inspection reached the model request limit. ${UNCHANGED_RETRY}`;
   if (cause instanceof SetupConfigurationError) return cause.recovery;
   if (cause instanceof SystemContractError && cause.message.trim())
-    return `Proposed System Contract was invalid (${cause.message}). Previous answers and source are unchanged; retry when ready.`;
+    return `Proposed System Contract was invalid (${cause.message}). ${UNCHANGED_RETRY}`;
   if (cause instanceof SubstrateProjectTemplateError && cause.message.trim())
-    return `Proposed ActorTemplate was invalid (${cause.message}). Previous answers and source are unchanged; retry when ready.`;
+    return `Proposed ActorTemplate was invalid (${cause.message}). ${UNCHANGED_RETRY}`;
   if (cause instanceof z.ZodError) {
     const issue = cause.issues[0];
-    const location = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
-    return `Proposed setup output was invalid${location}: ${issue?.message ?? "schema validation failed"}. Previous answers and source are unchanged; retry when ready.`;
+    const loc = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
+    return `Proposed setup output was invalid${loc}: ${issue?.message ?? "schema validation failed"}. ${UNCHANGED_RETRY}`;
   }
   if (cause instanceof CommandError && cause.message.trim())
     return plainErrorMessage(cause.message, cause.reason);
@@ -242,7 +239,7 @@ export function formatInspectionFailure(
       projectId: context?.projectId,
     });
   }
-  return "Inspection could not finish. Previous answers and source are unchanged; retry when ready.";
+  return `Inspection could not finish. ${UNCHANGED_RETRY}`;
 }
 
 function continueFromParent(
@@ -302,39 +299,38 @@ function continueFromParent(
   };
 }
 
-function newInspectionRecord(params: {
-  id: string;
-  projectID: string;
-  userID: string;
-  headSha: string;
-  complete: boolean;
-  parentID?: string | undefined;
-  answers: Record<string, string>;
-  context: { question: string; answer: string }[];
-  previousProposal: SetupInspectionOutput | null;
-  configurationFeedback: string | null;
-  model?: { modelID: string; connectionID: string | null; connectionVersion: number | null };
-}): SetupInspectionRecord {
+function buildInspectionRecord(
+  id: string,
+  projectId: string,
+  createdBy: string,
+  sourceCommit: string,
+  complete: boolean,
+  parentId: string | undefined,
+  next: {
+    answers: Record<string, string>;
+    context: { question: string; answer: string }[];
+    previousProposal: SetupInspectionOutput | null;
+    configurationFeedback: string | null;
+  },
+  model?: { modelID: string; connectionID: string | null; connectionVersion: number | null },
+): SetupInspectionRecord {
   const now = new Date().toISOString();
   return {
-    id: params.id,
-    projectId: params.projectID,
-    sourceCommit: params.headSha,
-    state: params.complete ? "complete" : "inspecting",
+    id,
+    projectId,
+    sourceCommit,
+    state: complete ? "complete" : "inspecting",
     output: null,
     failure: null,
-    modelId: params.model?.modelID ?? null,
-    connectionId: params.model?.connectionID ?? null,
-    connectionVersion: params.model?.connectionVersion ?? null,
-    parentId: params.parentID ?? null,
-    answers: params.answers,
-    context: params.context,
-    previousProposal: params.previousProposal,
-    configurationFeedback: params.configurationFeedback,
-    createdBy: params.userID,
+    modelId: model?.modelID ?? null,
+    connectionId: model?.connectionID ?? null,
+    connectionVersion: model?.connectionVersion ?? null,
+    parentId: parentId ?? null,
+    ...next,
+    createdBy,
     createdAt: now,
     updatedAt: now,
-    completedAt: params.complete ? now : null,
+    completedAt: complete ? now : null,
   };
 }
 
@@ -413,16 +409,19 @@ export function createSetupInspection(input: {
       const parsed = parseSetupState(row.setupState);
       const target = parsed.current?.id === id ? parsed.current : undefined;
       if (!target || !fromStates.includes(target.state)) return false;
-      const updated = { ...target, ...patch, updatedAt: new Date().toISOString() };
       await runner
         .update(projectTable)
-        .set({ setupState: { ...parsed.raw, inspection: updated } })
+        .set({
+          setupState: {
+            ...parsed.raw,
+            inspection: { ...target, ...patch, updatedAt: new Date().toISOString() },
+          },
+        })
         .where(eq(projectTable.id, projectID));
       await notifyInvalidation(runner, { projectId: projectID, scope: "lifecycle" });
       return true;
     };
-    if (tx) return run(tx);
-    return sql.begin((transaction) => run(drizzleTransaction(transaction)));
+    return tx ? run(tx) : sql.begin((transaction) => run(drizzleTransaction(transaction)));
   }
 
   async function view(projectID: string, userID: string) {
@@ -431,62 +430,29 @@ export function createSetupInspection(input: {
     return latest ? toView(latest) : null;
   }
 
-  async function mergeConfirmedPR(
-    repository: ForgeRepository,
-    branch: string,
-    branchName: string,
-    sourceCommit: string,
-    commit: string,
-    hasWorkflow: boolean,
-  ) {
-    const pull = await input.forge.ensurePullRequest({
-      repository,
-      baseBranch: branch,
-      headBranch: branchName,
-      expectedHeadSha: commit,
-      title: "Configure Project for Kabiro",
-      body: "Exact human-confirmed Project setup. No application code changes.",
-    });
-    if (pull.baseSha !== sourceCommit)
-      throw new CommandError("conflict", "Main branch changed before setup merge");
-    if (hasWorkflow)
-      await input.forge.mergeInitialSetupWorkflow(
-        repository,
-        pull.number,
-        commit,
-        branch,
-        sourceCommit,
-      );
-    else await input.forge.mergeFastForward(repository, pull.number, commit, branch);
-  }
-
-  async function loadBranchHead(repository: ForgeRepository, branch: string) {
-    if (branch) {
-      const state = await input.forge.getBranch(repository, branch);
-      if (state) return state;
-    }
-    return input.forge.getDefaultBranch(repository);
-  }
+  const loadBranchHead = async (repository: ForgeRepository, branch: string) =>
+    (branch ? await input.forge.getBranch(repository, branch) : null) ??
+    input.forge.getDefaultBranch(repository);
 
   async function applyAndMergeProposal(params: {
     projectID: string;
-    userID: string;
     id: string;
     current: Awaited<ReturnType<typeof loadProject>>;
     sourceCommit: string;
     files: SetupInspectionOutput["files"];
   }) {
     const branchName = `kabiro/setup-${params.id}`;
+    const { repository, branch } = params.current;
     let merged = false;
     try {
       const commit = await input.forge.applySetupFiles({
-        repository: params.current.repository,
+        repository,
         branch: branchName,
         baseCommit: params.sourceCommit,
         files: params.files,
         proposalID: params.id,
       });
-      const observed = await loadBranchHead(params.current.repository, params.current.branch);
+      const observed = await loadBranchHead(repository, branch);
       if (observed.headSha !== params.sourceCommit && observed.headSha !== commit)
         throw new CommandError("conflict", "Main branch changed; confirmed files were not merged");
       const hasWorkflow = params.files.some(
@@ -495,18 +461,29 @@ export function createSetupInspection(input: {
       if (observed.headSha === commit) {
         merged = true;
       } else {
-        await mergeConfirmedPR(
-          params.current.repository,
-          params.current.branch,
-          branchName,
-          params.sourceCommit,
-          commit,
-          hasWorkflow,
-        );
+        const pull = await input.forge.ensurePullRequest({
+          repository,
+          baseBranch: branch,
+          headBranch: branchName,
+          expectedHeadSha: commit,
+          title: "Configure Project for Kabiro",
+          body: "Exact human-confirmed Project setup. No application code changes.",
+        });
+        if (pull.baseSha !== params.sourceCommit)
+          throw new CommandError("conflict", "Main branch changed before setup merge");
+        if (hasWorkflow)
+          await input.forge.mergeInitialSetupWorkflow(
+            repository,
+            pull.number,
+            commit,
+            branch,
+            params.sourceCommit,
+          );
+        else await input.forge.mergeFastForward(repository, pull.number, commit, branch);
         merged = true;
       }
       if (observed.headSha === commit || !hasWorkflow)
-        await input.forge.protectSetupWorkflow(params.current.repository, params.current.branch);
+        await input.forge.protectSetupWorkflow(repository, branch);
     } catch (cause) {
       if (!merged && !(cause instanceof ForgeAmbiguousWriteError)) {
         await updateInspection(params.projectID, params.id, ["confirming"], {
@@ -544,14 +521,11 @@ export function createSetupInspection(input: {
           "Source changed. Inspect its current configuration again before confirming",
         );
       if (record.state === "proposal") {
-        const transitioned = await updateInspection(projectID, id, ["proposal"], {
-          state: "confirming",
-        });
-        if (!transitioned) throw new CommandError("conflict", "Setup proposal is unavailable");
+        if (!(await updateInspection(projectID, id, ["proposal"], { state: "confirming" })))
+          throw new CommandError("conflict", "Setup proposal is unavailable");
       }
       await applyAndMergeProposal({
         projectID,
-        userID,
         id,
         current,
         sourceCommit: record.sourceCommit,
@@ -579,7 +553,7 @@ export function createSetupInspection(input: {
       aborts.set(record.id, abort);
       signal = abort.signal;
       const files = await input.forge.listFiles(current.repository, record.sourceCommit);
-      const existing = files.map((file) => file.path);
+      const existing = files.map((f) => f.path);
       const availablePaths = prioritizeSetupPaths(
         files
           .filter((f) => f.size <= 64_000 && readableSetupSource(f.path, input.isReadableCodePath))
@@ -647,10 +621,11 @@ export function createSetupInspection(input: {
     userID: string,
     command: { parentID?: string | undefined; answers?: Record<string, string> | undefined },
   ) {
-    const sameParent = (existing.parentId ?? undefined) === (command.parentID ?? undefined);
-    const sameAnswers =
-      JSON.stringify(existing.answers ?? {}) === JSON.stringify(command.answers ?? {});
-    if (existing.createdBy !== userID || !sameParent || !sameAnswers)
+    if (
+      existing.createdBy !== userID ||
+      (existing.parentId ?? undefined) !== (command.parentID ?? undefined) ||
+      JSON.stringify(existing.answers ?? {}) !== JSON.stringify(command.answers ?? {})
+    )
       throw new CommandError("conflict", "Inspection command belongs to different work");
   }
 
@@ -695,24 +670,22 @@ export function createSetupInspection(input: {
         assertInspectionReplayMatch(parsed.current, userID, command);
         return undefined;
       }
+      if (!command.parentID && parsed.current && ACTIVE_STATES.includes(parsed.current.state))
+        throw new CommandError("conflict", "Continue the retained setup inspection");
       const next = command.parentID
         ? continueFromParent(parsed.current, projectID, head.headSha, {
             parentID: command.parentID,
             answers: command.answers,
           })
-        : (() => {
-            if (parsed.current && ACTIVE_STATES.includes(parsed.current.state))
-              throw new CommandError("conflict", "Continue the retained setup inspection");
-            return {
-              answers: command.answers,
-              context: [] as { question: string; answer: string }[],
-              previousProposal: null as SetupInspectionOutput | null,
-              configurationFeedback: null as string | null,
-            };
-          })();
+        : {
+            answers: command.answers,
+            context: [] as { question: string; answer: string }[],
+            previousProposal: null as SetupInspectionOutput | null,
+            configurationFeedback: null as string | null,
+          };
       const model = complete ? undefined : await input.model(projectID, userID, transaction);
       await assertInstallationAdmittingIn(tx);
-      if (!complete && model) {
+      if (model) {
         await assertSpendingBudgetIn(input.database, transaction, {
           projectID,
           userID,
@@ -724,19 +697,16 @@ export function createSetupInspection(input: {
               : undefined,
         });
       }
-      const record = newInspectionRecord({
-        id: commandID,
+      const record = buildInspectionRecord(
+        commandID,
         projectID,
         userID,
-        headSha: head.headSha,
+        head.headSha,
         complete,
-        parentID: command.parentID,
-        answers: next.answers,
-        context: next.context,
-        previousProposal: next.previousProposal,
-        configurationFeedback: next.configurationFeedback,
-        ...(model ? { model } : {}),
-      });
+        command.parentID,
+        next,
+        model,
+      );
       await tx
         .update(projectTable)
         .set({ setupState: { ...parsed.raw, inspection: record } })
@@ -746,10 +716,11 @@ export function createSetupInspection(input: {
     });
     if (created) {
       if (complete) await input.ready(projectID, userID);
-      else {
-        const work = inspect(created).finally(() => executions.delete(commandID));
-        executions.set(commandID, work);
-      }
+      else
+        executions.set(
+          commandID,
+          inspect(created).finally(() => executions.delete(commandID)),
+        );
     }
     return view(projectID, userID);
   }
@@ -805,10 +776,12 @@ export function createSetupInspection(input: {
         )`,
       );
     for (const row of rows) {
-      const configurationReady = row.setupReadiness?.["configuration"]?.state === "ready";
       const entry = parseSetupState(row.setupState).current;
       if (!entry) continue;
-      if ((entry.state === "confirmed" || entry.state === "complete") && !configurationReady) {
+      if (
+        (entry.state === "confirmed" || entry.state === "complete") &&
+        row.setupReadiness?.["configuration"]?.state !== "ready"
+      ) {
         await input.ready(row.id, entry.createdBy);
       } else if (entry.state === "inspecting" && !executions.has(entry.id)) {
         await createUsageJournal(input.database).abandon(`setup:${entry.id}`);
@@ -826,7 +799,7 @@ export function createSetupInspection(input: {
     view,
     confirm,
     stop,
-    async settle() {
+    settle: async () => {
       await Promise.allSettled([...executions.values()]);
     },
     recover,

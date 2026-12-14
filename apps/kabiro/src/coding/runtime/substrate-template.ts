@@ -12,8 +12,10 @@ export const OOM_CRASH_PATTERN =
 
 export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean => {
   const msg = cause instanceof Error ? cause.message : String(cause ?? "");
-  if (/resourceexhausted|no worker has room/i.test(msg)) return false;
-  return actorState === "ACTOR_STATE_CRASHED" || OOM_CRASH_PATTERN.test(msg);
+  return (
+    !/resourceexhausted|no worker has room/i.test(msg) &&
+    (actorState === "ACTOR_STATE_CRASHED" || OOM_CRASH_PATTERN.test(msg))
+  );
 };
 
 export function canonicalSubstrateJSON(value: unknown): unknown {
@@ -28,11 +30,7 @@ export function canonicalSubstrateJSON(value: unknown): unknown {
 }
 
 export function substrateTemplateSHA256(value: unknown) {
-  const {
-    metadata: _metadata,
-    status: _status,
-    ...spec
-  } = z.record(z.string(), z.unknown()).parse(value);
+  const { metadata: _m, status: _s, ...spec } = z.record(z.string(), z.unknown()).parse(value);
   return createHash("sha256")
     .update(JSON.stringify(canonicalSubstrateJSON(spec)))
     .digest("hex");
@@ -41,7 +39,6 @@ export function substrateTemplateSHA256(value: unknown) {
 const actorResourceLimits = (r: { cpuMilli: number; memoryMiB: number }) => ({
   limits: { cpuMillicores: String(r.cpuMilli), memoryBytes: String(r.memoryMiB * 1024 ** 2) },
 });
-
 const actorIdentityVolume = (name: string) => ({
   name,
   systemInfo: {
@@ -61,12 +58,11 @@ export type SubstrateDynamicBootstrap = {
 };
 
 const bootstrapCACache = new Map<string, string>();
-
-function fileStatKey(file: string | undefined): string {
+const fileStatKey = (file: string | undefined) => {
   if (!file) return "";
   const st = statSync(file);
   return `${file}:${st.ino}:${st.size}:${st.mtimeMs}`;
-}
+};
 
 export function substrateBootstrapCA(kabiroCAFile?: string) {
   const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
@@ -84,19 +80,28 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
     return pem;
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
-  let bundle: string;
-  if (!useRegistryCA || !registryCAFile) {
-    bundle = kabiroCA;
-  } else {
+  let bundle = kabiroCA;
+  if (useRegistryCA && registryCAFile) {
     const registryCA = publicCA(registryCAFile).trim();
-    if (!kabiroCA) bundle = `${registryCA}\n`;
-    else
-      bundle = kabiroCA.includes(registryCA) ? kabiroCA : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
+    bundle = !kabiroCA
+      ? `${registryCA}\n`
+      : kabiroCA.includes(registryCA)
+        ? kabiroCA
+        : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
   }
   if (bootstrapCACache.size >= 16) bootstrapCACache.clear();
   bootstrapCACache.set(cacheKey, bundle);
   return bundle;
 }
+
+const RESERVED_VOLUMES = new Set([
+  "kabiro-state",
+  "kabiro-public",
+  "kabiro-skills",
+  "kabiro-tools",
+  "kabiro-trust",
+  "kabiro-identity",
+]);
 
 export function renderSubstrateTemplate(
   atespace: string,
@@ -111,18 +116,7 @@ export function renderSubstrateTemplate(
 ) {
   const resources = substrateResourceReservation(config);
   const project = structuredClone(projectTemplate);
-  if (
-    project.volumes.some((v) =>
-      [
-        "kabiro-state",
-        "kabiro-public",
-        "kabiro-skills",
-        "kabiro-tools",
-        "kabiro-trust",
-        "kabiro-identity",
-      ].includes(v.name),
-    )
-  )
+  if (project.volumes.some((v) => RESERVED_VOLUMES.has(v.name)))
     throw new Error("Kabiro state and public trust volumes belong to Kabiro control");
   const sourceVolume = project.volumes.find((v) => v.name === "source");
   if (!sourceVolume || !("durableDir" in sourceVolume))
@@ -168,26 +162,20 @@ export function renderSubstrateTemplate(
         throw new Error("Project volumes must not overlap Kabiro tools, public trust or Skills");
       const work = container.name === "work";
       const argv = [...(command ?? []), ...(args ?? [])];
-      const nativeProject = work
-        ? {
-            version: 2 as const,
-            projectId: bootstrap.projectId,
-            container: container.name,
-            controlUrl: bootstrap.controlUrl,
-            entryToken,
-            kabiroCA: bootstrap.kabiroCA,
-            workspaceFolder: projectCheckout,
-            ...(command ? { preparation: { command: argv } } : {}),
-          }
-        : {
-            version: 2 as const,
-            projectId: bootstrap.projectId,
-            container: container.name,
-            controlUrl: bootstrap.controlUrl,
-            entryToken,
-            kabiroCA: bootstrap.kabiroCA,
-            command: argv,
-          };
+      const nativeProject = {
+        version: 2 as const,
+        projectId: bootstrap.projectId,
+        container: container.name,
+        controlUrl: bootstrap.controlUrl,
+        entryToken,
+        kabiroCA: bootstrap.kabiroCA,
+        ...(work
+          ? {
+              workspaceFolder: projectCheckout,
+              ...(command ? { preparation: { command: argv } } : {}),
+            }
+          : { command: argv }),
+      };
       return {
         ...container,
         command: [`${toolsPath}/usr/local/bin/kabiro-runtime-connector`, "native-project"],
@@ -259,9 +247,11 @@ export function renderSubstrateTemplate(
     ],
     workerSelector: { matchLabels: { ...config.workerSelector } },
   };
-  const resolvedTemplateName = templateName ?? `tpl-${substrateTemplateSHA256(spec).slice(0, 16)}`;
   return {
-    metadata: { atespace, name: resolvedTemplateName },
+    metadata: {
+      atespace,
+      name: templateName ?? `tpl-${substrateTemplateSHA256(spec).slice(0, 16)}`,
+    },
     ...spec,
   };
 }
@@ -276,7 +266,7 @@ const browserInput = z.strictObject({
     .regex(/^(?:browser|preview-browser)-[a-f0-9]{32}$/)
     .optional(),
   image: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
-  workerSelector: z.record(z.string(), z.string()).refine((value) => Object.keys(value).length > 0),
+  workerSelector: z.record(z.string(), z.string()).refine((v) => Object.keys(v).length > 0),
   resources: substrateResources.optional(),
   runtimeAttemptId: z.uuid(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

@@ -40,59 +40,78 @@ import type {
 } from "./turn-admission";
 import type { TurnObservationState } from "./turn-tools";
 
-async function resolveProposedTicket(
-  db: ReturnType<typeof drizzleTransaction>,
-  output: ProjectAgentOutput,
-  current: NonNullable<Awaited<ReturnType<typeof lockConversation>>>,
-  projectId: string,
-  inputPayload: Record<string, unknown> | undefined,
-) {
-  if (output.kind !== "requirement") return null;
-  const proposedTicket = output.ticket;
-  if (!current.ticketId) return proposedTicket;
-  const base = z
-    .object({ id: z.uuid(), version: z.number().int().positive() })
-    .safeParse(inputPayload?.["ticketContext"]);
-  if (!base.success || base.data.id !== current.ticketId) return proposedTicket;
-  const [request] = await db
-    .select({ description: ticket.description })
-    .from(ticket)
-    .where(
-      and(
-        eq(ticket.id, current.ticketId),
-        eq(ticket.projectId, projectId),
-        eq(ticket.version, base.data.version),
-      ),
-    );
-  // The summary and criteria are advisory. Keep authored Request details,
-  // including diagnostics/attachments the model may omit, for confirmation
-  // and the technical continuation. Read the full exact base, not its
-  // potentially truncated model snapshot. Human edits remain authoritative.
-  return request?.description.trim()
-    ? { ...proposedTicket, description: request.description }
-    : proposedTicket;
-}
-
-function buildStandardPayload(
+function standardEntryFor(
   output: Exclude<ProjectAgentOutput, { kind: "technical-design" | "epic" | "round" }>,
   ticketId: string | null,
   proposedTicket: Extract<ProjectAgentOutput, { kind: "requirement" }>["ticket"] | null,
   inputPayload: Record<string, unknown> | undefined,
   visibility: Record<string, string>,
   fullPlanningSource?: string,
-): Record<string, unknown> {
-  if (output.kind === "question")
-    return { message: output.message, question: output.question, ...visibility };
-  if (output.kind === "requirement")
+) {
+  if (output.kind === "question") {
     return {
-      ticketId,
-      ticket: proposedTicket ?? output.ticket,
-      requirement: output.requirement,
-      base: inputPayload?.["ticketContext"] ?? null,
-      ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
-      ...visibility,
+      kind: "question" as const,
+      body: output.question.prompt,
+      payload: { message: output.message, question: output.question, ...visibility },
     };
-  return visibility;
+  }
+  if (output.kind === "requirement") {
+    return {
+      kind: "requirement" as const,
+      body: output.message,
+      payload: {
+        ticketId,
+        ticket: proposedTicket ?? output.ticket,
+        requirement: output.requirement,
+        base: inputPayload?.["ticketContext"] ?? null,
+        ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
+        ...visibility,
+      },
+    };
+  }
+  return { kind: "agent-message" as const, body: output.message, payload: visibility };
+}
+
+function nextCharAfterCitations(
+  source: string,
+  startIndex: number,
+  supported: ReadonlySet<number>,
+): string {
+  let rest = source.slice(startIndex);
+  for (;;) {
+    const next = /^\[\^(\d+)\]/.exec(rest);
+    if (!next || supported.has(Number(next[1]))) break;
+    rest = rest.slice(next[0].length);
+  }
+  return rest[0] ?? "";
+}
+
+async function resolveProposedTicket(
+  db: ReturnType<typeof drizzleTransaction>,
+  output: ProjectAgentOutput,
+  ticketId: string | null,
+  projectId: string,
+  inputPayload: Record<string, unknown> | undefined,
+) {
+  if (output.kind !== "requirement") return null;
+  if (!ticketId) return output.ticket;
+  const base = z
+    .object({ id: z.uuid(), version: z.number().int().positive() })
+    .safeParse(inputPayload?.["ticketContext"]);
+  if (!base.success || base.data.id !== ticketId) return output.ticket;
+  const [request] = await db
+    .select({ description: ticket.description })
+    .from(ticket)
+    .where(
+      and(
+        eq(ticket.id, ticketId),
+        eq(ticket.projectId, projectId),
+        eq(ticket.version, base.data.version),
+      ),
+    );
+  return request?.description.trim()
+    ? { ...output.ticket, description: request.description }
+    : output.ticket;
 }
 
 export async function persistProjectOutput(
@@ -108,20 +127,23 @@ export async function persistProjectOutput(
   fullPlanningSource?: string,
 ) {
   const { command, authority } = turn;
-  if (authority.mode === "build" || !command.conversationId)
+  if (authority.mode === "build" || !command.conversationId) {
     throw new Error("Project turn required");
+  }
   const current = await lockConversation(transaction, command.conversationId, command.contextId);
   if (
     !current ||
     current.mode !== authority.mode ||
     current.version !== authority.conversationVersion
-  )
+  ) {
     throw new CommandError(
       "conflict",
       "The conversation authority changed before the Agent response",
     );
-  if (output.kind === "requirement" && current.mode !== "plan")
+  }
+  if (output.kind === "requirement" && current.mode !== "plan") {
     throw new Error("Requirement proposals need Plan mode");
+  }
 
   const appendAgentEntry = (
     kind: "agent-message" | "question" | "requirement",
@@ -142,8 +164,9 @@ export async function persistProjectOutput(
     });
 
   if (output.kind === "technical-design") {
-    if (!technical || !command.ticketId || current.mode !== "plan")
+    if (!technical || !command.ticketId || current.mode !== "plan") {
       throw new Error("Technical designs require an admitted Technical Planning task.");
+    }
     await saveTechnicalDesignIn(transaction, {
       id: turn.id,
       ticketID: command.ticketId,
@@ -157,7 +180,7 @@ export async function persistProjectOutput(
     });
     await appendAgentEntry(
       "agent-message",
-      technical.renders.some((render) => render === null)
+      technical.renders.some((r) => r === null)
         ? `${output.message}\n\nAn optional architecture diagram could not be rendered. Its source is retained in the Technical design.`
         : output.message,
       { visibility: "developer", technicalDesignRevisionId: turn.id },
@@ -219,57 +242,31 @@ export async function persistProjectOutput(
   const proposedTicket = await resolveProposedTicket(
     db,
     output,
-    current,
+    current.ticketId,
     command.projectId,
     input?.payload,
   );
-  // A model response is a proposal, never authority to replace an authored document.
-  const entryKind =
-    output.kind === "question"
-      ? "question"
-      : output.kind === "requirement"
-        ? "requirement"
-        : "agent-message";
-  const created = await appendAgentEntry(
-    entryKind,
-    output.kind === "question" ? output.question.prompt : output.message,
-    buildStandardPayload(
-      output,
-      current.ticketId,
-      proposedTicket,
-      input?.payload,
-      visibility,
-      fullPlanningSource,
-    ),
+  const entry = standardEntryFor(
+    output,
+    current.ticketId,
+    proposedTicket,
+    input?.payload,
+    visibility,
+    fullPlanningSource,
   );
+  const created = await appendAgentEntry(entry.kind, entry.body, entry.payload);
   if (output.kind === "question") await broadcastNeedsReply(created.id, output.question.prompt);
 }
 
 const markdownCodeOrCitation =
   /(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)|(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|([ \t]*)\[\^(\d+)\]([ \t]*)/g;
 
-function nextCharAfterUnsupportedCitations(
-  source: string,
-  startIndex: number,
-  supported: ReadonlySet<number>,
-): string {
-  let lookahead = source.slice(startIndex);
-  for (;;) {
-    const next = /^\[\^(\d+)\]/.exec(lookahead);
-    if (!next || supported.has(Number(next[1]))) break;
-    lookahead = lookahead.slice(next[0].length);
-  }
-  return lookahead[0] ?? "";
-}
-
 export function stripUnsupportedCitationReferences(
   message: string,
   citations: readonly Pick<Citation, "reference">[],
 ): string {
   const supported = new Set(
-    citations
-      .map((citation) => citation.reference)
-      .filter((reference): reference is number => typeof reference === "number"),
+    citations.map((c) => c.reference).filter((ref): ref is number => typeof ref === "number"),
   );
   return message.replace(
     markdownCodeOrCitation,
@@ -289,24 +286,16 @@ export function stripUnsupportedCitationReferences(
       const trail = after ?? "";
       if (lead && trail) return " ";
       if (lead) {
-        const nextChar = nextCharAfterUnsupportedCitations(
-          source,
-          offset + match.length,
-          supported,
-        );
+        const nextChar = nextCharAfterCitations(source, offset + match.length, supported);
         return nextChar && !/[\n.,;:!?)\]}]/.test(nextChar) ? lead : "";
       }
-      if (trail && (offset === 0 || source[offset - 1] === "\n")) return "";
-      return trail;
+      return trail && (offset === 0 || source[offset - 1] === "\n") ? "" : trail;
     },
   );
 }
 
-function citationKey(citation: Citation) {
-  return citation.source === "code"
-    ? `code:${citation.id}:${citation.commitSha}:${citation.path}`
-    : `${citation.source}:${citation.id}`;
-}
+const citationKey = (c: Citation) =>
+  c.source === "code" ? `code:${c.id}:${c.commitSha}:${c.path}` : `${c.source}:${c.id}`;
 
 async function validateCitations(
   database: ProjectAgentDatabase,
@@ -320,20 +309,19 @@ async function validateCitations(
   },
 ) {
   const { projectID, citations, userID, readCodeSources, projectSources } = input;
-  const parsed = citations.flatMap((value, index) => {
-    const result = sourceCitationInput.safeParse(value);
-    return result.success
-      ? [{ ...result.data, reference: result.data.reference ?? index + 1 }]
-      : [];
+  const parsed = citations.flatMap((v, idx) => {
+    const res = sourceCitationInput.safeParse(v);
+    return res.success ? [{ ...res.data, reference: res.data.reference ?? idx + 1 }] : [];
   });
   if (!parsed.length) return [];
 
-  const idsFor = (source: "knowledge" | "ticket" | "epic") =>
-    parsed.filter((value) => value.source === source).map((value) => value.id);
-
-  const knowledgeIDs = idsFor("knowledge");
-  const ticketIDs = idsFor("ticket");
-  const epicIDs = idsFor("epic");
+  const idsFor = (src: "knowledge" | "ticket" | "epic") =>
+    parsed.filter((v) => v.source === src).map((v) => v.id);
+  const [knowledgeIDs, ticketIDs, epicIDs] = [
+    idsFor("knowledge"),
+    idsFor("ticket"),
+    idsFor("epic"),
+  ];
   const rows =
     knowledgeIDs.length || ticketIDs.length || epicIDs.length
       ? await database.db
@@ -369,21 +357,17 @@ async function validateCitations(
       : [];
 
   const allowed = new Set(
-    rows.map((row) => `${row.source}:${row.id}`).filter((key) => projectSources.has(key)),
+    rows.map((r) => `${r.source}:${r.id}`).filter((k) => projectSources.has(k)),
   );
-
-  const attachmentCitationIDs = [
+  const attachmentIDs = [
     ...new Set(
       parsed
-        .filter(
-          (citation) =>
-            citation.source === "attachment" && projectSources.has(`attachment:${citation.id}`),
-        )
-        .map((citation) => citation.id),
+        .filter((c) => c.source === "attachment" && projectSources.has(`attachment:${c.id}`))
+        .map((c) => c.id),
     ),
   ];
-  if (attachmentCitationIDs.length) {
-    const readyAttachments = await database.client.begin(async (tx) => {
+  if (attachmentIDs.length) {
+    const ready = await database.client.begin(async (tx) => {
       await projectAuthorityIn(tx, userID, projectID);
       const db = drizzleTransaction(tx);
       return db
@@ -393,7 +377,7 @@ async function validateCitations(
           and(
             eq(attachment.projectId, projectID),
             eq(attachment.state, "ready"),
-            inArray(attachment.id, attachmentCitationIDs),
+            inArray(attachment.id, attachmentIDs),
             or(
               eq(attachment.ownerId, userID),
               exists(
@@ -411,38 +395,36 @@ async function validateCitations(
           ),
         );
     });
-    for (const asset of readyAttachments) allowed.add(`attachment:${asset.id}`);
+    for (const asset of ready) allowed.add(`attachment:${asset.id}`);
   }
-
-  for (const citation of parsed) {
+  for (const c of parsed) {
     if (
-      citation.source === "code" &&
-      citation.id === projectID &&
+      c.source === "code" &&
+      c.id === projectID &&
       knowledge &&
-      readCodeSources.has(`${citation.commitSha}:${citation.path}`)
+      readCodeSources.has(`${c.commitSha}:${c.path}`)
     ) {
-      allowed.add(citationKey(citation));
+      allowed.add(citationKey(c));
     }
   }
-
-  return parsed.filter((value) => allowed.has(citationKey(value)));
+  return parsed.filter((v) => allowed.has(citationKey(v)));
 }
 
 function authorityFailure(cause: unknown) {
   let current = cause;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    const error = current as Record<string, unknown>;
-    // Native steps can preserve the name/code without the CommandError prototype.
-    const code = error["code"];
+    const err = current as Record<string, unknown>;
+    const code = err["code"];
     if (
-      error["name"] === "CommandError" &&
+      err["name"] === "CommandError" &&
       (code === "forbidden" || code === "not-found" || code === "conflict")
-    )
+    ) {
       return new CommandError(
         code,
-        typeof error["message"] === "string" ? error["message"] : "Project authority changed",
+        typeof err["message"] === "string" ? err["message"] : "Project authority changed",
       );
-    current = error["cause"];
+    }
+    current = err["cause"];
   }
   return undefined;
 }
@@ -454,18 +436,10 @@ export class ProjectTurnStoppedError extends Error {
   }
 }
 
-function isProjectTurnStopped(cause: unknown, abortReason: unknown): boolean {
-  return cause instanceof ProjectTurnStoppedError || abortReason instanceof ProjectTurnStoppedError;
-}
-
 export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
-  if (isProjectTurnStopped(cause, abortReason)) {
+  if (cause instanceof ProjectTurnStoppedError || abortReason instanceof ProjectTurnStoppedError) {
     const error = new ProjectTurnStoppedError();
-    return {
-      status: "stopped" as const,
-      summary: error.message,
-      errorToThrow: error,
-    };
+    return { status: "stopped" as const, summary: error.message, errorToThrow: error };
   }
   const lostAuthority = authorityFailure(cause) ?? authorityFailure(abortReason);
   if (lostAuthority) {
@@ -507,12 +481,6 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
   };
 }
 
-function publicationFailureSummary(cause: unknown, step: string) {
-  if (cause instanceof ProjectAgentOutputError) return `${cause.retainedMessage} Step: ${step}.`;
-  if (cause instanceof CommandError) return cause.message;
-  return `The Agent response could not be saved during ${step}. Your input is retained.`;
-}
-
 export async function publishProjectOutput(
   deps: Pick<ProjectTurnExecutionDeps, "database" | "turns" | "knowledge">,
   owner: AgentTurnRecord,
@@ -524,7 +492,7 @@ export async function publishProjectOutput(
 ) {
   const { database, turns, knowledge } = deps;
   const { command } = owner;
-  let publicationStep = "source validation";
+  let step = "source validation";
   try {
     output.citations = await validateCitations(database, knowledge, {
       projectID: command.projectId,
@@ -533,66 +501,64 @@ export async function publishProjectOutput(
       readCodeSources: state.readCodeSources,
       projectSources: state.projectSources,
     });
-
-    publicationStep = "technical source validation";
+    step = "technical source validation";
     if (
       output.kind === "technical-design" &&
       (!technicalPlanning ||
-        !output.citations.some((citation) => citation.source === "code") ||
+        !output.citations.some((c) => c.source === "code") ||
         output.citations.some(
-          (citation) =>
-            citation.source === "code" && citation.commitSha !== technicalPlanning.sourceCommit,
+          (c) => c.source === "code" && c.commitSha !== technicalPlanning.sourceCommit,
         ))
-    )
+    ) {
       throw new ProjectAgentOutputError();
-
-    publicationStep = "architecture diagram rendering";
+    }
+    step = "architecture diagram rendering";
     const technical =
       output.kind === "technical-design" && technicalPlanning
         ? await (async () => {
             const renders = await renderArchitectureDiagrams(output.design, {
               allowUnrendered: true,
             });
-            const preparedRenders = await prepareTechnicalDesignRenders(renders);
-            return { base: technicalPlanning, renders, preparedRenders };
+            return {
+              base: technicalPlanning,
+              renders,
+              preparedRenders: await prepareTechnicalDesignRenders(renders),
+            };
           })()
         : undefined;
-
-    publicationStep = "citation reference validation";
+    step = "citation reference validation";
     output.message = stripUnsupportedCitationReferences(output.message, output.citations);
     if (!output.message.trim()) throw new ProjectAgentOutputError();
-
-    publicationStep = "saving the response";
+    step = "saving the response";
     const settled = await turns.settle(
       owner.id,
       token,
       "completed",
       "Project Agent response saved.",
-      async (transaction) => {
+      async (tx) => {
         await persistProjectOutput(
-          transaction,
+          tx,
           owner,
           output,
           state.codeRead || Boolean(technicalPlanning),
           technical,
           fullPlanningSourceCommit,
         );
-        await retainLearningArtifactsIn(transaction, owner, state.learningArtifacts);
+        await retainLearningArtifactsIn(tx, owner, state.learningArtifacts);
       },
     );
     if (!settled) throw new CommandError("conflict", "The Agent turn no longer owns this response");
   } catch (cause) {
-    await turns.settle(
-      owner.id,
-      token,
-      "failed",
-      publicationFailureSummary(cause, publicationStep),
-    );
-    // Keep diagnostics content-free. Provider/generated content and raw SDK
-    // errors may contain private source or credentials.
+    const summary =
+      cause instanceof ProjectAgentOutputError
+        ? `${cause.retainedMessage} Step: ${step}.`
+        : cause instanceof CommandError
+          ? cause.message
+          : `The Agent response could not be saved during ${step}. Your input is retained.`;
+    await turns.settle(owner.id, token, "failed", summary);
     console.error("Project response publication failed", {
       turnID: owner.id,
-      step: publicationStep,
+      step,
       category:
         cause instanceof ProjectAgentOutputError
           ? "invalid-output"

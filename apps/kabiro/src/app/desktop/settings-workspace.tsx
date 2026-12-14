@@ -1,9 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, latest, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, latest, Show, untrack } from "solid-js";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
 import { rememberSettingsReturn } from "../../platform/access/settings-return";
 import { t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "../ui/workspace-navigation";
@@ -117,20 +116,16 @@ export function SettingsWorkspace(props: {
     if (props.project && props.projectManager) return { scope: "project", category: "people" };
     return { scope: "personal", category: "security" };
   });
-  const [selection, select] = createSignal<{ scope: Scope; category: Category }>(initialSelection);
-  const [visited, setVisited] = createSignal<ReadonlySet<Category>>(
-    new Set([initialSelection.category]),
+  const incomingSelection = createMemo(() => props.initialSelection, {
+    equals: (a, b) => a?.scope === b?.scope && a?.category === b?.category,
+  });
+  const [selection, setSelection] = createSignal<{ scope: Scope; category: Category }>(
+    (prev) => incomingSelection() ?? prev ?? initialSelection,
   );
-  const setSelection = (next: { scope: Scope; category: Category }) => {
-    setVisited((prev) => (prev.has(next.category) ? prev : new Set([...prev, next.category])));
-    select(next);
-  };
-  createChangeEffect(
-    () => props.initialSelection,
-    (next) => {
-      if (next) setSelection(next);
-    },
-  );
+  const visited = createMemo<ReadonlySet<Category>>((prev) => {
+    const cat = selection().category;
+    return prev?.has(cat) ? prev : new Set([...(prev ?? []), cat]);
+  });
   const category = () => selection().category;
   const tabActive = (id: Category) => props.active !== false && category() === id;
   const [monitoringSetup, setMonitoringSetup] = createSignal<{

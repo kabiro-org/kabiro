@@ -41,7 +41,6 @@ export type SetupCreateProjectIn = (
 ) => Promise<unknown>;
 
 const DEFAULT_CHECKING_TIMEOUT_MS = 30_000;
-
 const conflictError = () =>
   new CommandError("conflict", "Project setup changed. Reload before continuing.");
 
@@ -67,24 +66,21 @@ function classifySetupFailure(
     };
   }
   if (error instanceof CommandError) return { state: "failed", message: error.message };
-  if (error instanceof ForgeConflictError) {
+  if (error instanceof ForgeConflictError)
     return { state: "failed", message: "A repository with that name already exists in Forge." };
-  }
   const status = error instanceof Error ? (error as { status?: unknown }).status : null;
-  if (status === 401 || status === 403) {
+  if (status === 401 || status === 403)
     return {
       state: "failed",
       message:
         "Repository authentication failed. Check your access token and repository permissions.",
     };
-  }
-  if (status === 404) {
+  if (status === 404)
     return {
       state: "failed",
       message: "The source repository could not be found. Check the Git URL and access token.",
     };
-  }
-  if (status === 422) {
+  if (status === 422)
     return {
       state: "failed",
       message:
@@ -92,7 +88,6 @@ function classifySetupFailure(
           ? "The repository could not be imported. Check the Git URL, access token, and repository name."
           : "The repository could not be created. Check the repository name and try again.",
     };
-  }
   if (
     error instanceof Error &&
     /KABIRO_STARTER_IMAGES|Starter images|Starter creation requires/.test(error.message)
@@ -127,20 +122,18 @@ function resolveSourceURL(draft: { kind: string; sourceURL: string }, origins: r
 }
 
 function parseDraftView(record: ProjectSetupDraftRecord | null | undefined) {
-  if (!record) return null;
-  if (record.completedAt !== null && record.state !== "created") return null;
+  if (!record || (record.completedAt !== null && record.state !== "created")) return null;
   const { version: _v, createdAt: _c, updatedAt: _u, completedAt: _d, ...view } = record;
   return projectSetupView.parse(view);
 }
 
 async function loadDraftRecord(db: SetupDb, userID: string, lock = false) {
-  const base = db
+  const q = db
     .select({ setupDraft: accountAccess.setupDraft })
     .from(accountAccess)
     .where(eq(accountAccess.userId, userID))
     .limit(1);
-  const [row] = lock ? await base.for("update") : await base;
-  return row?.setupDraft ?? null;
+  return (await (lock ? q.for("update") : q))[0]?.setupDraft ?? null;
 }
 
 export function createProjectSetupController(options: {
@@ -169,10 +162,7 @@ export function createProjectSetupController(options: {
     runner
       .update(accountAccess)
       .set({
-        setupDraft: expression`${accountAccess.setupDraft} || ${JSON.stringify({
-          ...patch,
-          updatedAt: new Date().toISOString(),
-        })}::jsonb`,
+        setupDraft: expression`${accountAccess.setupDraft} || ${JSON.stringify({ ...patch, updatedAt: new Date().toISOString() })}::jsonb`,
         updatedAt: expression`now()`,
       })
       .where(
@@ -186,19 +176,15 @@ export function createProjectSetupController(options: {
       )
       .returning({ setupDraft: accountAccess.setupDraft });
 
-  async function ensureStarterRepo(
-    repository: { owner: string; name: string },
-    defaultBranch: string,
+  async function patchAndNotify(
+    userID: string,
     setupID: string,
+    patch: Record<string, unknown>,
+    ...extraWhere: (ReturnType<typeof expression> | undefined)[]
   ) {
-    const head = await options.forge.getBranch(repository, defaultBranch || "main");
-    if (head) return;
-    await options.forge.createSetupFiles({
-      repository,
-      branch: "main",
-      files: await starterFiles(),
-      setupID,
-    });
+    const [updated] = await patchDraft(db, userID, setupID, patch, ...extraWhere);
+    if (updated) await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
+    return updated;
   }
 
   async function commitProject(userID: string, draft: ProjectSetupView, branch: string) {
@@ -220,15 +206,17 @@ export function createProjectSetupController(options: {
         .where(eq(project.id, projectID))
         .for("no key update");
       const now = new Date().toISOString();
-      if (existing) {
-        alreadyCommitted = true;
-        await patchDraft(
-          tx,
+      const markCreated = (runner: SetupDb) =>
+        patchDraft(
+          runner,
           userID,
           draft.id,
           { state: "created", projectID, failure: null, completedAt: now },
           expression`${accountAccess.setupDraft}->>'commandID' = ${draft.commandID}`,
         );
+      if (existing) {
+        alreadyCommitted = true;
+        await markCreated(tx);
         await notifyInvalidation(transaction, setupDraftInvalidationEvent(userID));
         return;
       }
@@ -236,12 +224,7 @@ export function createProjectSetupController(options: {
         `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(draft.slug)}`,
         `${options.forgeOrigin}/`,
       ).toString();
-      const repositoryIntent = {
-        kind: draft.kind,
-        state: "committed" as const,
-        userID,
-        setupID: draft.id,
-      };
+      const intent = { kind: draft.kind, state: "committed" as const, userID, setupID: draft.id };
       ({ skippedAdmins } = await commitProjectRegistrationIn(
         transaction,
         { id: projectID, createdBy: userID },
@@ -260,16 +243,10 @@ export function createProjectSetupController(options: {
             await commitTx
               .update(project)
               .set({
-                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(repositoryIntent)}::jsonb)`,
+                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(intent)}::jsonb)`,
               })
               .where(eq(project.id, projectID));
-            await patchDraft(
-              commitTx,
-              userID,
-              draft.id,
-              { state: "created", projectID, failure: null, completedAt: now },
-              expression`${accountAccess.setupDraft}->>'commandID' = ${draft.commandID}`,
-            );
+            await markCreated(commitTx);
           },
           extraInvalidations: [setupDraftInvalidationEvent(userID)],
         },
@@ -284,12 +261,10 @@ export function createProjectSetupController(options: {
     await options.onCreated(projectID, userID);
   }
 
-  async function recordUnconfirmedRepository(userID: string, record: ProjectSetupDraftRecord) {
+  async function markUnconfirmed(userID: string, record: ProjectSetupDraftRecord) {
     const updatedMs = Date.parse(record.updatedAt);
-    const timedOut = Number.isFinite(updatedMs) && Date.now() - updatedMs > checkingTimeoutMs;
-    if (timedOut) {
-      const [updated] = await patchDraft(
-        db,
+    if (Number.isFinite(updatedMs) && Date.now() - updatedMs > checkingTimeoutMs) {
+      await patchAndNotify(
         userID,
         record.id,
         {
@@ -298,12 +273,8 @@ export function createProjectSetupController(options: {
         },
         expression`${accountAccess.setupDraft}->>'state' IN ('creating', 'checking')`,
       );
-      if (updated) await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
-      return;
-    }
-    if (record.state !== "checking") {
-      const [updated] = await patchDraft(
-        db,
+    } else if (record.state !== "checking") {
+      await patchAndNotify(
         userID,
         record.id,
         {
@@ -313,7 +284,6 @@ export function createProjectSetupController(options: {
         },
         expression`${accountAccess.setupDraft}->>'state' = 'creating'`,
       );
-      if (updated) await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
     }
   }
 
@@ -326,7 +296,7 @@ export function createProjectSetupController(options: {
     let observed = await options.forge.setupRepository(repository, record.id);
     if (!observed) {
       if (!params.authorizeCreate) {
-        await recordUnconfirmedRepository(userID, record);
+        await markUnconfirmed(userID, record);
         return null;
       }
       observed = await options.forge.createSetupRepository({
@@ -337,54 +307,27 @@ export function createProjectSetupController(options: {
       });
     }
     if (isStarterProjectKind(record.kind)) {
-      await ensureStarterRepo(repository, observed.defaultBranch, record.id);
+      if (!(await options.forge.getBranch(repository, observed.defaultBranch || "main"))) {
+        await options.forge.createSetupFiles({
+          repository,
+          branch: "main",
+          files: await starterFiles(),
+          setupID: record.id,
+        });
+      }
       observed = { defaultBranch: "main", empty: false };
     }
-    if (observed.empty) {
+    if (observed.empty)
       throw new CommandError(
         "invalid",
         "The imported repository is empty and has no default branch.",
       );
-    }
-    const head = await options.forge.getBranch(repository, observed.defaultBranch);
-    if (!head) {
+    if (!(await options.forge.getBranch(repository, observed.defaultBranch)))
       throw new CommandError(
         "unavailable",
         "Repository setup is still being checked. Your setup is retained.",
       );
-    }
     return observed.defaultBranch;
-  }
-
-  async function createProject(
-    userID: string,
-    record: ProjectSetupDraftRecord,
-    params: { authorizeCreate: boolean; importToken?: string | undefined },
-  ) {
-    const draft = parseDraftView(record);
-    if (!draft?.projectID || !draft.commandID) return;
-    try {
-      await access.requireSystemManager(userID);
-      const branch = await ensureRepository(userID, record, params);
-      if (branch) await commitProject(userID, draft, branch);
-    } catch (error) {
-      logFailure("Project setup failed", error, {
-        userId: userID,
-        projectId: draft.projectID,
-        component: "setup.controller",
-        setupID: draft.id,
-        kind: draft.kind,
-      });
-      const classified = classifySetupFailure(error, draft.kind);
-      const [updated] = await patchDraft(
-        db,
-        userID,
-        draft.id,
-        { state: classified.state, failure: classified.message },
-        expression`${accountAccess.setupDraft}->>'state' <> 'created'`,
-      );
-      if (updated) await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
-    }
   }
 
   function launchCreateProject(
@@ -394,20 +337,50 @@ export function createProjectSetupController(options: {
   ): Promise<void> {
     const existing = activeRegistrations.get(record.id);
     if (existing && !params.authorizeCreate) return existing;
-    const run = async () => {
+    const work = (async () => {
       if (existing) {
         await existing.catch(() => {});
         const latest = await loadDraftRecord(db, userID);
         if (!latest || latest.id !== record.id || latest.state === "created") return;
       }
-      await createProject(userID, record, params);
-    };
-    const work = run().finally(() => {
+      const draft = parseDraftView(record);
+      if (!draft?.projectID || !draft.commandID) return;
+      try {
+        await access.requireSystemManager(userID);
+        const branch = await ensureRepository(userID, record, params);
+        if (branch) await commitProject(userID, draft, branch);
+      } catch (error) {
+        logFailure("Project setup failed", error, {
+          userId: userID,
+          projectId: draft.projectID,
+          component: "setup.controller",
+          setupID: draft.id,
+          kind: draft.kind,
+        });
+        const classified = classifySetupFailure(error, draft.kind);
+        await patchAndNotify(
+          userID,
+          draft.id,
+          { state: classified.state, failure: classified.message },
+          expression`${accountAccess.setupDraft}->>'state' <> 'created'`,
+        );
+      }
+    })().finally(() => {
       if (activeRegistrations.get(record.id) === work) activeRegistrations.delete(record.id);
     });
     activeRegistrations.set(record.id, work);
     return work;
   }
+
+  const runBackground = (
+    label: string,
+    userID: string,
+    record: ProjectSetupDraftRecord,
+    params: { authorizeCreate: boolean; importToken?: string | undefined },
+  ) =>
+    void launchCreateProject(userID, record, params).catch(
+      reportFailure(label, { userId: userID, component: "setup.controller" }),
+    );
 
   async function view(userID: string): Promise<ProjectSetupView | null> {
     await access.requireSystemManager(userID);
@@ -418,16 +391,14 @@ export function createProjectSetupController(options: {
     await access.requireSystemManager(userID);
     const value = projectSetupCreate.parse(input);
     const sourceURL = resolveSourceURL(value, options.importOrigins);
-    if (value.importToken && value.kind !== "import") {
+    if (value.importToken && value.kind !== "import")
       throw new CommandError("invalid", "Access tokens are only used when importing a repository.");
-    }
     const admitted = await sql.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
       const current = await loadDraftRecord(tx, userID, true);
       const currentView = parseDraftView(current);
-      if (current && currentView && currentView.commandID === value.commandID) {
+      if (current && currentView?.commandID === value.commandID)
         return { replay: true as const, record: current, view: currentView };
-      }
       if (currentView && (currentView.state === "creating" || currentView.state === "checking")) {
         throw new CommandError(
           "conflict",
@@ -439,9 +410,7 @@ export function createProjectSetupController(options: {
         .from(project)
         .where(eq(project.slug, value.slug))
         .limit(1);
-      if (existing) {
-        throw new CommandError("conflict", "A Project with that slug already exists.");
-      }
+      if (existing) throw new CommandError("conflict", "A Project with that slug already exists.");
       const now = new Date().toISOString();
       const record: ProjectSetupDraftRecord = {
         id: crypto.randomUUID(),
@@ -468,17 +437,14 @@ export function createProjectSetupController(options: {
       await notifyInvalidation(transaction, setupDraftInvalidationEvent(userID));
       return { replay: false as const, record: updated.setupDraft, view: nextView };
     });
-    if (admitted.replay && (admitted.view.state === "created" || admitted.view.state === "failed"))
-      return admitted.view;
-    void launchCreateProject(userID, admitted.record, {
-      authorizeCreate: !admitted.replay,
-      importToken: admitted.replay ? undefined : value.importToken,
-    }).catch(
-      reportFailure("Project setup background work failed", {
-        userId: userID,
-        component: "setup.controller",
-      }),
-    );
+    if (
+      !(admitted.replay && (admitted.view.state === "created" || admitted.view.state === "failed"))
+    ) {
+      runBackground("Project setup background work failed", userID, admitted.record, {
+        authorizeCreate: !admitted.replay,
+        importToken: admitted.replay ? undefined : value.importToken,
+      });
+    }
     return admitted.view;
   }
 
@@ -487,8 +453,8 @@ export function createProjectSetupController(options: {
     const record = await loadDraftRecord(db, userID);
     const currentView = parseDraftView(record);
     if (!record || !currentView || currentView.id !== setupID) throw conflictError();
-    if (activeRegistrations.has(setupID)) return currentView;
     if (
+      !activeRegistrations.has(setupID) &&
       record.commandID &&
       record.projectID &&
       (record.state === "creating" || record.state === "checking")
@@ -518,15 +484,10 @@ export function createProjectSetupController(options: {
     const record = updated?.setupDraft;
     const nextView = parseDraftView(record);
     if (!record || !nextView) throw conflictError();
-    void launchCreateProject(userID, record, {
+    runBackground("Project setup retry failed", userID, record, {
       authorizeCreate: true,
       importToken: value.importToken,
-    }).catch(
-      reportFailure("Project setup retry failed", {
-        userId: userID,
-        component: "setup.controller",
-      }),
-    );
+    });
     await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
     return nextView;
   }
@@ -562,23 +523,19 @@ export function createProjectSetupController(options: {
         ),
       );
     for (const row of rows) {
-      const record = row.setupDraft;
-      if (record?.commandID && record.projectID && !activeRegistrations.has(record.id)) {
-        await launchCreateProject(row.userId, record, { authorizeCreate: false });
-      }
+      const r = row.setupDraft;
+      if (r?.commandID && r.projectID && !activeRegistrations.has(r.id))
+        await launchCreateProject(row.userId, r, { authorizeCreate: false });
     }
     return rows.length > 0;
   }
 
   async function settle() {
-    while (activeRegistrations.size > 0) {
+    while (activeRegistrations.size > 0)
       await Promise.allSettled([...activeRegistrations.values()]);
-    }
   }
 
-  function close() {
-    return Promise.allSettled([...activeRegistrations.values()]).then(() => {});
-  }
+  const close = () => Promise.allSettled([...activeRegistrations.values()]).then(() => {});
 
   return { view, create, check, retry, reset, recover, settle, close };
 }

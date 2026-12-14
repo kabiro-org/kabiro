@@ -79,24 +79,19 @@ export function createRepositoryKnowledgeCache() {
     maxTotalBytes: 16 * 1024 * 1024,
     measureBytes: (text) => new TextEncoder().encode(text).byteLength,
   });
-
   return {
-    inventory(repository: string, commit: string, load: () => Promise<RepositoryFile[]>) {
-      return inventories.get(`${repository}:${commit}`, load);
-    },
-    content(
-      repository: string,
+    inventory: (repo: string, commit: string, load: () => Promise<RepositoryFile[]>) =>
+      inventories.get(`${repo}:${commit}`, load),
+    content: (
+      repo: string,
       blob: string,
       load: () => Promise<string>,
       maximumFileBytes = 250_000,
-    ) {
-      // A paginated source read cannot make a stricter document read inherit
-      // its larger admission limit, including concurrent reads of the same blob.
-      return contents.get(`${repository}:${blob}:${maximumFileBytes}`, load, {
+    ) =>
+      contents.get(`${repo}:${blob}:${maximumFileBytes}`, load, {
         bytes: maximumFileBytes,
         error: "Repository document exceeds the readable size limit",
-      });
-    },
+      }),
   };
 }
 
@@ -105,11 +100,7 @@ export type RepositoryReader = Pick<
   ReturnType<typeof createForgejoClient>,
   "getDefaultBranch" | "listFiles" | "getFileInfo"
 >;
-export type ForgeOrigin = {
-  apiURL: string;
-  publicURL: string | undefined;
-  owner: string;
-};
+export type ForgeOrigin = { apiURL: string; publicURL: string | undefined; owner: string };
 
 const SKIPPED_ANALYSIS_DIRS = new Set([
   "node_modules",
@@ -135,26 +126,20 @@ const SKIPPED_ANALYSIS_FILE =
 const SEED_CANDIDATE_FILE =
   /(^|\/)(?:readme(?:\.mdx?)?|package\.json|go\.mod|pyproject\.toml|cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|composer\.json|gemfile|mix\.exs|package\.swift|pubspec\.yaml|deno\.jsonc?|makefile|justfile|dockerfile|containerfile|system\.json|main\.[a-z]+|index\.[jt]sx?)$/i;
 
-export function repositoryTitle(path: string) {
-  return (
-    path
-      .split("/")
-      .at(-1)
-      ?.replace(/\.(md|mdx)$/i, "")
-      .replaceAll(/[-_]+/g, " ") ?? path
-  );
-}
+export const repositoryTitle = (path: string) =>
+  path
+    .split("/")
+    .at(-1)
+    ?.replace(/\.(md|mdx)$/i, "")
+    .replaceAll(/[-_]+/g, " ") ?? path;
 
-export function isMarkdownDocument(file: { path: string; size: number }) {
-  return /\.mdx?$/i.test(file.path) && file.size <= 250_000;
-}
-
-type KnowledgeGenerationState = "pending" | "running" | "succeeded" | "failed";
+export const isMarkdownDocument = (file: { path: string; size: number }) =>
+  /\.mdx?$/i.test(file.path) && file.size <= 250_000;
 
 export type KnowledgeGenerationRecord = {
   id: string;
   projectId: string;
-  state: KnowledgeGenerationState;
+  state: "pending" | "running" | "succeeded" | "failed";
   sourceCommitSha: string;
   pageCount: number | null;
   failure: string | null;
@@ -171,12 +156,10 @@ export type KnowledgeGenerationRecord = {
   completedAt: string | null;
 };
 
-type KnowledgeSourceUpdateState = "ready" | "failed";
-
 export type KnowledgeSourceUpdateRecord = {
   id: string;
   projectId: string;
-  state: KnowledgeSourceUpdateState;
+  state: "ready" | "failed";
   targetUrl: string;
   hookId: number | null;
   configDigest?: string | null;
@@ -198,57 +181,37 @@ const MAX_RETAINED_GENERATIONS = 20;
 export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
   const value =
     raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const generations = Array.isArray(value["generations"])
-    ? (value["generations"] as KnowledgeGenerationRecord[])
-    : [];
-  const sourceUpdates = Array.isArray(value["sourceUpdates"])
-    ? (value["sourceUpdates"] as KnowledgeSourceUpdateRecord[]).slice(-1)
-    : [];
-  return { generations: [...generations], sourceUpdates };
-}
-
-export function pruneKnowledgeState(state: ProjectKnowledgeState): ProjectKnowledgeState {
   return {
-    generations: pruneGenerations(state.generations),
-    sourceUpdates: state.sourceUpdates.slice(-1),
+    generations: Array.isArray(value["generations"])
+      ? [...(value["generations"] as KnowledgeGenerationRecord[])]
+      : [],
+    sourceUpdates: Array.isArray(value["sourceUpdates"])
+      ? (value["sourceUpdates"] as KnowledgeSourceUpdateRecord[]).slice(-1)
+      : [],
   };
 }
 
-function pruneGenerations(list: readonly KnowledgeGenerationRecord[]): KnowledgeGenerationRecord[] {
-  if (list.length <= MAX_RETAINED_GENERATIONS) return [...list];
-  const indexed = list.map((entry, index) => ({
-    entry,
-    index,
-    time: Date.parse(entry.createdAt) || 0,
-  }));
-  const activeIds = new Set(
-    indexed
-      .filter(({ entry }) => entry.state === "pending" || entry.state === "running")
-      .map(({ entry }) => entry.id),
-  );
-  const recentIds = new Set(
-    [...indexed]
-      .sort((a, b) => b.time - a.time || b.index - a.index)
-      .slice(0, MAX_RETAINED_GENERATIONS)
-      .map(({ entry }) => entry.id),
-  );
-  return list.filter((entry) => activeIds.has(entry.id) || recentIds.has(entry.id));
-}
-
-function latestSucceededCommitSha(
-  generations: readonly KnowledgeGenerationRecord[],
-): string | undefined {
-  let commit: string | undefined;
-  let latestCompletedAt = -Infinity;
-  for (const generation of generations) {
-    if (generation.state !== "succeeded") continue;
-    const completedAt = generation.completedAt ? Date.parse(generation.completedAt) : 0;
-    if (commit === undefined || completedAt >= latestCompletedAt) {
-      commit = generation.sourceCommitSha;
-      latestCompletedAt = completedAt;
-    }
+export function pruneKnowledgeState(state: ProjectKnowledgeState): ProjectKnowledgeState {
+  const list = state.generations;
+  let generations = [...list];
+  if (list.length > MAX_RETAINED_GENERATIONS) {
+    const indexed = list.map((entry, index) => ({
+      entry,
+      index,
+      time: Date.parse(entry.createdAt) || 0,
+    }));
+    const keep = new Set([
+      ...indexed
+        .filter(({ entry }) => entry.state === "pending" || entry.state === "running")
+        .map(({ entry }) => entry.id),
+      ...[...indexed]
+        .sort((a, b) => b.time - a.time || b.index - a.index)
+        .slice(0, MAX_RETAINED_GENERATIONS)
+        .map(({ entry }) => entry.id),
+    ]);
+    generations = list.filter((entry) => keep.has(entry.id));
   }
-  return commit;
+  return { generations, sourceUpdates: state.sourceUpdates.slice(-1) };
 }
 
 export function latestKnowledgeGeneration(
@@ -258,10 +221,7 @@ export function latestKnowledgeGeneration(
   let latestTime = -Infinity;
   for (const entry of generations) {
     const time = Date.parse(entry.createdAt) || 0;
-    if (!latest || time >= latestTime) {
-      latest = entry;
-      latestTime = time;
-    }
+    if (!latest || time >= latestTime) [latest, latestTime] = [entry, time];
   }
   return latest;
 }
@@ -285,11 +245,12 @@ export function settleWikiSetupReadiness(
   now: string,
 ): Record<string, ProjectSetupReadinessEntry> | null {
   const wiki = setupReadiness?.["wiki"];
-  if (wiki?.state !== "running") return null;
-  const opID = typeof wiki.result?.["operationId"] === "string" ? wiki.result["operationId"] : null;
-  if (!opID) return null;
-  const gen = generations.find((entry) => entry.id === opID);
-  if (!gen || (gen.state !== "succeeded" && gen.state !== "failed")) return null;
+  const opID =
+    wiki?.state === "running" && typeof wiki.result?.["operationId"] === "string"
+      ? wiki.result["operationId"]
+      : null;
+  const gen = opID ? generations.find((e) => e.id === opID) : undefined;
+  if (!wiki || !gen || (gen.state !== "succeeded" && gen.state !== "failed")) return null;
   return {
     ...setupReadiness,
     wiki: {
@@ -351,6 +312,33 @@ export async function mutateProjectKnowledgeState<T>(
     : database.client.begin((transaction) => run(drizzleTransaction(transaction)));
 }
 
+function selectSeedFiles(
+  candidates: readonly RepositoryFile[],
+  nativePaths: ReadonlySet<string>,
+): RepositoryFile[] {
+  const eligible = candidates
+    .filter((f) => nativePaths.has(f.path) || SEED_CANDIDATE_FILE.test(f.path))
+    .sort(
+      (l, r) =>
+        Number(nativePaths.has(r.path)) - Number(nativePaths.has(l.path)) ||
+        l.path.split("/").length - r.path.split("/").length ||
+        l.path.localeCompare(r.path),
+    );
+  const initial: RepositoryFile[] = [];
+  const seenTopDirs = new Set<string>();
+  const deferred: RepositoryFile[] = [];
+  for (const file of eligible) {
+    const parts = file.path.split("/");
+    const topDir = parts[0] ?? "";
+    if (nativePaths.has(file.path) || parts.length === 1 || !seenTopDirs.has(topDir)) {
+      if (!nativePaths.has(file.path) && parts.length > 1) seenTopDirs.add(topDir);
+      initial.push(file);
+    } else deferred.push(file);
+    if (initial.length >= 8) break;
+  }
+  return [...initial, ...deferred.slice(0, Math.max(0, 8 - initial.length))];
+}
+
 export function createKnowledgeRepository(
   database: KnowledgeDatabase,
   reader: RepositoryReader,
@@ -360,8 +348,8 @@ export function createKnowledgeRepository(
   const access = providedAccess ?? createAccessController(database);
   const repositoryCache = createRepositoryKnowledgeCache();
 
-  async function project(projectID: string) {
-    const rows = await database.db
+  async function inventory(projectID: string, commitSha?: string) {
+    const [value] = await database.db
       .select({
         id: projectTable.id,
         name: projectTable.name,
@@ -371,7 +359,6 @@ export function createKnowledgeRepository(
       })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
-    const value = rows[0];
     if (!value) throw new Error("Project not found");
     const repository = kabiroForgeSource(
       value.repositoryURL,
@@ -379,31 +366,27 @@ export function createKnowledgeRepository(
       forgeOrigin.owner,
       forgeOrigin.publicURL,
     );
-    return { ...value, repository };
-  }
-
-  async function inventory(projectID: string, commitSha?: string) {
-    const current = await project(projectID);
+    const current = { ...value, repository };
     const branch = commitSha
       ? { name: current.defaultBranch, headSha: commitSha }
-      : await reader.getDefaultBranch(current.repository);
+      : await reader.getDefaultBranch(repository);
     if (branch.name !== current.defaultBranch)
       throw new Error("Project default branch does not match Forge");
     const files = await repositoryCache.inventory(current.repositoryURL, branch.headSha, () =>
-      reader.listFiles(current.repository, branch.headSha),
+      reader.listFiles(repository, branch.headSha),
     );
     return { project: current, commitSha: branch.headSha, files };
   }
 
   type InventorySnapshot = Awaited<ReturnType<typeof inventory>>;
 
-  async function readBlob(
+  const readBlob = (
     current: InventorySnapshot,
     path: string,
     expectedSha: string,
     options?: { maxBytes?: number; rejectNull?: boolean },
-  ) {
-    return repositoryCache.content(
+  ) =>
+    repositoryCache.content(
       current.project.repositoryURL,
       expectedSha,
       async () => {
@@ -414,14 +397,12 @@ export function createKnowledgeRepository(
       },
       options?.maxBytes,
     );
-  }
 
   async function documentContent(current: InventorySnapshot, path: string) {
     const entry = current.files.find((file) => file.path === path);
     if (!entry || !isMarkdownDocument(entry))
       throw new CommandError("not-found", "Repository document is unavailable at this revision.");
-    const body = await readBlob(current, path, entry.sha);
-    return { entry, body };
+    return { entry, body: await readBlob(current, path, entry.sha) };
   }
 
   async function verifyHead(
@@ -429,8 +410,8 @@ export function createKnowledgeRepository(
     expectedCommitSha: string,
     message: string,
   ) {
-    const head = await reader.getDefaultBranch(repository);
-    if (head.headSha !== expectedCommitSha) throw new Error(message);
+    if ((await reader.getDefaultBranch(repository)).headSha !== expectedCommitSha)
+      throw new Error(message);
   }
 
   async function sourceBundle(projectID: string, commitSha: string, pages: WikiPageSnapshot[]) {
@@ -438,91 +419,74 @@ export function createKnowledgeRepository(
       inventory(projectID, commitSha),
       readProjectKnowledgeState(database.db, projectID),
     ]);
-    const previousCommit = latestSucceededCommitSha(knowledgeState.generations);
+    let previousCommit: string | undefined;
+    let latestCompletedAt = -Infinity;
+    for (const gen of knowledgeState.generations) {
+      if (gen.state !== "succeeded") continue;
+      const at = gen.completedAt ? Date.parse(gen.completedAt) : 0;
+      if (previousCommit === undefined || at >= latestCompletedAt) {
+        previousCommit = gen.sourceCommitSha;
+        latestCompletedAt = at;
+      }
+    }
     const candidates = current.files.filter(
-      (file) =>
-        file.size <= 512_000 &&
-        (file.path === current.project.actorTemplatePath || readableCodePath(file.path)) &&
-        !file.path.split("/").some((part) => SKIPPED_ANALYSIS_DIRS.has(part)) &&
-        !SKIPPED_ANALYSIS_FILE.test(file.path),
+      (f) =>
+        f.size <= 512_000 &&
+        (f.path === current.project.actorTemplatePath || readableCodePath(f.path)) &&
+        !f.path.split("/").some((p) => SKIPPED_ANALYSIS_DIRS.has(p)) &&
+        !SKIPPED_ANALYSIS_FILE.test(f.path),
     );
     if (candidates.length > 16_000 || JSON.stringify(pages).length > 480_000)
       throw new Error("Project exceeds the bounded Wiki analysis size");
     const previousFiles = previousCommit ? (await inventory(projectID, previousCommit)).files : [];
-    const old = new Map(previousFiles.map((file) => [file.path, file.sha]));
-    const next = new Map(current.files.map((file) => [file.path, file.sha]));
+    const old = new Map(previousFiles.map((f) => [f.path, f.sha]));
+    const next = new Map(current.files.map((f) => [f.path, f.sha]));
     const changedPaths = [
       ...new Set([
-        ...current.files.filter((file) => old.get(file.path) !== file.sha).map((file) => file.path),
-        ...previousFiles.filter((file) => !next.has(file.path)).map((file) => file.path),
+        ...current.files.filter((f) => old.get(f.path) !== f.sha).map((f) => f.path),
+        ...previousFiles.filter((f) => !next.has(f.path)).map((f) => f.path),
       ]),
     ];
     const read = new Map<string, { path: string; content: string }>();
     let bytes = 0;
     async function readFiles(paths: string[]) {
-      if (paths.length > 8)
-        throw new Error("Wiki source read is unavailable or exceeds its analysis bound");
+      const boundErr = "Wiki source read is unavailable or exceeds its analysis bound";
+      if (paths.length > 8) throw new Error(boundErr);
       const missing: Array<{ path: string; entry: (typeof candidates)[number] }> = [];
-      let projectedBytes = bytes;
-      let projectedReads = read.size;
+      let projBytes = bytes;
+      let projReads = read.size;
       for (const path of paths) {
-        if (read.has(path) || missing.some((item) => item.path === path)) continue;
-        const entry = candidates.find((file) => file.path === path);
-        if (!entry || projectedReads >= 384 || projectedBytes + entry.size > 2_000_000)
-          throw new Error("Wiki source read is unavailable or exceeds its analysis bound");
-        projectedReads += 1;
-        projectedBytes += entry.size;
+        if (read.has(path) || missing.some((i) => i.path === path)) continue;
+        const entry = candidates.find((f) => f.path === path);
+        if (!entry || projReads >= 384 || projBytes + entry.size > 2_000_000)
+          throw new Error(boundErr);
+        projReads += 1;
+        projBytes += entry.size;
         missing.push({ path, entry });
       }
-      const loaded = await Promise.all(
+      for (const v of await Promise.all(
         missing.map(async ({ path, entry }) => ({
           path,
           content: await readBlob(current, path, entry.sha),
         })),
-      );
-      for (const value of loaded) {
-        bytes += new TextEncoder().encode(value.content).byteLength;
+      )) {
+        bytes += new TextEncoder().encode(v.content).byteLength;
         if (bytes > 2_000_000) throw new Error("Wiki analysis exceeds its total source bound");
-        read.set(value.path, value);
+        read.set(v.path, v);
       }
       return paths.map((path) => {
         const value = read.get(path);
-        if (!value)
-          throw new Error("Wiki source read is unavailable or exceeds its analysis bound");
+        if (!value) throw new Error(boundErr);
         return value;
       });
     }
     const nativePaths = new Set([current.project.actorTemplatePath, ".kabiro/system.json"]);
-    // Structural breadth-first seeding: native Kabiro config and root manifests/README first,
-    // then one shallow manifest/README per distinct top-level directory so no single folder
-    // crowds out the rest of a multi-component repository.
-    const eligible = candidates
-      .filter((file) => nativePaths.has(file.path) || SEED_CANDIDATE_FILE.test(file.path))
-      .sort(
-        (left, right) =>
-          Number(nativePaths.has(right.path)) - Number(nativePaths.has(left.path)) ||
-          left.path.split("/").length - right.path.split("/").length ||
-          left.path.localeCompare(right.path),
-      );
-    const initial: typeof eligible = [];
-    const seenTopDirs = new Set<string>();
-    const deferred: typeof eligible = [];
-    for (const file of eligible) {
-      const parts = file.path.split("/");
-      const topDir = parts[0] ?? "";
-      if (nativePaths.has(file.path) || parts.length === 1 || !seenTopDirs.has(topDir)) {
-        if (!nativePaths.has(file.path) && parts.length > 1) seenTopDirs.add(topDir);
-        initial.push(file);
-      } else deferred.push(file);
-      if (initial.length >= 8) break;
-    }
-    initial.push(...deferred.slice(0, Math.max(0, 8 - initial.length)));
-    const sources = await readFiles(initial.map((file) => file.path));
+    const initial = selectSeedFiles(candidates, nativePaths);
     return {
       ...current,
       candidates,
       changedPaths,
-      sources,
+      sources: await readFiles(initial.map((f) => f.path)),
       readFiles,
       readPaths: () => new Set(read.keys()),
     };
@@ -536,17 +500,13 @@ export function createKnowledgeRepository(
     async codePaths(projectID: string, query: string, userID: string, commitSha?: string) {
       await access.requireDevelopment(userID, projectID);
       const current = await inventory(projectID, commitSha);
-      const matches = findReadableCodePaths(current.files, query);
-      return {
-        commitSha: current.commitSha,
-        ...matches,
-      };
+      return { commitSha: current.commitSha, ...findReadableCodePaths(current.files, query) };
     },
     async code(projectID: string, value: unknown, userID: string) {
       await access.requireDevelopment(userID, projectID);
       const input = codeReadInput.parse(value);
       const current = await inventory(projectID, input.commitSha);
-      const entry = current.files.find((file) => file.path === input.path);
+      const entry = current.files.find((f) => f.path === input.path);
       if (!entry || entry.size > maximumReadableCodeBytes || !readableCodePath(input.path))
         throw new CommandError("not-found", "Code source is unavailable");
       const content = await readBlob(current, input.path, entry.sha, {
@@ -565,8 +525,8 @@ export function createKnowledgeRepository(
         commitSha: current.commitSha,
         documents: current.files
           .filter(isMarkdownDocument)
-          .map((file) => ({ ...file, title: repositoryTitle(file.path) }))
-          .sort((left, right) => left.path.localeCompare(right.path)),
+          .map((f) => ({ ...f, title: repositoryTitle(f.path) }))
+          .sort((l, r) => l.path.localeCompare(r.path)),
       };
     },
     async document(projectID: string, path: string) {

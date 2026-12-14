@@ -8,14 +8,10 @@ export type DesktopVncSocketData = {
   sessionID?: string;
   attemptID?: string;
 };
-
 export interface DesktopVncBackend {
   openVnc(
     sessionId: string,
-    options: {
-      onData: (chunk: Uint8Array) => void;
-      onClose: (reason?: string) => void;
-    },
+    options: { onData: (chunk: Uint8Array) => void; onClose: (reason?: string) => void },
   ): Promise<{ send(chunk: Uint8Array): void; close(): void }>;
   findLiveSessionForAttempt(attemptId: string): string | undefined;
 }
@@ -32,10 +28,7 @@ export function createDesktopVncHandler(
 ) {
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_PREVIEW_DESKTOP_IDLE_MS;
   const activeSockets = new Set<VncSocket>();
-  const attached = new WeakMap<
-    VncSocket,
-    { stream: { send(chunk: Uint8Array): void; close(): void } }
-  >();
+  const attached = new WeakMap<VncSocket, { send(chunk: Uint8Array): void; close(): void }>();
   const countedPreviewViewers = new WeakSet<VncSocket>();
   const attemptSockets = new Map<string, Set<VncSocket>>();
   const previewViewerCounts = new Map<string, number>();
@@ -44,15 +37,13 @@ export function createDesktopVncHandler(
   const closeOpen = (socket: VncSocket, code: number, reason: string) => {
     if (socket.readyState === 1) socket.close(code, reason.slice(0, 120));
   };
-
-  function cancelIdleTimer(attemptID: string) {
+  const cancelIdleTimer = (attemptID: string) => {
     const existing = idleTimers.get(attemptID);
     if (!existing) return;
     clearTimeout(existing);
     idleTimers.delete(attemptID);
-  }
-
-  function scheduleIdleCleanup(attemptID: string) {
+  };
+  const scheduleIdleCleanup = (attemptID: string) => {
     if (!options.onPreviewIdle) return;
     cancelIdleTimer(attemptID);
     idleTimers.set(
@@ -63,7 +54,7 @@ export function createDesktopVncHandler(
           void Promise.resolve(options.onPreviewIdle?.(attemptID)).catch(() => {});
       }, idleTimeoutMs),
     );
-  }
+  };
 
   function releasePreviewViewer(socket: VncSocket) {
     if (!countedPreviewViewers.delete(socket)) return;
@@ -78,10 +69,10 @@ export function createDesktopVncHandler(
 
   function cleanupSocket(socket: VncSocket) {
     activeSockets.delete(socket);
-    const current = attached.get(socket);
-    if (current) {
+    const stream = attached.get(socket);
+    if (stream) {
       attached.delete(socket);
-      current.stream.close();
+      stream.close();
     }
     const { attemptID } = socket.data;
     if (attemptID) {
@@ -128,7 +119,7 @@ export function createDesktopVncHandler(
       releasePreviewViewer(socket);
       return;
     }
-    attached.set(socket, { stream });
+    attached.set(socket, stream);
     if (attemptID) {
       const set = attemptSockets.get(attemptID) ?? new Set<VncSocket>();
       set.add(socket);
@@ -151,7 +142,7 @@ export function createDesktopVncHandler(
     message(socket: VncSocket, message: string | Buffer) {
       attached
         .get(socket)
-        ?.stream.send(
+        ?.send(
           typeof message === "string" ? new TextEncoder().encode(message) : new Uint8Array(message),
         );
     },
@@ -165,21 +156,17 @@ export function createDesktopVncHandler(
       for (const socket of sockets) {
         activeSockets.delete(socket);
         countedPreviewViewers.delete(socket);
-        const current = attached.get(socket);
-        if (current) {
-          attached.delete(socket);
-          current.stream.close();
-        }
+        attached.get(socket)?.close();
+        attached.delete(socket);
         closeOpen(socket, 1000, "Workspace paused or stopped");
       }
     },
     revokeUser(userID: string, reason = "Session access revoked") {
-      for (const socket of [...activeSockets]) {
+      for (const socket of [...activeSockets])
         if (socket.data.userID === userID) {
           cleanupSocket(socket);
           closeOpen(socket, 1008, reason);
         }
-      }
     },
     async sweep(isAuthorized: (data: DesktopVncSocketData) => Promise<boolean>): Promise<boolean> {
       let swept = false;

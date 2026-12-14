@@ -1,6 +1,7 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createSettledMount } from "../../app/ui/client";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import {
@@ -51,12 +52,22 @@ export function DeveloperIDEWorkspace(props: {
   onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
   onSubmitTicket?: ((workspaceID: string) => void) | undefined;
 }) {
-  const [editorPhase, setEditorPhase] = createSignal<EditorPhase>({ kind: "idle" });
-  const [sourceActionError, setSourceActionError] = createSignal("");
-  const [sourceRecovering, setSourceRecovering] = createSignal(false);
+  const canAttach = createMemo(() => Boolean(props.projectID && props.allowed));
+  const [editorPhase, setEditorPhase] = createSignal<EditorPhase>(
+    (): EditorPhase =>
+      canAttach() ? { kind: "loading-frame", slow: false, reconnecting: false } : { kind: "idle" },
+  );
+  const sourceScope = createMemo(() => `${props.workspaceID ?? ""}:${Boolean(props.allowed)}`);
+  const [sourceActionError, setSourceActionError] = createSignal(() => {
+    sourceScope();
+    return "";
+  });
+  const [sourceRecovering, setSourceRecovering] = createSignal(() => {
+    sourceScope();
+    return false;
+  });
   const [startingSelection, setStartingSelection] = createSignal(false);
   const [frameReloadCount, setFrameReloadCount] = createSignal(0);
-  const [surfaceVersion, setSurfaceVersion] = createSignal(0);
   const session = createDeveloperIDESession();
   const browserTimers = {
     setTimeout: (callback: () => void, milliseconds: number) => setTimeout(callback, milliseconds),
@@ -93,15 +104,6 @@ export function DeveloperIDEWorkspace(props: {
     onSuccess: () => setSourceActionError(""),
   });
 
-  createChangeEffect(
-    () => [props.workspaceID, props.allowed] as const,
-    () => {
-      session.abort("sourceRecovery");
-      setSourceRecovering(false);
-      setSourceActionError("");
-    },
-  );
-
   const readSurfacePalette = (): IDEThemePalette => {
     if (typeof document === "undefined" || typeof getComputedStyle !== "function") return {};
     const target = container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
@@ -124,27 +126,8 @@ export function DeveloperIDEWorkspace(props: {
     return `${baseURL}&${params.toString()}`;
   };
 
-  createChangeEffect(
-    () => props.active,
-    (active) => {
-      if (!active || typeof document === "undefined" || typeof MutationObserver === "undefined")
-        return;
-      const bgHost =
-        container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
-      const observer = new MutationObserver(() => setSurfaceVersion((value) => value + 1));
-      observer.observe(bgHost, { attributes: true, attributeFilter: ["data-background"] });
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme", "data-background"],
-      });
-      return () => observer.disconnect();
-    },
-  );
-
   const attached = createMemo(() => editorPhase().kind !== "idle");
-  // Capture the initial iframe URL once per attach cycle so reactive updates to
-  // ready()/selected() never re-evaluate src in Solid 2's combined attribute
-  // effect and reload an already-hydrated IDE shell.
+  // Capture the initial iframe URL once per attach cycle so reactive updates never reload Theia.
   const initialFrameSrc = createMemo(() =>
     attached()
       ? buildFrameURL(
@@ -181,6 +164,9 @@ export function DeveloperIDEWorkspace(props: {
   const filesWaited = createWaitElapsed(() =>
     preparingFiles() ? `${props.workspaceID ?? "selection"}:${sourceState() ?? ""}` : undefined,
   );
+  const frameWaited = createWaitElapsed(() =>
+    editorPhase().kind === "loading-frame" ? `frame:${frameReloadCount()}` : undefined,
+  );
   const editorOrigin = () =>
     attached() ? developerIDEOrigin(window.location.origin, props.userID) : undefined;
 
@@ -188,9 +174,12 @@ export function DeveloperIDEWorkspace(props: {
     await ensurePersonalSource({ ...{ signal: AbortSignal.timeout(15_000) }, data: [projectID] });
   });
 
+  // Effect 1: Project/workspace lifecycle (source admission + aborting stale recovery/reload).
   createChangeEffect(
-    () => [props.projectID, props.allowed, props.preparingSelection] as const,
-    ([projectID, allowed, preparingSelection]) => {
+    () => [props.projectID, props.workspaceID, props.allowed, props.preparingSelection] as const,
+    ([projectID, workspaceID, allowed, preparingSelection], prev) => {
+      if (!prev || prev[1] !== workspaceID || prev[2] !== allowed) session.abort("sourceRecovery");
+      if (!projectID || !allowed) session.abort("frameReload");
       preparation.select(allowed && !preparingSelection ? projectID : undefined);
     },
   );
@@ -248,34 +237,7 @@ export function DeveloperIDEWorkspace(props: {
     if (props.onStartSelection) return startSelection();
   }
 
-  createChangeEffect(
-    () => (editorPhase().kind === "loading-frame" ? frameReloadCount() : undefined),
-    (loadingKey) => {
-      if (loadingKey === undefined) return;
-      const setSlow = (slow: boolean) =>
-        setEditorPhase((prev) =>
-          prev.kind === "loading-frame" && prev.slow !== slow ? { ...prev, slow } : prev,
-        );
-      setSlow(false);
-      const timer = setTimeout(() => setSlow(true), 30_000);
-      return () => clearTimeout(timer);
-    },
-  );
-
-  createChangeEffect(
-    () => [props.projectID, props.allowed] as const,
-    ([projectID, allowed]) => {
-      if (!projectID || !allowed) {
-        session.abort("frameReload");
-        setEditorPhase({ kind: "idle" });
-        return;
-      }
-      setEditorPhase((prev) =>
-        prev.kind === "idle" ? { kind: "loading-frame", slow: false, reconnecting: false } : prev,
-      );
-    },
-  );
-
+  // Effect 2: Workspace selection handshake with stalled-frame recovery.
   createChangeEffect(
     () =>
       [
@@ -310,9 +272,6 @@ export function DeveloperIDEWorkspace(props: {
       return scheduleWorkspaceSelectionHandshake({
         timers: browserTimers,
         send: sendSelection,
-        // Never kill an already-bound Theia shell automatically (it may hold unsaved buffers);
-        // if no workspace was ever selected yet (stuck on blank .theia-preload), recover once
-        // with an explicit workspace query so cross-project SPA switches never strand the user.
         onStalled: () => {
           if (!selected() && frame && attached() && frameReloadNonce === 0) {
             const next = ++frameReloadNonce;
@@ -328,17 +287,17 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  // Push SSE workspace-source state transitions into the Theia iframe so
-  // kabiro-writer / kabiro-runtime-context refresh without timer polling.
-  createChangeEffect(
-    () => [selected(), sourceState(), sourceStatus().available, ready(), editorOrigin()] as const,
-    ([selectedID, , , editorReady, origin]) => {
-      if (!selectedID || !editorReady || !origin) return;
-      frame?.contentWindow?.postMessage({ type: "kabiro:refresh-runtime" }, origin);
-    },
-    { defer: true },
-  );
+  const syncThemeToFrame = () => {
+    const allowed = untrack(() => props.allowed);
+    const editorReady = untrack(ready);
+    const origin = untrack(editorOrigin);
+    const theme = untrack(resolvedTheme);
+    queueMicrotask(() =>
+      postThemePreference(frame, origin, allowed, editorReady, theme, readSurfacePalette()),
+    );
+  };
 
+  // Effect 3: Push theme preferences and SSE workspace-source refreshes into Theia.
   createChangeEffect(
     () =>
       [
@@ -346,33 +305,46 @@ export function DeveloperIDEWorkspace(props: {
         ready(),
         editorOrigin(),
         resolvedTheme(),
-        surfaceVersion(),
         props.active,
+        selected(),
+        sourceState(),
+        sourceStatus().available,
       ] as const,
-    ([allowed, editorReady, origin, theme]) => {
-      // Read on the next microtask so CSS variables for the new theme/artwork have settled;
-      // Theia's kabiro-chrome enforces the theme on workbench hydration via onDidColorThemeChange.
-      queueMicrotask(() =>
-        postThemePreference(frame, origin, allowed, editorReady, theme, readSurfacePalette()),
-      );
+    ([allowed, editorReady, origin, theme, active, selectedID, state, avail], prev) => {
+      if (
+        !prev ||
+        prev[0] !== allowed ||
+        prev[1] !== editorReady ||
+        prev[2] !== origin ||
+        prev[3] !== theme ||
+        prev[4] !== active
+      ) {
+        queueMicrotask(() =>
+          postThemePreference(frame, origin, allowed, editorReady, theme, readSurfacePalette()),
+        );
+      }
+      if (
+        prev &&
+        selectedID &&
+        editorReady &&
+        origin &&
+        (prev[5] !== selectedID ||
+          prev[6] !== state ||
+          prev[7] !== avail ||
+          prev[1] !== editorReady ||
+          prev[2] !== origin)
+      ) {
+        frame?.contentWindow?.postMessage({ type: "kabiro:refresh-runtime" }, origin);
+      }
     },
   );
 
+  // Effect 4: Dispatch ID-deduplicated IDE commands (service logs focus & activity navigation).
   let lastFocusedLogID: string | undefined;
-  createChangeEffect(
-    () => [props.focusServiceLogs, props.allowed, props.active, ready(), editorOrigin()] as const,
-    ([request, allowed, active, editorReady, origin]) => {
-      if (!request || !allowed || !active || !editorReady || !origin) return;
-      if (lastFocusedLogID === request.id) return;
-      lastFocusedLogID = request.id;
-      postServiceLogsFocus(frame, origin, allowed, editorReady, request.process);
-      props.onFocusServiceLogsHandled?.(request.id);
-    },
-  );
-
   createChangeEffect(
     () =>
       [
+        props.focusServiceLogs,
         props.navigation,
         props.workspaceID,
         props.allowed,
@@ -381,7 +353,19 @@ export function DeveloperIDEWorkspace(props: {
         ready(),
         editorOrigin(),
       ] as const,
-    ([target, workspaceID, allowed, active, selectedID, editorReady, origin]) => {
+    ([focusLogs, target, workspaceID, allowed, active, selectedID, editorReady, origin]) => {
+      if (
+        focusLogs &&
+        allowed &&
+        active &&
+        editorReady &&
+        origin &&
+        lastFocusedLogID !== focusLogs.id
+      ) {
+        lastFocusedLogID = focusLogs.id;
+        postServiceLogsFocus(frame, origin, allowed, editorReady, focusLogs.process);
+        props.onFocusServiceLogsHandled?.(focusLogs.id);
+      }
       postActivityNavigation(
         frame,
         origin,
@@ -420,7 +404,21 @@ export function DeveloperIDEWorkspace(props: {
             : prev,
         ),
     });
+    let observer: MutationObserver | undefined;
+    if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
+      const bgHost =
+        container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
+      observer = new MutationObserver(() => {
+        if (untrack(() => props.active)) syncThemeToFrame();
+      });
+      observer.observe(bgHost, { attributes: true, attributeFilter: ["data-background"] });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme", "data-background"],
+      });
+    }
     return () => {
+      observer?.disconnect();
       unbindMessages();
       preparation.close();
       session.abortAll();
@@ -439,9 +437,10 @@ export function DeveloperIDEWorkspace(props: {
     }
   };
 
-  const isEditorSlow = () => {
+  const isEditorSlow = () => editorPhase().kind === "loading-frame" && frameWaited() >= 30_000;
+  const effectivePhase = (): EditorPhase => {
     const phase = editorPhase();
-    return phase.kind === "loading-frame" && phase.slow;
+    return phase.kind === "loading-frame" ? { ...phase, slow: frameWaited() >= 30_000 } : phase;
   };
   const isSelectionStalled = () => {
     const phase = editorPhase();
@@ -450,18 +449,7 @@ export function DeveloperIDEWorkspace(props: {
   // Keep the clean Kabiro overlay until both Theia is ready and the requested workspace root has
   // resolved so users never see Theia's blank .theia-preload spinner.
   const ideOverlayActive = () => !ready() || !props.workspaceID || selected() !== props.workspaceID;
-  const [ideOverlayMounted, setIdeOverlayMounted] = createSignal(untrack(ideOverlayActive));
-  createChangeEffect(ideOverlayActive, (active) => {
-    if (active) {
-      setIdeOverlayMounted(true);
-      return;
-    }
-    const reducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const timer = setTimeout(() => setIdeOverlayMounted(false), reducedMotion ? 1 : 140);
-    return () => clearTimeout(timer);
-  });
+  const ideOverlayMounted = createSettledMount(ideOverlayActive);
 
   const retryEditorManually = () => {
     session.abort("frameReload");
@@ -521,7 +509,7 @@ export function DeveloperIDEWorkspace(props: {
                 >
                   <p>
                     {!ready()
-                      ? editorFrameOverlayMessage(editorPhase())
+                      ? editorFrameOverlayMessage(effectivePhase())
                       : isSelectionStalled()
                         ? t("workspace.ideEditorStillOpening")
                         : t("workspace.ideOpeningYourWorkspace")}

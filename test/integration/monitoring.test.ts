@@ -16,7 +16,10 @@ import {
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import { createMonitoringWorker } from "../../apps/kabiro/src/integrations/monitoring/worker";
 import {
+  seedDeveloper,
+  seedMember,
   seedProjectGraph,
+  seedUser,
   type TestDb,
   withEnv,
   withOwnedResource,
@@ -170,8 +173,11 @@ describe("monitoring sweep", () => {
             return id;
           };
           try {
-            await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userId},'Owned sweep manager',${`${userId}@sweep.test`},true)`;
-            await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userId}`;
+            await seedUser(database.client, {
+              id: userId,
+              name: "Owned sweep manager",
+              admin: true,
+            });
             const initial: string[] = [];
             for (let ordinal = 10; ordinal <= 600; ordinal += 10) initial.push(await seed(ordinal));
             await worker.sweep();
@@ -241,9 +247,11 @@ describe("monitoring webhooks", () => {
         projectId: foreign,
         context: { stack: "src/invoice.ts:17", token: "must-not-persist" },
       };
-      for (const id of [manager, contributor])
-        await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Owned monitoring account',${`${id}@monitoring.test`},true)`;
-      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
+      await seedUser(database.client, {
+        id: manager,
+        name: "Owned monitoring account",
+        admin: true,
+      });
       for (const id of [project, foreign])
         await seedProjectGraph(database.client, {
           existingUserId: manager,
@@ -253,8 +261,12 @@ describe("monitoring webhooks", () => {
           repositoryUrl: "https://example.invalid/owned.git",
           membership: false,
         });
-      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-        VALUES(${project},${contributor},'product-contributor',true,${manager})`;
+      await seedDeveloper(database.client, project, manager, {
+        id: contributor,
+        name: "Owned monitoring account",
+        role: "product-contributor",
+        manageProject: true,
+      });
       const tool = {
         name: "read_issue",
         description: "Read an issue",
@@ -479,8 +491,10 @@ describe("monitoring worker", () => {
     await withMonitoring(async ({ f, makeWorker }) => {
       let calls = 0;
       await f.addSource("personal");
-      await f.database
-        .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${f.projectId},${f.userId},'product-contributor',true,${f.userId})`;
+      await seedMember(f.database.client, f.projectId, f.userId, {
+        role: "product-contributor",
+        manageProject: true,
+      });
       await f.database
         .client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${f.userId}`;
       const saved = await f.controller.save(f.projectId, f.userId, {

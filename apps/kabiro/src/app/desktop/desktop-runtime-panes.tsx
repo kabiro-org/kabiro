@@ -9,6 +9,11 @@ import { createChangeEffect } from "../realtime/reads";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import {
+  LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
+  prefetchDeveloperWorkspaceChunks,
+  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
+} from "./desktop-space-actions";
+import {
   browserWarmupEnvironment,
   type RuntimeContextOption,
   type RuntimeContextStatusTone,
@@ -19,11 +24,6 @@ import {
 } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./kabiro-view-models";
 import { RuntimeContextPicker } from "./runtime-context-picker";
-import {
-  LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
-  prefetchDeveloperWorkspaceChunks,
-  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
-} from "./runtime-navigation";
 import { WindowHeader } from "./window-header";
 
 function splitChannelLabel(label: string): { channel?: string; title: string } {
@@ -46,11 +46,9 @@ function stripPaneLabelPrefix(
 }
 
 function createStickyMount(wanted: () => boolean) {
-  const [mounted, setMounted] = createSignal(false);
-  createChangeEffect(wanted, (shouldMount) => {
-    if (shouldMount) setMounted(true);
-  });
-  return { mounted, forceMount: () => setMounted(true) };
+  const [forced, setForced] = createSignal(false);
+  const mounted = createMemo<boolean>((prev) => Boolean(prev || forced() || wanted()));
+  return { mounted, forceMount: () => setForced(true) };
 }
 
 function previewEnvironmentKey(target: { id: string; attemptId?: string }) {

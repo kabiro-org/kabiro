@@ -20,7 +20,14 @@ import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/work
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { fixture } from "../fixtures/change-agent-turns";
-import { type TestDb, uid, withEnv, withTestDb } from "../fixtures/integration-helpers";
+import {
+  seedDeveloper,
+  seedMember,
+  type TestDb,
+  uid,
+  withEnv,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import { retainedEditProposal, sampleWorkCases } from "../fixtures/learning";
 import { verificationReceipt } from "../fixtures/technical-planning";
@@ -564,9 +571,10 @@ describe("learning", () => {
       "retrospective review is batched, private, immutable and never inferred by Settings reads",
       { manager: true },
       async ({ db, o, svc, makeWorker, setModelEnv, fresh, get }: OwnedLearningCtx) => {
-        const other = uid();
-        await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${other},'Other manager',${`${other}@test.invalid`},true)`;
-        await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${o.projectID},${other},'developer',true,${o.userID})`;
+        const other = await seedDeveloper(db.client, o.projectID, o.userID, {
+          name: "Other manager",
+          manageProject: true,
+        });
         const src = await fresh("owned:case", null, 25 * 60 * 60_000);
         expect((await get()).days).toHaveLength(28);
         expect((await get()).reviews).toHaveLength(0);
@@ -1337,7 +1345,7 @@ describe("learning application", () => {
       async ({ db }: LearningDbCtx) => {
         const first = await fixture(undefined, undefined, db);
         const second = await fixture(undefined, undefined, db);
-        await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${second.projectID},${first.userID},'developer',${second.userID})`;
+        await seedMember(db.client, second.projectID, first.userID, { updatedBy: second.userID });
         const skills = createSkillController(db);
         const [libraryId, revisionId] = [uid(), uid()];
         await skills.library.save(

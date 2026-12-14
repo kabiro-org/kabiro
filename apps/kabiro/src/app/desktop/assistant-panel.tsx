@@ -7,7 +7,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { listPersonalCodingSessions } from "../../platform/server-functions/coding";
 import { SpendingCapBanner } from "../../platform/usage/spending-banner";
 import { t } from "../i18n/client";
-import { createChangeEffect, createLiveQuery } from "../realtime/reads";
+import { createLiveQuery } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
@@ -56,15 +56,13 @@ function PinnedLiveStatusBar(props: {
   showPersonalCoding: boolean;
   codingControls: PersonalCodingHeaderControls | undefined;
 }) {
-  const [planOpen, setPlanOpen] = createSignal(false);
   const { signals, permissions } = props.desktop.core;
   const { agentState, presentation } = props.desktop;
   const { spaceActions } = props.desktop.commands;
-
-  createChangeEffect(
-    () => signals.assistantTicketID(),
-    () => setPlanOpen(false),
-  );
+  const [planOpen, setPlanOpen] = createSignal(() => {
+    signals.assistantTicketID();
+    return false;
+  });
 
   const ticketChange = () =>
     signals.assistantTicketID() && !props.showPersonalCoding
@@ -671,13 +669,29 @@ export function AssistantPanel(props: {
 
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [sidebarOpen, setSidebarOpen] = createSignal(true);
-  const [replyTarget, setReplyTarget] = createSignal<InterviewReplyTarget | undefined>(undefined);
+  const [replyTarget, setReplyTarget] = createSignal<InterviewReplyTarget | undefined>((prev) => {
+    conversationSelection.key();
+    return presentation.pendingInterview() ? prev : undefined;
+  });
   const [codingControls, setCodingControls] = createSignal<
     PersonalCodingHeaderControls | undefined
   >(undefined);
+  const sessionActionScope = createMemo<{ key: string; epoch: number }>((prev) => {
+    const projectID = signals.selectedProjectID() ?? "";
+    const workspaceID = derived.personalWorkspaceID() ?? "";
+    const key = `${projectID}:${workspaceID}`;
+    if (!prev) return { key, epoch: 0 };
+    if (prev.key === key || (prev.key === `${projectID}:` && workspaceID))
+      return { key, epoch: prev.epoch };
+    return { key, epoch: prev.epoch + 1 };
+  });
+  const sessionActionEpoch = createMemo(() => sessionActionScope().epoch);
   const [pendingSessionAction, setPendingSessionAction] = createSignal<
     PendingCodingSessionAction | undefined
-  >(undefined);
+  >(() => {
+    sessionActionEpoch();
+    return undefined;
+  });
 
   // Preload all Personal Coding sessions across all spaces from Postgres (0ms, never wakes compute).
   const allCodingSessionsQuery = createLiveQuery<
@@ -704,14 +718,6 @@ export function AssistantPanel(props: {
       }),
     fallbackError: "",
   });
-
-  createChangeEffect(
-    () => [signals.selectedProjectID(), derived.personalWorkspaceID()] as const,
-    ([projectID, workspaceID], prev) => {
-      if (prev && prev[0] === projectID && !prev[1] && workspaceID) return;
-      setPendingSessionAction(undefined);
-    },
-  );
 
   const preloadedBySpace = createMemo(() => {
     const grouped: Partial<Record<PersonalCodingSpace, PersonalCodingSessionSummary[]>> = {};
@@ -785,13 +791,6 @@ export function AssistantPanel(props: {
     return current.kind === "coding" ? current.space : undefined;
   };
   const showPersonalCoding = () => Boolean(codingSpace() && permissions.canDevelopProject());
-
-  createChangeEffect(
-    () => [conversationSelection.key(), presentation.pendingInterview()] as const,
-    ([, pending]) => {
-      if (!pending) setReplyTarget(undefined);
-    },
-  );
 
   function handleRequestCustomReply(next: InterviewReplyTarget) {
     setReplyTarget(next);

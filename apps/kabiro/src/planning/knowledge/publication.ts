@@ -29,6 +29,41 @@ import {
 } from "./repository-source";
 
 export type ModelSettingsController = ReturnType<typeof createModelSettingsController>;
+export class WikiPublicationConflict extends Error {}
+export type WikiPublicationSnapshot = WikiPageSnapshot & { generatedBody: string };
+
+type PreparedPageBlobs =
+  | { conflict: true; expectedVersion: number; expectedRevisionId: string | null }
+  | { conflict: false; unchanged: true; expectedVersion: number; expectedRevisionId: string | null }
+  | {
+      conflict: false;
+      unchanged: false;
+      revisionID: string;
+      mergedBody: string;
+      storedGeneratedBody: string;
+      storedRevisions: KnowledgeRevisionRecord[];
+      expectedVersion?: number;
+      expectedRevisionId?: string | null;
+    };
+
+type PublishInput = {
+  generationID: string;
+  attemptID: string;
+  projectID: string;
+  userID: string;
+  commitSha: string;
+  pages: WikiPageSnapshot[];
+  output: WikiGenerationOutput;
+  complete: boolean;
+};
+
+type LockedWikiPage = { id: string; version: number; revisionId: string | null; state: string };
+
+const preparedPageKey = (page: Pick<WikiGenerationOutput["pages"][number], "id" | "slug">) =>
+  page.id ? `id:${page.id}` : `slug:${page.slug}`;
+
+const pageCitations = (sources: readonly string[], commitSha: string) =>
+  sources.map((path) => ({ path, commitSha }));
 
 export async function completedPublications(
   database: KnowledgeDatabase,
@@ -37,31 +72,28 @@ export async function completedPublications(
   projectID: string,
   commitSha: string,
 ) {
-  const db = database.db;
-  const { generations } = await readProjectKnowledgeState(db, projectID);
+  const { generations } = await readProjectKnowledgeState(database.db, projectID);
   const currentIndex = generations.findIndex(
-    (entry) =>
-      entry.id === generationID &&
-      entry.attemptId === attemptID &&
-      entry.state === "running" &&
-      entry.sourceCommitSha === commitSha,
+    (e) =>
+      e.id === generationID &&
+      e.attemptId === attemptID &&
+      e.state === "running" &&
+      e.sourceCommitSha === commitSha,
   );
   const current = currentIndex >= 0 ? generations[currentIndex] : undefined;
   if (!current) throw new Error("Wiki execution no longer owns analysis");
   const currentTime = Date.parse(current.createdAt) || 0;
   let previous: KnowledgeGenerationRecord | undefined;
   let previousTime = -Infinity;
-  for (let index = 0; index < generations.length; index++) {
-    const candidate = generations[index];
-    if (!candidate || candidate.id === generationID) continue;
-    const candidateTime = Date.parse(candidate.createdAt) || 0;
-    if (candidateTime > currentTime) continue;
-    if (candidateTime === currentTime && index > currentIndex) continue;
-    if (!previous || candidateTime >= previousTime) {
+  generations.forEach((candidate, index) => {
+    if (candidate.id === generationID) return;
+    const t = Date.parse(candidate.createdAt) || 0;
+    if (t > currentTime || (t === currentTime && index > currentIndex)) return;
+    if (!previous || t >= previousTime) {
       previous = candidate;
-      previousTime = candidateTime;
+      previousTime = t;
     }
-  }
+  });
   if (
     !(current.pageCount ?? 0) &&
     !(
@@ -71,7 +103,7 @@ export async function completedPublications(
     )
   )
     return [];
-  const candidates = await db
+  const candidates = await database.db
     .select({ id: knowledgePage.id, revisions: knowledgePage.revisions })
     .from(knowledgePage)
     .where(
@@ -83,16 +115,16 @@ export async function completedPublications(
     )
     .orderBy(asc(knowledgePage.id));
   const decoded = await Promise.all(
-    candidates.map(async (page) => ({
-      id: page.id,
-      revisions: await readKnowledgeRevisions(page.revisions),
+    candidates.map(async (p) => ({
+      id: p.id,
+      revisions: await readKnowledgeRevisions(p.revisions),
     })),
   );
   return decoded
-    .filter((page) =>
-      page.revisions.some((rev) => rev.kind === "generated" && rev.sourceCommitSha === commitSha),
+    .filter((p) =>
+      p.revisions.some((r) => r.kind === "generated" && r.sourceCommitSha === commitSha),
     )
-    .map((page) => page.id);
+    .map((p) => p.id);
 }
 
 export async function resolveGenerationConnection(
@@ -108,7 +140,7 @@ export async function resolveGenerationConnection(
     kabiroSigningSecret(),
     process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
       ?.split(",")
-      .map((origin) => origin.trim())
+      .map((s) => s.trim())
       .filter(Boolean) ?? [],
   );
   const settings = await models.getInherited(generation.projectID, generation.userID);
@@ -124,7 +156,7 @@ export async function resolveGenerationConnection(
       .for("no key update");
     const state = parseKnowledgeState(row?.knowledgeState);
     const current = state.generations.find(
-      (entry) => entry.id === generationID && entry.attemptId === attemptId,
+      (e) => e.id === generationID && e.attemptId === attemptId,
     );
     if (!current) throw new Error("Wiki execution changed");
     const pinned =
@@ -132,69 +164,41 @@ export async function resolveGenerationConnection(
         ? { connectionID: current.modelConnectionId, version: current.modelConnectionVersion }
         : await modelConnections.reference("planning", sql);
     const now = new Date().toISOString();
-    const nextState = {
-      ...state,
-      generations: state.generations.map((entry) =>
-        entry.id === generationID && entry.attemptId === attemptId
-          ? {
-              ...entry,
-              modelId,
-              modelConnectionId: pinned?.connectionID ?? null,
-              modelConnectionVersion: pinned?.version ?? null,
-              updatedAt: now,
-            }
-          : entry,
-      ),
-    };
     await db
       .update(project)
-      .set({ knowledgeState: pruneKnowledgeState(nextState) })
+      .set({
+        knowledgeState: pruneKnowledgeState({
+          ...state,
+          generations: state.generations.map((e) =>
+            e.id === generationID && e.attemptId === attemptId
+              ? {
+                  ...e,
+                  modelId,
+                  modelConnectionId: pinned?.connectionID ?? null,
+                  modelConnectionVersion: pinned?.version ?? null,
+                  updatedAt: now,
+                }
+              : e,
+          ),
+        }),
+      })
       .where(eq(project.id, generation.projectID));
     await notifyInvalidation(db, { projectId: generation.projectID, scope: "knowledge" });
     return pinned;
   });
-  const connection = reference
-    ? await modelConnections.resolve(reference.connectionID, reference.version)
-    : installationPlanningConnection();
-  return { modelId, connection };
+  return {
+    modelId,
+    connection: reference
+      ? await modelConnections.resolve(reference.connectionID, reference.version)
+      : installationPlanningConnection(),
+  };
 }
 
-export class WikiPublicationConflict extends Error {}
-
-export type WikiPublicationSnapshot = WikiPageSnapshot & { generatedBody: string };
-
-type PreparedPageBlobs =
-  | {
-      conflict: true;
-      expectedVersion: number;
-      expectedRevisionId: string | null;
-    }
-  | {
-      conflict: false;
-      unchanged: true;
-      expectedVersion: number;
-      expectedRevisionId: string | null;
-    }
-  | {
-      conflict: false;
-      unchanged: false;
-      revisionID: string;
-      mergedBody: string;
-      storedGeneratedBody: string;
-      storedRevisions: KnowledgeRevisionRecord[];
-      expectedVersion?: number;
-      expectedRevisionId?: string | null;
-    };
-
-function preparedPageKey(page: Pick<WikiGenerationOutput["pages"][number], "id" | "slug">) {
-  return page.id ? `id:${page.id}` : `slug:${page.slug}`;
-}
-
-function selectRawPublicationSnapshotsIn(
+const selectRawPublicationSnapshotsIn = (
   db: Pick<ReturnType<typeof createDatabase>["db"], "select">,
   projectID: string,
-): Promise<WikiPublicationSnapshot[]> {
-  return db
+): Promise<WikiPublicationSnapshot[]> =>
+  db
     .select({
       id: knowledgePage.id,
       slug: knowledgePage.slug,
@@ -210,19 +214,12 @@ function selectRawPublicationSnapshotsIn(
     .from(knowledgePage)
     .where(eq(knowledgePage.projectId, projectID))
     .orderBy(asc(knowledgePage.sortOrder), asc(knowledgePage.id));
-}
 
-function decodePublicationSnapshots(
+const decodePublicationSnapshots = (
   rows: readonly WikiPublicationSnapshot[],
   read: (stored: string) => Promise<string> = readTextBlob,
-): Promise<WikiPublicationSnapshot[]> {
-  return Promise.all(
-    rows.map(async (row) => ({
-      ...row,
-      generatedBody: await read(row.generatedBody),
-    })),
-  );
-}
+): Promise<WikiPublicationSnapshot[]> =>
+  Promise.all(rows.map(async (row) => ({ ...row, generatedBody: await read(row.generatedBody) })));
 
 export async function wikiPublicationSnapshotsIn(
   db: Pick<ReturnType<typeof createDatabase>["db"], "select">,
@@ -231,76 +228,28 @@ export async function wikiPublicationSnapshotsIn(
   return decodePublicationSnapshots(await selectRawPublicationSnapshotsIn(db, projectID));
 }
 
-function mergePublicationPage(
-  previous: Pick<WikiPublicationSnapshot, "body" | "generatedBody"> | undefined,
-  body: string,
-) {
-  const merged = previous
-    ? mergeGeneratedDocument(previous.generatedBody, previous.body, body)
-    : { body, generatedBody: body, conflict: false };
-  if (merged.conflict) throw new WikiHumanEditConflict();
-  return merged;
-}
-
 export function prepareWikiPublication(
   pages: readonly WikiPublicationSnapshot[],
   output: WikiGenerationOutput,
 ): WikiGenerationOutput {
   return {
-    pages: output.pages.map((page) => ({
-      ...page,
-      body: mergePublicationPage(
-        pages.find((current) => current.id === page.id),
-        page.body,
-      ).body,
-    })),
+    pages: output.pages.map((page) => {
+      const prev = pages.find((c) => c.id === page.id);
+      const merged = prev
+        ? mergeGeneratedDocument(prev.generatedBody, prev.body, page.body)
+        : { body: page.body, generatedBody: page.body, conflict: false };
+      if (merged.conflict) throw new WikiHumanEditConflict();
+      return { ...page, body: merged.body };
+    }),
   };
-}
-
-type PublishInput = {
-  generationID: string;
-  attemptID: string;
-  projectID: string;
-  userID: string;
-  commitSha: string;
-  pages: WikiPageSnapshot[];
-  output: WikiGenerationOutput;
-  complete: boolean;
-};
-
-type LockedWikiPage = {
-  id: string;
-  version: number;
-  revisionId: string | null;
-  state: string;
-};
-
-function hasLockedSnapshotMismatch(
-  locked: readonly LockedWikiPage[],
-  expected: readonly WikiPageSnapshot[],
-): boolean {
-  if (locked.length !== expected.length) return true;
-  return locked.some(
-    (page) =>
-      !expected.some(
-        (before) =>
-          before.id === page.id &&
-          before.version === page.version &&
-          before.revisionId === page.revisionId &&
-          before.state === page.state,
-      ),
-  );
 }
 
 async function preparePageBlobs(
   database: ReturnType<typeof createDatabase>,
   input: PublishInput,
-): Promise<{
-  prepared: Map<string, PreparedPageBlobs>;
-  decodedBodies: Map<string, string>;
-}> {
+): Promise<{ prepared: Map<string, PreparedPageBlobs>; decodedBodies: Map<string, string> }> {
   const referencedIds = [
-    ...new Set(input.output.pages.map((page) => page.id).filter((id): id is string => Boolean(id))),
+    ...new Set(input.output.pages.map((p) => p.id).filter((id): id is string => Boolean(id))),
   ];
   const existing = await database.client.begin(async (transaction) => {
     await projectAuthorityIn(transaction, input.userID, input.projectID);
@@ -328,91 +277,177 @@ async function preparePageBlobs(
   await Promise.all(
     input.output.pages.map(async (page) => {
       const key = preparedPageKey(page);
-      const citations = page.sources.map((path) => ({ path, commitSha: input.commitSha }));
-      const revisionID = crypto.randomUUID();
-      if (!page.id) {
-        const { revisions: nextRevisions } = appendKnowledgeRevision([], {
-          id: revisionID,
-          kind: "generated",
-          title: page.title,
-          body: page.body,
-          sourceCommitSha: input.commitSha,
-          citations,
-          generationId: input.generationID,
-          createdBy: input.userID,
-          createdAt,
-        });
-        const [storedGeneratedBody, storedRevisions] = await Promise.all([
-          storeTextBlob("wiki-generated", page.body),
-          storeKnowledgeRevisions(nextRevisions),
+      let prevRevisions: KnowledgeRevisionRecord[] = [];
+      let mergedBody = page.body;
+      let generatedBody = page.body;
+      let expected: { expectedVersion: number; expectedRevisionId: string | null } | undefined;
+
+      if (page.id) {
+        const prev = byId.get(page.id);
+        if (!prev) return;
+        expected = { expectedVersion: prev.version, expectedRevisionId: prev.revisionId };
+        const [prevGenerated, loadedRevisions] = await Promise.all([
+          readTextBlob(prev.generatedBody),
+          readKnowledgeRevisions(prev.revisions),
         ]);
-        decodedBodies.set(storedGeneratedBody, page.body);
-        prepared.set(key, {
-          conflict: false,
-          unchanged: false,
-          revisionID,
-          mergedBody: page.body,
-          storedGeneratedBody,
-          storedRevisions,
-        });
-        return;
+        decodedBodies.set(prev.generatedBody, prevGenerated);
+        const merged = mergeGeneratedDocument(prevGenerated, prev.body, page.body);
+        if (merged.conflict) return void prepared.set(key, { conflict: true, ...expected });
+        const snap = snapshotById.get(page.id);
+        if (snap && snap.title === page.title && snap.body === merged.body)
+          return void prepared.set(key, { conflict: false, unchanged: true, ...expected });
+        prevRevisions = loadedRevisions;
+        mergedBody = merged.body;
+        generatedBody = merged.generatedBody;
       }
-      const previous = byId.get(page.id);
-      if (!previous) return;
-      const [previousGenerated, previousRevisions] = await Promise.all([
-        readTextBlob(previous.generatedBody),
-        readKnowledgeRevisions(previous.revisions),
-      ]);
-      decodedBodies.set(previous.generatedBody, previousGenerated);
-      const merged = mergeGeneratedDocument(previousGenerated, previous.body, page.body);
-      if (merged.conflict) {
-        prepared.set(key, {
-          conflict: true,
-          expectedVersion: previous.version,
-          expectedRevisionId: previous.revisionId,
-        });
-        return;
-      }
-      const snapshot = snapshotById.get(page.id);
-      if (snapshot && snapshot.title === page.title && snapshot.body === merged.body) {
-        prepared.set(key, {
-          conflict: false,
-          unchanged: true,
-          expectedVersion: previous.version,
-          expectedRevisionId: previous.revisionId,
-        });
-        return;
-      }
-      const { revisions: nextRevisions } = appendKnowledgeRevision(previousRevisions, {
+
+      const revisionID = crypto.randomUUID();
+      const { revisions: nextRevisions } = appendKnowledgeRevision(prevRevisions, {
         id: revisionID,
         kind: "generated",
         title: page.title,
-        body: merged.body,
+        body: mergedBody,
         sourceCommitSha: input.commitSha,
-        citations,
+        citations: pageCitations(page.sources, input.commitSha),
         generationId: input.generationID,
         createdBy: input.userID,
         createdAt,
       });
       const [storedGeneratedBody, storedRevisions] = await Promise.all([
-        storeTextBlob("wiki-generated", merged.generatedBody),
+        storeTextBlob("wiki-generated", generatedBody),
         storeKnowledgeRevisions(nextRevisions),
       ]);
-      decodedBodies.set(storedGeneratedBody, merged.generatedBody);
+      decodedBodies.set(storedGeneratedBody, generatedBody);
       prepared.set(key, {
         conflict: false,
         unchanged: false,
         revisionID,
-        mergedBody: merged.body,
+        mergedBody,
         storedGeneratedBody,
         storedRevisions,
-        expectedVersion: previous.version,
-        expectedRevisionId: previous.revisionId,
+        ...expected,
       });
     }),
   );
 
   return { prepared, decodedBodies };
+}
+
+async function publishGeneratedPage(
+  db: ReturnType<typeof drizzleTransaction>,
+  input: PublishInput,
+  generated: WikiGenerationOutput["pages"][number],
+  identity: (slug: string) => string,
+  blobs: PreparedPageBlobs,
+): Promise<string | null> {
+  if (blobs.conflict) throw new WikiHumanEditConflict();
+  const page = input.pages.find((entry) => entry.id === generated.id);
+  const pageID = page?.id ?? identity(generated.slug);
+  if (blobs.unchanged) {
+    if (generated.icon && generated.icon !== "knowledge") {
+      await db
+        .update(knowledgePage)
+        .set({ icon: generated.icon })
+        .where(
+          and(
+            eq(knowledgePage.id, pageID),
+            or(isNull(knowledgePage.icon), eq(knowledgePage.icon, "knowledge")),
+          ),
+        );
+    }
+    return null;
+  }
+  await bindAttachmentReferencesIn(db, {
+    projectId: input.projectID,
+    actorId: input.userID,
+    kind: "knowledge",
+    referenceId: blobs.revisionID,
+    content: blobs.mergedBody,
+    shared: true,
+  });
+  await db
+    .update(knowledgePage)
+    .set({
+      title: generated.title,
+      version: expression`${knowledgePage.version}+${page ? 1 : 0}`,
+      currentRevisionId: blobs.revisionID,
+      currentBody: blobs.mergedBody,
+      generatedBody: blobs.storedGeneratedBody,
+      sourceCommitSha: input.commitSha,
+      citations: pageCitations(generated.sources, input.commitSha),
+      revisions: blobs.storedRevisions,
+      ...(generated.icon && generated.icon !== "knowledge"
+        ? {
+            icon: expression<string>`CASE WHEN ${knowledgePage.icon} IS NULL OR ${knowledgePage.icon} = 'knowledge' THEN ${generated.icon} ELSE ${knowledgePage.icon} END`,
+          }
+        : {}),
+      ...(!page ? { parentId: generated.parentSlug ? identity(generated.parentSlug) : null } : {}),
+      updatedAt: expression`now()`,
+    })
+    .where(eq(knowledgePage.id, pageID));
+  return blobs.revisionID;
+}
+
+function lockedMatches(
+  locked: readonly LockedWikiPage[],
+  expected: readonly WikiPageSnapshot[],
+  outputPages: readonly WikiGenerationOutput["pages"][number][],
+  prepared: ReadonlyMap<string, PreparedPageBlobs>,
+): boolean {
+  if (locked.length !== expected.length) return false;
+  const lockedById = new Map(locked.map((r) => [r.id, r]));
+  const snapOk = locked.every((p) =>
+    expected.some(
+      (b) =>
+        b.id === p.id &&
+        b.version === p.version &&
+        b.revisionId === p.revisionId &&
+        b.state === p.state,
+    ),
+  );
+  return (
+    snapOk &&
+    outputPages.every((g) => {
+      if (!g.id) return true;
+      const row = lockedById.get(g.id);
+      const blobs = prepared.get(preparedPageKey(g));
+      return Boolean(
+        row &&
+          blobs &&
+          blobs.expectedVersion === row.version &&
+          blobs.expectedRevisionId === row.revisionId,
+      );
+    })
+  );
+}
+
+function advanceGenerations(
+  generations: readonly KnowledgeGenerationRecord[],
+  input: Pick<PublishInput, "generationID" | "attemptID" | "complete">,
+  publishedRevisionIds: readonly string[],
+  now: string,
+): KnowledgeGenerationRecord[] {
+  return generations.map((e) => {
+    if (e.id !== input.generationID || e.attemptId !== input.attemptID || e.state !== "running")
+      return e;
+    return {
+      ...e,
+      pageCount: (e.pageCount ?? 0) + publishedRevisionIds.length,
+      progress:
+        input.complete && e.progress
+          ? {
+              ...e.progress,
+              phase: "done",
+              topicsDone: e.progress["topicsTotal"],
+              currentTopic: null,
+            }
+          : e.progress,
+      revisionIds: [...(e.revisionIds ?? []), ...publishedRevisionIds],
+      updatedAt: now,
+      state: input.complete ? ("succeeded" as const) : e.state,
+      completedAt: input.complete ? now : e.completedAt,
+    };
+  });
 }
 
 async function insertNewWikiPages(
@@ -434,122 +469,12 @@ async function insertNewWikiPages(
       currentBody: page.body,
       generatedBody: blobs.storedGeneratedBody,
       sourceCommitSha: input.commitSha,
-      citations: page.sources.map((path) => ({ path, commitSha: input.commitSha })),
+      citations: pageCitations(page.sources, input.commitSha),
       createdBy: input.userID,
       sortOrder: input.pages.length + index,
       ...(page.icon ? { icon: page.icon } : {}),
     });
   }
-}
-
-async function publishGeneratedPage(params: {
-  db: ReturnType<typeof drizzleTransaction>;
-  input: PublishInput;
-  generated: WikiGenerationOutput["pages"][number];
-  identity: (slug: string) => string;
-  blobs: PreparedPageBlobs;
-}): Promise<string | null> {
-  const { db, input, generated, identity, blobs } = params;
-  if (blobs.conflict) throw new WikiHumanEditConflict();
-  const page = input.pages.find((entry) => entry.id === generated.id);
-  const pageID = page?.id ?? identity(generated.slug);
-  if (blobs.unchanged) {
-    if (generated.icon && generated.icon !== "knowledge") {
-      await db
-        .update(knowledgePage)
-        .set({ icon: generated.icon })
-        .where(
-          and(
-            eq(knowledgePage.id, pageID),
-            or(isNull(knowledgePage.icon), eq(knowledgePage.icon, "knowledge")),
-          ),
-        );
-    }
-    return null;
-  }
-  const citations = generated.sources.map((path) => ({ path, commitSha: input.commitSha }));
-  await bindAttachmentReferencesIn(db, {
-    projectId: input.projectID,
-    actorId: input.userID,
-    kind: "knowledge",
-    referenceId: blobs.revisionID,
-    content: blobs.mergedBody,
-    shared: true,
-  });
-  await db
-    .update(knowledgePage)
-    .set({
-      title: generated.title,
-      version: expression`${knowledgePage.version}+${page ? 1 : 0}`,
-      currentRevisionId: blobs.revisionID,
-      currentBody: blobs.mergedBody,
-      generatedBody: blobs.storedGeneratedBody,
-      sourceCommitSha: input.commitSha,
-      citations,
-      revisions: blobs.storedRevisions,
-      ...(generated.icon && generated.icon !== "knowledge"
-        ? {
-            icon: expression<string>`CASE WHEN ${knowledgePage.icon} IS NULL OR ${knowledgePage.icon} = 'knowledge' THEN ${generated.icon} ELSE ${knowledgePage.icon} END`,
-          }
-        : {}),
-      ...(!page ? { parentId: generated.parentSlug ? identity(generated.parentSlug) : null } : {}),
-      updatedAt: expression`now()`,
-    })
-    .where(eq(knowledgePage.id, pageID));
-  return blobs.revisionID;
-}
-
-function preparedMatchesLocked(
-  outputPages: readonly WikiGenerationOutput["pages"][number][],
-  rawLocked: readonly LockedWikiPage[],
-  prepared: ReadonlyMap<string, PreparedPageBlobs>,
-): boolean {
-  const lockedById = new Map(rawLocked.map((row) => [row.id, row]));
-  return outputPages.every((generated) => {
-    if (!generated.id) return true;
-    const locked = lockedById.get(generated.id);
-    const blobs = prepared.get(preparedPageKey(generated));
-    return Boolean(
-      locked &&
-        blobs &&
-        blobs.expectedVersion === locked.version &&
-        blobs.expectedRevisionId === locked.revisionId,
-    );
-  });
-}
-
-function advancePublishedGenerations(
-  generations: readonly KnowledgeGenerationRecord[],
-  input: Pick<PublishInput, "generationID" | "attemptID" | "complete">,
-  publishedRevisionIds: readonly string[],
-  now: string,
-): KnowledgeGenerationRecord[] {
-  return generations.map((entry) => {
-    if (
-      entry.id !== input.generationID ||
-      entry.attemptId !== input.attemptID ||
-      entry.state !== "running"
-    )
-      return entry;
-    const progress =
-      input.complete && entry.progress
-        ? {
-            ...entry.progress,
-            phase: "done",
-            topicsDone: entry.progress["topicsTotal"],
-            currentTopic: null,
-          }
-        : entry.progress;
-    return {
-      ...entry,
-      pageCount: (entry.pageCount ?? 0) + publishedRevisionIds.length,
-      progress,
-      revisionIds: [...(entry.revisionIds ?? []), ...publishedRevisionIds],
-      updatedAt: now,
-      state: input.complete ? ("succeeded" as const) : entry.state,
-      completedAt: input.complete ? now : entry.completedAt,
-    };
-  });
 }
 
 export async function publishWikiPackage(
@@ -570,13 +495,13 @@ export async function publishWikiPackage(
       .where(eq(project.id, input.projectID))
       .for("no key update");
     const knowledgeState = parseKnowledgeState(projectRow?.knowledgeState);
-    const intent = knowledgeState.generations.find(
-      (entry) =>
-        entry.id === input.generationID &&
-        entry.attemptId === input.attemptID &&
-        entry.state === "running",
-    );
-    if (!intent) throw new WikiPublicationConflict("Wiki execution no longer owns publication");
+    if (
+      !knowledgeState.generations.some(
+        (e) =>
+          e.id === input.generationID && e.attemptId === input.attemptID && e.state === "running",
+      )
+    )
+      throw new WikiPublicationConflict("Wiki execution no longer owns publication");
     const rawLocked = await db
       .select({
         id: knowledgePage.id,
@@ -588,15 +513,10 @@ export async function publishWikiPackage(
       .where(eq(knowledgePage.projectId, input.projectID))
       .orderBy(asc(knowledgePage.id))
       .for("update");
-    if (
-      hasLockedSnapshotMismatch(rawLocked, input.pages) ||
-      !preparedMatchesLocked(input.output.pages, rawLocked, prepared)
-    ) {
-      return false as const;
-    }
-    const pageIds = new Map(input.pages.map((page) => [page.slug, page.id]));
-    for (const page of input.output.pages)
-      if (!page.id) pageIds.set(page.slug, crypto.randomUUID());
+    if (!lockedMatches(rawLocked, input.pages, input.output.pages, prepared)) return false as const;
+
+    const pageIds = new Map(input.pages.map((p) => [p.slug, p.id]));
+    for (const p of input.output.pages) if (!p.id) pageIds.set(p.slug, crypto.randomUUID());
     const identity = (slug: string) => {
       const id = pageIds.get(slug);
       if (!id) throw new Error("Wiki page identity is missing");
@@ -607,18 +527,13 @@ export async function publishWikiPackage(
     for (const generated of input.output.pages) {
       const blobs = prepared.get(preparedPageKey(generated));
       if (!blobs) return false as const;
-      const revisionID = await publishGeneratedPage({ db, input, generated, identity, blobs });
-      if (revisionID) publishedRevisionIds.push(revisionID);
+      const revID = await publishGeneratedPage(db, input, generated, identity, blobs);
+      if (revID) publishedRevisionIds.push(revID);
     }
     const now = new Date().toISOString();
     const pruned = pruneKnowledgeState({
       ...knowledgeState,
-      generations: advancePublishedGenerations(
-        knowledgeState.generations,
-        input,
-        publishedRevisionIds,
-        now,
-      ),
+      generations: advanceGenerations(knowledgeState.generations, input, publishedRevisionIds, now),
     });
     const settledReadiness = input.complete
       ? settleWikiSetupReadiness(projectRow?.setupReadiness, pruned.generations, now)

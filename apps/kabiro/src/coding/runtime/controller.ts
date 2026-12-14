@@ -1,14 +1,8 @@
 import { stripVTControlCharacters } from "node:util";
-import { and, eq, isNotNull, isNull, ne, notInArray, or, sql as query } from "drizzle-orm";
+import { and, eq, notInArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import {
-  change as changeModel,
-  developmentWorkspace,
-  projectRelease,
-  runtimeAttempt,
-  verification as verificationModel,
-} from "#db/schema";
+import { runtimeAttempt } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import type { createForgejoClient } from "#forge/forge";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
@@ -42,7 +36,6 @@ import {
   preemptIdleAttemptForCapacity,
   registerRuntimeIdlePreempter,
 } from "./idle";
-import { activeAgentTurnExistsSQL } from "./substrate-authority";
 import type { SuspendDurability } from "./substrate-exec-actor";
 import { createSubstrateIsolated } from "./substrate-isolated";
 import { createSubstrateVerification } from "./substrate-verification";
@@ -155,31 +148,12 @@ async function stopRuntimeAttempt(
   stopCoding: ((changeID: string) => Promise<unknown>) | undefined,
   attemptID: string,
 ) {
-  const [coding] = await database.db
-    .select({ changeID: changeModel.id })
-    .from(runtimeAttempt)
-    .innerJoin(
-      changeModel,
-      and(
-        eq(changeModel.id, runtimeAttempt.changeId),
-        eq(changeModel.runtimeAttemptId, runtimeAttempt.id),
-      ),
-    )
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        or(
-          and(
-            eq(changeModel.sessionRuntimeAttemptId, runtimeAttempt.id),
-            or(
-              eq(changeModel.sessionStopPending, true),
-              notInArray(changeModel.sessionState, ["committed", "stopped"]),
-            ),
-          ),
-          activeAgentTurnExistsSQL(query`${changeModel.id}`),
-        ),
-      ),
-    );
+  const [coding] = await database.client<{ changeID: string }[]>`
+    SELECT c.id AS "changeID" FROM kabiro.runtime_attempt a
+    JOIN kabiro.change c ON c.id=a.change_id AND c.runtime_attempt_id=a.id
+    WHERE a.id=${attemptID}
+      AND ((c.session_runtime_attempt_id=a.id AND (c.session_stop_pending OR c.session_state NOT IN ('committed','stopped')))
+        OR EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running','uncertain')))`;
   const codingStop = coding ? createChangeAgentStop(database, hub) : undefined;
   if (coding && codingStop) {
     if (stopCoding) await stopCoding(coding.changeID);
@@ -188,7 +162,6 @@ async function stopRuntimeAttempt(
       await codingStop.confirm(coding.changeID);
     }
   }
-  // Do not hold the native Workspace lock while taking Turn locks or waiting for ordered engine HTTP.
   await requireStoppedAgentInputsIn(database.client, attemptID);
   await stopNative(attemptID);
   if (coding && codingStop && !(await codingStop.confirm(coding.changeID)))
@@ -206,8 +179,6 @@ export type RuntimeControllerOptions = {
   access?: Pick<ReturnType<typeof createAccessController>, "requireRuntime" | "requireDevelopment">;
 };
 
-// Kabiro owns commands, authority and persisted intent. There is exactly one
-// execution backend: the admitted official Substrate Actor adapter.
 export function createRuntimeController(
   database: Database,
   hub: RuntimeHub,
@@ -237,13 +208,13 @@ export function createRuntimeController(
   function project(projectID: string) {
     let owners = projects.get(projectID);
     if (!owners) {
-      const configuration = substrateWorkspaceConfiguration({ ...installation, projectID });
+      const cfg = substrateWorkspaceConfiguration({ ...installation, projectID });
       owners = {
         workspaces: createSubstrateWorkspaces(
           database,
           hub,
           connectorSecret,
-          configuration,
+          cfg,
           options.call,
           options.provisionerCall,
           repository.readWorkspaceConfiguration,
@@ -253,7 +224,7 @@ export function createRuntimeController(
           database,
           hub,
           connectorSecret,
-          configuration,
+          cfg,
           options.call,
           options.provisionerCall,
           shutdownCoding,
@@ -263,7 +234,7 @@ export function createRuntimeController(
           database,
           hub,
           connectorSecret,
-          configuration,
+          cfg,
           repository.readContract,
           options.call,
           options.provisionerCall,
@@ -277,10 +248,11 @@ export function createRuntimeController(
   }
 
   async function execution(attemptID: string) {
-    const [attempt] = await database.db
-      .select({ projectID: runtimeAttempt.projectId, isolatedKind: runtimeAttempt.isolatedKind })
-      .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")));
+    const [attempt] = await database.client<
+      { projectID: string; isolatedKind: IsolatedRuntimeKind }[]
+    >`
+      SELECT project_id AS "projectID", isolated_kind AS "isolatedKind"
+      FROM kabiro.runtime_attempt WHERE id=${attemptID} AND state<>'provisioning'`;
     if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
     const runtime = await selectRuntimeOwner(
       project(attempt.projectID),
@@ -310,15 +282,9 @@ export function createRuntimeController(
       }
     },
     async recover() {
-      const ids = await database.db
-        .selectDistinct({ projectID: runtimeAttempt.projectId })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            notInArray(runtimeAttempt.state, ["stopped", "provisioning"]),
-            isNull(runtimeAttempt.deletedAt),
-          ),
-        );
+      const ids = await database.client<{ projectID: string }[]>`
+        SELECT DISTINCT project_id AS "projectID" FROM kabiro.runtime_attempt
+        WHERE state NOT IN ('stopped','provisioning') AND deleted_at IS NULL`;
       let observing = false;
       return () => {
         if (observing) return;
@@ -363,10 +329,9 @@ export function createRuntimeController(
       userID: string,
       startOptions?: { sourceOnly?: boolean },
     ) {
-      const [row] = await database.db
-        .select({ projectID: changeModel.projectId })
-        .from(changeModel)
-        .where(eq(changeModel.id, changeID));
+      const [row] = await database.client<
+        { projectID: string }[]
+      >`SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`;
       if (!row) throw new CommandError("not-found", "Change not found");
       return this.get(
         await project(row.projectID).workspaces.start(
@@ -383,38 +348,23 @@ export function createRuntimeController(
       return this.get(await project(projectID).isolated.stage(userID));
     },
     async startVerification(verificationID: string, userID: string) {
-      const [row] = await database.db
-        .select({ projectID: changeModel.projectId })
-        .from(verificationModel)
-        .innerJoin(changeModel, eq(changeModel.id, verificationModel.changeId))
-        .where(eq(verificationModel.id, verificationID));
+      const [row] = await database.client<{ projectID: string }[]>`
+        SELECT c.project_id AS "projectID" FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id WHERE v.id=${verificationID}`;
       if (!row) return null;
       await database.client.begin((sql) => projectAuthorityIn(sql, userID, row.projectID));
       await resolveVerificationJobHandle(database, options.forge, forgeBinding, verificationID);
       return this.get(await project(row.projectID).verification.start(verificationID, userID));
     },
     async startPublication(publicationID: string, userID: string) {
-      const [row] = await database.db
-        .select({ projectID: projectRelease.projectId })
-        .from(projectRelease)
-        .where(
-          and(
-            isNotNull(projectRelease.attempt),
-            or(
-              eq(projectRelease.id, publicationID),
-              query`${projectRelease.attempt}->>'id' = ${publicationID}`,
-            ),
-          ),
-        );
+      const [row] = await database.client<{ projectID: string }[]>`
+        SELECT project_id AS "projectID" FROM kabiro.project_release
+        WHERE attempt IS NOT NULL AND (id=${publicationID} OR attempt->>'id'=${publicationID})`;
       if (!row) throw new CommandError("not-found", "Publication not found");
       return this.get(await project(row.projectID).isolated.publish(publicationID, userID));
     },
     async startStagingReplacement(promotionID: string, userID: string) {
-      const [row] = await database.db
-        .select({ projectID: changeModel.projectId })
-        .from(changeModel)
-        .where(query`${changeModel.stagingPromotion}->>'id' = ${promotionID}`)
-        .limit(1);
+      const [row] = await database.client<{ projectID: string }[]>`
+        SELECT project_id AS "projectID" FROM kabiro.change WHERE staging_promotion->>'id'=${promotionID} LIMIT 1`;
       if (!row) throw new CommandError("not-found", "Promotion not found");
       return this.get(await project(row.projectID).isolated.stage(userID, promotionID));
     },
@@ -515,11 +465,11 @@ export function createRuntimeService(options: {
     startPersonal: async (userID: string, projectID: string) =>
       serializeAttempt(await options.runtime.start(projectID, userID)),
     async startTicket(userID: string, changeID: string) {
-      const [row] = await options.database.db
-        .select({ projectID: changeModel.projectId, workspaceID: developmentWorkspace.id })
-        .from(changeModel)
-        .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, changeModel.id))
-        .where(eq(changeModel.id, changeID));
+      const [row] = await options.database.client<
+        { projectID: string; workspaceID: string | null }[]
+      >`
+        SELECT c.project_id AS "projectID", w.id AS "workspaceID"
+        FROM kabiro.change c LEFT JOIN kabiro.development_workspace w ON w.change_id=c.id WHERE c.id=${changeID}`;
       if (!row) throw new CommandError("not-found", "Change not found");
       await options.access.requireDevelopment(userID, row.projectID);
       if (!row.workspaceID)
@@ -533,11 +483,9 @@ export function createRuntimeService(options: {
     },
     async stop(userID: string, attemptID: string) {
       await options.access.requireRuntime(userID, attemptID, "ide");
-      const [workspace] = await options.database.db
-        .select({ id: runtimeAttempt.workspaceId })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.id, attemptID));
-      if (workspace?.id)
+      const [ws] = await options.database.client<{ id: string | null }[]>`
+        SELECT workspace_id AS id FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+      if (ws?.id)
         throw new CommandError(
           "conflict",
           "Use Pause compute for this Workspace. Stop is reserved for isolated execution.",

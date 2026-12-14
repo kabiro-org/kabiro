@@ -5,14 +5,14 @@ export interface KabiroGitFile {
   readonly status: string;
 }
 
-export interface KabiroGitCommit {
+interface KabiroGitCommit {
   readonly sha: string;
   readonly subject: string;
   readonly author: string;
   readonly relativeDate: string;
 }
 
-export interface KabiroGitStash {
+interface KabiroGitStash {
   readonly index: string;
   readonly message: string;
 }
@@ -30,7 +30,7 @@ export interface KabiroGitStatus {
   readonly stashes?: ReadonlyArray<KabiroGitStash>;
 }
 
-export type KabiroGitAction =
+type KabiroGitAction =
   | "status"
   | "diff"
   | "show"

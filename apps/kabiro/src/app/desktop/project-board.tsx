@@ -6,7 +6,6 @@ import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
 import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
@@ -530,18 +529,6 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
   const hasContent = () => Boolean(text().trim());
   const isBusy = () => submitting() || props.busy || !props.projectID;
 
-  createChangeEffect(
-    () => [text(), hasContent(), listening()] as const,
-    () => {
-      if (typeof requestAnimationFrame === "undefined") {
-        syncHeight();
-        return;
-      }
-      const frame = requestAnimationFrame(() => syncHeight());
-      return () => cancelAnimationFrame(frame);
-    },
-  );
-
   const spotlightMatches = createMemo(() => {
     const raw = text();
     if (raw.includes("\n")) return [];
@@ -659,6 +646,9 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
               }}
               onStateChange={(active) => {
                 setListening(active);
+                if (typeof requestAnimationFrame === "function")
+                  requestAnimationFrame(() => syncHeight());
+                else syncHeight();
               }}
             />
 

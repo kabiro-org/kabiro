@@ -6,7 +6,7 @@ import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import { getVisualReview } from "../../platform/server-functions/coding";
 import { ReviewComposer } from "./feedback-item";
-import { ReviewPanelBody } from "./panel-body";
+import { ReviewPanelBody, ReviewPanelContext } from "./panel-body";
 import {
   executeReviewCommand,
   focusFeedbackEntry,
@@ -258,11 +258,21 @@ export function ReviewPanel(props: {
     kind: untrack(() => (props.compact ? "open" : "closed")),
     position: { x: 12, y: 12 },
   });
-  const [draft, setDraft] = createSignal<ReviewDraftState>({
+  const [draft, rawSetDraft] = createSignal<ReviewDraftState>({
     body: "",
     kind: "thread",
     replies: {},
   });
+  let lastDraftDirty = false;
+  const setDraft: typeof rawSetDraft = (next) => {
+    const updated = rawSetDraft(next);
+    const dirty = Boolean(updated.body.trim());
+    if (dirty !== lastDraftDirty) {
+      lastDraftDirty = dirty;
+      props.onDraftChange?.(dirty);
+    }
+    return updated;
+  };
   const [banner, setBanner] = createSignal<ReviewBannerState>({ error: "", notice: "" });
   const [resolvedOpen, setResolvedOpen] = createSignal(false);
   const [selectedScenario, setSelectedScenario] = createSignal("");
@@ -320,15 +330,6 @@ export function ReviewPanel(props: {
   const setError = (error: string) => setBanner((prev) => ({ ...prev, error }));
   const setNotice = (notice: string) => setBanner((prev) => ({ ...prev, notice }));
 
-  createChangeEffect(
-    () => reviewQuery.data(),
-    (result) => {
-      if (!result) return;
-      props.onThreadCount?.(openThreadCount(result.feedback));
-      props.onFeedback?.(result.feedback, Boolean(result.readOnly));
-    },
-  );
-
   const refresh = async (): Promise<void> => {
     await reviewQuery.reload({
       changeID: props.changeID,
@@ -352,11 +353,6 @@ export function ReviewPanel(props: {
     onCaptureCleared: () => props.onCaptureCleared?.(),
   };
 
-  createChangeEffect(
-    () => Boolean(draft().body.trim()),
-    (dirty) => props.onDraftChange?.(dirty),
-  );
-
   // Reset only for a new view identity, not when its current Change snapshot updates.
   createChangeEffect(viewKey, (key) =>
     mountReviewScope(commandContext, {
@@ -374,27 +370,22 @@ export function ReviewPanel(props: {
   );
 
   createChangeEffect(
-    () => props.capture,
-    (value) => {
-      if (!value) return;
-      setComposerPhase((prev) => ({ kind: "open", position: prev.position, capture: value }));
-      setNotice("");
-    },
-  );
-  createChangeEffect(
-    () => props.feedbackID,
-    () => setNotice(""),
-  );
-  createChangeEffect(
-    () => props.active,
-    (active) => {
-      if (active === false) stage?.pause();
-      else if (props.compact && !props.feedbackID)
-        setComposerPhase((prev) => ({
-          kind: "open",
-          position: prev.position,
-          capture: prev.capture,
-        }));
+    () => [reviewQuery.data(), props.capture, props.feedbackID, props.active] as const,
+    ([result, capture, feedbackID, active], prev) => {
+      if (result && (!prev || prev[0] !== result)) {
+        props.onThreadCount?.(openThreadCount(result.feedback));
+        props.onFeedback?.(result.feedback, Boolean(result.readOnly));
+      }
+      if (capture && (!prev || prev[1] !== capture)) {
+        setComposerPhase((p) => ({ kind: "open", position: p.position, capture }));
+        setNotice("");
+      }
+      if (!prev || prev[2] !== feedbackID) setNotice("");
+      if (!prev || prev[3] !== active) {
+        if (active === false) stage?.pause();
+        else if (props.compact && !feedbackID)
+          setComposerPhase((p) => ({ kind: "open", position: p.position, capture: p.capture }));
+      }
     },
   );
 
@@ -522,50 +513,47 @@ export function ReviewPanel(props: {
           {banner().notice}
         </p>
       </Show>
-      <ReviewPanelBody
-        changeID={props.changeID}
-        state={{
-          loadState: loadState(),
-          busy: busy(),
-          composerPhase: composerPhase(),
-          draft: draft(),
-          selectedScenario: selectedScenario(),
-          resolvedOpen: resolvedOpen(),
-          showComposer: showComposer(),
-          visibleFeedback: visibleFeedback(),
+      <ReviewPanelContext
+        value={{
+          panelProps: props,
+          viewKey,
+          readOnly,
+          state: () => ({
+            loadState: loadState(),
+            busy: busy(),
+            composerPhase: composerPhase(),
+            draft: draft(),
+            selectedScenario: selectedScenario(),
+            resolvedOpen: resolvedOpen(),
+            showComposer: showComposer(),
+            visibleFeedback: visibleFeedback(),
+          }),
+          mediaURL: (id) => reviewMediaURL(props.changeID, id),
+          surfaceRect: () => surface?.getBoundingClientRect(),
+          composer: composerPlacement,
+          onSubmitGeneral: (event) => {
+            setComposerPhase((prev) => ({ kind: "closed", position: prev.position }));
+            void submitReviewFeedback(commandContext, event);
+          },
+          onReload: () => void reloadReview(),
+          setComposerPhase,
+          onSelectedScenario: setSelectedScenario,
+          onFocusFeedback: (item) =>
+            void focusFeedbackEntry(item, view(), stage, surface, () => setResolvedOpen(true)),
+          onError: setError,
+          onStageReady: (handle) => {
+            stage = handle;
+          },
+          pauseStage: () => stage?.pause(),
+          onResolvedOpen: setResolvedOpen,
+          setDraft,
+          onSeek: (item, currentView) =>
+            seekFeedbackOnStage(item, currentView.recording?.id, stage),
+          commandContext,
         }}
-        compact={Boolean(props.compact)}
-        hasExternalActions={Boolean(props.onActions)}
-        viewKey={viewKey()}
-        active={props.active}
-        readOnly={readOnly()}
-        feedbackID={props.feedbackID}
-        userID={props.userID}
-        canDevelop={props.canDevelop}
-        livePreview={props.livePreview}
-        onOpenPreview={props.onOpenPreview}
-        mediaURL={(id) => reviewMediaURL(props.changeID, id)}
-        surfaceRect={() => surface?.getBoundingClientRect()}
-        composer={composerPlacement}
-        onSubmitGeneral={(event) => {
-          setComposerPhase((prev) => ({ kind: "closed", position: prev.position }));
-          void submitReviewFeedback(commandContext, event);
-        }}
-        onReload={() => void reloadReview()}
-        setComposerPhase={setComposerPhase}
-        onSelectedScenario={setSelectedScenario}
-        onFocusFeedback={(item) =>
-          void focusFeedbackEntry(item, view(), stage, surface, () => setResolvedOpen(true))
-        }
-        onError={setError}
-        onStageReady={(handle) => {
-          stage = handle;
-        }}
-        onResolvedOpen={setResolvedOpen}
-        setDraft={setDraft}
-        onSeek={(item, currentView) => seekFeedbackOnStage(item, currentView.recording?.id, stage)}
-        commandContext={commandContext}
-      />
+      >
+        <ReviewPanelBody />
+      </ReviewPanelContext>
       <Show when={props.compact && showComposer()}>{composerPlacement()}</Show>
     </section>
   );

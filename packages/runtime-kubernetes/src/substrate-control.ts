@@ -230,7 +230,7 @@ export function createPersistentSubstrateControl(
   return (method, request) => persistentBridgeFor(bridge).call(connection, method, request);
 }
 
-export const nativeMetadata = z.object({
+const nativeMetadata = z.object({
   name: z.string(),
   atespace: z.string().optional(),
   uid: z.uuid(),

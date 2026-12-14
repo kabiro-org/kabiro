@@ -47,12 +47,8 @@ type browserRecordingFinalization struct {
 	err  error
 }
 
-// Recording media tools (ffmpeg/ffprobe) operate on fixed paths inside the
-// isolated Browser. This function is process I/O, not an Actor lifecycle or
-// runtime provider.
 type browserRecordingCommand func(context.Context, string, ...string) ([]byte, error)
 
-// Presentation positions exclude idle frames and encoder delay.
 func readBrowserRecordingPosition(dir string) *int64 {
 	file, err := os.Open(filepath.Join(dir, browserRecordingPosFile))
 	if err != nil {
@@ -71,19 +67,14 @@ func readBrowserRecordingPosition(dir string) *int64 {
 	return &value
 }
 
-// Recording is internal to Kabiro, never an agent-selected file/tool. Calls
-// retain the browser's exact owner, lease, serialization and Stop boundary.
 func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action string) (string, error) {
 	if !sameBrowserScope(worker.scope, scope) {
 		return "", errors.New("recording browser is unavailable")
 	}
-	// Recording requests are calls, not newer heartbeat authority.
 	if err := worker.renewAuthority(scope, false); err != nil {
 		return "", err
 	}
 	if action == "browser-recording-finish" {
-		// Start finalization once; short status polls must not replay it or
-		// prevent ordinary authority renewal while the encoder drains.
 		worker.stateMu.Lock()
 		finish := worker.recordingFinish
 		if finish == nil {
@@ -119,9 +110,8 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 	if worker.closed || worker.ctx.Err() != nil || worker.process == nil || worker.pageID == 0 {
 		return "", errors.New("recording browser authority ended")
 	}
-	recordingDir := worker.recordingDirectory()
-	recordingPath := filepath.Join(recordingDir, browserRecordingFile)
-	indexedPath := filepath.Join(recordingDir, browserRecordingIndexedFile)
+	dir := worker.recordingDirectory()
+	recordingPath, indexedPath := filepath.Join(dir, browserRecordingFile), filepath.Join(dir, browserRecordingIndexedFile)
 	switch action {
 	case "browser-recording-start":
 		if worker.recordingStarted.IsZero() {
@@ -135,8 +125,7 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			if err := recorder.Start(worker.ctx); err != nil {
 				return "", err
 			}
-			worker.desktopRecorder = recorder
-			worker.recordingStarted = time.Now()
+			worker.desktopRecorder, worker.recordingStarted = recorder, time.Now()
 		}
 		data, _ := json.Marshal(map[string]any{"startedAt": worker.recordingStarted})
 		return string(data), nil
@@ -151,17 +140,13 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			if err := worker.desktopRecorder.Stop(worker.ctx); err != nil {
 				return "", err
 			}
-			worker.desktopRecorder = nil
-			worker.recordingEnded = time.Now()
+			worker.desktopRecorder, worker.recordingEnded = nil, time.Now()
 		}
 		bounded, cancel := context.WithTimeout(worker.ctx, 15*time.Second)
 		defer cancel()
 		if _, err := statRecording(recordingPath); err != nil {
 			return "", err
 		}
-		// Finalize a seekable index by remuxing without re-encoding.
-		// Serve indexedPath directly rather than renaming over UID 1000's raw file
-		// in sticky /tmp (which fails with EPERM when CAP_FOWNER is dropped).
 		if !worker.recordingIndexed {
 			if _, err := worker.command(bounded, "/usr/bin/ffmpeg",
 				"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", recordingPath,
@@ -177,18 +162,15 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 		worker.recordingBytes = size
 		duration, probeErr := worker.command(bounded, "/usr/bin/ffprobe", "-v", "error",
 			"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", indexedPath)
-		seconds, parsedDuration := strconv.ParseFloat(strings.TrimSpace(string(duration)), 64)
-		if probeErr != nil || parsedDuration != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 ||
+		seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(string(duration)), 64)
+		if probeErr != nil || parseErr != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 ||
 			seconds > worker.recordingEnded.Sub(worker.recordingStarted).Seconds()*2+2 {
 			return "", errors.New("recording duration/index unavailable")
 		}
-		position := readBrowserRecordingPosition(recordingDir)
-		if position == nil || math.Abs(seconds*1000-float64(*position)) > 250 {
+		if pos := readBrowserRecordingPosition(dir); pos == nil || math.Abs(seconds*1000-float64(*pos)) > 250 {
 			return "", errors.New("recording presentation timeline unavailable")
 		}
-		data, _ := json.Marshal(map[string]any{
-			"bytes": size, "durationMs": int64(seconds * 1000), "note": "Unchanged frames shortened.",
-		})
+		data, _ := json.Marshal(map[string]any{"bytes": size, "durationMs": int64(seconds * 1000), "note": "Unchanged frames shortened."})
 		return string(data), nil
 	case "browser-recording-chunk":
 		var args struct {
@@ -209,10 +191,7 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 		if err != nil && !errors.Is(err, io.EOF) {
 			return "", err
 		}
-		data, _ := json.Marshal(map[string]any{
-			"offset": args.Offset,
-			"data":   base64.StdEncoding.EncodeToString(buf[:n]),
-		})
+		data, _ := json.Marshal(map[string]any{"offset": args.Offset, "data": base64.StdEncoding.EncodeToString(buf[:n])})
 		return string(data), nil
 	}
 	return "", errors.New("unsupported recording operation")

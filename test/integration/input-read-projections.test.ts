@@ -15,99 +15,52 @@ import {
   type ReadInvalidationEvent,
   SYSTEM_SCOPE_PROJECT_ID,
 } from "../../apps/kabiro/src/platform/server/invalidation-hub";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  seedMember,
+  seedUser,
+  sha,
+  subscribeInvalidationSse,
+  uid,
+  waitForInvalidation,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { monitoringFixture } from "../fixtures/monitoring";
 
-async function subscribeSse(
-  hub: ReturnType<typeof createReadInvalidationHub>,
-  userID: string,
-  onEvent: (event: ReadInvalidationEvent) => void,
-): Promise<() => void> {
-  const controller = new AbortController();
-  const response = await hub.handleRoute(
-    new Request("http://localhost/api/events/invalidation", {
-      method: "GET",
-      signal: controller.signal,
-    }),
-    userID,
-  );
-  if (response?.status !== 200 || !response.body) return () => {};
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  void (async () => {
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        for (let sep = buffer.indexOf("\n\n"); sep >= 0; sep = buffer.indexOf("\n\n")) {
-          const frame = buffer.slice(0, sep);
-          buffer = buffer.slice(sep + 2);
-          let eventName = "";
-          let data = "";
-          for (const line of frame.split("\n")) {
-            if (line.startsWith("event: ")) eventName = line.slice(7);
-            else if (line.startsWith("data: ")) data = line.slice(6);
-          }
-          if (eventName === "invalidate" && data)
-            onEvent(JSON.parse(data) as ReadInvalidationEvent);
-        }
-      }
-    } catch {
-      /* Stream aborted on cleanup. */
-    }
-  })();
-  return () => {
-    controller.abort();
-    void reader.cancel().catch(() => {});
-  };
-}
-
-async function waitForScope(
+const waitForScope = (
   events: ReadInvalidationEvent[],
   projectId: string,
   scope: ReadInvalidationEvent["scope"],
   resourceId?: string,
-  timeoutMs = 3_000,
-) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const found = events.find(
-      (event) =>
-        event.projectId === projectId &&
-        event.scope === scope &&
-        (resourceId === undefined || event.resourceId === resourceId),
-    );
-    if (found) return found;
-    await Bun.sleep(20);
-  }
-  return undefined;
-}
+) =>
+  waitForInvalidation(
+    events,
+    (e) =>
+      e.projectId === projectId &&
+      e.scope === scope &&
+      (resourceId === undefined || e.resourceId === resourceId),
+  );
 
-async function withInvalidationFixture<T>(
+function withInvalidationFixture<T>(
   run: (ctx: {
     fixture: Awaited<ReturnType<typeof monitoringFixture>>;
-    hub: ReturnType<typeof createReadInvalidationHub>;
     rawPayloads: string[];
     subscribe: (userID: string, events: ReadInvalidationEvent[]) => Promise<void>;
   }) => Promise<T>,
-): Promise<T> {
+) {
   return withOwnedResource(monitoringFixture, async (fixture) => {
     const hub = createReadInvalidationHub(fixture.database);
     const rawPayloads: string[] = [];
     const unsubs: Array<() => void> = [];
     let rawMeta: { unlisten(): Promise<void> } | undefined;
     try {
-      rawMeta = await fixture.database.client.listen("kabiro_read_invalidation", (payload) => {
-        rawPayloads.push(payload);
-      });
+      rawMeta = await fixture.database.client.listen("kabiro_read_invalidation", (p) =>
+        rawPayloads.push(p),
+      );
       return await run({
         fixture,
-        hub,
         rawPayloads,
         subscribe: async (userID, events) => {
-          unsubs.push(await subscribeSse(hub, userID, (event) => events.push(event)));
+          unsubs.push(await subscribeInvalidationSse(hub, userID, (e) => events.push(e)));
         },
       });
     } finally {
@@ -123,28 +76,19 @@ test(
   () =>
     withInvalidationFixture(async ({ fixture, rawPayloads, subscribe }) => {
       const { database, projectId, source } = fixture;
-      const [outsiderId, sysAdminId] = [crypto.randomUUID(), crypto.randomUUID()];
+      const outsiderId = await seedUser(database.client, { name: "Outsider" });
+      const sysAdminId = await seedUser(database.client, { name: "System Manager", admin: true });
+      await seedMember(database.client, projectId, fixture.userId, {
+        role: "developer",
+        manageProject: false,
+        updatedBy: fixture.userId,
+      });
       const memberEvents: ReadInvalidationEvent[] = [];
       const outsiderEvents: ReadInvalidationEvent[] = [];
       const adminEvents: ReadInvalidationEvent[] = [];
       const clearAll = () => {
-        memberEvents.length = 0;
-        outsiderEvents.length = 0;
-        adminEvents.length = 0;
+        memberEvents.length = outsiderEvents.length = adminEvents.length = 0;
       };
-
-      for (const [id, name] of [
-        [outsiderId, "Outsider"],
-        [sysAdminId, "System Manager"],
-      ] as const)
-        await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},${name},${`${id}@kabiro.test`})`;
-      await database.client`INSERT INTO kabiro.account_access(user_id,administrator_since)
-      VALUES(${outsiderId},NULL),(${sysAdminId},now())
-      ON CONFLICT (user_id) DO UPDATE SET administrator_since = EXCLUDED.administrator_since`;
-      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-      VALUES(${projectId},${fixture.userId},'developer',false,${fixture.userId})
-      ON CONFLICT (project_id, user_id) DO NOTHING`;
-
       await subscribe(fixture.userId, memberEvents);
       await subscribe(outsiderId, outsiderEvents);
       await subscribe(sysAdminId, adminEvents);
@@ -156,13 +100,13 @@ test(
       expect(outsiderEvents).toEqual([]);
       clearAll();
 
-      await database.client`UPDATE kabiro.monitoring_incident SET owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE id=${incidentId}`;
+      await database.client`UPDATE kabiro.monitoring_incident SET owner_token=${uid()},owner_expires_at=now()+interval '1 minute' WHERE id=${incidentId}`;
       await Bun.sleep(100);
       expect(memberEvents).toEqual([]);
 
       await fixture.controller.save(projectId, fixture.userId, {
         id: fixture.hookId,
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         expectedVersion: 1,
         name: "Owned Autofix Renamed",
         connectionIds: [source.id],
@@ -172,7 +116,7 @@ test(
         expect(await waitForScope(memberEvents, projectId, scope)).toBeDefined();
       clearAll();
 
-      const agentId = crypto.randomUUID();
+      const agentId = uid();
       await database.client`INSERT INTO kabiro.project_agent(id,project_id,slug,name,created_by) VALUES(${agentId},${projectId},'triage','Triage',${fixture.userId})`;
       await recordAgentRun(database.db, {
         projectId,
@@ -198,7 +142,7 @@ test(
 
       await database.client.begin(async (tx) => {
         await tx`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
-        VALUES(${crypto.randomUUID()},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
+        VALUES(${uid()},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
         await notifyInvalidation(tx, [
           { projectId, scope: "agents" },
           { projectId, scope: "system" },
@@ -219,13 +163,15 @@ test(
         ),
       ).toBeDefined();
       await Bun.sleep(100);
-      expect(adminEvents.filter((e) => e.scope === "sources")).toEqual([]);
-      expect(outsiderEvents.filter((e) => e.scope === "sources")).toEqual([]);
+      expect([
+        adminEvents.filter((e) => e.scope === "sources"),
+        outsiderEvents.filter((e) => e.scope === "sources"),
+      ]).toEqual([[], []]);
       clearAll();
 
       await database.client.begin(async (tx) => {
         await tx`UPDATE kabiro.library_item
-        SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('credentialEpoch',${crypto.randomUUID()}::text,'grantedBy',${fixture.userId}::text,'grantedAt',now()::text))
+        SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('credentialEpoch',${uid()}::text,'grantedBy',${fixture.userId}::text,'grantedAt',now()::text))
         WHERE id = ${personalSource.id}`;
         await notifyInvalidation(
           tx,
@@ -236,9 +182,11 @@ test(
           }),
         );
       });
-      expect(await waitForScope(memberEvents, projectId, "sources", projectId)).toBeDefined();
-      expect(await waitForScope(memberEvents, projectId, "inputs", projectId)).toBeDefined();
-      expect(await waitForScope(adminEvents, projectId, "sources", projectId)).toBeDefined();
+      expect([
+        Boolean(await waitForScope(memberEvents, projectId, "sources", projectId)),
+        Boolean(await waitForScope(memberEvents, projectId, "inputs", projectId)),
+        Boolean(await waitForScope(adminEvents, projectId, "sources", projectId)),
+      ]).toEqual([true, true, true]);
       clearAll();
 
       await database.client.begin((tx) =>
@@ -253,44 +201,48 @@ test(
       clearAll();
 
       await notifyInvalidation(database.db, mcpSourceInvalidationEvents({ scope: "system" }));
-      expect(
-        await waitForScope(
-          memberEvents,
-          SYSTEM_SCOPE_PROJECT_ID,
-          "sources",
-          SYSTEM_SCOPE_PROJECT_ID,
+      expect([
+        Boolean(
+          await waitForScope(
+            memberEvents,
+            SYSTEM_SCOPE_PROJECT_ID,
+            "sources",
+            SYSTEM_SCOPE_PROJECT_ID,
+          ),
         ),
-      ).toBeDefined();
-      expect(
-        await waitForScope(
-          adminEvents,
-          SYSTEM_SCOPE_PROJECT_ID,
-          "sources",
-          SYSTEM_SCOPE_PROJECT_ID,
+        Boolean(
+          await waitForScope(
+            adminEvents,
+            SYSTEM_SCOPE_PROJECT_ID,
+            "sources",
+            SYSTEM_SCOPE_PROJECT_ID,
+          ),
         ),
-      ).toBeDefined();
+      ]).toEqual([true, true]);
       clearAll();
 
-      const [workspaceId, attemptId] = [crypto.randomUUID(), crypto.randomUUID()];
+      const [workspaceId, attemptId] = [uid(), uid()];
       await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
-      VALUES(${workspaceId},${projectId},'personal',${fixture.userId},'main',${"a".repeat(40)},${fixture.userId})`;
+      VALUES(${workspaceId},${projectId},'personal',${fixture.userId},'main',${sha("a")},${fixture.userId})`;
       await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId });
       expect(
         await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
       ).toBeDefined();
       await Bun.sleep(100);
-      expect(adminEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
-      expect(outsiderEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
+      expect([
+        adminEvents.filter((e) => e.scope === "personal-coding"),
+        outsiderEvents.filter((e) => e.scope === "personal-coding"),
+      ]).toEqual([[], []]);
       clearAll();
 
       await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,meta)
-      VALUES(${attemptId},${projectId},${workspaceId},1,${"a".repeat(40)},'create-intended',${fixture.userId},
+      VALUES(${attemptId},${projectId},${workspaceId},1,${sha("a")},'create-intended',${fixture.userId},
         jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
       await notifyRuntimeAttemptById(database.db, attemptId);
-      expect(await waitForScope(memberEvents, projectId, "lifecycle")).toBeDefined();
-      expect(
-        await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
-      ).toBeDefined();
+      expect([
+        Boolean(await waitForScope(memberEvents, projectId, "lifecycle")),
+        Boolean(await waitForScope(memberEvents, projectId, "personal-coding", workspaceId)),
+      ]).toEqual([true, true]);
       await Bun.sleep(100);
       expect(adminEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
 
@@ -313,14 +265,22 @@ test(
       const { database, projectId } = fixture;
       const planning = createPlanningService(database);
       const memberships = createMembershipCommands(database);
-      const userId = crypto.randomUUID();
+      const userId = uid();
       const userEmail = `${userId}@kabiro.test`;
       const events: ReadInvalidationEvent[] = [];
 
-      await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${userId},'Owned Project manager',${userEmail})`;
+      await seedUser(database.client, {
+        id: userId,
+        name: "Owned Project manager",
+        email: userEmail,
+      });
+      await seedMember(database.client, projectId, userId, {
+        role: "product-contributor",
+        manageProject: true,
+        updatedBy: fixture.userId,
+      });
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-      VALUES(${projectId},${userId},'product-contributor',true,${fixture.userId}),
-        (${projectId},${fixture.userId},'developer',true,${fixture.userId})
+      VALUES(${projectId},${fixture.userId},'developer',true,${fixture.userId})
       ON CONFLICT (project_id, user_id) DO UPDATE SET manage_project = EXCLUDED.manage_project`;
       expect((await fixture.controller.view(projectId, userId)).canManage).toBe(true);
 
@@ -339,8 +299,10 @@ test(
         }),
       ).toBe(true);
       const { memberships: listed } = await planning.listProjects(userId);
-      expect(listed.find((row) => row.projectId === projectId)?.manageProject).toBe(false);
-      expect((await fixture.controller.view(projectId, userId)).canManage).toBe(false);
+      expect([
+        listed.find((row) => row.projectId === projectId)?.manageProject,
+        (await fixture.controller.view(projectId, userId)).canManage,
+      ]).toEqual([false, false]);
       events.length = 0;
 
       await expect(

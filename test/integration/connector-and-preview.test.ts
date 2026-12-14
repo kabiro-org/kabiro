@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { canonicalRequirementContent } from "#domain/requirement";
 import type { SystemContract } from "#domain/system-contract";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/runtime";
@@ -8,9 +7,18 @@ import upstream from "../../upstream.json";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { controlledForgeProtection } from "../fixtures/forge";
 import {
+  approveTicketRequirement,
+  seedDeveloper,
+  seedMember,
   seedProjectGraph,
+  seedTicket,
+  seedUser,
+  type TestDb,
+  uid,
+  withEnv,
   withMockHttpServer,
   withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
@@ -22,41 +30,26 @@ import { callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
-async function withForgePreviewEnv<T>(
+const withForgePreviewEnv = <T>(
   handler: (request: Request) => Response | Promise<Response>,
   token: string,
-  fn: (
-    database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>,
-    forgeOrigin: string,
-  ) => Promise<T>,
-): Promise<T> {
-  return withOwnedResource(kabiroProcess, async (kabiro) => {
-    const database = kabiro.connect();
-    try {
-      return await withMockHttpServer(handler, async ({ url }) => {
-        const previous = {
-          KABIRO_FORGEJO_API_URL: process.env["KABIRO_FORGEJO_API_URL"],
-          KABIRO_FORGEJO_PUBLIC_URL: process.env["KABIRO_FORGEJO_PUBLIC_URL"],
-          KABIRO_FORGEJO_TOKEN: process.env["KABIRO_FORGEJO_TOKEN"],
-          KABIRO_FORGEJO_OWNER: process.env["KABIRO_FORGEJO_OWNER"],
-        };
-        process.env["KABIRO_FORGEJO_API_URL"] = `${url}/api/v1/`;
-        process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://owned-app-preview.invalid";
-        process.env["KABIRO_FORGEJO_TOKEN"] = token;
-        process.env["KABIRO_FORGEJO_OWNER"] = "owned";
-        try {
-          return await fn(database, url);
-        } finally {
-          for (const [name, value] of Object.entries(previous))
-            if (value === undefined) delete process.env[name];
-            else process.env[name] = value;
-        }
-      });
-    } finally {
-      await database.client.end({ timeout: 2 });
-    }
-  });
-}
+  fn: (database: TestDb, forgeOrigin: string) => Promise<T>,
+) =>
+  withTestDb(
+    (database) =>
+      withMockHttpServer(handler, ({ url }) =>
+        withEnv(
+          {
+            KABIRO_FORGEJO_API_URL: `${url}/api/v1/`,
+            KABIRO_FORGEJO_PUBLIC_URL: "https://owned-app-preview.invalid",
+            KABIRO_FORGEJO_TOKEN: token,
+            KABIRO_FORGEJO_OWNER: "owned",
+          },
+          () => fn(database, url),
+        ),
+      ),
+    { endTimeout: 2 },
+  );
 
 test.each(["ready", "paused", "unavailable"] as const)(
   "Development App names come from their admitted revision without compute: %s",
@@ -101,15 +94,14 @@ test.each(["ready", "paused", "unavailable"] as const)(
       },
       "owned-preview-label-fixture",
       async (database, forgeOrigin) => {
-        const stranger = crypto.randomUUID();
-        const workspace = crypto.randomUUID();
+        const workspace = uid();
         const { userId: owner, projectId: project } = await seedProjectGraph(database.client, {
           userName: "Mara",
           projectName: "Owned App labels",
           repositoryUrl: `${forgeOrigin}/owned/app.git`,
           membership: { role: "developer", manageProject: false },
         });
-        await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${stranger},'Mara',${`${stranger}@kabiro.local`})`;
+        const stranger = await seedUser(database.client, { name: "Mara" });
         await database.client`INSERT INTO kabiro.development_workspace(
           id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
           VALUES(${workspace},${project},'personal',${owner},'main',${revision},${owner})`;
@@ -135,8 +127,7 @@ test.each(["ready", "paused", "unavailable"] as const)(
         });
         await expect(previews(project, stranger)).rejects.toThrow("Project not found");
         expect(calls).toEqual([]);
-        await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-          VALUES(${project},${stranger},'developer',${owner})`;
+        await seedMember(database.client, project, stranger, { updatedBy: owner });
         await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${stranger}`;
         expect(await previews(project, stranger)).toEqual([]);
         expect(calls).toEqual([]);
@@ -147,18 +138,16 @@ test.each(["ready", "paused", "unavailable"] as const)(
             acceptanceCriteria: ["Failed revision lookups are coalesced across batches"],
             nonGoals: [],
           });
-          const requirementDigest = createHash("sha256").update(requirementContent).digest("hex");
           for (let index = 0; index < 5; index++) {
-            const ticketID = crypto.randomUUID();
-            const requirementRevisionID = crypto.randomUUID();
-            const changeID = crypto.randomUUID();
-            const ticketWorkspace = crypto.randomUUID();
+            const ticketID = await seedTicket(database.client, project, owner, { title: "Mara" });
+            const requirementRevisionID = await approveTicketRequirement(
+              database.client,
+              ticketID,
+              owner,
+              requirementContent,
+            );
+            const [changeID, ticketWorkspace] = [uid(), uid()];
             const branch = `kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
-            await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${ticketID},${project},'Mara',${owner})`;
-            await database.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-              VALUES(${requirementRevisionID},${ticketID},'requirement',1,${requirementContent},${requirementDigest},${owner})`;
-            await database.client`UPDATE kabiro.ticket SET approved_requirement_revision_id=${requirementRevisionID},
-              requirement_approved_by=${owner},requirement_approved_at=now() WHERE id=${ticketID}`;
             await database.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
               VALUES(${changeID},${project},${ticketID},${requirementRevisionID},${branch},${revision},'active',${owner})`;
             await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,ticket_id,change_id,source_branch,source_revision,created_by)
@@ -270,11 +259,11 @@ test.each([
             repositoryUrl: "https://owned-app-preview.invalid/owned/acme.git",
             membership: { role: "developer", manageProject: false },
           });
-          const [contributor, stranger] = [crypto.randomUUID(), crypto.randomUUID()];
-          for (const id of [contributor, stranger])
-            await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned preview reader',${`${id}@kabiro.local`})`;
-          await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-            VALUES(${project},${contributor},'product-contributor',${owner})`;
+          const contributor = await seedDeveloper(database.client, project, owner, {
+            name: "Owned preview reader",
+            role: "product-contributor",
+          });
+          const stranger = await seedUser(database.client, { name: "Owned preview reader" });
 
           if (state !== "unconfigured") {
             const now = new Date().toISOString();

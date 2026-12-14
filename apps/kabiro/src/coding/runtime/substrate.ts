@@ -1,29 +1,7 @@
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notInArray,
-  or,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, sql as expression, isNull, notInArray } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
-import {
-  agentTurn,
-  change,
-  developmentWorkspace,
-  installationSetting,
-  project,
-  projectRelease,
-  runtimeAttempt,
-  verification,
-} from "#db/schema";
+import { change, runtimeAttempt, verification } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   type NativeActor,
@@ -37,7 +15,6 @@ import { isResourceExhaustedError, resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import {
   bindStagingPromotionAttemptIn,
-  latestWorkspaceAttemptWhere,
   substrateIsolatedGrantIn,
   substrateRetainedSourceIn,
   substrateVerificationGrantIn,
@@ -85,25 +62,12 @@ export {
 type ExecSQL = SubstrateExecContext["database"]["client"];
 
 async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: ExecSQL) {
-  const [prior] = await drizzleTransaction(sql)
-    .select({
-      id: runtimeAttempt.id,
-      generation: runtimeAttempt.generation,
-      state: runtimeAttempt.state,
-      actorUID: runtimeAttempt.actorUid,
-    })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        ne(runtimeAttempt.state, "provisioning"),
-        or(
-          ctx.workspaceID ? eq(runtimeAttempt.workspaceId, ctx.workspaceID) : undefined,
-          eq(runtimeAttempt.id, ctx.attemptID),
-        ),
-      ),
-    )
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
+  const [prior] = await sql<
+    { id: string; generation: number; state: string; actorUID: string | null }[]
+  >`
+    SELECT id, generation::int AS generation, state, actor_uid AS "actorUID" FROM kabiro.runtime_attempt
+    WHERE state <> 'provisioning' AND (${ctx.workspaceID ? sql`workspace_id=${ctx.workspaceID} OR id=${ctx.attemptID}` : sql`id=${ctx.attemptID}`})
+    ORDER BY generation DESC LIMIT 1`;
   if (!prior) {
     if (ctx.workspaceID && ctx.config.generation !== 1)
       throw new Error("Native Workspace begins with generation one");
@@ -111,19 +75,11 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
   }
   const [retained] =
     ctx.workspaceID && prior.actorUID
-      ? await drizzleTransaction(sql)
-          .select({ workspaceID: developmentWorkspace.id })
-          .from(developmentWorkspace)
-          .innerJoin(
-            runtimeAttempt,
-            and(
-              eq(runtimeAttempt.id, ctx.attemptID),
-              eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-              eq(runtimeAttempt.generation, ctx.config.generation),
-              isNotNull(runtimeAttempt.provisionIntent),
-            ),
-          )
-          .where(eq(developmentWorkspace.id, ctx.workspaceID))
+      ? await sql<{ id: string }[]>`
+          SELECT w.id FROM kabiro.development_workspace w
+          JOIN kabiro.runtime_attempt a ON a.id=${ctx.attemptID} AND a.workspace_id=w.id
+            AND a.generation=${ctx.config.generation} AND a.provision_intent IS NOT NULL
+          WHERE w.id=${ctx.workspaceID}`
       : [];
   if (
     !retained ||
@@ -140,26 +96,14 @@ async function linkIsolatedOwnerIn(
   isolated: SubstrateIsolatedConfiguration,
   revision: string,
 ) {
-  const db = drizzleTransaction(tx);
   const pid = ctx.config.projectID;
   if (isolated.isolatedKind === "publication") {
-    const linked = await db
-      .update(projectRelease)
-      .set({
-        attempt: expression`${projectRelease.attempt} || jsonb_build_object('runtimeAttemptId', ${ctx.attemptID}::text, 'updatedAt', now()::text)`,
-      })
-      .where(
-        and(
-          isNotNull(projectRelease.attempt),
-          or(
-            eq(projectRelease.id, isolated.isolatedID),
-            expression`${projectRelease.attempt}->>'id' = ${isolated.isolatedID}`,
-          ),
-          expression`(${projectRelease.attempt}->>'runtimeAttemptId') IS NULL`,
-          expression`${projectRelease.attempt}->>'state' = 'running'`,
-        ),
-      )
-      .returning({ id: projectRelease.id });
+    const linked = await tx<{ id: string }[]>`
+      UPDATE kabiro.project_release
+      SET attempt = attempt || jsonb_build_object('runtimeAttemptId', ${ctx.attemptID}::text, 'updatedAt', now()::text)
+      WHERE attempt IS NOT NULL AND (id=${isolated.isolatedID} OR attempt->>'id'=${isolated.isolatedID})
+        AND (attempt->>'runtimeAttemptId') IS NULL AND attempt->>'state'='running'
+      RETURNING id`;
     if (linked.length !== 1) throw new Error("Publication execution owner changed before binding");
     await notifyInvalidation(tx, [
       { projectId: pid, scope: "system" },
@@ -177,38 +121,14 @@ async function linkIsolatedOwnerIn(
     await notifyChangeById(tx, changeId, { releases: true });
     return;
   }
-  const predecessor = alias(runtimeAttempt, "predecessor");
-  const linked = await db
-    .update(project)
-    .set({
-      stagingPreview: expression`jsonb_set(jsonb_set(${project.stagingPreview}, '{state}', '"attached"'::jsonb), '{runtimeAttemptId}', to_jsonb(${ctx.attemptID}::text))`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(project.id, pid),
-        isNotNull(project.stagingPreview),
-        expression`${project.stagingPreview}->>'revision' = ${revision}`,
-        or(
-          expression`(${project.stagingPreview}->>'runtimeAttemptId') IS NULL`,
-          exists(
-            db
-              .select({ id: predecessor.id })
-              .from(predecessor)
-              .where(
-                and(
-                  eq(
-                    predecessor.id,
-                    expression`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
-                  ),
-                  eq(predecessor.state, "stopped"),
-                ),
-              ),
-          ),
-        ),
-      ),
-    )
-    .returning({ projectID: project.id });
+  const linked = await tx<{ id: string }[]>`
+    UPDATE kabiro.project
+    SET staging_preview = jsonb_set(jsonb_set(staging_preview, '{state}', '"attached"'::jsonb), '{runtimeAttemptId}', to_jsonb(${ctx.attemptID}::text)),
+        updated_at = now()
+    WHERE id=${pid} AND staging_preview IS NOT NULL AND staging_preview->>'revision'=${revision}
+      AND ((staging_preview->>'runtimeAttemptId') IS NULL
+        OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt p WHERE p.id=(staging_preview->>'runtimeAttemptId')::uuid AND p.state='stopped'))
+    RETURNING id`;
   if (linked.length !== 1) throw new Error("Staging Preview changed before binding");
   await notifyInvalidation(tx, { projectId: pid, scope: "lifecycle" });
 }
@@ -219,7 +139,6 @@ async function createStartIntentIn(
   userID: string,
   sourceOnly = false,
 ) {
-  const db = drizzleTransaction(tx);
   const projectId = ctx.config.projectID;
   if (ctx.verificationID) {
     const grant = await substrateVerificationGrantIn(
@@ -236,7 +155,7 @@ async function createStartIntentIn(
       revision: grant.revision,
       userID,
     });
-    const [bound] = await db
+    const [bound] = await drizzleTransaction(tx)
       .update(verification)
       .set({
         runtimeAttemptId: ctx.attemptID,
@@ -276,17 +195,9 @@ async function createStartIntentIn(
     sourceOnly,
   );
   const revision = await substrateWorkspaceRevisionIn(tx, ctx.workspaceID);
-  const [provision] = await db
-    .select({ revision: expression<string>`${runtimeAttempt.provisionIntent}->>'revision'` })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, ctx.attemptID),
-        eq(runtimeAttempt.workspaceId, ctx.workspaceID),
-        eq(runtimeAttempt.generation, ctx.config.generation),
-        isNotNull(runtimeAttempt.provisionIntent),
-      ),
-    );
+  const [provision] = await tx<{ revision: string }[]>`
+    SELECT provision_intent->>'revision' AS revision FROM kabiro.runtime_attempt
+    WHERE id=${ctx.attemptID} AND workspace_id=${ctx.workspaceID} AND generation=${ctx.config.generation} AND provision_intent IS NOT NULL`;
   if (provision && provision.revision !== revision)
     throw new CommandError(
       "conflict",
@@ -319,10 +230,8 @@ async function recordCapacityWaitOnExhausted(ctx: SubstrateExecContext, sql: Exe
       )
     )
       return true;
-    const [hold] = await drizzleTransaction(sql)
-      .select({ reason: expression<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'` })
-      .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, ctx.attemptID), eq(runtimeAttempt.state, "starting")));
+    const [hold] = await sql<{ reason: string | null }[]>`
+      SELECT meta->>'computeWaitReason' AS reason FROM kabiro.runtime_attempt WHERE id=${ctx.attemptID} AND state='starting'`;
     return hold?.reason === "compute-capacity";
   } catch {
     return false;
@@ -342,13 +251,17 @@ async function dispatchResumeRPC(ctx: SubstrateExecContext, sql: ExecSQL, userID
       ctx.hub,
     );
   } catch (cause) {
-    if (canWait && userID && isResourceExhaustedError(cause)) {
-      if ((await recordCapacityWaitOnExhausted(ctx, sql)) && ctx.workspaceID)
-        throw new CommandError(
-          "unavailable",
-          "Waiting for available compute capacity — will start automatically when a slot frees up.",
-        );
-    }
+    if (
+      canWait &&
+      userID &&
+      isResourceExhaustedError(cause) &&
+      (await recordCapacityWaitOnExhausted(ctx, sql)) &&
+      ctx.workspaceID
+    )
+      throw new CommandError(
+        "unavailable",
+        "Waiting for available compute capacity — will start automatically when a slot frees up.",
+      );
     if (ctx.isolated?.isolatedKind === "staging" && isResourceExhaustedError(cause)) {
       await updateAttemptIn(
         sql,
@@ -368,7 +281,7 @@ async function dispatchResumeRPC(ctx: SubstrateExecContext, sql: ExecSQL, userID
       if (parsed?.success && parsed.data.status.state === "ACTOR_STATE_CRASHED")
         await recordCrashedAttemptIn(ctx, sql, await observe(ctx, sql, await binding(ctx, sql)));
     } catch {
-      // Preserve the original ResumeActor error if re-observation fails.
+      /* Preserve the original ResumeActor error if re-observation fails. */
     }
     throw cause;
   }
@@ -444,10 +357,8 @@ function startExecution(ctx: SubstrateExecContext, userID: string, sourceOnly = 
           ctx.workspaceID)
     )
       throw new CommandError("forbidden", "Native owned Workspace identity differs");
-    const [existing] = await drizzleTransaction(sql)
-      .select({ attemptID: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
+    const [existing] = await sql<{ id: string }[]>`
+      SELECT id FROM kabiro.runtime_attempt WHERE id=${ctx.attemptID} AND atespace IS NOT NULL`;
     if (!existing) {
       await assertWorkspaceSuccessorEligible(ctx, sql);
       await sql.begin(async (tx) => {
@@ -526,60 +437,20 @@ async function stoppedWorkRetainedIn(
   sql: DatabaseTransaction,
   stopID: string,
 ) {
-  const db = drizzleTransaction(sql);
-  const [retained] = await db
-    .select({ id: runtimeAttempt.id, state: runtimeAttempt.state, readyAt: runtimeAttempt.readyAt })
-    .from(runtimeAttempt)
-    .innerJoin(
-      developmentWorkspace,
-      and(
-        eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
-        eq(developmentWorkspace.projectId, runtimeAttempt.projectId),
-        eq(developmentWorkspace.changeId, runtimeAttempt.changeId),
-        eq(developmentWorkspace.kind, "ticket"),
-      ),
-    )
-    .innerJoin(
-      change,
-      and(
-        eq(change.id, runtimeAttempt.changeId),
-        eq(change.runtimeAttemptId, runtimeAttempt.id),
-        eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
-      ),
-    )
-    .innerJoin(
-      agentTurn,
-      and(
-        eq(agentTurn.id, expression`(${change.meta}->>'sessionStopTurnId')::uuid`),
-        eq(agentTurn.changeId, change.id),
-        eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id),
-        eq(agentTurn.codingSessionId, change.opencodeSessionId),
-        isNotNull(agentTurn.codingPromptId),
-      ),
-    )
-    .where(
-      and(
-        eq(runtimeAttempt.id, ctx.attemptID),
-        inArray(runtimeAttempt.state, ["paused", "ready"]),
-        exists(
-          db
-            .select({ key: installationSetting.key })
-            .from(installationSetting)
-            .where(
-              and(
-                eq(installationSetting.key, "maintenance"),
-                eq(installationSetting.state, "enabled"),
-              ),
-            ),
-        ),
-        eq(change.sessionState, "stopped"),
-        eq(change.sessionStopPending, true),
-        expression`(${change.meta}->>'sessionStopId')::uuid = ${stopID}::uuid`,
-        expression`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
-        inArray(agentTurn.state, ["failed", "stopped", "completed"]),
-        latestWorkspaceAttemptWhere(runtimeAttempt, developmentWorkspace.id),
-      ),
-    );
+  const [retained] = await sql<{ state: string; readyAt: Date | null }[]>`
+    SELECT a.state, a.ready_at AS "readyAt"
+    FROM kabiro.runtime_attempt a
+    JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id AND w.change_id=a.change_id AND w.kind='ticket'
+    JOIN kabiro.change c ON c.id=a.change_id AND c.runtime_attempt_id=a.id AND c.session_runtime_attempt_id=a.id
+    JOIN kabiro.agent_turn t ON t.id=(c.meta->>'sessionStopTurnId')::uuid AND t.change_id=c.id
+      AND t.coding_runtime_attempt_id=a.id AND t.coding_session_id=c.opencode_session_id AND t.coding_prompt_id IS NOT NULL
+    WHERE a.id=${ctx.attemptID} AND a.state IN ('paused','ready')
+      AND EXISTS(SELECT 1 FROM kabiro.installation_setting WHERE key='maintenance' AND state='enabled')
+      AND c.session_state='stopped' AND c.session_stop_pending
+      AND (c.meta->>'sessionStopId')::uuid=${stopID}::uuid
+      AND (c.meta->>'sessionNativeSessionConfirmedAt') IS NOT NULL
+      AND t.state IN ('failed','stopped','completed')
+      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation AND n.state<>'provisioning')`;
   if (!retained) return false;
   const saved = await binding(ctx, sql);
   if (isRetiredBinding(saved) || !saved.actorUID) return false;
@@ -589,22 +460,50 @@ async function stoppedWorkRetainedIn(
     : Boolean(saved.checkpoint) && actor.status.state === "ACTOR_STATE_SUSPENDED";
 }
 
+async function authorizeLiveAttempt(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  retainedSourceParent: boolean,
+  requireGeneration: boolean,
+) {
+  const [attempt] = await sql<{ userID: string; sourceOnlyStart: boolean }[]>`
+    SELECT a.created_by AS "userID", COALESCE((a.meta->>'sourceOnlyStart')::boolean, false) AS "sourceOnlyStart"
+    FROM kabiro.runtime_attempt a
+    WHERE a.id=${ctx.attemptID}
+      AND (${!requireGeneration} OR (a.generation=${ctx.config.generation} AND NOT EXISTS(
+        SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation AND n.state<>'provisioning')))
+      AND (a.state IN ('starting','ready') OR (${retainedSourceParent} AND a.state IN ('failed','pausing') AND (${requireGeneration} OR EXISTS(
+        SELECT 1 FROM kabiro.development_workspace w WHERE w.id=a.workspace_id AND w.kind='personal'
+          AND ((a.ready_at IS NULL AND a.failure IS NOT NULL) OR (a.state='pausing' AND a.ready_at IS NOT NULL))))))`;
+  if (!attempt) return false;
+  const workspaceID = ctx.workspaceID;
+  if (
+    requireGeneration &&
+    retainedSourceParent &&
+    workspaceID &&
+    (await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID)))
+  )
+    return true;
+  await authorizeWithPrincipalFallback(
+    ctx,
+    sql,
+    retainedSourceParent,
+    attempt.sourceOnlyStart ? attempt.userID : null,
+  );
+  return true;
+}
+
 function recoverExecution(ctx: SubstrateExecContext) {
   return locked(ctx, async (sql) => {
-    const db = drizzleTransaction(sql);
-    const [present] = await db
-      .select({ attemptID: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
+    const [present] = await sql<{ id: string }[]>`
+      SELECT id FROM kabiro.runtime_attempt WHERE id=${ctx.attemptID} AND atespace IS NOT NULL`;
     if (!present) return;
     const saved = await binding(ctx, sql);
     if (saved.stopping) return stopIn(ctx, sql);
     if (saved.deleted || !saved.actorUID) return;
     const actor = await observe(ctx, sql, saved);
-    if (actor.status.state === "ACTOR_STATE_CRASHED") {
-      await recordCrashedAttemptIn(ctx, sql, actor);
-      return;
-    }
+    if (actor.status.state === "ACTOR_STATE_CRASHED")
+      return recordCrashedAttemptIn(ctx, sql, actor);
     const workspaceID = ctx.workspaceID;
     if (
       workspaceID &&
@@ -615,60 +514,27 @@ function recoverExecution(ctx: SubstrateExecContext) {
       return;
     }
     if (actor.status.state === "ACTOR_STATE_RESUMING") {
-      const principal = await resolveExecutionPrincipal(ctx, sql, Boolean(ctx.workspaceID));
-      await resumeActorIn(ctx, sql, saved, actor, principal);
+      await resumeActorIn(
+        ctx,
+        sql,
+        saved,
+        actor,
+        await resolveExecutionPrincipal(ctx, sql, Boolean(ctx.workspaceID)),
+      );
       return;
     }
     if (["ACTOR_STATE_SUSPENDING", "ACTOR_STATE_SUSPENDED"].includes(actor.status.state)) {
-      const [pausing] = await db
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(and(eq(runtimeAttempt.id, ctx.attemptID), eq(runtimeAttempt.state, "pausing")));
+      const [pausing] = await sql<
+        { id: string }[]
+      >`SELECT id FROM kabiro.runtime_attempt WHERE id=${ctx.attemptID} AND state='pausing'`;
       if (pausing) await suspendIn(ctx, sql);
       return;
     }
-    if (actor.status.state !== "ACTOR_STATE_RUNNING") return;
-    const [attempt] = await db
-      .select({
-        userID: runtimeAttempt.createdBy,
-        sourceOnlyStart: expression<boolean>`COALESCE((${runtimeAttempt.meta}->>'sourceOnlyStart')::boolean, false)`,
-      })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, ctx.attemptID),
-          or(
-            inArray(runtimeAttempt.state, ["starting", "ready"]),
-            and(
-              expression`${Boolean(ctx.workspaceID)}`,
-              inArray(runtimeAttempt.state, ["failed", "pausing"]),
-              exists(
-                db
-                  .select({ workspaceID: developmentWorkspace.id })
-                  .from(developmentWorkspace)
-                  .where(
-                    and(
-                      eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
-                      eq(developmentWorkspace.kind, "personal"),
-                      or(
-                        and(isNull(runtimeAttempt.readyAt), isNotNull(runtimeAttempt.failure)),
-                        and(eq(runtimeAttempt.state, "pausing"), isNotNull(runtimeAttempt.readyAt)),
-                      ),
-                    ),
-                  ),
-              ),
-            ),
-          ),
-        ),
-      );
-    if (!attempt) return;
-    await authorizeWithPrincipalFallback(
-      ctx,
-      sql,
-      Boolean(ctx.workspaceID),
-      attempt.sourceOnlyStart ? attempt.userID : null,
-    );
-    allow(ctx, actor.metadata.uid);
+    if (
+      actor.status.state === "ACTOR_STATE_RUNNING" &&
+      (await authorizeLiveAttempt(ctx, sql, Boolean(ctx.workspaceID), false))
+    )
+      allow(ctx, actor.metadata.uid);
   });
 }
 
@@ -691,41 +557,7 @@ function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) 
     const retainedSourceParent = Boolean(
       ctx.workspaceID && request.headers.get("x-kabiro-connector-role") === "parent",
     );
-    const [attempt] = await drizzleTransaction(sql)
-      .select({
-        userID: runtimeAttempt.createdBy,
-        sourceOnlyStart: expression<boolean>`COALESCE((${runtimeAttempt.meta}->>'sourceOnlyStart')::boolean, false)`,
-      })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, ctx.attemptID),
-          eq(runtimeAttempt.generation, ctx.config.generation),
-          or(
-            inArray(runtimeAttempt.state, ["starting", "ready"]),
-            and(
-              expression`${retainedSourceParent}`,
-              inArray(runtimeAttempt.state, ["failed", "pausing"]),
-            ),
-          ),
-          latestWorkspaceAttemptWhere(),
-        ),
-      );
-    if (!attempt) return false;
-    const workspaceID = ctx.workspaceID;
-    if (
-      retainedSourceParent &&
-      workspaceID &&
-      (await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID)))
-    )
-      return true;
-    await authorizeWithPrincipalFallback(
-      ctx,
-      sql,
-      retainedSourceParent,
-      attempt.sourceOnlyStart ? attempt.userID : null,
-    );
-    return true;
+    return authorizeLiveAttempt(ctx, sql, retainedSourceParent, true);
   };
   return trackNativeOperation(authorize()).catch(() => false);
 }

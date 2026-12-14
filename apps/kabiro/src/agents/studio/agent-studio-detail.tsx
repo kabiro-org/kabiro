@@ -3,17 +3,20 @@ import type { StudioFocus } from "#domain/conversation";
 import {
   isAgentSyncedWithRepo,
   type ProjectAgentEvalView,
-  type ProjectAgentRunView,
+  type ProjectAgentsStudioSnapshot,
   type ProjectAgentView,
   type RepoAgentSummary,
-  type RepoProcessorSummary,
-  type RepoScorerSummary,
-  type RepoToolSummary,
-  type RepoWorkflowSummary,
   slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+} from "../../app/ui/dialog";
 import { Icon } from "../../app/ui/icon";
 import {
   HEADER_SWITCHER_TRIGGER_CLASS,
@@ -26,15 +29,8 @@ import {
   MenuTrigger,
 } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
-import {
-  type StudioWindowChrome,
-  WINDOW_HEADER_TAB_CLASS,
-  WINDOW_HEADER_TAB_INDICATOR_CLASS,
-  WindowChromeBar,
-  WindowControlCluster,
-} from "../../app/ui/workspace-chrome";
+import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import { AgentCoreSection, AgentRepoInventorySection } from "./agent-detail-capabilities";
-import { AgentIntegrateDialog } from "./agent-detail-dialogs";
 import { buildIntegratePrompt } from "./agent-detail-helpers";
 import {
   AgentDetailContext,
@@ -47,6 +43,7 @@ import {
 import { AgentOrb } from "./agent-orb";
 import { AgentSessionAction } from "./agent-session-action";
 import { AgentStudioChatPane, AgentStudioEvalsPane } from "./agent-studio-evals-pane";
+import { StudioChromeHeader, StudioErrorBanner, StudioTabNav } from "./agents-workspace-catalog";
 
 export interface UnifiedAgentOption {
   key: string;
@@ -60,24 +57,11 @@ export interface AgentStudioDetailProps {
   active?: boolean | undefined;
   agent: ProjectAgentView | undefined;
   repoAgent: RepoAgentSummary | undefined;
+  snapshot: ProjectAgentsStudioSnapshot;
   switcherOptions: readonly UnifiedAgentOption[];
   activeOptionKey: string;
   onSelectOption: (key: string) => void;
   onEnsureMaterialized: () => Promise<ProjectAgentView>;
-  evals: readonly ProjectAgentEvalView[];
-  runs: readonly ProjectAgentRunView[];
-  mastraRoots: readonly string[];
-  repoTargetFolders: readonly string[];
-  repoTools: readonly RepoToolSummary[];
-  repoWorkflows: readonly RepoWorkflowSummary[];
-  repoProcessors: readonly RepoProcessorSummary[];
-  repoScorers: readonly RepoScorerSummary[];
-  installedMastraPackages: readonly string[];
-  configuredEnvKeys: readonly string[];
-  workspaceAwake: boolean;
-  defaultModelId: string | null;
-  availableModels: readonly string[];
-  canPublishToRepo: boolean;
   replayPrompt?: { id: string; text: string } | undefined;
   orchestratorOpen?: boolean | undefined;
   codingChatOpen?: boolean | undefined;
@@ -103,13 +87,11 @@ export interface AgentStudioDetailProps {
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
 }
 
-type DetailTab = "configure" | "chat" | "evals";
-
-function mapRepoPreviewEvals(
+const mapRepoPreviewEvals = (
   projectID: string,
   repoAgent: RepoAgentSummary | undefined,
-): ProjectAgentEvalView[] {
-  return (repoAgent?.evals ?? []).map((e, idx) => ({
+): ProjectAgentEvalView[] =>
+  (repoAgent?.evals ?? []).map((e, idx) => ({
     id: `repo-eval-${idx}`,
     projectId: projectID,
     agentId: "",
@@ -125,37 +107,25 @@ function mapRepoPreviewEvals(
     createdAt: "",
     updatedAt: "",
   }));
-}
 
 function AgentDetailHeader() {
   const ctx = useAgentDetailContext();
   const dp = () => ctx.detail;
+  const snap = () => dp().snapshot;
   const draft = () => ctx.draft;
-  const hasMastraInRepo = () => dp().mastraRoots.length > 0;
   const evalCount = () => ctx.agentEvals().length;
   const evalPassedCount = () => ctx.agentEvals().filter((e) => e.lastStatus === "pass").length;
 
-  const tabs = (): ReadonlyArray<{
-    id: DetailTab;
-    label: () => string;
-    count?: () => number;
-  }> => [
-    { id: "configure", label: () => t("desktop.agentsTabConfigure") },
-    { id: "chat", label: () => t("desktop.agentsTabChat") },
-    { id: "evals", label: () => t("common.tests"), count: evalCount },
-  ];
-
   return (
     <>
-      <WindowChromeBar
+      <StudioChromeHeader
         class={
           dp().orchestratorOpen
             ? undefined
             : "lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
         }
-        draggable={dp().windowChrome?.draggable}
-        onDragStart={dp().windowChrome?.onDragStart}
-        onContextMenu={dp().windowChrome?.onContextMenu}
+        windowChrome={dp().windowChrome}
+        hasActions
         start={
           <>
             <Button
@@ -243,56 +213,37 @@ function AgentDetailHeader() {
               }`}
             >
               <span
-                class={`size-1.5 rounded-full ${
-                  ctx.isPublished() ? "bg-[var(--color-success)]" : "bg-ink-faint"
-                }`}
+                class={`size-1.5 rounded-full ${ctx.isPublished() ? "bg-[var(--color-success)]" : "bg-ink-faint"}`}
               />
               <span>{ctx.isPublished() ? t("desktop.agentsStatusLive") : t("common.draft")}</span>
             </span>
             <Show when={draft().state.saveState !== "idle"}>
               <span class="hidden flex-none text-[11px] text-ink-faint sm:inline">
-                {draft().state.saveState === "saving"
-                  ? t("desktop.agentsSaving")
-                  : t("desktop.agentsSaved")}
+                {t(
+                  draft().state.saveState === "saving"
+                    ? "desktop.agentsSaving"
+                    : "desktop.agentsSaved",
+                )}
               </span>
             </Show>
           </>
         }
         center={
-          <nav
-            aria-label={t("desktop.agentsTabConfigure")}
-            class={`flex h-[42px] min-w-0 flex-none items-stretch ${
-              dp().orchestratorOpen ? "gap-3.5" : "gap-5"
-            }`}
-          >
-            <For each={tabs()}>
-              {(tab) => {
-                const active = () => ctx.wb.workbenchTab() === tab.id;
-                return (
-                  <button
-                    type="button"
-                    aria-current={active() ? "page" : undefined}
-                    class={WINDOW_HEADER_TAB_CLASS}
-                    onClick={() => ctx.wb.setWorkbenchTab(tab.id)}
-                  >
-                    <span>{tab.label()}</span>
-                    <Show when={tab.count !== undefined && tab.count() > 0}>
-                      <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                        {tab.count?.()}
-                      </span>
-                    </Show>
-                    <Show when={active()}>
-                      <span class={WINDOW_HEADER_TAB_INDICATOR_CLASS} />
-                    </Show>
-                  </button>
-                );
-              }}
-            </For>
-          </nav>
+          <StudioTabNav
+            ariaLabel={t("desktop.agentsTabConfigure")}
+            class={`flex h-[42px] min-w-0 flex-none items-stretch ${dp().orchestratorOpen ? "gap-3.5" : "gap-5"}`}
+            active={ctx.wb.workbenchTab()}
+            onSelect={ctx.wb.setWorkbenchTab}
+            tabs={[
+              { id: "configure", label: () => t("desktop.agentsTabConfigure") },
+              { id: "chat", label: () => t("desktop.agentsTabChat") },
+              { id: "evals", label: () => t("common.tests"), count: evalCount },
+            ]}
+          />
         }
         actions={
           <>
-            <Show when={dp().canPublishToRepo && ctx.hasRepoDrift() && Boolean(dp().agent)}>
+            <Show when={snap().canPublishToRepo && ctx.hasRepoDrift() && Boolean(dp().agent)}>
               <Button
                 type="button"
                 variant="ghost"
@@ -312,8 +263,8 @@ function AgentDetailHeader() {
               chatOpen={dp().codingChatOpen}
               personalWorkspaceID={dp().personalWorkspaceID}
               agentName={draft().state.name}
-              hasMastraInRepo={hasMastraInRepo()}
-              canPublishToRepo={dp().canPublishToRepo}
+              hasMastraInRepo={snap().mastraRoots.length > 0}
+              canPublishToRepo={snap().canPublishToRepo}
               hasDraftChanges={!ctx.isPublished() || ctx.hasRepoDrift()}
               publishing={ctx.repoActions.publishing()}
               evalSummary={
@@ -338,9 +289,7 @@ function AgentDetailHeader() {
                     <MenuItem
                       value="open-pr"
                       class="text-river-deep"
-                      onSelect={() => {
-                        window.open(url(), "_blank", "noopener,noreferrer");
-                      }}
+                      onSelect={() => window.open(url(), "_blank", "noopener,noreferrer")}
                     >
                       <Icon name="external" />
                       <span>{t("desktop.agentsOpenPr")}</span>
@@ -361,12 +310,12 @@ function AgentDetailHeader() {
                 </Show>
                 <MenuItem
                   value="continue-orchestrator"
-                  onSelect={() => {
+                  onSelect={() =>
                     dp().onIntegrateWithAI({
                       title: `${draft().state.name || "Agent"}`,
-                      prompt: `Help me evolve agent "${draft().state.name}" (slug: \`${dp().agent?.slug ?? slugifyAgentName(draft().state.name)}\`) in \`${dp().repoAgent?.mastraRoot || dp().mastraRoots[0] || "src/mastra"}\`. Ask what code, tools, or workflow behavior I want to add.`,
-                    });
-                  }}
+                      prompt: `Help me evolve agent "${draft().state.name}" (slug: \`${dp().agent?.slug ?? slugifyAgentName(draft().state.name)}\`) in \`${dp().repoAgent?.mastraRoot || snap().mastraRoots[0] || "src/mastra"}\`. Ask what code, tools, or workflow behavior I want to add.`,
+                    })
+                  }
                 >
                   <Icon name="agent" />
                   <span>{t("desktop.agentsContinueWithOrchestrator")}</span>
@@ -377,7 +326,7 @@ function AgentDetailHeader() {
                     <span>{t("desktop.agentsOpenInSystem")}</span>
                   </MenuItem>
                 </Show>
-                <Show when={dp().canPublishToRepo && Boolean(dp().agent)}>
+                <Show when={snap().canPublishToRepo && Boolean(dp().agent)}>
                   <MenuSeparator />
                   <MenuItem
                     value="delete-agent"
@@ -394,26 +343,9 @@ function AgentDetailHeader() {
             </Menu>
           </>
         }
-        windowControls={
-          <WindowControlCluster
-            hasActions
-            onSwap={dp().windowChrome?.onSwap}
-            onClose={dp().windowChrome?.onClose}
-            closeLabel={dp().windowChrome?.closeLabel}
-          />
-        }
       />
 
-      <Show when={draft().state.error}>
-        {(msg) => (
-          <div
-            class="border-b border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-5 py-2 text-xs text-ink"
-            role="alert"
-          >
-            {msg()}
-          </div>
-        )}
-      </Show>
+      <StudioErrorBanner message={draft().state.error} />
       <Show when={draft().state.lastBranch && !draft().state.error}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] px-5 py-1.5 text-xs text-ink">
           <span>
@@ -445,13 +377,13 @@ function PlaygroundSandboxBar() {
   const wb = () => ctx.wb;
   const agentName = () => ctx.draft.state.name || t("desktop.agentsUntitled");
   const workspaceBadge = () =>
-    ctx.detail.workspaceAwake && ctx.detail.repoAgent
+    ctx.detail.snapshot.workspaceAwake && ctx.detail.repoAgent
       ? {
           pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
           dot: "bg-[var(--color-success)]",
           label: t("desktop.agentsPlaygroundLiveBadge"),
         }
-      : !ctx.detail.workspaceAwake && ctx.detail.repoAgent
+      : !ctx.detail.snapshot.workspaceAwake && ctx.detail.repoAgent
         ? {
             pill: "border-line-subtle bg-card text-ink-muted",
             dot: "bg-ink-faint",
@@ -490,9 +422,7 @@ function PlaygroundSandboxBar() {
             class="inline-flex flex-none items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-muted data-[active=true]:border-line-accent data-[active=true]:bg-accent/70 data-[active=true]:text-river-deep"
           >
             <span
-              class={`size-1.5 rounded-full ${
-                wb().liveVoiceSession() ? "animate-pulse bg-river-deep" : "bg-ink-faint"
-              }`}
+              class={`size-1.5 rounded-full ${wb().liveVoiceSession() ? "animate-pulse bg-river-deep" : "bg-ink-faint"}`}
               aria-hidden="true"
             />
             <span>{t("desktop.agentsVoiceDirectRealtimeLabel")}</span>
@@ -520,9 +450,11 @@ function PlaygroundSandboxBar() {
           >
             <Icon name="mic" />
             <span>
-              {wb().speakReplies()
-                ? t("desktop.agentsVoiceSpeakStop")
-                : t("desktop.agentsVoiceSpeakReplies")}
+              {t(
+                wb().speakReplies()
+                  ? "desktop.agentsVoiceSpeakStop"
+                  : "desktop.agentsVoiceSpeakReplies",
+              )}
             </span>
           </button>
           <Show when={wb().voicePlaybackSource() !== "idle"}>
@@ -572,23 +504,23 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const knowledgeDocs = () => props.agent?.knowledgeDocs ?? props.repoAgent?.knowledgeDocs ?? [];
   const agentEvals = createMemo(() =>
     props.agent?.id
-      ? props.evals.filter((e) => e.agentId === props.agent?.id)
+      ? props.snapshot.evals.filter((e) => e.agentId === props.agent?.id)
       : mapRepoPreviewEvals(props.projectID, props.repoAgent),
   );
-  const isPublished = createMemo(() => {
-    const repo = props.repoAgent;
-    if (!repo) return false;
-    return isAgentSyncedWithRepo(
-      {
-        description: draft.state.description,
-        instructions: draft.state.instructions,
-        skills: draft.skills(),
-        knowledgeDocs: knowledgeDocs(),
-        capabilities: draft.capabilities(),
-      },
-      repo,
-    );
-  });
+  const isPublished = createMemo(() =>
+    props.repoAgent
+      ? isAgentSyncedWithRepo(
+          {
+            description: draft.state.description,
+            instructions: draft.state.instructions,
+            skills: draft.skills(),
+            knowledgeDocs: knowledgeDocs(),
+            capabilities: draft.capabilities(),
+          },
+          props.repoAgent,
+        )
+      : false,
+  );
   const hasRepoDrift = createMemo(() => Boolean(props.agent && props.repoAgent && !isPublished()));
 
   const repoActions = useAgentRepoActions(props, draft);
@@ -596,42 +528,31 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const [integrateOpen, setIntegrateOpen] = createSignal(false);
   const [integrateMode, setIntegrateMode] = createSignal<"auto" | "folder">("auto");
   const [integrateFolder, setIntegrateFolder] = createSignal(
-    untrack(() => props.repoTargetFolders[0] ?? ""),
+    untrack(() => props.snapshot.repoTargetFolders[0] ?? ""),
   );
 
   const agentSlug = createMemo(() => props.agent?.slug ?? slugifyAgentName(draft.state.name));
   const activeModelLabel = createMemo(
-    () => draft.state.modelId || props.defaultModelId || t("common.projectDefault"),
+    () => draft.state.modelId || props.snapshot.defaultModelId || t("common.projectDefault"),
   );
   const activeMastraRoot = () =>
     props.repoAgent?.mastraRoot ||
     draft.state.selectedMastraRoot ||
-    props.mastraRoots[0] ||
+    props.snapshot.mastraRoots[0] ||
     "src/mastra";
 
   const modelMismatch = createMemo(() => {
     const selected = (draft.state.modelId || "").trim();
-    if (!selected || props.availableModels.length === 0) return undefined;
-    const normalized = selected.includes("/")
-      ? selected.slice(selected.indexOf("/") + 1)
-      : selected;
-    const matched = props.availableModels.some((candidate) => {
+    const available = props.snapshot.availableModels;
+    if (!selected || available.length === 0) return undefined;
+    const bare = (id: string) => (id.includes("/") ? id.slice(id.indexOf("/") + 1) : id);
+    const normalized = bare(selected);
+    const matched = available.some((candidate) => {
       const c = candidate.trim();
-      const cBare = c.includes("/") ? c.slice(c.indexOf("/") + 1) : c;
-      return c === selected || c === normalized || cBare === normalized;
+      return c === selected || c === normalized || bare(c) === normalized;
     });
     return matched ? undefined : selected;
   });
-
-  function handoffGenerateEvals() {
-    const name = draft.state.name || t("desktop.agentsUntitled");
-    const slug = agentSlug();
-    const root = activeMastraRoot();
-    props.onIntegrateWithAI({
-      title: `Generate evals: ${name}`,
-      prompt: `Generate regression eval test cases for **${name}** (\`${root}/agents/${slug}/evals.json\`). Cover core happy paths, grounding from attached knowledge/tools, boundary or escalation rules, and refusal cases. Match the language of \`instructions.md\` and avoid duplicating existing eval names.`,
-    });
-  }
 
   const detailContext: AgentDetailContextValue = {
     detail: props,
@@ -645,7 +566,13 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     activeModelLabel,
     modelMismatch,
     onOpenIntegrate: () => setIntegrateOpen(true),
-    onGenerateEvals: handoffGenerateEvals,
+    onGenerateEvals() {
+      const name = draft.state.name || t("desktop.agentsUntitled");
+      props.onIntegrateWithAI({
+        title: `Generate evals: ${name}`,
+        prompt: `Generate regression eval test cases for **${name}** (\`${activeMastraRoot()}/agents/${agentSlug()}/evals.json\`). Cover core happy paths, grounding from attached knowledge/tools, boundary or escalation rules, and refusal cases. Match the language of \`instructions.md\` and avoid duplicating existing eval names.`,
+      });
+    },
   };
 
   return (
@@ -709,32 +636,93 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
           </Switch>
         </section>
 
-        <AgentIntegrateDialog
-          open={integrateOpen()}
-          onOpenChange={setIntegrateOpen}
-          integrateMode={integrateMode()}
-          onModeChange={setIntegrateMode}
-          integrateFolder={integrateFolder()}
-          onFolderChange={setIntegrateFolder}
-          repoTargetFolders={props.repoTargetFolders}
-          onSubmit={() => {
-            setIntegrateOpen(false);
-            props.onIntegrateWithAI(
-              buildIntegratePrompt({
-                name: draft.state.name,
-                description: draft.state.description,
-                instructions: draft.state.instructions,
-                modelId: draft.state.modelId,
-                defaultModelId: props.defaultModelId,
-                integrateMode: integrateMode(),
-                integrateFolder: integrateFolder(),
-                skills: draft.skills(),
-                knowledgeDocs: knowledgeDocs(),
-                evals: agentEvals(),
-              }),
-            );
-          }}
-        />
+        <Dialog open={integrateOpen()} onOpenChange={setIntegrateOpen}>
+          <DialogBackdrop />
+          <DialogContent class="max-w-md">
+            <div class="flex items-center justify-between gap-3">
+              <DialogTitle>{t("desktop.agentsIntegrateTitle")}</DialogTitle>
+              <DialogClose class="quiet-button size-7 p-0">
+                <Icon name="close" />
+              </DialogClose>
+            </div>
+            <p class="m-0 mt-2 text-xs leading-relaxed text-ink-muted">
+              {t("desktop.agentsIntegrateBody")}
+            </p>
+            <div class="mt-4 grid gap-2.5">
+              <button
+                type="button"
+                class={`grid cursor-pointer gap-0.5 rounded-lg border p-3 text-left transition-colors ${
+                  integrateMode() === "auto"
+                    ? "border-line-accent bg-accent/50"
+                    : "border-line-subtle bg-card hover:border-line-accent"
+                }`}
+                onClick={() => setIntegrateMode("auto")}
+              >
+                <span class="text-xs font-semibold text-ink">
+                  {t("desktop.agentsIntegrateAutoLabel")}
+                </span>
+                <span class="text-xs text-ink-muted">{t("desktop.agentsIntegrateAutoDesc")}</span>
+              </button>
+              <div
+                class={`grid gap-2 rounded-lg border p-3 transition-colors ${
+                  integrateMode() === "folder"
+                    ? "border-line-accent bg-accent/50"
+                    : "border-line-subtle bg-card"
+                }`}
+              >
+                <button
+                  type="button"
+                  class="cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-semibold text-ink"
+                  onClick={() => setIntegrateMode("folder")}
+                >
+                  {t("desktop.agentsIntegrateFolderLabel")}
+                </button>
+                <Show when={integrateMode() === "folder"}>
+                  <ChoiceSelect
+                    aria-label={t("desktop.agentsIntegrateFolderLabel")}
+                    class="w-full font-mono text-xs"
+                    value={integrateFolder()}
+                    options={[
+                      { value: "", label: t("desktop.agentsIntegrateFolderRoot") },
+                      ...props.snapshot.repoTargetFolders.map((folder) => ({
+                        value: folder,
+                        label: folder,
+                      })),
+                    ]}
+                    onChange={setIntegrateFolder}
+                  />
+                </Show>
+              </div>
+            </div>
+            <div class="mt-5 flex justify-end gap-2">
+              <DialogClose class="quiet-button h-8 px-3 text-xs">{t("common.cancel")}</DialogClose>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setIntegrateOpen(false);
+                  props.onIntegrateWithAI(
+                    buildIntegratePrompt({
+                      name: draft.state.name,
+                      description: draft.state.description,
+                      instructions: draft.state.instructions,
+                      modelId: draft.state.modelId,
+                      defaultModelId: props.snapshot.defaultModelId,
+                      integrateMode: integrateMode(),
+                      integrateFolder: integrateFolder(),
+                      skills: draft.skills(),
+                      knowledgeDocs: knowledgeDocs(),
+                      evals: agentEvals(),
+                    }),
+                  );
+                }}
+              >
+                <Icon name="agent" />
+                <span>{t("desktop.agentsIntegrateSubmit")}</span>
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
       </div>
     </AgentDetailContext>
   );

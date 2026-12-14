@@ -12,14 +12,13 @@ export const removeRuntimeRepository = (attemptID: string) =>
   rm(runtimeSourcePath(attemptID), { recursive: true, force: true });
 export const runtimeSourceCapability = (attemptID: string) =>
   createHmac("sha256", kabiroSigningSecret()).update(`runtime-source:${attemptID}`).digest("hex");
-
-export function validRuntimeSourceCapability(attemptID: string, candidate: string) {
+export const validRuntimeSourceCapability = (attemptID: string, candidate: string) => {
   const expected = runtimeSourceCapability(attemptID);
   return (
     candidate.length === expected.length &&
     timingSafeEqual(Buffer.from(candidate), Buffer.from(expected))
   );
-}
+};
 
 export type RuntimeForgeConfig = {
   apiURL: string;
@@ -63,11 +62,11 @@ export async function resolveRepositoryRevision(
   forgeConfig?: RuntimeForgeConfig,
 ) {
   if (!repositoryURL.startsWith("file://")) {
-    const repository = configuredRepository(repositoryURL, forgeConfig);
-    const current = await createForgejoClient({
-      apiURL: repository.apiURL,
-      token: repository.token,
-    }).getBranch({ owner: repository.owner, name: repository.name }, branch);
+    const repo = configuredRepository(repositoryURL, forgeConfig);
+    const current = await createForgejoClient({ apiURL: repo.apiURL, token: repo.token }).getBranch(
+      { owner: repo.owner, name: repo.name },
+      branch,
+    );
     if (!current) throw new Error("Project default branch is unavailable");
     return current.headSha;
   }
@@ -150,10 +149,10 @@ async function proxyForgeGitRepository(
   search: string,
   forgeConfig?: RuntimeForgeConfig,
 ) {
-  const configured = configuredRepository(repositoryURL, forgeConfig);
+  const cfg = configuredRepository(repositoryURL, forgeConfig);
   const target = new URL(
-    `/${encodeURIComponent(configured.owner)}/${encodeURIComponent(configured.name)}.git${requestedSuffix}`,
-    new URL(configured.apiURL).origin,
+    `/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.name)}.git${requestedSuffix}`,
+    new URL(cfg.apiURL).origin,
   );
   target.search = search;
   const contentEncoding = request.headers.get("content-encoding");
@@ -161,7 +160,7 @@ async function proxyForgeGitRepository(
   const response = await fetch(target, {
     method: request.method,
     headers: {
-      authorization: `Basic ${Buffer.from(`kabiro:${configured.token}`).toString("base64")}`,
+      authorization: `Basic ${Buffer.from(`kabiro:${cfg.token}`).toString("base64")}`,
       "content-type":
         request.headers.get("content-type") ?? "application/x-git-upload-pack-request",
       ...(contentEncoding !== null ? { "content-encoding": contentEncoding } : {}),
@@ -190,10 +189,10 @@ function parseGitCgiResponse(output: ArrayBuffer) {
   const headers = new Headers();
   let status = 200;
   for (const line of Buffer.from(bytes.subarray(0, divider)).toString().split("\r\n")) {
-    const separator = line.indexOf(":");
-    if (separator < 0) continue;
-    const name = line.slice(0, separator);
-    const value = line.slice(separator + 1).trim();
+    const sep = line.indexOf(":");
+    if (sep < 0) continue;
+    const name = line.slice(0, sep);
+    const value = line.slice(sep + 1).trim();
     if (name.toLowerCase() === "status") status = Number(value.split(" ")[0]);
     else headers.append(name, value);
   }

@@ -11,27 +11,25 @@ export class ProjectContextLimitError extends Error {
   }
 }
 
-// Operational payloads and repeated admission snapshots are not model memory.
-// Keep source provenance, authored decisions and proposal content, never a second store.
+const CONTENT_KEYS = [
+  "question",
+  "answer",
+  "selectedOptionIds",
+  "customText",
+  "ticket",
+  "requirement",
+  "epicProposal",
+  "accepted",
+  "roundId",
+  "roundIndex",
+  "kabiroAction",
+  "workerBroadcast",
+  "studioFocus",
+] as const;
+
 function content(entry: ConversationEntry) {
   const payload = Object.fromEntries(
-    [
-      "question",
-      "answer",
-      "selectedOptionIds",
-      "customText",
-      "ticket",
-      "requirement",
-      "epicProposal",
-      "accepted",
-      "roundId",
-      "roundIndex",
-      "kabiroAction",
-      "workerBroadcast",
-      "studioFocus",
-    ]
-      .filter((key) => entry.payload[key] !== undefined)
-      .map((key) => [key, entry.payload[key]]),
+    CONTENT_KEYS.filter((k) => entry.payload[k] !== undefined).map((k) => [k, entry.payload[k]]),
   );
   return {
     id: entry.id,
@@ -53,30 +51,30 @@ export function buildProjectModelContext(input: {
 }) {
   const ordered = [...input.history].sort((a, b) => a.ordinal - b.ordinal);
   const current = input.inputEntryId
-    ? ordered.find((entry) => entry.id === input.inputEntryId)
-    : ordered.findLast((entry) => entry.actor === "user" && entry.body === input.prompt);
-  const earlier = ordered.filter((entry) => entry.id !== current?.id);
+    ? ordered.find((e) => e.id === input.inputEntryId)
+    : ordered.findLast((e) => e.actor === "user" && e.body === input.prompt);
+  const earlier = ordered.filter((e) => e.id !== current?.id);
   const decisions = earlier.filter(
-    (entry) =>
-      entry.actor === "user" || entry.requirementRevisionId || entry.payload["kabiroAction"],
+    (e) => e.actor === "user" || e.requirementRevisionId || e.payload["kabiroAction"],
   );
   const questionIDs = new Set(
-    [...decisions, ...(current ? [current] : [])].map((entry) => entry.inReplyToEntryId),
+    [...decisions, ...(current ? [current] : [])].map((e) => e.inReplyToEntryId),
   );
-  const pendingQuestion = earlier.findLast((entry) => entry.kind === "question");
-  const requirement = earlier.findLast((entry) => entry.payload["requirement"]);
-  const epic = earlier.findLast((entry) => entry.payload["epicProposal"]);
-  const recentBroadcasts = earlier
-    .filter((entry) => entry.payload["workerBroadcast"] !== undefined)
-    .slice(-4);
   const core = new Set([
-    ...decisions.map((entry) => entry.id),
-    ...earlier.filter((entry) => questionIDs.has(entry.id)).map((entry) => entry.id),
-    ...recentBroadcasts.map((entry) => entry.id),
-    ...[pendingQuestion, requirement, epic].flatMap((entry) => (entry ? [entry.id] : [])),
+    ...decisions.map((e) => e.id),
+    ...earlier.filter((e) => questionIDs.has(e.id)).map((e) => e.id),
+    ...earlier
+      .filter((e) => e.payload["workerBroadcast"] !== undefined)
+      .slice(-4)
+      .map((e) => e.id),
+    ...[
+      earlier.findLast((e) => e.kind === "question"),
+      earlier.findLast((e) => e.payload["requirement"]),
+      earlier.findLast((e) => e.payload["epicProposal"]),
+    ].flatMap((e) => (e ? [e.id] : [])),
   ]);
-  const selected = earlier.filter((entry) => core.has(entry.id));
-  const includedIds = new Set(selected.map((entry) => entry.id));
+  const selected = earlier.filter((e) => core.has(e.id));
+  const includedIds = new Set(selected.map((e) => e.id));
   const data = {
     frozenProject: current?.payload["projectContext"] ?? null,
     frozenTicket: current?.payload["ticketContext"] ?? null,
@@ -102,11 +100,11 @@ export function buildProjectModelContext(input: {
     },
   };
   const serialize = () => JSON.stringify(data);
-  if (Buffer.byteLength(serialize()) > projectContextByteLimit)
+  if (Buffer.byteLength(serialize()) > projectContextByteLimit) {
     throw new ProjectContextLimitError();
-  // Background assistant prose is expendable. Decisions and their question meanings are not.
+  }
   for (const entry of earlier
-    .filter((entry) => !core.has(entry.id))
+    .filter((e) => !core.has(e.id))
     .slice(-8)
     .reverse()) {
     data.conversation.push(content(entry));
@@ -119,11 +117,10 @@ export function buildProjectModelContext(input: {
     }
   }
   data.conversation.sort((a, b) => a.ordinal - b.ordinal);
-  const omittedBackground = earlier.filter((entry) => !includedIds.has(entry.id));
   return {
     envelope: data as Record<string, unknown>,
     json: serialize(),
-    omittedBackground,
+    omittedBackground: earlier.filter((e) => !includedIds.has(e.id)),
   };
 }
 
@@ -133,10 +130,6 @@ export const projectModelContext = (input: {
   inputEntryId?: string;
 }) => buildProjectModelContext(input).json;
 
-const DEFAULT_MAX_SUMMARY_BYTES = 4 * 1024;
-const PRIORITY_EXCERPT_CHARS = 480;
-const BACKGROUND_EXCERPT_CHARS = 220;
-
 function truncateUtf8(text: string, maxBytes: number): string {
   if (Buffer.byteLength(text) <= maxBytes) return text;
   let end = Math.min(text.length, maxBytes);
@@ -144,77 +137,64 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return text.slice(0, Math.max(0, end)).trim();
 }
 
-function isPriorityBackgroundEntry(entry: ConversationEntry): boolean {
-  return (
-    entry.kind === "question" ||
-    entry.kind === "answer" ||
-    entry.kind === "requirement" ||
-    entry.actor === "user" ||
-    Boolean(entry.requirementRevisionId) ||
-    entry.payload["question"] !== undefined ||
-    entry.payload["requirement"] !== undefined ||
-    entry.payload["epicProposal"] !== undefined ||
-    entry.payload["kabiroAction"] !== undefined ||
-    entry.payload["workerBroadcast"] !== undefined
+const isPriorityBackground = (e: ConversationEntry) =>
+  e.kind === "question" ||
+  e.kind === "answer" ||
+  e.kind === "requirement" ||
+  e.actor === "user" ||
+  Boolean(e.requirementRevisionId) ||
+  ["question", "requirement", "epicProposal", "kabiroAction", "workerBroadcast"].some(
+    (k) => e.payload[k] !== undefined,
   );
-}
 
-function formatBackgroundBullet(entry: ConversationEntry, maxChars: number): string | undefined {
-  const normalized = entry.body.replace(/\s+/g, " ").trim();
+function formatBullet(entry: ConversationEntry, maxChars: number): string | undefined {
+  const body = entry.body.replace(/\s+/g, " ").trim();
   const citations = entry.citations.length
     ? ` (${entry.citations.map((c) => `${c.source}:${c.label}`).join(", ")})`
     : "";
-  if (!normalized && !citations) return undefined;
-  const excerpt =
-    normalized.length > maxChars ? `${normalized.slice(0, maxChars - 1).trimEnd()}…` : normalized;
+  if (!body && !citations) return undefined;
+  const excerpt = body.length > maxChars ? `${body.slice(0, maxChars - 1).trimEnd()}…` : body;
   return `- #${entry.ordinal} [${entry.kind}]${citations}${excerpt ? `: ${excerpt}` : ""}`;
 }
 
-function selectBackgroundCandidates(
-  omitted: readonly ConversationEntry[],
-): Array<{ entry: ConversationEntry; maxChars: number }> {
-  const priority = omitted.filter(isPriorityBackgroundEntry);
-  const background = omitted.filter((entry) => !isPriorityBackgroundEntry(entry));
-  return [
-    ...[...priority].reverse().map((entry) => ({ entry, maxChars: PRIORITY_EXCERPT_CHARS })),
-    ...[...background].reverse().map((entry) => ({ entry, maxChars: BACKGROUND_EXCERPT_CHARS })),
-  ];
-}
-
-function fitBulletToBudget(line: string, availableBytes: number): string | undefined {
-  if (Buffer.byteLength(line) <= availableBytes) return line;
-  if (availableBytes < 64) return undefined;
-  return truncateUtf8(line, availableBytes) || undefined;
-}
-
-/**
- * Deterministically trims omitted background entries to a strict UTF-8 byte
- * budget, prioritizing decisions, questions, and proposals before recent
- * background prose, and returning the retained notes in chronological order.
- */
 export function compressOmittedBackground(input: {
   omitted: readonly ConversationEntry[];
   maxBytes?: number;
 }): string | undefined {
   if (!input.omitted.length) return undefined;
-  const maxBytes = Math.min(input.maxBytes ?? DEFAULT_MAX_SUMMARY_BYTES, DEFAULT_MAX_SUMMARY_BYTES);
+  const maxBytes = Math.min(input.maxBytes ?? 4 * 1024, 4 * 1024);
   if (maxBytes < 256) return undefined;
 
+  const candidates = [
+    ...input.omitted
+      .filter(isPriorityBackground)
+      .reverse()
+      .map((e) => ({ entry: e, maxChars: 480 })),
+    ...input.omitted
+      .filter((e) => !isPriorityBackground(e))
+      .reverse()
+      .map((e) => ({ entry: e, maxChars: 220 })),
+  ];
   const selected: Array<{ ordinal: number; line: string }> = [];
   let usedBytes = 0;
-  for (const { entry, maxChars } of selectBackgroundCandidates(input.omitted)) {
-    const line = formatBackgroundBullet(entry, maxChars);
+  for (const { entry, maxChars } of candidates) {
+    const line = formatBullet(entry, maxChars);
     if (!line) continue;
     const sep = selected.length > 0 ? 1 : 0;
-    const fitted = fitBulletToBudget(line, maxBytes - usedBytes - sep);
+    const available = maxBytes - usedBytes - sep;
+    const fitted =
+      Buffer.byteLength(line) <= available
+        ? line
+        : available >= 64
+          ? truncateUtf8(line, available) || undefined
+          : undefined;
     if (fitted) {
       selected.push({ ordinal: entry.ordinal, line: fitted });
       usedBytes += sep + Buffer.byteLength(fitted);
     }
     if (maxBytes - usedBytes < 64) break;
   }
-
   if (!selected.length) return undefined;
   selected.sort((a, b) => a.ordinal - b.ordinal);
-  return truncateUtf8(selected.map((item) => item.line).join("\n"), maxBytes) || undefined;
+  return truncateUtf8(selected.map((s) => s.line).join("\n"), maxBytes) || undefined;
 }

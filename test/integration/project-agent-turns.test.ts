@@ -1,5 +1,4 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { createHash } from "node:crypto";
 import * as timers from "node:timers/promises";
 import type { ProjectAgentOutput } from "#domain/conversation";
 import { createOrchestratorTriggerRouter } from "../../apps/kabiro/src/agents/agent/triggers";
@@ -17,9 +16,11 @@ import { createProjectAgentController } from "../../apps/kabiro/src/agents/orche
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import {
   admitTestTurn,
+  approveTicketRequirement,
   chatCompletionResponse,
   createMockOpenAIServer,
   seedProjectGraph,
+  seedRequirement,
   seedTicket,
   sseChunk,
   sseResponse,
@@ -558,15 +559,12 @@ describe("Project Agent turns and recovery", () => {
           "Selected starter onboarding",
           "TICKET CONTEXT ONLY FOR THIS TICKET",
         );
-        const revID = uid();
         const canonical = JSON.stringify({
           summary: "SPEC CONTEXT ONLY FOR THIS TICKET",
           acceptanceCriteria: ["First run is clear"],
           nonGoals: [],
         });
-        await o.db
-          .client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-          VALUES(${revID},${ticketID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${o.u})`;
+        const revID = await seedRequirement(o.db.client, ticketID, o.u, canonical);
         const c = o.ctrl();
         const commandID = uid();
         const response = o.track(
@@ -1760,9 +1758,14 @@ describe("Project Agent streaming and orchestration", () => {
           { length: 5 },
           () => uid(),
         ) as [string, string, string, string, string];
-        await database.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-          VALUES (${revisionID},${ticketID},'requirement',1,'Fix export timeout',${createHash("sha256").update("Fix export timeout").digest("hex")},${userID})`;
-        await database.client`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
+        await approveTicketRequirement(
+          database.client,
+          ticketID,
+          userID,
+          "Fix export timeout",
+          1,
+          revisionID,
+        );
         await database.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
           VALUES (${changeID},${projectID},${ticketID},${revisionID},'kabiro/change-0123456789ab',${"a".repeat(40)},'active',${userID})`;
         await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode)

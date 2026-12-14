@@ -16,7 +16,6 @@ import { createSettingsAction } from "../../shared/settings-action";
 
 export type Release = ReleaseSettingsView["releases"][number];
 export type ReleaseGrant = ReleaseSettingsView["access"][number];
-
 export type ReleaseDialog =
   | { kind: "none" }
   | {
@@ -31,10 +30,7 @@ export type ReleaseDialog =
   | { kind: "confirm-revoke"; grantID: string }
   | { kind: "show-credential"; username: string; token: string | null; revealed: boolean };
 
-type AccessCommand = { commandID: string; name: string; scope: "git" | "packages" };
-
 const UNCONFIRMED_ERROR = "Release command outcome is unconfirmed. Refresh before trying again.";
-
 const stateLabelKeys: Record<Release["state"], TranslationKey> = {
   pending: "settingsOps.releaseStatePending",
   dispatching: "settingsOps.releaseStateDispatching",
@@ -50,7 +46,6 @@ export const releaseStatus = (release: Release) => {
   const status = t(stateLabelKeys[release.state]);
   return release.endedAt ? t("settingsOps.releaseStatusEnded", { status }) : status;
 };
-
 export const releaseDateLabel = (value: string) =>
   formatDate(value, { day: "numeric", month: "short", year: "numeric" });
 
@@ -73,7 +68,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
 
   let generation = 0;
   let shownProject = "";
-  let accessCommand: AccessCommand | undefined;
+  let accessCommand: { commandID: string; name: string; scope: "git" | "packages" } | undefined;
 
   onCleanup(() => {
     generation++;
@@ -183,9 +178,16 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     },
     confirmPublish: (pending: Extract<ReleaseDialog, { kind: "confirm-publish" }>) =>
       runAction(async (current) => {
-        const { version: v, commitSHA, notes: n, commandID } = pending;
         await publishProjectRelease({
-          data: [props.projectID, { version: v, commitSHA, notes: n, commandID }],
+          data: [
+            props.projectID,
+            {
+              version: pending.version,
+              commitSHA: pending.commitSHA,
+              notes: pending.notes,
+              commandID: pending.commandID,
+            },
+          ],
         });
         if (!current()) return undefined;
         setDialog({ kind: "none" });
@@ -207,9 +209,8 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     submitAccess: () =>
       runAction(async (current) => {
         setDialog({ kind: "none" });
-        if (accessCommand?.name !== name() || accessCommand?.scope !== scope()) {
+        if (accessCommand?.name !== name() || accessCommand?.scope !== scope())
           accessCommand = { commandID: crypto.randomUUID(), name: name(), scope: scope() };
-        }
         const result = await createReleaseAccess({ data: [props.projectID, accessCommand] });
         if (!current()) return undefined;
         accessCommand = undefined;
@@ -232,9 +233,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         return "Read access revoked. Already downloaded content cannot be recalled.";
       }),
     toggleCredentialReveal: () =>
-      setDialog((current) =>
-        current.kind === "show-credential" ? { ...current, revealed: !current.revealed } : current,
-      ),
+      setDialog((c) => (c.kind === "show-credential" ? { ...c, revealed: !c.revealed } : c)),
   };
 }
 

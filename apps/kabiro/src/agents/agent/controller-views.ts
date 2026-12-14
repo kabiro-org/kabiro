@@ -33,6 +33,35 @@ import { readTurnObservation } from "./turn-observation";
 
 const ZOD_FAILURE_REPLACEMENT =
   "Kabiro encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
+const NO_SESSION_STATE: Record<string, "stopped" | "failed"> = {
+  stopped: "stopped",
+  failed: "failed",
+  uncertain: "failed",
+};
+
+export type AgentViewsDeps = {
+  database: Database;
+  hub: RuntimeHub;
+  archives: AgentSessionArchives;
+  activity: AgentActivity;
+};
+
+type TurnObservation = Awaited<ReturnType<typeof readTurnObservation>>;
+type SessionRow = NonNullable<Awaited<ReturnType<typeof readAgentRow>>>;
+type ComputeWaitReason =
+  | "compute-capacity"
+  | "accounting-incomplete"
+  | "spending-budget-used"
+  | null;
+type TurnIntentRow = {
+  turnID: string;
+  commandID: string;
+  sessionID: string;
+  promptID: string;
+  bootstrap: boolean;
+  text: string | null;
+  at: number;
+};
 
 function sanitizeFailureMessage(message: string | null | undefined): string | null {
   if (!message) return message ?? null;
@@ -45,12 +74,7 @@ function sanitizeFailureMessage(message: string | null | undefined): string | nu
       Array.isArray(parsed) &&
       parsed.length > 0 &&
       parsed.every(
-        (issue) =>
-          issue &&
-          typeof issue === "object" &&
-          "code" in issue &&
-          "path" in issue &&
-          "message" in issue,
+        (i) => i && typeof i === "object" && "code" in i && "path" in i && "message" in i,
       )
     ) {
       const prefix = trimmed.slice(0, start).trim();
@@ -62,54 +86,7 @@ function sanitizeFailureMessage(message: string | null | undefined): string | nu
   return message;
 }
 
-export type AgentViewsDeps = {
-  database: Database;
-  hub: RuntimeHub;
-  archives: AgentSessionArchives;
-  activity: AgentActivity;
-};
-
-type TurnObservation = Awaited<ReturnType<typeof readTurnObservation>>;
-type SessionRow = NonNullable<Awaited<ReturnType<typeof readAgentRow>>>;
-type TurnIntentRow = {
-  turnID: string;
-  commandID: string;
-  sessionID: string;
-  promptID: string;
-  bootstrap: boolean;
-  text: string | null;
-  at: number;
-};
-
-type ComputeWaitReason =
-  | "compute-capacity"
-  | "accounting-incomplete"
-  | "spending-budget-used"
-  | null;
-
-function projectAdmittedMessages(intents: TurnIntentRow[]) {
-  return intents.toReversed().flatMap((intent) =>
-    !intent.bootstrap && intent.text !== null
-      ? [
-          {
-            id: intent.promptID,
-            commandId: intent.commandID,
-            role: "user" as const,
-            text: bounded(intent.text, 8_000),
-            at: intent.at,
-          },
-        ]
-      : [],
-  );
-}
-
-const NO_SESSION_STATE: Record<string, "stopped" | "failed"> = {
-  stopped: "stopped",
-  failed: "failed",
-  uncertain: "failed",
-};
-
-function resolveSessionViewState(
+function resolveViewState(
   session: SessionRow,
   turn: TurnObservation,
   preparingNewTurn: boolean,
@@ -129,9 +106,14 @@ function buildSessionView(
   displayRuntimeState: string,
   runtimeConnected: boolean,
   computeWait: ComputeWaitReason,
-  commitSHA: string | null,
   messages: ReturnType<typeof projectMessages>,
-  admittedMessages: ReturnType<typeof projectAdmittedMessages>,
+  admittedMessages: Array<{
+    id: string;
+    commandId: string;
+    role: "user";
+    text: string;
+    at: number;
+  }>,
   todos: AgentTodoItem[],
   messagesAvailable: boolean,
   includeNavigation: boolean,
@@ -152,11 +134,11 @@ function buildSessionView(
           : session.lastError;
   return {
     computeWait,
-    state: resolveSessionViewState(session, turn, preparingNewTurn, failed),
+    state: resolveViewState(session, turn, preparingNewTurn, failed),
     turn,
     runtimeState: displayRuntimeState,
     lastError: sanitizeFailureMessage(rawError),
-    commitSHA,
+    commitSHA: session.headSHA,
     messages: navigationMessages(messages, includeNavigation),
     ...(admittedMessages.length ? { admittedMessages } : {}),
     ...(todos.length ? { todos } : {}),
@@ -189,10 +171,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
     const original = alias(runtimeAttempt, "original");
     const current = alias(runtimeAttempt, "current");
     const [resolved] = await database.db
-      .select({
-        changeID: changeTable.id,
-        attemptID: current.id,
-      })
+      .select({ changeID: changeTable.id, attemptID: current.id })
       .from(changeTable)
       .leftJoin(
         original,
@@ -213,8 +192,9 @@ export function createAgentViews(deps: AgentViewsDeps) {
       .limit(1);
     if (!resolved) return;
     if (!archived.confirmed) return { messages: [], messagesAvailable: true };
-    if (!resolved.attemptID || !hub.connected(resolved.attemptID))
+    if (!resolved.attemptID || !hub.connected(resolved.attemptID)) {
       return archives.retainedMessages(match.id).catch(() => undefined);
+    }
     const promptInputs = await readTurnPromptInputs(database, {
       changeID: resolved.changeID,
       contextID: match.original ? null : match.id,
@@ -228,19 +208,15 @@ export function createAgentViews(deps: AgentViewsDeps) {
           ),
         ),
       ];
-      const messages = (
+      const all = (
         await Promise.all(
-          sessionIDs.map((sessionID) =>
-            listOpenCodeSessionMessages(client, sessionID, promptInputs).then(
-              (result) => result.messages,
-            ),
+          sessionIDs.map((sid) =>
+            listOpenCodeSessionMessages(client, sid, promptInputs).then((r) => r.messages),
           ),
         )
       ).flat();
       return {
-        messages: [...new Map(messages.map((message) => [message.id, message])).values()].sort(
-          (a, b) => a.at - b.at,
-        ),
+        messages: [...new Map(all.map((m) => [m.id, m])).values()].sort((a, b) => a.at - b.at),
         messagesAvailable: true,
       };
     } catch {
@@ -248,75 +224,71 @@ export function createAgentViews(deps: AgentViewsDeps) {
     }
   }
 
-  async function readComputeWaitReason(changeID: string) {
-    const [waiting] = await database.db
-      .select({
-        reason: expression<ComputeWaitReason>`${runtimeAttempt.meta}->>'computeWaitReason'`,
-      })
-      .from(runtimeAttempt)
-      .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-      .where(eq(changeTable.id, changeID));
-    return waiting?.reason ?? null;
-  }
-
-  async function readHistoryIntents(changeID: string): Promise<TurnIntentRow[]> {
-    return database.db
-      .select({
-        turnID: agentTurn.id,
-        commandID: agentTurn.commandId,
-        sessionID: expression<string>`${agentTurn.codingSessionId}`,
-        promptID: expression<string>`${agentTurn.codingPromptId}`,
-        bootstrap: expression<boolean>`${agentTurn.input}->>'kind'='change-start'`,
-        text: expression<string | null>`${agentTurn.input}->>'text'`,
-        at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
-      })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, changeID),
-          isNotNull(agentTurn.codingPromptId),
-          expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
-            .select({
-              contextID: expression<
-                string | null
-              >`${ticketConversation.activeCodingContextId}::text`,
-            })
-            .from(ticketConversation)
-            .innerJoin(changeTable, eq(changeTable.ticketId, ticketConversation.ticketId))
-            .where(eq(changeTable.id, changeID))})`,
-        ),
-      )
-      .orderBy(
-        desc(expression<string | null>`(${agentTurn.meta}->>'codingIntentCreatedAt')::timestamptz`),
-        desc(agentTurn.id),
-      )
-      .limit(100);
-  }
-
-  async function readSessionSnapshot(changeID: string, turn: TurnObservation) {
-    // Capture Session and turn commit summary in one read snapshot so native
-    // history latency cannot split that outcome. Release the pooled connection
-    // before any native transcript request.
-    return database.client.begin("isolation level repeatable read read only", async (sql) => {
-      const session = await readAgentRow(database, changeID, sql);
-      const db = drizzleTransaction(sql);
-      const [emptyCommit] =
-        turn?.state === "completed"
-          ? await db
-              .select({
-                summary: expression<string | null>`${agentTurn.meta}->>'emptyCommitSummary'`,
-              })
-              .from(agentTurn)
-              .where(
-                and(
-                  eq(agentTurn.id, turn.id),
-                  eq(agentTurn.changeId, changeID),
-                  expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NOT NULL`,
-                ),
-              )
-          : [];
-      return { session, emptyCommit };
-    });
+  async function loadLiveSessionMessages(
+    attemptID: string,
+    session: SessionRow & { sessionID: string },
+    intents: TurnIntentRow[],
+    turn: TurnObservation,
+    includeNavigation: boolean,
+  ) {
+    const promptInputsFor = (sid: string) =>
+      new Map(
+        intents
+          .filter((i) => i.sessionID === sid)
+          .map((i) => [i.promptID, i.bootstrap ? null : i.text]),
+      );
+    try {
+      const client = opencode(hub, attemptID);
+      const primary = await listOpenCodeSessionMessages(
+        client,
+        session.sessionID,
+        promptInputsFor(session.sessionID),
+        includeNavigation
+          ? {
+              checkoutDirectory: () =>
+                readOpenCodeWorkspace(client)
+                  .then((w) => w.checkoutDirectory)
+                  .catch(() => undefined),
+            }
+          : undefined,
+      );
+      let messages = primary.messages;
+      let todos = extractOpenCodeTodos(primary.page);
+      if (
+        session.implementationSessionConfirmed &&
+        session.implementationSessionID &&
+        session.implementationSessionID !== session.sessionID
+      ) {
+        const impl = await listOpenCodeSessionMessages(
+          client,
+          session.implementationSessionID,
+          promptInputsFor(session.implementationSessionID),
+          primary.checkoutDirectory !== undefined
+            ? { checkoutDirectory: primary.checkoutDirectory }
+            : {},
+        ).catch(() => null);
+        if (impl) {
+          messages = [...impl.messages, ...messages].sort((a, b) => a.at - b.at);
+          todos = extractOpenCodeTodos([
+            ...readOpenCodePageMessages(impl.page),
+            ...readOpenCodePageMessages(primary.page),
+          ]);
+        }
+      }
+      if (turn) {
+        const intent = intents.find(
+          (i) => i.sessionID === session.sessionID && i.turnID === turn.id,
+        );
+        if (intent) turn.usage = observeOpenCodeUsage(primary.page.data, intent.promptID);
+      }
+      return { messages, todos, messagesAvailable: true };
+    } catch {
+      return {
+        messages: [] as ReturnType<typeof projectMessages>,
+        todos: [] as AgentTodoItem[],
+        messagesAvailable: false,
+      };
+    }
   }
 
   async function resolveActivityRuntime(changeID: string, session: SessionRow) {
@@ -344,7 +316,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
         );
       if (retained) {
         displayRuntimeState = retained.state;
-        // Saved lifecycle state is displayable before retained OpenCode history is reachable.
         if (retained.state === "ready") {
           activityAttemptID = retained.id;
           activityRuntimeState = retained.state;
@@ -354,130 +325,91 @@ export function createAgentViews(deps: AgentViewsDeps) {
     return { activityAttemptID, activityRuntimeState, displayRuntimeState };
   }
 
-  async function loadLiveSessionMessages(
-    activityAttemptID: string,
-    session: SessionRow & { sessionID: string },
-    intents: TurnIntentRow[],
-    turn: TurnObservation,
-    includeNavigation: boolean,
-  ): Promise<{
-    messages: ReturnType<typeof projectMessages>;
-    todos: AgentTodoItem[];
-    messagesAvailable: boolean;
-  }> {
-    const promptInputsFor = (sessionID: string) =>
-      new Map(
-        intents
-          .filter((intent) => intent.sessionID === sessionID)
-          .map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
-      );
-    try {
-      const client = opencode(hub, activityAttemptID);
-      const primary = await listOpenCodeSessionMessages(
-        client,
-        session.sessionID,
-        promptInputsFor(session.sessionID),
-        includeNavigation
-          ? {
-              checkoutDirectory: () =>
-                readOpenCodeWorkspace(client)
-                  .then((workspace) => workspace.checkoutDirectory)
-                  .catch(() => undefined),
-            }
-          : undefined,
-      );
-      const checkoutDirectory = primary.checkoutDirectory;
-      let messages = primary.messages;
-      let todos = extractOpenCodeTodos(primary.page);
-      if (
-        session.implementationSessionConfirmed &&
-        session.implementationSessionID &&
-        session.implementationSessionID !== session.sessionID
-      ) {
-        const implementation = await listOpenCodeSessionMessages(
-          client,
-          session.implementationSessionID,
-          promptInputsFor(session.implementationSessionID),
-          { ...(checkoutDirectory !== undefined ? { checkoutDirectory } : {}) },
-        ).catch(() => null);
-        if (implementation) {
-          messages = [...implementation.messages, ...messages].sort((a, b) => a.at - b.at);
-          todos = extractOpenCodeTodos([
-            ...readOpenCodePageMessages(implementation.page),
-            ...readOpenCodePageMessages(primary.page),
-          ]);
-        }
-      }
-      if (turn) {
-        const intent = intents.find(
-          (item) => item.sessionID === session.sessionID && item.turnID === turn.id,
-        );
-        if (intent) turn.usage = observeOpenCodeUsage(primary.page.data, intent.promptID);
-      }
-      return { messages, todos, messagesAvailable: true };
-    } catch {
-      // Unavailable live activity must not block persisted completion or Stop state.
-      return { messages: [], todos: [], messagesAvailable: false };
-    }
-  }
-
-  async function resolveSessionMessages(
-    changeID: string,
-    history: boolean,
-    includeNavigation: boolean,
-    activityAttemptID: string,
-    activityRuntimeState: string,
-    session: SessionRow,
-    intents: TurnIntentRow[],
-    turn: TurnObservation,
-  ) {
-    if (!history || !session.sessionConfirmed || !session.sessionID) {
-      return {
-        messages: [] as ReturnType<typeof projectMessages>,
-        todos: [] as AgentTodoItem[],
-        messagesAvailable: false,
-      };
-    }
-    if (activityRuntimeState === "ready") {
-      const live = await loadLiveSessionMessages(
-        activityAttemptID,
-        { ...session, sessionID: session.sessionID },
-        intents,
-        turn,
-        includeNavigation,
-      );
-      if (live.messagesAvailable) return live;
-    }
-    if (turn?.state === "completed" && turn.id === session.activeTurnID) {
-      const retained = await archives
-        .retainedMessages({
-          changeID,
-          turnID: turn.id,
-          runtimeAttemptID: session.runtimeAttemptID,
-          sessionID: session.sessionID,
-        })
-        .catch(() => undefined);
-      if (retained) return { ...retained, todos: [] as AgentTodoItem[] };
-    }
-    return {
-      messages: [] as ReturnType<typeof projectMessages>,
-      todos: [] as AgentTodoItem[],
-      messagesAvailable: false,
-    };
-  }
-
   async function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
-    const waitingReason = await readComputeWaitReason(changeID);
-    const turn = await readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) });
-    // Retain the native refusal as retry evidence, not an automatic-wait
-    // promise for an already settled Turn.
+    const [[waiting], turn, intents] = await Promise.all([
+      database.db
+        .select({
+          reason: expression<ComputeWaitReason>`${runtimeAttempt.meta}->>'computeWaitReason'`,
+        })
+        .from(runtimeAttempt)
+        .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
+        .where(eq(changeTable.id, changeID)),
+      readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) }),
+      history
+        ? database.db
+            .select({
+              turnID: agentTurn.id,
+              commandID: agentTurn.commandId,
+              sessionID: expression<string>`${agentTurn.codingSessionId}`,
+              promptID: expression<string>`${agentTurn.codingPromptId}`,
+              bootstrap: expression<boolean>`${agentTurn.input}->>'kind'='change-start'`,
+              text: expression<string | null>`${agentTurn.input}->>'text'`,
+              at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
+            })
+            .from(agentTurn)
+            .where(
+              and(
+                eq(agentTurn.changeId, changeID),
+                isNotNull(agentTurn.codingPromptId),
+                expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
+                  .select({
+                    contextID: expression<
+                      string | null
+                    >`${ticketConversation.activeCodingContextId}::text`,
+                  })
+                  .from(ticketConversation)
+                  .innerJoin(changeTable, eq(changeTable.ticketId, ticketConversation.ticketId))
+                  .where(eq(changeTable.id, changeID))})`,
+              ),
+            )
+            .orderBy(
+              desc(
+                expression<
+                  string | null
+                >`(${agentTurn.meta}->>'codingIntentCreatedAt')::timestamptz`,
+              ),
+              desc(agentTurn.id),
+            )
+            .limit(100)
+        : Promise.resolve<TurnIntentRow[]>([]),
+    ]);
     const computeWait =
-      turn?.state === "pending" || turn?.state === "dispatching" ? waitingReason : null;
-    const intents = history ? await readHistoryIntents(changeID) : [];
-    const admittedMessages = projectAdmittedMessages(intents);
-    const { session, emptyCommit } = await readSessionSnapshot(changeID, turn);
-    // Project only this exact Turn's empty commit, never a newer candidate's
-    // diagnostic onto historical turns or back into immutable turn history.
+      turn?.state === "pending" || turn?.state === "dispatching" ? (waiting?.reason ?? null) : null;
+    const admittedMessages = intents.toReversed().flatMap((i) =>
+      !i.bootstrap && i.text !== null
+        ? [
+            {
+              id: i.promptID,
+              commandId: i.commandID,
+              role: "user" as const,
+              text: bounded(i.text, 8_000),
+              at: i.at,
+            },
+          ]
+        : [],
+    );
+    const { session, emptyCommit } = await database.client.begin(
+      "isolation level repeatable read read only",
+      async (sql) => {
+        const row = await readAgentRow(database, changeID, sql);
+        const [ec] =
+          turn?.state === "completed"
+            ? await drizzleTransaction(sql)
+                .select({
+                  summary: expression<string | null>`${agentTurn.meta}->>'emptyCommitSummary'`,
+                })
+                .from(agentTurn)
+                .where(
+                  and(
+                    eq(agentTurn.id, turn.id),
+                    eq(agentTurn.changeId, changeID),
+                    expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NOT NULL`,
+                  ),
+                )
+            : [];
+        return { session: row, emptyCommit: ec };
+      },
+    );
     if (turn && emptyCommit?.summary) turn.summary = emptyCommit.summary;
     if (!session) {
       activity.bindActivity(changeID);
@@ -503,7 +435,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
         ? activityAttemptID
         : undefined,
     );
-    const { messages, todos, messagesAvailable } = await resolveSessionMessages(
+    const resolved = await resolveSessionMessages(
       changeID,
       history,
       includeNavigation,
@@ -519,41 +451,78 @@ export function createAgentViews(deps: AgentViewsDeps) {
       displayRuntimeState,
       hub.connected(activityAttemptID),
       computeWait,
-      session.headSHA,
-      messages,
+      resolved.messages,
       admittedMessages,
-      todos,
-      messagesAvailable,
+      resolved.todos,
+      resolved.messagesAvailable,
       includeNavigation,
     );
   }
 
-  async function newConversation(
+  async function resolveSessionMessages(
     changeID: string,
-    userID: string,
-    commandID: string,
-    expectedContextID: string | null,
+    history: boolean,
+    includeNavigation: boolean,
+    activityAttemptID: string,
+    activityRuntimeState: string,
+    session: SessionRow,
+    intents: TurnIntentRow[],
+    turn: TurnObservation,
   ) {
-    await database.client.begin(async (sql) => {
-      const [change] = await drizzleTransaction(sql)
-        .select({ projectID: changeTable.projectId })
-        .from(changeTable)
-        .where(eq(changeTable.id, changeID));
-      if (!change) throw new CommandError("not-found", "Change not found");
-      await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
-    });
-    const snapshot = await get(changeID, undefined, true, true);
-    return createCodingContexts(database)(changeID, userID, commandID, expectedContextID, {
-      messages: snapshot.messages,
-      admittedMessages: snapshot.admittedMessages ?? [],
-      messagesAvailable: snapshot.messagesAvailable,
-      turn: snapshot.turn ?? null,
-    });
+    const empty = {
+      messages: [] as ReturnType<typeof projectMessages>,
+      todos: [] as AgentTodoItem[],
+      messagesAvailable: false,
+    };
+    if (!history || !session.sessionConfirmed || !session.sessionID) return empty;
+    if (activityRuntimeState === "ready") {
+      const live = await loadLiveSessionMessages(
+        activityAttemptID,
+        { ...session, sessionID: session.sessionID },
+        intents,
+        turn,
+        includeNavigation,
+      );
+      if (live.messagesAvailable) return live;
+    }
+    if (turn?.state === "completed" && turn.id === session.activeTurnID) {
+      const retained = await archives
+        .retainedMessages({
+          changeID,
+          turnID: turn.id,
+          runtimeAttemptID: session.runtimeAttemptID,
+          sessionID: session.sessionID,
+        })
+        .catch(() => undefined);
+      if (retained) return { ...retained, todos: [] as AgentTodoItem[] };
+    }
+    return empty;
   }
 
   return {
     retainedMessages,
-    newConversation,
     get,
+    async newConversation(
+      changeID: string,
+      userID: string,
+      commandID: string,
+      expectedContextID: string | null,
+    ) {
+      await database.client.begin(async (sql) => {
+        const [ch] = await drizzleTransaction(sql)
+          .select({ projectID: changeTable.projectId })
+          .from(changeTable)
+          .where(eq(changeTable.id, changeID));
+        if (!ch) throw new CommandError("not-found", "Change not found");
+        await projectDevelopmentAuthorityIn(sql, userID, ch.projectID);
+      });
+      const snapshot = await get(changeID, undefined, true, true);
+      return createCodingContexts(database)(changeID, userID, commandID, expectedContextID, {
+        messages: snapshot.messages,
+        admittedMessages: snapshot.admittedMessages ?? [],
+        messagesAvailable: snapshot.messagesAvailable,
+        turn: snapshot.turn ?? null,
+      });
+    },
   };
 }

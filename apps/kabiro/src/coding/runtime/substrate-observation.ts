@@ -26,26 +26,27 @@ export function requireSubstrateActor(
   return actor;
 }
 
-function currentGenerationSnapshot(actor: NativeActor) {
-  const generation = actor.status.lastAssignedGeneration;
-  if (generation === undefined) return undefined;
-  return (actor.status.snapshots ?? []).find(
-    (s) => z.object({ generation: z.number() }).safeParse(s).data?.generation === generation,
-  );
-}
+const currentGenerationSnapshot = (actor: NativeActor) =>
+  actor.status.lastAssignedGeneration === undefined
+    ? undefined
+    : (actor.status.snapshots ?? []).find(
+        (s) =>
+          typeof s === "object" &&
+          s !== null &&
+          (s as { generation?: unknown }).generation === actor.status.lastAssignedGeneration,
+      );
 
 export function extractPauseSnapshot(
   actor: NativeActor,
 ): NonNullable<RuntimeActorObservation["pauseSnapshot"]> | null {
-  const raw = currentGenerationSnapshot(actor);
-  if (!raw) return null;
-  const parsed = recordedPauseSnapshot.safeParse(raw);
+  const parsed = recordedPauseSnapshot.safeParse(currentGenerationSnapshot(actor));
   if (!parsed.success) return null;
+  const { uuid, generation, durableSnapshot } = parsed.data;
   return {
-    uuid: parsed.data.uuid,
-    generation: parsed.data.generation,
-    state: parsed.data.durableSnapshot.state,
-    snapshotUri: parsed.data.durableSnapshot.object.snapshotUri,
+    uuid,
+    generation,
+    state: durableSnapshot.state,
+    snapshotUri: durableSnapshot.object.snapshotUri,
   };
 }
 

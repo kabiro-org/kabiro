@@ -8,7 +8,6 @@ import type {
 } from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { formatPlural, t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -334,8 +333,6 @@ export function RunningTasksFooter(props: {
   onOpenThread: (ticketID: string) => void;
   onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
 }) {
-  const [expanded, setExpanded] = createSignal(false);
-
   const runningTasks = createMemo<RunningTaskEntry[]>(() => {
     const projectID = props.projectID;
     if (!projectID) return [];
@@ -365,11 +362,8 @@ export function RunningTasksFooter(props: {
     return [...ticketEntries, ...codingEntries];
   });
 
-  createChangeEffect(
-    () => runningTasks().length === 0,
-    (empty) => {
-      if (empty) setExpanded(false);
-    },
+  const [expanded, setExpanded] = createSignal<boolean>((prev) =>
+    runningTasks().length === 0 ? false : (prev ?? false),
   );
 
   const openEntry = (task: RunningTaskEntry) => {

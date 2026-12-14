@@ -40,18 +40,21 @@ export interface KabiroStudioStateDependencies {
  */
 export function createKabiroStudioState(dependencies: KabiroStudioStateDependencies) {
   const { selectedProjectID, canDevelopProject, chatTarget, windowState } = dependencies;
-  const [activeStudioFocus, setActiveStudioFocus] = createSignal<StudioFocus | undefined>();
-  const [studioWorkspaceID, setStudioWorkspaceID] = createSignal<string | undefined>();
+  const [activeStudioFocus, setActiveStudioFocus] = createSignal<StudioFocus | undefined>(() => {
+    selectedProjectID();
+    return undefined;
+  });
+  const [studioWorkspaceID, setStudioWorkspaceID] = createSignal<string | undefined>(() => {
+    selectedProjectID();
+    return undefined;
+  });
   const [studioQueuedPrompt, setStudioQueuedPrompt] = createSignal<
     StudioQueuedPromptState | undefined
-  >();
-  const [wakeNonce, setWakeNonce] = createSignal(0);
-
-  createChangeEffect(selectedProjectID, () => {
-    setActiveStudioFocus(undefined);
-    setStudioWorkspaceID(undefined);
-    setStudioQueuedPrompt(undefined);
+  >(() => {
+    selectedProjectID();
+    return undefined;
   });
+  const [wakeNonce, setWakeNonce] = createSignal(0);
 
   // Single authoritative Personal Workspace compute pre-warm / wake trigger (zero AI inference).
   createChangeEffect(
@@ -152,45 +155,44 @@ function persistedTicketID(target: ChatTarget): string | null {
  */
 export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersistenceDependencies) {
   const { userID, signals, windowState, reads, lifecycle } = dependencies;
-  const [hydratedDesktopProjectID, setHydratedDesktopProjectID] = createSignal<string>();
+  let hydratedProjectID: string | undefined;
   let lastSavedDesktopSignature = "";
-
-  createChangeEffect(signals.selectedProjectID, (projectID) => {
-    setHydratedDesktopProjectID(undefined);
-    lastSavedDesktopSignature = "";
-    if (!projectID) {
-      signals.setChatTarget({ kind: "orchestrator" });
-      return;
-    }
-    if (lifecycle.disposed) return;
-    const saved = readStoredDesktopState(userID, projectID);
-    const nextThread = saved.activeThreadTicketId ?? undefined;
-    signals.setChatTarget(
-      nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
-    );
-    if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
-      windowState.dockChat();
-      void reads.refreshConversation(projectID, nextThread).catch(() => undefined);
-    } else if (!saved.chatOpen) {
-      windowState.closeChat();
-    }
-    lastSavedDesktopSignature = JSON.stringify({
-      projectID,
-      chatOpen: saved.chatOpen,
-      activeThreadTicketId: saved.activeThreadTicketId,
-    });
-    setHydratedDesktopProjectID(projectID);
-  });
 
   createChangeEffect(
     () => ({
       projectID: signals.selectedProjectID(),
-      hydrated: hydratedDesktopProjectID(),
       chatOpen: windowState.agentOpen(),
       activeThreadTicketId: persistedTicketID(signals.chatTarget()),
     }),
-    ({ projectID, hydrated, chatOpen: nextChatOpen, activeThreadTicketId }) => {
-      if (lifecycle.disposed || !projectID || hydrated !== projectID) return;
+    ({ projectID, chatOpen: nextChatOpen, activeThreadTicketId }, prev) => {
+      if (lifecycle.disposed) return;
+      if (!prev || prev.projectID !== projectID) {
+        hydratedProjectID = undefined;
+        lastSavedDesktopSignature = "";
+        if (!projectID) {
+          signals.setChatTarget({ kind: "orchestrator" });
+          return;
+        }
+        const saved = readStoredDesktopState(userID, projectID);
+        const nextThread = saved.activeThreadTicketId ?? undefined;
+        signals.setChatTarget(
+          nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
+        );
+        if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
+          windowState.dockChat();
+          void reads.refreshConversation(projectID, nextThread).catch(() => undefined);
+        } else if (!saved.chatOpen) {
+          windowState.closeChat();
+        }
+        lastSavedDesktopSignature = JSON.stringify({
+          projectID,
+          chatOpen: saved.chatOpen,
+          activeThreadTicketId: saved.activeThreadTicketId,
+        });
+        hydratedProjectID = projectID;
+        return;
+      }
+      if (!projectID || hydratedProjectID !== projectID) return;
       const payload: DesktopState = {
         chatOpen: nextChatOpen,
         activeThreadTicketId,

@@ -1,18 +1,6 @@
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  or,
-  sql as query,
-} from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction, isUniqueViolation } from "#db/client";
-import { change, projectRelease, project as projectTable, runtimeAttempt } from "#db/schema";
+import { projectRelease } from "#db/schema";
 import {
   publishRelease,
   type ReleaseSettingsView,
@@ -65,48 +53,24 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }
 
   async function candidate(projectID: string) {
-    const [row] = await database.db
-      .select({ sha: query<string>`${projectTable.stagingPreview}->>'revision'` })
-      .from(projectTable)
-      .innerJoin(
-        runtimeAttempt,
-        and(
-          eq(
-            runtimeAttempt.id,
-            query<string>`(${projectTable.stagingPreview}->>'runtimeAttemptId')::uuid`,
-          ),
-          eq(runtimeAttempt.state, "ready"),
-        ),
-      )
-      .where(
-        and(
-          eq(projectTable.id, projectID),
-          isNotNull(projectTable.stagingPreview),
-          exists(
-            database.db
-              .select({ id: change.id })
-              .from(change)
-              .where(
-                and(
-                  eq(change.projectId, projectID),
-                  query`${change.stagingPromotion}->>'commitSha' = ${projectTable.stagingPreview}->>'revision'`,
-                  query`${change.stagingPromotion}->>'state' = 'succeeded'`,
-                ),
-              ),
-          ),
-        ),
-      );
+    const [row] = await database.client<{ sha: string }[]>`
+      SELECT p.staging_preview->>'revision' AS sha FROM kabiro.project p
+      JOIN kabiro.runtime_attempt a ON a.id=(p.staging_preview->>'runtimeAttemptId')::uuid AND a.state='ready'
+      WHERE p.id=${projectID} AND p.staging_preview IS NOT NULL
+        AND EXISTS(SELECT 1 FROM kabiro.change c WHERE c.project_id=${projectID}
+          AND c.staging_promotion->>'commitSha'=p.staging_preview->>'revision'
+          AND c.staging_promotion->>'state'='succeeded')`;
     return row?.sha ?? null;
   }
 
   async function resolveCurrentDefaultHead(repository: ForgeRepository, expectedSha: string) {
-    const cachedHead =
+    const cached =
       typeof forge.getDefaultBranchCached === "function"
         ? await forge.getDefaultBranchCached(repository)
         : await forge.getDefaultBranch(repository);
-    if (cachedHead.headSha === expectedSha || typeof forge.getDefaultBranchCached !== "function")
-      return cachedHead;
-    return forge.getDefaultBranch(repository);
+    return cached.headSha === expectedSha || typeof forge.getDefaultBranchCached !== "function"
+      ? cached
+      : forge.getDefaultBranch(repository);
   }
 
   async function reconcileRecoveredRelease(row: {
@@ -117,20 +81,14 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     const isUncertain = row.state === "uncertain" && row.endedAt === null;
     if (isUncertain) {
       if (uncertainCooldowns.isBlocked(row.id)) return false;
-    } else {
-      uncertainCooldowns.clear(row.id);
-    }
+    } else uncertainCooldowns.clear(row.id);
     await reconcileOne(row.id).catch(reportFailure("Release reconciliation"));
     if (!isUncertain) return true;
-    const [after] = await database.db
-      .select({ state: projectRelease.state, endedAt: projectRelease.endedAt })
-      .from(projectRelease)
-      .where(eq(projectRelease.id, row.id));
-    if (after?.state === "uncertain" && after.endedAt === null) {
+    const [after] = await database.client<{ state: string; endedAt: Date | null }[]>`
+      SELECT state, ended_at AS "endedAt" FROM kabiro.project_release WHERE id=${row.id}`;
+    if (after?.state === "uncertain" && after.endedAt === null)
       uncertainCooldowns.recordFailure(row.id);
-    } else {
-      uncertainCooldowns.clear(row.id);
-    }
+    else uncertainCooldowns.clear(row.id);
     return true;
   }
 
@@ -140,13 +98,18 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       const canPublish = projectAccess.develop;
       const canManageAccess = canPublish && projectAccess.manage;
 
-      const configResultPromise = Promise.all([project(projectID), candidate(projectID)]).then(
-        async ([context, sha]) => {
+      const [
+        { context, sha, contract, configurationError },
+        releases,
+        accessGrantRows,
+        [lastPublished],
+      ] = await Promise.all([
+        Promise.all([project(projectID), candidate(projectID)]).then(async ([ctx, sha]) => {
           let contract: z.output<typeof releaseContract> | null = null;
           let configurationError: string | null = null;
           if (sha) {
             try {
-              contract = await configuration(context.repository, sha);
+              contract = await configuration(ctx.repository, sha);
             } catch (cause) {
               configurationError =
                 cause instanceof CommandError && cause.code === "unavailable"
@@ -154,69 +117,53 @@ export function createReleaseController(options: ReleaseControllerOptions) {
                   : "Release configuration is invalid. Check .kabiro/release.json and the single-job release workflow.";
             }
           }
-          return { context, sha, contract, configurationError };
-        },
-      );
-
-      const [
-        { context, sha, contract, configurationError },
-        releases,
-        accessGrantRows,
-        [lastPublished],
-      ] = await Promise.all([
-        configResultPromise,
-        database.db
-          .select({
-            id: projectRelease.id,
-            version: projectRelease.version,
-            commitSHA: projectRelease.commitSha,
-            state: projectRelease.state,
-            notes: projectRelease.notes,
-            createdAt: query<string>`${projectRelease.createdAt}::text`,
-            publishedAt: query<string | null>`${projectRelease.publishedAt}::text`,
-            endedAt: query<string | null>`${projectRelease.endedAt}::text`,
-            runURL: projectRelease.runUrl,
-            releaseURL: projectRelease.releaseUrl,
-            failure: projectRelease.failure,
-            artifacts: projectRelease.artifacts,
-          })
-          .from(projectRelease)
-          .where(eq(projectRelease.projectId, projectID))
-          .orderBy(desc(projectRelease.createdAt))
-          .limit(100),
+          return { context: ctx, sha, contract, configurationError };
+        }),
+        database.client<
+          Array<{
+            id: string;
+            version: string;
+            commitSHA: string;
+            state: ReleaseSettingsView["releases"][number]["state"];
+            notes: string;
+            createdAt: string;
+            publishedAt: string | null;
+            endedAt: string | null;
+            runURL: string | null;
+            releaseURL: string | null;
+            failure: string | null;
+            artifacts: unknown;
+          }>
+        >`
+            SELECT id, version, commit_sha AS "commitSHA", state, notes, created_at::text AS "createdAt",
+              published_at::text AS "publishedAt", ended_at::text AS "endedAt", run_url AS "runURL",
+              release_url AS "releaseURL", failure, artifacts
+            FROM kabiro.project_release WHERE project_id=${projectID} ORDER BY created_at DESC LIMIT 100`,
         canManageAccess ? readProjectReleaseGrants(database.db, projectID) : Promise.resolve([]),
-        database.db
-          .select({ version: projectRelease.version })
-          .from(projectRelease)
-          .where(
-            and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
-          )
-          .orderBy(desc(projectRelease.publishedAt), desc(projectRelease.id))
-          .limit(1),
+        database.client<{ version: string }[]>`
+            SELECT version FROM kabiro.project_release
+            WHERE project_id=${projectID} AND state='published' ORDER BY published_at DESC, id DESC LIMIT 1`,
       ]);
 
       const accessGrants = accessGrantRows
-        .filter(
-          (grant): grant is typeof grant & { scope: "git" | "packages" } =>
-            grant.scope !== "publish",
-        )
+        .filter((g): g is typeof g & { scope: "git" | "packages" } => g.scope !== "publish")
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((grant) => ({
-          id: grant.id,
-          name: grant.name,
-          scope: grant.scope,
-          state: grant.state,
-          createdAt: grant.createdAt,
-          username: grant.username,
+        .map(({ id, name, scope, state, createdAt, username }) => ({
+          id,
+          name,
+          scope,
+          state,
+          createdAt,
+          username,
         }));
-      const lastVersion = lastPublished?.version;
+      const lastVersion = lastPublished?.version ?? null;
       return {
         canPublish,
         canManageAccess,
         configured: publication.configuredAccess && secrets.configured,
         candidateSHA: sha,
-        lastVersion: lastVersion ?? null,
-        suggestions: versionSuggestions(lastVersion ?? null),
+        lastVersion,
+        suggestions: versionSuggestions(lastVersion),
         repositoryURL: `${new URL(options.publicURL).origin}/${context.repository.owner}/${context.repository.name}.git`,
         registryURL: new URL("/", options.publicURL).origin,
         packageOwner: releasePackageOwner(projectID),
@@ -233,17 +180,18 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       const command = publishRelease.parse(input);
       return lock(projectID, async (sql) => {
         await authorize(sql, userID, projectID);
-        const [previous] = await drizzleTransaction(sql)
-          .select({
-            id: projectRelease.id,
-            commitSHA: projectRelease.commitSha,
-            version: projectRelease.version,
-            notes: projectRelease.notes,
-            createdBy: projectRelease.createdBy,
-            projectID: projectRelease.projectId,
-          })
-          .from(projectRelease)
-          .where(eq(projectRelease.commandId, command.commandID));
+        const [previous] = await sql<
+          {
+            id: string;
+            commitSHA: string;
+            version: string;
+            notes: string;
+            createdBy: string;
+            projectID: string;
+          }[]
+        >`
+          SELECT id, commit_sha AS "commitSHA", version, notes, created_by AS "createdBy", project_id AS "projectID"
+          FROM kabiro.project_release WHERE command_id=${command.commandID}`;
         if (previous) {
           if (
             previous.projectID !== projectID ||
@@ -272,35 +220,35 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         try {
           await sql.begin(async (tx) => {
             await projectDevelopmentAuthorityIn(tx, userID, projectID);
-            const db = drizzleTransaction(tx);
-            const nowIso = new Date().toISOString();
-            await db.insert(projectRelease).values({
-              id,
-              projectId: projectID,
-              commandId: command.commandID,
-              version: command.version,
-              commitSha: command.commitSHA,
-              contract,
-              notes: command.notes,
-              createdBy: userID,
-              attempt: {
+            await drizzleTransaction(tx)
+              .insert(projectRelease)
+              .values({
                 id,
-                releaseId: id,
+                projectId: projectID,
                 commandId: command.commandID,
-                ordinal: 1,
-                state: "pending",
-                dispatchIntendedAt: null,
-                runId: null,
-                runnerId: null,
-                runnerUuid: null,
-                runnerToken: null,
-                jobHandle: null,
-                runtimeAttemptId: null,
-                cleanedAt: null,
-                completedAt: null,
-                updatedAt: nowIso,
-              },
-            });
+                version: command.version,
+                commitSha: command.commitSHA,
+                contract,
+                notes: command.notes,
+                createdBy: userID,
+                attempt: {
+                  id,
+                  releaseId: id,
+                  commandId: command.commandID,
+                  ordinal: 1,
+                  state: "pending",
+                  dispatchIntendedAt: null,
+                  runId: null,
+                  runnerId: null,
+                  runnerUuid: null,
+                  runnerToken: null,
+                  jobHandle: null,
+                  runtimeAttemptId: null,
+                  cleanedAt: null,
+                  completedAt: null,
+                  updatedAt: new Date().toISOString(),
+                },
+              });
             await notifyReleaseInvalidation(tx, projectID);
           });
         } catch (cause) {
@@ -332,14 +280,11 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         if (row.state === "published")
           throw new CommandError("conflict", "A published release cannot be withdrawn");
         uncertainCooldowns.clear(id);
-        await drizzleTransaction(sql)
-          .update(projectRelease)
-          .set({
-            endedAt: query`COALESCE(${projectRelease.endedAt},now())`,
-            failure:
-              "Publication ended by a human. Previously published content has not been rolled back; an unconfirmed outcome remains unconfirmed.",
-          })
-          .where(and(eq(projectRelease.id, id), ne(projectRelease.state, "published")));
+        await sql`
+          UPDATE kabiro.project_release
+          SET ended_at = COALESCE(ended_at, now()),
+              failure = 'Publication ended by a human. Previously published content has not been rolled back; an unconfirmed outcome remains unconfirmed.'
+          WHERE id=${id} AND state<>'published'`;
         await notifyReleaseInvalidation(sql, projectID);
         await cleanup(row);
       });
@@ -349,51 +294,23 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     revokeAccess: grants.revokeAccess,
     credentials,
     async recover(): Promise<boolean> {
-      const db = database.db;
-      const rows = await db
-        .select({
-          id: projectRelease.id,
-          state: projectRelease.state,
-          endedAt: projectRelease.endedAt,
-        })
-        .from(projectRelease)
-        .where(
-          or(
-            and(
-              inArray(projectRelease.state, [
-                "pending",
-                "dispatching",
-                "running",
-                "checking",
-                "publishing",
-                "uncertain",
-              ]),
-              isNull(projectRelease.endedAt),
-            ),
-            and(
-              isNotNull(projectRelease.attempt),
-              query`(${projectRelease.attempt}->>'completedAt') IS NULL`,
-            ),
-          ),
-        );
+      const rows = await database.client<{ id: string; state: string; endedAt: Date | null }[]>`
+        SELECT id, state, ended_at AS "endedAt" FROM kabiro.project_release
+        WHERE (state IN ('pending','dispatching','running','checking','publishing','uncertain') AND ended_at IS NULL)
+          OR (attempt IS NOT NULL AND (attempt->>'completedAt') IS NULL)`;
       const activeIDs = new Set(rows.map((r) => r.id));
       uncertainCooldowns.prune((id) => activeIDs.has(id));
       let reconciledReleases = 0;
-      for (const row of rows) {
-        if (await reconcileRecoveredRelease(row)) reconciledReleases += 1;
-      }
+      for (const row of rows) if (await reconcileRecoveredRelease(row)) reconciledReleases += 1;
       const pendingGrants = await database.client<{ id: string; projectID: string }[]>`
         SELECT g->>'id' AS id, p.id AS "projectID"
         FROM kabiro.project p, jsonb_array_elements(p.release_grants) AS g
-        WHERE g->>'state' IN ('pending', 'revoking', 'uncertain')
-          AND g->>'scope' <> 'publish'
-      `;
+        WHERE g->>'state' IN ('pending', 'revoking', 'uncertain') AND g->>'scope' <> 'publish'`;
       let revokedGrants = 0;
       for (const grant of pendingGrants) {
         await lock(grant.projectID, async () => {
-          if (await revoke(grant.projectID, grant.id, ["pending", "revoking", "uncertain"])) {
+          if (await revoke(grant.projectID, grant.id, ["pending", "revoking", "uncertain"]))
             revokedGrants += 1;
-          }
         }).catch(reportFailure("Release access revocation"));
       }
       return reconciledReleases > 0 || revokedGrants > 0;

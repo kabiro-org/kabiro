@@ -14,11 +14,7 @@ import { createAccessController } from "../../apps/kabiro/src/platform/access/co
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { seedMember, seedUser, withOwnedResource } from "../fixtures/integration-helpers";
-import {
-  compiledKabiroEndpoint,
-  decodeKabiroResponse as decodeResponse,
-  kabiroFunctionRequest,
-} from "../fixtures/server-functions";
+import { createCompiledCaller } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
@@ -352,7 +348,7 @@ describe("chat skill invocations", () => {
   test("chat Skill discovery follows eligible guidance and freezes an existing Change's exact revisions", async () => {
     await withOwned(async (owned) => {
       const skills = createSkillController(owned.database);
-      const endpoint = await compiledKabiroEndpoint({
+      const callFn = await createCompiledCaller({
         origin: "http://kabiro.test",
         services: {
           skills: createSkillService(skills, createAccessController(owned.database)),
@@ -426,14 +422,13 @@ describe("chat skill invocations", () => {
         skills.invocations(owned.projectID, owned.userID, "build", crypto.randomUUID()),
       ).rejects.toThrow("Change not found");
 
-      const invoke = async (args: unknown[]) =>
-        decodeResponse(
-          await endpoint(
-            await kabiroFunctionRequest("http://kabiro.test", "getSkillInvocations", args),
-          ),
-        );
-      expect(await invoke([owned.projectID, "unknown"])).toMatchObject({ ok: false, status: 400 });
-      expect(await invoke([owned.projectID, "build", owned.changeID])).toEqual({
+      expect(await callFn("getSkillInvocations", [owned.projectID, "unknown"])).toMatchObject({
+        ok: false,
+        status: 400,
+      });
+      expect(
+        await callFn("getSkillInvocations", [owned.projectID, "build", owned.changeID]),
+      ).toEqual({
         ok: true,
         value: planned,
       });

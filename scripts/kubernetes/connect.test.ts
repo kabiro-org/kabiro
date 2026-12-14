@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseAllDocuments } from "yaml";
+import { spawnText, withMockHttpServer } from "../../test/fixtures/integration-helpers";
 import upstream from "../../upstream.json";
 import { connectArguments, localAccessConfiguration } from "./connect";
 
@@ -39,24 +40,20 @@ test("local access accepts the shipped native local chart without proxying its F
     "substrate.workspaceConfigurationSecret=owned-native-configuration",
     "substrate.provisionerTokenSecret=owned-native-provisioner",
   ].flatMap((v) => ["--set-string", v]);
-  const child = Bun.spawn(
-    [
-      "helm",
-      "template",
-      options.release,
-      chartDir,
-      "--namespace",
-      options.namespace,
-      "--values",
-      join(chartDir, "values.local.yaml"),
-      ...sets,
-    ],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const [output, error, exit] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
+  const {
+    stdout: output,
+    stderr: error,
+    exitCode: exit,
+  } = await spawnText([
+    "helm",
+    "template",
+    options.release,
+    chartDir,
+    "--namespace",
+    options.namespace,
+    "--values",
+    join(chartDir, "values.local.yaml"),
+    ...sets,
   ]);
   if (exit !== 0) throw Error(`Owned native chart render failed: ${error}`);
   const config = parseAllDocuments(output)
@@ -317,41 +314,44 @@ async function withProof(fn: (p: Proof) => Promise<void>, env: Record<string, st
 }
 
 test("CLI connects forward, pins context, uses HEAD/close probes, ignores shadowed PATH, and disconnects only its children", async () => {
-  const unrelated = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => new Response("unrelated"),
-  });
-  try {
-    await withProof(async (p) => {
-      const cmd = p.start();
-      await p.waitConnected();
-      const fwds = await p.forwards();
-      expect(fwds).toHaveLength(1);
-      expect(fwds.some((c) => c.args.includes("service/proof-forgejo"))).toBe(false);
-      expect(p.output()).toContain(`Forgejo: ${p.value.data.KABIRO_FORGEJO_PUBLIC_URL}`);
-      for (const c of fwds) {
-        expect(c.args.slice(0, 4)).toEqual(["--context", "owned-context", "-n", options.namespace]);
-        expect(c.args).toContain("--address");
-        expect(c.args).toContain("127.0.0.1");
-        expect(c.args).not.toContain("secrets");
-      }
-      const reqs = await p.requests();
-      expect(reqs.length).toBeGreaterThanOrEqual(1);
-      expect(reqs.every((r) => r.method === "HEAD" && r.connection === "close")).toBe(true);
-      cmd.process.kill("SIGINT");
-      expect(await cmd.exited).toBe(0);
-      expect(await (await fetch(unrelated.url)).text()).toBe("unrelated");
-    });
-  } finally {
-    await unrelated.stop(true);
-  }
+  await withMockHttpServer(
+    () => new Response("unrelated"),
+    ({ url }) =>
+      withProof(async (p) => {
+        const cmd = p.start();
+        await p.waitConnected();
+        const fwds = await p.forwards();
+        expect([fwds.length, fwds.some((c) => c.args.includes("service/proof-forgejo"))]).toEqual([
+          1,
+          false,
+        ]);
+        expect(p.output()).toContain(`Forgejo: ${p.value.data.KABIRO_FORGEJO_PUBLIC_URL}`);
+        for (const c of fwds) {
+          expect(c.args.slice(0, 4)).toEqual([
+            "--context",
+            "owned-context",
+            "-n",
+            options.namespace,
+          ]);
+          expect(c.args).toContain("--address");
+          expect(c.args).toContain("127.0.0.1");
+          expect(c.args).not.toContain("secrets");
+        }
+        const reqs = await p.requests();
+        expect(reqs.length).toBeGreaterThanOrEqual(1);
+        expect(reqs.every((r) => r.method === "HEAD" && r.connection === "close")).toBe(true);
+        cmd.process.kill("SIGINT");
+        expect([await cmd.exited, await (await fetch(url)).text()]).toEqual([0, "unrelated"]);
+      }),
+  );
   await withProof(
     async (p) => {
       p.start();
       await p.waitConnected(3_000);
-      expect((await p.trace()).filter((c) => c.args.includes("version"))).toHaveLength(1);
-      expect(await p.forwards()).toHaveLength(1);
+      expect([
+        (await p.trace()).filter((c) => c.args.includes("version")).length,
+        (await p.forwards()).length,
+      ]).toEqual([1, 1]);
       expect(p.error()).not.toContain("unrelated PATH");
     },
     { FAKE_SHADOW_KUBECTL: "1" },

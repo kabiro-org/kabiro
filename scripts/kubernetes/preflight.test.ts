@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { access, chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, chmod, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse as parseYAML } from "yaml";
 import pins from "../../deploy/substrate/pins.json";
+import { spawnText, withTempDir } from "../../test/fixtures/integration-helpers";
 import { nativeInstallationFixture } from "../../test/fixtures/native-project";
 import {
   formatPreflight,
@@ -157,15 +157,6 @@ async function runReadOnly(f: Fixture) {
   );
   expect(f.calls.every((a) => a[0] === "get")).toBe(true);
   return checks;
-}
-
-async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  try {
-    return await fn(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
 }
 
 test("native amd64 and ARM preflight pass only for matching ready pools, nodes, and workers without writes", async () => {
@@ -352,7 +343,7 @@ console.log(JSON.stringify(resources[args[4]]));
 `,
         { mode: 0o700 },
       );
-      const child = Bun.spawn(
+      const { stdout, stderr, exitCode } = await spawnText(
         [
           process.execPath,
           "--no-env-file",
@@ -376,16 +367,8 @@ console.log(JSON.stringify(resources[args[4]]));
             KABIRO_MODEL_API_KEY: "must-not-reach-kubectl",
             KABIRO_DATABASE_URL: "must-not-reach-kubectl",
           },
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
         },
       );
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
       expect(stderr).toBe("");
       const checks = JSON.parse(stdout) as Array<{ id: string; status: string }>;
       expect(checks.filter((c) => c.status === "PASS")).toHaveLength(observationFails ? 3 : 4);

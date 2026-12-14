@@ -5,17 +5,13 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
 import { runtimeConnectorTokens } from "#domain/runtime";
 import { type SystemContract, systemContract } from "#domain/system-contract";
-import {
-  nativeActor,
-  type SubstrateCall,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import type { ProjectConfigurationReader } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import { createSubstrateIsolated } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
 import { createSubstrateVerification } from "../../apps/kabiro/src/coding/runtime/substrate-verification";
 import type { SubstrateWorkspaceConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
+import { createControlledSubstrateRpc } from "./substrate";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -100,84 +96,10 @@ export async function nativeJobsFixture(
     projectReads.push({ repository, revision, actorTemplatePath });
     return structuredClone(projectConfiguration);
   };
-  const resources = new Map<string, Map<string, Record<string, unknown>>>();
-  const calls: { method: string; scope: string }[] = [];
+  const { resources, calls, call } = createControlledSubstrateRpc(database, configuration.runtime, {
+    requireScopedAtespace: true,
+  });
   const attempts = new Set<string>();
-  const call: SubstrateCall = async (method, input) => {
-    const request = input as Record<string, Record<string, unknown>>;
-    const kind = method.replace(/^(Get|Create|Resume|Delete)/, "");
-    const declaration =
-      request["accessPolicy"] ??
-      request["egressPolicy"] ??
-      request[`${kind[0]?.toLowerCase()}${kind.slice(1)}`];
-    const metadata = declaration?.["metadata"] as Record<string, unknown> | undefined;
-    const scope =
-      request["atespace"]?.["name"] ??
-      metadata?.["atespace"] ??
-      request["actorTemplate"]?.["atespace"] ??
-      request["actor"]?.["atespace"] ??
-      (kind === "Atespace" ? metadata?.["name"] : undefined);
-    if (typeof scope !== "string" || !/^(?:fa|proj)-[a-f0-9]{32}$/.test(scope))
-      throw Error("Controlled job RPC has no exact native scope");
-    const objectName =
-      kind === "ActorTemplate"
-        ? String(request["actorTemplate"]?.["name"] ?? metadata?.["name"] ?? "")
-        : kind === "Actor" || kind === "ActorEgressPolicy"
-          ? String(request["actor"]?.["name"] ?? metadata?.["name"] ?? "")
-          : "";
-    const key = objectName ? `${kind}:${objectName}` : kind;
-    calls.push({ method, scope });
-    let objects = resources.get(scope);
-    if (!objects) {
-      objects = new Map();
-      resources.set(scope, objects);
-    }
-    if (method.startsWith("Get")) {
-      const saved = objects.get(key);
-      if (!saved) throw new SubstrateRPCError("NotFound", "Controlled native resource absent");
-      return structuredClone(saved);
-    }
-    if (method.startsWith("Create")) {
-      if (!declaration || objects.has(key))
-        throw Error("Controlled native Create cannot replace an existing resource");
-      const [clock] = await database.client<{ created: string }[]>`
-        SELECT clock_timestamp()::text AS created`;
-      if (!clock) throw Error("Controlled native resource clock is unavailable");
-      const value = {
-        ...declaration,
-        metadata: {
-          ...metadata,
-          uid: crypto.randomUUID(),
-          version: "1",
-          createTime: new Date(clock.created).toISOString(),
-        },
-      };
-      if (kind === "Actor") Object.assign(value, { status: { state: "ACTOR_STATE_SUSPENDED" } });
-      objects.set(key, value);
-      return structuredClone(value);
-    }
-    if (method === "ResumeActor") {
-      const actor = nativeActor.parse(objects.get(key));
-      actor.metadata.version = String(BigInt(actor.metadata.version) + 1n);
-      actor.status = {
-        state: "ACTOR_STATE_RUNNING",
-        workerAssignment: { sandboxRuntime: configuration.runtime },
-      };
-      objects.set(key, actor);
-      return { actor: structuredClone(actor) };
-    }
-    if (method === "DeleteActor") {
-      const actor = nativeActor.parse(objects.get(key));
-      if (
-        request["options"]?.["uid"] !== actor.metadata.uid ||
-        request["options"]?.["version"] !== actor.metadata.version
-      )
-        throw Error("Controlled native Delete must name its original UID and version");
-      objects.delete(key);
-      return {};
-    }
-    throw Error(`Uncommissioned controlled native job RPC ${method}`);
-  };
   const verification = createSubstrateVerification(
     database,
     hub,

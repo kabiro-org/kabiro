@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
@@ -14,28 +13,6 @@ import {
   payloadExample,
 } from "./settings-types";
 
-function InputActions(props: { name: string; children: JSX.Element }) {
-  return (
-    <div class="input-row-menu relative flex-none">
-      <Menu>
-        <MenuTrigger
-          class="quiet-button workspace-menu-trigger size-8 p-0"
-          aria-label={t("common.actionsForNamed", { name: props.name })}
-        >
-          <Icon name="more" />
-        </MenuTrigger>
-        <MenuContent
-          class="w-[200px] max-w-[calc(100vw-var(--space-8))]"
-          align="end"
-          aria-label={t("common.actionsForNamed", { name: props.name })}
-        >
-          {props.children}
-        </MenuContent>
-      </Menu>
-    </div>
-  );
-}
-
 export function MonitoringHookList(props: {
   active?: boolean;
   view: MonitoringView;
@@ -48,15 +25,16 @@ export function MonitoringHookList(props: {
     detailHookID() ? props.view.hooks.find((item) => item.id === detailHookID()) : undefined;
 
   const receivedLabel = (hook: MonitoringHook) => {
-    const event = props.view.incidents.find((item) => item.hookId === hook.id);
-    const timestamp = event?.lastSeenAt ?? hook.lastReceivedAt;
-    return timestamp
-      ? t("settingsOps.monitoringLastReceived", { time: formatMonitoringTime(timestamp) })
+    const ts =
+      props.view.incidents.find((item) => item.hookId === hook.id)?.lastSeenAt ??
+      hook.lastReceivedAt;
+    return ts
+      ? t("settingsOps.monitoringLastReceived", { time: formatMonitoringTime(ts) })
       : t("settingsOps.monitoringWaitingFirstRequest");
   };
   const rotatingId = () => {
-    const current = props.state.screen();
-    return current.kind === "list" ? current.rotatingHook?.id : undefined;
+    const cur = props.state.screen();
+    return cur.kind === "list" ? cur.rotatingHook?.id : undefined;
   };
 
   return (
@@ -74,9 +52,7 @@ export function MonitoringHookList(props: {
         footerHint={
           props.view.prodTraceCount > 0 ? (
             <span>
-              {t("settingsOps.monitoringProdTracesRecorded", {
-                count: props.view.prodTraceCount,
-              })}
+              {t("settingsOps.monitoringProdTracesRecorded", { count: props.view.prodTraceCount })}
             </span>
           ) : undefined
         }
@@ -146,36 +122,50 @@ export function MonitoringHookList(props: {
                       {t("settingsOps.details")}
                     </button>
                     <Show when={props.view.canDisable}>
-                      <InputActions name={hook().name}>
-                        <Show when={props.view.canManage}>
-                          <MenuItem
-                            value="edit"
-                            class="py-2 px-3"
-                            disabled={props.state.blocked()}
-                            onSelect={() => props.state.edit(hook())}
+                      <div class="input-row-menu relative flex-none">
+                        <Menu>
+                          <MenuTrigger
+                            class="quiet-button workspace-menu-trigger size-8 p-0"
+                            aria-label={t("common.actionsForNamed", { name: hook().name })}
                           >
-                            {t("settingsOps.monitoringEditInput")}
-                          </MenuItem>
-                        </Show>
-                        <Show when={hook().enabled}>
-                          <MenuItem
-                            value="disable"
-                            class="py-2 px-3"
-                            disabled={props.state.blocked()}
-                            onSelect={() => props.state.act(hook(), "disable")}
+                            <Icon name="more" />
+                          </MenuTrigger>
+                          <MenuContent
+                            class="w-[200px] max-w-[calc(100vw-var(--space-8))]"
+                            align="end"
+                            aria-label={t("common.actionsForNamed", { name: hook().name })}
                           >
-                            {t("settingsOps.monitoringDisableInput")}
-                          </MenuItem>
-                        </Show>
-                        <MenuItem
-                          value="rotate"
-                          class="py-2 px-3"
-                          disabled={props.state.blocked()}
-                          onSelect={() => props.state.openRotation(hook())}
-                        >
-                          {t("settingsOps.monitoringRotateKeyMenu")}
-                        </MenuItem>
-                      </InputActions>
+                            <Show when={props.view.canManage}>
+                              <MenuItem
+                                value="edit"
+                                class="py-2 px-3"
+                                disabled={props.state.blocked()}
+                                onSelect={() => props.state.edit(hook())}
+                              >
+                                {t("settingsOps.monitoringEditInput")}
+                              </MenuItem>
+                            </Show>
+                            <Show when={hook().enabled}>
+                              <MenuItem
+                                value="disable"
+                                class="py-2 px-3"
+                                disabled={props.state.blocked()}
+                                onSelect={() => props.state.act(hook(), "disable")}
+                              >
+                                {t("settingsOps.monitoringDisableInput")}
+                              </MenuItem>
+                            </Show>
+                            <MenuItem
+                              value="rotate"
+                              class="py-2 px-3"
+                              disabled={props.state.blocked()}
+                              onSelect={() => props.state.openRotation(hook())}
+                            >
+                              {t("settingsOps.monitoringRotateKeyMenu")}
+                            </MenuItem>
+                          </MenuContent>
+                        </Menu>
+                      </div>
                     </Show>
                   </div>
                 </div>
@@ -184,8 +174,8 @@ export function MonitoringHookList(props: {
                     <h4
                       tabindex="-1"
                       class="m-0 wrap-anywhere text-sm font-semibold text-ink"
-                      ref={(element) => {
-                        props.state.refs.rotationHeading = element;
+                      ref={(el) => {
+                        props.state.refs.rotationHeading = el;
                       }}
                     >
                       {t("settingsOps.monitoringRotateTitle", { name: hook().name })}
@@ -198,8 +188,8 @@ export function MonitoringHookList(props: {
                         type="button"
                         class="quiet-button h-8 px-3 text-xs"
                         disabled={props.state.running()}
-                        onClick={(event) => {
-                          const opener = event.currentTarget
+                        onClick={(ev) => {
+                          const opener = ev.currentTarget
                             .closest(".input-row")
                             ?.querySelector<HTMLElement>(".input-row-menu > button");
                           props.state.closeRotation();
@@ -286,7 +276,7 @@ export function MonitoringHookList(props: {
                     <div>
                       <strong class="block text-sm font-medium text-ink">{event().title}</strong>
                       <small class="text-xs text-ink-muted">
-                        {props.view.hooks.find((hook) => hook.id === event().hookId)?.name ??
+                        {props.view.hooks.find((h) => h.id === event().hookId)?.name ??
                           t("settingsOps.monitoringInputFallbackName")}{" "}
                         ·{" "}
                         {formatPlural(event().occurrences, {
@@ -326,9 +316,8 @@ export function MonitoringHookList(props: {
                           type="button"
                           class="quiet-button h-7.5 px-3 text-xs"
                           onClick={() => {
-                            const ticketId = event().ticketId;
-                            if (ticketId && props.projectId)
-                              props.onOpenTicket?.(ticketId, props.projectId);
+                            const tid = event().ticketId;
+                            if (tid && props.projectId) props.onOpenTicket?.(tid, props.projectId);
                           }}
                         >
                           {t("common.openTicket")}

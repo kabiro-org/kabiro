@@ -1,4 +1,4 @@
-import { type Accessor, createMemo, createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
 import { monitoringSave, monitoringSourceAvailable, type monitoringView } from "#domain/monitoring";
 import { type MCPLibraryView, resolveMCPChoice } from "#domain/skills-and-mcp";
@@ -23,10 +23,12 @@ import {
 
 type View = z.infer<typeof monitoringView>;
 
-// Activity and source configuration invalidate independently. Neither observer
-// admits a command, repeats a failed command or discards an editable Input draft.
-function createInputReads(projectID: Accessor<string | undefined>, active: Accessor<boolean>) {
-  const scope = createMemo(() => (active() ? projectID() : undefined));
+export function createMonitoringSettingsState(props: {
+  active: boolean;
+  project: { id: string; name: string } | undefined;
+  sourceRequest?: { id: string; projectId: string; connectionId: string } | undefined;
+}) {
+  const scope = createMemo(() => (props.active ? props.project?.id : undefined));
   const inputs = createLiveQuery<View>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
@@ -34,59 +36,17 @@ function createInputReads(projectID: Accessor<string | undefined>, active: Acces
     fallbackError: "Inputs could not load.",
     staleCacheKey: (id) => `monitoring:inputs:${id}`,
   });
-  const sources = createLiveQuery<MCPLibraryView>({
+  const mcpSources = createLiveQuery<MCPLibraryView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
     fetch: (id, signal) => getMCPLibrary({ data: [id], ...(signal ? { signal } : {}) }),
     fallbackError: "Sources could not load.",
     staleCacheKey: (id) => `mcp:library:${id}`,
   });
-
-  async function reload(id = untrack(scope)) {
-    if (id) await Promise.all([inputs.reload(id), sources.reload(id)]);
-  }
-
-  return {
-    view: inputs.data,
-    sources: sources.data,
-    loading: () => inputs.loading() || sources.loading(),
-    error: () => inputs.error() || sources.error(),
-    reload,
-  };
-}
-
-function nextMonitoringScreen(
-  current: MonitoringScreen,
-  projectId: string | undefined,
-  active: boolean,
-): MonitoringScreen {
-  if (current.kind === "edit") return current;
-  if (current.kind === "secret" && current.projectId === projectId && active) return current;
-  return { kind: "list" };
-}
-
-function callMonitoringOperation(operation: MonitoringOperation) {
-  if (operation.action === "save")
-    return saveProjectMonitoring({ data: [operation.projectId, operation.input] });
-  if (operation.action === "disable")
-    return disableProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] });
-  return rotateProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] });
-}
-
-export function createMonitoringSettingsState(props: {
-  active: boolean;
-  project: { id: string; name: string } | undefined;
-  sourceRequest?: { id: string; projectId: string; connectionId: string } | undefined;
-}) {
-  const reads = createInputReads(
-    () => props.project?.id,
-    () => props.active,
-  );
   const [screen, setScreen] = createSignal<MonitoringScreen>({ kind: "list" });
-  const commandAction = createSettingsAction({
+  const action = createSettingsAction({
     fallbackError: "The Input command could not be confirmed.",
   });
-
   const refs: {
     setupHeading?: HTMLHeadingElement;
     rotationHeading?: HTMLHeadingElement;
@@ -94,77 +54,76 @@ export function createMonitoringSettingsState(props: {
   } = {};
   let handledSource: string | undefined;
 
-  const view = reads.view;
-  const loading = reads.loading;
-  const readError = reads.error;
-  const load = () => reads.reload();
-
-  const running = commandAction.busy;
-  const blocked = running;
-  const error = commandAction.error;
-  const notice = commandAction.notice;
-
+  const load = async (id = untrack(scope)) => {
+    if (id) await Promise.all([inputs.reload(id), mcpSources.reload(id)]);
+  };
   const editState = () => {
-    const current = screen();
-    return current.kind === "edit" ? current : undefined;
+    const s = screen();
+    return s.kind === "edit" ? s : undefined;
   };
   const draft = () => editState()?.draft;
-
-  const sources = () => reads.sources()?.entries ?? [];
+  const sources = () => mcpSources.data()?.entries ?? [];
   const available = () =>
     sources().filter((entry) => monitoringSourceAvailable(entry, props.project?.id ?? ""));
   const inherited = () =>
     available().filter((entry) => {
-      const choice = resolveMCPChoice(reads.sources()?.choices ?? [], entry.id, "planning", false);
+      const choice = resolveMCPChoice(
+        mcpSources.data()?.choices ?? [],
+        entry.id,
+        "planning",
+        false,
+      );
       return (
         choice && choice.state !== "disable" && choice.revisionId === entry.connection?.revisionId
       );
     });
   const selectedIds = () => draft()?.input.connectionIds ?? [];
   const draftHere = () => draft()?.projectId === props.project?.id;
-  const editable = () => Boolean(view()?.canManage && !blocked() && draftHere());
+  const editable = () => Boolean(inputs.data()?.canManage && !action.busy() && draftHere());
   const canSave = () =>
     editable() &&
     Boolean(draft()?.input.name.trim()) &&
     Boolean(draft()?.input.instructions.trim()) &&
-    selectedIds().every((id) => available().some((source) => source.id === id));
-  const sourceName = (id: string) => resolveMonitoringSourceName(sources(), id);
+    selectedIds().every((id) => available().some((s) => s.id === id));
 
   createChangeEffect(
     () => [props.project?.id, props.active] as const,
     ([projectId, active]) => {
-      setScreen((current) => nextMonitoringScreen(current, projectId, active));
-      if (!running()) commandAction.reset();
+      setScreen((cur) =>
+        cur.kind === "edit" || (cur.kind === "secret" && cur.projectId === projectId && active)
+          ? cur
+          : { kind: "list" },
+      );
+      if (!action.busy()) action.reset();
     },
   );
 
   createChangeEffect(
     () => ({
-      request: props.sourceRequest,
+      req: props.sourceRequest,
       active: props.active,
       projectId: props.project?.id,
-      ready: available().some((entry) => entry.id === props.sourceRequest?.connectionId),
-      canManage: view()?.canManage,
-      blocked: blocked(),
+      ready: available().some((e) => e.id === props.sourceRequest?.connectionId),
+      canManage: inputs.data()?.canManage,
+      busy: action.busy(),
     }),
-    ({ request, active, projectId, ready, canManage, blocked: isBlocked }) => {
+    ({ req, active, projectId, ready, canManage, busy }) => {
       if (
-        !request ||
-        request.id === handledSource ||
+        !req ||
+        req.id === handledSource ||
         !active ||
-        request.projectId !== projectId ||
+        req.projectId !== projectId ||
         !ready ||
         !canManage ||
-        isBlocked
-      )
+        busy
+      ) {
         return;
-      handledSource = request.id;
-      // This explicit return from MCP applies once to the current editable draft.
+      }
+      handledSource = req.id;
       untrack(() => {
-        if (!draftHere()) {
-          edit(undefined, request.connectionId);
-        } else {
-          change({ connectionIds: [...new Set([...selectedIds(), request.connectionId])] });
+        if (!draftHere()) edit(undefined, req.connectionId);
+        else {
+          change({ connectionIds: [...new Set([...selectedIds(), req.connectionId])] });
           setSourcePickerOpen(false);
         }
       });
@@ -173,8 +132,8 @@ export function createMonitoringSettingsState(props: {
 
   function edit(hook?: MonitoringHook, connectionId?: string) {
     const project = props.project;
-    if (!project || !view()?.canManage || blocked()) return;
-    commandAction.reset();
+    if (!project || !inputs.data()?.canManage || action.busy()) return;
+    action.reset();
     setScreen({
       kind: "edit",
       sourcePickerOpen: false,
@@ -184,66 +143,35 @@ export function createMonitoringSettingsState(props: {
 
   function change(patch: Partial<MonitoringDraft["input"]>) {
     if (!editable()) return;
-    setScreen((current) =>
-      current.kind === "edit"
+    setScreen((cur) =>
+      cur.kind === "edit"
         ? {
-            ...current,
+            ...cur,
             draft: {
-              ...current.draft,
-              input: { ...current.draft.input, ...patch, commandId: crypto.randomUUID() },
+              ...cur.draft,
+              input: { ...cur.draft.input, ...patch, commandId: crypto.randomUUID() },
             },
           }
-        : current,
+        : cur,
     );
   }
 
-  function toggleSource(id: string) {
-    change({
-      connectionIds: selectedIds().includes(id)
-        ? selectedIds().filter((value) => value !== id)
-        : [...selectedIds(), id],
-    });
-  }
+  const setSourcePickerOpen = (open: boolean) =>
+    setScreen((cur) => (cur.kind === "edit" ? { ...cur, sourcePickerOpen: open } : cur));
 
-  function setSourcePickerOpen(open: boolean) {
-    setScreen((current) =>
-      current.kind === "edit" ? { ...current, sourcePickerOpen: open } : current,
-    );
-  }
-
-  function cancelEdit() {
-    setScreen((current) => (current.kind === "edit" ? { kind: "list" } : current));
-    requestAnimationFrame(() => refs.addButton?.focus());
-  }
-
-  function openRotation(hook: MonitoringHook) {
-    setScreen({ kind: "list", rotatingHook: hook });
-    requestAnimationFrame(() => refs.rotationHeading?.focus());
-  }
-
-  function closeRotation() {
-    setScreen({ kind: "list" });
-  }
-
-  function toggleSecretReveal() {
-    setScreen((current) =>
-      current.kind === "secret" ? { ...current, revealed: !current.revealed } : current,
-    );
-  }
-
-  function dismissSecret() {
-    setScreen({ kind: "list" });
-    requestAnimationFrame(() => refs.addButton?.focus({ preventScroll: true }));
-  }
-
-  async function execute(operation: MonitoringOperation) {
-    if (running() || operation.projectId !== props.project?.id) return;
-    const isCurrent = () => operation.projectId === props.project?.id;
-    await commandAction.run(
+  async function execute(op: MonitoringOperation) {
+    if (action.busy() || op.projectId !== props.project?.id) return;
+    const isCurrent = () => op.projectId === props.project?.id;
+    await action.run(
       async () => {
         let value: { url?: string | null | undefined };
         try {
-          value = await callMonitoringOperation(operation);
+          value =
+            op.action === "save"
+              ? await saveProjectMonitoring({ data: [op.projectId, op.input] })
+              : op.action === "disable"
+                ? await disableProjectMonitoring({ data: [op.projectId, op.id, op.input] })
+                : await rotateProjectMonitoring({ data: [op.projectId, op.id, op.input] });
         } catch (cause) {
           if (isCurrent()) await load();
           throw cause;
@@ -253,9 +181,9 @@ export function createMonitoringSettingsState(props: {
           value.url
             ? {
                 kind: "secret",
-                projectId: operation.projectId,
+                projectId: op.projectId,
                 url: value.url,
-                rotated: operation.action === "rotate",
+                rotated: op.action === "rotate",
                 revealed: false,
               }
             : { kind: "list" },
@@ -263,75 +191,83 @@ export function createMonitoringSettingsState(props: {
         await load();
         if (value.url)
           requestAnimationFrame(() => refs.setupHeading?.focus({ preventScroll: true }));
-        return operation.notice;
+        return op.notice;
       },
-      {
-        isCurrent,
-        notice: (message) => message,
-      },
+      { isCurrent, notice: (msg) => msg },
     );
   }
 
-  function save(event: SubmitEvent) {
-    event.preventDefault();
-    const current = draft();
-    if (!current || !canSave()) return;
-    const existing = view()?.hooks.find((item) => item.id === current.input.id);
-    void execute({
-      projectId: current.projectId,
-      projectName: current.projectName,
-      action: "save",
-      input: monitoringSave.parse(current.input),
-      notice: monitoringSaveNotice(current.input.expectedVersion, existing?.enabled ?? false),
-    });
-  }
-
-  function act(hook: MonitoringHook, action: "disable" | "rotate") {
-    const project = props.project;
-    if (!project || !view()?.canDisable || blocked()) return;
-    void execute({
-      projectId: project.id,
-      projectName: project.name,
-      action,
-      id: hook.id,
-      input: { commandId: crypto.randomUUID(), expectedVersion: hook.version },
-      notice:
-        action === "rotate"
-          ? "Key rotated and Input disabled. Update the sender, then review and enable this Input."
-          : "Input disabled. Pending automatic work is stopped; retained Tickets are unchanged.",
-    });
-  }
-
   return {
-    view,
-    loading,
-    readError,
+    view: inputs.data,
+    loading: () => inputs.loading() || mcpSources.loading(),
+    readError: () => inputs.error() || mcpSources.error(),
     load,
     screen,
     editState,
-    running,
-    blocked,
-    error,
-    notice,
+    running: action.busy,
+    blocked: action.busy,
+    error: action.error,
+    notice: action.notice,
     available,
     inherited,
     selectedIds,
     draftHere,
     editable,
     canSave,
-    sourceName,
+    sourceName: (id: string) => resolveMonitoringSourceName(sources(), id),
     edit,
     change,
-    toggleSource,
+    toggleSource: (id: string) =>
+      change({
+        connectionIds: selectedIds().includes(id)
+          ? selectedIds().filter((v) => v !== id)
+          : [...selectedIds(), id],
+      }),
     setSourcePickerOpen,
-    cancelEdit,
-    openRotation,
-    closeRotation,
-    toggleSecretReveal,
-    dismissSecret,
+    cancelEdit: () => {
+      setScreen((cur) => (cur.kind === "edit" ? { kind: "list" } : cur));
+      requestAnimationFrame(() => refs.addButton?.focus());
+    },
+    openRotation: (hook: MonitoringHook) => {
+      setScreen({ kind: "list", rotatingHook: hook });
+      requestAnimationFrame(() => refs.rotationHeading?.focus());
+    },
+    closeRotation: () => setScreen({ kind: "list" }),
+    toggleSecretReveal: () =>
+      setScreen((cur) => (cur.kind === "secret" ? { ...cur, revealed: !cur.revealed } : cur)),
+    dismissSecret: () => {
+      setScreen({ kind: "list" });
+      requestAnimationFrame(() => refs.addButton?.focus({ preventScroll: true }));
+    },
     execute,
-    save,
-    act,
+    save(event: SubmitEvent) {
+      event.preventDefault();
+      const cur = draft();
+      if (!cur || !canSave()) return;
+      const existing = inputs.data()?.hooks.find((item) => item.id === cur.input.id);
+      void execute({
+        projectId: cur.projectId,
+        projectName: cur.projectName,
+        action: "save",
+        input: monitoringSave.parse(cur.input),
+        notice: monitoringSaveNotice(cur.input.expectedVersion, existing?.enabled ?? false),
+      });
+    },
+    act(hook: MonitoringHook, kind: "disable" | "rotate") {
+      const project = props.project;
+      if (!project || !inputs.data()?.canDisable || action.busy()) return;
+      void execute({
+        projectId: project.id,
+        projectName: project.name,
+        action: kind,
+        id: hook.id,
+        input: { commandId: crypto.randomUUID(), expectedVersion: hook.version },
+        notice:
+          kind === "rotate"
+            ? "Key rotated and Input disabled. Update the sender, then review and enable this Input."
+            : "Input disabled. Pending automatic work is stopped; retained Tickets are unchanged.",
+      });
+    },
     refs,
   };
 }

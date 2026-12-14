@@ -21,31 +21,14 @@ import { createStopTransport } from "./transport";
 type Database = ReturnType<typeof createDatabase>;
 type SqlExecutor = Database["client"] | DatabaseTransaction;
 type StopOrigin = "user" | "authority-loss";
-type OpenCodeUsageRecorder = ReturnType<typeof createRecordedOpenCodeUsage>;
 
 const ACTIVE_TURN_STATES = ["pending", "dispatching", "running", "uncertain"] as const;
-
-type StopCandidate = {
-  attemptID: string;
-  sessionID: string | null;
-  runtimeState: string;
-  dispatched: boolean;
-  stopID: string | null;
-  turnID: string | null;
-  promptID: string | null;
-  intentAttemptID: string | null;
-  currentAttemptID: string | null;
-  turnState: string | null;
-};
-
-const STOP_OUTCOME_SUMMARIES: Record<StopOrigin, string> = {
+const STOP_SUMMARY: Record<StopOrigin, string> = {
   user: "Stopped by the user",
   "authority-loss": "Stopped because execution authority could not be renewed",
 };
-
-function stopOutcomeSummary(origin?: StopOrigin): string {
-  return origin ? STOP_OUTCOME_SUMMARIES[origin] : "Execution stopped";
-}
+const stopOutcomeSummary = (origin?: StopOrigin) =>
+  origin ? STOP_SUMMARY[origin] : "Execution stopped";
 
 const pendingStopWhere = (
   changeID: string,
@@ -65,7 +48,7 @@ async function settleStopTurnIn(
   origin?: StopOrigin,
 ): Promise<void> {
   if (!turnID) return;
-  const stopped = await drizzleTransaction(sql)
+  const [stopped] = await drizzleTransaction(sql)
     .update(agentTurn)
     .set({
       state: "stopped",
@@ -82,7 +65,7 @@ async function settleStopTurnIn(
       ),
     )
     .returning();
-  if (stopped[0]) await notifyInvalidation(sql, agentTurnInvalidationEvents(stopped[0]));
+  if (stopped) await notifyInvalidation(sql, agentTurnInvalidationEvents(stopped));
 }
 
 async function publishStopBarrierIn(
@@ -116,8 +99,6 @@ async function publishStopBarrierIn(
     .limit(2);
 
   const pending = activeTurns[0];
-  // If the Session is already cleanly stopped and the only active turn is an
-  // unbound pending admission, cancel it atomically without inventing a new Stop.
   if (
     pending?.unbound &&
     activeTurns.length === 1 &&
@@ -125,62 +106,39 @@ async function publishStopBarrierIn(
     !locked.stopPending &&
     locked.activeTurnId !== pending.id
   ) {
-    const cancelled = await sql<
-      Array<{
-        id: string;
-        projectId: string;
-        ticketId: string | null;
-        changeId: string | null;
-        createdBy: string;
-        authority: Record<string, unknown>;
-        input: Record<string, unknown>;
-      }>
-    >`
+    const [cancelled] = await sql<Array<typeof agentTurn.$inferSelect>>`
       UPDATE kabiro.agent_turn
-      SET state = 'stopped',
-          owner_token = NULL,
-          owner_expires_at = NULL,
-          outcome_summary = ${stopOutcomeSummary(origin)},
-          updated_at = now()
+      SET state = 'stopped', owner_token = NULL, owner_expires_at = NULL,
+          outcome_summary = ${stopOutcomeSummary(origin)}, updated_at = now()
       WHERE id = (
         SELECT id FROM kabiro.agent_turn
-        WHERE id = ${pending.id}
-          AND change_id = ${changeID}
-          AND state = 'pending'
-          AND coding_prompt_id IS NOT NULL
-          AND coding_runtime_attempt_id IS NULL
+        WHERE id = ${pending.id} AND change_id = ${changeID} AND state = 'pending'
+          AND coding_prompt_id IS NOT NULL AND coding_runtime_attempt_id IS NULL
         FOR UPDATE SKIP LOCKED
       )
       RETURNING id, project_id AS "projectId", ticket_id AS "ticketId", change_id AS "changeId",
         created_by AS "createdBy", authority, input`;
-    if (cancelled[0]) {
-      await notifyInvalidation(sql, agentTurnInvalidationEvents(cancelled[0]));
+    if (cancelled) {
+      await notifyInvalidation(sql, agentTurnInvalidationEvents(cancelled));
       return { stopID: null, turnID: pending.id, pendingTurnID: null };
     }
   }
 
   const [row] = await sql<{ stopID: string | null; turnID: string | null }[]>`
     UPDATE kabiro.change c
-    SET session_state = 'stopped',
-        session_stop_pending = true,
-        session_updated_at = now(),
+    SET session_state = 'stopped', session_stop_pending = true, session_updated_at = now(),
         meta = c.meta || jsonb_build_object(
           'sessionStopId', CASE WHEN c.session_stop_pending THEN c.meta->>'sessionStopId' ELSE ${stopID}::text END,
           'sessionStopTurnId', CASE WHEN c.session_stop_pending THEN c.meta->>'sessionStopTurnId' ELSE COALESCE(
             ${pending?.id ?? null}::uuid,
-            (
-              SELECT t.id FROM kabiro.agent_turn t
-              WHERE t.id = c.session_active_turn_id
-                AND t.change_id = c.id
-                AND t.coding_prompt_id IS NOT NULL
-                AND t.coding_session_id = c.opencode_session_id
-                AND (t.coding_runtime_attempt_id IS NULL OR t.coding_runtime_attempt_id = c.session_runtime_attempt_id)
-            )
+            (SELECT t.id FROM kabiro.agent_turn t
+              WHERE t.id = c.session_active_turn_id AND t.change_id = c.id
+                AND t.coding_prompt_id IS NOT NULL AND t.coding_session_id = c.opencode_session_id
+                AND (t.coding_runtime_attempt_id IS NULL OR t.coding_runtime_attempt_id = c.session_runtime_attempt_id))
           )::text END,
           'sessionActiveInboxId', NULL::text
         )
-    WHERE c.id = ${changeID}
-      AND c.session_state IS NOT NULL
+    WHERE c.id = ${changeID} AND c.session_state IS NOT NULL
       AND (c.session_stop_pending OR c.session_state <> 'stopped' OR ${pending?.id ?? null}::uuid IS NOT NULL)
     RETURNING c.meta->>'sessionStopId' AS "stopID", c.meta->>'sessionStopTurnId' AS "turnID"`;
   if (row) await notifyChangeById(sql, changeID);
@@ -190,8 +148,6 @@ async function publishStopBarrierIn(
   };
 }
 
-// Substrate teardown must not turn a lost/queued OpenCode input into apparent
-// cancellation. Active turns or pending stops must settle before stopping compute.
 export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: string) {
   const [unsettled] = await sql`
     SELECT attempt.id FROM kabiro.runtime_attempt attempt
@@ -211,181 +167,156 @@ export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: s
   }
 }
 
-async function readPendingStopCandidate(
-  database: Database,
-  changeID: string,
-  expectedStopID?: string,
-): Promise<StopCandidate | undefined> {
-  const [row] = await database.db
-    .select({
-      attemptID: runtimeAttempt.id,
-      sessionID: changeTable.opencodeSessionId,
-      runtimeState: runtimeAttempt.state,
-      dispatched: query<boolean>`COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false)`,
-      stopID: query<string | null>`${changeTable.meta}->>'sessionStopId'`,
-      turnID: query<string | null>`${changeTable.meta}->>'sessionStopTurnId'`,
-      promptID: agentTurn.codingPromptId,
-      intentAttemptID: agentTurn.codingRuntimeAttemptId,
-      currentAttemptID: changeTable.runtimeAttemptId,
-      turnState: agentTurn.state,
-    })
-    .from(changeTable)
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
-    .leftJoin(agentTurn, eq(agentTurn.id, query`(${changeTable.meta}->>'sessionStopTurnId')::uuid`))
-    .where(
-      pendingStopWhere(
-        changeID,
-        expectedStopID
-          ? query`(${changeTable.meta}->>'sessionStopId')::uuid = ${expectedStopID}::uuid`
-          : undefined,
-      ),
-    );
-  return row;
-}
+export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
+  const usage = createRecordedOpenCodeUsage(database);
 
-async function interruptAndSettleLiveStop(
-  database: Database,
-  client: ReturnType<typeof createOpenCodeClient>,
-  changeID: string,
-  current: StopCandidate & { stopID: string; sessionID: string },
-): Promise<{ confirmed: boolean; absent: boolean }> {
-  // Commit the dispatch CAS before HTTP so unknown outcomes are never replayed.
-  const claimed = await database.db
-    .update(changeTable)
-    .set({
-      meta: query`${changeTable.meta} || jsonb_build_object('sessionStopDispatched', true)`,
-      sessionUpdatedAt: query`now()`,
-    })
-    .where(
-      pendingStopWhere(
-        changeID,
-        query`NOT COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false)`,
-        query`(${changeTable.meta}->>'sessionStopId')::uuid = ${current.stopID}::uuid`,
-        eq(changeTable.sessionRuntimeAttemptId, current.attemptID),
-        eq(changeTable.opencodeSessionId, current.sessionID),
-      ),
-    )
-    .returning({ id: changeTable.id });
-  if (!claimed[0]) return { confirmed: false, absent: false };
-  await notifyChangeById(database.db, changeID);
-
-  const interruption = await interruptOpenCodeSession(client, current.sessionID);
-  if (interruption === "unconfirmed") return { confirmed: false, absent: false };
-  if (interruption === "absent") return { confirmed: true, absent: true };
-
-  if (
-    current.promptID &&
-    current.intentAttemptID &&
-    !(await cancelQueuedOpenCodeInput(client, current.sessionID, current.promptID))
-  ) {
-    return { confirmed: false, absent: false };
-  }
-  const settled = await confirmSettledOpenCodeInput(
-    client,
-    current.sessionID,
-    current.promptID ?? "",
-  );
-  return { confirmed: settled, absent: false };
-}
-
-async function confirmLiveStop(
-  database: Database,
-  hub: RuntimeHub,
-  usage: OpenCodeUsageRecorder,
-  changeID: string,
-  current: StopCandidate,
-): Promise<boolean> {
-  if (
-    !current.stopID ||
-    !current.sessionID ||
-    current.runtimeState !== "ready" ||
-    !hub.connected(current.attemptID)
-  ) {
-    return false;
-  }
-
-  const client = createOpenCodeClient(
-    createStopTransport(database, hub, {
-      changeID,
-      stopID: current.stopID,
-      attemptID: current.attemptID,
-      sessionID: current.sessionID,
-    }),
-  );
-
-  let absent = false;
-  if (current.dispatched) {
-    const settled = await confirmSettledOpenCodeInput(
-      client,
-      current.sessionID,
-      current.promptID ?? "",
-      { requireEmpty: !(current.promptID && current.intentAttemptID) },
-    );
-    if (!settled) return false;
-  } else {
-    const result = await interruptAndSettleLiveStop(database, client, changeID, {
-      ...current,
-      stopID: current.stopID,
-      sessionID: current.sessionID,
-    });
-    if (!result.confirmed) return false;
-    absent = result.absent;
-  }
-
-  if (current.turnID && current.turnState === "stopped") {
-    if (!absent) await usage.drain(current.turnID, client, current.sessionID);
-    await usage.settle(current.turnID, "interrupted");
-  }
-  return true;
-}
-
-async function commitStopConfirmation(
-  database: Database,
-  changeID: string,
-  current: StopCandidate,
-  offline: boolean,
-): Promise<boolean> {
-  return database.client.begin(async (sql) => {
-    const [locked] = await sql<{ runtimeState: string }[]>`
-      SELECT ra.state AS "runtimeState"
-      FROM kabiro.change c
-      INNER JOIN kabiro.runtime_attempt ra ON ra.id = c.runtime_attempt_id
-      WHERE c.id = ${changeID} AND c.runtime_attempt_id = ${current.attemptID}
-      FOR UPDATE OF c`;
-    if (!locked) return false;
-    if (offline && locked.runtimeState !== "stopped" && locked.runtimeState !== "paused") {
-      return false;
-    }
-
-    const confirmed = await drizzleTransaction(sql)
+  async function interruptAndSettle(
+    client: ReturnType<typeof createOpenCodeClient>,
+    changeID: string,
+    current: {
+      attemptID: string;
+      sessionID: string;
+      stopID: string;
+      promptID: string | null;
+      intentAttemptID: string | null;
+    },
+  ): Promise<{ confirmed: boolean; absent: boolean }> {
+    const [claimed] = await database.db
       .update(changeTable)
       .set({
-        sessionStopPending: false,
-        meta: query`${changeTable.meta} || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text)`,
+        meta: query`${changeTable.meta} || jsonb_build_object('sessionStopDispatched', true)`,
         sessionUpdatedAt: query`now()`,
       })
       .where(
         pendingStopWhere(
           changeID,
-          query`(${changeTable.meta}->>'sessionStopId')::uuid IS NOT DISTINCT FROM ${current.stopID ?? null}::uuid`,
+          query`NOT COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false)`,
+          query`(${changeTable.meta}->>'sessionStopId')::uuid = ${current.stopID}::uuid`,
           eq(changeTable.sessionRuntimeAttemptId, current.attemptID),
-          query`${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${current.sessionID ?? null}`,
+          eq(changeTable.opencodeSessionId, current.sessionID),
         ),
       )
       .returning({ id: changeTable.id });
-    if (confirmed.length === 1) await notifyChangeById(sql, changeID);
-    return confirmed.length === 1;
-  });
-}
+    if (!claimed) return { confirmed: false, absent: false };
+    await notifyChangeById(database.db, changeID);
 
-export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
-  const usage = createRecordedOpenCodeUsage(database);
+    const interruption = await interruptOpenCodeSession(client, current.sessionID);
+    if (interruption === "unconfirmed") return { confirmed: false, absent: false };
+    if (interruption === "absent") return { confirmed: true, absent: true };
+    if (
+      current.promptID &&
+      current.intentAttemptID &&
+      !(await cancelQueuedOpenCodeInput(client, current.sessionID, current.promptID))
+    ) {
+      return { confirmed: false, absent: false };
+    }
+    const settled = await confirmSettledOpenCodeInput(
+      client,
+      current.sessionID,
+      current.promptID ?? "",
+    );
+    return { confirmed: settled, absent: false };
+  }
+
+  async function confirmLiveStop(
+    changeID: string,
+    current: {
+      attemptID: string;
+      sessionID: string | null;
+      runtimeState: string;
+      dispatched: boolean;
+      stopID: string | null;
+      turnID: string | null;
+      promptID: string | null;
+      intentAttemptID: string | null;
+      turnState: string | null;
+    },
+  ): Promise<boolean> {
+    if (
+      !current.stopID ||
+      !current.sessionID ||
+      current.runtimeState !== "ready" ||
+      !hub.connected(current.attemptID)
+    ) {
+      return false;
+    }
+    const client = createOpenCodeClient(
+      createStopTransport(database, hub, {
+        changeID,
+        stopID: current.stopID,
+        attemptID: current.attemptID,
+        sessionID: current.sessionID,
+      }),
+    );
+
+    let absent = false;
+    if (current.dispatched) {
+      const settled = await confirmSettledOpenCodeInput(
+        client,
+        current.sessionID,
+        current.promptID ?? "",
+        { requireEmpty: !(current.promptID && current.intentAttemptID) },
+      );
+      if (!settled) return false;
+    } else {
+      const result = await interruptAndSettle(client, changeID, {
+        ...current,
+        stopID: current.stopID,
+        sessionID: current.sessionID,
+      });
+      if (!result.confirmed) return false;
+      absent = result.absent;
+    }
+
+    if (current.turnID && current.turnState === "stopped") {
+      if (!absent) await usage.drain(current.turnID, client, current.sessionID);
+      await usage.settle(current.turnID, "interrupted");
+    }
+    return true;
+  }
+
+  function commitStopConfirmation(
+    changeID: string,
+    current: { attemptID: string; stopID: string | null; sessionID: string | null },
+    offline: boolean,
+  ): Promise<boolean> {
+    return database.client.begin(async (sql) => {
+      const [locked] = await sql<{ runtimeState: string }[]>`
+        SELECT ra.state AS "runtimeState" FROM kabiro.change c
+        INNER JOIN kabiro.runtime_attempt ra ON ra.id = c.runtime_attempt_id
+        WHERE c.id = ${changeID} AND c.runtime_attempt_id = ${current.attemptID}
+        FOR UPDATE OF c`;
+      if (
+        !locked ||
+        (offline && locked.runtimeState !== "stopped" && locked.runtimeState !== "paused")
+      ) {
+        return false;
+      }
+      const [confirmed] = await drizzleTransaction(sql)
+        .update(changeTable)
+        .set({
+          sessionStopPending: false,
+          meta: query`${changeTable.meta} || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text)`,
+          sessionUpdatedAt: query`now()`,
+        })
+        .where(
+          pendingStopWhere(
+            changeID,
+            query`(${changeTable.meta}->>'sessionStopId')::uuid IS NOT DISTINCT FROM ${current.stopID ?? null}::uuid`,
+            eq(changeTable.sessionRuntimeAttemptId, current.attemptID),
+            query`${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${current.sessionID ?? null}`,
+          ),
+        )
+        .returning({ id: changeTable.id });
+      if (confirmed) await notifyChangeById(sql, changeID);
+      return Boolean(confirmed);
+    });
+  }
 
   return {
     async persist(changeID: string, origin: StopOrigin = "user") {
-      const stopID = crypto.randomUUID();
       const target = await database.client.begin((sql) =>
-        publishStopBarrierIn(sql, changeID, stopID, origin),
+        publishStopBarrierIn(sql, changeID, crypto.randomUUID(), origin),
       );
       await settleStopTurnIn(database.client, changeID, target.turnID, origin);
       if (target.pendingTurnID && target.pendingTurnID !== target.turnID) {
@@ -415,16 +346,11 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
                   THEN 'Live Workspace status is unavailable; execution and queued input still need confirmation.'
                 ELSE 'Ordered history has not proved that execution and queued input are settled.'
               END
-            ),
-            session_updated_at = now()
+            ), session_updated_at = now()
         FROM kabiro.runtime_attempt ra
-        LEFT JOIN kabiro.agent_turn t ON t.id = (
-          SELECT (meta->>'sessionStopTurnId')::uuid FROM kabiro.change WHERE id = ${changeID}
-        )
-        WHERE c.id = ${changeID}
-          AND ra.id = c.session_runtime_attempt_id
-          AND c.session_state = 'stopped'
-          AND c.session_stop_pending
+        LEFT JOIN kabiro.agent_turn t ON t.id = (SELECT (meta->>'sessionStopTurnId')::uuid FROM kabiro.change WHERE id = ${changeID})
+        WHERE c.id = ${changeID} AND ra.id = c.session_runtime_attempt_id
+          AND c.session_state = 'stopped' AND c.session_stop_pending
           AND (c.meta->>'sessionStopId')::uuid = ${target.stopID}::uuid
           AND c.session_runtime_attempt_id = ${target.attemptID}
           AND c.opencode_session_id IS NOT DISTINCT FROM ${target.sessionID ?? null}`;
@@ -432,7 +358,33 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
     },
 
     async confirm(changeID: string, expectedStopID?: string) {
-      const current = await readPendingStopCandidate(database, changeID, expectedStopID);
+      const [current] = await database.db
+        .select({
+          attemptID: runtimeAttempt.id,
+          sessionID: changeTable.opencodeSessionId,
+          runtimeState: runtimeAttempt.state,
+          dispatched: query<boolean>`COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false)`,
+          stopID: query<string | null>`${changeTable.meta}->>'sessionStopId'`,
+          turnID: query<string | null>`${changeTable.meta}->>'sessionStopTurnId'`,
+          promptID: agentTurn.codingPromptId,
+          intentAttemptID: agentTurn.codingRuntimeAttemptId,
+          currentAttemptID: changeTable.runtimeAttemptId,
+          turnState: agentTurn.state,
+        })
+        .from(changeTable)
+        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
+        .leftJoin(
+          agentTurn,
+          eq(agentTurn.id, query`(${changeTable.meta}->>'sessionStopTurnId')::uuid`),
+        )
+        .where(
+          pendingStopWhere(
+            changeID,
+            expectedStopID
+              ? query`(${changeTable.meta}->>'sessionStopId')::uuid = ${expectedStopID}::uuid`
+              : undefined,
+          ),
+        );
       if (!current) return true;
       await settleStopTurnIn(database.client, changeID, current.turnID);
       if (current.currentAttemptID !== current.attemptID) return false;
@@ -442,11 +394,12 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         if (current.turnID && current.turnState === "stopped") {
           await usage.settle(current.turnID, "interrupted");
         }
-        return commitStopConfirmation(database, changeID, current, true);
+        return commitStopConfirmation(changeID, current, true);
       }
-
-      if (!(await confirmLiveStop(database, hub, usage, changeID, current))) return false;
-      return commitStopConfirmation(database, changeID, current, false);
+      return (
+        (await confirmLiveStop(changeID, current)) &&
+        commitStopConfirmation(changeID, current, false)
+      );
     },
   };
 }

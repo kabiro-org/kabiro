@@ -13,17 +13,27 @@ import {
 } from "../../apps/kabiro/src/coding/workspace/personal-git";
 import { createWorkspaceSubmission } from "../../apps/kabiro/src/coding/workspace/submission";
 import { fixture } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
-import { recordUncreatedWorkspaceAttempt, withEnv } from "../fixtures/substrate";
+import {
+  seedDeveloper,
+  sha,
+  uid,
+  withEnv,
+  withOwnedResource,
+  withTestDb,
+} from "../fixtures/integration-helpers";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
 type TurnFixture = Awaited<ReturnType<typeof fixture>>;
 type SubmissionArgs = Parameters<typeof createWorkspaceSubmission>;
 
-const uid = () => crypto.randomUUID();
-const baseSHA = "a".repeat(40);
+const baseSHA = sha("a");
 const writing = { protect: async () => {} };
+
+const mockHub = (
+  parentOperation: SubmissionArgs[1]["parentOperation"],
+  connected: () => boolean = () => true,
+): SubmissionArgs[1] => ({ connected, parentOperation });
 
 const submitInput = (
   workspaceID: string,
@@ -79,13 +89,10 @@ test.each([
     const calls: string[] = [];
     return withSubmission(
       () => ({
-        hub: {
-          connected: () => true,
-          parentOperation: async (_attemptID, input, beforeSend) => {
-            await beforeSend?.(() => calls.push(input.action));
-            throw Error(error);
-          },
-        },
+        hub: mockHub(async (_attemptID, input, beforeSend) => {
+          await beforeSend?.(() => calls.push(input.action));
+          throw Error(error);
+        }),
       }),
       async (f, submission) => {
         const input = submitInput(f.workspaceID, "Submit rejected checkout");
@@ -115,15 +122,12 @@ test.each([
       firstDone = false;
     return withSubmission(
       () => ({
-        hub: {
-          connected: () => true,
-          parentOperation: async (_attemptID, input, beforeSend) => {
-            await beforeSend?.(() => {});
-            if (firstDone && input.action === "git-prepare-commit") throw Error(rejection);
-            if (input.action === "git-push") remote = commit;
-            return { commitSHA: commit, remoteSHA: remote };
-          },
-        },
+        hub: mockHub(async (_attemptID, input, beforeSend) => {
+          await beforeSend?.(() => {});
+          if (firstDone && input.action === "git-prepare-commit") throw Error(rejection);
+          if (input.action === "git-push") remote = commit;
+          return { commitSHA: commit, remoteSHA: remote };
+        }),
         getBranch: async () => ({ name: "branch", headSha: remote }),
       }),
       async (f, submission) => {
@@ -175,17 +179,14 @@ test("shared submission confirms Kabiro branch writer before pushing", () => {
   const calls: string[] = [];
   return withSubmission(
     (f) => ({
-      hub: {
-        connected: () => true,
-        parentOperation: async (_attemptID, input, beforeSend) => {
-          await beforeSend?.(() => calls.push(input.action));
-          if (input.action === "git-push") {
-            if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
-            remote = commit;
-          }
-          return { commitSHA: commit, remoteSHA: remote };
-        },
-      },
+      hub: mockHub(async (_attemptID, input, beforeSend) => {
+        await beforeSend?.(() => calls.push(input.action));
+        if (input.action === "git-push") {
+          if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
+          remote = commit;
+        }
+        return { commitSHA: commit, remoteSHA: remote };
+      }),
       getBranch: async () => ({ name: "branch", headSha: remote }),
       credentials: { username: "kabiro-control", password: "fixture" },
       writer: {
@@ -215,10 +216,10 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
   return withSubmission(
     (f) => ({
       beforeCreate: async () => {
-        await f.database
-          .client`INSERT INTO auth."user"(id,name,email) VALUES(${peer},'Shared developer',${`${peer}@kabiro.invalid`})`;
-        await f.database
-          .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${peer},'developer',${f.userID})`;
+        await seedDeveloper(f.database.client, f.projectID, f.userID, {
+          id: peer,
+          name: "Shared developer",
+        });
       },
       hub: {
         connected: () => connected,
@@ -277,13 +278,10 @@ test.each([
             await f.database
               .client`UPDATE kabiro.project SET repository_url=${url} WHERE id=${f.projectID}`;
         },
-        hub: {
-          connected: () => true,
-          parentOperation: async (_attemptID, input, beforeSend) => {
-            await beforeSend?.(() => calls.push(input.action));
-            return { commitSHA: "d".repeat(40) };
-          },
-        },
+        hub: mockHub(async (_attemptID, input, beforeSend) => {
+          await beforeSend?.(() => calls.push(input.action));
+          return { commitSHA: sha("d") };
+        }),
         credentials: { username: "fixture", password: "must-not-be-forwarded" },
       }),
       async (f, service) => {
@@ -368,14 +366,11 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop", "pending-stop
             await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"}, meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=false,session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
         },
-        hub: {
-          connected: () => true,
-          parentOperation: async (_attemptID, input, beforeSend) => {
-            await beforeSend?.(() => {});
-            if (input.action === "git-push") remote = commit;
-            return { commitSHA: commit, remoteSHA: remote };
-          },
-        },
+        hub: mockHub(async (_attemptID, input, beforeSend) => {
+          await beforeSend?.(() => {});
+          if (input.action === "git-push") remote = commit;
+          return { commitSHA: commit, remoteSHA: remote };
+        }),
         getBranch: async () => ({ name: "branch", headSha: remote }),
       }),
       async (f, submission) => {
@@ -534,14 +529,13 @@ test(
   "personal Git proxies status, diff, commit, remote sync, and enforces authority",
   () =>
     withEnv({ KABIRO_INTERNAL_URL: "http://kabiro-internal.release.svc:3000" }, () =>
-      withOwnedResource(kabiroProcess, async (processFixture) => {
-        const database = processFixture.connect();
-        try {
+      withTestDb(
+        async (database) => {
           const owned = await fixture(undefined, undefined, database);
           const workspaceID = personalWorkspaceIdentity(owned.projectID, owned.userID).workspaceID;
-          const next = "b".repeat(40);
+          const next = sha("b");
           await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
-          VALUES(${workspaceID},${owned.projectID},'personal',${owned.userID},'main',${baseSHA},${owned.userID})`;
+            VALUES(${workspaceID},${owned.projectID},'personal',${owned.userID},'main',${baseSHA},${owned.userID})`;
           const attemptID = await recordUncreatedWorkspaceAttempt(database, {
             workspaceID,
             generation: 1,
@@ -586,9 +580,9 @@ test(
 
           const git = createPersonalGit(database, hub);
           await expect(git.read(workspaceID, uid())).rejects.toThrow("Account access is disabled");
-          const peer = uid();
-          await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${peer},'Peer',${`${peer}@kabiro.invalid`})`;
-          await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${peer},'developer',${owned.userID})`;
+          const peer = await seedDeveloper(database.client, owned.projectID, owned.userID, {
+            name: "Peer",
+          });
           await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
 
           const ticketWs = fixtureValue(
@@ -658,10 +652,9 @@ test(
             }),
           ).rejects.toThrow("Workspace execution changed");
           expect(sends).toBe(beforeStopped);
-        } finally {
-          await database.client.end({ timeout: 2 });
-        }
-      }),
+        },
+        { endTimeout: 2 },
+      ),
     ),
   30_000,
 );

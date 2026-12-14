@@ -61,52 +61,42 @@ const attachmentWorker = createIsolatedWorkerRunner({
   workerError: () => new Error("File processing failed. Check the document and try again."),
 });
 
-// Keep coordination in Kabiro; load native conversion engines only in the owned worker.
-export function processAttachment(
+export const processAttachment = (
   data: Uint8Array,
   mediaType: string,
-): Promise<ConvertedAttachment> {
-  return attachmentWorker.run<
-    { result?: ConvertedAttachment; error?: string },
-    ConvertedAttachment
-  >({ data, mediaType }, (response) => {
-    if (response.result) return response.result;
-    throw new Error(response.error ?? "File processing failed.");
-  });
-}
+): Promise<ConvertedAttachment> =>
+  attachmentWorker.run<{ result?: ConvertedAttachment; error?: string }, ConvertedAttachment>(
+    { data, mediaType },
+    (res) => {
+      if (res.result) return res.result;
+      throw new Error(res.error ?? "File processing failed.");
+    },
+  );
 
-function activeUploadWhere(id: string, token: string, checkExpiry = true) {
-  return and(
+const activeUploadWhere = (id: string, token: string, checkExpiry = true) =>
+  and(
     eq(attachment.id, id),
     eq(attachment.state, "uploading"),
     eq(attachment.uploadToken, token),
     checkExpiry ? gt(attachment.uploadExpiresAt, expression`clock_timestamp()`) : undefined,
   );
-}
 
-const UPLOAD_PART_CONCURRENCY = 5;
-const SWEEP_DELETE_CONCURRENCY = 6;
-const attachmentStorageIdCache = new WeakMap<AttachmentDatabase, Promise<string>>();
-
+const storageIdCache = new WeakMap<AttachmentDatabase, Promise<string>>();
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
-  const cached = attachmentStorageIdCache.get(database);
+  const cached = storageIdCache.get(database);
   if (cached) return cached;
   const pending = (async () => {
-    const [storage] = await database.db
+    const [s] = await database.db
       .select({ key: installationSetting.key, payload: installationSetting.payload })
       .from(installationSetting)
       .where(eq(installationSetting.key, ATTACHMENT_STORAGE_SETTING_KEY));
-    if (!storage) throw new Error("Attachment storage identity is unavailable");
-    return typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
-      ? storage.payload["id"]
-      : storage.key;
+    if (!s) throw new Error("Attachment storage identity is unavailable");
+    return typeof s.payload["id"] === "string" && s.payload["id"].length > 0
+      ? s.payload["id"]
+      : s.key;
   })();
-  pending.catch(() => {
-    if (attachmentStorageIdCache.get(database) === pending) {
-      attachmentStorageIdCache.delete(database);
-    }
-  });
-  attachmentStorageIdCache.set(database, pending);
+  pending.catch(() => storageIdCache.get(database) === pending && storageIdCache.delete(database));
+  storageIdCache.set(database, pending);
   return pending;
 }
 
@@ -123,8 +113,7 @@ async function beginAttachmentUpload(
     throw new CommandError("conflict", "Use a plain file name without path separators.");
   return database.client.begin(async (sql) => {
     await projectAuthorityIn(sql, userID, input.projectId);
-    const db = drizzleTransaction(sql);
-    const [inserted] = await db
+    const [inserted] = await drizzleTransaction(sql)
       .insert(attachment)
       .values({
         id: input.id,
@@ -141,21 +130,17 @@ async function beginAttachmentUpload(
       .onConflictDoNothing({ target: attachment.id })
       .returning({ id: attachment.id });
     const row = await readableAttachmentIn(sql, userID, input.id);
-    if (!inserted) {
-      if (
-        row.ownerId !== userID ||
+    if (
+      !inserted &&
+      (row.ownerId !== userID ||
         row.projectId !== input.projectId ||
         row.name !== input.name ||
         row.mediaType !== input.mediaType ||
         row.sha256 !== input.sha256 ||
         row.bytes !== input.bytes ||
-        row.draftId !== (input.draftId ?? null)
-      )
-        throw new CommandError(
-          "conflict",
-          "The upload identity was reused with different content.",
-        );
-    }
+        row.draftId !== (input.draftId ?? null))
+    )
+      throw new CommandError("conflict", "The upload identity was reused with different content.");
     return attachmentSummaryFromRow(row);
   });
 }
@@ -170,14 +155,14 @@ async function uploadAttachmentData(
 ) {
   const token = crypto.randomUUID();
   const row = await database.client.begin(async (sql) => {
-    const row = await readableAttachmentIn(sql, userID, id, true);
-    if (row.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
-    if (row.bytes !== data.byteLength || row.sha256 !== attachmentDigest(data))
+    const r = await readableAttachmentIn(sql, userID, id, true);
+    if (r.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
+    if (r.bytes !== data.byteLength || r.sha256 !== attachmentDigest(data))
       throw new CommandError(
         "conflict",
         "The upload does not match its recorded size and content hash.",
       );
-    if (row.state === "ready") return row;
+    if (r.state === "ready") return r;
     const [claimed] = await drizzleTransaction(sql)
       .update(attachment)
       .set({
@@ -199,7 +184,7 @@ async function uploadAttachmentData(
         "conflict",
         "This file is already being processed. Check its status before retrying.",
       );
-    return row;
+    return r;
   });
   if (row.state === "ready") return attachmentSummaryFromRow(row);
   let conversionComplete = false;
@@ -208,37 +193,34 @@ async function uploadAttachmentData(
     conversionComplete = true;
     const parts = [{ name: row.name, mediaType: row.mediaType, data }, ...converted.previews];
     const storageId = await attachmentStorageId(database);
-    const manifest: StoredAttachmentObject[] = parts.map((part, index) => ({
-      key: `kabiro-attachments/${storageId}/${id}/${index}-${attachmentDigest(part.data)}`,
-      name: part.name,
-      mediaType: part.mediaType,
-      bytes: part.data.byteLength,
-      sha256: attachmentDigest(part.data),
+    const manifest: StoredAttachmentObject[] = parts.map((p, i) => ({
+      key: `kabiro-attachments/${storageId}/${id}/${i}-${attachmentDigest(p.data)}`,
+      name: p.name,
+      mediaType: p.mediaType,
+      bytes: p.data.byteLength,
+      sha256: attachmentDigest(p.data),
     }));
     const reserved =
-      manifest.reduce((sum, item) => sum + item.bytes, 0) + Buffer.byteLength(converted.text);
+      manifest.reduce((sum, i) => sum + i.bytes, 0) + Buffer.byteLength(converted.text);
     const storedText = await storeTextBlob("attachment-text", converted.text);
-    // Reject retries whose conversion output diverges from previously recorded keys.
     if (
       row.objects.length > 0 &&
       ((await readTextBlob(row.text)) !== converted.text ||
         row.objects.length !== manifest.length ||
         !row.objects.every(
-          (part, index) =>
-            part.key === manifest[index]?.key &&
-            part.sha256 === manifest[index]?.sha256 &&
-            part.bytes === manifest[index]?.bytes &&
-            part.mediaType === manifest[index]?.mediaType,
+          (p, i) =>
+            p.key === manifest[i]?.key &&
+            p.sha256 === manifest[i]?.sha256 &&
+            p.bytes === manifest[i]?.bytes &&
+            p.mediaType === manifest[i]?.mediaType,
         ))
-    ) {
+    )
       throw new CommandError(
         "conflict",
         "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
       );
-    }
     await database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, row.projectId);
-      // Persist every key before the first external write, including previews, and refresh the upload lease.
       const [updated] = await drizzleTransaction(sql)
         .update(attachment)
         .set({
@@ -252,8 +234,8 @@ async function uploadAttachmentData(
         .returning({ id: attachment.id });
       if (!updated) throw new CommandError("conflict", "This upload no longer owns publication.");
     });
-    await runBounded(parts, UPLOAD_PART_CONCURRENCY, async (part, index) => {
-      const stored = manifest[index];
+    await runBounded(parts, 5, async (part, i) => {
+      const stored = manifest[i];
       if (!stored) throw new Error("Attachment processing lost its recorded object");
       await objects.put(stored.key, part.data, part.mediaType);
     });
@@ -298,17 +280,17 @@ export async function assertMessageAttachmentsIn(
   content: string,
 ) {
   let bytes = 0;
-  for (const id of attachmentIDs(content)) {
-    const asset = await requireReadyProjectAttachmentIn(
-      sql,
-      userID,
-      projectID,
-      id,
-      "conflict",
-      "A message attachment is not ready in this Project.",
-    );
-    bytes += asset.bytes;
-  }
+  for (const id of attachmentIDs(content))
+    bytes += (
+      await requireReadyProjectAttachmentIn(
+        sql,
+        userID,
+        projectID,
+        id,
+        "conflict",
+        "A message attachment is not ready in this Project.",
+      )
+    ).bytes;
   if (bytes > configuredAttachmentLimits().messageBytes)
     throw new CommandError(
       "conflict",
@@ -350,9 +332,8 @@ async function readAttachmentContentForModel(
   z.number().int().nonnegative().parse(offset);
   const preview = asset.objects[page + 1];
   if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
-  if (asset.textCharacters !== null && offset > asset.textCharacters) {
+  if (asset.textCharacters !== null && offset > asset.textCharacters)
     z.number().int().nonnegative().max(asset.textCharacters).parse(offset);
-  }
   const [text, image] = await Promise.all([
     readTextBlob(asset.text),
     preview ? readVerifiedAttachmentBytes(objects, preview) : Promise.resolve(undefined),
@@ -385,8 +366,6 @@ async function sweepUnreferencedAttachments(
   database: AttachmentDatabase,
   objects: AttachmentObjects,
 ): Promise<boolean> {
-  // Accounted bytes are released only after every recorded owned key is deleted.
-  // Never expire a file referenced by a revision, chat or admitted turn.
   const candidates = await database.db
     .select({ id: attachment.id })
     .from(attachment)
@@ -408,32 +387,30 @@ async function sweepUnreferencedAttachments(
     .orderBy(asc(attachment.createdAt), asc(attachment.id))
     .limit(100);
   let swept = false;
-  for (const candidate of candidates) {
+  for (const c of candidates) {
     const row = await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const [row] = await db
+      const [r] = await db
         .select({ objects: attachmentFields.objects })
         .from(attachment)
-        .where(and(eq(attachment.id, candidate.id), ne(attachment.state, "deleted")))
+        .where(and(eq(attachment.id, c.id), ne(attachment.state, "deleted")))
         .for("update");
-      const [reference] = await db
+      const [ref] = await db
         .select({ attachmentId: attachmentReference.attachmentId })
         .from(attachmentReference)
-        .where(eq(attachmentReference.attachmentId, candidate.id))
+        .where(eq(attachmentReference.attachmentId, c.id))
         .limit(1);
-      if (!row || reference) return undefined;
-      await db.update(attachment).set({ state: "deleting" }).where(eq(attachment.id, candidate.id));
-      return row;
+      if (!r || ref) return undefined;
+      await db.update(attachment).set({ state: "deleting" }).where(eq(attachment.id, c.id));
+      return r;
     });
     if (!row) continue;
     swept = true;
-    await runBounded(row.objects, SWEEP_DELETE_CONCURRENCY, async (object) => {
-      await objects.remove(object.key);
-    });
+    await runBounded(row.objects, 6, (obj) => objects.remove(obj.key));
     await database.db
       .update(attachment)
       .set({ state: "deleted", textContent: "", textCharacters: 0, deletedAt: expression`now()` })
-      .where(and(eq(attachment.id, candidate.id), eq(attachment.state, "deleting")));
+      .where(and(eq(attachment.id, c.id), eq(attachment.state, "deleting")));
   }
   return swept;
 }
@@ -446,25 +423,17 @@ export function createAttachmentStore(
   const limits = configuredAttachmentLimits();
   return {
     limits,
-    begin(userID: string, raw: unknown) {
-      return beginAttachmentUpload(database, limits, userID, raw);
-    },
-    upload(userID: string, id: string, data: Uint8Array) {
-      return uploadAttachmentData(database, objects, convert, userID, id, data);
-    },
-    async metadata(userID: string, id: string) {
-      return database.client.begin(async (sql) =>
+    begin: (userID: string, raw: unknown) => beginAttachmentUpload(database, limits, userID, raw),
+    upload: (userID: string, id: string, data: Uint8Array) =>
+      uploadAttachmentData(database, objects, convert, userID, id, data),
+    metadata: (userID: string, id: string) =>
+      database.client.begin(async (sql) =>
         attachmentSummaryFromRow(await readableAttachmentIn(sql, userID, id)),
-      );
-    },
-    read(userID: string, id: string, page?: number) {
-      return readAttachmentResponse(database, objects, userID, id, page);
-    },
-    modelReadAsset(asset: AttachmentRow, page = 0, offset = 0) {
-      return readAttachmentContentForModel(objects, asset, page, offset);
-    },
-    sweep() {
-      return sweepUnreferencedAttachments(database, objects);
-    },
+      ),
+    read: (userID: string, id: string, page?: number) =>
+      readAttachmentResponse(database, objects, userID, id, page),
+    modelReadAsset: (asset: AttachmentRow, page = 0, offset = 0) =>
+      readAttachmentContentForModel(objects, asset, page, offset),
+    sweep: () => sweepUnreferencedAttachments(database, objects),
   };
 }

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   type ProjectAgentEvalView,
@@ -5,10 +6,10 @@ import {
   slugifyAgentName,
 } from "#domain/project-agents";
 import { formatPlural, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import {
   COMPOSER_FORM_CLASS,
+  COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
   resizeComposer,
@@ -27,17 +28,18 @@ import {
 import { useAgentDetailContext } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
 import { AgentVoiceOrb } from "./agent-voice-orb";
+import {
+  STUDIO_INLINE_BTN,
+  STUDIO_LIST_DIVIDER,
+  STUDIO_ROW_HOVER,
+  statusDotColor,
+} from "./agents-workspace-catalog";
 import { McpAppFrame } from "./mcp-app-frame";
 
 const EVAL_ACTION_BTN =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5";
 const DISMISS_BTN =
   "cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink";
-export const STUDIO_ROW_HOVER =
-  "transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]";
-export const STUDIO_LIST_DIVIDER = "divide-y divide-line-subtle border-b border-line-subtle";
-export const STUDIO_INLINE_BTN =
-  "inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50";
 const WAVEFORM_BARS = [
   "h-1.5",
   "h-3 [animation-delay:120ms]",
@@ -45,13 +47,6 @@ const WAVEFORM_BARS = [
   "h-3 [animation-delay:360ms]",
   "h-1.5 [animation-delay:480ms]",
 ] as const;
-
-export const statusDotColor = (status: string) =>
-  status === "pass" || status === "ok"
-    ? "bg-[var(--color-success)]"
-    : status === "fail" || status === "error"
-      ? "bg-[var(--color-danger)]"
-      : "bg-ink-faint";
 
 export function EvalStatusTitle(props: { item: ProjectAgentEvalView; showInlineScore?: boolean }) {
   const label = () =>
@@ -75,6 +70,23 @@ export function EvalStatusTitle(props: { item: ProjectAgentEvalView; showInlineS
         </span>
       </Show>
     </div>
+  );
+}
+
+function EvalFormPanel(props: {
+  title: string;
+  headerActions: JSX.Element;
+  onSubmit: (e: Event) => void;
+  children: JSX.Element;
+}) {
+  return (
+    <form class="grid gap-2 border-t border-line-subtle pt-3" onSubmit={props.onSubmit}>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs font-semibold text-ink">{props.title}</span>
+        <div class="flex items-center gap-1.5">{props.headerActions}</div>
+      </div>
+      {props.children}
+    </form>
   );
 }
 
@@ -144,10 +156,7 @@ export function AgentStudioEvalsPane() {
     event.preventDefault();
     if (importing()) return;
     const parsed = parseEvalImportText(importText());
-    if (!parsed.ok) {
-      setImportError(parsed.error);
-      return;
-    }
+    if (!parsed.ok) return setImportError(parsed.error);
     setImporting(true);
     setImportError("");
     setImportProgress({ done: 0, total: parsed.cases.length });
@@ -280,15 +289,11 @@ export function AgentStudioEvalsPane() {
           </Show>
 
           <Show when={importOpen()}>
-            <form
-              class="grid gap-2 border-t border-line-subtle pt-3"
+            <EvalFormPanel
+              title={t("desktop.agentsEvalsImportTitle")}
               onSubmit={(e) => void submitBatchImport(e)}
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-ink">
-                  {t("desktop.agentsEvalsImportTitle")}
-                </span>
-                <div class="flex items-center gap-1.5">
+              headerActions={
+                <>
                   <input
                     ref={importFileInput}
                     type="file"
@@ -314,8 +319,9 @@ export function AgentStudioEvalsPane() {
                   >
                     ×
                   </button>
-                </div>
-              </div>
+                </>
+              }
+            >
               <Textarea
                 rows={5}
                 class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 font-mono text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
@@ -358,19 +364,15 @@ export function AgentStudioEvalsPane() {
                   {(importing() && importProgressText()) || t("common.import")}
                 </Button>
               </div>
-            </form>
+            </EvalFormPanel>
           </Show>
 
           <Show when={!importOpen() && (evalFormOpen() || evals().length === 0)}>
-            <form
-              class="grid gap-2 border-t border-line-subtle pt-3"
+            <EvalFormPanel
+              title={t("desktop.agentsEvalsAddTitle")}
               onSubmit={(e) => void submitNewEval(e)}
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-ink">
-                  {t("desktop.agentsEvalsAddTitle")}
-                </span>
-                <div class="flex items-center gap-1.5">
+              headerActions={
+                <>
                   <button type="button" class={EVAL_ACTION_BTN} onClick={openImportPanel}>
                     <Icon name="attachment" />
                     <span>{t("desktop.agentsEvalsImportToggle")}</span>
@@ -384,8 +386,9 @@ export function AgentStudioEvalsPane() {
                       ×
                     </button>
                   </Show>
-                </div>
-              </div>
+                </>
+              }
+            >
               <Input
                 class="h-8 text-xs"
                 placeholder={t("desktop.agentsEvalsNamePlaceholder")}
@@ -413,7 +416,7 @@ export function AgentStudioEvalsPane() {
                   {t("desktop.agentsEvalsAddButton")}
                 </Button>
               </div>
-            </form>
+            </EvalFormPanel>
           </Show>
         </div>
       </div>
@@ -461,14 +464,6 @@ function ComparisonPane(props: {
     </div>
   );
 }
-
-const PLAYGROUND_INPUT_SHELL_CLASS = [
-  "agent-input-shell pointer-events-auto mx-auto flex w-full max-w-2xl flex-col shrink-0",
-  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
-  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
-  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
-  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
-].join(" ");
 
 function ToolStepInspectorCard(props: {
   step: ProjectAgentRunStep;
@@ -565,23 +560,20 @@ export function AgentStudioChatPane() {
   let chatTextarea: HTMLTextAreaElement | undefined;
   const wb = () => ctx.wb;
   const agentName = () => ctx.draft.state.name || t("desktop.agentsUntitled");
-  const hasModel = () => Boolean(ctx.detail.defaultModelId || ctx.draft.state.modelId);
-  const modelMismatch = () => ctx.modelMismatch();
-  const starterEvals = () => ctx.agentEvals();
+  const hasModel = () => Boolean(ctx.detail.snapshot.defaultModelId || ctx.draft.state.modelId);
+  const syncTextareaHeight = () =>
+    queueMicrotask(() => chatTextarea && resizeComposer(chatTextarea));
   const sendIfReady = () => {
-    if (!wb().sending() && wb().chatInput().trim()) void wb().sendChat();
+    if (!wb().sending() && wb().chatInput().trim()) {
+      void wb().sendChat();
+      syncTextareaHeight();
+    }
   };
   const sendPrompt = (text: string) => {
     wb().setChatInput(text);
     void wb().sendChat();
+    syncTextareaHeight();
   };
-
-  createChangeEffect(
-    () => wb().chatInput(),
-    () => {
-      if (chatTextarea) resizeComposer(chatTextarea);
-    },
-  );
 
   return (
     <div class="relative flex min-h-0 flex-1 flex-col bg-[color-mix(in_srgb,var(--color-paper-cool)_54%,transparent)]">
@@ -597,12 +589,12 @@ export function AgentStudioChatPane() {
           />
         )}
       </Show>
-      <Show when={!hasModel() || Boolean(modelMismatch())}>
+      <Show when={!hasModel() || Boolean(ctx.modelMismatch())}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/60 px-5 py-2 text-xs text-ink">
           <span>
             {!hasModel()
               ? t("desktop.agentsNoModelWarning")
-              : t("desktop.agentsModelMismatchBanner", { model: modelMismatch() ?? "" })}
+              : t("desktop.agentsModelMismatchBanner", { model: ctx.modelMismatch() ?? "" })}
           </span>
           <Show when={ctx.detail.onOpenSettings}>
             <button
@@ -647,9 +639,9 @@ export function AgentStudioChatPane() {
                   {t("desktop.agentsChatEmptyBody")}
                 </p>
               </div>
-              <Show when={starterEvals().length > 0}>
+              <Show when={ctx.agentEvals().length > 0}>
                 <div class="mt-1 flex flex-wrap justify-center gap-1.5">
-                  <For each={starterEvals().slice(0, 3)}>
+                  <For each={ctx.agentEvals().slice(0, 3)}>
                     {(sample) => (
                       <button
                         type="button"
@@ -755,7 +747,7 @@ export function AgentStudioChatPane() {
       </div>
 
       <div class="flex-none px-4 pt-1 pb-3.5">
-        <div class={PLAYGROUND_INPUT_SHELL_CLASS}>
+        <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} mx-auto w-full max-w-2xl`}>
           <form
             class={`agent-composer playground-composer ${COMPOSER_FORM_CLASS}`}
             onSubmit={(e) => {

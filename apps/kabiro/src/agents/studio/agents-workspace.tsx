@@ -23,11 +23,12 @@ import {
   AgentsCatalogHome,
   AgentsStudioSkeleton,
   AgentsStudioTopNav,
+  StudioErrorBanner,
   type StudioSection,
+  ToolsAndMcpsCatalogView,
   type UnifiedAgentEntry,
 } from "./agents-workspace-catalog";
 import { ActivityCatalogView } from "./studio-activity-view";
-import { ToolsAndMcpsCatalogView } from "./studio-catalog-views";
 
 export type AgentsStudioTarget = {
   kind: "agent" | "workflow";
@@ -62,6 +63,8 @@ export interface AgentsWorkspaceProps {
   windowChrome?: StudioWindowChrome | undefined;
 }
 
+const NEW_AGENT_KEY = "__new__";
+
 function findWorkflowMatch(
   workflows: readonly RepoWorkflowSummary[],
   identifier: string,
@@ -75,8 +78,6 @@ function findWorkflowMatch(
       slugifyAgentName(wf.name) === normalized,
   );
 }
-
-const NEW_AGENT_KEY = "__new__";
 
 function buildUnifiedAgents(snap: ProjectAgentsStudioSnapshot | undefined): UnifiedAgentEntry[] {
   if (!snap) return [];
@@ -128,11 +129,23 @@ function buildUnifiedAgents(snap: ProjectAgentsStudioSnapshot | undefined): Unif
 }
 
 export function AgentsWorkspace(props: AgentsWorkspaceProps) {
-  const [section, setSection] = createSignal<StudioSection>("agents");
-  const [actionError, setActionError] = createSignal("");
-  const [selectedAgentKey, setSelectedAgentKey] = createSignal<string | null>(null);
+  const [section, setSection] = createSignal<StudioSection>((): StudioSection => {
+    props.projectID;
+    return "agents";
+  });
+  const [actionError, setActionError] = createSignal(() => {
+    props.projectID;
+    return "";
+  });
+  const [selectedAgentKey, setSelectedAgentKey] = createSignal<string | null>(() => {
+    props.projectID;
+    return null;
+  });
   const [replayPrompt, setReplayPrompt] = createSignal<{ id: string; text: string } | undefined>(
-    undefined,
+    () => {
+      props.projectID;
+      return undefined;
+    },
   );
   const [creating, setCreating] = createSignal(false);
   let personalCodingObservedKey = "";
@@ -191,22 +204,13 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       return;
     }
     const exists = current.agents.some((a) => a.id === next.id);
-    const agents = exists
-      ? current.agents.map((a) => (a.id === next.id ? next : a))
-      : [next, ...current.agents];
-    studioQuery.mutate({ ...current, agents });
+    studioQuery.mutate({
+      ...current,
+      agents: exists
+        ? current.agents.map((a) => (a.id === next.id ? next : a))
+        : [next, ...current.agents],
+    });
   }
-
-  createChangeEffect(
-    () => props.projectID,
-    () => {
-      setActionError("");
-      setSelectedAgentKey(null);
-      setReplayPrompt(undefined);
-      setSection("agents");
-    },
-    { defer: true },
-  );
 
   const unifiedAgents = createMemo(() => buildUnifiedAgents(snapshot()));
   const switcherOptions = createMemo<UnifiedAgentOption[]>(() =>
@@ -229,7 +233,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     }
     return unifiedAgents().find((entry) => entry.key === key);
   });
-  const showTopNav = createMemo(() => !(section() === "agents" && Boolean(selectedEntry())));
 
   function openOrchestrator(
     focus: StudioFocus,
@@ -294,12 +297,10 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
         entry.repoAgent?.id === identifier ||
         entry.name === identifier,
     );
-    if (match) {
-      setSection("agents");
-      setSelectedAgentKey(match.key);
-      return true;
-    }
-    return false;
+    if (!match) return false;
+    setSection("agents");
+    setSelectedAgentKey(match.key);
+    return true;
   }
 
   let lastAppliedTargetKey = "";
@@ -322,48 +323,39 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
 
   async function ensureMaterialized(entry: UnifiedAgentEntry): Promise<ProjectAgentView> {
     if (entry.agent) return entry.agent;
-    if (entry.key === NEW_AGENT_KEY) {
-      const created = await createProjectAgent({
-        data: [props.projectID, { name: "Untitled agent", description: "", instructions: "" }],
-      });
-      upsertAgentInSnapshot(created);
-      setSelectedAgentKey(`db:${created.id}`);
-      return created;
-    }
-    if (!entry.repoAgent) throw new Error("Agent not found.");
-    const imported = await importProjectRepoAgent({ data: [props.projectID, entry.repoAgent.id] });
-    upsertAgentInSnapshot(imported);
-    setSelectedAgentKey(`db:${imported.id}`);
-    if (entry.repoAgent.evals.length > 0) void refresh();
-    return imported;
+    const saved =
+      entry.key === NEW_AGENT_KEY
+        ? await createProjectAgent({
+            data: [props.projectID, { name: "Untitled agent", description: "", instructions: "" }],
+          })
+        : entry.repoAgent
+          ? await importProjectRepoAgent({ data: [props.projectID, entry.repoAgent.id] })
+          : (() => {
+              throw new Error("Agent not found.");
+            })();
+    upsertAgentInSnapshot(saved);
+    setSelectedAgentKey(`db:${saved.id}`);
+    if (entry.repoAgent && entry.repoAgent.evals.length > 0) void refresh();
+    return saved;
   }
 
-  const agentMcpServers = createMemo(() => {
-    const entries: Array<{
-      id: string;
-      name: string;
-      url: string;
-      authEnvVar?: string | undefined;
-      enabled: boolean;
-      agentName: string;
-      agentSlug: string;
-    }> = [];
-    for (const entry of unifiedAgents()) {
-      const caps = entry.agent?.capabilities ?? entry.repoAgent?.capabilities;
-      for (const srv of caps?.mcpServers ?? []) {
-        entries.push({ ...srv, agentName: entry.name, agentSlug: entry.slug });
-      }
-    }
-    return entries;
-  });
-  const toolsAndMcpsCount = () => (snapshot()?.repoTools.length ?? 0) + agentMcpServers().length;
+  const agentMcpServers = createMemo(() =>
+    unifiedAgents().flatMap((entry) =>
+      ((entry.agent?.capabilities ?? entry.repoAgent?.capabilities)?.mcpServers ?? []).map(
+        (srv) => ({ ...srv, agentName: entry.name, agentSlug: entry.slug }),
+      ),
+    ),
+  );
   const failedActivityCount = () => {
     const snap = snapshot();
-    if (!snap) return 0;
-    return (
-      snap.evals.filter((e) => e.lastStatus === "fail").length +
-      snap.runs.filter((r) => r.source === "production" && r.status === "error").length
-    );
+    return snap
+      ? snap.evals.filter((e) => e.lastStatus === "fail").length +
+          snap.runs.filter((r) => r.source === "production" && r.status === "error").length
+      : 0;
+  };
+  const openCreateAgent = () => {
+    setSection("agents");
+    setSelectedAgentKey(NEW_AGENT_KEY);
   };
 
   return (
@@ -371,35 +363,23 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       class="agents-workspace flex h-full min-h-0 flex-col overflow-hidden bg-transparent text-ink"
       aria-label={t("desktop.agents")}
     >
-      <Show when={showTopNav() && snapshot()}>
+      <Show when={!(section() === "agents" && Boolean(selectedEntry())) && snapshot()}>
         <AgentsStudioTopNav
           section={section()}
           agentCount={unifiedAgents().length}
-          toolsAndMcpsCount={toolsAndMcpsCount()}
+          toolsAndMcpsCount={(snapshot()?.repoTools.length ?? 0) + agentMcpServers().length}
           failedActivityCount={failedActivityCount()}
           onSelectSection={(next) => {
             setSection(next);
             setSelectedAgentKey(null);
           }}
-          onOpenCreateAgent={() => {
-            setSection("agents");
-            setSelectedAgentKey(NEW_AGENT_KEY);
-          }}
+          onOpenCreateAgent={openCreateAgent}
           windowChrome={props.windowChrome}
         />
       </Show>
 
       <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <Show when={error()}>
-          {(msg) => (
-            <div
-              class="border-b border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-5 py-2 text-xs text-ink"
-              role="alert"
-            >
-              {msg()}
-            </div>
-          )}
-        </Show>
+        <StudioErrorBanner message={error()} />
 
         <Show
           when={snapshot()}
@@ -414,13 +394,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                     <AgentsCatalogHome
                       entries={unifiedAgents()}
                       creating={creating()}
-                      repoToolsCount={snap().repoTools.length}
-                      mcpCount={agentMcpServers().length}
-                      totalEvalsCount={snap().evals.length}
-                      onOpenCreate={() => {
-                        setSection("agents");
-                        setSelectedAgentKey(NEW_AGENT_KEY);
-                      }}
+                      onOpenCreate={openCreateAgent}
                       onSelectAgent={setSelectedAgentKey}
                       onCreatePreset={(input) => void createAndOpenAgent(input)}
                     />
@@ -432,24 +406,11 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       active={props.active}
                       agent={entry().agent}
                       repoAgent={entry().repoAgent}
+                      snapshot={snap()}
                       switcherOptions={switcherOptions()}
                       activeOptionKey={selectedAgentKey() ?? entry().key}
                       onSelectOption={setSelectedAgentKey}
                       onEnsureMaterialized={() => ensureMaterialized(entry())}
-                      evals={snap().evals}
-                      runs={snap().runs}
-                      mastraRoots={snap().mastraRoots}
-                      repoTargetFolders={snap().repoTargetFolders}
-                      repoTools={snap().repoTools}
-                      repoWorkflows={snap().repoWorkflows}
-                      repoProcessors={snap().repoProcessors}
-                      repoScorers={snap().repoScorers}
-                      installedMastraPackages={snap().installedMastraPackages}
-                      configuredEnvKeys={snap().configuredEnvKeys}
-                      workspaceAwake={snap().workspaceAwake}
-                      defaultModelId={snap().defaultModelId}
-                      availableModels={snap().availableModels}
-                      canPublishToRepo={snap().canPublishToRepo}
                       replayPrompt={replayPrompt()}
                       orchestratorOpen={props.orchestratorOpen}
                       codingChatOpen={props.codingChatOpen}
@@ -519,26 +480,24 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   tools={snap().repoTools}
                   agentMcpServers={agentMcpServers()}
                   onSelectAgent={openAgentBySlugOrId}
-                  onBuildTool={() => {
-                    const root = snap().mastraRoots[0] || "src/mastra";
+                  onBuildTool={() =>
                     openOrchestrator(
                       { studio: "agents", kind: "tool", id: "new-tool", label: "New tool" },
                       {
                         title: t("desktop.agentsBuildCodeTool"),
-                        prompt: `Create a new typed Mastra tool in \`${root}/tools/\`. Ask me what API or data source it should access, then implement it with Zod schemas, error handling, and unit tests.`,
+                        prompt: `Create a new typed Mastra tool in \`${snap().mastraRoots[0] || "src/mastra"}/tools/\`. Ask me what API or data source it should access, then implement it with Zod schemas, error handling, and unit tests.`,
                       },
-                    );
-                  }}
-                  onAddMcpWithOrchestrator={() => {
-                    const root = snap().mastraRoots[0] || "src/mastra";
+                    )
+                  }
+                  onAddMcpWithOrchestrator={() =>
                     openOrchestrator(
                       { studio: "agents", kind: "tool", id: "mcp", label: "MCP server" },
                       {
                         title: t("desktop.agentsShortcutAddToolMcp"),
-                        prompt: `Wire an \`@mastra/mcp\` \`MCPClient\` in \`${root}/mcp.ts\`. Ask me which MCP server URL and Project Environment auth variable to configure, attach its tools to the target agent, and verify tests pass.`,
+                        prompt: `Wire an \`@mastra/mcp\` \`MCPClient\` in \`${snap().mastraRoots[0] || "src/mastra"}/mcp.ts\`. Ask me which MCP server URL and Project Environment auth variable to configure, attach its tools to the target agent, and verify tests pass.`,
                       },
-                    );
-                  }}
+                    )
+                  }
                   onEditToolWithAI={(input) =>
                     openOrchestrator(
                       { studio: "agents", kind: "tool", id: input.title, label: input.title },
@@ -564,9 +523,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   }}
                   onReplayWorkflow={(workflowIdentifier) => {
                     const match = findWorkflowMatch(snap().repoWorkflows, workflowIdentifier);
-                    if (match?.path && props.onOpenIDE) {
-                      props.onOpenIDE({ path: match.path });
-                    }
+                    if (match?.path && props.onOpenIDE) props.onOpenIDE({ path: match.path });
                   }}
                   onRefresh={refresh}
                   onInvestigateWithAI={(input) =>

@@ -14,67 +14,17 @@ import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
 } from "../../apps/kabiro/src/platform/server/invalidation-hub";
-import { seedProjectGraph, type TestDb, uid, withTestDb } from "../fixtures/integration-helpers";
-
-async function subscribeSse(
-  hub: ReturnType<typeof createReadInvalidationHub>,
-  userID: string,
-  onEvent: (event: ReadInvalidationEvent) => void,
-): Promise<() => void> {
-  const controller = new AbortController();
-  const response = await hub.handleRoute(
-    new Request("http://localhost/api/events/invalidation", {
-      method: "GET",
-      signal: controller.signal,
-    }),
-    userID,
-  );
-  if (response?.status !== 200 || !response.body) return () => {};
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  void (async () => {
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        for (let sep = buffer.indexOf("\n\n"); sep >= 0; sep = buffer.indexOf("\n\n")) {
-          const frame = buffer.slice(0, sep);
-          buffer = buffer.slice(sep + 2);
-          let eventName = "",
-            data = "";
-          for (const line of frame.split("\n")) {
-            if (line.startsWith("event: ")) eventName = line.slice(7);
-            else if (line.startsWith("data: ")) data = line.slice(6);
-          }
-          if (eventName === "invalidate" && data)
-            onEvent(JSON.parse(data) as ReadInvalidationEvent);
-        }
-      }
-    } catch {
-      /* Stream aborted on cleanup. */
-    }
-  })();
-  return () => {
-    controller.abort();
-    void reader.cancel().catch(() => {});
-  };
-}
-
-async function waitForEvent(
-  events: ReadInvalidationEvent[],
-  predicate: (event: ReadInvalidationEvent) => boolean,
-  timeoutMs = 3_000,
-) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const found = events.find(predicate);
-    if (found) return found;
-    await Bun.sleep(20);
-  }
-  return undefined;
-}
+import {
+  seedMember,
+  seedProjectGraph,
+  seedUser,
+  sha,
+  subscribeInvalidationSse,
+  type TestDb,
+  uid,
+  waitForInvalidation,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 
 const withDb = <T>(maxConnections: number, run: (db: TestDb) => Promise<T>) =>
   withTestDb((db) => run(db), { maxConnections });
@@ -82,12 +32,12 @@ const withDb = <T>(maxConnections: number, run: (db: TestDb) => Promise<T>) =>
 test(
   "read invalidations are atomic, content-free, scoped to current membership and private audiences",
   () =>
-    withDb(4, async (database) => {
-      const hub = createReadInvalidationHub(database);
-      const planning = createPlanningService(database);
-      const inbox = createInboxService(database);
-      const turns = createAgentTurnStore(database);
-      const [colleague, contributor, shared, personal] = [uid(), uid(), uid(), uid()];
+    withDb(4, async (db) => {
+      const hub = createReadInvalidationHub(db);
+      const planning = createPlanningService(db);
+      const inbox = createInboxService(db);
+      const turns = createAgentTurnStore(db);
+      const [shared, personal] = [uid(), uid()];
       const userEvents: ReadInvalidationEvent[] = [];
       const colleagueEvents: ReadInvalidationEvent[] = [];
       const contributorEvents: ReadInvalidationEvent[] = [];
@@ -98,41 +48,39 @@ test(
           userId: user,
           projectId: project,
           ticketId: ticket,
-        } = await seedProjectGraph(database.client, {
+        } = await seedProjectGraph(db.client, {
           userName: "Owned read proof",
           projectName: "Read proof",
           membership: { role: "developer", manageProject: false },
           ticket: { title: "Read proof" },
         });
         if (!ticket) throw new Error("Ticket missing");
-        const { projectId: foreign } = await seedProjectGraph(database.client, {
+        const { projectId: foreign } = await seedProjectGraph(db.client, {
           existingUserId: user,
           projectName: "Read proof",
           membership: false,
         });
-        for (const [id, role] of [
-          [colleague, "developer"],
-          [contributor, "product-contributor"],
-        ] as const) {
-          await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned read proof',${`${id}@read.test`})`;
-          await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${project},${id},${role},${user})`;
-        }
-        await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by)
+        const colleague = await seedUser(db.client, { name: "Owned read proof" });
+        const contributor = await seedUser(db.client, { name: "Owned read proof" });
+        await seedMember(db.client, project, colleague, { role: "developer", updatedBy: user });
+        await seedMember(db.client, project, contributor, {
+          role: "product-contributor",
+          updatedBy: user,
+        });
+        await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by)
         VALUES(${shared},${project},${ticket},${user}),(${personal},${project},NULL,${user})`;
 
-        rawMeta = await database.client.listen("kabiro_read_invalidation", (p) =>
-          rawPayloads.push(p),
-        );
+        rawMeta = await db.client.listen("kabiro_read_invalidation", (p) => rawPayloads.push(p));
         const unsubs = [
-          await subscribeSse(hub, user, (e) => userEvents.push(e)),
-          await subscribeSse(hub, colleague, (e) => colleagueEvents.push(e)),
-          await subscribeSse(hub, contributor, (e) => contributorEvents.push(e)),
+          await subscribeInvalidationSse(hub, user, (e) => userEvents.push(e)),
+          await subscribeInvalidationSse(hub, colleague, (e) => colleagueEvents.push(e)),
+          await subscribeInvalidationSse(hub, contributor, (e) => contributorEvents.push(e)),
         ];
         const clear = () => {
           userEvents.length = colleagueEvents.length = contributorEvents.length = 0;
         };
         const addMsg = (convId: string, body: string, payload: Record<string, unknown>) =>
-          database.client.begin((tx) =>
+          db.client.begin((tx) =>
             appendConversationEntry(tx, convId, {
               kind: "user-message",
               actor: "user",
@@ -146,9 +94,8 @@ test(
             }),
           );
 
-        // Rolled-back writes must never emit notifications.
         await expect(
-          database.client.begin(async (sql) => {
+          db.client.begin(async (sql) => {
             await sql`UPDATE kabiro.ticket SET title='Rolled back' WHERE id=${ticket}`;
             await notifyInvalidation(
               sql,
@@ -171,16 +118,20 @@ test(
           expectedVersion: 1,
           state: "backlog",
         });
-        expect(
-          await waitForEvent(userEvents, (e) => e.scope === "ticket" && e.resourceId === ticket),
-        ).toBeDefined();
-        expect(await waitForEvent(userEvents, (e) => e.scope === "planning")).toBeDefined();
+        expect([
+          Boolean(
+            await waitForInvalidation(
+              userEvents,
+              (e) => e.scope === "ticket" && e.resourceId === ticket,
+            ),
+          ),
+          Boolean(await waitForInvalidation(userEvents, (e) => e.scope === "planning")),
+        ]).toEqual([true, true]);
         clear();
 
-        // Developer-only conversation entry reaches developers, never product-contributors.
         await addMsg(shared, "Developer-only technical source", { visibility: "developer" });
         expect(
-          await waitForEvent(
+          await waitForInvalidation(
             userEvents,
             (e) => e.scope === "conversation" && e.resourceId === ticket,
           ),
@@ -191,10 +142,9 @@ test(
         ).toEqual([]);
         clear();
 
-        // Personal conversation entry reaches only its creator, never colleagues.
         await addMsg(personal, "Private research prompt", {});
         expect(
-          await waitForEvent(
+          await waitForInvalidation(
             userEvents,
             (e) => e.scope === "conversation" && e.resourceId === project,
           ),
@@ -205,25 +155,27 @@ test(
         ).toEqual([]);
         clear();
 
-        // Ticket follower override updates emit inbox + ticket invalidations.
         await inbox.follow(user, ticket, true);
-        expect(await waitForEvent(userEvents, (e) => e.scope === "inbox")).toBeDefined();
-        expect(
-          await waitForEvent(userEvents, (e) => e.scope === "ticket" && e.resourceId === ticket),
-        ).toBeDefined();
+        expect([
+          Boolean(await waitForInvalidation(userEvents, (e) => e.scope === "inbox")),
+          Boolean(
+            await waitForInvalidation(
+              userEvents,
+              (e) => e.scope === "ticket" && e.resourceId === ticket,
+            ),
+          ),
+        ]).toEqual([true, true]);
         clear();
 
-        // Personal inbox receipt notifies only that user's inbox.
-        await database.client.begin(async (tx) => {
+        await db.client.begin(async (tx) => {
           await tx`INSERT INTO kabiro.inbox_receipt(user_id,item_id,seen_event_id,archived) VALUES(${user},${`ticket:${ticket}`},'evt-1',false)`;
           await notifyUserInboxInvalidation(tx, user);
         });
-        expect(await waitForEvent(userEvents, (e) => e.scope === "inbox")).toBeDefined();
+        expect(await waitForInvalidation(userEvents, (e) => e.scope === "inbox")).toBeDefined();
         await Bun.sleep(100);
         expect(colleagueEvents.filter((e) => e.scope === "inbox")).toEqual([]);
         clear();
 
-        // Agent turn admission emits conversation invalidation; lease-only renewal stays silent.
         const admitted = await turns.admit(
           {
             kind: "project-message",
@@ -236,7 +188,9 @@ test(
           },
           { mode: "plan", modelId: "test-model", conversationVersion: 1 },
         );
-        expect(await waitForEvent(userEvents, (e) => e.scope === "conversation")).toBeDefined();
+        expect(
+          await waitForInvalidation(userEvents, (e) => e.scope === "conversation"),
+        ).toBeDefined();
         clear();
         const claimed = await turns.claimPending(admitted.turn.id);
         expect(claimed?.ownerToken).toBeTruthy();
@@ -244,12 +198,11 @@ test(
         await Bun.sleep(100);
         expect(userEvents).toEqual([]);
 
-        // Knowledge page edits emit SSE scope "knowledge" only (never "inbox").
         const pageId = uid();
-        await database.client`INSERT INTO kabiro.knowledge_page
+        await db.client`INSERT INTO kabiro.knowledge_page
         (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-        VALUES(${pageId},${project},'read-proof','Read Proof','Body','Body',${"a".repeat(40)},${user})`;
-        await database.client.begin((tx) =>
+        VALUES(${pageId},${project},'read-proof','Read Proof','Body','Body',${sha("a")},${user})`;
+        await db.client.begin((tx) =>
           editKnowledgeIn(
             tx,
             pageId,
@@ -257,12 +210,12 @@ test(
             user,
           ),
         );
-        expect(await waitForEvent(userEvents, (e) => e.scope === "knowledge")).toBeDefined();
+        expect(await waitForInvalidation(userEvents, (e) => e.scope === "knowledge")).toBeDefined();
         await Bun.sleep(100);
         expect(userEvents.filter((e) => e.scope === "inbox")).toEqual([]);
         clear();
 
-        await database.client`DELETE FROM kabiro.project WHERE id=${foreign}`;
+        await db.client`DELETE FROM kabiro.project WHERE id=${foreign}`;
         await Bun.sleep(100);
         expect(userEvents).toEqual([]);
 
@@ -274,7 +227,7 @@ test(
         ])
           expect(joined).not.toContain(secret);
 
-        await database.client.begin(async (tx) => {
+        await db.client.begin(async (tx) => {
           await tx`DELETE FROM kabiro.project_membership WHERE project_id=${project} AND user_id=${user}`;
           await notifyInvalidation(tx, membershipInvalidationEvents(project, user));
         });
@@ -301,40 +254,39 @@ test(
 test(
   "bounded planning reads retain history search and subscribe to only the selected Wiki body",
   () =>
-    withDb(2, async (database) => {
+    withDb(2, async (db) => {
       const [active, removed, page, revision] = [uid(), uid(), uid(), uid()];
       const reference = "ffffff00-0000-4000-8000-000000000000";
       const leadingZero = "00000100-0000-4000-8000-000000000000";
-      const { userId: user, projectId: project } = await seedProjectGraph(database.client, {
+      const { userId: user, projectId: project } = await seedProjectGraph(db.client, {
         userName: "Owned bounded proof",
         projectName: "Read proof",
         membership: { role: "developer", manageProject: false },
       });
       for (let index = 0; index < 53; index++)
-        await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by,updated_at)
+        await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by,updated_at)
         VALUES(${index === 0 ? reference : index === 1 ? leadingZero : uid()},${project},
-        ${index === 0 ? "Old invoice history" : `Completed ${index}`},'done',${user},${new Date(index * 1000).toISOString()}::timestamptz)`;
-      await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
+          ${index === 0 ? "Old invoice history" : `Completed ${index}`},'done',${user},${new Date(index * 1000).toISOString()}::timestamptz)`;
+      await db.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
       VALUES(${active},${project},'Current invoice',${user}),(${removed},${project},'Removed invoice',${user})`;
-      await database.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${user} WHERE id=${removed}`;
-      const planning = createPlanningService(database);
+      await db.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${user} WHERE id=${removed}`;
+      const planning = createPlanningService(db);
       const board = await planning.getProjectBoard(user, project, {
         activeLimit: 3,
         historyLimit: 3,
       });
-      expect(board.activeTickets.map((row) => row.id)).toEqual([active]);
-      expect(board.historyTickets).toHaveLength(3);
-      expect(
-        (await planning.listTrashTickets(user, project, 3)).tickets.map((row) => row.id),
-      ).toEqual([removed]);
+      expect([
+        board.activeTickets.map((r) => r.id),
+        board.historyTickets.length,
+        (await planning.listTrashTickets(user, project, 3)).tickets.map((r) => r.id),
+        (await planning.findTickets(user, project, "TCK-000001")).tickets.map((r) => r.id),
+        (await planning.findTickets(user, project, "")).tickets.length,
+      ]).toEqual([[active], 3, [removed], [leadingZero], 51]);
       for (const text of ["TCK-FFFFFF", "TCK-FFFF", "old invoice"])
         expect(
-          (await planning.findTickets(user, project, text)).tickets.map((row) => row.id),
+          (await planning.findTickets(user, project, text)).tickets.map((r) => r.id),
         ).toContain(reference);
-      expect(
-        (await planning.findTickets(user, project, "TCK-000001")).tickets.map((row) => row.id),
-      ).toEqual([leadingZero]);
-      expect((await planning.findTickets(user, project, "")).tickets).toHaveLength(51);
+
       const revisions = JSON.stringify([
         {
           id: revision,
@@ -342,31 +294,33 @@ test(
           kind: "generated",
           title: "Invoice",
           body: "Selected page body",
-          sourceCommitSha: "a".repeat(40),
+          sourceCommitSha: sha("a"),
           citations: [],
           generationId: null,
           createdBy: user,
           createdAt: new Date().toISOString(),
         },
       ]);
-      await database.client`INSERT INTO kabiro.knowledge_page
+      await db.client`INSERT INTO kabiro.knowledge_page
       (id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
-      VALUES(${page},${project},'invoice','Invoice',${revision},'Selected page body','Selected page body',${"a".repeat(40)},${revisions}::jsonb,${user})`;
+      VALUES(${page},${project},'invoice','Invoice',${revision},'Selected page body','Selected page body',${sha("a")},${revisions}::jsonb,${user})`;
       const { pages: outline } = await planning.listKnowledgeOutline(user, project);
-      expect(outline).toHaveLength(1);
-      expect(outline[0]).not.toHaveProperty("currentBody");
-      expect(outline[0]).not.toHaveProperty("currentRevision");
-      expect(JSON.stringify(outline)).not.toContain("Selected page body");
-      expect((await planning.getKnowledgePage(user, project, page))?.currentRevision?.body).toBe(
-        "Selected page body",
-      );
-      await database.client`UPDATE kabiro.knowledge_page SET title='Revised invoice',version=version+1 WHERE id=${page}`;
+      expect([
+        outline.length,
+        "currentBody" in (outline[0] ?? {}),
+        "currentRevision" in (outline[0] ?? {}),
+        JSON.stringify(outline).includes("Selected page body"),
+        (await planning.getKnowledgePage(user, project, page))?.currentRevision?.body,
+      ]).toEqual([1, false, false, false, "Selected page body"]);
+      await db.client`UPDATE kabiro.knowledge_page SET title='Revised invoice',version=version+1 WHERE id=${page}`;
       expect((await planning.listKnowledgeOutline(user, project)).pages[0]?.title).toBe(
         "Revised invoice",
       );
-      await database.client`UPDATE kabiro.knowledge_page SET state='archived' WHERE id=${page}`;
-      expect((await planning.listKnowledgeOutline(user, project)).pages).toEqual([]);
-      expect(await planning.getKnowledgePage(user, project, page)).toBeNull();
+      await db.client`UPDATE kabiro.knowledge_page SET state='archived' WHERE id=${page}`;
+      expect([
+        (await planning.listKnowledgeOutline(user, project)).pages,
+        await planning.getKnowledgePage(user, project, page),
+      ]).toEqual([[], null]);
     }),
   60_000,
 );

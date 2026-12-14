@@ -4,48 +4,7 @@ import { z } from "zod";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
 
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
-
-const nativeDirectory = z
-  .string()
-  .refine(
-    (value) =>
-      posix.isAbsolute(value) &&
-      posix.normalize(value) === value &&
-      value !== "/" &&
-      !value.endsWith("/") &&
-      !/[\0\r\n]/.test(value),
-    "OpenCode workspace directory is invalid",
-  );
-
-const timeout5s = () => ({ signal: AbortSignal.timeout(5_000) });
-
-// The trusted server starts in the actual CLI-selected container directory.
-// Read native context rather than inventing a second Kabiro workspace path.
-export async function readOpenCodeWorkspace(client: ReturnType<typeof createOpenCodeClient>) {
-  const context = await client.location.get(undefined, timeout5s());
-  const directory = nativeDirectory.parse(context.directory);
-  const checkoutDirectory = nativeDirectory.parse(context.project.directory);
-  if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`))
-    throw new Error("OpenCode workspace is outside its native checkout");
-  return { location: { directory }, checkoutDirectory };
-}
-
-export function isOpenCodeObservationTransportError(error: unknown) {
-  return (
-    (error instanceof ClientError && error.reason === "Transport") ||
-    (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name))
-  );
-}
-
-export function installedOpenCodeSkillIDs(skills: readonly { id: string; path: string }[]) {
-  // OpenCode 2's built-ins have exact virtual package URIs. Anything else is
-  // an installed package and must match Kabiro admission, even when it
-  // resembles a built-in name or uses another path.
-  return skills
-    .filter((skill) => skill.path !== `skill://${skill.id}/SKILL.md`)
-    .map((skill) => skill.id)
-    .sort();
-}
+type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 
 type RecordedInput = {
   readonly sessionID: string;
@@ -60,6 +19,20 @@ export type OpenCodeAdmission = {
   readonly sessionID: string;
   readonly state: "queued" | "promoted";
 };
+
+const nativeDirectory = z
+  .string()
+  .refine(
+    (v) =>
+      posix.isAbsolute(v) &&
+      posix.normalize(v) === v &&
+      v !== "/" &&
+      !v.endsWith("/") &&
+      !/[\0\r\n]/.test(v),
+    "OpenCode workspace directory is invalid",
+  );
+
+const timeout5s = () => ({ signal: AbortSignal.timeout(5_000) });
 
 const admissionInput = z.object({
   id: z.string().min(1),
@@ -83,7 +56,49 @@ const admissionInput = z.object({
   }),
 });
 
-// Validate native OpenCode 2 receipt against immutable Kabiro input.
+const permissionsInput = (sessionID: string) =>
+  z.object({
+    id: z.literal(sessionID),
+    permissions: z
+      .array(
+        z
+          .object({
+            action: z.string(),
+            resource: z.string(),
+            effect: z.enum(["allow", "deny", "ask"]),
+          })
+          .strict(),
+      )
+      .optional(),
+  });
+
+const isMissingSession = (cause: unknown, sessionID: string) => {
+  const res = z
+    .object({ _tag: z.literal("SessionNotFoundError"), sessionID: z.string() })
+    .safeParse(cause);
+  return res.success && res.data.sessionID === sessionID;
+};
+
+export async function readOpenCodeWorkspace(client: OpenCodeClient) {
+  const context = await client.location.get(undefined, timeout5s());
+  const directory = nativeDirectory.parse(context.directory);
+  const checkoutDirectory = nativeDirectory.parse(context.project.directory);
+  if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`)) {
+    throw new Error("OpenCode workspace is outside its native checkout");
+  }
+  return { location: { directory }, checkoutDirectory };
+}
+
+export const isOpenCodeObservationTransportError = (error: unknown) =>
+  (error instanceof ClientError && error.reason === "Transport") ||
+  (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name));
+
+export const installedOpenCodeSkillIDs = (skills: readonly { id: string; path: string }[]) =>
+  skills
+    .filter((s) => s.path !== `skill://${s.id}/SKILL.md`)
+    .map((s) => s.id)
+    .sort();
+
 export function decodeOpenCodeAdmission(
   value: unknown,
   expected: RecordedInput,
@@ -95,28 +110,23 @@ export function decodeOpenCodeAdmission(
     admitted.id !== expected.promptID ||
     admitted.sessionID !== expected.sessionID ||
     admitted.payload.text !== expected.text ||
-    JSON.stringify((admitted.payload.skills ?? []).map((skill) => ({ id: skill.id }))) !==
+    JSON.stringify((admitted.payload.skills ?? []).map((s) => ({ id: s.id }))) !==
       JSON.stringify(expected.skills ?? []) ||
     (expected.bootstrap && admitted.payload.metadata?.["kabiroBootstrap"] !== true)
-  )
+  ) {
     throw new Error("OpenCode durable admission does not match its recorded input");
-  return {
-    id: admitted.id,
-    sessionID: admitted.sessionID,
-    state: "queued",
-  };
+  }
+  return { id: admitted.id, sessionID: admitted.sessionID, state: "queued" };
 }
 
-// Lifecycle needs the interval after the exact input, not an arbitrary recent
-// page. Follow native cursors read-only, preserving newest-first causal order.
 export async function readOpenCodeInputMessages(
-  client: ReturnType<typeof createOpenCodeClient>,
+  client: OpenCodeClient,
   sessionID: string,
   promptID: string,
   signal = AbortSignal.timeout(5_000),
 ) {
   const data: Awaited<ReturnType<typeof client.message.list>>["data"][number][] = [];
-  const messages = new Set<string>();
+  const seen = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
@@ -125,11 +135,11 @@ export async function readOpenCodeInputMessages(
       { sessionID, limit: 100, ...(cursor ? { cursor } : { order: "desc" as const }) },
       { signal },
     );
-    for (const message of page.data) {
-      if (messages.has(message.id)) continue;
-      messages.add(message.id);
-      data.push(message);
-      if (message.id === promptID) return { data };
+    for (const msg of page.data) {
+      if (seen.has(msg.id)) continue;
+      seen.add(msg.id);
+      data.push(msg);
+      if (msg.id === promptID) return { data };
     }
     cursor = page.cursor?.next ?? undefined;
     if (!cursor) return { data };
@@ -138,11 +148,8 @@ export async function readOpenCodeInputMessages(
   }
 }
 
-// API-managed instruction entries are rebased by native compaction. Input
-// attachments alone are conversation history and can disappear from context.
-// Replace only this Kabiro-owned namespace when a new turn selects guidance.
 export async function syncOpenCodeInputGuidance(
-  client: ReturnType<typeof createOpenCodeClient>,
+  client: OpenCodeClient,
   input: {
     sessionID: string;
     skills: readonly { id: string }[];
@@ -152,7 +159,7 @@ export async function syncOpenCodeInputGuidance(
   const prefix = "kabiro-skill-";
   const expected = new Map<string, string>(
     input.skills.map((skill) => {
-      const file = input.skillManifest.files.find((file) => file.path === `${skill.id}/SKILL.md`);
+      const file = input.skillManifest.files.find((f) => f.path === `${skill.id}/SKILL.md`);
       if (!file) throw new Error("Admitted native guidance has no exact Skill package");
       return [`${prefix}${skill.id}`, Buffer.from(file.body, "base64").toString("utf8")] as const;
     }),
@@ -169,7 +176,7 @@ export async function syncOpenCodeInputGuidance(
     );
   }
   for (const [key, value] of expected) {
-    if (entries.some((entry) => entry.key === key && entry.value === value)) continue;
+    if (entries.some((e) => e.key === key && e.value === value)) continue;
     await client.session.instructions.entry.put(
       { sessionID: input.sessionID, key, value },
       timeout5s(),
@@ -178,7 +185,7 @@ export async function syncOpenCodeInputGuidance(
 }
 
 export async function promptRecordedOpenCodeInput(
-  client: ReturnType<typeof createOpenCodeClient>,
+  client: OpenCodeClient,
   input: RecordedInput,
   resume: boolean,
 ) {
@@ -199,10 +206,7 @@ export async function promptRecordedOpenCodeInput(
     : { ...receipt, state: "promoted" };
 }
 
-export async function ensureOpenCodeMessageBoundary(
-  client: ReturnType<typeof createOpenCodeClient>,
-  sessionID: string,
-) {
+export async function ensureOpenCodeMessageBoundary(client: OpenCodeClient, sessionID: string) {
   const deadline = Date.now() + 30_000;
   let messages: Awaited<ReturnType<typeof client.message.list>>;
   for (;;) {
@@ -218,23 +222,9 @@ export async function ensureOpenCodeMessageBoundary(
     }
   }
   if (messages.data.length === 0) await client.session.switchAgent({ sessionID, agent: "build" });
-  // Interview questions use Kabiro's own question/answer commands. Coding uses
-  // admitted text follow-ups, not native forms with no Kabiro reply owner.
-  const permissions = z.object({
-    id: z.literal(sessionID),
-    permissions: z
-      .array(
-        z
-          .object({
-            action: z.string(),
-            resource: z.string(),
-            effect: z.enum(["allow", "deny", "ask"]),
-          })
-          .strict(),
-      )
-      .optional(),
-  });
-  const result = permissions.safeParse(await client.session.get({ sessionID }, timeout5s()));
+  const result = permissionsInput(sessionID).safeParse(
+    await client.session.get({ sessionID }, timeout5s()),
+  );
   if (!result.success) throw new Error("OpenCode interaction boundary could not be confirmed");
   const current = result.data.permissions ?? [];
   const last = current.at(-1);
@@ -248,21 +238,16 @@ export async function ensureOpenCodeMessageBoundary(
   );
 }
 
-const isMissingSession = (cause: unknown, sessionID: string) => {
-  const absent = z
-    .object({ _tag: z.literal("SessionNotFoundError"), sessionID: z.string() })
-    .safeParse(cause);
-  return absent.success && absent.data.sessionID === sessionID;
-};
-
-export async function observeOpenCodeWork(
-  client: ReturnType<typeof createOpenCodeClient>,
-  root: string,
-) {
+export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
   const session = await client.session.get({ sessionID: root }, timeout5s());
   if (session.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
   const location = { directory: nativeDirectory.parse(session.location.directory) };
-  const sessionIDs = new Set(await listOpenCodeSessionTree(client, root, location.directory));
+  const [tree, rawShells, rawActive] = await Promise.all([
+    listOpenCodeSessionTree(client, root, location.directory),
+    client.shell.list({ location }, timeout5s()),
+    client.session.active(timeout5s()),
+  ]);
+  const sessionIDs = new Set(tree);
   const shells = z
     .array(
       z.object({
@@ -271,14 +256,12 @@ export async function observeOpenCodeWork(
         metadata: z.object({ sessionID: z.string().optional() }),
       }),
     )
-    .parse((await client.shell.list({ location }, timeout5s())).data);
-  const active = z
-    .record(z.string(), z.object({ type: z.literal("running") }))
-    .parse(await client.session.active(timeout5s()));
+    .parse(rawShells.data);
+  const active = z.record(z.string(), z.object({ type: z.literal("running") })).parse(rawActive);
   const ownedShells = shells.filter(
-    (shell) => shell.metadata.sessionID && sessionIDs.has(shell.metadata.sessionID),
+    (s) => s.metadata.sessionID && sessionIDs.has(s.metadata.sessionID),
   );
-  const unknownShell = shells.some((shell) => !shell.metadata.sessionID);
+  const unknownShell = shells.some((s) => !s.metadata.sessionID);
   const sessionsRunning = [...sessionIDs].some((id) => Object.hasOwn(active, id));
   return {
     location,
@@ -290,30 +273,15 @@ export async function observeOpenCodeWork(
   };
 }
 
-async function isEmptyQuiescentSession(
-  client: ReturnType<typeof createOpenCodeClient>,
-  sessionID: string,
-) {
+async function isEmptyQuiescentSession(client: OpenCodeClient, sessionID: string) {
   const inbox = await client.session.inbox.list({ sessionID }, timeout5s());
   if (!Array.isArray(inbox) || inbox.length !== 0) return false;
   const session = await client.session.get({ sessionID }, timeout5s());
   return session.id === sessionID && !session.revert;
 }
 
-async function confirmQuiescentOpenCodeTree(
-  client: ReturnType<typeof createOpenCodeClient>,
-  sessionID: string,
-) {
-  const work = await observeOpenCodeWork(client, sessionID);
-  if (work.running) return false;
-  for (const child of work.sessionIDs) {
-    if (!(await isEmptyQuiescentSession(client, child))) return false;
-  }
-  return true;
-}
-
 export async function confirmSettledOpenCodeInput(
-  client: ReturnType<typeof createOpenCodeClient>,
+  client: OpenCodeClient,
   sessionID: string,
   _promptID: string,
   options?: { requireEmpty?: boolean },
@@ -324,18 +292,18 @@ export async function confirmSettledOpenCodeInput(
       const messages = await client.message.list({ sessionID, limit: 1 }, timeout5s());
       if (messages.data.length !== 0) return false;
     }
-    return await confirmQuiescentOpenCodeTree(client, sessionID);
+    const work = await observeOpenCodeWork(client, sessionID);
+    if (work.running) return false;
+    for (const child of work.sessionIDs) {
+      if (!(await isEmptyQuiescentSession(client, child))) return false;
+    }
+    return true;
   } catch (cause) {
     return isMissingSession(cause, sessionID);
   }
 }
 
-// The ordered interrupt completes after earlier mutations. Ordinary Session
-// GETs can overtake them and do not establish this absence proof.
-export async function interruptOpenCodeSession(
-  client: ReturnType<typeof createOpenCodeClient>,
-  sessionID: string,
-) {
+export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
   try {
     const result = await client.session.interrupt({ sessionID }, timeout5s());
     const work = await observeOpenCodeWork(client, sessionID);
@@ -343,17 +311,16 @@ export async function interruptOpenCodeSession(
       if (child === sessionID) continue;
       await client.session.interrupt({ sessionID: child }, timeout5s());
       const inbox = await client.session.inbox.list({ sessionID: child }, timeout5s());
-      // These IDs come only from the verified native ancestry tree, not a
-      // caller-supplied Session. Root cancellation stays bound to its exact
-      // admitted input; unrelated root Inbox entries are never discarded.
-      for (const input of inbox)
+      for (const input of inbox) {
         await client.session.inbox.cancel({ sessionID: child, inboxID: input.id }, timeout5s());
+      }
     }
-    for (const shell of work.shells)
+    for (const shell of work.shells) {
       await client.shell.remove({ id: shell.id, location: work.location }, timeout5s());
-    // Shell/child completion can notify and wake the parent. Fence that loop too.
-    if (work.shells.length || work.sessionIDs.length > 1)
+    }
+    if (work.shells.length || work.sessionIDs.length > 1) {
       await client.session.interrupt({ sessionID }, timeout5s());
+    }
     if (work.unknownShell) return "unconfirmed";
     if (result.interrupted) return "interrupted";
     return (await observeOpenCodeWork(client, sessionID)).running ? "unconfirmed" : "interrupted";
@@ -363,20 +330,18 @@ export async function interruptOpenCodeSession(
   }
 }
 
-// Call after ordered interrupt and the Connector dispatch fence. Native Inbox
-// cancellation does not stage a revert or touch the developer's checkout.
 export async function cancelQueuedOpenCodeInput(
-  client: ReturnType<typeof createOpenCodeClient>,
+  client: OpenCodeClient,
   sessionID: string,
   promptID: string,
 ) {
   const inbox = await client.session.inbox.list({ sessionID });
-  if (inbox.some((item) => item.id === promptID))
+  if (inbox.some((item) => item.id === promptID)) {
     await client.session.inbox.cancel({ sessionID, inboxID: promptID });
+  }
   return confirmSettledOpenCodeInput(client, sessionID, promptID);
 }
 
-// Pinned client and executable use the same native OpenCode 2 protocol.
 export function createOpenCodeClient(transport: AgentTransport) {
   const runtimeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request && !init ? input : new Request(input, init);

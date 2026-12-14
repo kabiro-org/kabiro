@@ -10,14 +10,13 @@ import { resolvedLocale, t } from "../i18n/client";
 import { Icon } from "./icon";
 import { bindSurfaceLayer } from "./popover";
 
-function isVisibleElement(element: HTMLElement | undefined | null): element is HTMLElement {
-  return Boolean(element && element.getClientRects().length > 0);
-}
+const isVisibleElement = (el: HTMLElement | undefined | null): el is HTMLElement =>
+  Boolean(el && el.getClientRects().length > 0);
 
 function positionNavigationPanel(
   panel: HTMLElement,
   root: HTMLElement,
-  opener: HTMLButtonElement | undefined,
+  opener?: HTMLButtonElement,
 ) {
   if (!opener) return;
   const bounds = root.getBoundingClientRect();
@@ -39,6 +38,7 @@ function followRestoredFocus(root: HTMLElement | undefined, restore: () => void)
   let active = true;
   let observer: MutationObserver | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
 
   const stop = () => {
     if (!active) return;
@@ -46,25 +46,21 @@ function followRestoredFocus(root: HTMLElement | undefined, restore: () => void)
     cancelAnimationFrame(frame);
     observer?.disconnect();
     if (timer !== undefined) clearTimeout(timer);
-    document.removeEventListener("pointerdown", stop, true);
-    document.removeEventListener("keydown", stop, true);
-  };
-
-  const scheduleRestore = () => {
-    if (!active || frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      if (active && document.activeElement === document.body) restore();
-    });
+    controller.abort();
   };
 
   frame = requestAnimationFrame(() => {
     frame = 0;
     if (!active) return;
     restore();
-    // A page that loads late renders its own header, which replaces the focused opener.
-    // Watch DOM mutations instead of polling to follow focus to the new opener until interaction.
-    observer = new MutationObserver(scheduleRestore);
+    // Watch late-loading header DOM replacements instead of polling until the user interacts.
+    observer = new MutationObserver(() => {
+      if (!active || frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (active && document.activeElement === document.body) restore();
+      });
+    });
     observer.observe(root ?? document.body, {
       childList: true,
       subtree: true,
@@ -72,10 +68,9 @@ function followRestoredFocus(root: HTMLElement | undefined, restore: () => void)
       attributeFilter: ["hidden", "class", "style"],
     });
     timer = setTimeout(stop, 4000);
-    document.addEventListener("pointerdown", stop, true);
-    document.addEventListener("keydown", stop, true);
+    document.addEventListener("pointerdown", stop, { capture: true, signal: controller.signal });
+    document.addEventListener("keydown", stop, { capture: true, signal: controller.signal });
   });
-
   return stop;
 }
 
@@ -91,7 +86,6 @@ export function createWorkspaceNavigation(options: {
   const [open, setOpen] = createSignal(false);
   let opener: HTMLButtonElement | undefined;
   let stopFocusFollow: (() => void) | undefined;
-
   onCleanup(() => stopFocusFollow?.());
 
   const close = (restoreFocus = false) => {
@@ -99,15 +93,14 @@ export function createWorkspaceNavigation(options: {
     stopFocusFollow?.();
     stopFocusFollow = undefined;
     if (!restoreFocus) return;
-    const restore = () => {
+    stopFocusFollow = followRestoredFocus(options.root(), () => {
       const target = isVisibleElement(opener)
         ? opener
         : Array.from(
             options.root()?.querySelectorAll<HTMLButtonElement>(`[aria-controls="${id}"]`) ?? [],
           ).find(isVisibleElement);
       target?.focus({ preventScroll: true });
-    };
-    stopFocusFollow = followRestoredFocus(options.root(), restore);
+    });
   };
 
   onSettled(() => {
@@ -116,16 +109,15 @@ export function createWorkspaceNavigation(options: {
     const measure = () => {
       const narrow = query.matches;
       setCompact(narrow);
-      if (!narrow) {
-        close();
-        cancelAnimationFrame(revealFrame);
-        revealFrame = requestAnimationFrame(() => {
-          options
-            .panel()
-            ?.querySelector<HTMLElement>('[aria-current="page"]')
-            ?.scrollIntoView({ block: "nearest" });
-        });
-      }
+      if (narrow) return;
+      close();
+      cancelAnimationFrame(revealFrame);
+      revealFrame = requestAnimationFrame(() =>
+        options
+          .panel()
+          ?.querySelector<HTMLElement>('[aria-current="page"]')
+          ?.scrollIntoView({ block: "nearest" }),
+      );
     };
     query.addEventListener("change", measure);
     measure();
@@ -136,22 +128,13 @@ export function createWorkspaceNavigation(options: {
   });
 
   const layerState = createMemo(
-    () => ({
-      shown: compact() && open(),
-      active: options.active?.() ?? true,
-    }),
-    {
-      equals: (prev, next) => prev.shown === next.shown && prev.active === next.active,
-    },
+    () => ({ shown: compact() && open(), active: options.active?.() ?? true }),
+    { equals: (prev, next) => prev.shown === next.shown && prev.active === next.active },
   );
   createEffect(layerState, ({ shown, active }) => {
-    if (!active) {
-      close();
-      return;
-    }
+    if (!active) return close();
     if (!shown) return;
-    const panel = options.panel();
-    const root = options.root();
+    const [panel, root] = [options.panel(), options.root()];
     if (!panel || !root || !opener) return;
     const position = () => positionNavigationPanel(panel, root, opener);
     position();
@@ -159,22 +142,18 @@ export function createWorkspaceNavigation(options: {
       if (panel.contains(document.activeElement))
         document.activeElement?.scrollIntoView({ block: "nearest" });
     };
-    panel.addEventListener("focusin", revealFocus);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    const dispose = bindSurfaceLayer(panel, {
-      opener,
-      onDismiss: () => close(),
-    });
+    const controller = new AbortController();
+    panel.addEventListener("focusin", revealFocus, { signal: controller.signal });
+    window.addEventListener("resize", position, { signal: controller.signal });
+    window.addEventListener("scroll", position, { capture: true, signal: controller.signal });
+    const dispose = bindSurfaceLayer(panel, { opener, onDismiss: () => close() });
     let disposed = false;
     queueMicrotask(() => {
       if (!disposed) revealFocus();
     });
     return () => {
       disposed = true;
-      panel.removeEventListener("focusin", revealFocus);
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
+      controller.abort();
       dispose();
     };
   });

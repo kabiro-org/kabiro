@@ -2,13 +2,70 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn } from "#db/schema";
-import { currentAuthorityIn, lockTurnChangeIn } from "./turn-store-coding";
+import {
+  type AgentTurnCommand,
+  type AgentTurnRecord,
+  agentTurnCommandInput,
+} from "#domain/agent-execution";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { CommandError } from "../../shared/command-error";
+import { currentAuthorityIn, lockTurnChangeIn, offloadTurnMetaBlobs } from "./turn-store-coding";
 import {
   type Database,
   LIVE_TURN_STATES,
   toTurnRecord,
   turnLeasePredicate,
 } from "./turn-store-types";
+
+type AgentTurnAdmissionResult = { turn: AgentTurnRecord; replayed: boolean };
+
+export async function replayAdmittedCommandIn(
+  tx: DatabaseTransaction,
+  turns: {
+    getByCommand(commandID: string, tx: DatabaseTransaction): Promise<AgentTurnRecord | null>;
+    admitIn(
+      tx: DatabaseTransaction,
+      command: AgentTurnCommand,
+      authority: AgentTurnRecord["authority"],
+    ): Promise<AgentTurnAdmissionResult>;
+  },
+  commandID: string,
+  userID: string,
+  options: {
+    matches: (previous: AgentTurnRecord) => boolean;
+    buildCommand: (previous: AgentTurnRecord) => unknown;
+    requireDevelopmentAuthority?: boolean;
+    authorizeBeforeMatch?: boolean;
+  },
+): Promise<AgentTurnAdmissionResult | null> {
+  const previous = await turns.getByCommand(commandID, tx);
+  if (!previous) return null;
+  const authorize = () =>
+    options.requireDevelopmentAuthority
+      ? projectDevelopmentAuthorityIn(tx, userID, previous.command.projectId)
+      : projectAuthorityIn(tx, userID, previous.command.projectId);
+  if (options.authorizeBeforeMatch) await authorize();
+  if (!options.matches(previous)) {
+    throw new CommandError(
+      "conflict",
+      "The Agent command identity was reused with different input",
+    );
+  }
+  const command = agentTurnCommandInput.parse(options.buildCommand(previous));
+  if (!options.authorizeBeforeMatch) await authorize();
+  return turns.admitIn(tx, command, previous.authority);
+}
+
+export async function admitWithOffload(
+  database: Database,
+  admit: (tx: DatabaseTransaction) => Promise<AgentTurnAdmissionResult>,
+  transaction?: DatabaseTransaction,
+): Promise<AgentTurnAdmissionResult> {
+  if (transaction) return admit(transaction);
+  const result = await database.client.begin(admit);
+  if (!result.replayed) await offloadTurnMetaBlobs(database, result.turn.id);
+  return result;
+}
 
 export function deterministicUuidV5(seed: string): string {
   const hash = createHash("sha256").update(seed).digest("hex");

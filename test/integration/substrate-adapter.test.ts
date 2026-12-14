@@ -9,12 +9,11 @@ import {
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { seedDeveloper, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { substrateFixture } from "../fixtures/substrate";
 
 type SubFixture = Awaited<ReturnType<typeof substrateFixture>>;
 
-const uid = () => crypto.randomUUID();
 const withSub = <T>(fn: (f: SubFixture) => Promise<T>) => withOwnedResource(substrateFixture, fn);
 
 function createMockRpc(
@@ -102,9 +101,7 @@ test(
         expect(forwarded).toEqual([
           { attemptID: f.attemptID, path: `/v1/workspaces/${f.workspaceID}/write` },
         ]);
-        const other = uid();
-        await sql`INSERT INTO auth."user"(id,name,email) VALUES(${other},'Other owner',${`${other}@kabiro.local`})`;
-        await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${other},'developer',${f.userID})`;
+        const other = await seedDeveloper(sql, f.projectID, f.userID, { name: "Other owner" });
         await expect(source.forward(f.workspaceID, other, "write", req())).rejects.toThrow(
           "Workspace not found",
         );

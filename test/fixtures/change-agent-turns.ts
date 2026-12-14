@@ -9,6 +9,7 @@ import { createAgentController } from "../../apps/kabiro/src/agents/agent/contro
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import upstream from "../../upstream.json";
+import { approveTicketRequirement, seedProjectGraph, seedUser } from "./integration-helpers";
 import { kabiroProcess } from "./kabiro-process";
 import { recordRuntimeEnvironmentIntent } from "./substrate";
 import { fixtureValue } from "./value";
@@ -103,27 +104,27 @@ export async function fixture(
   await database.client
     .begin(async (sql) => {
       if (host) {
-        await sql`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${host.id}, 'Owned fixture administrator', ${`fixture-admin-${host.id}@kabiro.local`}, true)`;
-        await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${host.id}`;
+        await seedUser(sql, {
+          id: host.id,
+          name: "Owned fixture administrator",
+          email: `fixture-admin-${host.id}@kabiro.local`,
+          admin: true,
+        });
       }
-      await sql`INSERT INTO auth."user"(id, name, email, email_verified)
-      VALUES (${userID}, 'Owned Build Admission', ${`build-turn-${suffix}@kabiro.local`}, true)`;
-      await sql`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, actor_template_path, created_by)
-      VALUES (${projectID}, ${`build-turn-${suffix}`}, 'Owned Build Admission',
-        'https://owned-build.kabiro.invalid/owned/owned-build.git', 'main', '.kabiro/actor-template.json', ${userID})`;
-      await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
-        VALUES (${projectID}, ${userID}, 'developer', ${userID})`;
+      await seedProjectGraph(sql, {
+        userId: userID,
+        userName: "Owned Build Admission",
+        email: `build-turn-${suffix}@kabiro.local`,
+        projectId: projectID,
+        projectSlug: `build-turn-${suffix}`,
+        projectName: "Owned Build Admission",
+        repositoryUrl: "https://owned-build.kabiro.invalid/owned/owned-build.git",
+        membership: { role: "developer", manageProject: false },
+        ticket: { id: ticketID, title: "Owned Build regression" },
+      });
       if (host) await disableStarterSkillsIn(sql, userID, projectID, database);
-      await sql`INSERT INTO kabiro.ticket(id, project_id, title, created_by)
-      VALUES (${ticketID}, ${projectID}, 'Owned Build regression', ${userID})`;
-      await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${revisionID}, ${ticketID}, 'requirement', 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
       await environmentSetup?.(sql, { userID, projectID });
-      await sql`UPDATE kabiro.ticket
-        SET approved_requirement_revision_id = ${revisionID},
-            requirement_approved_by = ${userID},
-            requirement_approved_at = now()
-        WHERE id = ${ticketID}`;
+      await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
       await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by)
         VALUES (${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${`kabiro/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
       await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id,

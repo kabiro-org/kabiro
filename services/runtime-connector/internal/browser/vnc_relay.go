@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
@@ -51,14 +52,13 @@ type vncRelay struct {
 }
 
 func newVNCRelay(ctx context.Context, addr string, send func(nativeBrowserFrame) error) *vncRelay {
-	target := addr
-	if target == "" {
-		target = defaultVNCAddress
+	if addr == "" {
+		addr = defaultVNCAddress
 	}
 	return &vncRelay{
 		ctx: ctx,
 		dial: func(dialCtx context.Context) (net.Conn, error) {
-			conn, err := (&net.Dialer{Timeout: vncDialTimeout}).DialContext(dialCtx, "tcp", target)
+			conn, err := (&net.Dialer{Timeout: vncDialTimeout}).DialContext(dialCtx, "tcp", addr)
 			if err == nil {
 				if tcp, ok := conn.(*net.TCPConn); ok {
 					_ = tcp.SetNoDelay(true)
@@ -71,8 +71,6 @@ func newVNCRelay(ctx context.Context, addr string, send func(nativeBrowserFrame)
 	}
 }
 
-// dispatch schedules VNC frames off the caller's WebSocket read loop while
-// preserving strict per-session FIFO ordering across vnc-open and vnc-data.
 func (relay *vncRelay) dispatch(frame nativeBrowserFrame) error {
 	switch frame.Type {
 	case "vnc-open":
@@ -95,7 +93,6 @@ func (relay *vncRelay) dispatch(frame nativeBrowserFrame) error {
 		relay.wg.Add(1)
 		relay.mu.Unlock()
 		go relay.runSession(s)
-		return nil
 	case "vnc-data":
 		relay.mu.Lock()
 		s := relay.sessions[frame.ID]
@@ -108,27 +105,18 @@ func (relay *vncRelay) dispatch(frame nativeBrowserFrame) error {
 		default:
 			relay.closeSession(frame.ID, "VNC viewer queue full")
 		}
-		return nil
 	case "vnc-close":
 		relay.closeSession(frame.ID, "")
-		return nil
 	default:
 		return errors.New("unexpected VNC relay frame")
 	}
+	return nil
 }
 
 func (relay *vncRelay) sendClose(s *vncSession, errText string) {
 	if !s.closeSent.Swap(true) {
 		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: s.id, Error: errText})
 	}
-}
-
-func (relay *vncRelay) removeSession(s *vncSession) {
-	relay.mu.Lock()
-	if relay.sessions[s.id] == s {
-		delete(relay.sessions, s.id)
-	}
-	relay.mu.Unlock()
 }
 
 func (relay *vncRelay) closeSession(id, errText string) {
@@ -150,7 +138,11 @@ func (relay *vncRelay) closeSession(id, errText string) {
 func (relay *vncRelay) runSession(s *vncSession) {
 	defer relay.wg.Done()
 	defer func() {
-		relay.removeSession(s)
+		relay.mu.Lock()
+		if relay.sessions[s.id] == s {
+			delete(relay.sessions, s.id)
+		}
+		relay.mu.Unlock()
 		s.stop()
 	}()
 	if relay.onBeforeDial != nil {
@@ -174,18 +166,12 @@ func (relay *vncRelay) runSession(s *vncSession) {
 	}
 	s.conn = conn
 	s.mu.Unlock()
-
 	if relay.send(nativeBrowserFrame{Type: "vnc-ready", ID: s.id}) != nil {
 		return
 	}
-
 	readDone := make(chan struct{})
 	go func() {
-		defer close(readDone)
-		defer func() {
-			s.stop()
-			relay.sendClose(s, "")
-		}()
+		defer func() { s.stop(); relay.sendClose(s, ""); close(readDone) }()
 		_ = protocol.StreamBase64Chunks(conn, vncMaxChunkBytes, 0, func(encoded string) error {
 			if s.ctx.Err() != nil {
 				return s.ctx.Err()
@@ -193,11 +179,7 @@ func (relay *vncRelay) runSession(s *vncSession) {
 			return relay.send(nativeBrowserFrame{Type: "vnc-data", ID: s.id, Data: encoded})
 		})
 	}()
-	defer func() {
-		s.stop()
-		<-readDone
-	}()
-
+	defer func() { s.stop(); <-readDone }()
 	for {
 		select {
 		case <-s.ctx.Done():
