@@ -76,7 +76,7 @@ RUN runner_arch="$(node -e "process.stdout.write(process.argv[1] === 'arm64' ? '
   && chmod 0555 /usr/local/bin/forgejo-runner \
   && test "$(forgejo-runner --version | awk '{print $3}')" = "v$runner_version"
 
-FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS theia
+FROM docker.io/library/node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS theia
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
@@ -98,7 +98,7 @@ RUN npm run build \
 # Stay on glibc bookworm-slim: Theia's browser-app/lib bundles glibc native addons
 # (watcher.node, drivelist.node, keytar.node, pty.node), and @theia/bundle-plugin@1.77.0
 # fails to resolve musl @parcel/watcher packages on Alpine (detect-libc@2 family vs familySync).
-FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS developer-ide
+FROM docker.io/library/node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS developer-ide
 COPY --from=theia /src/deploy/theia-ide/browser-app/lib /opt/kabiro/theia/lib
 COPY --from=theia /src/deploy/theia-ide/browser-app/package.json /opt/kabiro/theia/package.json
 USER 1000:1000
