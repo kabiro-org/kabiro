@@ -474,7 +474,7 @@ export async function recordRuntimeEnvironmentIntent(
       (CASE WHEN isolated_kind='staging' THEN 'main-preview' ELSE 'development' END) AS env
     FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (row?.p) return row.p;
-  if (!row || !["starting", "create-intended"].includes(row.state))
+  if (!row || row.state !== "starting")
     throw new Error("Runtime Environment selection requires active create intent");
   const [proj] = row.publication
     ? []
@@ -502,7 +502,7 @@ export async function recordUncreatedWorkspaceAttempt(
     parentHash: string;
     childHash?: string;
     connectorURL: string;
-    state?: "starting" | "create-intended" | "ready" | "paused" | "stopped" | "failed";
+    state?: "starting" | "ready" | "paused" | "stopped" | "failed";
     recordEnvironment?: boolean;
   },
 ) {
@@ -516,7 +516,7 @@ export async function recordUncreatedWorkspaceAttempt(
     u.hash
   )
     throw new Error("Invalid connectorURL");
-  const state = (value.state === "create-intended" ? "starting" : value.state) ?? "ready";
+  const state = value.state ?? "ready";
   const attemptID = runtimeIdentity(value.workspaceID, value.generation).attemptID;
   await database.client.begin(async (sql) => {
     const [scope] = await sql<

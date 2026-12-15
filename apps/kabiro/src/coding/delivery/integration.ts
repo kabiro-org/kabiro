@@ -25,8 +25,6 @@ function deterministicIntegrationOperationId(changeID: string, headSHA: string, 
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
-const UNSETTLED_PROMOTION_SQL = `(meta->'merge' IS NOT NULL AND (meta->'merge'->>'state')<>'failed' AND ((meta->'merge'->>'state')<>'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded'))`;
-
 export function createDeliveryCoordination(database: Database) {
   return {
     async claim(projectID: string, changeID: string) {
@@ -36,7 +34,11 @@ export function createDeliveryCoordination(database: Database) {
         if (!slot) return false;
         const [promotion] = await sql<{ changeID: string }[]>`
           SELECT id AS "changeID" FROM kabiro.change
-          WHERE project_id=${projectID} AND ${sql.unsafe(UNSETTLED_PROMOTION_SQL)} ORDER BY id LIMIT 1`;
+          WHERE project_id=${projectID}
+            AND meta->'merge' IS NOT NULL
+            AND (meta->'merge'->>'state') <> 'failed'
+            AND ((meta->'merge'->>'state') <> 'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded')
+          ORDER BY id LIMIT 1`;
         if (promotion && promotion.changeID !== changeID) return false;
         if (slot.changeID && slot.changeID !== changeID) {
           const holder = await loadDeliveryState(sql, slot.changeID);
@@ -53,7 +55,13 @@ export function createDeliveryCoordination(database: Database) {
       const [released] = await database.client<{ id: string }[]>`
         UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now()
         WHERE delivery_queue_change_id=${changeID}
-          AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${database.client.unsafe(UNSETTLED_PROMOTION_SQL)})
+          AND NOT EXISTS(
+            SELECT 1 FROM kabiro.change
+            WHERE id=${changeID}
+              AND meta->'merge' IS NOT NULL
+              AND (meta->'merge'->>'state') <> 'failed'
+              AND ((meta->'merge'->>'state') <> 'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded')
+          )
         RETURNING id`;
       if (released)
         await notifyInvalidation(database.db, { projectId: released.id, scope: "lifecycle" });

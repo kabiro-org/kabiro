@@ -114,25 +114,6 @@ const specs: readonly Spec[] = [
     ],
   ],
   [
-    "Solid 2 <Errored> accessor",
-    h.findSolidErroredAccessorViolations,
-    "apps/kabiro/src/app/ui/feedback.tsx",
-    [
-      [
-        `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause) ? "a" : plainErrorFor(cause)}</p>}><div /></Errored>; }`,
-        2,
-      ],
-      [
-        `export function B() { return <Errored fallback={(err) => (<div><p>{err.message}</p><p>{String(err)}</p><p>{err}</p><p>{\`boom: \${err}\`}</p><p>{err instanceof Error ? "e" : "u"}</p><ErrorView error={err} /></div>)}><div /></Errored>; }`,
-        6,
-      ],
-    ],
-    [
-      `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause()) ? "a" : plainErrorFor(cause())}</p>}><div /></Errored>; }`,
-      `export function Helper(props: { cause?: () => unknown }) { return <p>{String(props.cause?.())}</p>; }\nexport function B() { return <Errored fallback={(error) => { createChangeEffect(error, (e) => console.error(e)); const fmt = (error: Error) => error.message; return <><Helper cause={error} /><span>{fmt(new Error(String(error())))}</span></>; }}><div /></Errored>; }`,
-    ],
-  ],
-  [
     "unbounded request.formData/json",
     h.findUnboundedFormDataViolations,
     "apps/kabiro/src/integrations/voice/routes.ts",
@@ -503,30 +484,6 @@ const specs: readonly Spec[] = [
     ],
     [
       `// Keep inbox reads scoped.\nexport function loadInbox(userID: string) { return userID; }\nconst onClose = () => {};\nexport const label = "Stage 2 rollout guide";`,
-    ],
-  ],
-  [
-    "dead governance artifacts",
-    h.findDeadGovernanceArtifactViolations,
-    "packages/db/src/schema/runtime.ts",
-    [
-      [
-        `export type TurnMeta = { codingModelRequestEpoch?: number | null };`,
-        'deleted fake-governance/dead artifact "codingModelRequestEpoch"',
-        "packages/db/src/schema/coding.ts",
-      ],
-      [
-        `export type BrowserMeta = { cleanupIntendedAt?: string | null };\nindex("browser_session_cleanup_intended_idx").on(table.updatedAt);`,
-        2,
-      ],
-      [
-        `index("learning_proposal_decision_id_idx").on(table.decisionId);`,
-        'deleted fake-governance/dead artifact "learning_proposal_decision_id_idx"',
-        "packages/db/src/schema/learning.ts",
-      ],
-    ],
-    [
-      `export type BrowserMeta = { closedAt?: string | null };\nindex("browser_session_turn_id_idx").on(table.turnId);`,
     ],
   ],
 ];

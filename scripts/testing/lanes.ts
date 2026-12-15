@@ -18,7 +18,7 @@ const noApplicationBuildExceptions = set(
   "agent-turn-store.test.ts inbox.test.ts mcp-library.test.ts project-registration-authority.test.ts substrate-browser.test.ts substrate-factory-e2e.test.ts usage-policy.test.ts",
 );
 export const heavyUnitFiles = set(
-  "scripts/kubernetes/connect.test.ts scripts/testing/lanes.test.ts scripts/kubernetes/chart.test.ts",
+  "scripts/kubernetes/connect.test.ts scripts/kubernetes/chart.test.ts",
 );
 
 export const laneExceptionSets = [
