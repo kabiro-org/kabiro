@@ -4,6 +4,18 @@ import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { resolvedLocale, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import {
+  type CameraEvaluation,
+  type CameraTransform,
+  evaluateCameraAt,
+  nextPlaybackSpeed,
+  planCameraShots,
+  type ReviewPlayerPrefs,
+  readReviewPlayerPrefs,
+  resolveInitialPlayheadSeconds,
+  unprojectCameraPoint,
+  writeReviewPlayerPrefs,
+} from "./camera";
+import {
   buildWebVttCaptions,
   createObjectURL,
   getRetainedReviewView,
@@ -12,13 +24,60 @@ import {
   resolveRecordingNotice,
   scenarioAt,
   shouldPreservePausedScenario,
+  timedScenarios,
 } from "./panel-state";
 import {
   handlePlayerKeyDown,
   RecordingScenarioSummary,
   type RecordingStageHandle,
+  RecordingStatusBar,
   ReviewPlayerControls,
+  scenarioStatusMark,
 } from "./player-controls";
+
+type ReviewScenario = VisualReview["scenarios"][number];
+type PlaybackHold =
+  | {
+      readonly kind: "chapter";
+      readonly index: number;
+      readonly total: number;
+      readonly scenario: ReviewScenario;
+    }
+  | { readonly kind: "proof"; readonly scenarioId: string };
+
+const CHAPTER_CARD_MS = 800;
+const PROOF_HOLD_MS = 600;
+
+function findPlaybackHoldAt(
+  chapters: readonly ReviewScenario[],
+  currentMs: number,
+  durationMs: number,
+  seenChapters: ReadonlySet<string>,
+  seenProofs: ReadonlySet<string>,
+): PlaybackHold | undefined {
+  for (let i = 0; i < chapters.length; i++) {
+    const chapter = chapters[i];
+    if (
+      chapter &&
+      !seenChapters.has(chapter.id) &&
+      currentMs >= chapter.startedMs &&
+      currentMs <= chapter.startedMs + 280
+    ) {
+      return { kind: "chapter", index: i + 1, total: chapters.length, scenario: chapter };
+    }
+  }
+  for (let i = 0; i < chapters.length; i++) {
+    const chapter = chapters[i];
+    if (!chapter || seenProofs.has(chapter.id)) continue;
+    const endMs = chapter.endedMs ?? durationMs;
+    const nextChapter = chapters[i + 1];
+    if (nextChapter && nextChapter.startedMs - endMs <= 300) continue;
+    if (endMs - chapter.startedMs >= 600 && currentMs >= endMs - 160 && currentMs <= endMs + 120) {
+      return { kind: "proof", scenarioId: chapter.id };
+    }
+  }
+  return undefined;
+}
 
 function readVideoMetrics(
   video: HTMLVideoElement | undefined,
@@ -37,17 +96,20 @@ function restoreRetainedPlayhead(
   video: HTMLVideoElement | undefined,
   viewKey: string,
   recordingID: string | undefined,
-) {
+): boolean {
   const retained = getRetainedReviewView(viewKey);
   if (
     video &&
     retained &&
     retained.recordingID === recordingID &&
-    Number.isFinite(video.duration) &&
-    Math.abs(video.currentTime - retained.time) > 0.05
+    Number.isFinite(video.duration)
   ) {
-    video.currentTime = Math.min(retained.time, video.duration);
+    if (Math.abs(video.currentTime - retained.time) > 0.05) {
+      video.currentTime = Math.min(retained.time, video.duration);
+    }
+    return true;
   }
+  return false;
 }
 
 async function captureRecordingFrame(options: {
@@ -116,22 +178,45 @@ async function captureRecordingFrame(options: {
   });
 }
 
-function RecordingSurfaceOverlays(props: {
+function CameraSpaceOverlays(props: {
   view: VisualReview;
   playhead: number;
-  readOnly: boolean;
-  videoReady: boolean;
-  locked: boolean;
   markingVideo: boolean;
-  commentButtonRef: (el: HTMLButtonElement) => void;
-  onCancelMarkingOnEscape(event: KeyboardEvent): void;
-  onToggleComment(): void;
-  onSelectPoint(x: number, y: number, rect: DOMRect): void;
+  camera: CameraEvaluation;
   onFocusFeedback(item: ReviewFeedback): void;
 }) {
   const isComplete = () => props.view.recording?.state === "complete";
+  const inverseScale = () => 1 / Math.max(1, props.camera.transform.scale);
   return (
     <>
+      <Show when={isComplete() && props.camera.focusRegion}>
+        {(region) => (
+          <div
+            class="review-focus-ring absolute z-[1] pointer-events-none border-[1.5px] border-river-deep/85 rounded-xs shadow-[0_0_0_1px_rgba(255,255,255,0.45)] transition-[left,top,width,height] duration-150 ease-out"
+            aria-hidden="true"
+            style={{
+              left: `${region().x * 100}%`,
+              top: `${region().y * 100}%`,
+              width: `${region().width * 100}%`,
+              height: `${region().height * 100}%`,
+            }}
+          />
+        )}
+      </Show>
+      <Show when={isComplete() && props.camera.ripple}>
+        {(ripple) => (
+          <span
+            class="review-click-ripple absolute z-[2] pointer-events-none size-7 rounded-full border-2 border-river-deep"
+            aria-hidden="true"
+            style={{
+              left: `${ripple().cx * 100}%`,
+              top: `${ripple().cy * 100}%`,
+              opacity: String(Math.max(0, 1 - ripple().progress)),
+              transform: `translate(-50%, -50%) scale(${(0.45 + ripple().progress * 1.4) * inverseScale()})`,
+            }}
+          />
+        )}
+      </Show>
       <Show when={!props.markingVideo && isComplete()}>
         <For each={props.view.feedback} keyed={(item) => item.id}>
           {(item, index) => {
@@ -148,9 +233,13 @@ function RecordingSurfaceOverlays(props: {
                 {(region) => (
                   <button
                     type="button"
-                    class="review-video-pin absolute z-[2] grid place-items-center min-w-8 min-h-8 aspect-square p-1 -translate-x-1/2 -translate-y-1/2 border-2 border-ink-inverse rounded-[50%_50%_50%_3px] shadow-none text-ink-inverse bg-river-deep font-sans text-xs font-medium leading-none"
+                    class="review-video-pin absolute z-[2] grid place-items-center min-w-8 min-h-8 aspect-square p-1 border-2 border-ink-inverse rounded-[50%_50%_50%_3px] shadow-none text-ink-inverse bg-river-deep font-sans text-xs font-medium leading-none"
                     aria-label={t("workspace.recordingOpenFeedbackAria", { index: index() + 1 })}
-                    style={{ left: `${region().x * 100}%`, top: `${region().y * 100}%` }}
+                    style={{
+                      left: `${region().x * 100}%`,
+                      top: `${region().y * 100}%`,
+                      transform: `translate(-50%, -50%) scale(${inverseScale()})`,
+                    }}
                     onClick={() => props.onFocusFeedback(item())}
                   >
                     {index() + 1}
@@ -160,6 +249,62 @@ function RecordingSurfaceOverlays(props: {
             );
           }}
         </For>
+      </Show>
+    </>
+  );
+}
+
+function RecordingSurfaceOverlays(props: {
+  view: VisualReview;
+  readOnly: boolean;
+  videoReady: boolean;
+  locked: boolean;
+  markingVideo: boolean;
+  cameraTransform: CameraTransform;
+  keyLabel: string | undefined;
+  activeHold: PlaybackHold | undefined;
+  commentButtonRef: (el: HTMLButtonElement) => void;
+  onCancelMarkingOnEscape(event: KeyboardEvent): void;
+  onToggleComment(): void;
+  onSelectPoint(x: number, y: number, rect: DOMRect, viewX: number, viewY: number): void;
+}) {
+  const isComplete = () => props.view.recording?.state === "complete";
+  const chapterCard = () => {
+    const hold = props.activeHold;
+    return hold?.kind === "chapter" ? hold : undefined;
+  };
+  return (
+    <>
+      <Show when={isComplete() && !props.markingVideo && props.keyLabel}>
+        {(label) => (
+          <kbd class="review-keycap-badge absolute top-2.5 end-2.5 z-[2] pointer-events-none px-2 py-0.5 rounded-xs border border-line-default bg-popover/92 text-ink font-mono text-xs font-medium shadow-float">
+            {label()}
+          </kbd>
+        )}
+      </Show>
+      <Show when={isComplete() && !props.markingVideo && chapterCard()}>
+        {(card) => {
+          const mark = () => scenarioStatusMark(card().scenario.status);
+          return (
+            <div
+              class="review-chapter-card absolute inset-0 z-[2] pointer-events-none grid place-items-center bg-paper/28 backdrop-blur-[1.5px]"
+              aria-live="polite"
+            >
+              <div class="inline-flex items-center gap-2 max-w-[85%] px-3.5 py-2 rounded-sm border border-line-default bg-popover/96 text-ink shadow-float font-sans text-xs font-medium">
+                <span class="text-ink-muted tabular-nums">
+                  {card().index} / {card().total}
+                </span>
+                <span class="text-ink-faint" aria-hidden="true">
+                  ·
+                </span>
+                <span class="truncate">{card().scenario.title}</span>
+                <span class={mark().tone} aria-hidden="true">
+                  {mark().icon}
+                </span>
+              </div>
+            </div>
+          );
+        }}
       </Show>
       <Show when={isComplete() && !props.readOnly}>
         <button
@@ -183,13 +328,12 @@ function RecordingSurfaceOverlays(props: {
           onKeyDown={props.onCancelMarkingOnEscape}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            const clamp = (coord: number, start: number, size: number) =>
+            const clampCoord = (coord: number, start: number, size: number) =>
               event.detail === 0 ? 0.5 : Math.max(0, Math.min(0.999, (coord - start) / size));
-            props.onSelectPoint(
-              clamp(event.clientX, rect.x, rect.width),
-              clamp(event.clientY, rect.y, rect.height),
-              rect,
-            );
+            const viewX = clampCoord(event.clientX, rect.x, rect.width);
+            const viewY = clampCoord(event.clientY, rect.y, rect.height);
+            const full = unprojectCameraPoint(viewX, viewY, props.cameraTransform);
+            props.onSelectPoint(full.x, full.y, rect, viewX, viewY);
           }}
         >
           <span class="absolute top-3 start-3 max-w-[calc(100%-var(--space-6))] bg-popover text-ink px-3 py-2 rounded-xs">
@@ -216,7 +360,7 @@ export function RecordingStage(props: {
   onSelectedScenario(id: string): void;
   onOpenComposer(): void;
   onCapturedFrame(capture: PanelReviewCapture): void;
-  onSelectFramePoint(x: number, y: number, rect: DOMRect): void;
+  onSelectFramePoint(x: number, y: number, rect: DOMRect, viewX?: number, viewY?: number): void;
   onFocusFeedback(item: ReviewFeedback): void;
   onError(message: string): void;
   onStageReady(handle: RecordingStageHandle): void;
@@ -249,10 +393,62 @@ export function RecordingStage(props: {
   const setPaused = (paused: boolean) =>
     setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused } : prev));
   const [fullscreen, setFullscreen] = createSignal(false);
+  const [prefs, setPrefs] = createSignal<ReviewPlayerPrefs>(readReviewPlayerPrefs());
+  const [reducedMotion, setReducedMotion] = createSignal(false);
+  const [smoothTimeMs, setSmoothTimeMs] = createSignal(() => {
+    recordingIdentity();
+    return 0;
+  });
+  const [activeHold, setActiveHold] = createSignal<PlaybackHold | undefined>(() => {
+    recordingIdentity();
+    return undefined;
+  });
   let video: HTMLVideoElement | undefined;
   let player: HTMLDivElement | undefined;
   let commentButton: HTMLButtonElement | undefined;
   let restoredRecording: string | undefined;
+  let rafId = 0;
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  const seenChapters = new Set<string>();
+  const seenProofs = new Set<string>();
+
+  const updatePrefs = (next: ReviewPlayerPrefs) => {
+    setPrefs(next);
+    writeReviewPlayerPrefs(next);
+  };
+
+  const clearHold = () => {
+    if (holdTimer !== undefined) {
+      clearTimeout(holdTimer);
+      holdTimer = undefined;
+    }
+    setActiveHold(undefined);
+  };
+
+  const stopRaf = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  };
+
+  const cancelHoldAndSyncPause = () => {
+    const hadHold = Boolean(activeHold());
+    clearHold();
+    stopRaf();
+    if (hadHold) setPaused(video?.paused ?? true);
+  };
+
+  onSettled(() => {
+    recordingIdentity();
+    return () => {
+      clearHold();
+      stopRaf();
+      seenChapters.clear();
+      seenProofs.clear();
+      restoredRecording = undefined;
+    };
+  });
 
   const videoReady = () => media().kind === "ready";
   const videoFailed = () => media().kind === "failed";
@@ -262,6 +458,17 @@ export function RecordingStage(props: {
   };
   const playhead = () => media().playhead;
   const duration = () => media().duration;
+  const cues = () => props.view.cues ?? [];
+  const hasCues = () => cues().length > 0;
+  const hasFocusFeatures = () => hasCues() || timedScenarios(props.view.scenarios).length > 0;
+  const effectiveFocus = () => prefs().focusMode && hasCues();
+  const cameraShots = createMemo(() => planCameraShots(cues(), Math.round(duration() * 1000)));
+  const camera = createMemo(() =>
+    evaluateCameraAt(cameraShots(), cues(), smoothTimeMs(), {
+      focusEnabled: effectiveFocus(),
+      reducedMotion: reducedMotion(),
+    }),
+  );
 
   const captionsVtt = createMemo(() =>
     buildWebVttCaptions(props.view.scenarios, props.view.recording?.durationMs ?? 0),
@@ -269,14 +476,91 @@ export function RecordingStage(props: {
   const captionsBlob = createMemo(() => new Blob([captionsVtt()], { type: "text/vtt" }));
   const captionsURL = createObjectURL(captionsBlob);
 
+  const scheduleHoldResume = (delayMs: number) => {
+    holdTimer = setTimeout(() => {
+      holdTimer = undefined;
+      setActiveHold(undefined);
+      if (video && !props.markingVideo && document.visibilityState !== "hidden") {
+        void video.play().catch(() => setPaused(true));
+      } else {
+        setPaused(true);
+      }
+    }, delayMs);
+  };
+
+  const maybeTriggerPlaybackHold = (currentMs: number): boolean => {
+    if (
+      !prefs().focusMode ||
+      !hasFocusFeatures() ||
+      !video ||
+      video.paused ||
+      props.markingVideo ||
+      activeHold()
+    ) {
+      return false;
+    }
+    const chapters = timedScenarios(props.view.scenarios);
+    if (chapters.length === 0) return false;
+    const hold = findPlaybackHoldAt(
+      chapters,
+      currentMs,
+      Math.round(duration() * 1000),
+      seenChapters,
+      seenProofs,
+    );
+    if (!hold) return false;
+    const rate = Math.max(0.5, prefs().speed);
+    if (hold.kind === "chapter") {
+      seenChapters.add(hold.scenario.id);
+      props.onSelectedScenario(hold.scenario.id);
+    } else {
+      seenProofs.add(hold.scenarioId);
+    }
+    setActiveHold(hold);
+    stopRaf();
+    video.pause();
+    scheduleHoldResume(
+      Math.round((hold.kind === "chapter" ? CHAPTER_CARD_MS : PROOF_HOLD_MS) / rate),
+    );
+    return true;
+  };
+
+  const startRaf = () => {
+    stopRaf();
+    const step = () => {
+      if (!video || video.paused || video.ended) {
+        rafId = 0;
+        return;
+      }
+      const currentMs = video.currentTime * 1000;
+      setSmoothTimeMs(currentMs);
+      if (maybeTriggerPlaybackHold(currentMs)) {
+        rafId = 0;
+        return;
+      }
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+  };
+
   onSettled(() => {
+    const motionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(motionQuery.matches);
+    const motionChanged = (event: MediaQueryListEvent) => setReducedMotion(event.matches);
     const pauseHidden = () => {
-      if (document.visibilityState === "hidden") video?.pause();
+      if (document.visibilityState === "hidden") {
+        cancelHoldAndSyncPause();
+        video?.pause();
+      }
     };
     const fullscreenChanged = () => setFullscreen(document.fullscreenElement === player);
+    motionQuery.addEventListener("change", motionChanged);
     document.addEventListener("visibilitychange", pauseHidden);
     document.addEventListener("fullscreenchange", fullscreenChanged);
     return () => {
+      clearHold();
+      stopRaf();
+      motionQuery.removeEventListener("change", motionChanged);
       document.removeEventListener("visibilitychange", pauseHidden);
       document.removeEventListener("fullscreenchange", fullscreenChanged);
     };
@@ -284,25 +568,40 @@ export function RecordingStage(props: {
 
   const syncPlayhead = () => {
     if (!video) return;
-    setMedia((prev) => ({ ...prev, playhead: video?.currentTime ?? 0 }));
+    const currentSec = video.currentTime ?? 0;
+    setSmoothTimeMs(currentSec * 1000);
+    setMedia((prev) => ({ ...prev, playhead: currentSec }));
     const selected = props.view.scenarios.find((item) => item.id === props.selectedScenario);
-    if (video.paused && shouldPreservePausedScenario(selected, video.currentTime)) return;
-    props.onSelectedScenario(scenarioAt(props.view.scenarios, video.currentTime)?.id ?? "");
+    if (video.paused && shouldPreservePausedScenario(selected, currentSec)) return;
+    props.onSelectedScenario(scenarioAt(props.view.scenarios, currentSec)?.id ?? "");
   };
 
   const seek = (seconds: number, scenarioID?: string) => {
     if (!video) return;
-    video.currentTime = Math.max(0, Math.min(duration(), seconds));
-    setMedia((prev) => ({ ...prev, playhead: video?.currentTime ?? 0 }));
+    const wasHolding = Boolean(activeHold());
+    clearHold();
+    const targetSec = Math.max(0, Math.min(duration(), seconds));
+    video.currentTime = targetSec;
+    setSmoothTimeMs(targetSec * 1000);
+    setMedia((prev) => ({ ...prev, playhead: targetSec }));
+    // Never stall with a chapter transition card on an explicit seek or chapter-pill click.
+    const landed = scenarioID
+      ? props.view.scenarios.find((item) => item.id === scenarioID)
+      : scenarioAt(props.view.scenarios, targetSec);
+    if (landed) seenChapters.add(landed.id);
     // Apply the seek intent directly. A state reread in this same event can
     // still see the preceding selection; later media events sync playback.
-    props.onSelectedScenario(
-      scenarioID ?? scenarioAt(props.view.scenarios, video.currentTime)?.id ?? "",
-    );
+    props.onSelectedScenario(scenarioID ?? landed?.id ?? "");
+    if (wasHolding) {
+      void video.play().catch(() => setPaused(true));
+    }
   };
 
   props.onStageReady({
-    pause: () => video?.pause(),
+    pause: () => {
+      cancelHoldAndSyncPause();
+      video?.pause();
+    },
     currentTime: () => video?.currentTime ?? 0,
     seek,
     scrollIntoView: () => video?.scrollIntoView({ block: "nearest" }),
@@ -323,12 +622,44 @@ export function RecordingStage(props: {
 
   const togglePlayback = () => {
     if (!video || !duration() || videoFailed()) return;
-    if (!video.paused) video.pause();
-    else {
+    if (activeHold()) {
+      cancelHoldAndSyncPause();
+      video.pause();
+      setPaused(true);
+      return;
+    }
+    if (!video.paused) {
+      stopRaf();
+      video.pause();
+    } else {
       props.onSelectedScenario(scenarioAt(props.view.scenarios, video.currentTime)?.id ?? "");
-      if (video.ended) seek(0);
+      if (video.ended) {
+        seenChapters.clear();
+        seenProofs.clear();
+        seek(0);
+      }
+      video.playbackRate = prefs().speed;
       void video.play().catch(() => props.onError(t("workspace.recordingPlaybackFailed")));
     }
+  };
+
+  const toggleFocusMode = () => {
+    const next = { ...prefs(), focusMode: !prefs().focusMode };
+    if (!next.focusMode && activeHold()) {
+      clearHold();
+      void video?.play().catch(() => setPaused(true));
+    }
+    updatePrefs(next);
+  };
+
+  const toggleCaptions = () => {
+    updatePrefs({ ...prefs(), captions: !prefs().captions });
+  };
+
+  const cycleSpeed = () => {
+    const speed = nextPlaybackSpeed(prefs().speed);
+    updatePrefs({ ...prefs(), speed });
+    if (video) video.playbackRate = speed;
   };
 
   const toggleFullscreen = async () => {
@@ -341,6 +672,13 @@ export function RecordingStage(props: {
   };
 
   const isComplete = () => props.view.recording?.state === "complete";
+  const cameraStageStyle = () => {
+    const { scale, tx, ty } = camera().transform;
+    return {
+      transform: `translate3d(${tx * 100}%, ${ty * 100}%, 0) scale(${scale})`,
+      "transform-origin": "0 0",
+    };
+  };
 
   return (
     <div class="review-recording @container/review-recording min-w-0 group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:flex group-[.is-fullscreen]/stage:flex-col group-[.is-fullscreen]/stage:min-h-0">
@@ -350,7 +688,7 @@ export function RecordingStage(props: {
         style={{ "--review-video-ratio": String(media().ratio) }}
       >
         <div
-          class={`review-recording-surface relative overflow-hidden border border-line-subtle rounded-md bg-card shadow-card group-[:fullscreen]/player:w-[min(100%,calc((100dvh-8rem)*var(--review-video-ratio,1.77778)))] group-[:fullscreen]/player:mx-auto group-[.is-fullscreen]/stage:w-[min(100%,calc((100dvh-11rem)*var(--review-video-ratio,1.77778)))] group-[.is-fullscreen]/stage:mx-auto ${props.markingVideo ? "is-marking" : ""}`}
+          class={`review-recording-surface relative overflow-hidden border border-line-subtle rounded-md bg-card shadow-card group-[:fullscreen]/player:w-[min(100%,calc((100dvh-12.5rem)*var(--review-video-ratio,1.77778)))] group-[:fullscreen]/player:mx-auto group-[.is-fullscreen]/stage:w-[min(100%,calc((100dvh-15.5rem)*var(--review-video-ratio,1.77778)))] group-[.is-fullscreen]/stage:mx-auto ${props.markingVideo ? "is-marking" : ""}`}
         >
           <Show
             when={isComplete()}
@@ -367,86 +705,134 @@ export function RecordingStage(props: {
               </div>
             }
           >
-            <video
-              ref={video}
-              class="block w-full h-auto bg-paper rounded-sm"
-              preload="metadata"
-              playsinline
-              src={recordingSource()}
-              aria-label={t("workspace.recordingTitle")}
-              tabindex="0"
-              onClick={togglePlayback}
-              onKeyDown={(event) =>
-                handlePlayerKeyDown(event, {
-                  currentSeconds: playhead,
-                  togglePlayback,
-                  seek,
-                  toggleFullscreen: () => void toggleFullscreen(),
-                })
-              }
-              onPlay={() => setPaused(false)}
-              onPause={() => setPaused(true)}
-              onEnded={() => setPaused(true)}
-              onLoadedMetadata={() => {
-                const { duration: nextDuration, ratio } = readVideoMetrics(
-                  video,
-                  props.view.recording,
-                );
-                setMedia((prev) => ({
-                  ...prev,
-                  duration: nextDuration,
-                  ratio: ratio ?? prev.ratio,
-                }));
-              }}
-              onLoadedData={() => {
-                const { duration: nextDuration, ratio } = readVideoMetrics(
-                  video,
-                  props.view.recording,
-                );
-                setMedia((prev) => ({
-                  kind: "ready",
-                  paused: prev.kind === "ready" ? prev.paused : true,
-                  playhead: video?.currentTime ?? 0,
-                  duration: nextDuration,
-                  ratio: ratio ?? prev.ratio,
-                }));
-                const id = props.view.recording?.id;
-                if (restoredRecording === id) return;
-                restoredRecording = id;
-                restoreRetainedPlayhead(video, props.viewKey, id);
-              }}
-              onSeeked={syncPlayhead}
-              onError={() =>
-                setMedia((prev) => ({
-                  kind: "failed",
-                  playhead: prev.playhead,
-                  duration: prev.duration,
-                  ratio: prev.ratio,
-                }))
-              }
-              onTimeUpdate={syncPlayhead}
+            <div
+              class="review-camera-stage relative will-change-transform"
+              style={cameraStageStyle()}
             >
-              <track
-                kind="captions"
-                src={captionsURL()}
-                srclang={resolvedLocale()}
-                label={t("workspace.recordingCaptionsLabel")}
+              <video
+                ref={video}
+                class="block w-full h-auto bg-paper rounded-sm"
+                preload="metadata"
+                playsinline
+                src={recordingSource()}
+                aria-label={t("workspace.recordingTitle")}
+                tabindex="0"
+                onClick={togglePlayback}
+                onKeyDown={(event) =>
+                  handlePlayerKeyDown(event, {
+                    currentSeconds: playhead,
+                    togglePlayback,
+                    seek,
+                    toggleFullscreen: () => void toggleFullscreen(),
+                  })
+                }
+                onPlay={() => {
+                  if (video) video.playbackRate = prefs().speed;
+                  setPaused(false);
+                  startRaf();
+                }}
+                onPause={() => {
+                  stopRaf();
+                  if (!activeHold()) setPaused(true);
+                }}
+                onEnded={() => {
+                  clearHold();
+                  stopRaf();
+                  setPaused(true);
+                }}
+                onLoadedMetadata={() => {
+                  const { duration: nextDuration, ratio } = readVideoMetrics(
+                    video,
+                    props.view.recording,
+                  );
+                  setMedia((prev) => ({
+                    ...prev,
+                    duration: nextDuration,
+                    ratio: ratio ?? prev.ratio,
+                  }));
+                }}
+                onLoadedData={() => {
+                  const { duration: nextDuration, ratio } = readVideoMetrics(
+                    video,
+                    props.view.recording,
+                  );
+                  if (video) video.playbackRate = prefs().speed;
+                  const id = props.view.recording?.id;
+                  if (restoredRecording !== id) {
+                    restoredRecording = id;
+                    seenChapters.clear();
+                    seenProofs.clear();
+                    const restored = restoreRetainedPlayhead(video, props.viewKey, id);
+                    if (!restored && video) {
+                      const initialSec = resolveInitialPlayheadSeconds(
+                        props.view.scenarios,
+                        prefs().focusMode,
+                      );
+                      if (initialSec > 0 && initialSec < nextDuration) {
+                        video.currentTime = initialSec;
+                        const landed = scenarioAt(props.view.scenarios, initialSec);
+                        if (landed) {
+                          seenChapters.add(landed.id);
+                          props.onSelectedScenario(landed.id);
+                        }
+                      }
+                    }
+                  }
+                  const initialPlayhead = video?.currentTime ?? 0;
+                  setSmoothTimeMs(initialPlayhead * 1000);
+                  setMedia((prev) => ({
+                    kind: "ready",
+                    paused: prev.kind === "ready" ? prev.paused : true,
+                    playhead: initialPlayhead,
+                    duration: nextDuration,
+                    ratio: ratio ?? prev.ratio,
+                  }));
+                }}
+                onSeeked={syncPlayhead}
+                onError={() => {
+                  clearHold();
+                  stopRaf();
+                  setMedia((prev) => ({
+                    kind: "failed",
+                    playhead: prev.playhead,
+                    duration: prev.duration,
+                    ratio: prev.ratio,
+                  }));
+                }}
+                onTimeUpdate={syncPlayhead}
+              >
+                <track
+                  kind="captions"
+                  src={captionsURL()}
+                  srclang={resolvedLocale()}
+                  label={t("workspace.recordingCaptionsLabel")}
+                />
+                {t("workspace.recordingUnsupported")}
+              </video>
+              <CameraSpaceOverlays
+                view={props.view}
+                playhead={playhead()}
+                markingVideo={props.markingVideo}
+                camera={camera()}
+                onFocusFeedback={props.onFocusFeedback}
               />
-              {t("workspace.recordingUnsupported")}
-            </video>
+            </div>
           </Show>
           <RecordingSurfaceOverlays
             view={props.view}
-            playhead={playhead()}
             readOnly={props.readOnly}
             videoReady={videoReady()}
             locked={props.locked}
             markingVideo={props.markingVideo}
+            cameraTransform={camera().transform}
+            keyLabel={camera().keyLabel}
+            activeHold={activeHold()}
             commentButtonRef={(el) => {
               commentButton = el;
             }}
             onCancelMarkingOnEscape={cancelMarkingOnEscape}
             onToggleComment={() => {
+              cancelHoldAndSyncPause();
               if (props.markingVideo) props.onCancelMarking();
               else
                 void captureRecordingFrame({
@@ -461,23 +847,36 @@ export function RecordingStage(props: {
                 });
             }}
             onSelectPoint={props.onSelectFramePoint}
-            onFocusFeedback={props.onFocusFeedback}
           />
         </div>
+        <Show when={isComplete() && prefs().captions}>
+          <RecordingStatusBar
+            scenarios={props.view.scenarios}
+            selectedScenario={props.selectedScenario}
+            activeCue={camera().activeCue}
+          />
+        </Show>
         <Show when={isComplete()}>
           <ReviewPlayerControls
             time={playhead()}
             duration={duration()}
-            paused={paused()}
+            paused={paused() && !activeHold()}
             ready={duration() > 0 && !videoFailed()}
             fullscreen={fullscreen()}
             hideFullscreen={Boolean(props.onRequestStageFullscreen)}
+            hasCues={hasFocusFeatures()}
+            focusMode={prefs().focusMode}
+            captionsEnabled={prefs().captions}
+            speed={prefs().speed}
             scenarios={props.view.scenarios}
             feedback={props.view.feedback}
             recordingID={props.view.recording?.id ?? ""}
             onPlay={togglePlayback}
             onSeek={seek}
             onFeedback={props.onFocusFeedback}
+            onToggleFocus={toggleFocusMode}
+            onToggleCaptions={toggleCaptions}
+            onCycleSpeed={cycleSpeed}
             onFullscreen={() => {
               if (props.onRequestStageFullscreen) props.onRequestStageFullscreen();
               else void toggleFullscreen();

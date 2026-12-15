@@ -222,14 +222,14 @@ function ReviewStageContent(props: {
               capture: captured,
             }))
           }
-          onSelectFramePoint={(x, y, rect) =>
+          onSelectFramePoint={(x, y, rect, viewX, viewY) =>
             panel.setComposerPhase((prev) => ({
               kind: "open",
               position: calculateComposerPosition(
                 props.stageRect() ?? panel.surfaceRect(),
                 rect,
-                x,
-                y,
+                viewX ?? x,
+                viewY ?? y,
               ),
               capture: prev.capture
                 ? { ...prev.capture, region: { x, y, width: 0.001, height: 0.001 } }

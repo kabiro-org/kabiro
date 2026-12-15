@@ -21,6 +21,8 @@ import {
   feedbackToolCatalogue,
   feedbackUpdateInput,
   pendingReviewThreads,
+  type ReviewCue,
+  reviewCueSchema,
   type VisualReview,
 } from "#domain/review";
 import { mentionedPeople } from "#domain/ticket";
@@ -497,6 +499,7 @@ export function createVisualReviewController(
             reason: reviewMedia.reason,
             reviewId: reviewMedia.reviewId,
             browserSessionId: reviewMedia.browserSessionId,
+            sourceContext: reviewMedia.sourceContext,
           })
           .from(reviewMedia)
           .where(and(eq(reviewMedia.changeId, changeID), eq(reviewMedia.kind, "recording")))
@@ -553,6 +556,17 @@ export function createVisualReviewController(
             reason: recording.reason,
           }
         : null;
+      const parsedCues =
+        recording?.state === "complete" &&
+        recording.sourceContext &&
+        typeof recording.sourceContext === "object" &&
+        "cues" in recording.sourceContext
+          ? reviewCueSchema
+              .array()
+              .max(256)
+              .safeParse((recording.sourceContext as { cues?: unknown }).cues)
+          : undefined;
+      const cues: ReviewCue[] = parsedCues?.success ? parsedCues.data : [];
       const editable = EDITABLE_CHANGE_STATES.has(currentChange.state);
       return {
         feedback,
@@ -562,6 +576,7 @@ export function createVisualReviewController(
         recordingCurrent: Boolean(recording && recording["reviewId"] === review?.id),
         recording: formattedRecording,
         scenarios,
+        cues,
       };
     },
     async create(changeID: string, userID: string, raw: unknown) {

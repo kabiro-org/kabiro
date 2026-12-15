@@ -23,6 +23,7 @@ import {
   reviewMedia,
   runtimeAttempt,
 } from "#db/schema";
+import type { ReviewCue } from "#domain/review";
 import {
   createPrivateObjects,
   type PrivateObjects,
@@ -278,6 +279,7 @@ export function createReviewMedia(
     durationMs: number | undefined,
     sql: DatabaseTransaction,
     note?: "Unchanged frames shortened.",
+    cues?: readonly ReviewCue[],
   ) {
     const db = drizzleTransaction(sql);
     const [intent] = await db
@@ -294,6 +296,7 @@ export function createReviewMedia(
         byteLength: proof.bytes,
         durationMs: durationMs ?? null,
         reason: note ?? null,
+        ...(cues?.length ? { sourceContext: { cues } } : {}),
         completedAt: expression`now()`,
       })
       .where(eq(reviewMedia.id, proof.id));

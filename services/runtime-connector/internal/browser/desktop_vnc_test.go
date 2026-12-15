@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
@@ -359,4 +361,64 @@ func TestVNCRelayDispatchIsNonBlockingOrderedAndBoundsConcurrentOpens(t *testing
 	active := len(raceRelay.sessions)
 	raceRelay.mu.Unlock()
 	checkf(t, active == vncMaxSessions, "concurrent open exceeded vncMaxSessions: got %d", active)
+}
+
+func TestRecordingDiffAndCueMerging(t *testing.T) {
+	w, h := 160, 80
+	frameSize := w * h * 3 / 2
+	base := make([]byte, frameSize)
+	for i := range w * h {
+		base[i] = 40
+	}
+	if reg, ratio := diffYUV420Frame(base, base, w, h); reg != nil || ratio != 0 {
+		t.Fatalf("identical frames should not produce a diff: %+v %v", reg, ratio)
+	}
+
+	// Localized toast change in top-right quadrant.
+	toast := append([]byte(nil), base...)
+	for y := 8; y < 24; y++ {
+		for x := 100; x < 148; x++ {
+			toast[y*w+x] = 220
+		}
+	}
+	reg, ratio := diffYUV420Frame(base, toast, w, h)
+	check(t, reg != nil && reg.X >= 0.6 && reg.Y <= 0.15 && reg.Width > 0.25 && ratio > 0.04 && ratio < 0.2, "unexpected localized diff region", reg, ratio)
+
+	// Full-screen change.
+	full := append([]byte(nil), base...)
+	for i := range w * h {
+		full[i] = 210
+	}
+	_, fullRatio := diffYUV420Frame(base, full, w, h)
+	check(t, fullRatio >= 0.99, "expected full-frame ratio", fullRatio)
+
+	// Coalescing nearby diff cues + in-place thinning past cap + merging action/diff cues.
+	var diffs []RecordingCue
+	var window int64
+	appendDiffCue(&diffs, &window, 500, &RecordingRegion{X: 0.1, Y: 0.1, Width: 0.1, Height: 0.1}, 0.05)
+	appendDiffCue(&diffs, &window, 620, &RecordingRegion{X: 0.2, Y: 0.1, Width: 0.1, Height: 0.1}, 0.09)
+	appendDiffCue(&diffs, &window, 1000, &RecordingRegion{X: 0.7, Y: 0.7, Width: 0.1, Height: 0.1}, 0.04)
+	check(t, len(diffs) == 2 && diffs[0].Region.Width >= 0.19 && diffs[0].ChangedRatio == 0.09, "diff coalescing mismatch", diffs)
+
+	// Long recording thinning keeps tail diffs instead of dropping them.
+	var longDiffs []RecordingCue
+	var longWin int64
+	for i := range recordingMaxDiffCues + 20 {
+		appendDiffCue(&longDiffs, &longWin, int64(i)*500, &RecordingRegion{X: 0.1, Y: 0.1, Width: 0.1, Height: 0.1}, 0.03)
+	}
+	check(t, len(longDiffs) <= recordingMaxDiffCues && longDiffs[len(longDiffs)-1].TimeMS == int64(recordingMaxDiffCues+19)*500, "long diff thinning dropped tail", len(longDiffs), longDiffs[len(longDiffs)-1].TimeMS)
+
+	// Snapshot label extraction skips field values and truncates UTF-8 safely.
+	snap := json.RawMessage(`{"content":[{"type":"text","text":"uid=1_1 button \"Änderungen speichern\"\nuid=1_2 textbox \"E-Mail\" value=\"secret@example.com\"\nuid=1_3 StaticText \"ignored\""}]}`)
+	labels := extractSnapshotLabels(snap)
+	check(t, labels["1_1"] == "Änderungen speichern" && labels["1_2"] == "E-Mail" && labels["1_3"] == "", "unexpected snapshot labels", labels)
+	check(t, utf8.ValidString(sanitizeCueLabel(strings.Repeat("ä", 80))), "sanitizeCueLabel produced invalid UTF-8")
+	check(t, normalizeDesktopRegion(1400, 100, 50, 50) == nil && normalizeDesktopRegion(math.Inf(1), 0, 10, 10) == nil, "off-screen or Inf region was not rejected")
+
+	actions := []RecordingCue{
+		{TimeMS: 500, Kind: "click", Region: &RecordingRegion{X: 0.1, Y: 0.2, Width: 0.1, Height: 0.05}, Label: "Save"},
+		{TimeMS: 9000, Kind: "key", Label: "Enter"},
+	}
+	merged := mergeRecordingCues(actions, diffs, 2000)
+	check(t, len(merged) == 4 && merged[0].Kind == "click" && merged[1].Kind == "diff" && merged[3].TimeMS == 2000, "unexpected merged cue order/clamping", merged)
 }

@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import type { ReviewCue } from "#domain/review";
 import {
   ensureI18nNamespaces,
   loadLocaleDictionary,
   setLocalePreference,
   t,
 } from "../../app/i18n/client";
+import {
+  evaluateCameraAt,
+  nextPlaybackSpeed,
+  planCameraShots,
+  resolveInitialPlayheadSeconds,
+  unprojectCameraPoint,
+} from "./camera";
 import { jpegDimensions } from "./media";
 import { createReviewMediaRoutes } from "./media-routes";
 import {
@@ -745,6 +753,175 @@ describe("media routes, HTTP upload bounds, playback, and change guide", () => {
       expect(t("workspace.reviewRevisionRequestedNotice")).toContain("Änderungen angefordert");
     } finally {
       await setLocalePreference("en");
+    }
+  });
+
+  test.each([
+    [
+      "single click focuses target with moderate scale and click ripple",
+      [
+        {
+          tMs: 1000,
+          kind: "click" as const,
+          region: { x: 0.1, y: 0.2, width: 0.12, height: 0.06 },
+          label: "Save",
+        },
+      ],
+      1050,
+      { focusEnabled: true, reducedMotion: false },
+      { minScale: 1.35, maxScale: 1.9, hasRegion: true, hasRipple: true },
+    ],
+    [
+      "click followed by remote pixel diff pans to proof region",
+      [
+        {
+          tMs: 1000,
+          kind: "click" as const,
+          region: { x: 0.05, y: 0.1, width: 0.1, height: 0.05 },
+          label: "Save",
+        },
+        {
+          tMs: 1200,
+          kind: "diff" as const,
+          region: { x: 0.72, y: 0.75, width: 0.22, height: 0.1 },
+          changedRatio: 0.04,
+        },
+      ],
+      1900,
+      { focusEnabled: true, reducedMotion: false },
+      { minScale: 1.35, maxScale: 1.9, hasRegion: true, hasRipple: false },
+    ],
+    [
+      "large navigation diff resets to wide 1x shot",
+      [
+        { tMs: 1000, kind: "click" as const, region: { x: 0.1, y: 0.1, width: 0.1, height: 0.05 } },
+        {
+          tMs: 1100,
+          kind: "diff" as const,
+          region: { x: 0, y: 0, width: 1, height: 1 },
+          changedRatio: 0.72,
+        },
+      ],
+      2000,
+      { focusEnabled: true, reducedMotion: false },
+      { minScale: 1, maxScale: 1.01, hasRegion: false, hasRipple: false },
+    ],
+    [
+      "narrow mobile viewport resize frames app window",
+      [
+        {
+          tMs: 500,
+          kind: "viewport" as const,
+          region: { x: 0, y: 0.1, width: 0.32, height: 0.88 },
+        },
+      ],
+      1200,
+      { focusEnabled: true, reducedMotion: false },
+      { minScale: 1.05, maxScale: 2.0, hasRegion: false, hasRipple: false },
+    ],
+    [
+      "reduced motion disables zoom while keeping subtle focus ring",
+      [{ tMs: 1000, kind: "click" as const, region: { x: 0.2, y: 0.2, width: 0.1, height: 0.06 } }],
+      1050,
+      { focusEnabled: true, reducedMotion: true },
+      { minScale: 1, maxScale: 1, hasRegion: true, hasRipple: true },
+    ],
+    [
+      "browser click without explicit region pairs with immediate pixel diff and ripple",
+      [
+        { tMs: 1000, kind: "click" as const, label: "Save" },
+        {
+          tMs: 1120,
+          kind: "diff" as const,
+          region: { x: 0.12, y: 0.22, width: 0.14, height: 0.06 },
+          changedRatio: 0.015,
+        },
+      ],
+      1050,
+      { focusEnabled: true, reducedMotion: false },
+      { minScale: 1.35, maxScale: 1.9, hasRegion: true, hasRipple: true },
+    ],
+    [
+      "full mode disables zoom and focus ring",
+      [{ tMs: 1000, kind: "click" as const, region: { x: 0.2, y: 0.2, width: 0.1, height: 0.06 } }],
+      1050,
+      { focusEnabled: false, reducedMotion: false },
+      { minScale: 1, maxScale: 1, hasRegion: false, hasRipple: false },
+    ],
+  ])("focus camera director: %s", (_name, cues: ReviewCue[], timeMs, opts, want) => {
+    const shots = planCameraShots(cues, 5000);
+    const ev = evaluateCameraAt(shots, cues, timeMs, opts);
+    expect(ev.transform.scale).toBeGreaterThanOrEqual(want.minScale);
+    expect(ev.transform.scale).toBeLessThanOrEqual(want.maxScale);
+    expect(ev.transform.tx).toBeLessThanOrEqual(0);
+    expect(ev.transform.tx).toBeGreaterThanOrEqual(1 - ev.transform.scale - 0.0001);
+    expect(ev.transform.ty).toBeLessThanOrEqual(0);
+    expect(ev.transform.ty).toBeGreaterThanOrEqual(1 - ev.transform.scale - 0.0001);
+    expect(Boolean(ev.focusRegion)).toBe(want.hasRegion);
+    expect(Boolean(ev.ripple)).toBe(want.hasRipple);
+  });
+
+  test("camera unproject math, speed cycle, and smart start playhead", () => {
+    // Inverse mapping of a zoomed point returns exact full-frame coordinates.
+    const tZoom = { scale: 1.8, tx: -0.4, ty: -0.25 };
+    const full = { x: 0.5, y: 0.4 };
+    const viewX = full.x * tZoom.scale + tZoom.tx;
+    const viewY = full.y * tZoom.scale + tZoom.ty;
+    const back = unprojectCameraPoint(viewX, viewY, tZoom);
+    expect(back.x).toBeCloseTo(full.x, 5);
+    expect(back.y).toBeCloseTo(full.y, 5);
+
+    expect(nextPlaybackSpeed(1)).toBe(1.5);
+    expect(nextPlaybackSpeed(1.5)).toBe(2);
+    expect(nextPlaybackSpeed(2)).toBe(0.75);
+    expect(nextPlaybackSpeed(0.75)).toBe(1);
+
+    const scenarios = [
+      {
+        id: "s1",
+        title: "Open",
+        category: "normal" as const,
+        startedMs: 2500,
+        endedMs: 5000,
+        status: "passed" as const,
+      },
+      {
+        id: "s2",
+        title: "Submit fails",
+        category: "error" as const,
+        startedMs: 5000,
+        endedMs: 8000,
+        status: "failed" as const,
+      },
+    ];
+    expect(resolveInitialPlayheadSeconds(scenarios, true)).toBe(5);
+    expect(resolveInitialPlayheadSeconds(scenarios.slice(0, 1), true)).toBe(2.5);
+    expect(resolveInitialPlayheadSeconds(scenarios, false)).toBe(0);
+
+    // Camera continuity: no sudden snap at shot endMs -> endMs + 1ms or across contiguous Click->Proof pan.
+    const continuityCues: ReviewCue[] = [
+      {
+        tMs: 1000,
+        kind: "click",
+        region: { x: 0.08, y: 0.12, width: 0.1, height: 0.05 },
+        label: "Save",
+      },
+      {
+        tMs: 1200,
+        kind: "diff",
+        region: { x: 0.72, y: 0.74, width: 0.2, height: 0.1 },
+        changedRatio: 0.04,
+      },
+    ];
+    const continuityShots = planCameraShots(continuityCues, 5000);
+    let prevScale = 1;
+    for (let tMs = 0; tMs <= 4000; tMs += 10) {
+      const { scale } = evaluateCameraAt(continuityShots, continuityCues, tMs, {
+        focusEnabled: true,
+        reducedMotion: false,
+      }).transform;
+      expect(Math.abs(scale - prevScale)).toBeLessThan(0.08);
+      prevScale = scale;
     }
   });
 });

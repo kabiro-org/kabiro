@@ -32,7 +32,7 @@ const (
 	browserRecordingChunk       = 48 << 10
 	browserRecordingMaxChunk    = 512 << 10
 	recordingFPS                = 15
-	recordingMaxStillFrames     = 3
+	recordingMaxStillFrames     = 9
 	recordingFrameBytes         = 1280 * 720 * 3 / 2
 	recordingMaxRawFrameBytes   = 8 << 20
 )
@@ -43,12 +43,18 @@ type desktopRecorder interface {
 	PositionMS() (int64, bool)
 }
 
+type diffCueRecorder interface {
+	DiffCues() []RecordingCue
+}
+
 type desktopX11Recorder struct {
-	mu               sync.Mutex
-	display, output  string
-	grabber, encoder *exec.Cmd
-	done             chan error
-	position         atomic.Int64
+	mu                sync.Mutex
+	display, output   string
+	grabber, encoder  *exec.Cmd
+	done              chan error
+	position          atomic.Int64
+	diffCues          []RecordingCue
+	diffMergeWindowMS int64
 }
 
 // prepareDesktopProcess drops from UID 0 to UID/GID 1000 with Setpgid/Pdeathsig.
@@ -82,7 +88,34 @@ func (r *desktopX11Recorder) PositionMS() (int64, bool) {
 	return v, v >= 0
 }
 
+func (r *desktopX11Recorder) recordDiff(posMS int64, region *RecordingRegion, ratio float64) {
+	r.mu.Lock()
+	appendDiffCue(&r.diffCues, &r.diffMergeWindowMS, posMS, region, ratio)
+	r.mu.Unlock()
+}
+
+func (r *desktopX11Recorder) DiffCues() []RecordingCue {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.diffCues) == 0 {
+		return nil
+	}
+	copied := make([]RecordingCue, len(r.diffCues))
+	copy(copied, r.diffCues)
+	return copied
+}
+
 func compactRawRecording(input io.Reader, output io.Writer, frameBytes int, onPosition func(int64)) error {
+	return compactRawRecordingWithDiff(input, output, frameBytes, 0, 0, onPosition, nil)
+}
+
+func compactRawRecordingWithDiff(
+	input io.Reader,
+	output io.Writer,
+	frameBytes, width, height int,
+	onPosition func(int64),
+	onDiff func(int64, *RecordingRegion, float64),
+) error {
 	if frameBytes <= 0 || frameBytes > recordingMaxRawFrameBytes {
 		return errors.New("recording raw frame size exceeds its bound")
 	}
@@ -98,6 +131,11 @@ func compactRawRecording(input io.Reader, output io.Writer, frameBytes int, onPo
 			return err
 		}
 		if !hasPrevious || !bytes.Equal(current, previous) {
+			if hasPrevious && onDiff != nil && width > 0 && height > 0 {
+				if region, ratio := diffYUV420Frame(previous, current, width, height); region != nil {
+					onDiff(frames*1000/recordingFPS, region, ratio)
+				}
+			}
 			previous, current, hasPrevious, repeated = current, previous, true, 0
 		}
 		repeated++
@@ -174,7 +212,10 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	compactDone := make(chan error, 1)
 	go func() {
 		defer func() { _ = grabR.Close(); _ = encW.Close() }()
-		compactErr := compactRawRecording(grabR, encW, recordingFrameBytes, r.position.Store)
+		compactErr := compactRawRecordingWithDiff(
+			grabR, encW, recordingFrameBytes, recordingDesktopWidth, recordingDesktopHeight,
+			r.position.Store, r.recordDiff,
+		)
 		if compactErr != nil && encode.Process != nil {
 			_ = encode.Process.Kill()
 		}
@@ -410,6 +451,9 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			if pos, ok := worker.desktopRecorder.PositionMS(); ok {
 				worker.recordingPosMS = &pos
 			}
+			if dr, ok := worker.desktopRecorder.(diffCueRecorder); ok {
+				worker.recordingDiffCues = dr.DiffCues()
+			}
 			worker.desktopRecorder, worker.recordingEnded = nil, time.Now()
 		}
 		bounded, cancel := context.WithTimeout(worker.ctx, 15*time.Second)
@@ -440,7 +484,12 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 		if worker.recordingPosMS == nil || math.Abs(seconds*1000-float64(*worker.recordingPosMS)) > 250 {
 			return "", errors.New("recording presentation timeline unavailable")
 		}
-		data, _ := json.Marshal(map[string]any{"bytes": size, "durationMs": int64(seconds * 1000), "note": "Unchanged frames shortened."})
+		durationMs := int64(seconds * 1000)
+		manifest := map[string]any{"bytes": size, "durationMs": durationMs, "note": "Unchanged frames shortened."}
+		if cues := mergeRecordingCues(worker.recordingCues, worker.recordingDiffCues, durationMs); len(cues) > 0 {
+			manifest["cues"] = cues
+		}
+		data, _ := json.Marshal(manifest)
 		return string(data), nil
 	case "browser-recording-chunk":
 		var args struct{ Offset, Length int64 }

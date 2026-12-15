@@ -10,6 +10,7 @@ import {
   type DesktopCall,
   desktopCallInput,
 } from "#domain/agent-execution";
+import { reviewCueSchema } from "#domain/review";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
@@ -36,7 +37,17 @@ const recordingManifestInput = z.object({
   bytes: z.number().int().positive().max(maximumRecordingBytes),
   durationMs: z.number().int().nonnegative(),
   note: z.literal("Unchanged frames shortened.").optional(),
+  cues: z.unknown().optional(),
 });
+
+function parseRecordingCues(raw: unknown) {
+  if (!Array.isArray(raw)) return undefined;
+  const valid = raw.flatMap((entry) => {
+    const parsed = reviewCueSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+  return valid.length > 0 ? valid.slice(0, 256) : undefined;
+}
 const MAX_RECORDING_CHUNK_BYTES = 524_288;
 const recordingPendingInput = z.strictObject({ state: z.literal("pending") });
 const recordingChunkInput = z.object({ offset: z.number().int(), data: z.string().max(720_000) });
@@ -231,8 +242,9 @@ export function createBuildBrowserController(
       if (bytes.readUInt32BE(0) !== 0x1a45dfa3) throw new Error("Recording is not WebM");
       const proof = await media.stage(recording.id, bytes);
       signal?.throwIfAborted();
+      const cues = parseRecordingCues(manifest.cues);
       await database.client.begin((sql) =>
-        media.complete(proof, manifest.durationMs, sql, manifest.note),
+        media.complete(proof, manifest.durationMs, sql, manifest.note, cues),
       );
     } catch (cause) {
       reportFailure("browser.recording-finish")(cause);

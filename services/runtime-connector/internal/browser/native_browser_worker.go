@@ -114,6 +114,9 @@ type nativeBrowserWorker struct {
 	recordingEnded    time.Time
 	recordingBytes    int64
 	recordingPosMS    *int64
+	recordingCues     []RecordingCue
+	recordingDiffCues []RecordingCue
+	snapshotLabels    map[string]string
 	recordingIndexed  bool
 	recordingDir      string
 	recordingFile     *os.File
@@ -438,10 +441,8 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		return "", err
 	}
 	var position *int64
-	if scope.Call.Name != "browser_http_observations" && !worker.recordingStarted.IsZero() && worker.recordingEnded.IsZero() && worker.desktopRecorder != nil {
-		if pos, ok := worker.desktopRecorder.PositionMS(); ok {
-			position = &pos
-		}
+	if scope.Call.Name != "browser_http_observations" {
+		position = worker.activeRecordingPosMS()
 	}
 	var raw json.RawMessage
 	if dispatch.Name == "kabiro_http_observations" {
@@ -482,6 +483,7 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if page := browserObservedPage(raw, worker.app, worker.pageID); page != "" {
 		worker.pagePath = page
 	}
+	worker.recordBrowserObservationCues(scope.Call.Name, dispatch, raw, position)
 	obs, err := worker.observationFor(bounded, scope)
 	if err != nil {
 		worker.abort()
@@ -513,7 +515,11 @@ func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope Runtim
 	} else if worker.desktopDriver == nil {
 		worker.desktopDriver = newAgentDesktopDriver("")
 	}
+	desktopPos := worker.activeRecordingPosMS()
 	output, err := worker.desktopDriver.Execute(ctx, scope.Call.Name, scope.Call.Arguments)
+	if err == nil && desktopPos != nil {
+		worker.recordDesktopActionCue(scope.Call.Name, scope.Call.Arguments, *desktopPos)
+	}
 	return string(output), err
 }
 
