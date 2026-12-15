@@ -8,7 +8,6 @@ import type {
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import type { CardConnectionChip } from "./system-architecture-stack";
 import type { SystemCanvasWorkspaceProps, SystemStudioTab } from "./system-canvas-workspace";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
@@ -257,25 +256,19 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
   const [envFilter, setEnvFilter] = createSignal<string>("all");
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
-  const [pendingComponents, setPendingComponents] = createSignal<SystemComponentCatalogItem[]>([]);
-
   const snapshot = createMemo(() => props.sharedTopology);
   const loading = createMemo(() => Boolean(props.sharedLoading));
+  const [pendingComponents, setPendingComponents] = createSignal<SystemComponentCatalogItem[]>(
+    () => {
+      void (snapshot()?.nodes.length ?? 0);
+      return [];
+    },
+  );
   async function refreshData() {
     setError("");
     await props.onRefresh();
   }
   const data = { snapshot, loading, refreshData };
-  let lastTopologyNodeCount = 0;
-  createChangeEffect(
-    () => data.snapshot()?.nodes.length ?? 0,
-    (count) => {
-      if (lastTopologyNodeCount > 0 && count !== lastTopologyNodeCount) {
-        setPendingComponents([]);
-      }
-      lastTopologyNodeCount = count;
-    },
-  );
   const view = createTopologyViewMemos({
     snapshot: data.snapshot,
     envFilter,

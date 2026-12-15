@@ -81,7 +81,6 @@ With `tls.mode: acme`, Traefik issues and renews public Let's Encrypt wildcard c
 | `objectStorage.enabled=false` + `externalObjectStorage.*` | Point at managed S3 instead of bundled Garage. |
 | `nodeSelector` / `tolerations` / `podDisruptionBudget.enabled` | Pin control-plane pods off runtime worker nodes and enable multi-node PDBs. |
 | `metrics.serviceMonitor.enabled` | Render a Prometheus Operator `ServiceMonitor` scraping `<release>-internal:3000/metrics`. |
-| `maintenance.fenceOnUpgrade` | Default `false`. Set `true` for strict maintenance-fenced upgrades. |
 | `voice.enabled` | Built-in cluster Speech-to-Text (`kabiro-voice`) for offline browser voice dictation. |
 
 ## Local development

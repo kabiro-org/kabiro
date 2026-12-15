@@ -121,12 +121,12 @@ const parseEdgeCfg = (all: Doc[]) => {
 test.concurrent("helm lint and workload security, digest pins, probes, and scheduling", async () => {
   expect((await helm(["lint", chart, ...localVals, ...set(nativeSpec)], false)).exitCode).toBe(0);
   const all = await allOf(
-    `${edgeSpec} maintenance.fenceOnUpgrade=true nodeSelector.kabiro\\.dev/pool=ctrl tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=ctrl tolerations[0].effect=NoSchedule`,
+    `${edgeSpec} nodeSelector.kabiro\\.dev/pool=ctrl tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=ctrl tolerations[0].effect=NoSchedule`,
   );
   const found = workloads(all);
   expect(found.map(nameOf).sort()).toEqual(
     split(
-      "portable portable-developer-ide portable-edge portable-forgejo portable-maintenance portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
+      "portable portable-developer-ide portable-edge portable-forgejo portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
     ),
   );
   const roots: string[] = [];
@@ -239,7 +239,7 @@ test.concurrent("NetworkPolicies enforce default-deny, component flows, and egre
     ["kabiro", ["kabiro", "forgejo"]],
     ["developer-ide", ["kabiro"]],
     ["forgejo", ["kabiro"]],
-    ["postgres", ["kabiro", "forgejo", "maintenance"]],
+    ["postgres", ["kabiro", "forgejo"]],
     ["openbao", ["kabiro", "openbao"]],
     ["objects", ["kabiro"]],
   ] as const)

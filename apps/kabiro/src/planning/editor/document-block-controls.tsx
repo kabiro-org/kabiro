@@ -30,18 +30,15 @@ export function DocumentBlockControls(props: {
   host: HTMLElement | undefined;
   editable: boolean;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(() => {
+    void props.state;
+    return false;
+  });
   const code = () => {
     const state = props.state;
     return state?.kind === "code" ? state : undefined;
   };
   let controls: HTMLDivElement | undefined;
-  createChangeEffect(
-    () => props.state,
-    () => {
-      setOpen(false);
-    },
-  );
   createChangeEffect(
     () => ({ state: props.state, host: props.host, editorElement: props.editor?.element }),
     ({ state, host, editorElement }) => {

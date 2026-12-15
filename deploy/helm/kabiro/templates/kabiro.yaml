@@ -34,9 +34,6 @@ spec:
         app.kubernetes.io/component: kabiro
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
-        {{- if (default (dict) .Values.maintenance).fenceOnUpgrade }}
-        kabiro.dev/upgrade-revision: {{ .Release.Revision | quote }}
-        {{- end }}
         {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.credentials .Values.existingSecrets.objects .Values.existingSecrets.openbaoTLS .Values.substrate.workspaceConfigurationSecret)) }}
         {{- if $existing }}
         checksum/existing-secrets: {{ $existing }}

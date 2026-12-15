@@ -156,18 +156,6 @@ resources:
     cpu: "2"
     memory: 2Gi
 
-# Normal upgrades replace the Pod cleanly with Recreate (required by the RWO state claim)
-# without locking users out via the maintenance fence.
-# Set fenceOnUpgrade=true to run the strict pre-upgrade maintenance fence before replacing Pods.
-maintenance:
-  fenceOnUpgrade: false
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: "1"
-      memory: 256Mi
 substrate:
   # Required. Installation-wide native configuration (configuration.json).
   # Managed Ingress TLS projects its public CA automatically as kabiro-ca.pem.
