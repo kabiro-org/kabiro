@@ -88,63 +88,40 @@ test("switches UI live between English and German, persists across reload, and p
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
 
-test("streams live voice transcription over /api/voice/stream with interim delta, live final insertion, and automatic language detection", async ({
+test("dictates voice via /api/voice/transcribe and inserts transcribed text cleanly", async ({
   page,
 }) => {
   const { projectId: id } = await session.addProject({
-    name: "Voice Stream Project",
-    slugPrefix: "voice-stream",
+    name: "Voice Dictation Project",
+    slugPrefix: "voice-dictation",
   });
 
-  // Mock browser audio capture APIs so headless Chromium can run AudioWorklet PCM streaming deterministically
   await page.addInitScript(() => {
     const fakeTrack = { stop() {} };
     const fakeStream = { getTracks: () => [fakeTrack] } as unknown as MediaStream;
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
-      value: {
-        getUserMedia: async () => fakeStream,
-      },
+      value: { getUserMedia: async () => fakeStream },
     });
-    class FakeAudioWorkletNode {
-      port = {
-        onmessage: null as ((event: MessageEvent) => void) | null,
-        postMessage() {},
-      };
-      private timer: ReturnType<typeof setInterval>;
-      constructor() {
-        this.timer = setInterval(() => {
-          const pcm16 = new Int16Array(2400).buffer;
-          this.port.onmessage?.(
-            new MessageEvent("message", {
-              data: { pcm16, levels: [0.4, 0.7, 0.6, 0.35] },
-            }),
-          );
-        }, 120);
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = "recording";
+        setTimeout(
+          () => this.ondataavailable?.({ data: new Blob([new Uint8Array([1, 2, 3, 4])]) }),
+          20,
+        );
       }
-      connect() {}
-      disconnect() {
-        clearInterval(this.timer);
+      stop() {
+        this.state = "inactive";
+        this.onstop?.();
       }
     }
-    class FakeAudioContext {
-      sampleRate = 48000;
-      state = "running";
-      destination = {};
-      audioWorklet = {
-        addModule: async () => {},
-      };
-      createMediaStreamSource() {
-        return { connect() {}, disconnect() {} };
-      }
-      createGain() {
-        return { gain: { value: 0 }, connect() {}, disconnect() {} };
-      }
-      async resume() {}
-      async close() {}
-    }
-    (window as unknown as Record<string, unknown>)["AudioContext"] = FakeAudioContext;
-    (window as unknown as Record<string, unknown>)["AudioWorkletNode"] = FakeAudioWorkletNode;
+    (window as unknown as Record<string, unknown>)["MediaRecorder"] = FakeMediaRecorder;
   });
 
   await page.route("**/api/voice/status", async (route) => {
@@ -153,7 +130,6 @@ test("streams live voice transcription over /api/voice/stream with interim delta
       contentType: "application/json",
       body: JSON.stringify({
         available: true,
-        streaming: true,
         mode: "cluster",
         maxBytes: 10 * 1024 * 1024,
         maxSeconds: 180,
@@ -161,61 +137,29 @@ test("streams live voice transcription over /api/voice/stream with interim delta
     });
   });
 
-  let streamURL = "";
-  let receivedBinaryChunks = 0;
-  let receivedCommit = false;
-  let pushToClient: ((payload: Record<string, unknown>) => void) | undefined;
-
-  await page.routeWebSocket(/\/api\/voice\/stream/, (ws) => {
-    streamURL = ws.url();
-    pushToClient = (payload) => ws.send(JSON.stringify(payload));
-    ws.onMessage((message) => {
-      if (typeof message === "string") {
-        const parsed = JSON.parse(message) as { type?: string };
-        if (parsed.type === "commit") {
-          receivedCommit = true;
-          ws.send(JSON.stringify({ type: "done" }));
-          ws.close();
-        }
-      } else {
-        receivedBinaryChunks++;
-      }
+  let transcribeCalled = false;
+  await page.route("**/api/voice/transcribe", async (route) => {
+    transcribeCalled = true;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ text: "Hallo Welt." }),
     });
-    // Signal ready immediately after connection
-    setTimeout(() => {
-      ws.send(JSON.stringify({ type: "ready" }));
-    }, 30);
   });
 
   await page.goto(`/projects/${id}`);
   await expect(page.locator(".home-brain-dump")).toBeVisible();
 
-  // Start streaming voice dictation in Home Brain Dump (always auto-detects language)
   const voiceButton = page.locator(".home-brain-dump .voice-trigger-button");
   await expect(voiceButton).toBeVisible();
   await voiceButton.click();
 
   await expect(page.locator(".home-brain-dump .voice-recording-pill")).toBeVisible();
-  expect(streamURL).toContain("/api/voice/stream");
-  expect(streamURL).not.toContain("language=");
-
-  // Push live interim delta and verify interim pill renders
-  pushToClient?.({ type: "delta", itemId: "utt-1", text: "Hallo " });
-  await expect(page.locator(".home-dump-interim")).toHaveText("Hallo");
-
   await page.screenshot({ path: `${evidence}/voice-streaming-live.png` });
 
-  // Push finalized utterance while still recording -> appears live in textarea!
-  pushToClient?.({ type: "final", itemId: "utt-1", text: "Hallo Welt." });
-  const textarea = page.locator('.home-brain-dump textarea[name="brain-dump"]');
-  await expect(textarea).toHaveValue("Hallo Welt.");
-
-  // Ensure PCM binary frames actually streamed to server
-  await expect.poll(() => receivedBinaryChunks).toBeGreaterThan(0);
-
-  // Click Done -> sends commit, receives done, returns cleanly to idle with text retained
   await page.locator(".home-brain-dump .voice-pill-done").click();
-  await expect.poll(() => receivedCommit).toBe(true);
+  await expect.poll(() => transcribeCalled).toBe(true);
   await expect(page.locator(".home-brain-dump .voice-trigger-button")).toBeVisible();
+  const textarea = page.locator('.home-brain-dump textarea[name="brain-dump"]');
   await expect(textarea).toHaveValue("Hallo Welt.");
 });

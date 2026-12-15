@@ -4,7 +4,6 @@ export const voiceEn = {
   ariaCancel: "Cancel voice input",
   ariaStopAndTranscribe: "Stop and transcribe voice input",
   ariaLiveTranscript: "Live voice transcript",
-  titleStream: "Dictate with live voice streaming",
   titleCluster: "Dictate with cluster voice transcription",
   titleBrowser: "Dictate with browser voice input",
   cancelTitle: "Cancel (Esc)",

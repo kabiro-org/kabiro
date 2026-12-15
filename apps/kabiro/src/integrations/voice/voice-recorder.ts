@@ -1,13 +1,7 @@
 import { createStore, onSettled } from "solid-js";
 import { resolvedLocale, t, translateErrorCode } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
-import {
-  canStreamPcmAudio,
-  type PcmStreamCaptureHandle,
-  prefersReducedMotion,
-  startPcmStreamCapture,
-  tryIgnore,
-} from "./voice-audio-worklet";
+import { prefersReducedMotion, tryIgnore } from "./voice-audio-worklet";
 
 type SpeechRec = {
   continuous: boolean;
@@ -30,9 +24,9 @@ type SpeechRec = {
   stop(): void;
   abort?(): void;
 };
+
 type VoiceServerStatus = {
   available: boolean;
-  streaming: boolean;
   mode: "cluster" | "external" | "none";
   maxBytes: number;
   maxSeconds: number;
@@ -50,7 +44,6 @@ const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
 };
 const OFFLINE_STATUS: VoiceServerStatus = {
   available: false,
-  streaming: false,
   mode: "none",
   maxBytes: DEFAULT_MAX_BYTES,
   maxSeconds: DEFAULT_MAX_SECONDS,
@@ -68,7 +61,6 @@ const MIC_ERR: Readonly<Record<string, string>> = {
 };
 
 let cachedStatus: Promise<VoiceServerStatus> | undefined;
-let streamingDisabledForSession = false;
 
 function fetchVoiceServerStatus(): Promise<VoiceServerStatus> {
   if (typeof window === "undefined") return Promise.resolve(OFFLINE_STATUS);
@@ -78,7 +70,6 @@ function fetchVoiceServerStatus(): Promise<VoiceServerStatus> {
       const d = (await res.json()) as Partial<VoiceServerStatus>;
       return {
         available: Boolean(d.available),
-        streaming: Boolean(d.streaming),
         mode: d.mode === "cluster" || d.mode === "external" ? d.mode : ("none" as const),
         maxBytes: typeof d.maxBytes === "number" ? d.maxBytes : DEFAULT_MAX_BYTES,
         maxSeconds: typeof d.maxSeconds === "number" ? d.maxSeconds : DEFAULT_MAX_SECONDS,
@@ -124,16 +115,6 @@ function startElapsedTicker(
   return () => clearInterval(id);
 }
 
-function parseJsonObject(data: unknown): Record<string, unknown> | undefined {
-  if (typeof data !== "string") return undefined;
-  try {
-    const parsed: unknown = JSON.parse(data);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function useVoiceDictation(opts: {
   disabled: () => boolean | undefined;
   contextHint: () => string | undefined;
@@ -143,7 +124,7 @@ export function useVoiceDictation(opts: {
 }) {
   const [state, setState] = createStore<{
     serverStatus: VoiceServerStatus | undefined;
-    caps: { speech: boolean; recorder: boolean; streaming: boolean };
+    caps: { speech: boolean; recorder: boolean };
     phase: VoicePhase;
     elapsed: number;
     levels: VoiceAudioLevels;
@@ -151,7 +132,7 @@ export function useVoiceDictation(opts: {
     notice: string;
   }>({
     serverStatus: undefined,
-    caps: { speech: false, recorder: false, streaming: false },
+    caps: { speech: false, recorder: false },
     phase: "idle",
     elapsed: 0,
     levels: DEFAULT_LEVELS,
@@ -161,7 +142,6 @@ export function useVoiceDictation(opts: {
 
   const instanceID = crypto.randomUUID();
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let mediaRecorder: MediaRecorder | undefined;
   let mediaStream: MediaStream | undefined;
   let audioContext: AudioContext | undefined;
@@ -171,45 +151,11 @@ export function useVoiceDictation(opts: {
   let chunks: Blob[] = [];
   let cancelled = false;
   let speechFinalBuffer = "";
-  let ws: WebSocket | undefined;
-  let pcmCapture: PcmStreamCaptureHandle | undefined;
-  let streamReady = false;
-  let streamCommitting = false;
-  let emittedAnyFinal = false;
-  const interimByItem = new Map<string, string>();
 
-  const useStreaming = () =>
-    Boolean(state.serverStatus?.streaming && state.caps.streaming && !streamingDisabledForSession);
   const useServerSTT = () => Boolean(state.serverStatus?.available && state.caps.recorder);
-  const supported = () => useStreaming() || useServerSTT() || state.caps.speech;
-  const triggerTitle = () =>
-    t(
-      useStreaming()
-        ? "voice.titleStream"
-        : useServerSTT()
-          ? "voice.titleCluster"
-          : "voice.titleBrowser",
-    );
+  const supported = () => useServerSTT() || state.caps.speech;
+  const triggerTitle = () => t(useServerSTT() ? "voice.titleCluster" : "voice.titleBrowser");
 
-  const setTimer = (slot: "notice" | "stream", ms: number, fn: () => void) => {
-    if (slot === "notice") {
-      if (noticeTimer) clearTimeout(noticeTimer);
-      noticeTimer = setTimeout(() => {
-        noticeTimer = undefined;
-        fn();
-      }, ms);
-    } else {
-      if (streamTimer) clearTimeout(streamTimer);
-      streamTimer = setTimeout(() => {
-        streamTimer = undefined;
-        fn();
-      }, ms);
-    }
-  };
-  const clearStreamTimer = () => {
-    if (streamTimer) clearTimeout(streamTimer);
-    streamTimer = undefined;
-  };
   const emitInterim = (text: string) => {
     setState((s) => {
       s.localInterim = text;
@@ -228,26 +174,14 @@ export function useVoiceDictation(opts: {
     setState((s) => {
       s.notice = message;
     });
-    setTimer("notice", 5_000, () =>
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      noticeTimer = undefined;
       setState((s) => {
         s.notice = "";
-      }),
-    );
+      });
+    }, 5_000);
   };
-
-  function closeStream(sendCancel: boolean) {
-    clearStreamTimer();
-    pcmCapture?.stop();
-    pcmCapture = undefined;
-    const active = ws;
-    ws = undefined;
-    streamReady = false;
-    streamCommitting = false;
-    if (!active) return;
-    if (sendCancel && active.readyState === WebSocket.OPEN)
-      tryIgnore(() => active.send(JSON.stringify({ type: "cancel" })));
-    tryIgnore(() => active.close(1000, "closed"));
-  }
 
   function stopTimersAndAudio() {
     stopElapsed?.();
@@ -261,127 +195,10 @@ export function useVoiceDictation(opts: {
   }
 
   function resetToIdle(errorMessage?: string) {
-    closeStream(false);
     stopTimersAndAudio();
-    interimByItem.clear();
     emitInterim("");
     setPhase("idle");
     if (errorMessage && !cancelled) showError(errorMessage);
-  }
-
-  function fallbackToBatch() {
-    streamingDisabledForSession = true;
-    closeStream(false);
-    interimByItem.clear();
-    emitInterim("");
-    stopElapsed?.();
-    stopElapsed = undefined;
-    if (mediaStream && useServerSTT() && !cancelled) {
-      try {
-        beginMediaRecorder(mediaStream);
-        return;
-      } catch {
-        /* fall through to clean error reporting */
-      }
-    }
-    resetToIdle(t("voice.errServiceUnreachable"));
-  }
-
-  function commitStream() {
-    streamCommitting = true;
-    pcmCapture?.stop();
-    pcmCapture = undefined;
-    stopTimersAndAudio();
-    const active = ws;
-    const finishEmpty = () => resetToIdle(emittedAnyFinal ? undefined : t("voice.errNoSpeech"));
-    if (!active || active.readyState !== WebSocket.OPEN) return finishEmpty();
-    setPhase("transcribing");
-    try {
-      active.send(JSON.stringify({ type: "commit" }));
-    } catch {
-      return finishEmpty();
-    }
-    setTimer("stream", 16_000, () => {
-      if (ws === active) finishEmpty();
-    });
-  }
-
-  function handleStreamReady(active: WebSocket, stream: MediaStream) {
-    clearStreamTimer();
-    if (cancelled) return resetToIdle();
-    streamReady = true;
-    const reduced = prefersReducedMotion();
-    void startPcmStreamCapture(stream, {
-      onChunk: (pcm16) => {
-        if (
-          ws === active &&
-          active.readyState === WebSocket.OPEN &&
-          !streamCommitting &&
-          !cancelled
-        )
-          active.send(pcm16);
-      },
-      onLevels: (next) => {
-        if (!reduced && state.phase === "recording")
-          setState((s) => {
-            s.levels = next;
-          });
-      },
-    })
-      .then((handle) => {
-        if (ws !== active || cancelled || streamCommitting) return handle.stop();
-        pcmCapture = handle;
-        stopElapsed = startElapsedTicker(
-          250,
-          (secs) =>
-            setState((s) => {
-              s.elapsed = secs;
-            }),
-          {
-            maxSeconds: state.serverStatus?.maxSeconds ?? DEFAULT_MAX_SECONDS,
-            onReached: commitStream,
-          },
-        );
-        setPhase("recording");
-      })
-      .catch(() => {
-        if (ws === active) fallbackToBatch();
-      });
-  }
-
-  function applyStreamTranscript(msg: Record<string, unknown>, isFinal: boolean) {
-    if (cancelled) return;
-    const itemId = typeof msg["itemId"] === "string" && msg["itemId"] ? msg["itemId"] : "default";
-    const raw = typeof msg["text"] === "string" ? msg["text"] : "";
-    if (isFinal) {
-      interimByItem.delete(itemId);
-      const text = raw.trim();
-      if (text) {
-        emittedAnyFinal = true;
-        opts.onTranscript(text);
-      }
-    } else if (raw) {
-      interimByItem.set(itemId, `${interimByItem.get(itemId) ?? ""}${raw}`);
-    }
-    emitInterim([...interimByItem.values()].join(" ").trim());
-  }
-
-  function handleStreamError(msg: Record<string, unknown>) {
-    const code = typeof msg["code"] === "string" ? msg["code"] : undefined;
-    const message = typeof msg["message"] === "string" ? msg["message"] : undefined;
-    if (!streamReady && code !== "voice.stream_busy") return fallbackToBatch();
-    resetToIdle(translateErrorCode(code, message || t("voice.errStreamDisconnected")));
-  }
-
-  function handleStreamMessage(active: WebSocket, stream: MediaStream, event: MessageEvent) {
-    if (ws !== active) return;
-    const msg = parseJsonObject(event.data);
-    if (!msg) return;
-    const kind = msg["type"];
-    if (kind === "ready") return handleStreamReady(active, stream);
-    if (kind === "done") return resetToIdle(emittedAnyFinal ? undefined : t("voice.errNoSpeech"));
-    if (kind === "error") return handleStreamError(msg);
-    if (kind === "delta" || kind === "final") applyStreamTranscript(msg, kind === "final");
   }
 
   async function requestMicrophone(): Promise<MediaStream | undefined> {
@@ -496,54 +313,6 @@ export function useVoiceDictation(opts: {
     });
   };
 
-  async function startStreaming() {
-    resetStart();
-    emitInterim("");
-    emittedAnyFinal = false;
-    interimByItem.clear();
-    const stream = await requestMicrophone();
-    if (!stream) return;
-    mediaStream = stream;
-    setPhase("connecting");
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const url = new URL(`${proto}//${window.location.host}/api/voice/stream`);
-    const hint = opts.contextHint();
-    if (hint) url.searchParams.set("prompt", hint);
-    let active: WebSocket;
-    try {
-      active = new WebSocket(url.toString());
-    } catch {
-      return fallbackToBatch();
-    }
-    active.binaryType = "arraybuffer";
-    ws = active;
-    streamReady = false;
-    streamCommitting = false;
-    setTimer("stream", 10_000, () => {
-      if (ws === active && !streamReady) fallbackToBatch();
-    });
-    active.onmessage = (ev) => handleStreamMessage(active, stream, ev);
-    active.onerror = () => {
-      if (ws === active && !streamReady && !cancelled) fallbackToBatch();
-    };
-    active.onclose = () => {
-      if (ws !== active) return;
-      const wasReady = streamReady;
-      const wasCommitting = streamCommitting;
-      ws = undefined;
-      if (!cancelled && !wasReady) return fallbackToBatch();
-      resetToIdle(
-        cancelled
-          ? undefined
-          : wasCommitting
-            ? emittedAnyFinal
-              ? undefined
-              : t("voice.errNoSpeech")
-            : t("voice.errStreamDisconnected"),
-      );
-    };
-  }
-
   function startBrowserSpeech() {
     const Ctor = resolveSpeechRecognition();
     if (!Ctor) return;
@@ -606,7 +375,6 @@ export function useVoiceDictation(opts: {
   function finish() {
     if (state.phase !== "recording") return;
     cancelled = false;
-    if (ws) return commitStream();
     if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
     else recognition?.stop();
   }
@@ -614,7 +382,6 @@ export function useVoiceDictation(opts: {
   function teardownAll() {
     cancelled = true;
     emitInterim("");
-    closeStream(true);
     stopTimersAndAudio();
     tryIgnore(() => {
       if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
@@ -641,8 +408,7 @@ export function useVoiceDictation(opts: {
     if (opts.disabled() || state.phase !== "idle" || !supported()) return;
     if (typeof window !== "undefined")
       window.dispatchEvent(new CustomEvent(VOICE_CLAIM_EVENT, { detail: instanceID }));
-    if (useStreaming()) void startStreaming();
-    else if (useServerSTT()) {
+    if (useServerSTT()) {
       resetStart();
       chunks = [];
       void requestMicrophone().then((stream) => {
@@ -660,7 +426,6 @@ export function useVoiceDictation(opts: {
           typeof window !== "undefined" &&
           typeof MediaRecorder !== "undefined" &&
           Boolean(navigator.mediaDevices?.getUserMedia),
-        streaming: canStreamPcmAudio(),
       };
     });
     void fetchVoiceServerStatus().then((status) => {

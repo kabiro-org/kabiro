@@ -7,7 +7,6 @@ export const voiceDe: MatchingTranslations<typeof voiceEn> = {
   ariaCancel: "Spracheingabe abbrechen",
   ariaStopAndTranscribe: "Aufnahme beenden und transkribieren",
   ariaLiveTranscript: "Live-Sprachtranskript",
-  titleStream: "Mit Live-Sprachstreaming diktieren",
   titleCluster: "Mit Server-Spracherkennung diktieren",
   titleBrowser: "Mit Browser-Spracheingabe diktieren",
   cancelTitle: "Abbrechen (Esc)",

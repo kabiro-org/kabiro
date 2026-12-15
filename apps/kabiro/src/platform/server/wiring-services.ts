@@ -44,7 +44,6 @@ import { createMonitoringWorker } from "../../integrations/monitoring/worker";
 import { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
 import { createAgentVoiceLiveHandler } from "../../integrations/voice/api";
 import { createVoiceRoutes } from "../../integrations/voice/routes";
-import { createVoiceStreamHandler } from "../../integrations/voice/stream";
 import { convertAttachment } from "../../planning/attachments/conversion";
 import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
@@ -373,26 +372,18 @@ export async function wireProductAndServices({
   const monitoringService = createMonitoringService(monitoringController);
 
   const voiceRoutes = createVoiceRoutes({ config: config.voiceTranscription });
-  const voiceStreamHandler = createVoiceStreamHandler({ config: config.voiceTranscription });
   const sweepVoiceStreams = async (): Promise<boolean> => {
     let checked = 0;
-    await Promise.allSettled([
-      voiceStreamHandler.sweep((d) => {
-        checked++;
-        return runtime.isActiveSessionAuthorized(d.userID, d.sessionID);
-      }),
-      agentVoiceLiveHandler.sweep(async (d) => {
-        checked++;
-        if (!(await runtime.isActiveSessionAuthorized(d.userID, d.sessionID))) return false;
-        return d.projectID && d.agentID
-          ? (await agentVoiceLiveHandler.authorizeUpgrade(d.userID, d.projectID, d.agentID)).ok
-          : true;
-      }),
-    ]);
+    await agentVoiceLiveHandler.sweep(async (d) => {
+      checked++;
+      if (!(await runtime.isActiveSessionAuthorized(d.userID, d.sessionID))) return false;
+      return d.projectID && d.agentID
+        ? (await agentVoiceLiveHandler.authorizeUpgrade(d.userID, d.projectID, d.agentID)).ok
+        : true;
+    });
     return checked > 0;
   };
   refs.bindVoiceRevocation((uid) => {
-    voiceStreamHandler.revokeUser(uid);
     agentVoiceLiveHandler.revokeUser(uid);
   });
   refs.onSessionInvalidation(async () => void (await sweepVoiceStreams()));
@@ -554,7 +545,6 @@ export async function wireProductAndServices({
     serverFunctionEndpoint,
     staticAssets,
     voiceRoutes,
-    voiceStreamHandler,
     sweepVoiceStreams,
   };
 }

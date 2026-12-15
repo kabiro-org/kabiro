@@ -1,9 +1,20 @@
 import { json, readBoundedRequestBody } from "../../platform/server/http";
-import {
-  normalizeVoiceLanguage,
-  normalizeVoicePrompt,
-  type VoiceTranscriptionConfig,
-} from "./stream";
+
+export type VoiceTranscriptionConfig = {
+  readonly url: string;
+  readonly realtimeURL?: string;
+  readonly model: string;
+  readonly apiKey?: string;
+  readonly mode: "cluster" | "external";
+};
+
+const LANGUAGE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
+const normalizeVoiceLanguage = (raw: string | null | undefined): string | undefined => {
+  const trimmed = raw?.trim();
+  return trimmed && LANGUAGE_RE.test(trimmed) ? trimmed.split("-")[0] : undefined;
+};
+const normalizeVoicePrompt = (raw: string | null | undefined): string | undefined =>
+  raw?.trim().slice(0, 500) || undefined;
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
 const MAX_VOICE_SECONDS = 180;
@@ -187,7 +198,6 @@ export function createVoiceRoutes(options: {
     if (pathname === "/api/voice/status" && request.method === "GET") {
       return json({
         available: Boolean(options.config),
-        streaming: Boolean(options.config),
         mode: options.config?.mode ?? "none",
         maxBytes: MAX_VOICE_BYTES,
         maxSeconds: MAX_VOICE_SECONDS,

@@ -86,16 +86,6 @@ function buildPcmWorkletSource(
 registerProcessor(${JSON.stringify(name)}, KabiroPcmProcessor);`;
 }
 
-export const canStreamPcmAudio = (): boolean =>
-  typeof window !== "undefined" &&
-  typeof WebSocket !== "undefined" &&
-  typeof AudioContext !== "undefined" &&
-  typeof AudioWorkletNode !== "undefined" &&
-  typeof Blob !== "undefined" &&
-  typeof URL !== "undefined" &&
-  typeof URL.createObjectURL === "function" &&
-  Boolean(navigator.mediaDevices?.getUserMedia);
-
 /**
  * Attaches a parameterized mono PCM16 LE AudioWorklet capture pipeline onto an
  * existing AudioContext without taking ownership of closing the context.
@@ -170,44 +160,6 @@ export async function attachPcmWorkletCapture(
       node.connect(silentGain);
       silentGain.connect(ctx.destination);
     }
-    return { stop };
-  } catch (cause) {
-    stop();
-    throw cause;
-  }
-}
-
-export async function startPcmStreamCapture(
-  stream: MediaStream,
-  handlers: {
-    readonly onChunk: (pcm16: ArrayBuffer) => void;
-    readonly onLevels?: (levels: readonly [number, number, number, number]) => void;
-  },
-): Promise<PcmStreamCaptureHandle> {
-  const ctx = new AudioContext();
-  let inner: PcmStreamCaptureHandle | undefined;
-  let closed = false;
-  const stop = () => {
-    if (closed) return;
-    closed = true;
-    inner?.stop();
-    void ctx.close().catch(() => {});
-  };
-  try {
-    if (ctx.state === "suspended") await ctx.resume();
-    inner = await attachPcmWorkletCapture(ctx, stream, {
-      targetRate: TARGET_PCM_SAMPLE_RATE,
-      chunkMs: 100,
-      bands: 4,
-      rmsGain: 4.5,
-      rmsFloor: 0.2,
-      connectSilentOutput: true,
-      onChunk: (pcm16, levels) => {
-        handlers.onChunk(pcm16);
-        if (levels.length === 4) handlers.onLevels?.(levels as [number, number, number, number]);
-      },
-    });
-    if (closed) inner.stop();
     return { stop };
   } catch (cause) {
     stop();

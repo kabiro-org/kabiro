@@ -8,11 +8,6 @@ import {
 } from "../../coding/runtime/hub";
 import type { DeveloperEditorSocketData } from "../../coding/workspace/developer-ide-edge";
 import type { AgentVoiceLiveSocketData } from "../../integrations/voice/api";
-import {
-  normalizeVoiceLanguage,
-  normalizeVoicePrompt,
-  type VoiceStreamSocketData,
-} from "../../integrations/voice/stream";
 import { CommandError } from "../../shared/command-error";
 import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
@@ -126,7 +121,6 @@ export async function stopKabiroServers(
 type KabiroSocketData =
   | RuntimeSocketData
   | DeveloperEditorSocketData
-  | VoiceStreamSocketData
   | AgentVoiceLiveSocketData
   | DesktopVncSocketData;
 
@@ -138,7 +132,6 @@ type KabiroTransportServices = KabiroProtocolServices &
     readInvalidationHub?: KabiroApplication["readInvalidationHub"];
     kabiroPort?: KabiroApplication["kabiroPort"];
     helmRelease?: KabiroApplication["helmRelease"];
-    voiceStreamHandler?: KabiroApplication["voiceStreamHandler"];
     agentVoiceLiveHandler?: KabiroApplication["agentVoiceLiveHandler"];
     desktopVncHandler?: KabiroApplication["desktopVncHandler"];
     workspaceSSHGateway?: KabiroApplication["workspaceSSHGateway"];
@@ -179,7 +172,6 @@ function createWebSocketUpgradeDispatcher(
     runtimeController,
     runtimeHub,
     runtimeReady,
-    voiceStreamHandler,
     agentVoiceLiveHandler,
     workspaceSSHGateway,
   } = app;
@@ -220,40 +212,6 @@ function createWebSocketUpgradeDispatcher(
       return handled(json({ error: "Workspace SSH upgrade failed" }, 500));
     }
     return handled();
-  }
-
-  async function upgradeVoice(req: UpgradeReq): Promise<UpgradeResult> {
-    const auth = await authWS({
-      request: req.request,
-      originError: "Kabiro command origin is invalid",
-      checkMaintenance: true,
-    });
-    if (auth instanceof Response) return handled(auth);
-    if (!voiceStreamHandler?.enabled)
-      return handled(
-        json(
-          {
-            code: "voice.not_configured",
-            error:
-              "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
-          },
-          503,
-        ),
-      );
-    const language = normalizeVoiceLanguage(req.url.searchParams.get("language"));
-    const prompt = normalizeVoicePrompt(req.url.searchParams.get("prompt"));
-    return finishUpgrade(
-      req,
-      {
-        data: {
-          kind: "voice-stream",
-          ...auth,
-          ...(language ? { language } : {}),
-          ...(prompt ? { prompt } : {}),
-        },
-      },
-      json({ error: "Voice stream upgrade failed" }, 500),
-    );
   }
 
   async function upgradeVoiceLive(
@@ -373,7 +331,6 @@ function createWebSocketUpgradeDispatcher(
     if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket")
       return { handled: false };
     if (pathname === "/internal/ssh-gateway/stream") return upgradeSSH(req);
-    if (pathname === "/api/voice/stream") return upgradeVoice(req);
     const voiceLive = pathname.match(AGENT_VOICE_LIVE_RE);
     if (voiceLive) return upgradeVoiceLive(req, voiceLive[1], voiceLive[2]);
     const vnc = pathname.match(PREVIEW_VNC_RE);
@@ -389,14 +346,13 @@ function createWebSocketHandlers(
   onOpen: () => void,
   onClose: () => void,
 ) {
-  type SpecKind = "voice-stream" | "agent-voice-live" | "desktop-vnc" | "developer-editor";
+  type SpecKind = "agent-voice-live" | "desktop-vnc" | "developer-editor";
   type SpecHandler = {
     open(s: ServerWebSocket<never>): void;
     message(s: ServerWebSocket<never>, m: string | Buffer<ArrayBuffer>): void;
     close(s: ServerWebSocket<never>): void;
   };
   const spec: Record<SpecKind, SpecHandler | undefined> = {
-    "voice-stream": app.voiceStreamHandler,
     "agent-voice-live": app.agentVoiceLiveHandler,
     "desktop-vnc": app.desktopVncHandler,
     "developer-editor": app.developerIDEEdge,

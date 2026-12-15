@@ -1,12 +1,108 @@
 import type { ServerWebSocket } from "bun";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
-import {
-  createVoiceSessionRegistry,
-  type ManagedVoiceSession,
-  wsSafeClose,
-  wsSendJson,
-} from "./stream";
+import { tryIgnore } from "./voice-audio-worklet";
+
+const wsSendJson = (socket: { send(data: string): unknown }, payload: unknown) =>
+  tryIgnore(() => socket.send(JSON.stringify(payload)));
+
+const wsSafeClose = (
+  target: { close(code?: number, reason?: string): void } | undefined,
+  code?: number,
+  reason?: string,
+) => tryIgnore(() => target?.close(code, reason));
+
+type ManagedVoiceSession = {
+  closed: boolean;
+  createdAt: number;
+  lastActivityAt: number;
+  upstream?: { close(code?: number, reason?: string): void } | undefined;
+  setTimer: (slot: string, ms: number, fn: () => void) => void;
+  clearTimers: () => void;
+};
+
+function createVoiceSessionRegistry<
+  TData extends { readonly userID: string },
+  TSession extends ManagedVoiceSession,
+>() {
+  const sockets = new Set<ServerWebSocket<TData>>();
+  const sessions = new WeakMap<ServerWebSocket<TData>, TSession>();
+
+  function attach(
+    socket: ServerWebSocket<TData>,
+    extra: Omit<TSession, keyof ManagedVoiceSession>,
+  ) {
+    const timers: Record<string, ReturnType<typeof setTimeout>> = {};
+    const now = Date.now();
+    const session = {
+      ...extra,
+      closed: false,
+      createdAt: now,
+      lastActivityAt: now,
+      setTimer(slot: string, ms: number, fn: () => void) {
+        if (timers[slot] !== undefined) clearTimeout(timers[slot]);
+        timers[slot] = setTimeout(fn, ms);
+      },
+      clearTimers() {
+        for (const k of Object.keys(timers)) {
+          clearTimeout(timers[k]);
+          delete timers[k];
+        }
+      },
+    } as TSession;
+    sockets.add(socket);
+    sessions.set(socket, session);
+    return session;
+  }
+
+  function close(
+    socket: ServerWebSocket<TData>,
+    opts?: { closeUpstream?: boolean; code?: number; reason?: string },
+  ) {
+    const session = sessions.get(socket);
+    sockets.delete(socket);
+    sessions.delete(socket);
+    if (session) {
+      if (session.closed) return;
+      session.closed = true;
+      session.clearTimers();
+      const up = session.upstream;
+      session.upstream = undefined;
+      if (opts?.closeUpstream !== false) wsSafeClose(up, 1000, "closed");
+    }
+    if (opts?.code !== undefined) wsSafeClose(socket, opts.code, opts.reason);
+  }
+
+  return {
+    get size() {
+      return sockets.size;
+    },
+    countByUser(userID: string) {
+      let n = 0;
+      for (const s of sockets) if (s.data.userID === userID) n += 1;
+      return n;
+    },
+    attach,
+    get: (socket: ServerWebSocket<TData>) => sessions.get(socket),
+    close,
+    revokeUser(userID: string) {
+      for (const s of [...sockets]) {
+        if (s.data.userID === userID) close(s, { code: 1008, reason: "Session access revoked" });
+      }
+    },
+    async sweep(
+      isAuthorized?: (data: TData) => Promise<boolean> | boolean,
+      isStale?: (session: TSession | undefined) => boolean,
+    ) {
+      for (const s of [...sockets]) {
+        if (!sockets.has(s)) continue;
+        if (isStale?.(sessions.get(s))) close(s, { code: 1000, reason: "stale_session" });
+        else if (isAuthorized && !(await isAuthorized(s.data)) && sockets.has(s))
+          close(s, { code: 1008, reason: "Session access revoked" });
+      }
+    },
+  };
+}
 
 export type AgentVoiceLiveSocketData = {
   kind: "agent-voice-live";
