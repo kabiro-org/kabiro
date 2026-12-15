@@ -18,6 +18,7 @@ import {
   sha,
   splitProtectedPatterns,
   VERIFICATION_WORKFLOW_PATH,
+  withAmbiguousWrite,
 } from "./forge-http";
 
 const contentResponse = z.looseObject({ content: z.string(), encoding: z.literal("base64"), sha });
@@ -372,18 +373,14 @@ export function createForgeBranches(transport: ForgeTransport) {
           throw new ForgeConflictError("Default branch protection was not confirmed");
         return existing;
       }
-      try {
-        return await transport.jsonBody(branchProtectionPath(repository), "POST", {
+      return withAmbiguousWrite("Branch protection outcome is unknown", () =>
+        transport.jsonBody(branchProtectionPath(repository), "POST", {
           rule_name: branch,
           enable_push: false,
           enable_status_check: false,
           protected_file_patterns: protectWorkflow ? VERIFICATION_WORKFLOW_PATH : "",
-        });
-      } catch (error) {
-        if (isAmbiguousError(error))
-          throw new ForgeAmbiguousWriteError("Branch protection outcome is unknown");
-        throw error;
-      }
+        }),
+      );
     },
     async protectSetupWorkflow(repository: ForgeRepository, branch: string) {
       const endpoint = branchProtectionPath(repository, branch);

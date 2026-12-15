@@ -2,17 +2,15 @@ import { z } from "zod";
 import type { ActionRunState, ForgeRepository, RunnerRegistration } from "./contracts";
 import {
   collectPages,
-  ForgeAmbiguousWriteError,
   ForgeConflictError,
-  ForgeHttpError,
   type ForgeTransport,
   hasInvalidRelativePath,
-  isAmbiguousError,
   nonEmpty,
   nullOnNotFound,
   posInt,
   repositoryPath,
   sha,
+  withAmbiguousWrite,
 } from "./forge-http";
 
 const setupRepositoryResponse = z.looseObject({
@@ -47,48 +45,46 @@ export function createForgeSetup(transport: ForgeTransport) {
       sourceURL?: string;
       importToken?: string;
     }) {
-      try {
-        const description = `Kabiro Project setup ${input.setupID}`;
-        const payload = input.sourceURL
-          ? {
-              clone_addr: input.sourceURL,
-              repo_name: input.repository.name,
-              repo_owner: input.repository.owner,
-              service: "git",
-              mirror: false,
-              private: true,
-              description,
-              issues: false,
-              labels: false,
-              milestones: false,
-              pull_requests: false,
-              releases: false,
-              wiki: false,
-              lfs: false,
-              ...(input.importToken ? { auth_token: input.importToken } : {}),
-            }
-          : {
-              name: input.repository.name,
-              description,
-              default_branch: "main",
-              private: true,
-              auto_init: false,
-            };
-        const value = await transport.parseBody(
-          input.sourceURL ? "repos/migrate" : "user/repos",
-          "POST",
-          payload,
-          setupRepositoryResponse,
-          { signal: AbortSignal.timeout(input.sourceURL ? 120_000 : 10_000) },
-        );
-        return { defaultBranch: value.default_branch, empty: value.empty === true };
-      } catch (error) {
-        if (isAmbiguousError(error) || (error instanceof ForgeHttpError && error.status === 409))
-          throw new ForgeAmbiguousWriteError(
-            "Repository creation needs an identity check before continuing",
+      return withAmbiguousWrite(
+        "Repository creation needs an identity check before continuing",
+        async () => {
+          const description = `Kabiro Project setup ${input.setupID}`;
+          const payload = input.sourceURL
+            ? {
+                clone_addr: input.sourceURL,
+                repo_name: input.repository.name,
+                repo_owner: input.repository.owner,
+                service: "git",
+                mirror: false,
+                private: true,
+                description,
+                issues: false,
+                labels: false,
+                milestones: false,
+                pull_requests: false,
+                releases: false,
+                wiki: false,
+                lfs: false,
+                ...(input.importToken ? { auth_token: input.importToken } : {}),
+              }
+            : {
+                name: input.repository.name,
+                description,
+                default_branch: "main",
+                private: true,
+                auto_init: false,
+              };
+          const value = await transport.parseBody(
+            input.sourceURL ? "repos/migrate" : "user/repos",
+            "POST",
+            payload,
+            setupRepositoryResponse,
+            { signal: AbortSignal.timeout(input.sourceURL ? 120_000 : 10_000) },
           );
-        throw error;
-      }
+          return { defaultBranch: value.default_branch, empty: value.empty === true };
+        },
+        true,
+      );
     },
     async createSetupFiles(input: {
       repository: ForgeRepository;
@@ -102,8 +98,8 @@ export function createForgeSetup(transport: ForgeTransport) {
         input.files.some((file) => hasInvalidRelativePath(file.path))
       )
         throw new ForgeConflictError("Invalid setup file set");
-      try {
-        await transport.jsonBody(
+      await withAmbiguousWrite("Starter initialization needs a source check", () =>
+        transport.jsonBody(
           `${repositoryPath(input.repository)}/contents`,
           "POST",
           setupFilesBatchPayload(
@@ -111,12 +107,8 @@ export function createForgeSetup(transport: ForgeTransport) {
             `Initialize Kabiro Starter (${input.setupID})`,
             input.files,
           ),
-        );
-      } catch (error) {
-        if (isAmbiguousError(error))
-          throw new ForgeAmbiguousWriteError("Starter initialization needs a source check");
-        throw error;
-      }
+        ),
+      );
     },
   };
 }
@@ -177,20 +169,15 @@ export function createForgeHooks(transport: ForgeTransport) {
       branch: string,
       events: string[] = ["push"],
     ) {
-      try {
-        return (
-          await transport.parseBody(
-            `${repositoryPath(repository)}/hooks`,
-            "POST",
-            { type: "forgejo", ...pushHookConfig(targetURL, secret, branch, events) },
-            hookResponse,
-          )
-        ).id;
-      } catch (cause) {
-        if (isAmbiguousError(cause))
-          throw new ForgeAmbiguousWriteError("Push hook create outcome is unknown");
-        throw cause;
-      }
+      return withAmbiguousWrite("Push hook create outcome is unknown", async () => {
+        const value = await transport.parseBody(
+          `${repositoryPath(repository)}/hooks`,
+          "POST",
+          { type: "forgejo", ...pushHookConfig(targetURL, secret, branch, events) },
+          hookResponse,
+        );
+        return value.id;
+      });
     },
     async configurePushHook(
       repository: ForgeRepository,
@@ -282,22 +269,18 @@ export function createForgeActions(transport: ForgeTransport) {
         throw new Error("Verification requires one exact native job handle before runner creation");
       return selected.handle;
     },
-    async registerEphemeralRunner(
+    registerEphemeralRunner(
       repository: ForgeRepository,
       name: string,
     ): Promise<RunnerRegistration> {
-      try {
-        return await transport.parseBody(
+      return withAmbiguousWrite("Runner registration outcome is unknown", () =>
+        transport.parseBody(
           `${repositoryPath(repository)}/actions/runners`,
           "POST",
           { name, description: "Kabiro Verification Sandbox", ephemeral: true },
           runnerRegistrationResponse,
-        );
-      } catch (error) {
-        if (isAmbiguousError(error))
-          throw new ForgeAmbiguousWriteError("Runner registration outcome is unknown");
-        throw error;
-      }
+        ),
+      );
     },
     async deleteRunner(repository: ForgeRepository, runnerID: number) {
       await transport.deleteOptional(`${repositoryPath(repository)}/actions/runners/${runnerID}`);

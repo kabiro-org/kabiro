@@ -13,6 +13,7 @@ import {
   repositoryPath,
   segment,
   sha,
+  withAmbiguousWrite,
 } from "./forge-http";
 
 const refSha = z.looseObject({ ref: nonEmpty, sha });
@@ -100,13 +101,9 @@ export function createForgePullRequests(
     const current =
       knownBranch !== undefined ? knownBranch : await branches.getBranch(repository, defaultBranch);
     if (current?.headSha === expectedHeadSha) return current;
-    try {
-      await postFastForwardMerge(repository, pullRequestNumber, expectedHeadSha);
-    } catch (error) {
-      if (isAmbiguousError(error))
-        throw new ForgeAmbiguousWriteError("Pull request merge outcome is unknown");
-      throw error;
-    }
+    await withAmbiguousWrite("Pull request merge outcome is unknown", () =>
+      postFastForwardMerge(repository, pullRequestNumber, expectedHeadSha),
+    );
     return { name: defaultBranch, headSha: expectedHeadSha };
   }
 

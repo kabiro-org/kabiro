@@ -76,6 +76,23 @@ export const isAmbiguousError = (error: unknown) =>
   (error instanceof ForgeHttpError &&
     (error.status === 408 || error.status === 429 || error.status >= 500));
 
+export async function withAmbiguousWrite<T>(
+  message: string,
+  fn: () => Promise<T>,
+  treatConflictAsAmbiguous = false,
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (
+      isAmbiguousError(error) ||
+      (treatConflictAsAmbiguous && error instanceof ForgeHttpError && error.status === 409)
+    )
+      throw new ForgeAmbiguousWriteError(message);
+    throw error;
+  }
+}
+
 export async function nullOnNotFound<T>(fn: () => Promise<T>): Promise<T | null> {
   try {
     return await fn();
