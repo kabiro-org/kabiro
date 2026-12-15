@@ -231,7 +231,7 @@ func RunSubstrateProject(ctx context.Context) error {
 		}
 		resp.Assignment.RuntimeEnvironment = values
 		resp.Assignment.SetNativeActorUID(uid)
-		if _, err := runPreparationIfNeeded(workCtx, resp.Assignment, entry.Preparation, ""); err != nil {
+		if _, err := runPreparationIfNeeded(workCtx, resp.Assignment, entry.Preparation); err != nil {
 			return protocol.Assignment{}, "", err
 		}
 		return resp.Assignment, resp.ChildToken, nil

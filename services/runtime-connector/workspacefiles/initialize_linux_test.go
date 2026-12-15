@@ -347,7 +347,7 @@ func TestSourceInitializationCloneDepthAndReconcile(t *testing.T) {
 	repo := filepath.Join(publicTempDir(t, "kabiro-hist-repo-"), "origin")
 	must(t, os.Mkdir(repo, 0755))
 	firstRev := initTestRepoAt(t, repo, map[string]string{".gitignore": "node_modules/\n", "source.txt": "v0", "package-lock.json": `{"v":1}`})
-	rev2 := commitTestFiles(t, repo, map[string]string{"source.txt": "v2"}, "v2")
+	_ = commitTestFiles(t, repo, map[string]string{"source.txt": "v2"}, "v2")
 	tipRev := commitTestFiles(t, repo, map[string]string{"source.txt": "v3"}, "v3")
 	_, err := initGit(ctx, repo, "checkout", "-b", "feature/side")
 	must(t, err)
@@ -394,13 +394,6 @@ func TestSourceInitializationCloneDepthAndReconcile(t *testing.T) {
 	must(t, os.WriteFile(cacheFile, []byte("keep-me"), 0644))
 	chownTree(t, cacheDir)
 
-	hash1, _ := ComputeLockfileHash(checkout)
-	hash2, eUp := UpdateCheckout(ctx, checkout, rev2, "file://"+repo)
-	c, _ := os.ReadFile(filepath.Join(checkout, "source.txt"))
-	cached, _ := os.ReadFile(cacheFile)
-	origin, _ := initGit(ctx, checkout, "remote", "get-url", "origin")
-	check(t, eUp == nil && hash2 == hash1 && string(c) == "v2" && string(cached) == "keep-me" && origin == baseIn.OriginURL, "UpdateCheckout")
-
 	untracked := []string{filepath.Join(checkout, "untracked.txt"), filepath.Join(checkout, "untracked-dir"), filepath.Join(checkout, ".git", "kabiro-opencode.db"), filepath.Join(checkout, ".git", "kabiro-opencode.db-wal"), filepath.Join(checkout, ".git", "kabiro-opencode.db-shm")}
 	must(t, os.Mkdir(untracked[1], 0755))
 	for _, f := range []string{untracked[0], filepath.Join(untracked[1], "nested.txt"), untracked[2], untracked[3], untracked[4]} {
@@ -416,12 +409,13 @@ func TestSourceInitializationCloneDepthAndReconcile(t *testing.T) {
 	chownTree(t, wrapDir)
 	t.Setenv("PATH", wrapDir+":/usr/local/bin:/usr/bin:/bin")
 
+	hash1, _ := ComputeLockfileHash(checkout)
 	forkIn := Initialization{WorkspaceID: "ws-forked", ProjectID: "proj-fork", Revision: sideRev, RepositoryURL: "file://" + repo, OriginURL: baseIn.OriginURL, Branch: "feature/side"}
 	must(t, ReconcileForkedCheckout(ctx, checkout, forkIn))
 	br, _ := initGit(ctx, checkout, "symbolic-ref", "--short", "HEAD")
 	head, _ := initGit(ctx, checkout, "rev-parse", "HEAD")
-	origin, _ = initGit(ctx, checkout, "remote", "get-url", "origin")
-	cached, _ = os.ReadFile(cacheFile)
+	origin, _ := initGit(ctx, checkout, "remote", "get-url", "origin")
+	cached, _ := os.ReadFile(cacheFile)
 	hash3, _ := ComputeLockfileHash(checkout)
 	logged, _ := os.ReadFile(fetchLog)
 	badProj := forkIn

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/trust"
@@ -123,46 +122,4 @@ func readSavedActorUID(connectorStateDir string) string {
 
 func writeSavedActorUID(connectorStateDir, uid string) error {
 	return os.WriteFile(activeActorUIDFile(connectorStateDir), []byte(uid+"\n"), 0600)
-}
-
-func handleSourceUpdate(ctx context.Context, assignment protocol.Assignment, message protocol.Message) protocol.Message {
-	response := protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
-	if message.OperationID == "" {
-		response.Error = "operation identity is required"
-		return response
-	}
-	expectedSHA := message.ExpectedSHA
-	repositoryURL := message.RepositoryURL
-	if strings.TrimSpace(message.Data) != "" {
-		type sourceUpdatePayload struct {
-			ExpectedSHA   string `json:"expectedSha"`
-			RepositoryURL string `json:"repositoryUrl"`
-		}
-		payload, err := protocol.DecodeStrictJSON[sourceUpdatePayload](strings.NewReader(message.Data))
-		if err != nil {
-			response.Error = "invalid source-update payload"
-			return response
-		}
-		if expectedSHA == "" {
-			expectedSHA = payload.ExpectedSHA
-		}
-		if repositoryURL == "" {
-			repositoryURL = payload.RepositoryURL
-		}
-	}
-	updateCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	lockfileHash, err := workspacefiles.UpdateCheckout(updateCtx, assignment.WorkspaceFolder, expectedSHA, repositoryURL)
-	if err != nil {
-		response.Error = err.Error()
-		return response
-	}
-	data, err := json.Marshal(map[string]string{"lockfileHash": lockfileHash})
-	if err != nil {
-		response.Error = err.Error()
-		return response
-	}
-	response.CommitSHA = expectedSHA
-	response.Data = string(data)
-	return response
 }

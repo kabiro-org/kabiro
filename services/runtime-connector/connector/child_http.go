@@ -221,14 +221,6 @@ func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, _ proto
 	if channel.Kind != "app" {
 		return nil
 	}
-	runtime.reloadMu.RLock()
-	releaseReload := true
-	defer func() {
-		if releaseReload {
-			runtime.reloadMu.RUnlock()
-		}
-	}()
-
 	assignment, _, mgrs := runtime.snapshot()
 	currentChannel, ok := assignment.Channel(channel.Name)
 	if !ok {
@@ -268,9 +260,7 @@ func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, _ proto
 	if waitCtx == nil {
 		waitCtx = ctx
 	}
-	releaseReload = false
 	go func() {
-		defer runtime.reloadMu.RUnlock()
 		err := procs.EnsureRunning(proc.Name)
 		if err == nil {
 			err = waitForSingleChannel(waitCtx, assignment, currentChannel, procs)

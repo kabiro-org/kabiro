@@ -335,11 +335,14 @@ func (source *Source) readRaw(name string) ([]byte, error) {
 }
 
 func readDirBounded(directory *os.File) ([]os.DirEntry, error) {
-	entries, err := readDirEntriesBounded(directory)
-	if errors.Is(err, errDirEntriesExceeded) {
+	entries, err := directory.ReadDir(maxDirectoryEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if len(entries) > maxDirectoryEntries {
 		return nil, ErrTooLarge
 	}
-	return entries, err
+	return entries, nil
 }
 
 func (source *Source) List(name string) ([]Metadata, error) {

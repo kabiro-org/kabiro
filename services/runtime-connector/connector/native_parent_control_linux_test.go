@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -467,65 +466,6 @@ func TestNativeParentForkDetectionReconcilesAndRebindsSource(t *testing.T) {
 	cancel()
 	_ = p3.conn.Close()
 	testutil.AwaitErr(t, done, 3*time.Second, "controller did not stop")
-}
-
-func TestNativeParentSourceUpdateOperation(t *testing.T) {
-	publicDir := func(prefix string) string {
-		dir, err := os.MkdirTemp("", prefix)
-		testutil.Must(t, err)
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		testutil.Must(t, os.Chmod(dir, 0755))
-		return dir
-	}
-	repo := filepath.Join(publicDir("kabiro-src-upd-repo-"), "origin")
-	testutil.Must(t, os.Mkdir(repo, 0755))
-	runGit := func(dir string, args ...string) string {
-		out, gErr := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
-		testutil.Checkf(t, gErr == nil, "git %v: %v: %s", args, gErr, out)
-		return strings.TrimSpace(string(out))
-	}
-	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@kabiro.invalid"}} {
-		runGit(repo, args...)
-	}
-	testutil.Must(t, os.WriteFile(filepath.Join(repo, "bun.lock"), []byte("lock-1"), 0644))
-	runGit(repo, "add", ".")
-	runGit(repo, "commit", "-m", "v1")
-	rev1 := runGit(repo, "rev-parse", "HEAD")
-
-	parentDir := publicDir("kabiro-src-upd-parent-")
-	checkout := filepath.Join(parentDir, "project")
-	runGit(parentDir, "clone", "--", "file://"+repo, checkout)
-	runGit(checkout, "checkout", "--detach", rev1)
-
-	testutil.Must(t, os.WriteFile(filepath.Join(repo, "bun.lock"), []byte("lock-2"), 0644))
-	runGit(repo, "add", ".")
-	runGit(repo, "commit", "-m", "v2")
-	rev2 := runGit(repo, "rev-parse", "HEAD")
-
-	if os.Geteuid() == 0 {
-		for _, rootDir := range []string{repo, checkout} {
-			testutil.Must(t, filepath.WalkDir(rootDir, func(p string, _ os.DirEntry, wErr error) error {
-				if wErr != nil {
-					return wErr
-				}
-				return os.Lchown(p, 1000, 1000)
-			}))
-		}
-	}
-
-	a := testutil.ValidAssignment()
-	a.WorkspaceFolder = checkout
-	reply := handleSourceUpdate(t.Context(), a, protocol.Message{
-		Type: "operation-request", OperationID: "op-upd-1", Action: "source-update", ExpectedSHA: rev2, RepositoryURL: "file://" + repo,
-	})
-	testutil.Checkf(t, reply.Error == "" && reply.CommitSHA == rev2 && reply.OperationID == "op-upd-1", "source-update failed: %+v", reply)
-	var payload struct {
-		LockfileHash string `json:"lockfileHash"`
-	}
-	testutil.Must(t, json.Unmarshal([]byte(reply.Data), &payload))
-	wantHash, err := workspacefiles.ComputeLockfileHash(checkout)
-	testutil.Must(t, err)
-	testutil.Check(t, payload.LockfileHash == wantHash && len(wantHash) == 64, "source-update lockfileHash mismatch")
 }
 
 func TestWaitForNativeProjectTrust(t *testing.T) {

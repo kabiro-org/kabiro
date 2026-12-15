@@ -24,11 +24,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"kabiro.dev/services/runtime-connector/internal/commands"
 	ctrlpkg "kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/language"
 	"kabiro.dev/services/runtime-connector/internal/processes"
-	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/sshserver"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
@@ -612,9 +610,8 @@ func (i *blockedLanguageInput) Close() error {
 	return i.pipe.Close()
 }
 
-func TestChildLifecycleLanguageReloadAutoStartAndFork(t *testing.T) {
+func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
-	check(t, procutil.RuntimeReloadTimeout == 180*time.Second, "RuntimeReloadTimeout")
 	waitContains := func(path, want string) {
 		testutil.WaitUntil(t, 5*time.Second, 15*time.Millisecond, func() bool { b, e := os.ReadFile(path); return e == nil && strings.Contains(string(b), want) }, want)
 	}
@@ -689,51 +686,20 @@ func TestChildLifecycleLanguageReloadAutoStartAndFork(t *testing.T) {
 	must(t, lPeer.WriteJSON(protocol.Message{Type: "stream-close", StreamID: "owned-language"}))
 	awaitSig(t, langIn.closed, time.Second, "lang close")
 
-	// Prep hash, runtime-reload, hello update, timeout & AutoStart:false lazy HTTP start.
+	// Prep hash & AutoStart:false lazy HTTP start.
 	home, ws := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
-	lockFile, prepRuns, appStarts := filepath.Join(ws, "package-lock.json"), filepath.Join(ws, "prep-runs"), filepath.Join(ws, "app-starts")
+	lockFile, prepRuns := filepath.Join(ws, "package-lock.json"), filepath.Join(ws, "prep-runs")
 	must(t, os.WriteFile(lockFile, []byte(`{"v":1}`), 0644))
 	prep, appSrv1, appSrv2 := &nativeProjectPreparation{Command: []string{"sh", "-c", "printf 'prep\\n' >> " + prepRuns}}, testutil.StatusServer(t, 200), testutil.StatusServer(t, 200)
-	ar := assignWith(t, []protocol.Channel{{Name: "app", Kind: "app", Target: appSrv1.URL, HealthPath: "/health"}}, []protocol.Process{{Name: "app", Command: []string{"sh", "-c", "printf 'v1\\n' >> " + appStarts + "; while :; do sleep 0.1; done"}}})
-	ar.RuntimeAttemptID, ar.Generation, ar.WorkspaceFolder = "attempt-reload", 3, ws
-	rMgr := newProcessManager(t, ar)
-	must(t, rMgr.StartAll())
-	rRT := &childRuntime{ctx: ctx3, assignment: ar, preparation: prep, managers: childManagers{processes: rMgr, terminals: terminal.NewManager(ctx3, ar, nopSend, nil), commands: commands.NewManager(ctx3, ar, nopSend)}}
-	defer rRT.stopManagers(false, true)
-	sk1, e1 := runPreparationIfNeeded(ctx3, ar, prep, "")
+	ar := assignWith(t, []protocol.Channel{{Name: "app", Kind: "app", Target: appSrv1.URL, HealthPath: "/health"}}, nil)
+	ar.RuntimeAttemptID, ar.Generation, ar.WorkspaceFolder = "attempt-prep", 3, ws
+	sk1, e1 := runPreparationIfNeeded(ctx3, ar, prep)
 	saved, _ := os.ReadFile(filepath.Join(home, ".kabiro-prep-hash"))
-	sk2, e2 := runPreparationIfNeeded(ctx3, ar, prep, "")
-	_, failErr := runPreparationIfNeeded(ctx3, ar, &nativeProjectPreparation{Command: []string{"sh", "-c", "exit 1"}}, "")
+	sk2, e2 := runPreparationIfNeeded(ctx3, ar, prep)
+	_, failErr := runPreparationIfNeeded(ctx3, ar, &nativeProjectPreparation{Command: []string{"sh", "-c", "exit 1"}})
 	afterFail, _ := os.ReadFile(filepath.Join(home, ".kabiro-prep-hash"))
 	check(t, e1 == nil && !sk1 && len(strings.TrimSpace(string(saved))) == 64 && e2 == nil && sk2 && failErr != nil && string(saved) == string(afterFail), "prep hash")
-	waitContains(appStarts, "v1\n")
-	reloadOp := func(id, data string) protocol.Message {
-		return protocol.Message{Type: "operation-request", OperationID: id, Action: "runtime-reload", Data: data}
-	}
-	res, err := rRT.handleRuntimeReload(ctx3, reloadOp("r1", fmt.Sprintf(`{"processes":[{"name":"app","command":["sh","-c","printf 'v2\\n' >> %s; while :; do sleep 0.1; done"]}]}`, appStarts)))
-	prepData, _ := os.ReadFile(prepRuns)
-	check(t, err == nil && res["reloaded"] == true && res["preparationSkipped"] == true && strings.Count(string(prepData), "prep\n") == 1, "reload skip")
-	waitContains(appStarts, "v2\n")
-	must(t, os.WriteFile(lockFile, []byte(`{"v":2}`), 0644))
-	rCtrl, rRec := startCollectorControl(t, 32)
-	rRT.setControl(rCtrl)
-	rRT.managers.processes.Connect(rCtrl)
-	rRT.handleOperation(reloadOp("r2", fmt.Sprintf(`{"processes":[{"name":"app","command":["sh","-c","while :; do sleep 0.1; done"]}],"channels":[{"name":"app","kind":"app","target":%q,"healthPath":"/health"}]}`, appSrv2.URL)))
-	var gotHello *protocol.Message
-	gotResp := waitMsg(t, rRec, func(m protocol.Message) bool {
-		if m.Type == "hello" {
-			c := m
-			gotHello = &c
-		}
-		return m.Type == "operation-response" && m.OperationID == "r2"
-	})
-	prepData, _ = os.ReadFile(prepRuns)
-	rRT.preparation = &nativeProjectPreparation{Command: []string{"sh", "-c", "sleep 30"}}
-	sCtx, sCancel := context.WithTimeout(ctx3, 150*time.Millisecond)
-	defer sCancel()
-	_, toErr := rRT.handleRuntimeReload(sCtx, reloadOp("r3", `{}`))
-	check(t, gotResp.Error == "" && strings.Count(string(prepData), "prep\n") == 2 && gotHello != nil && gotHello.AttemptID == "attempt-reload" && gotHello.Generation == 3 && gotHello.Channels[0].Target == appSrv2.URL && toErr != nil, "reload")
 
 	lazyDir, falseVal := t.TempDir(), false
 	marker := filepath.Join(lazyDir, "lazy-ready")

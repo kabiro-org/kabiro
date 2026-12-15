@@ -226,8 +226,6 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 	handle := func(ctx context.Context, message protocol.Message) protocol.Message {
 		cur := getAssignment()
 		switch message.Action {
-		case "source-update":
-			return handleSourceUpdate(ctx, cur, message)
 		case "skills-install", "workspace-git", "git-prepare-commit", "git-prepare-integration", "git-push":
 			return handleParentOperation(ctx, cur, message)
 		default:

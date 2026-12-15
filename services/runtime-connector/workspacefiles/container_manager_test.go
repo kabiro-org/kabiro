@@ -114,44 +114,15 @@ func TestContainerFilesConfinementUTF8AndDownloads(t *testing.T) {
 		check(t, e != nil, req)
 	}
 
-	// Binary download + change detection + listing pagination + rename no-clobber + exclusive publish.
-	bin := append([]byte("A€😀B"), 0xff, 0x00, 0xe2, 0x82)
-	writeRootFile(t, root, "binary", bin)
-	dlID := "30000000-0000-4000-8000-000000000006"
-	prep, err := mgr.BeginDownload(ContainerRequest{ID: dlID, Path: "/binary"})
-	check(t, err == nil && prep.Version == fileSHA(bin), err)
-	for _, lim := range []int64{1, 2, 3, 4} {
-		var actual []byte
-		for off := int64(0); ; {
-			p, e := mgr.Download(ContainerRequest{ID: dlID, Offset: off, Limit: lim})
-			check(t, e == nil && p.Offset == off && p.NextOffset == min(int64(len(bin)), off+lim), e)
-			actual = append(actual, p.Content...)
-			if p.Complete {
-				break
-			}
-			off = p.NextOffset
-		}
-		check(t, string(actual) == string(bin), lim)
-	}
-	writeRootFile(t, root, "binary", []byte("changed"))
-	_, err = mgr.Download(ContainerRequest{ID: dlID})
-	check(t, err != nil, "changed download")
-
+	// Exclusive publish guard on concurrent create.
 	mgr2, root2 := ownedContainerFiles(t)
-	for _, n := range []string{"a", "b", "c"} {
-		writeRootFile(t, root2, n, []byte(n))
-	}
-	f1, e1 := mgr2.List(ContainerRequest{Path: "/", Limit: 2})
-	f2, e2 := mgr2.List(ContainerRequest{Path: "/", Offset: *f1.NextOffset, Limit: 2})
-	_, rClob := mgr2.Mutate("file-rename", ContainerRequest{Path: "/a", Destination: "/b"})
-	_, rOK := mgr2.Mutate("file-rename", ContainerRequest{Path: "/a", Destination: "/moved"})
 	idNew := "30000000-0000-4000-8000-000000000005"
 	_, err = mgr2.BeginUpload(ContainerRequest{ID: idNew, Path: "/new", Bytes: 0, SHA256: fileSHA(nil)})
 	must(t, err)
 	writeRootFile(t, root2, "new", []byte("concurrent"))
 	_, exErr := mgr2.CommitUpload(ContainerRequest{ID: idNew})
 	actualNew, _ := os.ReadFile(filepath.Join(root2, "new"))
-	check(t, e1 == nil && len(f1.Entries) == 2 && *f1.NextOffset == 2 && e2 == nil && len(f2.Entries) == 1 && f2.Entries[0].Path == "/c" && f2.NextOffset == nil && rClob != nil && rOK == nil && exErr != nil && string(actualNew) == "concurrent", "list/rename/exclusive")
+	check(t, exErr != nil && string(actualNew) == "concurrent", "exclusive")
 }
 
 func TestContainerUploadLifecycleGuardsOneMiBAndConcurrency(t *testing.T) {
@@ -200,9 +171,8 @@ func TestContainerUploadLifecycleGuardsOneMiBAndConcurrency(t *testing.T) {
 	_, s1 := os.Stat(filepath.Join(root, "badsum"))
 	mgr.transfers[id4].expires = time.Now().Add(-time.Second)
 	mgr.Sweep()
-	_, st4Err := mgr.Status(ContainerRequest{ID: id4})
 	_, s2 := os.Stat(filepath.Join(root, ".kabiro-upload-"+id4))
-	check(t, badErr != nil && os.IsNotExist(s1) && st4Err != nil && os.IsNotExist(s2), "badsum/sweep")
+	check(t, badErr != nil && os.IsNotExist(s1) && mgr.transfers[id4] == nil && os.IsNotExist(s2), "badsum/sweep")
 
 	// Incremental hash, fallback hash & external temp tamper detection.
 	for _, tc := range []struct {
@@ -248,7 +218,7 @@ func TestContainerUploadLifecycleGuardsOneMiBAndConcurrency(t *testing.T) {
 	for i := range big {
 		big[i] = byte((i*31 + 17) & 0xff)
 	}
-	digest, idSeq, idDL := fileSHA(big), "30000000-0000-4000-8000-000000000401", "30000000-0000-4000-8000-000000000402"
+	digest, idSeq := fileSHA(big), "30000000-0000-4000-8000-000000000401"
 	_, err = mgr.BeginUpload(ContainerRequest{ID: idSeq, Path: "/seq.bin", Bytes: int64(len(big)), SHA256: digest})
 	must(t, err)
 	_, e1 := mgr.Upload(ContainerRequest{ID: idSeq, Offset: 0, Content: make([]byte, MaxTransferChunkBytes+1)})
@@ -259,28 +229,11 @@ func TestContainerUploadLifecycleGuardsOneMiBAndConcurrency(t *testing.T) {
 	gotSeq, _ := os.ReadFile(filepath.Join(root, "seq.bin"))
 	check(t, e1 != nil && e2 != nil && cErr == nil && c.Complete && c.Version == digest && string(gotSeq) == string(big), "1MiB upload")
 
-	_, err = mgr.BeginDownload(ContainerRequest{ID: idDL, Path: "/seq.bin"})
-	must(t, err)
-	_, eOver := mgr.Download(ContainerRequest{ID: idDL, Offset: 0, Limit: MaxTransferChunkBytes + 1})
-	var dl []byte
-	for off := int64(0); ; {
-		p, e := mgr.Download(ContainerRequest{ID: idDL, Offset: off})
-		must(t, e)
-		dl = append(dl, p.Content...)
-		if p.Complete {
-			break
-		}
-		off = p.NextOffset
-	}
-	check(t, eOver != nil && string(dl) == string(big), "1MiB download")
-	must(t, mgr.Release(ContainerRequest{ID: idDL}))
-
-	// Parallel uploads, downloads & upload/release race.
-	writeRootFile(t, root, "shared.bin", []byte(strings.Repeat("parallel-download-", 8000)))
+	// Parallel uploads & upload/release race.
 	var wg sync.WaitGroup
 	errs := make(chan error, 16)
 	for i := range 3 {
-		wg.Add(2)
+		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			uid, d := fmt.Sprintf("30000000-0000-4000-8000-00000000010%d", idx), []byte(strings.Repeat(fmt.Sprintf("up-%d-", idx), 12000))
@@ -293,33 +246,12 @@ func TestContainerUploadLifecycleGuardsOneMiBAndConcurrency(t *testing.T) {
 					errs <- e
 					return
 				}
-				_, _ = mgr.Status(ContainerRequest{ID: uid})
 			}
 			if _, e := mgr.CommitUpload(ContainerRequest{ID: uid}); e != nil {
 				errs <- e
 				return
 			}
 			_ = mgr.Release(ContainerRequest{ID: uid})
-		}(i)
-		go func(idx int) {
-			defer wg.Done()
-			did := fmt.Sprintf("30000000-0000-4000-8000-00000000020%d", idx)
-			if _, e := mgr.BeginDownload(ContainerRequest{ID: did, Path: "/shared.bin"}); e != nil {
-				errs <- e
-				return
-			}
-			for off := int64(0); ; {
-				v, e := mgr.Download(ContainerRequest{ID: did, Offset: off, Limit: 8192})
-				if e != nil {
-					errs <- e
-					return
-				}
-				if v.Complete {
-					break
-				}
-				off = v.NextOffset
-			}
-			_ = mgr.Release(ContainerRequest{ID: did})
 		}(i)
 	}
 	raceID, raceData := "30000000-0000-4000-8000-000000000300", []byte(strings.Repeat("r", 32768))

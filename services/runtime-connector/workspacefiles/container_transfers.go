@@ -209,69 +209,6 @@ func (m *ContainerManager) CommitUpload(input ContainerRequest) (ContainerView, 
 	})
 }
 
-func (m *ContainerManager) BeginDownload(input ContainerRequest) (ContainerView, error) {
-	if !procutil.CommandIDPattern.MatchString(input.ID) {
-		return ContainerView{}, errors.New("invalid download identity")
-	}
-	path, err := containerPath(input.Path)
-	if err != nil {
-		return ContainerView{}, err
-	}
-	if view, found, err := m.resolveTransfer(input, false, path, nil); found || err != nil {
-		return view, err
-	}
-	file, info, err := m.open(input.Path)
-	if err != nil {
-		return ContainerView{}, err
-	}
-	version, err := computeFileVersion(file, info)
-	if err != nil || (input.Version != "" && input.Version != version) {
-		file.Close()
-		if err != nil {
-			return ContainerView{}, err
-		}
-		return ContainerView{}, errors.New("download file version changed")
-	}
-	created := false
-	view, _, err := m.resolveTransfer(input, false, path, func() (*containerTransfer, error) {
-		created = true
-		return &containerTransfer{id: input.ID, path: path, file: file, bytes: info.Size(), version: version, expected: input.Version, before: info, expires: time.Now().Add(30 * time.Minute)}, nil
-	})
-	if !created {
-		file.Close()
-	}
-	return view, err
-}
-
-func (m *ContainerManager) Download(input ContainerRequest) (ContainerView, error) {
-	return m.withTransfer(input.ID, "download is unavailable", func(tr *containerTransfer) (ContainerView, error) {
-		if tr.upload || input.Offset < 0 || input.Offset > tr.bytes {
-			return ContainerView{}, errors.New("download is unavailable")
-		}
-		limit := input.Limit
-		if limit <= 0 {
-			limit = MaxTransferChunkBytes
-		}
-		if limit > MaxTransferChunkBytes {
-			return ContainerView{}, errors.New("download chunk exceeds its bound")
-		}
-		end := min(tr.bytes, input.Offset+limit)
-		content, err := readAtUnchanged(tr.file, tr.before, input.Offset, end-input.Offset, "download file changed")
-		if err != nil {
-			return ContainerView{}, err
-		}
-		view := transferView(tr)
-		view.Offset, view.NextOffset, view.Content, view.Complete = input.Offset, end, content, end == tr.bytes
-		return view, nil
-	})
-}
-
-func (m *ContainerManager) Status(input ContainerRequest) (ContainerView, error) {
-	return m.withTransfer(input.ID, "transfer handle is unavailable; do not recreate it", func(tr *containerTransfer) (ContainerView, error) {
-		return transferView(tr), nil
-	})
-}
-
 func (m *ContainerManager) drainTransfers(match func(*containerTransfer) bool) {
 	m.mutex.Lock()
 	var victims []*containerTransfer

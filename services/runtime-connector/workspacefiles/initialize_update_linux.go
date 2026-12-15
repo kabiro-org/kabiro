@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type partialCloneUnsupportedError struct{}
@@ -250,41 +248,4 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initial
 		return err
 	}
 	return verifyHeadAs(ctx, checkout, input.Revision, uid, gid, "prepared source revision differs")
-}
-
-// UpdateCheckout performs a fast warm in-place detached update of an existing
-// checkout as development UID/GID 1000 (ZERO chown), verifies HEAD equals
-// expectedSHA, and returns the resulting stack-agnostic lockfile hash.
-func UpdateCheckout(ctx context.Context, checkout, expectedSHA, repositoryURL string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(checkout) || filepath.Clean(checkout) != checkout || !protocol.ValidCommitSHA(expectedSHA) {
-		return "", errors.New("invalid source update request")
-	}
-	if repositoryURL != "" && !sourceRepositoryURL(repositoryURL) {
-		return "", errors.New("invalid source update repository URL")
-	}
-	unlock, err := acquireSourceInitLock(ctx, filepath.Dir(checkout))
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	info, err := os.Lstat(filepath.Join(checkout, ".git"))
-	if err != nil || !info.IsDir() {
-		return "", errors.New("existing source checkout is unavailable")
-	}
-	const uid, gid = 1000, 1000
-	if err := withTemporaryOrigin(ctx, checkout, repositoryURL, "", uid, gid, func() error {
-		if err := ensureRevisionPresentAs(ctx, checkout, "", expectedSHA, uid, gid); err != nil {
-			return err
-		}
-		return checkoutRevisionAs(ctx, checkout, "", expectedSHA, uid, gid, true)
-	}); err != nil {
-		return "", err
-	}
-	if err := verifyHeadAs(ctx, checkout, expectedSHA, uid, gid, "updated source revision differs"); err != nil {
-		return "", err
-	}
-	return ComputeLockfileHash(checkout)
 }

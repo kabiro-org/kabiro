@@ -42,7 +42,6 @@ type childRuntime struct {
 	control        *control.Connection
 	managers       childManagers
 	preparation    *nativeProjectPreparation
-	reloadMu       sync.RWMutex
 	httpClient     *http.Client
 	streams        map[string]*wsStream
 	httpCancels    map[string]context.CancelFunc

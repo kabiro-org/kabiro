@@ -50,10 +50,6 @@ const (
 	ControlReconnectMin = 50 * time.Millisecond
 	ControlReconnectMax = 1 * time.Second
 
-	// RuntimeReloadTimeout bounds a warm runtime-reload operation (process stop,
-	// conditional preparation, process restart, and channel readiness).
-	RuntimeReloadTimeout = 180 * time.Second
-
 	// ParentOperationQueueLimit caps queued Parent operations so a flood cannot
 	// grow memory while a Git operation is running.
 	ParentOperationQueueLimit = 8

@@ -49,17 +49,13 @@ func writePreparationHash(path, hash string) {
 // runPreparationIfNeeded skips preparation when $HOME/.kabiro-prep-hash already
 // matches ComputePreparationHash(preparation.Command, lockfileHash). Otherwise
 // it runs preparation and persists the hash on success.
-func runPreparationIfNeeded(ctx context.Context, assignment protocol.Assignment, preparation *nativeProjectPreparation, knownLockfileHash string) (bool, error) {
+func runPreparationIfNeeded(ctx context.Context, assignment protocol.Assignment, preparation *nativeProjectPreparation) (bool, error) {
 	if preparation == nil || len(preparation.Command) == 0 {
 		return true, nil
 	}
-	lockfileHash := knownLockfileHash
-	if lockfileHash == "" {
-		var err error
-		lockfileHash, err = workspacefiles.ComputeLockfileHash(checkoutRootForAssignment(assignment))
-		if err != nil {
-			return false, err
-		}
+	lockfileHash, err := workspacefiles.ComputeLockfileHash(checkoutRootForAssignment(assignment))
+	if err != nil {
+		return false, err
 	}
 	prepHash := workspacefiles.ComputePreparationHash(preparation.Command, lockfileHash)
 	hashPath := preparationHashFile()

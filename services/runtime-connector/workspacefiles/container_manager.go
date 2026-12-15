@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,8 +22,6 @@ const (
 	maxContainerTransfer = 128 << 20
 	maxContainerChunk    = 256 << 10
 )
-
-var errDirEntriesExceeded = errors.New("directory entry limit exceeded")
 
 type ContainerRequest struct {
 	ID          string `json:"id,omitempty"`
@@ -50,11 +47,6 @@ type ContainerView struct {
 	Offset     int64  `json:"offset,omitempty"`
 	NextOffset int64  `json:"nextOffset,omitempty"`
 	Complete   bool   `json:"complete,omitempty"`
-}
-
-type ContainerListing struct {
-	Entries    []ContainerView `json:"entries"`
-	NextOffset *int64          `json:"nextOffset"`
 }
 
 type fileStatKey struct {
@@ -99,17 +91,6 @@ func statKeyFromUnix(st unix.Stat_t) fileStatKey {
 		dev: uint64(st.Dev), ino: uint64(st.Ino), size: st.Size,
 		mtimeNano: st.Mtim.Nano(), ctimeNano: st.Ctim.Nano(),
 	}
-}
-
-func readDirEntriesBounded(dir *os.File) ([]os.DirEntry, error) {
-	entries, err := dir.ReadDir(maxDirectoryEntries + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	if len(entries) > maxDirectoryEntries {
-		return nil, errDirEntriesExceeded
-	}
-	return entries, nil
 }
 
 func containerPath(value string) (string, error) {
@@ -277,48 +258,6 @@ func (m *ContainerManager) Read(input ContainerRequest) (ContainerView, error) {
 	return ContainerView{Path: input.Path, Version: version, Bytes: info.Size(), Content: content[:pageBytes], Offset: input.Offset, NextOffset: end, Complete: end == info.Size()}, nil
 }
 
-func (m *ContainerManager) List(input ContainerRequest) (ContainerListing, error) {
-	file, info, err := m.open(input.Path)
-	if err != nil {
-		return ContainerListing{}, err
-	}
-	defer file.Close()
-	if !info.IsDir() {
-		return ContainerListing{}, errors.New("container listing needs a directory")
-	}
-	entries, err := readDirEntriesBounded(file)
-	if errors.Is(err, errDirEntriesExceeded) {
-		return ContainerListing{}, errors.New("container directory listing exceeds its bound")
-	}
-	if err != nil {
-		return ContainerListing{}, err
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	if input.Offset < 0 {
-		return ContainerListing{}, errors.New("invalid listing offset")
-	}
-	limit := input.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 100 {
-		return ContainerListing{}, errors.New("container listing page is too large")
-	}
-	start := min(int64(len(entries)), input.Offset)
-	end := min(int64(len(entries)), start+limit)
-	views := make([]ContainerView, 0, end-start)
-	for _, entry := range entries[start:end] {
-		if fi, err := entry.Info(); err == nil && (fi.IsDir() || fi.Mode().IsRegular()) {
-			views = append(views, ContainerView{Path: filepath.Join(input.Path, entry.Name()), Bytes: fi.Size(), Directory: fi.IsDir()})
-		}
-	}
-	listing := ContainerListing{Entries: views}
-	if end < int64(len(entries)) {
-		listing.NextOffset = &end
-	}
-	return listing, nil
-}
-
 func (m *ContainerManager) Mutate(action string, input ContainerRequest) (ContainerView, error) {
 	path, err := containerPath(input.Path)
 	if err != nil || path == "." {
@@ -337,16 +276,6 @@ func (m *ContainerManager) Mutate(action string, input ContainerRequest) (Contai
 			err = m.root.RemoveAll(path)
 		} else {
 			err = m.root.Remove(path)
-		}
-	case "file-rename":
-		var dest string
-		if dest, err = containerPath(input.Destination); err != nil || dest == "." {
-			return ContainerView{}, errors.New("invalid container rename destination")
-		}
-		if !input.Overwrite {
-			err = m.renameExclusive(path, dest)
-		} else if err = m.verifyParentDir(dest); err == nil {
-			err = m.root.Rename(path, dest)
 		}
 	default:
 		return ContainerView{}, errors.New("unsupported container mutation")

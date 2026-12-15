@@ -1,13 +1,11 @@
 package connector
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"strings"
 
-	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
@@ -26,9 +24,6 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 	switch {
 	case message.OperationID == "":
 		response.Error = "operation identity is required"
-	case message.Action == "runtime-reload":
-		result, err := runtime.handleRuntimeReload(runtime.ctx, message)
-		encodeOperationResult(&response, result, err)
 	case strings.HasPrefix(message.Action, "process-"):
 		if mgrs.processes == nil {
 			response.Error = "process manager is unavailable"
@@ -56,79 +51,6 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 	_ = runtime.send(response)
 }
 
-type runtimeReloadPayload struct {
-	LockfileHash string             `json:"lockfileHash,omitempty"`
-	Processes    []protocol.Process `json:"processes,omitempty"`
-	Channels     []protocol.Channel `json:"channels,omitempty"`
-}
-
-func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message protocol.Message) (map[string]any, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	reloadCtx, cancel := context.WithTimeout(ctx, procutil.RuntimeReloadTimeout)
-	defer cancel()
-
-	var payload runtimeReloadPayload
-	if strings.TrimSpace(message.Data) != "" {
-		var err error
-		if payload, err = protocol.DecodeStrictJSON[runtimeReloadPayload](strings.NewReader(message.Data)); err != nil {
-			return nil, errors.New("invalid runtime-reload payload")
-		}
-	}
-	runtime.reloadMu.Lock()
-	defer runtime.reloadMu.Unlock()
-
-	updated, _, mgrs := runtime.snapshot()
-	if len(payload.Processes) > 0 {
-		updated.Processes = payload.Processes
-	}
-	if len(payload.Channels) > 0 {
-		updated.Channels = payload.Channels
-	}
-	if err := updated.Validate(); err != nil {
-		return nil, err
-	}
-
-	if mgrs.processes == nil {
-		return nil, errors.New("process manager is unavailable")
-	}
-
-	// Stop running processes and wait for them to release ports/resources.
-	mgrs.processes.StopAll()
-
-	// Run preparation ONLY when the lockfile hash differs from $HOME/.kabiro-prep-hash.
-	skipped, err := runPreparationIfNeeded(reloadCtx, updated, runtime.preparation, payload.LockfileHash)
-	if err != nil {
-		return nil, err
-	}
-	if err := reloadCtx.Err(); err != nil {
-		return nil, err
-	}
-
-	runtime.mu.Lock()
-	runtime.assignment = updated
-	runtime.mu.Unlock()
-	mgrs.processes.Reconfigure(updated)
-
-	if err := mgrs.processes.StartAll(); err != nil {
-		return nil, err
-	}
-	if err := waitForChannels(reloadCtx, updated, mgrs.processes); err != nil {
-		return nil, err
-	}
-	mgrs.processes.Supervise()
-	if _, ctrl, _ := runtime.snapshot(); ctrl != nil {
-		if err := ctrl.Write(runtime.helloMessage()); err == nil {
-			mgrs.processes.Connect(ctrl)
-		}
-	}
-	return map[string]any{
-		"reloaded":           true,
-		"preparationSkipped": skipped,
-	}, nil
-}
-
 func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any, error) {
 	assignment, _, mgrs := runtime.snapshot()
 	if mgrs.files == nil {
@@ -147,9 +69,7 @@ func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any,
 		return fileContext, nil
 	case "file-read":
 		return mgrs.files.Read(input)
-	case "file-list":
-		return mgrs.files.List(input)
-	case "file-mkdir", "file-delete", "file-rename":
+	case "file-mkdir", "file-delete":
 		return mgrs.files.Mutate(message.Action, input)
 	case "file-upload-begin":
 		return mgrs.files.BeginUpload(input)
@@ -157,15 +77,9 @@ func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any,
 		return mgrs.files.Upload(input)
 	case "file-upload-commit":
 		return mgrs.files.CommitUpload(input)
-	case "file-download-begin":
-		return mgrs.files.BeginDownload(input)
-	case "file-download-chunk":
-		return mgrs.files.Download(input)
 	case "file-release":
 		err := mgrs.files.Release(input)
 		return map[string]bool{"released": err == nil}, err
-	case "file-transfer-status":
-		return mgrs.files.Status(input)
 	default:
 		return nil, errors.New("unsupported container file operation")
 	}
