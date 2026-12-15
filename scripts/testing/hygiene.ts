@@ -24,8 +24,8 @@ const allowedBrowserIntervalFiles = new Set([
 
 const MAX_NATIVE_SQL_LINES = 17;
 const MAX_PG_TRIGGERS = 0;
-const MAX_CREATE_EFFECT = 15;
-const MAX_CREATE_CHANGE_EFFECT = 51;
+const MAX_CREATE_EFFECT = 14;
+const MAX_CREATE_CHANGE_EFFECT = 46;
 const MAX_FOR_UPDATE_LOCKS = 40;
 const MAX_FOR_SHARE_LOCKS = 10;
 const MAX_ADVISORY_LOCKS = 5;

@@ -51,30 +51,27 @@ export function FreshAuthentication(props: {
     }
   }
   createChangeEffect(
-    () => props.active !== false,
-    (active) => {
+    () => [props.active !== false, state()?.fresh ?? false, state()?.freshUntilMs ?? null] as const,
+    ([active, fresh, freshUntilMs]) => {
       if (!active) return;
       refreshDisposed = false;
       const onFocus = () => {
         if (!document.hidden) void refreshAuth();
       };
       window.addEventListener("focus", onFocus);
+      const timer =
+        fresh && freshUntilMs !== null
+          ? setTimeout(
+              () => {
+                if (!document.hidden) void refreshAuth();
+              },
+              Math.max(250, freshUntilMs - Date.now() + 250),
+            )
+          : undefined;
       return () => {
         refreshDisposed = true;
         window.removeEventListener("focus", onFocus);
-      };
-    },
-  );
-  createChangeEffect(
-    () => [props.active !== false, state()?.fresh ?? false, state()?.freshUntilMs ?? null] as const,
-    ([active, fresh, freshUntilMs]) => {
-      if (!active || !fresh || freshUntilMs === null) return;
-      const delayMs = Math.max(250, freshUntilMs - Date.now() + 250);
-      const timer = setTimeout(() => {
-        if (!document.hidden) void refreshAuth();
-      }, delayMs);
-      return () => {
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
       };
     },
   );

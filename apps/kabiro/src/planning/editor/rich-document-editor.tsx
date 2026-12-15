@@ -30,33 +30,38 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
   let attachments: AttachmentPickerHandle | undefined;
   const [block, setBlock] = createSignal<DocumentBlockState>();
   createChangeEffect(
-    () => ({ instance: editor(), value: props.value }),
-    ({ instance, value }) => {
-      instance?.value(value);
-    },
-  );
-  createChangeEffect(
-    () => ({ instance: editor(), editable: props.editable }),
-    ({ instance, editable }) => {
-      instance?.editable(editable);
-    },
-  );
-  createChangeEffect(
     () => ({
       instance: editor(),
+      value: props.value,
+      editable: props.editable,
       label: props.label,
       field: props.field,
       placeholder: props.placeholder,
       onElement: props.onElement,
       onEditor: props.onEditor,
     }),
-    ({ instance, label, field, placeholder, onElement, onEditor }) => {
+    (cur, prev) => {
+      const { instance } = cur;
       if (!instance) return;
-      instance.element.setAttribute("aria-label", label);
-      instance.element.dataset["field"] = field;
-      instance.element.dataset["placeholder"] = placeholder ?? "";
-      onElement?.(instance.element);
-      onEditor?.(instance.element, instance);
+      if (!prev || prev.instance !== instance || prev.value !== cur.value)
+        instance.value(cur.value);
+      if (!prev || prev.instance !== instance || prev.editable !== cur.editable)
+        instance.editable(cur.editable);
+      if (
+        !prev ||
+        prev.instance !== instance ||
+        prev.label !== cur.label ||
+        prev.field !== cur.field ||
+        prev.placeholder !== cur.placeholder ||
+        prev.onElement !== cur.onElement ||
+        prev.onEditor !== cur.onEditor
+      ) {
+        instance.element.setAttribute("aria-label", cur.label);
+        instance.element.dataset["field"] = cur.field;
+        instance.element.dataset["placeholder"] = cur.placeholder ?? "";
+        cur.onElement?.(instance.element);
+        cur.onEditor?.(instance.element, instance);
+      }
     },
   );
   // Read lazy JSX properties in the component owner, never for the first time

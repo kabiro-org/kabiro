@@ -1,7 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -14,14 +13,6 @@ export function SignIn(props: {
 }) {
   const [pending, setPending] = createSignal(false);
   const [emergency, setEmergency] = createSignal(false);
-  let errorElement: HTMLParagraphElement | undefined;
-  // On a phone the form sits below the brand text, so a failure can land under the fold.
-  createChangeEffect(
-    () => props.error,
-    (error) => {
-      if (error) errorElement?.scrollIntoView({ block: "nearest" });
-    },
-  );
   async function runSignIn(
     work: () => Promise<{
       data?: { url?: string | null | undefined } | null | undefined;
@@ -127,10 +118,17 @@ export function SignIn(props: {
               {pending() ? t("common.signingIn") : t("common.signIn")}
             </button>
           </div>
-          <Show when={props.error}>
-            <p class="error" role="alert" ref={errorElement}>
-              {props.error}
-            </p>
+          <Show keyed when={props.error}>
+            {(error) => (
+              <p
+                class="error"
+                role="alert"
+                // On a phone the form sits below the brand text, so a failure can land under the fold.
+                ref={(el) => el.scrollIntoView({ block: "nearest" })}
+              >
+                {error}
+              </p>
+            )}
           </Show>
           <p class="managed-access mt-4 mb-0 border-t border-line-subtle pt-4 text-xs leading-[1.6] text-ink-muted">
             {props.companySignIn

@@ -1,6 +1,5 @@
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import {
   Dialog,
   DialogBackdrop,
@@ -20,7 +19,16 @@ export function WikiSearch(props: {
   onSelect(result: KnowledgeSearchResult): void;
   onClose(): void;
 }) {
-  const [text, setText] = createSignal(untrack(() => props.query));
+  let lastDispatchedQuery = untrack(() => props.query);
+  // Only sync external resets (not echoes of our own debounced search) so active typing isn't clobbered.
+  const [text, setText] = createSignal<string>((prev) => {
+    const query = props.query;
+    if (prev === undefined || query !== lastDispatchedQuery) {
+      lastDispatchedQuery = query;
+      return query;
+    }
+    return prev;
+  });
   const [status, setStatus] = createSignal<"idle" | "searching" | "failed">("idle");
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sequence = 0;
@@ -42,17 +50,6 @@ export function WikiSearch(props: {
       },
     );
   }
-  let lastDispatchedQuery = untrack(() => props.query);
-  createChangeEffect(
-    () => props.query,
-    (query) => {
-      // Only sync external resets (not echoes of our own debounced search) so active typing isn't clobbered.
-      if (query !== lastDispatchedQuery) {
-        setText(query);
-        lastDispatchedQuery = query;
-      }
-    },
-  );
   onSettled(() => () => clearTimeout(timer));
   const results = () =>
     props.results.filter((result) => props.canDevelop || result.kind === "page");
