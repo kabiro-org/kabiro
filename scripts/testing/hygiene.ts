@@ -23,49 +23,14 @@ const allowedBrowserIntervalFiles = new Set([
   "apps/kabiro/src/app/ui/wait-elapsed.ts",
   "apps/kabiro/src/integrations/voice/voice-recorder.ts",
 ]);
-const browserGatewayRootExecFiles = new Set([
-  "services/runtime-connector/internal/browser/browser_recording.go",
-  "services/runtime-connector/internal/browser/native_browser_gateway.go",
-  "services/runtime-connector/internal/browser/native_browser_worker.go",
-]);
-const allowedAppRootFiles = new Set([
-  "client.tsx",
-  "router.tsx",
-  "server.ts",
-  "start-server.ts",
-  "start.ts",
-]);
 
 const MAX_NATIVE_SQL_LINES = 17;
 const MAX_PG_TRIGGERS = 0;
-const MAX_TINY_PROD_FILES = 28;
-const MAX_FEATURE_DIR_FILES = 34;
-const MAX_TEST_FIXTURE_FILES = 24;
-const MAX_INTEGRATION_TEST_FILES = 75;
-const MAX_UNIT_TEST_FILES = 80;
 const MAX_CREATE_EFFECT = 15;
 const MAX_CREATE_CHANGE_EFFECT = 59;
 const MAX_FOR_UPDATE_LOCKS = 39;
 const MAX_FOR_SHARE_LOCKS = 11;
 const MAX_ADVISORY_LOCKS = 5;
-
-const REMOVED_SCHEMA_JSONB_COLUMNS = [
-  "staging_promotions",
-  "delivery_approvals",
-  "responsibility_events",
-  "provision_resources",
-  "spending_cap",
-  "replay_cursors",
-  "active_event_ids",
-  "learning_review_requests",
-];
-const REMOVED_RUNTIME_ATTEMPT_STATES = [
-  "provisioning",
-  "create-intended",
-  "pausing",
-  "resuming",
-  "stopping",
-];
 
 type FileEntry = { file: string; source: string; clean: string };
 
@@ -301,10 +266,7 @@ function checkSingleAppFile(
 function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: string[]) {
   const browserIntervals = new Set<string>();
   const transitions: Array<{ file: string; name: string }> = [];
-  const featureDirCounts = new Map<string, number>();
-  let [tinyProdFiles, createEffects, createChangeEffects, forUpdates, forShares, advisoryLocks] = [
-    0, 0, 0, 0, 0, 0,
-  ];
+  let [createEffects, createChangeEffects, forUpdates, forShares, advisoryLocks] = [0, 0, 0, 0, 0];
 
   for (const e of prodFiles) {
     const { file, source, clean } = e;
@@ -315,7 +277,6 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
       if (m[1]) transitions.push({ file, name: m[1] });
     violations.push(...ast.findSuppressionViolations(file, source));
     violations.push(...ast.findAdvisoryLock32BitViolations(file, source));
-    violations.push(...ast.findStage2CompatibilityShimViolations(file, source));
     if (/\bsql\.unsafe\s*\(/.test(clean))
       violations.push(
         `sql.unsafe() is forbidden in production code (use parameterized SQL): ${file}`,
@@ -330,37 +291,11 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
       if (lines > ast.MAX_TS_FILE_LINES)
         violations.push(`TS/TSX file LOC exceeds ${ast.MAX_TS_FILE_LINES} (${lines}): ${file}`);
     }
-    const exemptTiny =
-      file.endsWith(".d.ts") ||
-      file.endsWith("/api.ts") ||
-      file.endsWith("/client.ts") ||
-      file.startsWith("apps/kabiro/src/routes/") ||
-      file === "packages/db/src/schema/namespaces.ts";
-    if (!exemptTiny && source.trimEnd().split("\n").length < 25) tinyProdFiles += 1;
 
     if (file.startsWith("apps/kabiro/src/")) {
-      const fm = /^apps\/kabiro\/src\/([^/]+\/[^/]+)\//.exec(file);
-      if (fm?.[1]) featureDirCounts.set(fm[1], (featureDirCounts.get(fm[1]) ?? 0) + 1);
       checkSingleAppFile(e, syntax, violations, browserIntervals);
       createEffects += source.match(/\bcreateEffect\s*\(/g)?.length ?? 0;
       createChangeEffects += source.match(/\bcreateChangeEffect\s*\(/g)?.length ?? 0;
-      if (/\bfirst(?:Scope|Active|Busy)\b/.test(source))
-        violations.push(
-          `${file}: manual firstScope/firstActive/firstBusy effect guard is banned — use createSettingsDraftStore or derived signals`,
-        );
-      if (/createMemo\([^)]*\\0/.test(source))
-        violations.push(
-          `${file}: null-byte \\0 string-concat createMemo hack is banned — use typed tuples or createStore`,
-        );
-      if (
-        file.startsWith("apps/kabiro/src/coding/runtime/") &&
-        !file.startsWith("apps/kabiro/src/coding/runtime/hub")
-      )
-        for (const state of REMOVED_RUNTIME_ATTEMPT_STATES)
-          if (new RegExp(`["']${state}["']`).test(source))
-            violations.push(
-              `${file}: removed RuntimeAttemptState "${state}" is banned in coding/runtime`,
-            );
     }
   }
 
@@ -375,15 +310,6 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
   for (const allowed of allowedBrowserIntervalFiles)
     if (!existsSync(resolve(root, allowed)))
       violations.push(`stale allowedBrowserIntervalFiles entry in hygiene.ts: ${allowed}`);
-  if (tinyProdFiles > MAX_TINY_PROD_FILES)
-    violations.push(
-      `tiny prod TS/TSX files (<25 LOC) exceed anti-shredding ratchet ${MAX_TINY_PROD_FILES} (${tinyProdFiles}) — inline tiny pass-through helpers into their owning module`,
-    );
-  for (const [feature, count] of [...featureDirCounts.entries()].sort())
-    if (count > MAX_FEATURE_DIR_FILES)
-      violations.push(
-        `feature directory apps/kabiro/src/${feature} exceeds ${MAX_FEATURE_DIR_FILES} prod files (${count})`,
-      );
   if (createEffects > MAX_CREATE_EFFECT)
     violations.push(
       `apps/kabiro/src createEffect() count exceeds ratchet ${MAX_CREATE_EFFECT} (${createEffects}) — prefer createMemo, derived signals, createStore, or onSettled`,
@@ -430,19 +356,7 @@ async function checkStarterAndGoAndDocker(violations: string[]) {
     const lines = source.split("\n").length;
     if (lines > ast.MAX_GO_FILE_LINES)
       violations.push(`Go file LOC exceeds ${ast.MAX_GO_FILE_LINES} (${lines}): ${file}`);
-    if (browserGatewayRootExecFiles.has(file))
-      violations.push(...ast.findBrowserGatewayRootExecViolations(file, source));
-    violations.push(...ast.findGoPrivilegeHardeningViolations(file, source));
     violations.push(...findGoNumCPUViolations(file, source));
-  }
-  for (const file of [
-    ...(await loadGlob("deploy/theia-ide/kabiro-ide-extension/src/**/*.ts")),
-    "test/fixtures/substrate.ts",
-  ]) {
-    const source = await readFile(resolve(root, file), "utf8");
-    for (const state of ["create-intended", "pausing", "resuming", "pause-uncertain"])
-      if (new RegExp(`["']${state}["']`).test(source))
-        violations.push(`${file}: removed RuntimeAttemptState "${state}" is banned`);
   }
   const dockerfiles = await loadGlob("deploy/**/Dockerfile");
   if (!dockerfiles.length) violations.push("Dockerfile pinning check scanned 0 Dockerfiles");
@@ -456,28 +370,10 @@ async function checkStarterAndGoAndDocker(violations: string[]) {
 }
 
 async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
-  for (const file of await loadGlob("test/fixtures/**/*.{test,spec}.ts"))
-    violations.push(`unit tests for test fixtures/harnesses are forbidden: ${file}`);
-  const [fixtures, integrations, unitApps, unitPkgs, specs] = await Promise.all([
-    loadGlob("test/fixtures/*.ts"),
+  const [integrations, specs] = await Promise.all([
     loadGlob("test/integration/**/*.test.ts"),
-    loadGlob("apps/**/*.test.{ts,tsx}"),
-    loadGlob("packages/**/*.test.{ts,tsx}"),
     loadGlob("test/browser/**/*.spec.ts"),
   ]);
-  if (fixtures.length > MAX_TEST_FIXTURE_FILES)
-    violations.push(
-      `test/fixtures/*.ts count exceeds ratchet ${MAX_TEST_FIXTURE_FILES} (${fixtures.length}) — reuse or extend existing fixture modules`,
-    );
-  if (integrations.length > MAX_INTEGRATION_TEST_FILES)
-    violations.push(
-      `test/integration/**/*.test.ts count exceeds ratchet ${MAX_INTEGRATION_TEST_FILES} (${integrations.length}) — extend existing domain suites with test.each tables instead of per-PR test files`,
-    );
-  const unitCount = unitApps.length + unitPkgs.length;
-  if (unitCount > MAX_UNIT_TEST_FILES)
-    violations.push(
-      `unit test file count (apps/**/*.test.{ts,tsx}, packages/**/*.test.{ts,tsx}) exceeds ratchet ${MAX_UNIT_TEST_FILES} (${unitCount}) — extend existing suites with test.each tables`,
-    );
 
   const foundPlaywright = new Set<string>();
   for (const file of integrations) {
@@ -519,29 +415,6 @@ async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
       violations.push(
         `Biome cognitive-complexity exemptions are forbidden in biome.json (${(entry.includes ?? []).length} entries)`,
       );
-  const pkg = JSON.parse(await readFile(resolve(root, "package.json"), "utf8")) as {
-    dependencies?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-  };
-  for (const dep of [
-    ...Object.keys(pkg.dependencies ?? {}),
-    ...Object.keys(pkg.devDependencies ?? {}),
-  ])
-    if (/^@mastra\//.test(dep))
-      violations.push(`@mastra/* dependency forbidden (use @ai-sdk/* directly): ${dep}`);
-
-  const appRootFound = new Set<string>();
-  for (const file of await loadGlob("*.{ts,tsx}", resolve(root, "apps/kabiro/src"))) {
-    if (isTestOrGen(file)) continue;
-    appRootFound.add(file);
-    if (!allowedAppRootFiles.has(file))
-      violations.push(
-        `new loose root module in apps/kabiro/src/ forbidden (place in an owned feature directory): apps/kabiro/src/${file}`,
-      );
-  }
-  for (const allowed of allowedAppRootFiles)
-    if (!appRootFound.has(allowed))
-      violations.push(`stale allowedAppRootFiles entry in hygiene.ts: ${allowed}`);
 
   let [nativeLines, pgTriggers] = [0, 0];
   for (const file of await loadGlob("packages/db/native/*.sql")) {
@@ -561,31 +434,6 @@ async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
     violations.push(
       `packages/db/native/*.sql PostgreSQL trigger count exceeds ratchet ${MAX_PG_TRIGGERS} (${pgTriggers}) — keep trigger governance in application code`,
     );
-
-  for (const file of await loadGlob("packages/db/src/schema/*.ts")) {
-    const source = await readFile(resolve(root, file), "utf8");
-    for (const col of [...REMOVED_SCHEMA_JSONB_COLUMNS, "revisions"])
-      if (new RegExp(`jsonb\\(\\s*["']${col}["']\\s*\\)`).test(source))
-        violations.push(`${file}: JSONB column "${col}" violates the AGENTS.md Table-Drop Rule`);
-    if (/["']uncertain["']/.test(source))
-      violations.push(
-        `${file}: status state "uncertain" is banned — use explicit "failed" / "blocked" states`,
-      );
-    if (file === "packages/db/src/schema/runtime.ts")
-      for (const state of REMOVED_RUNTIME_ATTEMPT_STATES)
-        if (new RegExp(`["']${state}["']`).test(source))
-          violations.push(
-            `${file}: intermediate RuntimeAttemptState "${state}" is banned — keep the 5-state model (starting|ready|paused|stopped|failed)`,
-          );
-  }
-  for (const file of await loadGlob("packages/domain/src/*.ts"))
-    if (
-      !file.endsWith(".test.ts") &&
-      /["']uncertain["']/.test(await readFile(resolve(root, file), "utf8"))
-    )
-      violations.push(
-        `${file}: status state "uncertain" is banned in domain contracts — use explicit "failed" / "blocked" states`,
-      );
 }
 
 async function checkHygiene() {

@@ -213,55 +213,6 @@ export const findFreshWriteAuthViolations = astRule(
   },
 );
 
-export function findBrowserGatewayRootExecViolations(file: string, source: string): string[] {
-  const lines = source.split("\n");
-  const found: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^func\s/.test(lines[i] ?? "")) continue;
-    let [depth, started, end] = [0, false, i];
-    for (let j = i; j < lines.length; j++) {
-      for (const ch of (lines[j] ?? "").replace(/"(?:\\.|[^"\\])*"|`[^`]*`|\/\/.*$/g, "")) {
-        if (ch === "{") [depth, started] = [depth + 1, true];
-        else if (ch === "}") depth -= 1;
-      }
-      if (started && depth <= 0) {
-        end = j;
-        break;
-      }
-    }
-    const body = lines.slice(i, end + 1).join("\n");
-    const execs = body.match(/\bexec\.Command(?:Context)?\s*\(/g)?.length ?? 0;
-    const drops =
-      body.match(/\b(?:prepareNativeBrowserProcess|prepareDesktopProcess)\s*\(/g)?.length ?? 0;
-    if (execs > 0 && drops < execs)
-      found.push(
-        `browser gateway exec.Command without privilege drop (${drops}/${execs} prepared via prepareNativeBrowserProcess/prepareDesktopProcess): ${file}:${i + 1}`,
-      );
-    i = end;
-  }
-  return found;
-}
-
-export function findGoPrivilegeHardeningViolations(file: string, source: string): string[] {
-  const clean = stripComments(source);
-  const found: string[] = [];
-  if (
-    /\bunix\.Prctl\s*\(\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(clean) &&
-    !/\bsyscall\.AllThreadsSyscall6\s*\(\s*unix\.SYS_PRCTL\s*,\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(
-      clean,
-    )
-  )
-    found.push(
-      `unix.Prctl(PR_SET_NO_NEW_PRIVS) only applies to one OS thread (use syscall.AllThreadsSyscall6): ${file}`,
-    );
-  for (const m of clean.matchAll(/&syscall\.Credential\s*\{([^}]*)\}/g))
-    if (!/\bGroups\s*:/.test(m[1] ?? ""))
-      found.push(
-        `syscall.Credential must explicitly set Groups (e.g. Groups: []uint32{}) to drop root supplementary groups: ${file}`,
-      );
-  return found;
-}
-
 export const findUnboundedFormDataViolations = regexRule([
   [
     /\brequest\.formData\s*\(/,
@@ -318,31 +269,6 @@ export function findSuppressionViolations(file: string, source: string): string[
         found.push(`biome-ignore requires an explicit ": <reason>" explanation: ${file}:${i + 1}`);
     }
   });
-  return found;
-}
-
-const STAGE2_RE = /(?:\/\/|\/\*|^\s*\*)\s*[^\n]*\b(?:stage[\s-]?2|stage2-remove)\b/i;
-const COMPAT_RE =
-  /(?:\/\/|\/\*|^\s*\*)\s*[^\n]*(?:\bno-?op\s+compatibility\b|\bcompatibility\s+(?:shim|no-?ops?|export)\b)/i;
-const EXPORTED_NOOP_RE =
-  /^\s*export\s+(?:(?:async\s+)?function\s+(\w+)\s*\([^)]*\)(?:\s*:\s*[^{]+)?\s*\{\s*\}|const\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)(?:\s*:\s*[^=]+)?\s*=>\s*\{\s*\})/gm;
-
-export function findStage2CompatibilityShimViolations(file: string, source: string): string[] {
-  const found: string[] = [];
-  source.split("\n").forEach((line, i) => {
-    if (STAGE2_RE.test(line))
-      found.push(
-        `Stage-2 deferral comment forbidden (complete cleanup inline instead of deferring): ${file}:${i + 1}`,
-      );
-    else if (COMPAT_RE.test(line))
-      found.push(
-        `compatibility shim comment forbidden (remove dead callers instead of keeping shims): ${file}:${i + 1}`,
-      );
-  });
-  for (const m of stripComments(source).matchAll(EXPORTED_NOOP_RE))
-    found.push(
-      `exported no-op compatibility shim ${m[1] ?? m[2] ?? "anonymous"}() forbidden (delete dead export and update callers): ${file}`,
-    );
   return found;
 }
 

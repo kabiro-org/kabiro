@@ -1,7 +1,7 @@
 import type { SessionLogOutput } from "@opencode/client";
 import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction } from "#db/client";
+import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { usageOperation } from "#db/schema";
 import { type UsageCounters, unknownCounters, usageCounters, usagePurpose } from "#domain/usage";

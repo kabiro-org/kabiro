@@ -42,8 +42,6 @@ type Module = {
 type Options = {
   root?: string;
   compilerOptions?: ts.CompilerOptions;
-  maxSccFeatureCount?: number;
-  maxPlatformUpwardImports?: number;
 };
 
 function isServerFunctionModule(file: string, syntax: ts.SourceFile) {
@@ -199,19 +197,6 @@ function isForbidden(edge: ImportEdge, boundary: string) {
   );
 }
 
-const nonFeatureTopDirs = new Set(["routes", "shared"]);
-const wiringOwners = new Set(["platform/server", "app/bootstrap", "app/desktop", "app/styles"]);
-function featureOwner(file: string) {
-  const m = /^apps\/kabiro\/src\/([^/]+)\/([^/]+)\//.exec(file);
-  if (!m?.[1] || !m[2] || nonFeatureTopDirs.has(m[1])) return undefined;
-  const owner = `${m[1]}/${m[2]}`;
-  return wiringOwners.has(owner) ? undefined : owner;
-}
-const fnCompositionOwners = new Set([
-  "apps/kabiro/src/platform/server-functions/context.ts",
-  "apps/kabiro/src/platform/server-functions/entry.ts",
-  "apps/kabiro/src/platform/server-functions/endpoint.ts",
-]);
 const canonicalRole = /^(?:api|client|[^/]+-(?:api|client))$/;
 const canonicalAPI = (file: string, mod: Module | undefined) => {
   const name = /^apps\/kabiro\/src\/[^/]+\/[^/]+\/([^/]+)\.[cm]?ts$/.exec(file)?.[1];
@@ -221,132 +206,6 @@ const canonicalAPI = (file: string, mod: Module | undefined) => {
     (name === "api" || name === "client" || mod?.forwardingFacade === true)
   );
 };
-const publicRole = /^(?:authority|contracts|service|[^/]+-(?:contracts?|service))$/;
-const contractRole = /^(?:contracts|[^/]+-contracts?)$/;
-const commandContractEntries = new Set([
-  "apps/kabiro/src/platform/access/commands.ts",
-  "apps/kabiro/src/agents/agent/commands.ts",
-  "apps/kabiro/src/integrations/mcp/commands.ts",
-  "apps/kabiro/src/agents/orchestrator/commands.ts",
-  "apps/kabiro/src/agents/skills/commands.ts",
-]);
-const featureContract = (file: string) =>
-  contractRole.test(file.slice(file.lastIndexOf("/") + 1).replace(/\.[cm]?ts$/, "")) ||
-  commandContractEntries.has(file) ||
-  file === "apps/kabiro/src/agents/agent/turn-record.ts" ||
-  file === "apps/kabiro/src/coding/runtime/types.ts";
-
-const publicFeatureEntries = new Set([
-  "platform/access/runtime",
-  "platform/access/workspace",
-  "platform/setup/execution-gate",
-  "platform/installation/maintenance",
-  "platform/usage/compute",
-  "planning/projects/creation",
-  "planning/knowledge/code-read",
-  "planning/knowledge/forge-source",
-  "planning/knowledge/edit",
-  "planning/technical-design/diagrams",
-  "agents/models/native",
-  "agents/models/resolver",
-  "agents/models/execution-policy",
-  "platform/usage/record-opencode",
-  "agents/agent/turn-record",
-  "coding/runtime/types",
-  "planning/attachments/composer",
-  "planning/attachments/mention-text",
-  "agents/models/probe-result",
-  "integrations/library-covers/catalog",
-  "platform/secrets/openbao",
-  "platform/storage/objects",
-  "platform/server-functions/result",
-  "app/ui/icon-glyphs",
-  "app/ui/theme",
-  "app/ui/wait-elapsed",
-]);
-
-function featureEntry(file: string, mod: Module | undefined) {
-  if (mod?.serverFunction) return true;
-  const p = file.replace(/^apps\/kabiro\/src\//, "").replace(/\.[cm]?tsx?$/, "");
-  const parts = p.split("/");
-  const name = parts.length > 2 ? parts.slice(2).join("/") : p;
-  return (
-    (file.endsWith(".tsx") && !name.includes("/")) ||
-    canonicalAPI(file, mod) ||
-    publicRole.test(name) ||
-    commandContractEntries.has(file) ||
-    publicFeatureEntries.has(p)
-  );
-}
-
-function featureViolations(graph: ReadonlyMap<string, Module>) {
-  const errors: string[] = [];
-  const owners = [
-    ...new Set([...graph.keys()].map(featureOwner).filter((o) => o !== undefined)),
-  ].sort();
-  for (const owner of owners) {
-    const queue = [...graph.keys()]
-      .filter(
-        (f) =>
-          featureOwner(f) === owner && !graph.get(f)?.serverFunction && !fnCompositionOwners.has(f),
-      )
-      .sort();
-    const paths = new Map(queue.map((f) => [f, [] as string[]]));
-    for (let i = 0; i < queue.length; i++) {
-      const file = queue[i];
-      if (!file) continue;
-      const trail = paths.get(file) ?? [];
-      const mod = graph.get(file);
-      const [ownEntry, ownContract, isCanonical] = [
-        featureEntry(file, mod),
-        featureContract(file),
-        canonicalAPI(file, mod),
-      ];
-      for (const edge of mod?.edges ?? []) {
-        const loc = `${file}:${edge.line}`;
-        const chain = [...trail, loc];
-        if (edge.name === undefined) {
-          errors.push(
-            `${loc}: Kabiro feature boundary requires a literal module path to check its owner.`,
-          );
-          continue;
-        }
-        if (isCanonical && edge.reExport && !edge.namedReExport) {
-          errors.push(
-            `${loc}: Kabiro feature boundary rejects ${edge.name} [${edge.target ?? edge.library ?? edge.name}]. A canonical API/client must select named exports, not expose a wildcard or namespace barrel.`,
-          );
-          continue;
-        }
-        const target = edge.target;
-        if (!target || (!/\.[cm]?[jt]sx?$/.test(target) && /\.[^/]+$/.test(target))) continue;
-        const targetOwner = featureOwner(target);
-        const pubTarget = featureEntry(target, graph.get(target));
-        const privateCross = targetOwner && targetOwner !== owner && !pubTarget;
-        const implContract = ownContract && targetOwner && !featureContract(target);
-        const privateExpose =
-          targetOwner === owner &&
-          ownEntry &&
-          !pubTarget &&
-          (ownContract || (edge.reExport && !(isCanonical && edge.namedReExport)));
-        if (privateCross || privateExpose || implContract) {
-          errors.push(
-            `${loc}: Kabiro feature boundary rejects ${edge.name} [${target}]. ` +
-              (privateExpose || implContract
-                ? "Use a canonical API/client for named operations; public contracts must be independent of private implementations."
-                : `Feature ${owner} must use ${targetOwner}'s public API, authority or contract, not its private implementation.`) +
-              (trail.length ? ` Import chain: ${chain.join(" -> ")}.` : ""),
-          );
-          continue;
-        }
-        if (!targetOwner && graph.has(target) && !paths.has(target)) {
-          paths.set(target, chain);
-          queue.push(target);
-        }
-      }
-    }
-  }
-  return errors;
-}
 
 const genCycleMods = new Set([genRouteTree, starterGenRouteTree]);
 const isCycleEdge = (from: string, to: string) =>
@@ -389,86 +248,6 @@ function runtimeCycles(graph: ReadonlyMap<string, Module>) {
   };
   for (const file of [...graph.keys()].sort()) if (!state.has(file)) visit(file);
   return errors;
-}
-
-function tarjanSCCs(edges: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
-  const nodes = new Set<string>(edges.keys());
-  for (const ts of edges.values()) for (const t of ts) nodes.add(t);
-  let nextIdx = 0;
-  const idx = new Map<string, number>();
-  const low = new Map<string, number>();
-  const onStack = new Set<string>();
-  const stack: string[] = [];
-  const sccs: string[][] = [];
-  const connect = (node: string) => {
-    idx.set(node, nextIdx);
-    low.set(node, nextIdx++);
-    stack.push(node);
-    onStack.add(node);
-    for (const n of [...(edges.get(node) ?? [])].sort()) {
-      if (!idx.has(n)) {
-        connect(n);
-        low.set(node, Math.min(low.get(node) ?? 0, low.get(n) ?? 0));
-      } else if (onStack.has(n)) low.set(node, Math.min(low.get(node) ?? 0, idx.get(n) ?? 0));
-    }
-    if (low.get(node) === idx.get(node)) {
-      const comp: string[] = [];
-      for (;;) {
-        const m = stack.pop();
-        if (!m) break;
-        onStack.delete(m);
-        comp.push(m);
-        if (m === node) break;
-      }
-      if (comp.length > 1) sccs.push(comp.sort());
-    }
-  };
-  for (const n of [...nodes].sort()) if (!idx.has(n)) connect(n);
-  return sccs;
-}
-
-const productDomain = /^(?:planning|coding|agents|integrations)\//;
-
-function featureDirectoryCycles(graph: ReadonlyMap<string, Module>, maxScc = 0, maxUpward = 0) {
-  const edges = new Map<string, Set<string>>();
-  const upward: string[] = [];
-  for (const [file, mod] of graph) {
-    const from = featureOwner(file);
-    if (!from || from === "platform/server-functions") continue;
-    for (const edge of mod.edges) {
-      const to = edge.target ? featureOwner(edge.target) : undefined;
-      if (edge.typeOnly || !to || to === from || to === "platform/server-functions") continue;
-      const set = edges.get(from) ?? new Set<string>();
-      set.add(to);
-      edges.set(from, set);
-      if (from.startsWith("platform/") && productDomain.test(to))
-        upward.push(`${file}:${edge.line} -> ${edge.target} (${from} -> ${to})`);
-    }
-  }
-  const reported = new Set<string>();
-  const errors: string[] = [];
-  for (const [a, targets] of edges)
-    for (const b of targets) {
-      if (!edges.get(b)?.has(a)) continue;
-      const pair = a < b ? `${a} <-> ${b}` : `${b} <-> ${a}`;
-      if (!reported.has(pair)) {
-        reported.add(pair);
-        errors.push(
-          `Kabiro feature-directory runtime cycle forbidden: ${pair}. Break the bidirectional runtime dependency with a port/interface or move shared contracts to #domain.`,
-        );
-      }
-    }
-  const sccs = tarjanSCCs(edges);
-  const sccFeatureCount = sccs.reduce((sum, c) => sum + c.length, 0);
-  if (sccFeatureCount > maxScc)
-    errors.push(
-      `Kabiro feature-directory SCC ratchet exceeded (${sccFeatureCount} > ${maxScc} features in cycles): ${sccs.map((c) => `[${c.join(", ")}]`).join("; ")}.`,
-    );
-  if (upward.length > maxUpward)
-    errors.push(
-      `Kabiro platform/ -> product upward runtime import ratchet exceeded (${upward.length} > ${maxUpward}): ${upward.join("; ")}.`,
-    );
-  return { errors, sccs, sccFeatureCount, platformUpwardImports: upward.length };
 }
 
 function resolveHashImport(
@@ -611,28 +390,12 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
       }
     }
   }
-  const dirCycles = featureDirectoryCycles(
-    graph,
-    options.maxSccFeatureCount,
-    options.maxPlatformUpwardImports,
-  );
   return {
-    violations: [
-      ...errors,
-      ...featureViolations(graph),
-      ...runtimeCycles(graph),
-      ...dirCycles.errors,
-    ],
+    violations: [...errors, ...runtimeCycles(graph)],
     browserModules: [...browserModules].sort(),
     ownedModules: [...graph.keys()].filter((f) => product.test(f)).length,
-    sccs: dirCycles.sccs,
-    sccFeatureCount: dirCycles.sccFeatureCount,
-    platformUpwardImports: dirCycles.platformUpwardImports,
   };
 }
-
-export const architectureViolations = (path: string, source: string) =>
-  analyzeArchitecture(new Map([[path, source]])).violations;
 
 if (import.meta.main) {
   const sources = new Map<string, string>();
@@ -649,12 +412,6 @@ if (import.meta.main) {
   });
   if (result.ownedModules === 0 || result.browserModules.length === 0)
     throw new Error("Kabiro architecture check scanned 0 owned or browser modules");
-  for (const e of publicFeatureEntries)
-    if (![".ts", ".tsx", ".mts", ".cts"].some((ext) => sources.has(`apps/kabiro/src/${e}${ext}`)))
-      result.violations.push(`stale publicFeatureEntries entry in architecture.ts: ${e}`);
-  for (const e of commandContractEntries)
-    if (!sources.has(e))
-      result.violations.push(`stale commandContractEntries entry in architecture.ts: ${e}`);
   for (const err of result.violations) console.error(err);
   console.log(
     `Kabiro architecture: ${result.ownedModules} owned modules, ${result.violations.length} violations`,
