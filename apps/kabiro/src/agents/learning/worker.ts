@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, eq, gt, inArray, isNull, lt, sql as typedSQL } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -15,6 +14,7 @@ import {
   LearningResultRejected,
   learningBatchDue,
   learningBatchSize,
+  learningCase,
   learningRepoAuditRubric,
   learningRubric,
   validateLearningResult,
@@ -49,9 +49,7 @@ import {
   notifyLearningInvalidation,
   pendingReviewRequests,
   type ReviewRequest,
-  readLearningCaseSnapshot,
   serializeLearningProject,
-  storeLearningReviewInput,
 } from "./support";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -70,41 +68,26 @@ type AdmittedReview = {
   cases: LearningCase[];
 };
 
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const decodeMissing = (
-  rows: readonly { id: string; snapshot: unknown }[],
-  decoded: Map<string, LearningCase>,
-) =>
-  Promise.all(rows.map(async (r) => decoded.set(r.id, await readLearningCaseSnapshot(r.snapshot))));
-
 async function selectPendingBatch(
   db: WorkerDrizzle,
   projectId: string,
-  decoded: Map<string, LearningCase>,
   request: ReviewRequest | undefined,
-  lock: boolean,
 ) {
-  const q = db
+  const rows = await db
     .select({ id: caseTable.id, snapshot: caseTable.snapshot, reviewerId: caseTable.reviewerId })
     .from(caseTable)
     .where(eligiblePendingCasePredicate(projectId))
     .orderBy(caseTable.settledAt, caseTable.id)
-    .limit(request?.cases ?? learningBatchSize);
-  const rows = lock ? await q.for("update") : await q;
-  if (!rows.length) return { status: "empty" as const };
-  const missing = rows.filter((r) => !decoded.has(r.id));
-  if (missing.length) {
-    if (lock) return { status: "needs-decode" as const, missing };
-    await decodeMissing(missing, decoded);
-  }
-  const cases = rows.flatMap((r) => {
-    const item = decoded.get(r.id);
-    return item ? [{ ...item, evidence: [...item.evidence] }] : [];
+    .limit(request?.cases ?? learningBatchSize)
+    .for("update");
+  if (!rows.length) return null;
+  const cases = rows.map((r) => {
+    const item = learningCase.parse(r.snapshot);
+    return { ...item, evidence: [...item.evidence] };
   });
-  if (request ? !cases.length : !learningBatchDue(cases)) return { status: "empty" as const };
+  if (request ? !cases.length : !learningBatchDue(cases)) return null;
   while (cases.length > 1 && Buffer.byteLength(JSON.stringify(cases)) > 128 * 1024) cases.pop();
   return {
-    status: "ready" as const,
     cases,
     candidates: request ? [request.actorId] : [...new Set(rows.map((r) => r.reviewerId))],
   };
@@ -159,23 +142,50 @@ async function admitAuthorityIn(
 
 async function insertReviewIn(
   db: WorkerDrizzle,
-  params: Omit<AdmittedReview, "id" | "token">,
-): Promise<AdmittedReview> {
-  const [id, token] = [crypto.randomUUID(), crypto.randomUUID()];
-  await db.insert(learningReview).values({
-    id,
-    projectId: params.projectId,
-    kind: params.kind,
-    commitSha: params.commitSha,
-    reviewerId: params.actorId,
-    rubric: params.kind === "repo-audit" ? learningRepoAuditRubric : learningRubric,
-    modelId: params.modelId,
-    modelConnection: params.reference,
-    state: "running",
-    input: params.input,
-    ownerToken: token,
-    ownerExpiresAt: typedSQL`now()+interval '2 minutes'`,
-  });
+  params: Omit<AdmittedReview, "id" | "token"> & { requestId?: string | undefined },
+): Promise<AdmittedReview | null> {
+  const token = crypto.randomUUID();
+  let id: string;
+  if (params.requestId) {
+    const [claimed] = await db
+      .update(learningReview)
+      .set({
+        commitSha: params.commitSha,
+        reviewerId: params.actorId,
+        rubric: params.kind === "repo-audit" ? learningRepoAuditRubric : learningRubric,
+        modelId: params.modelId,
+        modelConnection: params.reference,
+        state: "running",
+        input: params.input,
+        ownerToken: token,
+        ownerExpiresAt: typedSQL`now()+interval '2 minutes'`,
+      })
+      .where(and(eq(learningReview.id, params.requestId), eq(learningReview.state, "requested")))
+      .returning({ id: learningReview.id });
+    if (!claimed) return null;
+    id = claimed.id;
+  } else {
+    id = crypto.randomUUID();
+    const [inserted] = await db
+      .insert(learningReview)
+      .values({
+        id,
+        projectId: params.projectId,
+        kind: params.kind,
+        commitSha: params.commitSha,
+        reviewerId: params.actorId,
+        rubric: params.kind === "repo-audit" ? learningRepoAuditRubric : learningRubric,
+        modelId: params.modelId,
+        modelConnection: params.reference,
+        state: "running",
+        input: params.input,
+        ownerToken: token,
+        ownerExpiresAt: typedSQL`now()+interval '2 minutes'`,
+      })
+      .onConflictDoNothing()
+      .returning({ id: learningReview.id });
+    if (!inserted) return null;
+  }
   if (params.cases.length > 0)
     await db
       .update(caseTable)
@@ -250,59 +260,38 @@ export function createLearningWorker(database: Database, input: LearningWorkerIn
     preferred: readonly string[],
   ) => admitAuthorityIn(database, sql, db, projectId, preferred, models, connections);
 
-  async function admitWorkBatch(projectId: string, commitSha: string, request?: ReviewRequest) {
-    const decoded = new Map<string, LearningCase>();
-    const initial = await selectPendingBatch(database.db, projectId, decoded, request, false);
-    if (initial.status !== "ready") return null;
-    let preview = initial;
-    let prepared = {
-      digest: hash(initial.cases),
-      stored: await storeLearningReviewInput(initial.cases),
-    };
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const outcome = await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const auth = await admitAuth(sql, db, projectId, preview.candidates);
-        if (!auth) return null;
-        const locked = await selectPendingBatch(db, projectId, decoded, request, true);
-        if (locked.status === "empty") return null;
-        if (locked.status === "needs-decode") return { retry: { decode: locked.missing } } as const;
-        const digest = hash(locked.cases);
-        if (prepared.digest !== digest) return { retry: { preview: locked, digest } } as const;
-        return insertReviewIn(db, {
-          kind: "work",
-          projectId,
-          commitSha,
-          ...auth,
-          input: prepared.stored,
-          cases: locked.cases,
-        });
-      });
-      if (!outcome || !("retry" in outcome)) return outcome;
-      if ("decode" in outcome.retry) {
-        await decodeMissing(outcome.retry.decode, decoded);
-        continue;
-      }
-      preview = outcome.retry.preview;
-      if (prepared.digest !== outcome.retry.digest)
-        prepared = {
-          digest: outcome.retry.digest,
-          stored: await storeLearningReviewInput(preview.cases),
-        };
-    }
-    return null;
-  }
-
   const admit = (projectId: string, kind: LearningKind, request?: ReviewRequest) =>
     serializeLearningProject(projectId, async () => {
       const commitSha = await resolveCommit(projectId);
       if (!commitSha) return null;
-      if (kind === "work") return admitWorkBatch(projectId, commitSha, request);
       return database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
+        if (kind === "work") {
+          const batch = await selectPendingBatch(db, projectId, request);
+          if (!batch) return null;
+          const auth = await admitAuth(sql, db, projectId, batch.candidates);
+          if (!auth) return null;
+          return insertReviewIn(db, {
+            kind: "work",
+            projectId,
+            commitSha,
+            ...auth,
+            input: batch.cases,
+            cases: batch.cases,
+            requestId: request?.id,
+          });
+        }
         const auth = await admitAuth(sql, db, projectId, request?.actorId ? [request.actorId] : []);
         return auth
-          ? insertReviewIn(db, { kind, projectId, commitSha, ...auth, input: [], cases: [] })
+          ? insertReviewIn(db, {
+              kind,
+              projectId,
+              commitSha,
+              ...auth,
+              input: [],
+              cases: [],
+              requestId: request?.id,
+            })
           : null;
       });
     });

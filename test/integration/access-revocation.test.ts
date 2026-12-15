@@ -134,7 +134,6 @@ test(
           changePassword: async () => {},
           view: unused,
           save: unused,
-          activate: unused,
         },
         revokeMember: async () => {},
         revokeAccount: async () => {},

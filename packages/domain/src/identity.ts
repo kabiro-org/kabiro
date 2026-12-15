@@ -60,13 +60,6 @@ export type IdentityConfigurationView = {
   domain: string | null;
   directoryEnabled: boolean;
   storeConfigured: boolean;
-  candidates: Array<{
-    commandID: string;
-    mode: IdentityMode;
-    issuer: string | null;
-    state: "saved" | "active" | "superseded";
-    tested: boolean;
-  }>;
 };
 
 export const passwordPolicy = { minLength: 12, maxLength: 128 } as const;

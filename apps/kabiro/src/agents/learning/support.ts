@@ -1,7 +1,6 @@
-import { and, desc, eq, gt, isNull, notExists, type SQL, sql as typedSQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, type SQL, sql as typedSQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Sql, TransactionSql } from "postgres";
-import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { type InvalidationTarget, notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
@@ -12,11 +11,9 @@ import {
   learningProposal as proposalRecord,
 } from "#db/schema";
 import {
-  type LearningCase,
   type LearningKind,
   LearningResultRejected,
   type LearningTarget,
-  learningCase,
   learningReviewWindowMs,
   sampleLearningCase,
 } from "#domain/learning";
@@ -261,53 +258,26 @@ export async function retainLearningArtifactsIn(
 }
 
 export function pendingReviewRequests(sql: Sql | TransactionSql, projectId: string | null = null) {
-  const db = drizzleTransaction(sql);
-  const kind = typedSQL<LearningKind>`coalesce(req.value->>'kind', 'work')`;
-  const requestedAt = typedSQL<Date>`(req.value->>'requestedAt')::timestamptz`;
-  return db
+  return drizzleTransaction(sql)
     .select({
-      id: typedSQL<string>`req.value->>'id'`,
-      actorId: typedSQL<string>`req.value->>'actorId'`,
-      projectId: project.id,
-      kind,
-      cases: typedSQL<number | null>`(req.value->>'cases')::int`,
-      requestedAt: requestedAt.mapWith((v) => (v instanceof Date ? v : new Date(String(v)))),
+      id: learningReview.id,
+      actorId: learningReview.reviewerId,
+      projectId: learningReview.projectId,
+      kind: learningReview.kind,
+      cases: learningReview.requestedCases,
+      requestedAt: learningReview.createdAt,
     })
-    .from(project)
-    .innerJoin(
-      typedSQL`LATERAL jsonb_array_elements(${project.learningReviewRequests}) req(value)`,
-      typedSQL`true`,
-    )
+    .from(learningReview)
     .where(
       and(
-        projectId ? eq(project.id, projectId) : undefined,
-        gt(requestedAt, typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`),
-        notExists(
-          db
-            .select({ id: learningReview.id })
-            .from(learningReview)
-            .where(
-              and(
-                eq(learningReview.projectId, project.id),
-                eq(learningReview.kind, kind),
-                gt(learningReview.createdAt, requestedAt),
-              ),
-            ),
+        eq(learningReview.state, "requested"),
+        projectId ? eq(learningReview.projectId, projectId) : undefined,
+        gt(
+          learningReview.createdAt,
+          typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`,
         ),
       ),
     )
-    .orderBy(requestedAt)
+    .orderBy(asc(learningReview.createdAt))
     .limit(8);
 }
-
-export const readLearningCaseSnapshot = (stored: unknown): Promise<LearningCase> =>
-  Promise.resolve(learningCase.parse(stored));
-
-export async function storeLearningReviewInput(admittedCases: LearningCase[]) {
-  return admittedCases;
-}
-
-export const readLearningReviewInput = (stored: unknown): Promise<LearningCase[]> => {
-  if (Array.isArray(stored) && stored.length === 0) return Promise.resolve([]);
-  return Promise.resolve(z.array(learningCase).parse(stored));
-};

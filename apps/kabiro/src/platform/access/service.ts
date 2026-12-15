@@ -131,7 +131,7 @@ export function createAccessService(options: {
   database: ReturnType<typeof createDatabase>;
   identity: Pick<
     ReturnType<typeof createIdentityConfiguration>,
-    "policy" | "createManagedUser" | "changePassword" | "view" | "save" | "activate"
+    "policy" | "createManagedUser" | "changePassword" | "view" | "save"
   >;
   revokeMember(projectID: string, userID: string): Promise<void>;
   revokeAccount(userID: string, disabled: boolean): Promise<void>;
@@ -329,9 +329,6 @@ export function createAccessService(options: {
     },
     async saveIdentity(userID: string, input: Parameters<typeof identity.save>[1]) {
       return identity.save(userID, input);
-    },
-    async activateIdentity(userID: string, commandID: string) {
-      return identity.activate(userID, commandID);
     },
   };
 }

@@ -13,6 +13,7 @@ import {
   type SQL,
   sql as typedSQL,
 } from "drizzle-orm";
+import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import {
   learningCase as caseRecord,
@@ -23,6 +24,7 @@ import {
 } from "#db/schema";
 import {
   type LearningView,
+  learningCase,
   learningEdit,
   learningProposal,
   learningResult,
@@ -35,7 +37,6 @@ import {
   type LearningDatabase,
   type LearningTargets,
   pendingReviewRequests,
-  readLearningReviewInput,
   resolveLearningRights,
   tryAuthorizeTargets,
 } from "./support";
@@ -70,7 +71,7 @@ const selectReviews = (db: ViewDrizzle, where: SQL | undefined, limit?: number) 
   const q = db
     .select(reviewFields)
     .from(learningReview)
-    .where(where)
+    .where(and(ne(learningReview.state, "requested"), where))
     .orderBy(desc(learningReview.createdAt));
   return limit ? q.limit(limit) : q;
 };
@@ -367,17 +368,19 @@ export async function loadLearningView(
     };
   });
 
-  const resolvedReviews = await Promise.all(
-    [...initialReviews, ...extraReviews].map(async (row) => ({
-      ...row,
-      kind: row.kind,
-      commitSha: row.commitSha ?? null,
-      result: row.result ? learningResult.parse(row.result) : null,
-      cases: await readLearningReviewInput(row.cases),
-      createdAt: toIso(row.createdAt),
-      completedAt: toIsoOrNull(row.completedAt),
-    })),
-  );
+  const resolvedReviews = [...initialReviews, ...extraReviews].map((row) => ({
+    ...row,
+    state: row.state === "requested" ? ("running" as const) : row.state,
+    kind: row.kind,
+    commitSha: row.commitSha ?? null,
+    result: row.result ? learningResult.parse(row.result) : null,
+    cases:
+      Array.isArray(row.cases) && row.cases.length === 0
+        ? []
+        : z.array(learningCase).parse(row.cases),
+    createdAt: toIso(row.createdAt),
+    completedAt: toIsoOrNull(row.completedAt),
+  }));
 
   const policy = policyRow?.learningPolicy?.["project"];
   return {

@@ -506,8 +506,6 @@ test("OIDC save verifies discovery, activates live SSO and falls back to emergen
           configuration,
         });
         expect(saved.mode).toBe("oidc");
-        expect(saved.candidates).toEqual([]);
-        expect((await control.activate(admin.user.id, commandID)).mode).toBe("oidc");
         expect(await control.currentPolicy()).toEqual({
           sessionDays: 7,
           companySignIn: true,

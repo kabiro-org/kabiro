@@ -225,13 +225,6 @@ export const saveIdentityConfiguration = createServerFn({ method: "POST" })
     kabiro.access.saveIdentity(kabiro.actorID, input),
   );
 
-export const activateIdentityConfiguration = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
-  .validator(idArg)
-  .handler(({ data: [commandID], context: { kabiro } }) =>
-    kabiro.access.activateIdentity(kabiro.actorID, commandID),
-  );
-
 const addSSHKeyInput = z.object({
   title: z.string().trim().max(80).optional(),
   publicKey: z.string().trim().min(16).max(16384),

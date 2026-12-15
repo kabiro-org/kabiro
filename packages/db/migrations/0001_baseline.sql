@@ -360,6 +360,7 @@ CREATE TABLE "kabiro"."learning_review" (
 	"model_id" text NOT NULL,
 	"model_connection" jsonb,
 	"state" text NOT NULL,
+	"requested_cases" integer,
 	"input" jsonb NOT NULL,
 	"result" jsonb,
 	"reason" text,
@@ -592,7 +593,6 @@ CREATE TABLE "kabiro"."project" (
 	"delivery_queue_change_id" uuid,
 	"staging_preview" jsonb,
 	"learning_policy" jsonb,
-	"learning_review_requests" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"setup_readiness" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"setup_state" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"knowledge_state" jsonb DEFAULT '{}'::jsonb NOT NULL,
@@ -1232,6 +1232,7 @@ CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (re
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
 CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","settled_at") WHERE "kabiro"."learning_case"."selected";
 CREATE INDEX "learning_review_project_created_idx" ON "kabiro"."learning_review" USING btree ("project_id","created_at");
+CREATE UNIQUE INDEX "learning_review_project_kind_active_idx" ON "kabiro"."learning_review" USING btree ("project_id","kind") WHERE "kabiro"."learning_review"."state" IN ('requested', 'running');
 CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" USING btree ("kind","project_id");
 CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" USING btree ("kind","owner_id");
 CREATE INDEX "library_item_current_revision_idx" ON "kabiro"."library_item" USING btree ("current_revision_id");
@@ -1334,5 +1335,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'69ad8e8802e2587cb3f6edff02e2cc73940f94b5efb6b616914cadaa6103234e');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'432c27e1b8e26f96bdd0353a192374232aaa6cb990a67444c5855084382ac49c');
 COMMIT;

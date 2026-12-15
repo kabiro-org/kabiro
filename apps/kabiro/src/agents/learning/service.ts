@@ -1,8 +1,9 @@
-import { and, count, eq, inArray, isNotNull, sql as typedSQL } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull, lte, sql as typedSQL } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   learningCase as caseRecord,
+  learningReview,
   project,
   learningProposal as proposalRecord,
   ticketConversation,
@@ -94,13 +95,21 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
       const db = drizzleTransaction(sql);
       await learningAuthorityIn(sql, userId, input.projectId);
       await requireSetupReady(sql, input.projectId);
-      await db
-        .select({ id: project.id })
-        .from(project)
-        .where(eq(project.id, input.projectId))
-        .for("update");
       if (!(await learningEnabledIn(sql, input.projectId)))
         throw new CommandError("forbidden", "Learning is paused. Resume it to start a review.");
+      await db
+        .delete(learningReview)
+        .where(
+          and(
+            eq(learningReview.projectId, input.projectId),
+            eq(learningReview.kind, input.kind),
+            eq(learningReview.state, "requested"),
+            lte(
+              learningReview.createdAt,
+              typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`,
+            ),
+          ),
+        );
       if (await hasRunningReview(db, input.projectId, input.kind))
         throw new CommandError("conflict", `${label} is already running.`);
       const pending = await pendingReviewRequests(sql, input.projectId);
@@ -112,23 +121,30 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
           ? await countEligibleWorkCasesIn(db, input.projectId, input.cases)
           : 0;
 
-      await db
-        .update(project)
-        .set({
-          learningReviewRequests: typedSQL`COALESCE(
-            (SELECT jsonb_agg(elem ORDER BY (elem->>'requestedAt')::timestamptz)
-             FROM jsonb_array_elements(${project.learningReviewRequests}) AS elem
-             WHERE (elem->>'requestedAt')::timestamptz > now()-make_interval(secs=>${learningReviewWindowMs / 1000})),
-            '[]'::jsonb
-          ) || jsonb_build_array(jsonb_build_object(
-            'id', ${crypto.randomUUID()}::text,
-            'actorId', ${userId}::text,
-            'kind', ${input.kind}::text,
-            'cases', ${scheduledCases || null}::int,
-            'requestedAt', to_jsonb(now())
-          ))`,
-        })
-        .where(eq(project.id, input.projectId));
+      try {
+        await db.insert(learningReview).values({
+          id: crypto.randomUUID(),
+          projectId: input.projectId,
+          kind: input.kind,
+          reviewerId: userId,
+          rubric: "",
+          modelId: "",
+          state: "requested",
+          requestedCases: scheduledCases || null,
+          input: [],
+          ownerToken: crypto.randomUUID(),
+          ownerExpiresAt: typedSQL`now()`,
+        });
+      } catch (cause) {
+        if ((cause as { code?: string })?.code === "23505")
+          throw new CommandError(
+            "conflict",
+            (await hasRunningReview(db, input.projectId, input.kind))
+              ? `${label} is already running.`
+              : `${label} is already requested.`,
+          );
+        throw cause;
+      }
       await notifyLearningInvalidation(db, input.projectId);
       return { kind: input.kind, cases: scheduledCases };
     }),

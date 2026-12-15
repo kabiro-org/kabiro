@@ -260,7 +260,6 @@ export function createIdentityConfiguration(
       domain: metadata.domain ?? null,
       directoryEnabled: metadata.directoryEnabled,
       storeConfigured: secrets.configured,
-      candidates: [],
     } satisfies IdentityConfigurationView;
   }
 
@@ -398,11 +397,5 @@ export function createIdentityConfiguration(
       return buildView();
     },
     invalidate,
-    async activate(userID: string, commandID: string) {
-      await requireSystemManagerIn(database.client, userID, undefined, false);
-      const current = await readCurrentSetting();
-      if (current?.setupId === commandID) return buildView();
-      throw new CommandError("not-found", "Sign-in setup not found");
-    },
   };
 }

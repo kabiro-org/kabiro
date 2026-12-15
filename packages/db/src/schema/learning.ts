@@ -9,6 +9,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -117,7 +118,8 @@ export const learningReview = kabiroSchema.table(
     rubric: text("rubric").notNull(),
     modelId: text("model_id").notNull(),
     modelConnection: jsonb("model_connection"),
-    state: text("state").$type<"running" | "completed" | "failed">().notNull(),
+    state: text("state").$type<"requested" | "running" | "completed" | "failed">().notNull(),
+    requestedCases: integer("requested_cases"),
     input: jsonb("input").notNull(),
     result: jsonb("result"),
     reason: text("reason"),
@@ -128,6 +130,9 @@ export const learningReview = kabiroSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("learning_review_project_created_idx").on(table.projectId, table.createdAt),
+    uniqueIndex("learning_review_project_kind_active_idx")
+      .on(table.projectId, table.kind)
+      .where(sql`${table.state} IN ('requested', 'running')`),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],
