@@ -22,7 +22,6 @@ function TicketPeoplePickerBody(props: {
   value: TicketAttention;
   busy: boolean;
   query: string;
-  active: boolean;
   onQuery(value: string): void;
   onAssign(id: string | null): void;
   onFollow(following: boolean): Promise<void>;
@@ -32,7 +31,6 @@ function TicketPeoplePickerBody(props: {
 
   return (
     <SearchablePopoverPicker
-      focusTrigger={props.active}
       ariaLabel={t("knowledge.inboxAssignResponsibility")}
       query={props.query}
       onQuery={props.onQuery}
@@ -159,7 +157,6 @@ function TicketPeople(props: {
           value={props.value}
           busy={props.busy}
           query={query()}
-          active={secondaryMenu.activeView() === "people"}
           onQuery={setQuery}
           onAssign={assign}
           onFollow={props.onFollow}

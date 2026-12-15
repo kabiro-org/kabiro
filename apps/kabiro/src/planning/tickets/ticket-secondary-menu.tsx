@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createContext, createSignal, For, Show, useContext } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import {
@@ -113,7 +112,6 @@ export const matchesSearchTerms = (text: string, query: string): boolean => {
 };
 
 export function SearchablePopoverPicker<T extends { readonly id: string }>(props: {
-  focusTrigger: unknown;
   query: string;
   onQuery(value: string): void;
   searchAriaLabel: string;
@@ -140,16 +138,6 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
   emptyMessage: string;
   footer?: JSX.Element | undefined;
 }) {
-  let searchInput: HTMLInputElement | undefined;
-  createChangeEffect(
-    () => props.focusTrigger,
-    (trigger) => {
-      if (trigger)
-        queueMicrotask(() => {
-          if (searchInput?.isConnected) searchInput.focus({ preventScroll: true });
-        });
-    },
-  );
   const optBtn = (o: {
     label: string;
     selected?: boolean | undefined;
@@ -187,7 +175,9 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
         <Icon name="search" />
         <Input
           ref={(el) => {
-            searchInput = el;
+            queueMicrotask(() => {
+              if (el.isConnected) el.focus({ preventScroll: true });
+            });
           }}
           type="search"
           class="min-h-0 w-full min-w-0 rounded-none border-0 bg-transparent px-0 py-1 [font:inherit] shadow-none outline-none pointer-coarse:min-h-11 pointer-coarse:text-lg"
@@ -504,57 +494,62 @@ export function TicketSecondaryActions(props: {
             <Show when={view() === "request"}>
               <div class="ticket-request-details min-w-0 px-1 pb-1">{props.requestDetails}</div>
             </Show>
-            <Show when={isEpic() || view() === "dependency"}>
-              <SearchablePopoverPicker
-                focusTrigger={view()}
-                query={query()}
-                onQuery={setQuery}
-                helperText={t(
-                  isEpic() ? "tickets.epicPickerHelper" : "tickets.dependencyPickerHelper",
-                )}
-                searchAriaLabel={t(
-                  isEpic() ? "tickets.searchEpicsAria" : "tickets.searchTicketsAria",
-                )}
-                searchPlaceholder={t(
-                  isEpic() ? "tickets.searchEpicsPlaceholder" : "tickets.searchTicketsPlaceholder",
-                )}
-                error={isEpic() ? undefined : depError()}
-                emptyOption={
-                  isEpic()
-                    ? {
-                        label: t("tickets.noEpic"),
-                        selected: !props.epicID,
-                        disabled: props.pending || props.trashed,
-                        onSelect: runAndClose(() => props.epicID && props.onAssignEpic(null)),
-                      }
-                    : undefined
-                }
-                items={(isEpic() ? props.epics : props.dependencies.candidates).filter((c) =>
-                  matchesSearchTerms(c.title, query()),
-                )}
-                itemLabel={(c) => c.title}
-                isSelected={isEpic() ? (c) => props.epicID === c.id : undefined}
-                ariaBusy={isEpic() ? undefined : addingDep()}
-                isDisabled={() =>
-                  props.pending ||
-                  props.trashed ||
-                  (!isEpic() && (addingDep() || props.dependencies.admitted))
-                }
-                onSelect={(c) => {
-                  if (isEpic()) {
-                    if (c.id !== props.epicID) props.onAssignEpic(c.id);
-                    close();
-                  } else void addDependency(c.id);
-                }}
-                emptyMessage={t(isEpic() ? "tickets.noMatchingEpics" : "tickets.noMatchingTickets")}
-                footer={
-                  isEpic() ? undefined : (
-                    <p class="ticket-picker-empty m-0 px-3 py-2 text-xs text-ink-muted">
-                      {t("tickets.depsAlreadyDependentHint")}
-                    </p>
-                  )
-                }
-              />
+            <Show keyed when={isEpic() || view() === "dependency" ? view() : undefined}>
+              {(_pickerView) => (
+                <SearchablePopoverPicker
+                  query={query()}
+                  onQuery={setQuery}
+                  helperText={t(
+                    isEpic() ? "tickets.epicPickerHelper" : "tickets.dependencyPickerHelper",
+                  )}
+                  searchAriaLabel={t(
+                    isEpic() ? "tickets.searchEpicsAria" : "tickets.searchTicketsAria",
+                  )}
+                  searchPlaceholder={t(
+                    isEpic()
+                      ? "tickets.searchEpicsPlaceholder"
+                      : "tickets.searchTicketsPlaceholder",
+                  )}
+                  error={isEpic() ? undefined : depError()}
+                  emptyOption={
+                    isEpic()
+                      ? {
+                          label: t("tickets.noEpic"),
+                          selected: !props.epicID,
+                          disabled: props.pending || props.trashed,
+                          onSelect: runAndClose(() => props.epicID && props.onAssignEpic(null)),
+                        }
+                      : undefined
+                  }
+                  items={(isEpic() ? props.epics : props.dependencies.candidates).filter((c) =>
+                    matchesSearchTerms(c.title, query()),
+                  )}
+                  itemLabel={(c) => c.title}
+                  isSelected={isEpic() ? (c) => props.epicID === c.id : undefined}
+                  ariaBusy={isEpic() ? undefined : addingDep()}
+                  isDisabled={() =>
+                    props.pending ||
+                    props.trashed ||
+                    (!isEpic() && (addingDep() || props.dependencies.admitted))
+                  }
+                  onSelect={(c) => {
+                    if (isEpic()) {
+                      if (c.id !== props.epicID) props.onAssignEpic(c.id);
+                      close();
+                    } else void addDependency(c.id);
+                  }}
+                  emptyMessage={t(
+                    isEpic() ? "tickets.noMatchingEpics" : "tickets.noMatchingTickets",
+                  )}
+                  footer={
+                    isEpic() ? undefined : (
+                      <p class="ticket-picker-empty m-0 px-3 py-2 text-xs text-ink-muted">
+                        {t("tickets.depsAlreadyDependentHint")}
+                      </p>
+                    )
+                  }
+                />
+              )}
             </Show>
             <Show when={view() === "diagnostics"}>
               <div class="ticket-diagnostics m-0 p-3 text-ink-muted [&_p]:m-0 [&_p]:[overflow-wrap:anywhere]">
