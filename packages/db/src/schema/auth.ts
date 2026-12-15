@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   foreignKey,
@@ -12,6 +13,30 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authSchema } from "./namespaces";
+
+export type AccountExternalIdentityRecord = {
+  id: string;
+  issuer: string;
+  subject: string;
+  directorySubject: string | null;
+  createdAt: string;
+};
+
+export type ProjectSetupDraftRecord = {
+  id: string;
+  state: "creating" | "checking" | "failed" | "created";
+  version: number;
+  name: string;
+  slug: string;
+  kind: "starter" | "import";
+  sourceURL: string;
+  commandID: string | null;
+  projectID: string | null;
+  failure: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+};
 
 export const jwks = authSchema.table("jwks", {
   id: text("id").primaryKey().notNull(),
@@ -110,10 +135,34 @@ export const authUser = authSchema.table(
     email: text("email").notNull(),
     emailVerified: boolean("email_verified").default(false).notNull(),
     image: text("image"),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+    directoryDisabledAt: timestamp("directory_disabled_at", { withTimezone: true }),
+    disabledBy: uuid("disabled_by"),
+    administratorSince: timestamp("administrator_since", { withTimezone: true }),
+    setupDraft: jsonb("setup_draft").$type<ProjectSetupDraftRecord | null>(),
+    externalIdentities: jsonb("external_identities")
+      .$type<AccountExternalIdentityRecord[]>()
+      .default([])
+      .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [unique("user_email_key").on(table.email)],
+  (table): PgTableExtraConfigValue[] => [
+    unique("user_email_key").on(table.email),
+    index("user_open_setup_draft_idx")
+      .on(table.id)
+      .where(
+        sql`${table.setupDraft} IS NOT NULL AND (${table.setupDraft}->>'completedAt') IS NULL`,
+      ),
+    index("user_external_identities_gin_idx")
+      .using("gin", table.externalIdentities.op("jsonb_path_ops"))
+      .where(sql`${table.externalIdentities} <> '[]'::jsonb`),
+    foreignKey({
+      columns: [table.disabledBy],
+      foreignColumns: [table.id],
+      name: "user_disabled_by_fkey",
+    }),
+  ],
 );
 
 export const authAccount = authSchema.table(

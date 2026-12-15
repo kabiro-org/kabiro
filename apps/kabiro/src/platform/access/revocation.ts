@@ -1,8 +1,8 @@
 import { and, asc, eq, inArray, isNotNull, notInArray, or } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import {
-  accountAccess,
   agentTurn,
+  authUser,
   change,
   developmentWorkspace,
   projectMembership,
@@ -44,11 +44,11 @@ export function createAccessRevocation(database: Database, revoke: AccountRevoke
     if (closed) return false;
     const [row] = await database.db
       .select({
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
+        disabledAt: authUser.disabledAt,
+        directoryDisabledAt: authUser.directoryDisabledAt,
       })
-      .from(accountAccess)
-      .where(eq(accountAccess.userId, userID))
+      .from(authUser)
+      .where(eq(authUser.id, userID))
       .limit(1);
     if (!row) return false;
     const disabled = Boolean(row.disabledAt || row.directoryDisabledAt);
@@ -68,15 +68,13 @@ export function createAccessRevocation(database: Database, revoke: AccountRevoke
       try {
         const rows = await database.db
           .select({
-            userId: accountAccess.userId,
-            disabledAt: accountAccess.disabledAt,
-            directoryDisabledAt: accountAccess.directoryDisabledAt,
+            userId: authUser.id,
+            disabledAt: authUser.disabledAt,
+            directoryDisabledAt: authUser.directoryDisabledAt,
           })
-          .from(accountAccess)
-          .where(
-            or(isNotNull(accountAccess.disabledAt), isNotNull(accountAccess.directoryDisabledAt)),
-          )
-          .orderBy(asc(accountAccess.userId));
+          .from(authUser)
+          .where(or(isNotNull(authUser.disabledAt), isNotNull(authUser.directoryDisabledAt)))
+          .orderBy(asc(authUser.id));
         const activeDisabledIDs = new Set(rows.map((row) => row.userId));
         for (const userID of drainedDisabled.keys()) {
           if (!activeDisabledIDs.has(userID)) drainedDisabled.delete(userID);
@@ -199,11 +197,9 @@ export function createAccountRevocation(options: {
     const [admin] = disabled
       ? []
       : await db
-          .select({ userID: accountAccess.userId })
-          .from(accountAccess)
-          .where(
-            and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
-          );
+          .select({ userID: authUser.id })
+          .from(authUser)
+          .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)));
     if (disabled || !admin)
       await stopRevokedUserWork(db, userID, disabled, options.stopRuntime, options.stopAgent);
     await options.reconcileForge(userID);

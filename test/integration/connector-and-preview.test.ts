@@ -129,7 +129,7 @@ test.each(["ready", "paused", "unavailable"] as const)(
         await expect(previews(project, stranger)).rejects.toThrow("Project not found");
         expect(calls).toEqual([]);
         await seedMember(database.client, project, stranger, { updatedBy: owner });
-        await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${stranger}`;
+        await database.client`UPDATE auth."user" SET administrator_since=COALESCE(administrator_since,now()) WHERE id=${stranger}`;
         expect(await previews(project, stranger)).toEqual([]);
         expect(calls).toEqual([]);
 

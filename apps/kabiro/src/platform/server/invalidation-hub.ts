@@ -8,7 +8,7 @@ import {
   type ReadInvalidationScope,
   SYSTEM_PROJECT_ID,
 } from "#db/invalidation";
-import { accountAccess, projectMembership } from "#db/schema";
+import { authUser, projectMembership } from "#db/schema";
 import { json } from "./http";
 
 const KEEPALIVE_MS = 25_000;
@@ -99,12 +99,12 @@ async function loadUserAuthority(
   const [[access], memberships] = await Promise.all([
     db
       .select({
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
-        administratorSince: accountAccess.administratorSince,
+        disabledAt: authUser.disabledAt,
+        directoryDisabledAt: authUser.directoryDisabledAt,
+        administratorSince: authUser.administratorSince,
       })
-      .from(accountAccess)
-      .where(eq(accountAccess.userId, userID)),
+      .from(authUser)
+      .where(eq(authUser.id, userID)),
     db
       .select({ projectId: projectMembership.projectId, role: projectMembership.role })
       .from(projectMembership)

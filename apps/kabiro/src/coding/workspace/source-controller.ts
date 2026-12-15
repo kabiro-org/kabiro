@@ -2,7 +2,6 @@ import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  accountAccess,
   authUser,
   change,
   developmentWorkspace,
@@ -182,10 +181,10 @@ async function readAuthorizedNativeSourceRow(
       generation: expression<string | null>`${runtimeAttempt.generation}::text`,
       ready: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorWhere(runtimeAttempt)})`,
       readable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorWhere(runtimeAttempt)})`,
-      accountUserID: accountAccess.userId,
-      disabledAt: accountAccess.disabledAt,
-      directoryDisabledAt: accountAccess.directoryDisabledAt,
-      administratorSince: accountAccess.administratorSince,
+      accountUserID: authUser.id,
+      disabledAt: authUser.disabledAt,
+      directoryDisabledAt: authUser.directoryDisabledAt,
+      administratorSince: authUser.administratorSince,
       role: projectMembership.role,
       manageProject: projectMembership.manageProject,
       hasActiveCodingTurn: activeCodingTurnExpr,
@@ -193,7 +192,6 @@ async function readAuthorizedNativeSourceRow(
     .from(developmentWorkspace)
     .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
     .leftJoin(authUser, eq(authUser.id, userID))
-    .leftJoin(accountAccess, eq(accountAccess.userId, authUser.id))
     .leftJoin(
       projectMembership,
       and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),

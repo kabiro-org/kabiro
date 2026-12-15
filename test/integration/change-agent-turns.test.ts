@@ -34,7 +34,7 @@ describe("Change Agent turns lifecycle, admission, stop & transport", () => {
       const [connectionID, skillA, skillB, turnID] = [uid(), uid(), uid(), uid()];
       const [manager] = await sql<
         { id: string }[]
-      >`SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
+      >`SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL LIMIT 1`;
       if (!manager) throw new Error("Missing manager");
       const models = createModelConnections(
         owned.database,

@@ -1,7 +1,7 @@
 import { sso } from "@better-auth/sso";
 import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { accountAccess, betterAuthSchema } from "#db/schema";
+import { betterAuthSchema } from "#db/schema";
 import {
   type AuthDatabase,
   createExternalIdentityStore,
@@ -83,7 +83,7 @@ function createBetterAuthInstance(params: {
     ],
     database: drizzleAdapter(database.db, {
       provider: "pg",
-      schema: { ...betterAuthSchema, accountAccess },
+      schema: betterAuthSchema,
       schemaName: "auth",
       transaction: true,
     }),

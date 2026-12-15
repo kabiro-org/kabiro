@@ -290,12 +290,12 @@ test(
             expect(rejected.response.headers.get("location")).not.toBe(fixture.base);
           }
           expect(
-            await database.client`SELECT item FROM kabiro.account_access, jsonb_array_elements(external_identities) AS item`,
+            await database.client`SELECT item FROM auth."user", jsonb_array_elements(external_identities) AS item`,
           ).toHaveLength(1);
           const renamed = await login({ sub: "subject-a", email: "renamed@example.test" });
           expect((await sessionFor(cookies(renamed.response)))?.user.id).toBe(session.user.id);
 
-          await database.client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${session.user.id}`;
+          await database.client`UPDATE auth."user" SET directory_disabled_at=now() WHERE id=${session.user.id}`;
           expect(await sessionFor(cookies(first.response))).toBeNull();
           expect(
             await (
@@ -390,15 +390,15 @@ test(
           ).toHaveLength(0);
           expect(
             (
-              await database.client`SELECT revocation->>'state' AS state, revocation->>'version' AS version FROM kabiro.account_access WHERE user_id=${directorySession.user.id}`
+              await database.client`SELECT directory_disabled_at IS NOT NULL AS disabled FROM auth."user" WHERE id=${directorySession.user.id}`
             )[0],
-          ).toEqual({ state: "pending", version: "1" });
+          ).toEqual({ disabled: true });
           expect(
             (
               await login({ sub: "directory-a", email: "directory@example.test" })
             ).response.headers.get("set-cookie") ?? "",
           ).not.toContain("session_token");
-          await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${directorySession.user.id}`;
+          await database.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${directorySession.user.id}`;
           expect(
             (
               await scimCommand(`Users/${provisioned.id}`, "PATCH", {
@@ -579,12 +579,12 @@ test(
           sub: developer.id,
           preferred_username: `kabiro-${developer.id.replaceAll("-", "")}`,
         });
-        await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${developer.id}`;
+        await database.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${developer.id}`;
         expect((await userinfo()).status).toBe(403);
         expect(
           (await fetch(authorization, { redirect: "manual", headers: { cookie } })).status,
         ).not.toBe(200);
-        await database.client`UPDATE kabiro.account_access SET disabled_at=NULL WHERE user_id=${developer.id}`;
+        await database.client`UPDATE auth."user" SET disabled_at=NULL WHERE id=${developer.id}`;
         const renewedCookie = await login(developer.email, password);
         await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE user_id=${developer.id}`;
         expect(

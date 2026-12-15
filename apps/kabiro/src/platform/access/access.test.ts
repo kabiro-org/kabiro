@@ -739,7 +739,7 @@ describe("access profile contracts", () => {
       };
       const database = {
         client: {
-          // Used by drizzleTransaction in access.canDevelop -> select auth_user/account_access/project/membership
+          // Used by drizzleTransaction in access.canDevelop -> select auth_user/project/membership
         },
         db: {
           select() {

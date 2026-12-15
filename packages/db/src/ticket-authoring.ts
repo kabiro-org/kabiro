@@ -198,7 +198,7 @@ export async function createPlanningTicketIn(
   const input = createTicketInput.parse(value);
   const access = z.array(z.object({ allowed: z.boolean() })).parse(
     await db.execute(sql`
-    WITH account AS (SELECT user_id, administrator_since FROM kabiro.account_access WHERE user_id=${userID}::uuid
+    WITH account AS (SELECT id AS user_id, administrator_since FROM auth."user" WHERE id=${userID}::uuid
       AND disabled_at IS NULL AND directory_disabled_at IS NULL FOR SHARE),
     membership AS (SELECT user_id FROM kabiro.project_membership
       WHERE project_id=${input.projectId}::uuid AND user_id=${userID}::uuid FOR SHARE),

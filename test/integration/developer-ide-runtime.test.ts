@@ -75,7 +75,7 @@ describe("Developer IDE controller, edge ingress, and SSH identity policy", () =
         });
         expect(await controller.connection(adminID)).toBe(endpoint);
         await expect(controller.get(contribID)).rejects.toMatchObject({ code: "forbidden" });
-        await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${devID}`;
+        await sql`UPDATE auth."user" SET disabled_at=now() WHERE id=${devID}`;
         await expect(controller.get(devID)).rejects.toMatchObject({ code: "forbidden" });
         await withEnv({ KABIRO_DEVELOPER_IDE_URL: undefined }, async () => {
           await expect(createDeveloperIDEController(database).get(adminID)).rejects.toMatchObject({

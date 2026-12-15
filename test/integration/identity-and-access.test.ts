@@ -203,7 +203,7 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
       await database.client`SELECT user_id FROM kabiro.project_membership WHERE project_id=${projectID} AND manage_project`,
     ).toHaveLength(1);
 
-    await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${developer.id}`;
+    await database.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${developer.id}`;
     await expect(access.requireDevelopment(developer.id, projectID)).rejects.toThrow(
       "Account access is disabled",
     );
@@ -399,7 +399,7 @@ test("identity configuration validates origins, masks secrets, checks OIDC disco
     );
     await control.bootstrap();
     const [manager] = await database.client<{ id: string }[]>`
-      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
+      SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL`;
     if (!manager) throw new Error("Emergency administrator missing");
     const admin = manager.id;
 
@@ -578,7 +578,7 @@ describe("createIdentityConfiguration currentPolicy and onSessionsInvalidated", 
     );
     await control.bootstrap();
     const [manager] = await database.client<{ id: string }[]>`
-      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
+      SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL`;
     if (!manager) throw new Error("Emergency administrator missing");
     adminID = manager.id;
     server = Bun.serve({

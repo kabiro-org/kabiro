@@ -36,8 +36,8 @@ const allowedAppRootFiles = new Set([
   "start.ts",
 ]);
 
-const MAX_NATIVE_SQL_LINES = 23;
-const MAX_PG_TRIGGERS = 1;
+const MAX_NATIVE_SQL_LINES = 17;
+const MAX_PG_TRIGGERS = 0;
 const MAX_TINY_PROD_FILES = 28;
 const MAX_FEATURE_DIR_FILES = 34;
 const MAX_TEST_FIXTURE_FILES = 24;

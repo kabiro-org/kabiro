@@ -2,7 +2,7 @@ import { APIError, type DBTransactionAdapter } from "better-auth";
 import { eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
-import { type AccountExternalIdentityRecord, accountAccess, authSession } from "#db/schema";
+import { type AccountExternalIdentityRecord, authSession, authUser } from "#db/schema";
 
 export type AuthDatabase = ReturnType<typeof createDatabase>;
 
@@ -56,12 +56,12 @@ export function createExternalIdentityStore(db: AuthDatabase["db"]): ExternalIde
     const value = "subject" in query ? query.subject : query.directorySubject;
     const [row] = await db
       .select({
-        userId: accountAccess.userId,
-        externalIdentities: accountAccess.externalIdentities,
+        userId: authUser.id,
+        externalIdentities: authUser.externalIdentities,
       })
-      .from(accountAccess)
+      .from(authUser)
       .where(
-        expression`${accountAccess.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${query.issuer}::text, ${field}::text, ${value}::text)) AND ${accountAccess.externalIdentities} <> '[]'::jsonb`,
+        expression`${authUser.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${query.issuer}::text, ${field}::text, ${value}::text)) AND ${authUser.externalIdentities} <> '[]'::jsonb`,
       )
       .limit(1);
     const match = row?.externalIdentities.find(
@@ -78,13 +78,13 @@ export function createExternalIdentityStore(db: AuthDatabase["db"]): ExternalIde
       throw new APIError("CONFLICT", { message: "External identity is already bound" });
     }
     const account = await database.findOne<{
-      userId: string;
+      id: string;
       externalIdentities?: AccountExternalIdentityRecord[] | null;
     }>({
-      model: "accountAccess",
-      where: [{ field: "userId", value: input.userId }],
+      model: "user",
+      where: [{ field: "id", value: input.userId }],
     });
-    if (!account) throw new Error("External identity target account_access row is missing");
+    if (!account) throw new Error("External identity target user row is missing");
     const existing = Array.isArray(account.externalIdentities) ? account.externalIdentities : [];
     if (
       existing.some((entry) => entry.issuer === input.issuer && entry.subject === input.subject)
@@ -99,8 +99,8 @@ export function createExternalIdentityStore(db: AuthDatabase["db"]): ExternalIde
       createdAt: new Date().toISOString(),
     };
     await database.update({
-      model: "accountAccess",
-      where: [{ field: "userId", value: input.userId }],
+      model: "user",
+      where: [{ field: "id", value: input.userId }],
       update: { externalIdentities: [...existing, entry] },
     });
     return toExternalIdentity(input.userId, entry);
@@ -139,13 +139,13 @@ export async function reconcileDirectoryAccess(
     await applyDirectoryAccess(active, {
       find: () =>
         txAdapter.findOne<{ disabledAt: Date | null; directoryDisabledAt: Date | null }>({
-          model: "accountAccess",
-          where: [{ field: "userId", value: userId }],
+          model: "user",
+          where: [{ field: "id", value: userId }],
         }),
       updateDirectoryDisabled: async (directoryDisabledAt, updatedAt) => {
         await txAdapter.update({
-          model: "accountAccess",
-          where: [{ field: "userId", value: userId }],
+          model: "user",
+          where: [{ field: "id", value: userId }],
           update: { directoryDisabledAt, updatedAt },
         });
       },
@@ -167,18 +167,18 @@ export async function reconcileDirectoryAccess(
         (
           await tx
             .select({
-              disabledAt: accountAccess.disabledAt,
-              directoryDisabledAt: accountAccess.directoryDisabledAt,
+              disabledAt: authUser.disabledAt,
+              directoryDisabledAt: authUser.directoryDisabledAt,
             })
-            .from(accountAccess)
-            .where(eq(accountAccess.userId, userId))
+            .from(authUser)
+            .where(eq(authUser.id, userId))
             .for("no key update")
         )[0] ?? null,
       updateDirectoryDisabled: async (directoryDisabledAt, updatedAt) => {
         await tx
-          .update(accountAccess)
+          .update(authUser)
           .set({ directoryDisabledAt, updatedAt })
-          .where(eq(accountAccess.userId, userId));
+          .where(eq(authUser.id, userId));
       },
       deleteSessions: async () => {
         await tx.delete(authSession).where(eq(authSession.userId, userId));

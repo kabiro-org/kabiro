@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { accountAccess, projectMembership } from "#db/schema";
+import { authUser, projectMembership } from "#db/schema";
 import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
@@ -84,14 +84,14 @@ test(
       const access = createAccessController(database);
       for (const revoked of ["member", "administrator", "account", "directory"] as const) {
         await database.db
-          .update(accountAccess)
+          .update(authUser)
           .set({ disabledAt: null, directoryDisabledAt: null })
-          .where(eq(accountAccess.userId, userID));
+          .where(eq(authUser.id, userID));
         if (revoked === "administrator")
           await database.db
-            .update(accountAccess)
+            .update(authUser)
             .set({ administratorSince: new Date() })
-            .where(eq(accountAccess.userId, userID));
+            .where(eq(authUser.id, userID));
         else
           await database.db
             .insert(projectMembership)
@@ -108,14 +108,14 @@ test(
           await database.db.delete(projectMembership).where(eq(projectMembership.userId, userID));
         else if (revoked === "administrator")
           await database.db
-            .update(accountAccess)
+            .update(authUser)
             .set({ administratorSince: null })
-            .where(eq(accountAccess.userId, userID));
+            .where(eq(authUser.id, userID));
         else
           await database.db
-            .update(accountAccess)
+            .update(authUser)
             .set(revoked === "account" ? { disabledAt: now } : { directoryDisabledAt: now })
-            .where(eq(accountAccess.userId, userID));
+            .where(eq(authUser.id, userID));
         const message =
           revoked === "account" || revoked === "directory"
             ? "Account access is disabled"
@@ -419,10 +419,9 @@ test(
           "Project not found",
         );
         for (const column of ["disabled_at", "directory_disabled_at"] as const) {
-          await database.client.unsafe(
-            `UPDATE kabiro.account_access SET ${column}=now() WHERE user_id=$1`,
-            [user.id],
-          );
+          await database.client.unsafe(`UPDATE auth."user" SET ${column}=now() WHERE id=$1`, [
+            user.id,
+          ]);
           await expect(planning.listProjects(user.id)).rejects.toThrow(
             "Account access is disabled",
           );
@@ -437,10 +436,9 @@ test(
               description: "",
             }),
           ).rejects.toThrow("Project not found");
-          await database.client.unsafe(
-            `UPDATE kabiro.account_access SET ${column}=NULL WHERE user_id=$1`,
-            [user.id],
-          );
+          await database.client.unsafe(`UPDATE auth."user" SET ${column}=NULL WHERE id=$1`, [
+            user.id,
+          ]);
         }
       } finally {
         try {

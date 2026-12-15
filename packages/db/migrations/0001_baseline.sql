@@ -20,18 +20,6 @@ CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector L
   SELECT setweight(to_tsvector('simple', coalesce(title, '')), 'A') || setweight(to_tsvector('simple', coalesce(body, '')), 'B');
 $$;
 
-CREATE TABLE "kabiro"."account_access" (
-	"user_id" uuid PRIMARY KEY NOT NULL,
-	"disabled_at" timestamp with time zone,
-	"directory_disabled_at" timestamp with time zone,
-	"disabled_by" uuid,
-	"administrator_since" timestamp with time zone,
-	"setup_draft" jsonb,
-	"external_identities" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"desktop_background_key" text,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
-);
-
 CREATE TABLE "kabiro"."agent_turn" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"command_id" uuid NOT NULL,
@@ -129,6 +117,12 @@ CREATE TABLE "auth"."user" (
 	"email" text NOT NULL,
 	"email_verified" boolean DEFAULT false NOT NULL,
 	"image" text,
+	"disabled_at" timestamp with time zone,
+	"directory_disabled_at" timestamp with time zone,
+	"disabled_by" uuid,
+	"administrator_since" timestamp with time zone,
+	"setup_draft" jsonb,
+	"external_identities" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "user_email_key" UNIQUE("email")
@@ -1032,8 +1026,6 @@ CREATE TABLE "kabiro"."workspace_coding_session" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
-ALTER TABLE "kabiro"."account_access" ADD CONSTRAINT "account_access_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."account_access" ADD CONSTRAINT "account_access_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_coding_runtime_attempt_id_change_id_fkey" FOREIGN KEY ("coding_runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE cascade ON UPDATE no action;
@@ -1045,6 +1037,7 @@ ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_project_id_fkey" FO
 ALTER TABLE "kabiro"."attachment_reference" ADD CONSTRAINT "attachment_reference_attachment_id_fkey" FOREIGN KEY ("attachment_id") REFERENCES "kabiro"."attachment"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "auth"."user" ADD CONSTRAINT "user_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
@@ -1178,8 +1171,6 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_created_by_fkey
 ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_fk" FOREIGN KEY ("runtime_attempt_id","id") REFERENCES "kabiro"."runtime_attempt"("id","verification_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE set null ON UPDATE no action;
-CREATE INDEX "account_access_open_setup_draft_idx" ON "kabiro"."account_access" USING btree ("user_id") WHERE "kabiro"."account_access"."setup_draft" IS NOT NULL AND ("kabiro"."account_access"."setup_draft"->>'completedAt') IS NULL;
-CREATE INDEX "account_access_external_identities_gin_idx" ON "kabiro"."account_access" USING gin ("external_identities" jsonb_path_ops) WHERE "kabiro"."account_access"."external_identities" <> '[]'::jsonb;
 CREATE INDEX "agent_turn_change_id_idx" ON "kabiro"."agent_turn" USING btree ("change_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);
 CREATE INDEX "agent_turn_conversation_id_idx" ON "kabiro"."agent_turn" USING btree ("conversation_id");
 CREATE INDEX "agent_turn_ticket_id_idx" ON "kabiro"."agent_turn" USING btree ("ticket_id");
@@ -1200,6 +1191,8 @@ CREATE INDEX "attachment_reference_target" ON "kabiro"."attachment_reference" US
 CREATE INDEX "auth_account_user_idx" ON "auth"."account" USING btree ("user_id");
 CREATE INDEX "auth_session_user_idx" ON "auth"."session" USING btree ("user_id");
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" USING btree ("expires_at");
+CREATE INDEX "user_open_setup_draft_idx" ON "auth"."user" USING btree ("id") WHERE "auth"."user"."setup_draft" IS NOT NULL AND ("auth"."user"."setup_draft"->>'completedAt') IS NULL;
+CREATE INDEX "user_external_identities_gin_idx" ON "auth"."user" USING gin ("external_identities" jsonb_path_ops) WHERE "auth"."user"."external_identities" <> '[]'::jsonb;
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" USING btree ("identifier");
 CREATE INDEX "auth_verification_expires_at_idx" ON "auth"."verification" USING btree ("expires_at");
 CREATE UNIQUE INDEX "browser_session_one_open_per_turn_owner_uidx" ON "kabiro"."browser_session" USING btree ("turn_id","owner_id") WHERE "kabiro"."browser_session"."state" <> 'closed'::text;
@@ -1317,14 +1310,6 @@ CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" USIN
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" USING btree ("user_id","created_at" DESC NULLS FIRST);
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" USING btree ("change_id") WHERE ("kabiro"."verification"."state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]));
 CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspace_coding_session" USING btree ("workspace_id","space","updated_at" DESC NULLS LAST);
--- Native 08-access-triggers.sql.
--- Access routines and triggers. Run after all Drizzle tables, indexes and foreign keys.
-
-CREATE FUNCTION kabiro.initialize_account_access() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN INSERT INTO kabiro.account_access(user_id) VALUES (NEW.id); RETURN NEW; END $$;
-
-CREATE TRIGGER initialize_account_access AFTER INSERT ON auth."user" FOR EACH ROW EXECUTE FUNCTION kabiro.initialize_account_access();
-
 -- Native 11-installation-seeds.sql.
 -- Seed the two installation singletons after tables and native guards.
 -- schema_migration registration belongs to the composer and its final source digest.
@@ -1334,5 +1319,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'960759618774cb3fbf55d25c027979b6225ed0f304a2e55deb9cf442c991f66c');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'72c2f7e138ff26ed8ab71180a62d15443b1841a7a21e5b6086adf7ce32cb3d0d');
 COMMIT;

@@ -289,7 +289,7 @@ test("Build admission freezes MCP source selection across corrections and serves
       const [id, revId] = [uid(), uid()];
       const [mgr] = await f.database.client<
         { id: string }[]
-      >`SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
+      >`SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL LIMIT 1`;
       if (!mgr) throw new Error("Manager missing");
       const handler = createMcpHandler(() => {
         const srv = new McpServer({ name: "Source", version: "1" });

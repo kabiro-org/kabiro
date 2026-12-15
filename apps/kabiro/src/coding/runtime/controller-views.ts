@@ -305,7 +305,7 @@ export async function listRuntimeAttempts(
     WHERE a.isolated_kind IS DISTINCT FROM 'learning'
       ${projectID === undefined ? sql`` : sql`AND a.project_id=${projectID}`}
       AND (w.kind IS DISTINCT FROM 'personal' OR w.owner_user_id=${userID})
-      AND (EXISTS(SELECT 1 FROM kabiro.account_access aa WHERE aa.user_id=${userID} AND aa.administrator_since IS NOT NULL)
+      AND (EXISTS(SELECT 1 FROM auth."user" au WHERE au.id=${userID} AND au.administrator_since IS NOT NULL)
         OR EXISTS(SELECT 1 FROM kabiro.project_membership pm WHERE pm.project_id=a.project_id AND pm.user_id=${userID}))
       ${
         projectID === undefined

@@ -5,7 +5,7 @@ import {
   notifyInvalidation,
   projectCreatedInvalidationEvents,
 } from "#db/invalidation";
-import { accountAccess, project, projectMembership } from "#db/schema";
+import { authUser, project, projectMembership } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
 import { commitProjectRegistrationIn } from "../../platform/access/api";
 
@@ -34,9 +34,9 @@ export function visibleProjectsWhere(db: ProjectVisibilityDB, userID: string) {
   return or(
     exists(
       db
-        .select({ userId: accountAccess.userId })
-        .from(accountAccess)
-        .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince))),
+        .select({ userId: authUser.id })
+        .from(authUser)
+        .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince))),
     ),
     exists(
       db

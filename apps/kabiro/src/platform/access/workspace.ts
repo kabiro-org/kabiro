@@ -30,7 +30,7 @@ export async function workspaceAuthorityIn(
     .from(developmentWorkspace)
     .where(eq(developmentWorkspace.id, workspaceID));
   if (!workspace) throw new CommandError("not-found", "Workspace not found");
-  // Hold FOR SHARE on account_access & project_membership only for state-mutating paths so
+  // Hold FOR SHARE on auth.user & project_membership only for state-mutating paths so
   // concurrent account/membership revocations serialize properly while read hot paths stay lock-free.
   await projectDevelopmentAuthorityIn(sql, userID, workspace.projectID, write);
   if (workspace.kind === "personal" && workspace.ownerID !== userID) {

@@ -2,12 +2,7 @@ import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "dri
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import {
-  accountAccess,
-  projectMembership,
-  project as projectTable,
-  usageOperation,
-} from "#db/schema";
+import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge";
 import { createModelSettingsController } from "../../agents/models/api";
 import { createAccessController } from "../../platform/access/api";
@@ -276,10 +271,10 @@ export function createKnowledgeController(
         .orderBy(asc(projectMembership.userId))
         .limit(1);
       const admin = db
-        .select({ userId: accountAccess.userId })
-        .from(accountAccess)
-        .where(isNotNull(accountAccess.administratorSince))
-        .orderBy(asc(accountAccess.userId))
+        .select({ userId: authUser.id })
+        .from(authUser)
+        .where(isNotNull(authUser.administratorSince))
+        .orderBy(asc(authUser.id))
         .limit(1);
       const projects = await db
         .select({

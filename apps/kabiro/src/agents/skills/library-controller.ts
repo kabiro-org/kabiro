@@ -11,7 +11,7 @@ import {
   upsertLibraryCurrentRevisionIn,
   visibleLibraryChoices,
 } from "#db/library-item";
-import { accountAccess, agentTurn, type LibraryChoiceRecord, libraryItem } from "#db/schema";
+import { agentTurn, authUser, type LibraryChoiceRecord, libraryItem } from "#db/schema";
 import {
   buildLibraryChoiceRecord,
   canEditLibraryEntry,
@@ -114,10 +114,10 @@ async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
   const missing = await missingStarterSkills(db);
   if (!missing.length) return;
   const [admin] = await db
-    .select({ id: accountAccess.userId })
-    .from(accountAccess)
-    .where(isNotNull(accountAccess.administratorSince))
-    .orderBy(accountAccess.userId)
+    .select({ id: authUser.id })
+    .from(authUser)
+    .where(isNotNull(authUser.administratorSince))
+    .orderBy(authUser.id)
     .limit(1);
   const authorId = admin?.id ?? userId;
   const now = new Date().toISOString();

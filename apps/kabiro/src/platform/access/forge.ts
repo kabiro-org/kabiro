@@ -2,7 +2,6 @@ import { and, eq, exists, isNotNull, isNull, or, sql as typedSQL } from "drizzle
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
-  accountAccess,
   authUser,
   change as changeTable,
   installationSetting,
@@ -103,23 +102,16 @@ export function createForgeAccessReconciliation(options: {
       if (!connection) return;
       await forgeKeyQueue.run(`forge-account:${userID}`, async () => {
         const db = database.db;
-        const systemManager = exists(
-          db
-            .select({ userId: accountAccess.userId })
-            .from(accountAccess)
-            .where(
-              and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
-            ),
-        );
         const [person] = await db
           .select({
             email: authUser.email,
             name: authUser.name,
+            isAdmin: typedSQL<boolean>`${authUser.administratorSince} IS NOT NULL`,
             allowed: typedSQL<boolean>`${and(
-              isNull(accountAccess.disabledAt),
-              isNull(accountAccess.directoryDisabledAt),
+              isNull(authUser.disabledAt),
+              isNull(authUser.directoryDisabledAt),
               or(
-                systemManager,
+                isNotNull(authUser.administratorSince),
                 exists(
                   db
                     .select({ userId: projectMembership.userId })
@@ -135,7 +127,6 @@ export function createForgeAccessReconciliation(options: {
             )}`,
           })
           .from(authUser)
-          .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
           .where(eq(authUser.id, userID));
         if (!person) throw new Error("Kabiro account access is unavailable");
         const existing = await forge.readAccount(forgeUsername(userID));
@@ -154,21 +145,18 @@ export function createForgeAccessReconciliation(options: {
             slug: projectTable.slug,
             repositoryURL: projectTable.repositoryUrl,
             branch: projectTable.defaultBranch,
-            grant: typedSQL<boolean>`${person.allowed} and ${or(
-              systemManager,
-              exists(
-                db
-                  .select({ userId: projectMembership.userId })
-                  .from(projectMembership)
-                  .where(
-                    and(
-                      eq(projectMembership.projectId, projectTable.id),
-                      eq(projectMembership.userId, userID),
-                      eq(projectMembership.role, "developer"),
-                    ),
+            grant: typedSQL<boolean>`${person.allowed} and (${person.isAdmin} or ${exists(
+              db
+                .select({ userId: projectMembership.userId })
+                .from(projectMembership)
+                .where(
+                  and(
+                    eq(projectMembership.projectId, projectTable.id),
+                    eq(projectMembership.userId, userID),
+                    eq(projectMembership.role, "developer"),
                   ),
-              ),
-            )}`,
+                ),
+            )})`,
           })
           .from(projectTable)
           .orderBy(projectTable.id);

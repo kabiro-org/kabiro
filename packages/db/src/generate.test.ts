@@ -12,7 +12,7 @@ test("Drizzle and native sources generate one reproducible sealed baseline", asy
   expect(first.indexOf("CREATE SCHEMA")).toBeLessThan(first.indexOf("CREATE EXTENSION"));
   expect(first.indexOf("CREATE TYPE")).toBeLessThan(first.indexOf("CREATE FUNCTION"));
   expect(first.indexOf("CREATE FUNCTION")).toBeLessThan(first.indexOf("CREATE TABLE"));
-  expect(first.indexOf("CREATE TABLE")).toBeLessThan(first.indexOf("CREATE TRIGGER"));
+  expect(first).not.toContain("CREATE TRIGGER");
 });
 
 test("schema checks and partial indexes bind column objects rather than bare SQL names", () => {

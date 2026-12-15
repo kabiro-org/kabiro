@@ -104,7 +104,7 @@ test(
         const ids = [failedID, healthyID, ...laterIDs];
         await db.client.begin(async (tx) => {
           await tx`INSERT INTO auth."user"(id,name,email) SELECT id::uuid,'Owned reconciliation',id||'@company.test' FROM unnest(${ids}::text[]) id`;
-          await tx`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=ANY(${ids}::uuid[])`;
+          await tx`UPDATE auth."user" SET disabled_at=now() WHERE id=ANY(${ids}::uuid[])`;
         });
         await observer.start();
         expect(reconciled.has(failedID)).toBe(false);

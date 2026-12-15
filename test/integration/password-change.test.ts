@@ -226,7 +226,7 @@ test(
         await identity.bootstrap();
         await identity.bootstrap();
         expect(
-          await database.client`SELECT user_id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`,
+          await database.client`SELECT id AS user_id FROM auth."user" WHERE administrator_since IS NOT NULL`,
         ).toHaveLength(1);
         await database.client`CREATE FUNCTION kabiro.reject_owned_account_insert() RETURNS trigger
         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned credential insert failed'; END $$`;
@@ -259,19 +259,19 @@ test(
         expect(signed.status).toBe(200);
         const request = new Request(fixture.base, { headers: { cookie: signed.cookie } });
         expect(await identity.session(request)).toMatchObject({ systemManager: false });
-        await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${person.id}`;
+        await database.client`UPDATE auth."user" SET administrator_since=COALESCE(administrator_since,now()) WHERE id=${person.id}`;
         expect(await identity.session(request)).toMatchObject({ systemManager: true });
-        await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${person.id}`;
+        await database.client`UPDATE auth."user" SET administrator_since=NULL WHERE id=${person.id}`;
         expect(await identity.session(request)).toMatchObject({ systemManager: false });
 
         const observed = await nativeGetSession({ headers: request.headers });
         if (!observed) throw new Error("Owned native session missing");
         Object.assign(identity.auth.api, { getSession: async () => observed });
-        await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${person.id}`;
+        await database.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${person.id}`;
         expect(await identity.session(request)).toBeNull();
-        await database.client`UPDATE kabiro.account_access SET disabled_at=NULL,directory_disabled_at=now() WHERE user_id=${person.id}`;
+        await database.client`UPDATE auth."user" SET disabled_at=NULL,directory_disabled_at=now() WHERE id=${person.id}`;
         expect(await identity.session(request)).toBeNull();
-        await database.client`UPDATE kabiro.account_access SET directory_disabled_at=NULL WHERE user_id=${person.id}`;
+        await database.client`UPDATE auth."user" SET directory_disabled_at=NULL WHERE id=${person.id}`;
         expect(await identity.session(request)).toMatchObject({ systemManager: false });
       } finally {
         Object.assign(identity.auth.api, { getSession: nativeGetSession });

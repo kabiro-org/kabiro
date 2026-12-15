@@ -13,14 +13,7 @@ import {
   notifyInvalidation,
   notifyUserInboxInvalidation,
 } from "#db/invalidation";
-import {
-  accountAccess,
-  authAccount,
-  authSession,
-  authUser,
-  project,
-  projectMembership,
-} from "#db/schema";
+import { authAccount, authSession, authUser, project, projectMembership } from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../server/failure-log";
@@ -41,11 +34,11 @@ async function lockAccountAccess(
 ) {
   const [account] = await db
     .select({
-      userId: accountAccess.userId,
-      disabledAt: accountAccess.disabledAt,
+      userId: authUser.id,
+      disabledAt: authUser.disabledAt,
     })
-    .from(accountAccess)
-    .where(eq(accountAccess.userId, userID))
+    .from(authUser)
+    .where(eq(authUser.id, userID))
     .for(mode);
   if (!account) throw new CommandError("not-found", "Account not found");
   return account;
@@ -76,14 +69,14 @@ function createAccountCommands(database: ReturnType<typeof createDatabase>) {
                   db
                     .select({ userId: other.userId })
                     .from(other)
-                    .innerJoin(accountAccess, eq(accountAccess.userId, other.userId))
+                    .innerJoin(authUser, eq(authUser.id, other.userId))
                     .where(
                       and(
                         eq(other.projectId, projectMembership.projectId),
                         ne(other.userId, userID),
                         eq(other.manageProject, true),
-                        isNull(accountAccess.disabledAt),
-                        isNull(accountAccess.directoryDisabledAt),
+                        isNull(authUser.disabledAt),
+                        isNull(authUser.directoryDisabledAt),
                       ),
                     ),
                 ),
@@ -97,13 +90,13 @@ function createAccountCommands(database: ReturnType<typeof createDatabase>) {
             );
         }
         await db
-          .update(accountAccess)
+          .update(authUser)
           .set({
             disabledAt: disabled ? query`now()` : null,
             disabledBy: actorID,
             updatedAt: query`now()`,
           })
-          .where(eq(accountAccess.userId, userID));
+          .where(eq(authUser.id, userID));
         if (disabled) await db.delete(authSession).where(eq(authSession.userId, userID));
         const enqueued = disabled || previous.disabledAt !== null;
         if (enqueued) {
@@ -249,12 +242,11 @@ export function createAccessService(options: {
           id: authUser.id,
           name: authUser.name,
           email: authUser.email,
-          disabled: query<boolean>`${accountAccess.disabledAt} IS NOT NULL`,
-          directoryDisabled: query<boolean>`${accountAccess.directoryDisabledAt} IS NOT NULL`,
-          systemManager: query<boolean>`${accountAccess.administratorSince} IS NOT NULL`,
+          disabled: query<boolean>`${authUser.disabledAt} IS NOT NULL`,
+          directoryDisabled: query<boolean>`${authUser.directoryDisabledAt} IS NOT NULL`,
+          systemManager: query<boolean>`${authUser.administratorSince} IS NOT NULL`,
         })
         .from(authUser)
-        .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
         .orderBy(asc(authUser.name), asc(authUser.id));
       return {
         users: users.map((user) => ({
@@ -344,14 +336,14 @@ async function ensureAnotherProjectManagerIn(
   const [other] = await db
     .select({ userId: projectMembership.userId })
     .from(projectMembership)
-    .innerJoin(accountAccess, eq(accountAccess.userId, projectMembership.userId))
+    .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
     .where(
       and(
         eq(projectMembership.projectId, projectID),
         ne(projectMembership.userId, excludeUserID),
         eq(projectMembership.manageProject, true),
-        isNull(accountAccess.disabledAt),
-        isNull(accountAccess.directoryDisabledAt),
+        isNull(authUser.disabledAt),
+        isNull(authUser.directoryDisabledAt),
       ),
     )
     .limit(1);

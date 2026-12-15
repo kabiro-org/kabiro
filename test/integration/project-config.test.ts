@@ -416,15 +416,11 @@ test("only active Project managers can change a shared background and unrelated 
     await setBg(administrator, projectId, "keelmen-by-moonlight");
 
     for (const column of ["disabled_at", "directory_disabled_at"]) {
-      await db.client.unsafe(`UPDATE kabiro.account_access SET ${column}=now() WHERE user_id=$1`, [
-        manager,
-      ]);
+      await db.client.unsafe(`UPDATE auth."user" SET ${column}=now() WHERE id=$1`, [manager]);
       await expect(setBg(manager, projectId, "the-harvesters")).rejects.toThrow(
         "Account access is disabled",
       );
-      await db.client.unsafe(`UPDATE kabiro.account_access SET ${column}=NULL WHERE user_id=$1`, [
-        manager,
-      ]);
+      await db.client.unsafe(`UPDATE auth."user" SET ${column}=NULL WHERE id=$1`, [manager]);
     }
     await db.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${projectId} AND user_id=${manager}`;
     await expect(setBg(manager, projectId, "the-harvesters")).rejects.toThrow(
@@ -440,15 +436,10 @@ test("only active Project managers can change a shared background and unrelated 
           )[0]?.key,
       ),
     );
-    expect([
-      keys,
-      (
-        await db.client`SELECT user_id FROM kabiro.account_access WHERE desktop_background_key IS NOT NULL`
-      ).length,
-    ]).toEqual([["keelmen-by-moonlight", "seaport-at-sunrise"], 0]);
+    expect(keys).toEqual(["keelmen-by-moonlight", "seaport-at-sunrise"]);
   }));
 
-test("new Projects receive catalogue backgrounds without changing identities or personal preferences", () =>
+test("new Projects receive catalogue backgrounds without changing identities", () =>
   withDb(async (db) => {
     const [creator, anotherCreator, projectId, otherProjectId] = [
       await seedUser(db.client, { name: "Existing owner" }),
@@ -462,11 +453,8 @@ test("new Projects receive catalogue backgrounds without changing identities or 
     ] as const)
       await db.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${id},${`existing-${id}`},'Existing Project','https://example.invalid/existing.git','main','.kabiro/actor-template.json',${user})`;
-    await db.client`UPDATE kabiro.account_access SET desktop_background_key='the-harvesters' WHERE user_id=${creator}`;
     const before = await db.client<{ project: { id: string; created_by: string } }[]>`
       SELECT to_jsonb(project) AS project FROM kabiro.project project ORDER BY id`;
-    const preferences =
-      await db.client`SELECT user_id, desktop_background_key FROM kabiro.account_access WHERE desktop_background_key IS NOT NULL ORDER BY user_id`;
     const backgrounds = await Promise.all(
       [projectId, otherProjectId].map(
         async (id) =>
@@ -492,7 +480,4 @@ test("new Projects receive catalogue backgrounds without changing identities or 
     expect(
       await db.client`SELECT to_jsonb(project) AS project FROM kabiro.project project ORDER BY id`,
     ).toEqual(before);
-    expect(
-      await db.client`SELECT user_id, desktop_background_key FROM kabiro.account_access WHERE desktop_background_key IS NOT NULL ORDER BY user_id`,
-    ).toEqual(preferences);
   }, 1));

@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { accountAccess, authUser, projectMembership, ticket } from "#db/schema";
+import { authUser, projectMembership, ticket } from "#db/schema";
 import type { AttentionMember } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -10,8 +10,8 @@ import { type InboxTicket, type InboxTransactionDB, uuidList } from "./attention
 import { type AttentionPerson, type responsibilityInput, ticketAttentionSchema } from "./contracts";
 
 const memberCapabilities = {
-  develop: sql<boolean>`${projectMembership.role}='developer' OR ${accountAccess.administratorSince} IS NOT NULL`,
-  manage: sql<boolean>`${projectMembership.manageProject} OR ${accountAccess.administratorSince} IS NOT NULL`,
+  develop: sql<boolean>`${projectMembership.role}='developer' OR ${authUser.administratorSince} IS NOT NULL`,
+  manage: sql<boolean>`${projectMembership.manageProject} OR ${authUser.administratorSince} IS NOT NULL`,
 };
 
 export const peopleIn = (
@@ -22,12 +22,11 @@ export const peopleIn = (
     .select({ id: authUser.id, name: authUser.name, ...memberCapabilities })
     .from(projectMembership)
     .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
-    .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
     .where(
       and(
         eq(projectMembership.projectId, projectID),
-        isNull(accountAccess.disabledAt),
-        isNull(accountAccess.directoryDisabledAt),
+        isNull(authUser.disabledAt),
+        isNull(authUser.directoryDisabledAt),
       ),
     )
     .orderBy(sql`lower(${authUser.name})`, authUser.id);
@@ -44,13 +43,13 @@ export async function responsibleMembersIn(
       ...memberCapabilities,
     })
     .from(projectMembership)
-    .innerJoin(accountAccess, eq(accountAccess.userId, projectMembership.userId))
+    .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
     .where(
       and(
         inArray(projectMembership.userId, responsibleIDs),
         inArray(projectMembership.projectId, projectIDs),
-        isNull(accountAccess.disabledAt),
-        isNull(accountAccess.directoryDisabledAt),
+        isNull(authUser.disabledAt),
+        isNull(authUser.directoryDisabledAt),
       ),
     );
   return new Map(rows.map((row) => [`${row.projectId}:${row.id}`, row]));

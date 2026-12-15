@@ -4,7 +4,6 @@ import { emergencyAdministratorID } from "#auth/policy";
 import { activeSessionPolicyWhere } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
 import {
-  accountAccess,
   authSession,
   authUser,
   change,
@@ -218,7 +217,7 @@ export function createRuntimeAccess(
         );
     const [row] = await db
       .select({
-        administratorSince: accountAccess.administratorSince,
+        administratorSince: authUser.administratorSince,
         role: projectMembership.role,
         workspaceKind: developmentWorkspace.kind,
         workspaceOwnerId: developmentWorkspace.ownerUserId,
@@ -226,7 +225,6 @@ export function createRuntimeAccess(
       .from(runtimeAttempt)
       .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
       .innerJoin(authUser, eq(authUser.id, grant.userID))
-      .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
       .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
       .leftJoin(
         projectMembership,
@@ -238,8 +236,8 @@ export function createRuntimeAccess(
       .where(
         and(
           eq(runtimeAttempt.id, grant.attemptID),
-          isNull(accountAccess.disabledAt),
-          isNull(accountAccess.directoryDisabledAt),
+          isNull(authUser.disabledAt),
+          isNull(authUser.directoryDisabledAt),
           credentialExists,
         ),
       )

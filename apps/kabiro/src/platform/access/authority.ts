@@ -1,7 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  accountAccess,
   authUser,
   change,
   installationSetting,
@@ -24,12 +23,11 @@ export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string, 
   const query = db
     .select({
       id: authUser.id,
-      disabledAt: accountAccess.disabledAt,
-      directoryDisabledAt: accountAccess.directoryDisabledAt,
-      administratorSince: accountAccess.administratorSince,
+      disabledAt: authUser.disabledAt,
+      directoryDisabledAt: authUser.directoryDisabledAt,
+      administratorSince: authUser.administratorSince,
     })
     .from(authUser)
-    .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
     .where(eq(authUser.id, userID));
   const [account] = lock ? await query.for("share") : await query;
   if (!account || account.disabledAt || account.directoryDisabledAt)
@@ -56,15 +54,14 @@ async function readUnlockedProjectAccess(
   if (!account) {
     const [row] = await db
       .select({
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
-        administratorSince: accountAccess.administratorSince,
+        disabledAt: authUser.disabledAt,
+        directoryDisabledAt: authUser.directoryDisabledAt,
+        administratorSince: authUser.administratorSince,
         projectId: project.id,
         role: projectMembership.role,
         manageProject: projectMembership.manageProject,
       })
       .from(authUser)
-      .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
       .leftJoin(project, eq(project.id, projectID))
       .leftJoin(
         projectMembership,

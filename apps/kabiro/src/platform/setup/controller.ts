@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
-import { accountAccess, type ProjectSetupDraftRecord, project } from "#db/schema";
+import { authUser, type ProjectSetupDraftRecord, project } from "#db/schema";
 import {
   isStarterProjectKind,
   type ProjectSetupView,
@@ -93,9 +93,9 @@ function parseRequiredDraftView(record: ProjectSetupDraftRecord): ProjectSetupVi
 
 async function loadDraftRecord(db: SetupDb, userID: string) {
   const [row] = await db
-    .select({ setupDraft: accountAccess.setupDraft })
-    .from(accountAccess)
-    .where(eq(accountAccess.userId, userID))
+    .select({ setupDraft: authUser.setupDraft })
+    .from(authUser)
+    .where(eq(authUser.id, userID))
     .limit(1);
   return row?.setupDraft ?? null;
 }
@@ -115,9 +115,9 @@ export function createProjectSetupController(options: {
 
   async function saveDraft(userID: string, record: ProjectSetupDraftRecord | null) {
     await db
-      .update(accountAccess)
+      .update(authUser)
       .set({ setupDraft: record, updatedAt: expression`now()` })
-      .where(eq(accountAccess.userId, userID));
+      .where(eq(authUser.id, userID));
     await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
   }
 
@@ -178,9 +178,9 @@ export function createProjectSetupController(options: {
       await sql.begin(async (transaction) => {
         const tx = drizzleTransaction(transaction);
         const [manager] = await tx
-          .select({ userID: accountAccess.userId })
-          .from(accountAccess)
-          .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
+          .select({ userID: authUser.id })
+          .from(authUser)
+          .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)))
           .for("update");
         if (!manager) throw new CommandError("forbidden", "System Manager access required");
 
@@ -191,9 +191,9 @@ export function createProjectSetupController(options: {
         if (existing) {
           alreadyCommitted = true;
           await tx
-            .update(accountAccess)
+            .update(authUser)
             .set({ setupDraft: createdRecord, updatedAt: expression`now()` })
-            .where(eq(accountAccess.userId, userID));
+            .where(eq(authUser.id, userID));
           await notifyInvalidation(transaction, setupDraftInvalidationEvent(userID));
           return;
         }
@@ -230,9 +230,9 @@ export function createProjectSetupController(options: {
                 })
                 .where(eq(project.id, projectID));
               await commitTx
-                .update(accountAccess)
+                .update(authUser)
                 .set({ setupDraft: createdRecord, updatedAt: expression`now()` })
-                .where(eq(accountAccess.userId, userID));
+                .where(eq(authUser.id, userID));
             },
             extraInvalidations: [setupDraftInvalidationEvent(userID)],
           },

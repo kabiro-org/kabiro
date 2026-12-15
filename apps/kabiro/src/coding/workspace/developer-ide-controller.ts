@@ -1,6 +1,6 @@
 import { and, eq, exists, isNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { accountAccess, projectMembership } from "#db/schema";
+import { authUser, projectMembership } from "#db/schema";
 import type { DeveloperIDEState } from "#domain/workspace";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -44,7 +44,7 @@ export function createDeveloperIDEController(database: Database, configuredURL?:
   async function connection(userID: string): Promise<string> {
     const [access] = await database.db
       .select({
-        administratorSince: accountAccess.administratorSince,
+        administratorSince: authUser.administratorSince,
         isDeveloper: exists(
           database.db
             .select({ userID: projectMembership.userId })
@@ -54,12 +54,12 @@ export function createDeveloperIDEController(database: Database, configuredURL?:
             ),
         ),
       })
-      .from(accountAccess)
+      .from(authUser)
       .where(
         and(
-          eq(accountAccess.userId, userID),
-          isNull(accountAccess.disabledAt),
-          isNull(accountAccess.directoryDisabledAt),
+          eq(authUser.id, userID),
+          isNull(authUser.disabledAt),
+          isNull(authUser.directoryDisabledAt),
         ),
       );
     if (!access) throw new CommandError("forbidden", "Account access is disabled");

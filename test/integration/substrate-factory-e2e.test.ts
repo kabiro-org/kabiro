@@ -38,7 +38,7 @@ async function factoryHarness(
     strictDelete: true,
     validateCreateActor: true,
   });
-  await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${f.userID}`;
+  await sql`UPDATE auth."user" SET administrator_since=COALESCE(administrator_since,now()) WHERE id=${f.userID}`;
   await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
   const usage = createUsagePolicy(f.database);
   if (options.preStartPolicy) {

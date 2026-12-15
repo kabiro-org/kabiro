@@ -164,11 +164,11 @@ test.each(["manager", "account", "directory"] as const)(
       let prepared = 0,
         reads = 0;
       if (revocation === "manager")
-        await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${userID}`;
+        await database.client`UPDATE auth."user" SET administrator_since=NULL WHERE id=${userID}`;
       else if (revocation === "account")
-        await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${userID}`;
+        await database.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${userID}`;
       else
-        await database.client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${userID}`;
+        await database.client`UPDATE auth."user" SET directory_disabled_at=now() WHERE id=${userID}`;
       const service = makeService({
         readDefaultBranch: async () => {
           reads++;

@@ -359,7 +359,7 @@ describe("chat skill invocations", () => {
       });
       const [revisionID, libraryID] = [crypto.randomUUID(), crypto.randomUUID()];
       const [admin] = await owned.database.client<{ id: string }[]>`
-        SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
+        SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL LIMIT 1`;
       if (!admin) throw new Error("Owned Skill administrator missing");
       const setRoles = async (state: "enable" | "disable") => {
         for (const role of ["planning", "build"])

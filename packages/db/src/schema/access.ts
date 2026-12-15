@@ -1,79 +1,14 @@
-import { sql } from "drizzle-orm";
 import {
   foreignKey,
   index,
-  jsonb,
   type PgTableExtraConfigValue,
   text,
   timestamp,
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { DesktopBackgroundKey } from "#domain/interface";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
-
-export type AccountExternalIdentityRecord = {
-  id: string;
-  issuer: string;
-  subject: string;
-  directorySubject: string | null;
-  createdAt: string;
-};
-
-export type ProjectSetupDraftRecord = {
-  id: string;
-  state: "creating" | "checking" | "failed" | "created";
-  version: number;
-  name: string;
-  slug: string;
-  kind: "starter" | "import";
-  sourceURL: string;
-  commandID: string | null;
-  projectID: string | null;
-  failure: string | null;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-};
-
-export const accountAccess = kabiroSchema.table(
-  "account_access",
-  {
-    userId: uuid("user_id").primaryKey().notNull(),
-    disabledAt: timestamp("disabled_at", { withTimezone: true }),
-    directoryDisabledAt: timestamp("directory_disabled_at", { withTimezone: true }),
-    disabledBy: uuid("disabled_by"),
-    administratorSince: timestamp("administrator_since", { withTimezone: true }),
-    setupDraft: jsonb("setup_draft").$type<ProjectSetupDraftRecord | null>(),
-    externalIdentities: jsonb("external_identities")
-      .$type<AccountExternalIdentityRecord[]>()
-      .default([])
-      .notNull(),
-    desktopBackgroundKey: text("desktop_background_key").$type<DesktopBackgroundKey>(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("account_access_open_setup_draft_idx")
-      .on(table.userId)
-      .where(
-        sql`${table.setupDraft} IS NOT NULL AND (${table.setupDraft}->>'completedAt') IS NULL`,
-      ),
-    index("account_access_external_identities_gin_idx")
-      .using("gin", table.externalIdentities.op("jsonb_path_ops"))
-      .where(sql`${table.externalIdentities} <> '[]'::jsonb`),
-    foreignKey({
-      columns: [table.disabledBy],
-      foreignColumns: [authUser.id],
-      name: "account_access_disabled_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "account_access_user_id_fkey",
-    }).onDelete("cascade"),
-  ],
-);
 
 export const userSSHKey = kabiroSchema.table(
   "user_ssh_key",

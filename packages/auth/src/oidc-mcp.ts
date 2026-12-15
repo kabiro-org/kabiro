@@ -2,7 +2,7 @@ import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resourc
 import { APIError } from "better-auth";
 import { and, arrayContains, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { accountAccess, authSession, oauthClient, oauthConsent } from "#db/schema";
+import { authSession, authUser, oauthClient, oauthConsent } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import { forgeBackchannelMetadata, forgeClientID, forgeClientSecret } from "./forge-issuer";
 import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
@@ -102,7 +102,7 @@ export function createOidcMcpHelpers(deps: {
       const [row] = await db
         .select({ scopes: oauthConsent.scopes })
         .from(authSession)
-        .innerJoin(accountAccess, eq(accountAccess.userId, authSession.userId))
+        .innerJoin(authUser, eq(authUser.id, authSession.userId))
         .innerJoin(oauthClient, eq(oauthClient.clientId, clientID))
         .innerJoin(
           oauthConsent,
@@ -111,8 +111,8 @@ export function createOidcMcpHelpers(deps: {
         .where(
           and(
             activeSessionPolicyWhere(userID, policy, sessionID),
-            isNull(accountAccess.disabledAt),
-            isNull(accountAccess.directoryDisabledAt),
+            isNull(authUser.disabledAt),
+            isNull(authUser.directoryDisabledAt),
             eq(oauthClient.disabled, false),
             eq(oauthClient.tokenEndpointAuthMethod, "none"),
             arrayContains(oauthConsent.scopes, ["kabiro:read"]),
@@ -174,14 +174,9 @@ export function createOidcMcpHelpers(deps: {
     async ensureForgeClient(headers: Headers, redirectURI: string) {
       const session = await requireFresh(new Request(baseURL, { headers }));
       const [manager] = await db
-        .select({ userID: accountAccess.userId })
-        .from(accountAccess)
-        .where(
-          and(
-            eq(accountAccess.userId, session.user.id),
-            isNotNull(accountAccess.administratorSince),
-          ),
-        );
+        .select({ userID: authUser.id })
+        .from(authUser)
+        .where(and(eq(authUser.id, session.user.id), isNotNull(authUser.administratorSince)));
       if (!manager) throw new APIError("FORBIDDEN");
       const expectedSecretHash = new Bun.CryptoHasher("sha256")
         .update(forgeClientSecret(secret))

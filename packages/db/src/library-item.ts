@@ -1,7 +1,7 @@
 import { and, asc, eq, sql as expression, isNotNull, ne, or, type SQL } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { accountAccess, type LibraryChoiceRecord, libraryItem } from "#db/schema";
+import { authUser, type LibraryChoiceRecord, libraryItem } from "#db/schema";
 import {
   buildLibraryChoiceRecord,
   isLibraryChoiceVisible,
@@ -73,9 +73,9 @@ export async function updateMCPItemIn(
 
 export async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {
   const [admin] = await drizzleTransaction(sql)
-    .select({ userId: accountAccess.userId })
-    .from(accountAccess)
-    .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)));
+    .select({ userId: authUser.id })
+    .from(authUser)
+    .where(and(eq(authUser.id, userId), isNotNull(authUser.administratorSince)));
   return Boolean(admin);
 }
 

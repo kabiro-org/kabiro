@@ -676,8 +676,7 @@ test("model connection resolve() isolates cache by version, rejects version mism
   const fakeDb = {
     select: () => ({
       from: () => ({
-        innerJoin: () => ({ where: accRes }),
-        where: (c: SQL) => ({ orderBy: () => ({ limit: () => query(c) }) }),
+        where: (c: SQL) => Object.assign(accRes(), { orderBy: () => ({ limit: () => query(c) }) }),
       }),
     }),
     insert: () => ({

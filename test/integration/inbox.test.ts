@@ -224,7 +224,7 @@ test("Inbox retains responsibility and personal receipts while deriving current 
     await db.client`DELETE FROM kabiro.project_membership WHERE project_id=${o.projectID} AND user_id=${contrib}`;
     expect((await svc.list(contrib)).items).toEqual([]);
     await expect(h.rcpt(contrib, disc.id, disc.eventId, "read")).rejects.toThrow("changed");
-    await db.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${peer}`;
+    await db.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${peer}`;
     await expect(svc.list(peer)).rejects.toThrow("disabled");
   });
 }, 120_000);
@@ -333,7 +333,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     const contrib = await h.addUser("product-contributor", "product-contributor");
     const peer = await h.addUser("developer", "developer");
     const admin = await h.addUser(null, "System manager");
-    await db.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${admin}`;
+    await db.client`UPDATE auth."user" SET administrator_since=COALESCE(administrator_since,now()) WHERE id=${admin}`;
     expect((await svc.people(admin, o.projectID)).some((p) => p.id === admin)).toBe(false);
     await expect(h.assign(admin, 1, admin)).rejects.toThrow("active member");
     await svc.follow(contrib, o.ticketID, false);
@@ -491,7 +491,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     await svc.list(admin);
     await svc.list(contrib);
     expect(await db.client`SELECT * FROM kabiro.agent_turn ORDER BY id`).toEqual(snap);
-    await db.client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${contrib}`;
+    await db.client`UPDATE auth."user" SET directory_disabled_at=now() WHERE id=${contrib}`;
     expect((await svc.people(peer, o.projectID)).some((p) => p.id === contrib)).toBe(false);
     expect(await h.has(peer, `recheck:${fbID}`)).toBe(true);
     await expect(svc.list(contrib)).rejects.toThrow("disabled");

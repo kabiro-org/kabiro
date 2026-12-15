@@ -79,10 +79,9 @@ async function loadViewerScopes(
     WITH viewer AS (
       SELECT
         au.id,
-        (aa.disabled_at IS NOT NULL OR aa.directory_disabled_at IS NOT NULL) AS disabled,
-        (aa.administrator_since IS NOT NULL) AS is_admin
+        (au.disabled_at IS NOT NULL OR au.directory_disabled_at IS NOT NULL) AS disabled,
+        (au.administrator_since IS NOT NULL) AS is_admin
       FROM auth."user" au
-      JOIN kabiro.account_access aa ON aa.user_id = au.id
       WHERE au.id = ${userID}::uuid
     )
     SELECT

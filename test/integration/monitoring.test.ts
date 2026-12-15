@@ -497,8 +497,7 @@ describe("monitoring worker", () => {
         role: "product-contributor",
         manageProject: true,
       });
-      await f.database
-        .client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${f.userId}`;
+      await f.database.client`UPDATE auth."user" SET administrator_since=NULL WHERE id=${f.userId}`;
       const saved = await f.controller.save(f.projectId, f.userId, {
         id: crypto.randomUUID(),
         commandId: crypto.randomUUID(),

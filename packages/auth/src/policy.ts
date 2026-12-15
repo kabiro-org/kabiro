@@ -40,15 +40,14 @@ export type IdentityPolicyStatus = {
 };
 type AccountAccess = {
   id: string;
-  userId: string;
   disabledAt: Date | null;
   directoryDisabledAt: Date | null;
 };
 
 export async function requireAccountAccess(database: DBTransactionAdapter, userId: string) {
   const access = await database.findOne<AccountAccess>({
-    model: "accountAccess",
-    where: [{ field: "userId", value: userId }],
+    model: "user",
+    where: [{ field: "id", value: userId }],
   });
   if (!access || access.disabledAt || access.directoryDisabledAt)
     throw new APIError("FORBIDDEN", {
@@ -226,14 +225,11 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
   return {
     id: "kabiro-identity-policy",
     schema: {
-      accountAccess: {
-        disableMigration: true,
+      user: {
         fields: {
-          userId: { type: "string", required: true, unique: true },
-          disabledAt: { type: "date", required: false },
-          directoryDisabledAt: { type: "date", required: false },
-          externalIdentities: { type: "json", required: false },
-          updatedAt: { type: "date", required: false },
+          disabledAt: { type: "date", required: false, input: false, returned: false },
+          directoryDisabledAt: { type: "date", required: false, input: false, returned: false },
+          externalIdentities: { type: "json", required: false, input: false, returned: false },
         },
       },
     },

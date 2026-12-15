@@ -2,7 +2,7 @@ import { APIError } from "better-auth";
 import { and, DrizzleQueryError, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
-import { accountAccess, authAccount, authSession, authUser } from "#db/schema";
+import { authAccount, authSession, authUser } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import {
   checkPasswordChange,
@@ -58,12 +58,12 @@ export async function hasActivePolicySession(
     const [row] = await db
       .select({ id: authSession.id })
       .from(authSession)
-      .innerJoin(accountAccess, eq(accountAccess.userId, authSession.userId))
+      .innerJoin(authUser, eq(authUser.id, authSession.userId))
       .where(
         and(
           activeSessionPolicyWhere(input.userId, input.policy, input.sessionId),
-          isNull(accountAccess.disabledAt),
-          isNull(accountAccess.directoryDisabledAt),
+          isNull(authUser.disabledAt),
+          isNull(authUser.directoryDisabledAt),
         ),
       )
       .limit(1);
@@ -101,12 +101,12 @@ export function createSessionAccessHelpers(deps: {
     if (!resolved) return null;
     const [access] = await db
       .select({
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
-        administratorSince: accountAccess.administratorSince,
+        disabledAt: authUser.disabledAt,
+        directoryDisabledAt: authUser.directoryDisabledAt,
+        administratorSince: authUser.administratorSince,
       })
-      .from(accountAccess)
-      .where(eq(accountAccess.userId, resolved.user.id))
+      .from(authUser)
+      .where(eq(authUser.id, resolved.user.id))
       .limit(1);
     if (!access || access.disabledAt || access.directoryDisabledAt) return null;
     if (isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy)) return null;
@@ -169,14 +169,11 @@ export function createSessionAccessHelpers(deps: {
       }
       const targetUserId = existing?.user.id ?? administratorID;
       await db
-        .insert(accountAccess)
-        .values({ userId: targetUserId, administratorSince: new Date() })
-        .onConflictDoUpdate({
-          target: accountAccess.userId,
-          set: {
-            administratorSince: expression`COALESCE(${accountAccess.administratorSince}, now())`,
-          },
-        });
+        .update(authUser)
+        .set({
+          administratorSince: expression`COALESCE(${authUser.administratorSince}, now())`,
+        })
+        .where(eq(authUser.id, targetUserId));
       await notifyUserInboxInvalidation(db, targetUserId, {
         includeAuth: true,
         includeShared: true,

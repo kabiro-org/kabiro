@@ -264,12 +264,11 @@ export async function seedUser(sql: SqlExecutor, opts: UserOpts = {}): Promise<s
   const id = opts.id ?? uid();
   const name = opts.name ?? `Fixture User ${id.slice(0, 8)}`;
   const email = opts.email ?? `fixture-${id.slice(0, 8)}@kabiro.local`;
-  await sql`INSERT INTO auth."user"(id, name, email, email_verified) VALUES(${id}, ${name}, ${email}, true) ON CONFLICT (id) DO NOTHING`;
-  await sql`INSERT INTO kabiro.account_access(user_id, administrator_since, disabled_at)
-    VALUES(${id}, ${opts.admin ? sql`now()` : null}, ${opts.disabled ? sql`now()` : null})
-    ON CONFLICT (user_id) DO UPDATE SET
-      administrator_since = COALESCE(kabiro.account_access.administrator_since, EXCLUDED.administrator_since),
-      disabled_at = COALESCE(kabiro.account_access.disabled_at, EXCLUDED.disabled_at)`;
+  await sql`INSERT INTO auth."user"(id, name, email, email_verified, administrator_since, disabled_at)
+    VALUES(${id}, ${name}, ${email}, true, ${opts.admin ? sql`now()` : null}, ${opts.disabled ? sql`now()` : null})
+    ON CONFLICT (id) DO UPDATE SET
+      administrator_since = COALESCE(auth."user".administrator_since, EXCLUDED.administrator_since),
+      disabled_at = COALESCE(auth."user".disabled_at, EXCLUDED.disabled_at)`;
   return id;
 }
 
