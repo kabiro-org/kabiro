@@ -74,7 +74,7 @@ export type MonitorTurn = (
   userID: string,
   turnID: string,
   ownerToken: string,
-  known?: { promptID: string; sessionID: string },
+  known?: { promptID?: string; sessionID?: string; signal?: AbortSignal },
 ) => Promise<void>;
 export type ExecuteTurn = (turnID: string) => Promise<void>;
 

@@ -5,8 +5,6 @@ import type ts from "typescript";
 import * as ast from "./hygiene-ast";
 import { heavyUnitFiles, laneExceptionSets } from "./lanes";
 
-export * from "./hygiene-ast";
-
 const root = resolve(import.meta.dir, "../..");
 const isTestOrGen = (f: string) =>
   /\.(?:test|spec)\.[cm]?tsx?$/.test(f) ||

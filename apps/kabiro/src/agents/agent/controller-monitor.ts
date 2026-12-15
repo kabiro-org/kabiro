@@ -460,18 +460,23 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     _userID: string,
     turnID: string,
     ownerToken: string,
-    known?: { promptID: string; sessionID: string },
+    known?: { promptID?: string; sessionID?: string; signal?: AbortSignal },
   ) {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);
     const monitorAbort = new AbortController();
-    const monitorSignal = AbortSignal.any([activity.signal, monitorAbort.signal]);
+    const monitorSignal = known?.signal
+      ? AbortSignal.any([activity.signal, monitorAbort.signal, known.signal])
+      : AbortSignal.any([activity.signal, monitorAbort.signal]);
     const wake = createActivityWake(monitorSignal);
     let detach: (() => void) | undefined;
     let stopLeaseRenewal: (() => Promise<void>) | undefined;
+    let onOuterAbort: (() => void) | undefined;
     try {
       const [promptID, initial] = await Promise.all([
-        known ? Promise.resolve(known.promptID) : admission.intent(turnID).then((i) => i.promptID),
+        known?.promptID
+          ? Promise.resolve(known.promptID)
+          : admission.intent(turnID).then((i) => i.promptID),
         readAgentRow(database, changeID),
       ]);
       if (!initial?.sessionID) return;
@@ -485,18 +490,28 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         needsSkillInspect: false,
         lastSkillSignature: "",
       };
-      stopLeaseRenewal = startExecutionRenewal(
-        { isClosed: () => activity.isClosed() || monitorAbort.signal.aborted || state.settled },
-        renewExecution,
-        turnID,
-        ownerToken,
-        async (cause) => {
-          if (state.settled) return;
-          await handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
-          monitorAbort.abort(cause);
-        },
-        MONITOR_RENEW_INTERVAL_MS,
-      );
+      if (known?.signal) {
+        onOuterAbort = () => {
+          if (!state.settled)
+            void handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
+          wake.notify();
+        };
+        if (known.signal.aborted) onOuterAbort();
+        else known.signal.addEventListener("abort", onOuterAbort, { once: true });
+      } else {
+        stopLeaseRenewal = startExecutionRenewal(
+          { isClosed: () => activity.isClosed() || monitorAbort.signal.aborted || state.settled },
+          renewExecution,
+          turnID,
+          ownerToken,
+          async (cause) => {
+            if (state.settled) return;
+            await handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
+            monitorAbort.abort(cause);
+          },
+          MONITOR_RENEW_INTERVAL_MS,
+        );
+      }
       detach = activity.subscribeAttemptEvents(initial.runtimeAttemptID, (type) => {
         if (type.endsWith(".delta") || type === "session.tool.progress") return;
         if (type.includes("skill")) state.needsSkillInspect = true;
@@ -514,6 +529,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         monitorSignal,
       );
     } finally {
+      if (onOuterAbort) known?.signal?.removeEventListener("abort", onOuterAbort);
       await stopLeaseRenewal?.();
       detach?.();
       wake.dispose();

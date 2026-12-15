@@ -546,6 +546,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     await monitor(changeID, userID, owned.id, ownerToken, {
       promptID: intent.promptID,
       sessionID: intent.sessionID,
+      signal: turnSignal,
     });
   }
 
@@ -648,6 +649,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
     messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>,
     state: { queueWakeRequested: boolean },
+    turnSignal: AbortSignal,
   ): Promise<"continue" | "sleep" | "done"> {
     const { owned, intent, changeID, turnID, ownerToken } = ctx;
     await recordNativeSkillLoads(
@@ -684,7 +686,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       );
     }
     if (await restoreWorkingSession(ctx, attemptID)) {
-      await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
+      await monitor(changeID, owned.command.createdBy, turnID, ownerToken, { signal: turnSignal });
     }
     return "done";
   }
@@ -771,7 +773,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           ),
         ]);
         lastObservedAt = performance.now();
-        const step = await reconcileObserved(ctx, attemptID, client, work, messages, state);
+        const step = await reconcileObserved(
+          ctx,
+          attemptID,
+          client,
+          work,
+          messages,
+          state,
+          turnSignal,
+        );
         if (step === "done") return;
         if (step === "sleep") await Bun.sleep(1_000);
       } catch (cause) {

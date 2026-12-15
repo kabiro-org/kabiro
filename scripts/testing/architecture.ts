@@ -28,15 +28,12 @@ type ImportEdge = {
   name: string | undefined;
   line: number;
   typeOnly: boolean;
-  reExport: boolean;
-  namedReExport: boolean;
   target?: string;
   library?: string;
 };
 type Module = {
   edges: ImportEdge[];
   serverFunction: boolean;
-  forwardingFacade: boolean;
   esmViolations: string[];
 };
 type Options = {
@@ -93,43 +90,11 @@ function parseModule(file: string, source: string): Module {
   const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const edges: ImportEdge[] = [];
   const esmViolations: string[] = [];
-  const forwarded = new Set<string>();
-  for (const s of syntax.statements)
-    if (
-      ts.isExportDeclaration(s) &&
-      !s.moduleSpecifier &&
-      s.exportClause &&
-      ts.isNamedExports(s.exportClause)
-    )
-      for (const el of s.exportClause.elements) forwarded.add((el.propertyName ?? el.name).text);
-  const forwardingFacade =
-    syntax.statements.some(ts.isExportDeclaration) &&
-    syntax.statements.every(
-      (s) =>
-        ts.isImportDeclaration(s) ||
-        ts.isExportDeclaration(s) ||
-        ts.isInterfaceDeclaration(s) ||
-        ts.isTypeAliasDeclaration(s) ||
-        ts.isEmptyStatement(s),
-    );
   const lineOf = (n: ts.Node) => syntax.getLineAndCharacterOfPosition(n.getStart(syntax)).line + 1;
   const inspect = (node: ts.Node, spec: ts.Node | undefined) => {
-    const clause = ts.isImportDeclaration(node) ? node.importClause : undefined;
-    const b = clause?.namedBindings;
-    const nsFwd = b && ts.isNamespaceImport(b) && forwarded.has(b.name.text);
-    const impFwd =
-      nsFwd ||
-      (clause?.name && forwarded.has(clause.name.text)) ||
-      (b && ts.isNamedImports(b) && b.elements.some((el) => forwarded.has(el.name.text)));
     edges.push({
       name: spec && ts.isStringLiteralLike(spec) ? spec.text : undefined,
       line: lineOf(node),
-      reExport: ts.isExportDeclaration(node) || Boolean(impFwd),
-      namedReExport:
-        (ts.isExportDeclaration(node) &&
-          node.exportClause !== undefined &&
-          ts.isNamedExports(node.exportClause)) ||
-        Boolean(impFwd && !nsFwd),
       typeOnly:
         ts.isImportTypeNode(node) ||
         (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly === true) ||
@@ -166,7 +131,6 @@ function parseModule(file: string, source: string): Module {
   return {
     edges,
     serverFunction: isServerFunctionModule(file, syntax),
-    forwardingFacade,
     esmViolations,
   };
 }
@@ -196,16 +160,6 @@ function isForbidden(edge: ImportEdge, boundary: string) {
     (library !== undefined && isServerLib(library))
   );
 }
-
-const canonicalRole = /^(?:api|client|[^/]+-(?:api|client))$/;
-const canonicalAPI = (file: string, mod: Module | undefined) => {
-  const name = /^apps\/kabiro\/src\/[^/]+\/[^/]+\/([^/]+)\.[cm]?ts$/.exec(file)?.[1];
-  return (
-    name !== undefined &&
-    canonicalRole.test(name) &&
-    (name === "api" || name === "client" || mod?.forwardingFacade === true)
-  );
-};
 
 const genCycleMods = new Set([genRouteTree, starterGenRouteTree]);
 const isCycleEdge = (from: string, to: string) =>
@@ -340,7 +294,7 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
       .filter((f) =>
         boundary === "domain"
           ? domain.test(f)
-          : browserEntry.test(f) || (/-client\.[cm]?ts$/.test(f) && canonicalAPI(f, graph.get(f))),
+          : browserEntry.test(f) || /^apps\/kabiro\/src\/.*-client\.[cm]?ts$/.test(f),
       )
       .sort();
     const paths = new Map(queue.map((f) => [f, [] as string[]]));
