@@ -30,7 +30,7 @@ import type { createIdentityConfiguration } from "./identity-configuration";
 async function lockAccountAccess(
   db: ReturnType<typeof drizzleTransaction>,
   userID: string,
-  mode: "update" | "no key update" = "update",
+  mode: "update" | "no key update" = "no key update",
 ) {
   const [account] = await db
     .select({
@@ -444,9 +444,8 @@ export function createMembershipCommands(database: ReturnType<typeof createDatab
             ? eq(authUser.email, input.target.email.toLowerCase())
             : eq(authUser.id, input.target.userID),
         )
-        .for("share");
+        .for("no key update");
       if (!target) throw new CommandError("not-found", "Account not found");
-      await lockAccountAccess(db, target.id, "no key update");
       const [previous] = await db
         .select({
           userId: projectMembership.userId,

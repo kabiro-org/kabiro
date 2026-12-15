@@ -28,8 +28,8 @@ const MAX_NATIVE_SQL_LINES = 17;
 const MAX_PG_TRIGGERS = 0;
 const MAX_CREATE_EFFECT = 15;
 const MAX_CREATE_CHANGE_EFFECT = 55;
-const MAX_FOR_UPDATE_LOCKS = 39;
-const MAX_FOR_SHARE_LOCKS = 11;
+const MAX_FOR_UPDATE_LOCKS = 40;
+const MAX_FOR_SHARE_LOCKS = 10;
 const MAX_ADVISORY_LOCKS = 5;
 
 type FileEntry = { file: string; source: string; clean: string };
@@ -356,6 +356,7 @@ async function checkStarterAndGoAndDocker(violations: string[]) {
     const lines = source.split("\n").length;
     if (lines > ast.MAX_GO_FILE_LINES)
       violations.push(`Go file LOC exceeds ${ast.MAX_GO_FILE_LINES} (${lines}): ${file}`);
+    violations.push(...ast.findGoPrivilegeHardeningViolations(file, source));
     violations.push(...findGoNumCPUViolations(file, source));
   }
   const dockerfiles = await loadGlob("deploy/**/Dockerfile");

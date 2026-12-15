@@ -95,6 +95,10 @@ export function MentionSupport(props: {
   }
   async function ensurePeopleLoaded(projectID: string, read: number): Promise<boolean> {
     if (loadedProjectID === projectID && people.length) return true;
+    if (loadedProjectID !== projectID) {
+      people = [];
+      loadedProjectID = undefined;
+    }
     setLoading(true);
     try {
       const result = await (props.loadPeople ?? ((id) => getAttentionPeople({ data: [id] })))(
@@ -105,10 +109,11 @@ export function MentionSupport(props: {
       loadedProjectID = projectID;
       return true;
     } catch {
-      if (read === generation) setError(t("knowledge.inboxMembersLoadFailed"));
-      return read === generation;
+      if (read === generation && props.projectID === projectID)
+        setError(t("knowledge.inboxMembersLoadFailed"));
+      return false;
     } finally {
-      if (read === generation) setLoading(false);
+      if (read === generation && props.projectID === projectID) setLoading(false);
     }
   }
   async function update(target: HTMLTextAreaElement) {
@@ -202,6 +207,11 @@ export function MentionSupport(props: {
       return () => {
         stopPositioning();
         unbind?.();
+        generation++;
+        input?.removeAttribute("aria-controls");
+        input?.removeAttribute("aria-activedescendant");
+        input?.removeAttribute("aria-autocomplete");
+        input = undefined;
       };
     },
   );

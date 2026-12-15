@@ -213,6 +213,26 @@ export const findFreshWriteAuthViolations = astRule(
   },
 );
 
+export function findGoPrivilegeHardeningViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  const found: string[] = [];
+  if (
+    /\bunix\.Prctl\s*\(\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(clean) &&
+    !/\bsyscall\.AllThreadsSyscall6\s*\(\s*unix\.SYS_PRCTL\s*,\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(
+      clean,
+    )
+  )
+    found.push(
+      `unix.Prctl(PR_SET_NO_NEW_PRIVS) only applies to one OS thread (use syscall.AllThreadsSyscall6): ${file}`,
+    );
+  for (const m of clean.matchAll(/&syscall\.Credential\s*\{([^}]*)\}/g))
+    if (!/\bGroups\s*:/.test(m[1] ?? ""))
+      found.push(
+        `syscall.Credential must explicitly set Groups (e.g. Groups: []uint32{}) to drop root supplementary groups: ${file}`,
+      );
+  return found;
+}
+
 export const findUnboundedFormDataViolations = regexRule([
   [
     /\brequest\.formData\s*\(/,

@@ -100,11 +100,16 @@ export function createUsageJournal(database: Database) {
     if (seen.has(value.eventID)) return;
     seen.add(value.eventID);
 
+    const unsee = () => {
+      seen.delete(value.eventID);
+      if (seen.size === 0) seenEvents.delete(operationID);
+    };
     const stepDelta = value.source === "unobserved" ? 0 : 1;
     const isUnknown = value.counters.input === null || value.counters.output === null;
     const requireUnsettled = value.source !== "unobserved" && !cursor;
+    let updatedRows: Array<{ id: string }>;
     try {
-      await database.db
+      updatedRows = await database.db
         .update(usageOperation)
         .set({
           steps: expression`${usageOperation.steps} + ${stepDelta}`,
@@ -118,10 +123,16 @@ export function createUsageJournal(database: Database) {
           requireUnsettled
             ? and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt))
             : eq(usageOperation.id, operationID),
-        );
+        )
+        .returning({ id: usageOperation.id });
     } catch (cause) {
-      seen.delete(value.eventID);
+      unsee();
       throw cause;
+    }
+
+    if (updatedRows.length === 0) {
+      unsee();
+      return;
     }
 
     if (cursor) {

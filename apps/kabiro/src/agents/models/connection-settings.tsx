@@ -1,4 +1,4 @@
-import { createMemo, createStore, For, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createStore, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import {
   codingReasoningInput,
   type ModelConnectionView,
@@ -307,9 +307,11 @@ export function ModelConnectionSettings(props: {
   const isBusy = createMemo(() => action.busy() || state.probing !== null);
   const disabled = () => props.disabled || isBusy();
 
-  props.onBusyAccessor(isBusy);
+  onSettled(() => {
+    props.onBusyAccessor(isBusy);
+    return () => props.onBusyAccessor(undefined);
+  });
   onCleanup(() => {
-    props.onBusyAccessor(undefined);
     state.probing?.abort.abort();
     patchState({ draft: null });
   });

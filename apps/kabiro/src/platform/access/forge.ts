@@ -135,7 +135,8 @@ export function createForgeAccessReconciliation(options: {
         await forge.ensureAccount({
           userID,
           sourceID: connection.sourceID,
-          ...person,
+          email: person.email,
+          name: person.name,
           enabled: false,
           suspended: person.allowed,
         });
@@ -178,7 +179,8 @@ export function createForgeAccessReconciliation(options: {
         await forge.ensureAccount({
           userID,
           sourceID: connection.sourceID,
-          ...person,
+          email: person.email,
+          name: person.name,
           enabled: true,
         });
       });

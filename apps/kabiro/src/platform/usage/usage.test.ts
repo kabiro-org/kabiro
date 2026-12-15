@@ -184,8 +184,9 @@ describe("usage journal shared deduplication and cursor cleanup", () => {
                     failNextUpdate = false;
                     throw new Error("transient db write error");
                   }
+                  return [{ id: "op-1" }];
                 };
-                return Object.assign(run(), { returning: async () => [] });
+                return { returning: run };
               },
             };
           },
