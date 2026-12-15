@@ -38,19 +38,12 @@ const treeResponse = z.looseObject({
 type TreeEntry = z.infer<typeof treeResponse>["tree"][number];
 type ListedFile = { path: string; sha: string; size: number };
 const MAXIMUM_TREE_ENTRIES = 100_000;
-const DEFAULT_BRANCH_CACHE_TTL_MS = 15_000;
-const MAX_DEFAULT_BRANCH_CACHE_ENTRIES = 256;
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const MAX_COMMIT_FILE_CACHE_ENTRIES = 256;
 const MAX_COMMIT_FILE_CACHE_BYTES = 64 * 1024;
 
 const repositoryCacheKey = (repository: ForgeRepository) =>
   `${repository.owner}\0${repository.name}`;
-
-const defaultBranchInvalidators = new WeakMap<
-  ForgeTransport,
-  (repository: ForgeRepository) => void
->();
 
 function isLastTreePage(
   result: Response,
@@ -224,7 +217,6 @@ export function createForgeFiles(transport: ForgeTransport) {
         { branch: input.branch, message: input.message, files: batch },
         z.looseObject({ commit: z.looseObject({ sha }) }),
       );
-      defaultBranchInvalidators.get(transport)?.(input.repository);
       return { commitSha: response.commit.sha };
     },
   };
@@ -234,28 +226,7 @@ const branchResponse = z.looseObject({ name: nonEmpty, commit: z.looseObject({ i
 const repositoryResponse = z.looseObject({ default_branch: nonEmpty });
 
 export function createForgeBranches(transport: ForgeTransport) {
-  const defaultBranchCache = new Map<string, { branch: BranchState; fetchedAt: number }>();
   const inFlightDefaultBranch = new Map<string, Promise<BranchState>>();
-  let invalidationGeneration = 0;
-
-  function invalidateDefaultBranch(repository: ForgeRepository) {
-    const key = repositoryCacheKey(repository);
-    invalidationGeneration += 1;
-    defaultBranchCache.delete(key);
-    inFlightDefaultBranch.delete(key);
-  }
-
-  defaultBranchInvalidators.set(transport, invalidateDefaultBranch);
-
-  function cacheDefaultBranch(key: string, branch: BranchState, generation: number) {
-    if (generation !== invalidationGeneration) return;
-    if (defaultBranchCache.has(key)) defaultBranchCache.delete(key);
-    else if (defaultBranchCache.size >= MAX_DEFAULT_BRANCH_CACHE_ENTRIES) {
-      const oldest = defaultBranchCache.keys().next().value;
-      if (oldest !== undefined) defaultBranchCache.delete(oldest);
-    }
-    defaultBranchCache.set(key, { branch, fetchedAt: Date.now() });
-  }
 
   const getBranch = (repository: ForgeRepository, branch: string): Promise<BranchState | null> =>
     nullOnNotFound(async () => {
@@ -266,49 +237,20 @@ export function createForgeBranches(transport: ForgeTransport) {
       return { name: value.name, headSha: value.commit.id };
     });
 
-  async function readDefaultBranch(repository: ForgeRepository): Promise<BranchState> {
+  async function getDefaultBranch(repository: ForgeRepository): Promise<BranchState> {
     const value = await transport.parse(repositoryPath(repository), repositoryResponse);
     const branch = await getBranch(repository, value.default_branch);
     if (!branch) throw new Error("Forge default branch does not exist");
     return branch;
   }
 
-  async function getDefaultBranch(repository: ForgeRepository): Promise<BranchState> {
+  function getDefaultBranchCached(repository: ForgeRepository): Promise<BranchState> {
     const key = repositoryCacheKey(repository);
-    const generation = invalidationGeneration;
-    const branch = await readDefaultBranch(repository);
-    cacheDefaultBranch(key, branch, generation);
-    return branch;
-  }
-
-  function getDefaultBranchCached(
-    repository: ForgeRepository,
-    ttlMs: number = DEFAULT_BRANCH_CACHE_TTL_MS,
-  ): Promise<BranchState> {
-    const effectiveTtl =
-      typeof ttlMs === "number" && Number.isFinite(ttlMs)
-        ? Math.max(0, ttlMs)
-        : DEFAULT_BRANCH_CACHE_TTL_MS;
-    const key = repositoryCacheKey(repository);
-    if (effectiveTtl > 0) {
-      const cached = defaultBranchCache.get(key);
-      if (cached && Date.now() - cached.fetchedAt < effectiveTtl) {
-        defaultBranchCache.delete(key);
-        defaultBranchCache.set(key, cached);
-        return Promise.resolve(cached.branch);
-      }
-    }
     const pending = inFlightDefaultBranch.get(key);
     if (pending) return pending;
-    const generation = invalidationGeneration;
-    const request = readDefaultBranch(repository)
-      .then((branch) => {
-        cacheDefaultBranch(key, branch, generation);
-        return branch;
-      })
-      .finally(() => {
-        if (inFlightDefaultBranch.get(key) === request) inFlightDefaultBranch.delete(key);
-      });
+    const request = getDefaultBranch(repository).finally(() => {
+      if (inFlightDefaultBranch.get(key) === request) inFlightDefaultBranch.delete(key);
+    });
     inFlightDefaultBranch.set(key, request);
     return request;
   }
@@ -333,9 +275,6 @@ export function createForgeBranches(transport: ForgeTransport) {
           { new_branch_name: branch, old_ref_name: startSha },
           branchResponse,
         );
-        if (defaultBranchCache.get(repositoryCacheKey(repository))?.branch.name === branch) {
-          invalidateDefaultBranch(repository);
-        }
         return { name: value.name, headSha: value.commit.id };
       } catch (error) {
         if (error instanceof ForgeHttpError && (error.status === 409 || error.status === 422)) {
