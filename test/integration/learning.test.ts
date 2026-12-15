@@ -103,7 +103,7 @@ describe("OpenCode learning & polyglot guardrails", () => {
         enabled: false,
       });
       expect(paused.version).toBe(1);
-      expect(await learningEnabledIn(db.client, o.projectID, false)).toBe(false);
+      expect(await learningEnabledIn(db.client, o.projectID)).toBe(false);
       await expect(
         service.set(o.userID, {
           commandId: uid(),

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createSignal, onSettled, Show, untrack } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -146,6 +146,13 @@ export function KnowledgeWorkspace(props: {
     return retained ? reconcileDraft(retained, incoming) : draftFrom(incoming);
   }
 
+  function applyDraft(next: KnowledgeDraft | undefined, persist = true) {
+    setDraft(next);
+    if (!next || !persist) return;
+    retainDraft(next);
+    if (untrack(saveState) !== "failed") scheduleSave(next);
+  }
+
   createChangeEffect(
     () => ({
       key: documentKey(),
@@ -156,14 +163,14 @@ export function KnowledgeWorkspace(props: {
         autosave.cancel();
         retainDraft();
         draftKey = key;
-        setDraft(hydrateDraft(key, incoming));
+        applyDraft(hydrateDraft(key, incoming));
         saveStatus.reset(submissions.get(key)?.kind === "save" ? "saving" : "idle");
         setLinkNotice("");
         return;
       }
       if (!incoming) return;
       const current = untrack(draft);
-      if (!current) return setDraft(hydrateDraft(key, incoming));
+      if (!current) return applyDraft(hydrateDraft(key, incoming));
       if (current.base.id !== incoming.id) return;
       const submitted = submissions.get(key);
       const ownWrite =
@@ -174,7 +181,7 @@ export function KnowledgeWorkspace(props: {
       const next = ownWrite
         ? acknowledgeDraft(current, submitted, incoming)
         : reconcileDraft(current, incoming);
-      if (next !== current) setDraft(next);
+      if (next !== current) applyDraft(next);
     },
   );
 
@@ -191,15 +198,6 @@ export function KnowledgeWorkspace(props: {
     autosave.schedule();
   }
 
-  createEffect(
-    () => draft(),
-    (current) => {
-      if (!current) return;
-      retainDraft(current);
-      if (untrack(saveState) !== "failed") scheduleSave(current);
-    },
-  );
-
   function settleDraft(key: string, submission: KnowledgeSubmission, saved: KnowledgeSave) {
     const current = draftKey === key ? draft() : draftStore.get(key);
     if (!current) return;
@@ -210,7 +208,7 @@ export function KnowledgeWorkspace(props: {
       body: withoutRepeatedTitle(saved.body, saved.title),
     });
     if (draftKey === key) {
-      setDraft(acknowledged);
+      applyDraft(acknowledged);
       if (current.base.version > saved.version) saveStatus.markIdle();
       else saveStatus.markSaved();
     }
@@ -395,21 +393,20 @@ export function KnowledgeWorkspace(props: {
               leading={navigationTitle()}
               onChangeDraft={(field, value) => {
                 if (untrack(saveState) === "failed") saveStatus.markIdle();
-                setDraft((cur) => (cur ? { ...cur, [field]: value } : cur));
+                const cur = untrack(draft);
+                if (cur) applyDraft({ ...cur, [field]: value });
               }}
               onSave={() => void save()}
               onKeepDraft={() => {
                 const snap = readyPageSnapshot(props.selectedPage);
                 const cur = draft();
                 if (!snap || !cur) return;
-                setDraft({ ...cur, base: snap, conflict: false });
-                scheduleSave();
+                applyDraft({ ...cur, base: snap, conflict: false });
               }}
               onUseSavedPage={() => {
                 const snap = readyPageSnapshot(props.selectedPage);
                 if (!snap) return;
-                setDraft(draftFrom(snap));
-                retainDraft();
+                applyDraft(draftFrom(snap));
               }}
               onGenerate={props.onGenerate}
               onSources={props.onSources}

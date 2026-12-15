@@ -188,12 +188,12 @@ export async function hasRunningReview(
   return Boolean(busy);
 }
 
-export async function learningEnabledIn(sql: Sql | TransactionSql, projectId: string, lock = true) {
-  const query = drizzleTransaction(sql)
+export async function learningEnabledIn(sql: Sql | TransactionSql, projectId: string) {
+  const [row] = await drizzleTransaction(sql)
     .select({ learningPolicy: project.learningPolicy })
     .from(project)
-    .where(eq(project.id, projectId));
-  const [row] = lock ? await query.for("share") : await query.limit(1);
+    .where(eq(project.id, projectId))
+    .limit(1);
   return row?.learningPolicy?.["project"]?.enabled !== false;
 }
 

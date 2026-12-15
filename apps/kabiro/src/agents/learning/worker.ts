@@ -245,7 +245,7 @@ export function createLearningWorker(database: Database, input: LearningWorkerIn
     if (
       !(await isProjectRuntimeReadyIn(database.client, projectId)) ||
       (await hasRunningReview(database.db, projectId)) ||
-      !(await learningEnabledIn(database.client, projectId, false)) ||
+      !(await learningEnabledIn(database.client, projectId)) ||
       !resolveHead
     )
       return null;
