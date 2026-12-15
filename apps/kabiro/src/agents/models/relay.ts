@@ -254,75 +254,81 @@ async function prepareRelayRequest(params: {
   return { ok: true as const, payload: parsed.payload, resolved: resolvedOutcome.value };
 }
 
-async function relayPersonalWorkspace(params: {
-  database: RelayDatabase;
+async function executeRelay(params: {
+  request: Request;
   connections: RelayConnections;
   fallbackConnection: RelayFallbackConnection;
-  request: Request;
-  attemptID: string;
-  workspaceId: string;
+  modelConnection: ModelConnectionReference | null;
+  codingReasoning: string | null;
   suffix: string;
-}) {
-  const [personalSession] = await params.database.db
-    .select({
-      workspaceId: workspaceCodingSession.workspaceId,
-      modelId: workspaceCodingSession.modelId,
-      modelConnection: workspaceCodingSession.modelConnection,
-      codingReasoning: workspaceCodingSession.codingReasoning,
-    })
-    .from(workspaceCodingSession)
-    .where(
-      and(
-        eq(workspaceCodingSession.workspaceId, params.workspaceId),
-        eq(workspaceCodingSession.runtimeAttemptId, params.attemptID),
-        eq(workspaceCodingSession.state, "working"),
-      ),
-    )
-    .orderBy(desc(workspaceCodingSession.updatedAt))
-    .limit(1);
-  if (!personalSession) return json({ error: "No active Personal Workspace coding turn" }, 403);
+  validate?: (
+    payload: Awaited<ReturnType<typeof readModelRequest>>,
+    resolved: RelayResolvedConnection,
+  ) => Response | null;
+  rewriteModelId?: string | null | undefined;
+  retryOn400?: boolean;
+  modelLabel?: string | undefined;
+  drainUsage?: () => Promise<void> | undefined;
+}): Promise<Response> {
   const prepared = await prepareRelayRequest({
     request: params.request,
     connections: params.connections,
     fallbackConnection: params.fallbackConnection,
-    modelConnection: personalSession.modelConnection as ModelConnectionReference | null,
-    codingReasoning: personalSession.codingReasoning,
+    modelConnection: params.modelConnection,
+    codingReasoning: params.codingReasoning,
   });
   if (!prepared.ok) return prepared.response;
   const { payload, resolved } = prepared;
+  const rejection = params.validate?.(payload, resolved);
+  if (rejection) return rejection;
+  if (!resolved.baseURL || !resolved.apiKey)
+    return json({ error: "Kabiro model relay is not configured" }, 503);
+
+  const googleModel = googleRelayModel(params.suffix);
+  const rewriteId = params.rewriteModelId;
+  const effectiveSuffix =
+    googleModel && rewriteId && googleModel !== rewriteId
+      ? params.suffix.replace(`models/${googleModel}:`, `models/${rewriteId}:`)
+      : params.suffix;
+  const modelChanged = Boolean(
+    !googleModel && payload.parsed && rewriteId && payload.model !== rewriteId,
+  );
+  const parsedBodyForRetry =
+    params.retryOn400 && !googleModel && payload.parsed
+      ? modelChanged
+        ? { ...payload.parsed, model: rewriteId }
+        : { ...payload.parsed }
+      : undefined;
+  const upstreamBody: BodyInit =
+    modelChanged && parsedBodyForRetry ? JSON.stringify(parsedBodyForRetry) : payload.body;
+
   try {
-    if (!resolved.baseURL || !resolved.apiKey)
-      return json({ error: "Kabiro model relay is not configured" }, 503);
-    const googleModel = googleRelayModel(params.suffix);
-    const effectiveSuffix =
-      googleModel && personalSession.modelId && googleModel !== personalSession.modelId
-        ? params.suffix.replace(`models/${googleModel}:`, `models/${personalSession.modelId}:`)
-        : params.suffix;
-    const modelChanged = Boolean(
-      !googleModel &&
-        payload.parsed &&
-        personalSession.modelId &&
-        payload.model !== personalSession.modelId,
-    );
-    const parsedBodyForRetry =
-      !googleModel && payload.parsed
-        ? modelChanged
-          ? { ...payload.parsed, model: personalSession.modelId }
-          : { ...payload.parsed }
-        : undefined;
-    const upstreamBody: BodyInit =
-      modelChanged && parsedBodyForRetry ? JSON.stringify(parsedBodyForRetry) : payload.body;
-    return await fetchPersonalUpstream({
-      baseURL: resolved.baseURL,
-      request: params.request,
-      provider: resolved.provider,
-      apiKey: resolved.apiKey,
-      body: upstreamBody,
-      parsedBodyForRetry,
-      codingReasoning: personalSession.codingReasoning,
-      suffix: effectiveSuffix,
-      modelLabel: personalSession.modelId ?? googleModel ?? payload.model,
-    });
+    if (params.retryOn400) {
+      return await fetchPersonalUpstream({
+        baseURL: resolved.baseURL,
+        request: params.request,
+        provider: resolved.provider,
+        apiKey: resolved.apiKey,
+        body: upstreamBody,
+        parsedBodyForRetry,
+        codingReasoning: params.codingReasoning,
+        suffix: effectiveSuffix,
+        modelLabel: params.modelLabel ?? googleModel ?? payload.model,
+      });
+    }
+    const [response] = await Promise.all([
+      postUpstream({
+        baseURL: resolved.baseURL,
+        request: params.request,
+        suffix: effectiveSuffix,
+        provider: resolved.provider,
+        apiKey: resolved.apiKey,
+        body: upstreamBody,
+      }).catch(() => null),
+      params.drainUsage?.(),
+    ]);
+    if (!response) return json({ error: "Model provider is unavailable" }, 502);
+    return forwardUpstreamResponse(response);
   } catch {
     return json({ error: "Model provider is unavailable" }, 502);
   }
@@ -382,98 +388,6 @@ function validateBuildTransport(
   return validateProviderTransport(provider, suffix);
 }
 
-async function relayBuildTurn(params: {
-  database: RelayDatabase;
-  connections: RelayConnections;
-  fallbackConnection: RelayFallbackConnection;
-  drainUsage: ((turnID: string, attemptID: string, sessionID: string) => Promise<void>) | undefined;
-  request: Request;
-  attemptID: string;
-  suffix: string;
-}): Promise<Response> {
-  const active = await loadActiveBuildTurn(params.database, params.attemptID);
-  if (!active) return json({ error: "No active Build authority for model inference" }, 403);
-  const prepared = await prepareRelayRequest({
-    request: params.request,
-    connections: params.connections,
-    fallbackConnection: params.fallbackConnection,
-    modelConnection: active.modelConnection,
-    codingReasoning: active.codingReasoning,
-  });
-  if (!prepared.ok) return prepared.response;
-  const { payload, resolved } = prepared;
-  const rejection = validateBuildTransport(active, payload, resolved.provider, params.suffix);
-  if (rejection) return rejection;
-  if (!resolved.baseURL || !resolved.apiKey)
-    return json({ error: "Kabiro model relay is not configured" }, 503);
-  const [response] = await Promise.all([
-    postUpstream({
-      baseURL: resolved.baseURL,
-      request: params.request,
-      suffix: params.suffix,
-      provider: resolved.provider,
-      apiKey: resolved.apiKey,
-      body: payload.body,
-    }).catch(() => null),
-    params.drainUsage?.(active.id, params.attemptID, active.sessionID),
-  ]);
-  if (!response) return json({ error: "Model provider is unavailable" }, 502);
-  return forwardUpstreamResponse(response);
-}
-
-async function relayLearningReview(params: {
-  database: RelayDatabase;
-  connections: RelayConnections;
-  fallbackConnection: RelayFallbackConnection;
-  request: Request;
-  reviewID: string;
-  suffix: string;
-}): Promise<Response> {
-  const [review] = await params.database.db
-    .select({
-      modelId: learningReview.modelId,
-      modelConnection: learningReview.modelConnection,
-    })
-    .from(learningReview)
-    .where(
-      and(
-        eq(learningReview.id, params.reviewID),
-        eq(learningReview.state, "running"),
-        gt(learningReview.ownerExpiresAt, expression`clock_timestamp()`),
-      ),
-    );
-  if (!review) return json({ error: "No active Learning authority for model inference" }, 403);
-  const prepared = await prepareRelayRequest({
-    request: params.request,
-    connections: params.connections,
-    fallbackConnection: params.fallbackConnection,
-    modelConnection: review.modelConnection as ModelConnectionReference | null,
-    codingReasoning: null,
-  });
-  if (!prepared.ok) return prepared.response;
-  const { payload, resolved } = prepared;
-  if (!resolved.baseURL || !resolved.apiKey)
-    return json({ error: "Kabiro model relay is not configured" }, 503);
-  const googleModel = googleRelayModel(params.suffix);
-  const requestedModel = googleModel ?? payload.model;
-  if (requestedModel !== review.modelId)
-    return json({ error: "Model does not match the admitted Learning review" }, 403);
-  const transportRejection = validateProviderTransport(resolved.provider, params.suffix);
-  if (transportRejection) return transportRejection;
-  const parsedBodyForRetry = !googleModel && payload.parsed ? { ...payload.parsed } : undefined;
-  return fetchPersonalUpstream({
-    baseURL: resolved.baseURL,
-    request: params.request,
-    provider: resolved.provider,
-    apiKey: resolved.apiKey,
-    body: payload.body,
-    parsedBodyForRetry,
-    codingReasoning: null,
-    suffix: params.suffix,
-    modelLabel: review.modelId,
-  });
-}
-
 export function createModelRelay(
   database: ReturnType<typeof createDatabase>,
   secret: string,
@@ -497,38 +411,75 @@ export function createModelRelay(
       return new Response("Not found", { status: 404 });
     const runtime = await authorizeRelayRuntime(database, secret, request, attemptID);
     if (!runtime) return new Response("Unauthorized", { status: 401 });
+    const shared = { request, connections, fallbackConnection: connection, suffix };
 
     if (runtime.isolatedKind === "learning" && runtime.isolatedOwnerId !== null) {
-      return relayLearningReview({
-        database,
-        connections,
-        fallbackConnection: connection,
-        request,
-        reviewID: runtime.isolatedOwnerId,
-        suffix,
+      const [review] = await database.db
+        .select({
+          modelId: learningReview.modelId,
+          modelConnection: learningReview.modelConnection,
+        })
+        .from(learningReview)
+        .where(
+          and(
+            eq(learningReview.id, runtime.isolatedOwnerId),
+            eq(learningReview.state, "running"),
+            gt(learningReview.ownerExpiresAt, expression`clock_timestamp()`),
+          ),
+        );
+      if (!review) return json({ error: "No active Learning authority for model inference" }, 403);
+      return executeRelay({
+        ...shared,
+        modelConnection: review.modelConnection as ModelConnectionReference | null,
+        codingReasoning: null,
+        retryOn400: true,
+        modelLabel: review.modelId,
+        validate: (payload, resolved) => {
+          const requestedModel = googleRelayModel(suffix) ?? payload.model;
+          if (requestedModel !== review.modelId)
+            return json({ error: "Model does not match the admitted Learning review" }, 403);
+          return validateProviderTransport(resolved.provider, suffix);
+        },
       });
     }
 
     if (runtime.changeId === null && runtime.workspaceId !== null) {
-      return relayPersonalWorkspace({
-        database,
-        connections,
-        fallbackConnection: connection,
-        request,
-        attemptID,
-        workspaceId: runtime.workspaceId,
-        suffix,
+      const [personalSession] = await database.db
+        .select({
+          modelId: workspaceCodingSession.modelId,
+          modelConnection: workspaceCodingSession.modelConnection,
+          codingReasoning: workspaceCodingSession.codingReasoning,
+        })
+        .from(workspaceCodingSession)
+        .where(
+          and(
+            eq(workspaceCodingSession.workspaceId, runtime.workspaceId),
+            eq(workspaceCodingSession.runtimeAttemptId, attemptID),
+            eq(workspaceCodingSession.state, "working"),
+          ),
+        )
+        .orderBy(desc(workspaceCodingSession.updatedAt))
+        .limit(1);
+      if (!personalSession) return json({ error: "No active Personal Workspace coding turn" }, 403);
+      return executeRelay({
+        ...shared,
+        modelConnection: personalSession.modelConnection as ModelConnectionReference | null,
+        codingReasoning: personalSession.codingReasoning,
+        rewriteModelId: personalSession.modelId,
+        retryOn400: true,
+        modelLabel: personalSession.modelId ?? undefined,
       });
     }
 
-    return relayBuildTurn({
-      database,
-      connections,
-      fallbackConnection: connection,
-      drainUsage,
-      request,
-      attemptID,
-      suffix,
+    const active = await loadActiveBuildTurn(database, attemptID);
+    if (!active) return json({ error: "No active Build authority for model inference" }, 403);
+    return executeRelay({
+      ...shared,
+      modelConnection: active.modelConnection,
+      codingReasoning: active.codingReasoning,
+      validate: (payload, resolved) =>
+        validateBuildTransport(active, payload, resolved.provider, suffix),
+      drainUsage: () => drainUsage?.(active.id, attemptID, active.sessionID),
     });
   };
 }
