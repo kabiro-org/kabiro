@@ -162,7 +162,7 @@ export function createCandidateReviewController(
         JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
         WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
           AND turn.state IN ('dispatching','running')
-          AND change.session_active_turn_id=turn.id AND NOT change.session_stop_pending
+          AND change.session_active_turn_id=turn.id
         FOR UPDATE OF review`;
       if (!row) throw new CommandError("conflict", "Independent review authority changed");
       return use(sql, row);

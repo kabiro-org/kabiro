@@ -137,15 +137,9 @@ function parseChangeAgentInput(input: ChangeAgentInput): void {
 async function assertSessionReady(
   db: ReturnType<typeof drizzleTransaction>,
   changeID: string,
-  state: { sessionState: string | null; stopPending: boolean; sessionID: string | null },
+  state: { sessionState: string | null; sessionID: string | null },
   kind: ChangeAgentInput["kind"],
 ) {
-  if (state.stopPending) {
-    throw new CommandError(
-      "conflict",
-      "Stop is recorded. Wait for runtime confirmation before resuming Build.",
-    );
-  }
   if (state.sessionState === "starting" || state.sessionState === "working") {
     throw new CommandError("conflict", "The Change Agent already owns active Build work");
   }
@@ -178,7 +172,6 @@ async function isChangeStateAdmittable(
     state: string;
     runtimeAttemptId: string | null;
     sessionState: string | null;
-    stopPending: boolean;
   },
   allowCommissioningStart: boolean,
 ): Promise<boolean> {
@@ -186,8 +179,7 @@ async function isChangeStateAdmittable(
   if (row.state === "starting") return Boolean(row.runtimeAttemptId) || allowCommissioningStart;
   if (row.state !== "failed" || !row.runtimeAttemptId) return false;
   const sessionSettled =
-    row.sessionState === null ||
-    ((row.sessionState === "failed" || row.sessionState === "stopped") && !row.stopPending);
+    row.sessionState === null || row.sessionState === "failed" || row.sessionState === "stopped";
   if (!sessionSettled) return false;
   const [attempt] = await db
     .select({ id: runtimeAttempt.id })
@@ -372,7 +364,6 @@ export function createChangeAdmission(
         meta: ch.meta,
         opencodeSessionId: ch.opencodeSessionId,
         sessionState: ch.sessionState,
-        stopPending: ch.sessionStopPending,
         title: tk.title,
         description: tk.description,
         trashedAt: tk.trashedAt,
@@ -456,7 +447,7 @@ export function createChangeAdmission(
     await assertSessionReady(
       db,
       changeID,
-      { sessionState: locked.sessionState, stopPending: locked.stopPending, sessionID },
+      { sessionState: locked.sessionState, sessionID },
       input.kind,
     );
 
@@ -770,13 +761,10 @@ export function createReviewAdmission(
         );
       }
       const [session] = await db
-        .select({ state: change.sessionState, stopPending: change.sessionStopPending })
+        .select({ state: change.sessionState })
         .from(change)
         .where(eq(change.id, changeID));
-      if (
-        session?.stopPending ||
-        (session?.state && !["committed", "failed", "stopped"].includes(session.state))
-      ) {
+      if (session?.state && !["committed", "failed", "stopped"].includes(session.state)) {
         throw new CommandError(
           "conflict",
           "Wait for the implementation and Stop to settle before review",

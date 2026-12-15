@@ -71,8 +71,8 @@ const checkFailedDiagnosis = (summary: string): VerificationDiagnosis => ({
   ],
 });
 
-const markStoppedChange = (sql: SqlExecutor, changeId: string, stopId: string, pending = false) =>
-  sql`UPDATE kabiro.change SET session_state='stopped', meta=meta || jsonb_build_object('sessionStopId', ${stopId}::text), session_stop_pending=${pending} WHERE id=${changeId}`;
+const markStoppedChange = (sql: SqlExecutor, changeId: string, stopId: string) =>
+  sql`UPDATE kabiro.change SET session_state='stopped', meta=meta || jsonb_build_object('sessionStopId', ${stopId}::text) WHERE id=${changeId}`;
 
 async function setupDelivery(f: ReviewFixture) {
   const sql = f.database.client;

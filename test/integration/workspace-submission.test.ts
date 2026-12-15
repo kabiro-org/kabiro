@@ -297,7 +297,7 @@ test.each([
   30_000,
 );
 
-test.each(["absent", "stopped", "failed", "waiting", "later-stop", "pending-stop"] as const)(
+test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
   "Workspace submission respects exact-candidate checks after prior Session state: %s",
   (previousSession) => {
     const stopID = uid();
@@ -309,9 +309,9 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop", "pending-stop
         beforeCreate: async () => {
           const sql = f.database.client;
           if (previousSession === "absent")
-            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${f.changeID}`;
           else
-            await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"}, meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=false,session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"}, meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
         },
         hub: mockHub(async (_attemptID, input) => {
@@ -412,12 +412,9 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop", "pending-stop
             f.userID,
             submitInput(f.workspaceID, "Submit human implementation"),
           );
-          if (previousSession === "later-stop")
+          if (previousSession === "later-stop") {
             await sql`UPDATE kabiro.change SET session_state='stopped',meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text),session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
-          if (previousSession === "pending-stop")
-            await sql`UPDATE kabiro.change SET session_stop_pending=true,session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
-          await delivery.sweep();
-          if (["later-stop", "pending-stop"].includes(previousSession)) {
+            await delivery.sweep();
             expect([verificationStarts.length, reviewTurns.length]).toEqual([0, 0]);
             expect(
               (
@@ -431,6 +428,7 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop", "pending-stop
             ).toHaveLength(0);
             return;
           }
+          await delivery.sweep();
           expect(
             (
               await sql<

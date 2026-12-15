@@ -71,13 +71,7 @@ export async function hasActiveCodingTurnIn(
       ),
     )
     .limit(1);
-  if (activeTurn) return true;
-  const [stopping] = await db
-    .select({ id: change.id })
-    .from(change)
-    .where(and(eq(change.id, changeID), eq(change.sessionStopPending, true)))
-    .limit(1);
-  return Boolean(stopping);
+  return Boolean(activeTurn);
 }
 
 /** Human and Coding Agent do not edit the same Ticket Workspace simultaneously. */

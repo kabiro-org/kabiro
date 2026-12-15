@@ -1,61 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime";
-import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
-import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
-import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
-import {
-  createSubstrateWorkspaces,
-  type SubstrateWorkspaceConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import {
-  beginInstallationMaintenance,
-  finishInstallationMaintenance,
-  installationInMaintenance,
-  withRuntimeSingleflight,
-} from "../../apps/kabiro/src/platform/installation/maintenance";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { observe } from "../fixtures/pinned-opencode";
-import { substrateFixture } from "../fixtures/substrate";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
 const stopOf = (owned: Pick<Owned, "database" | "hub">) =>
   createChangeAgentStop(owned.database, owned.hub);
-const admit = (owned: Owned, text: string, commandId = crypto.randomUUID()) =>
-  createChangeAdmission(owned.database, buildModelID).admit(owned.changeID, owned.userID, {
-    kind: "change-prompt",
-    commandId,
-    text,
-  });
-
-async function pendingStop(owned: Owned) {
-  const [row] = await owned.database.client<
-    Array<{ id: string; pending: boolean; dispatched: boolean }>
-  >`SELECT meta->>'sessionStopId' AS id, session_stop_pending AS pending,
-      COALESCE((meta->>'sessionStopDispatched')::boolean, false) AS dispatched
-    FROM kabiro.change WHERE id = ${owned.changeID}`;
-  if (!row) throw new Error("Owned Session required");
-  return row;
-}
 
 const clearSession = (owned: Owned) =>
   owned.database
-    .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
-
-async function savedStop(owned: Owned, dispatched: boolean) {
-  const stop = stopOf(owned);
-  await stop.persist(owned.changeID);
-  const [row] = await owned.database.client<Array<{ stopID: string }>>`
-    UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionStopDispatched', ${dispatched}::boolean)
-    WHERE id=${owned.changeID} RETURNING meta->>'sessionStopId' AS "stopID"`;
-  if (!row) throw new Error("Owned Stop required");
-  return { stop, stopID: row.stopID };
-}
+    .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
 
 describe("Agent Stop", () => {
   test.each(["before Session", "retained Session"] as const)(
@@ -83,14 +42,6 @@ describe("Agent Stop", () => {
           release.resolve();
           await controller.shutdown();
           expect([target.requests(), target.commitCalls.length]).toEqual([0, 0]);
-          if (boundary === "retained Session") {
-            expect((await pendingStop(target)).pending).toBe(true);
-            await eventually(
-              () => stopOf(target).confirm(target.changeID),
-              Boolean,
-              "Stop did not settle",
-            );
-          }
           const resumed = await createChangeAdmission(database, buildModelID).admit(
             target.changeID,
             target.userID,
@@ -135,73 +86,6 @@ describe("Agent Stop", () => {
       });
       expect((await owned.turn(original.turn.commandId))?.state).toBe("stopped");
     }));
-
-  test("Stop barrier blocks concurrent Build admission and coalesces confirmations", () =>
-    withOwnedResource(fixture, async (owned) => {
-      await owned.database.client.begin((sql) =>
-        ensureConversationIn(sql, owned.projectID, owned.ticketID, owned.userID),
-      );
-      const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      const request = owned.hub.request.bind(owned.hub);
-      let interrupts = 0;
-      owned.hub.request = async (attempt, channel, input, path) => {
-        if (new URL(input.url).pathname.endsWith("/interrupt")) {
-          interrupts += 1;
-          entered.resolve();
-          await release.promise;
-        }
-        return request(attempt, channel, input, path);
-      };
-      let stopped: Promise<unknown> | undefined;
-      try {
-        stopped = owned.controller().stop(owned.changeID);
-        await entered.promise;
-        const blockedCmd = crypto.randomUUID();
-        await expect(
-          owned
-            .controller()
-            .prompt(owned.changeID, "Blocked during Stop", owned.userID, blockedCmd),
-        ).rejects.toMatchObject({ code: "conflict" });
-        expect(await owned.turn(blockedCmd)).toBeUndefined();
-        expect(
-          await Promise.all(Array.from({ length: 4 }, () => stopOf(owned).confirm(owned.changeID))),
-        ).toEqual([false, false, false, false]);
-        expect(interrupts).toBe(1);
-        release.resolve();
-        await stopped;
-        expect((await pendingStop(owned)).pending).toBe(false);
-        expect((await admit(owned, "Resume after Stop")).turn.state).toBe("pending");
-      } finally {
-        release.resolve();
-        await stopped?.catch(() => undefined);
-        owned.release();
-      }
-    }));
-
-  test("unknown interrupt outcome blocks admission without replay until runtime stops", () =>
-    withOwnedResource(fixture, async (owned) => {
-      const request = owned.hub.request.bind(owned.hub);
-      let interrupts = 0;
-      owned.hub.request = async (attempt, channel, input, path) => {
-        if (new URL(input.url).pathname.endsWith("/interrupt")) {
-          interrupts += 1;
-          throw new Error("Owned response loss");
-        }
-        return request(attempt, channel, input, path);
-      };
-      const stop = stopOf(owned);
-      await stop.persist(owned.changeID);
-      await expect(stop.confirm(owned.changeID)).rejects.toThrow("Transport");
-      expect(await pendingStop(owned)).toMatchObject({ dispatched: true, pending: true });
-      await expect(admit(owned, "Blocked during pending Stop")).rejects.toMatchObject({
-        code: "conflict",
-      });
-      expect(await stop.confirm(owned.changeID)).toBe(false);
-      await owned.database
-        .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
-      expect(await stop.confirm(owned.changeID)).toBe(true);
-      expect([interrupts, (await pendingStop(owned)).pending]).toEqual([1, false]);
-    }));
 });
 
 describe("Agent Stop lifecycle", () => {
@@ -236,7 +120,7 @@ describe("Agent Stop lifecycle", () => {
             model: buildModelID,
             rate: null,
           });
-          expect(await stop.confirm(owned.changeID)).toBe(true);
+          await stop.confirm(owned.changeID);
           expect([owned.requests(), owned.interrupts(), owned.commitCalls.length]).toEqual([
             0, 0, 0,
           ]);
@@ -263,32 +147,6 @@ describe("Agent Stop lifecycle", () => {
         }
       }),
   );
-
-  test("controller recovery settles a persisted Stop cleanly", () =>
-    withOwnedResource(fixture, async (owned) => {
-      const request = owned.hub.request.bind(owned.hub);
-      owned.hub.request = async (...args) =>
-        new URL(args[2].url).pathname.endsWith("/message")
-          ? Response.json({ data: [], cursor: {} })
-          : request(...args);
-      const controller = owned.controller();
-      try {
-        await savedStop(owned, true);
-        await controller.recover();
-        await eventually(
-          () => controller.get(owned.changeID),
-          (c) => !c.stopPending,
-          "Stop did not settle",
-        );
-        expect(await controller.get(owned.changeID)).toMatchObject({
-          stopPending: false,
-          lastError: null,
-        });
-      } finally {
-        await controller.shutdown();
-        owned.hub.request = request;
-      }
-    }));
 });
 
 describe("Unconfirmed review Stop", () => {
@@ -367,196 +225,5 @@ describe("Unconfirmed review Stop", () => {
           release.resolve();
         }
       }),
-  );
-});
-
-describe("Retained Stop maintenance", () => {
-  test.each([
-    ["running", true],
-    ["memory", true],
-    ["missing-actor", false],
-    ["busy-workspace", false],
-    ["active-knowledge", false],
-  ] as const)(
-    "maintenance mode handles retained Stop cleanly: scenario=%s allowed=%s",
-    (scenario, allowed) =>
-      withOwnedResource(
-        () => substrateFixture("a".repeat(40), "ticket"),
-        async (f) => {
-          const uid = () => crypto.randomUUID();
-          const db = f.database.client;
-          const actor = f.actor();
-          const calls: string[] = [];
-          const readNative: SubstrateCall = async (method) => {
-            calls.push(method);
-            if (method === "GetAtespace") return f.space;
-            if (method === "GetActorTemplate") return f.template;
-            if (method === "GetActor") {
-              if (scenario === "missing-actor")
-                throw new SubstrateRPCError("NotFound", "Actor missing");
-              return structuredClone(actor);
-            }
-            throw new SubstrateRPCError(
-              "PermissionDenied",
-              `Maintenance cannot dispatch ${method}`,
-            );
-          };
-          let releaseLock: (() => void) | undefined;
-          let lock: Promise<void> | undefined;
-          try {
-            Object.assign(f.config, {
-              deployment: "fresh-workspaces",
-              environment: { version: 0, secretKey: null },
-              declaredApps: ["app"],
-              egressHosts: [],
-            });
-            await f.controller(readNative);
-            actor.workerSelector = { matchLabels: f.config.workerSelector ?? {} };
-            actor.metadata.version = "3";
-            const paused = scenario === "memory";
-            const snapID = uid();
-            const snapshot = {
-              uuid: snapID,
-              actorUID: actor.metadata.uid,
-              generation: 1,
-              owner: "SNAPSHOT_OWNER_ACTOR",
-              fidelity: "SNAPSHOT_FIDELITY_MEMORY",
-              actorTemplateUid: f.config.templateUID,
-              sandboxRuntime: f.config.runtime,
-              durableSnapshot: {
-                state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-                object: {
-                  snapshotUri: `s3://owned/atespaces/${f.atespace}/actors/${actor.metadata.uid}/snapshots/${snapID}`,
-                },
-              },
-            };
-            actor.status = paused
-              ? { state: "ACTOR_STATE_SUSPENDED", lastAssignedGeneration: 1, snapshots: [snapshot] }
-              : {
-                  state: "ACTOR_STATE_RUNNING",
-                  workerAssignment: { sandboxRuntime: f.config.runtime },
-                };
-
-            const observation = paused
-              ? {
-                  state: "ACTOR_STATE_SUSPENDED",
-                  version: "3",
-                  hasWorkerAssignment: false,
-                  lastAssignedGeneration: 1,
-                  pauseSnapshot: {
-                    uuid: snapID,
-                    generation: 1,
-                    state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-                    snapshotUri: snapshot.durableSnapshot.object.snapshotUri,
-                  },
-                }
-              : { state: "ACTOR_STATE_RUNNING", version: "3", hasWorkerAssignment: true };
-
-            const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
-            await db.begin(async (sql) => {
-              await sql`UPDATE kabiro.runtime_attempt
-                SET state='starting',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
-                  observation=${JSON.stringify(observation)}::jsonb,
-                  meta=jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,'checkpoint',${paused ? JSON.stringify(snapshot) : null}::jsonb)
-                WHERE id=${f.attemptID}`;
-              await sql`UPDATE kabiro.runtime_attempt SET state=${paused ? "paused" : "ready"},ready_at=now() WHERE id=${f.attemptID}`;
-              await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${`ses_owned_${f.changeID.replaceAll("-", "")}`},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
-            });
-
-            const admitPrompt = (text: string) =>
-              createChangeAdmission(f.database, "owned-stopped-model").admit(f.changeID, f.userID, {
-                kind: "change-prompt",
-                commandId: uid(),
-                text,
-              });
-            const admitted = await admitPrompt("Previously admitted input");
-            await db`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${admitted.turn.id}`;
-            await db`UPDATE kabiro.change SET session_state='working',session_active_turn_id=${admitted.turn.id} WHERE id=${f.changeID}`;
-            await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
-
-            if (scenario === "active-knowledge")
-              await db`UPDATE kabiro.project SET knowledge_state=jsonb_build_object('generation', ${JSON.stringify({ id: uid(), projectId: f.projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb) WHERE id=${f.projectID}`;
-            if (scenario === "busy-workspace") {
-              const [entered, release] = [
-                Promise.withResolvers<void>(),
-                Promise.withResolvers<void>(),
-              ];
-              releaseLock = release.resolve;
-              lock = withRuntimeSingleflight(`runtime:${f.workspaceID}`, async () => {
-                entered.resolve();
-                await release.promise;
-              });
-              await entered.promise;
-            }
-
-            const [provision] = await db<{ configuration: SubstrateWorkspaceConfiguration }[]>`
-              SELECT provision_intent->'configuration' AS configuration FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
-            if (!provision) throw Error("Provisioning intent missing");
-            const owner = createSubstrateWorkspaces(
-              f.database,
-              new RuntimeHub(async () => {}),
-              "owned-native-secret",
-              provision.configuration,
-              readNative,
-              async () => {
-                throw Error("Maintenance has no provisioner authority");
-              },
-              undefined,
-            );
-            const maintenance = beginInstallationMaintenance(f.database, async (sql, target) => {
-              const [row] = await sql<
-                {
-                  state: string;
-                  readyAt: Date | null;
-                  atespace: string | null;
-                  actorName: string | null;
-                  actorUid: string | null;
-                  deletedAt: Date | null;
-                  hasCheckpoint: boolean;
-                }[]
-              >`
-                SELECT a.state, a.ready_at AS "readyAt", a.atespace, a.meta->>'actorName' AS "actorName",
-                  a.actor_uid AS "actorUid", a.deleted_at AS "deletedAt",
-                  (a.meta->'checkpoint') IS NOT NULL AND jsonb_typeof(a.meta->'checkpoint') = 'object' AS "hasCheckpoint"
-                FROM kabiro.runtime_attempt a
-                JOIN kabiro.change c ON c.id = a.change_id AND c.runtime_attempt_id = a.id AND c.session_runtime_attempt_id = a.id
-                WHERE a.id = ${target.attemptID} AND a.state IN ('paused', 'ready')
-                  AND c.session_state = 'stopped' AND c.session_stop_pending
-                  AND (c.meta->>'sessionStopId')::uuid = ${target.stopID}::uuid`;
-              if (!row || row.deletedAt || !row.atespace || !row.actorName || !row.actorUid)
-                return false;
-              const observed = (await readNative("GetActor", {
-                actor: { atespace: row.atespace, name: row.actorName },
-              }).catch(() => null)) as { status?: { state?: string } } | null;
-              if (!observed?.status?.state) return false;
-              return row.state === "ready"
-                ? row.readyAt !== null && observed.status.state === "ACTOR_STATE_RUNNING"
-                : row.hasCheckpoint && observed.status.state === "ACTOR_STATE_SUSPENDED";
-            });
-            if (allowed) {
-              await maintenance;
-              expect(await installationInMaintenance(f.database)).toBe(true);
-              await expect(admitPrompt("Blocked during maintenance")).rejects.toThrow();
-              await finishInstallationMaintenance(f.database);
-              await expect(
-                admitPrompt("Pending Stop still blocks after maintenance"),
-              ).rejects.toThrow();
-              await expect(
-                (await owner.forAttempt(f.attemptID))?.resume(f.userID),
-              ).rejects.toThrow();
-            } else {
-              await expect(maintenance).rejects.toThrow();
-            }
-            expect(await installationInMaintenance(f.database)).toBe(false);
-            expect(
-              calls.every((m) => ["GetAtespace", "GetActorTemplate", "GetActor"].includes(m)),
-            ).toBe(true);
-          } finally {
-            releaseLock?.();
-            await lock;
-          }
-        },
-      ),
-    60_000,
   );
 });

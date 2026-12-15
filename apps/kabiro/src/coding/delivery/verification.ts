@@ -137,7 +137,7 @@ export function createDeliveryVerification(
           JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.ticket t ON t.id=c.ticket_id
           WHERE v.id=${id} AND v.state NOT IN ('succeeded','cancelled') AND v.commit_sha=c.head_sha
             AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL
-            AND c.session_state IS DISTINCT FROM 'stopped' AND NOT c.session_stop_pending
+            AND c.session_state IS DISTINCT FROM 'stopped'
             AND (${!requireCommitted} OR c.session_state='committed')) AS active`
     )[0]?.active === true;
 
@@ -170,7 +170,7 @@ export function createDeliveryVerification(
       SELECT ${crypto.randomUUID()}::uuid, c.id, ${commitSHA}, ${prNum}, ${change.userID}::uuid
       FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
       WHERE c.id=${change.id} AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL
-        AND c.session_state IS DISTINCT FROM 'stopped' AND NOT c.session_stop_pending
+        AND c.session_state IS DISTINCT FROM 'stopped'
       ON CONFLICT (change_id, commit_sha) DO NOTHING RETURNING id`;
     if (inserted) await notifyChangeById(db, change.id);
     return (await readVerification(change.id, commitSHA))[0];

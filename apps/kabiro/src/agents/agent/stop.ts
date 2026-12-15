@@ -33,7 +33,7 @@ export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: s
       OR EXISTS(SELECT 1 FROM kabiro.change session
         WHERE session.id = attempt.change_id AND session.session_runtime_attempt_id = attempt.id
           AND session.session_state IS NOT NULL
-          AND NOT (session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending))
+          AND session.session_state NOT IN ('committed','stopped'))
     )`;
   if (unsettled) {
     throw new CommandError(
@@ -71,9 +71,8 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
           .update(changeTable)
           .set({
             sessionState: "stopped",
-            sessionStopPending: false,
             sessionUpdatedAt: query`now()`,
-            meta: query`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text, 'sessionStopDispatched', false)`,
+            meta: query`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text)`,
           })
           .where(and(eq(changeTable.id, changeID), query`${changeTable.sessionState} IS NOT NULL`))
           .returning({ id: changeTable.id });
@@ -88,7 +87,6 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
           sessionID: changeTable.opencodeSessionId,
           sessionState: changeTable.sessionState,
           runtimeState: runtimeAttempt.state,
-          stopPending: changeTable.sessionStopPending,
           turnID: changeTable.sessionActiveTurnId,
           promptID: agentTurn.codingPromptId,
           turnState: agentTurn.state,
@@ -98,21 +96,8 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionActiveTurnId))
         .where(eq(changeTable.id, changeID));
 
-      if (!current) return true;
-      // Never touch a newly admitted/resumed turn whose sessionState moved past "stopped".
-      if (current.sessionState !== "stopped" && !current.stopPending) return true;
+      if (!current || current.sessionState !== "stopped") return;
       await settleActiveTurns(database.client, changeID);
-      if (current.stopPending) {
-        await database.db
-          .update(changeTable)
-          .set({
-            sessionStopPending: false,
-            sessionUpdatedAt: query`now()`,
-            meta: query`${changeTable.meta} || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text)`,
-          })
-          .where(eq(changeTable.id, changeID));
-        await notifyChangeById(database.db, changeID);
-      }
       if (
         current.sessionID &&
         current.runtimeState === "ready" &&
@@ -136,7 +121,6 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
       if (current.turnID && current.turnState === "stopped") {
         await usage.settle(current.turnID, "interrupted").catch(() => {});
       }
-      return true;
     },
   };
 }

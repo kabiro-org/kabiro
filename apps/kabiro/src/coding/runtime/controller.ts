@@ -296,7 +296,7 @@ export function createRuntimeController(
         SELECT c.id AS "changeID" FROM kabiro.runtime_attempt a
         JOIN kabiro.change c ON c.id=a.change_id AND c.runtime_attempt_id=a.id
         WHERE a.id=${attemptID}
-          AND ((c.session_runtime_attempt_id=a.id AND (c.session_stop_pending OR c.session_state NOT IN ('committed','stopped')))
+          AND ((c.session_runtime_attempt_id=a.id AND c.session_state NOT IN ('committed','stopped'))
             OR EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running')))`;
       const codingStop = coding ? createChangeAgentStop(database, hub) : undefined;
       if (coding && codingStop) {
@@ -308,8 +308,7 @@ export function createRuntimeController(
       }
       await requireStoppedAgentInputsIn(database.client, attemptID);
       await (await execution(attemptID)).stop();
-      if (coding && codingStop && !(await codingStop.confirm(coding.changeID)))
-        throw new CommandError("unavailable", "Compute stopped but Coding Stop is not confirmed");
+      if (coding && codingStop) await codingStop.confirm(coding.changeID);
       return recordedAttempt(attemptID);
     },
     get: (attemptID: string) =>

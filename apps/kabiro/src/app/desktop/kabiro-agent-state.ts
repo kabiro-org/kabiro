@@ -147,7 +147,6 @@ const REVIEW_STATUS_KEYS: Partial<Record<AgentView["state"], TranslationKey>> = 
 };
 
 export function buildAgentStatus(view: AgentView) {
-  if (view.stopPending) return t("desktop.agentStatusStopUnconfirmed");
   if (view.state === "stopped") return t("common.stopped");
   if (view.state === "working" && !view.runtimeConnected) {
     return t("desktop.agentStatusReconnecting");
@@ -158,10 +157,7 @@ export function buildAgentStatus(view: AgentView) {
 
 export function buildAgentNeedsStart(view: AgentView) {
   const retainedFailure =
-    view.state === "failed" &&
-    view.turn?.state === "failed" &&
-    view.sessionAvailable &&
-    !view.stopPending;
+    view.state === "failed" && view.turn?.state === "failed" && view.sessionAvailable;
   return (
     view.state === "idle" ||
     (view.state === "failed" && !retainedFailure) ||
@@ -170,7 +166,6 @@ export function buildAgentNeedsStart(view: AgentView) {
 }
 
 export function buildAgentHint(view: AgentView) {
-  if (view.stopPending) return t("desktop.agentHintStopPending");
   if (view.turn?.purpose === "review") {
     if (view.state === "working") {
       return t(
@@ -204,13 +199,12 @@ export function buildAgentHint(view: AgentView) {
 }
 
 export function buildAgentEmptyMessage(view: AgentView) {
-  if (view.stopPending) return t("desktop.agentEmptyStopPending");
   if (view.turn?.purpose === "review") return t("desktop.agentEmptyReview");
   return t(EMPTY_KEYS[view.state]);
 }
 
 export const buildAgentActivityStopped = (view: AgentView) =>
-  view.state === "stopped" && view.runtimeState === "stopped" && !view.stopPending;
+  view.state === "stopped" && view.runtimeState === "stopped";
 
 const TODO_TOOL_RE = /(?:^|_)(?:todowrite|todo_write|update_plan)$/;
 
@@ -357,8 +351,6 @@ const idleAgentView: AgentView = {
   messagesAvailable: true,
   sessionAvailable: false,
   runtimeConnected: false,
-  stopPending: false,
-  stopId: null,
 };
 
 const defaultStagingTarget = (

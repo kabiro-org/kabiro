@@ -31,7 +31,6 @@ export function createAgentCandidates(
       eq(change.sessionState, "waiting"),
       eq(change.sessionActiveTurnId, target.id),
       eq(change.sessionRuntimeAttemptId, target.attemptID),
-      eq(change.sessionStopPending, false),
       requireCurrentChange ? eq(change.runtimeAttemptId, target.attemptID) : undefined,
       exists(
         db

@@ -102,7 +102,6 @@ export function createWorkspaceSubmission(
           isNull(change.cancelRequestedAt),
           eq(runtimeAttempt.state, "ready"),
           isNotNull(runtimeAttempt.atespace),
-          eq(change.sessionStopPending, false),
         ),
       );
     if (!row || !hub.connected(row.attemptID))
@@ -187,7 +186,6 @@ export function createWorkspaceSubmission(
           eq(attempt.id, saved.attemptID),
           eq(attempt.state, "ready"),
           isNotNull(attempt.atespace),
-          eq(change.sessionStopPending, false),
         ),
       )
       .for("share", { of: [attempt, destination] });

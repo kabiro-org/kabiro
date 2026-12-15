@@ -18,7 +18,6 @@ import { createAgentMonitor } from "./controller-monitor";
 import {
   type AgentActivity,
   type AgentBrowser,
-  createStopReconciler,
   type Database,
   opencode,
   type RenewExecution,
@@ -141,7 +140,6 @@ export function createAgentController(
       activity.run(browser.renewTurn(turnID, ownerToken));
     return renewed;
   };
-  const reconcileStop = createStopReconciler({ database, stop, activity });
   const shared = {
     database,
     hub,
@@ -157,14 +155,12 @@ export function createAgentController(
     archives,
     candidates,
     stop,
-    reconcileStop,
   });
   const dispatcher = createAgentDispatcher({
     ...shared,
     runtime,
     archives,
     candidates,
-    reconcileStop,
     monitor: monitoring.monitor,
     isMonitoring: monitoring.isMonitoring,
   });
@@ -187,7 +183,6 @@ export function createAgentController(
     recover: dispatcher.recover,
     recoverRuntimeWork: dispatcher.recoverRuntimeWork,
     dispatchRuntimePending: dispatcher.dispatchRuntimePending,
-    recoverRetainedStops: dispatcher.recoverRetainedStops,
     dispatchReadyPending: dispatcher.dispatchReadyPending,
 
     start: (
@@ -274,11 +269,7 @@ export function createAgentController(
       await stop.persist(changeID);
       activity.notifyActivity(changeID);
       await browser?.closeChange(changeID);
-      try {
-        if (!(await stop.confirm(changeID))) activity.run(reconcileStop(changeID), changeID);
-      } catch {
-        activity.run(reconcileStop(changeID), changeID);
-      }
+      await stop.confirm(changeID).catch(() => {});
       return views.get(changeID);
     },
 

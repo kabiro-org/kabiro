@@ -25,8 +25,6 @@ export const agentViewSchema = z.object({
   messagesAvailable: z.boolean(),
   sessionAvailable: z.boolean(),
   runtimeConnected: z.boolean(),
-  stopPending: z.boolean(),
-  stopId: z.uuid().nullable(),
   turn: turnObservationInput.optional(),
 });
 

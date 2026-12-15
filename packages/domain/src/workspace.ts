@@ -1,12 +1,5 @@
 import { z } from "zod";
-import {
-  gitCommitSha,
-  nonEmpty,
-  nonNegInt,
-  safeNonNegInt,
-  sha256Hex,
-  UUID_RE,
-} from "./schema-primitives";
+import { gitCommitSha, nonEmpty, safeNonNegInt, UUID_RE } from "./schema-primitives";
 
 export type DevelopmentWorkspaceKind = "personal" | "ticket";
 
@@ -29,53 +22,6 @@ export const workspaceCommandRead = z.strictObject({
 export type WorkspaceCommandInput = z.infer<typeof workspaceCommandInput>;
 
 export type WorkspaceCommandRead = z.infer<typeof workspaceCommandRead>;
-
-export const containerFilePath = nonEmpty(4096)
-  .refine(
-    (value) => value.startsWith("/") && !value.includes("\0") && !value.split("/").includes(".."),
-    "Use an absolute Workspace container path without traversal",
-  )
-  .refine(
-    (value) =>
-      value === "/" ||
-      (!value.endsWith("/") && !value.includes("//") && !value.split("/").includes(".")),
-    "Use a normalized absolute Workspace container path",
-  );
-
-export const workspaceTransferInput = z
-  .strictObject({
-    requestID: z.uuid(),
-    workspaceID: z.uuid(),
-    path: containerFilePath,
-    direction: z.enum(["upload", "download"]),
-    version: sha256Hex.optional(),
-    bytes: nonNegInt.max(128 << 20).optional(),
-    sha256: sha256Hex.optional(),
-  })
-  .refine(
-    (value) =>
-      value.direction !== "upload" || (value.bytes !== undefined && value.sha256 !== undefined),
-    "Upload needs byte length and SHA-256",
-  );
-
-export const containerFileMutation = z
-  .strictObject({
-    requestID: z.uuid(),
-    workspaceID: z.uuid(),
-    path: containerFilePath,
-    action: z.enum(["mkdir", "delete", "rename"]),
-    destination: containerFilePath.optional(),
-    recursive: z.boolean().default(false),
-    overwrite: z.boolean().default(false),
-  })
-  .refine(
-    (value) => value.action !== "rename" || value.destination !== undefined,
-    "Rename needs a destination",
-  );
-
-export type WorkspaceTransferInput = z.input<typeof workspaceTransferInput>;
-
-export type ContainerFileMutation = z.input<typeof containerFileMutation>;
 
 const gitFileEntry = z.strictObject({ path: z.string(), status: z.string().length(2) });
 

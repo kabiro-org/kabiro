@@ -19,7 +19,6 @@ type ApiServices = Pick<
   | "kabiroAuth"
   | "kabiroOrigin"
   | "externalMCP"
-  | "workspaceTransferRoutes"
   | "forgeIdentityRoutes"
   | "mcpOAuthCallback"
   | "requireSession"
@@ -79,9 +78,6 @@ async function handlePublicApiRoute(
   }
   if (url.pathname.startsWith("/api/auth/")) return services.kabiroAuth.handler(request);
   if (url.pathname === "/api/mcp") return services.externalMCP(request);
-  if (url.pathname.startsWith("/api/workspace-transfers/")) {
-    return services.workspaceTransferRoutes(request);
-  }
   return undefined;
 }
 

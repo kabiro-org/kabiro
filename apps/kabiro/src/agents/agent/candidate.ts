@@ -19,7 +19,7 @@ export async function publishWorkspaceCandidate(
       SET session_state='committed',
         meta=session.meta || jsonb_build_object('sessionLastError', NULL::text),
         session_updated_at=now()
-      WHERE session.id=${changeID} AND NOT session.session_stop_pending
+      WHERE session.id=${changeID}
         AND session.session_state IN ('stopped','failed','waiting')
         AND session.head_sha IS NOT NULL
         AND session.failure IS NULL

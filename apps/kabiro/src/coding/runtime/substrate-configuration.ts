@@ -727,15 +727,6 @@ export async function substrateWorkspaceGrantIn(
   if (!ws.changeID) throw new CommandError("forbidden", "Ticket Workspace identity missing");
   if (!(await lockChangeIn(sql, ws.changeID)).available)
     throw new CommandError("conflict", "Ticket execution is no longer active");
-  if (
-    newExecution &&
-    (await sql`SELECT id FROM kabiro.change WHERE id=${ws.changeID} AND session_stop_pending`)
-      .length
-  )
-    throw new CommandError(
-      "conflict",
-      "Confirm the recorded Agent Stop before restarting Ticket compute",
-    );
   if (sourceOnly) {
     await workspaceAuthorityIn(sql, workspaceID, userID, true);
     return ws;
@@ -757,7 +748,7 @@ export async function substrateWorkspaceGrantIn(
   }
   const [integration] = await sql<{ id: string }[]>`
     SELECT c.id FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id AND p.delivery_queue_change_id=c.id
-    WHERE c.id=${ws.changeID} AND c.state='active' AND c.cancel_requested_at IS NULL AND NOT c.session_stop_pending AND c.created_by=${userID} AND c.session_state='committed'`;
+    WHERE c.id=${ws.changeID} AND c.state='active' AND c.cancel_requested_at IS NULL AND c.created_by=${userID} AND c.session_state='committed'`;
   if (integration) {
     await projectAuthorityIn(sql, userID, ws.projectID);
     return ws;
@@ -874,7 +865,7 @@ export async function substrateVerificationAuthorityIn(
     FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL
     JOIN kabiro.project p ON p.id=c.project_id JOIN kabiro.verification v ON v.change_id=c.id AND v.id=${verificationID}
     WHERE c.project_id=${projectID} AND c.state='active' AND c.cancel_requested_at IS NULL
-      AND NOT c.session_stop_pending AND c.session_state IS DISTINCT FROM 'stopped'
+      AND c.session_state IS DISTINCT FROM 'stopped'
       AND v.created_by=${userID} AND v.state IN ('pending','runner-starting','running') AND v.action_run_id IS NOT NULL
       AND (v.meta->>'runnerUuid') IS NOT NULL AND (v.meta->>'runnerToken') IS NOT NULL AND (v.meta->>'runnerJobHandle') IS NOT NULL
       AND (${attemptID ? sql`(v.runtime_attempt_id IS NULL OR v.runtime_attempt_id=${attemptID})` : sql`v.runtime_attempt_id IS NULL`})`;

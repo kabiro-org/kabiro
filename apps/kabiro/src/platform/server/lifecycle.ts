@@ -30,7 +30,6 @@ type LifecycleServices = Pick<
   | "wikiSourceUpdates"
   | "accessRevocation"
   | "workspaceCommands"
-  | "workspaceFiles"
   | "workspaceSubmission"
 > &
   Partial<
@@ -79,10 +78,6 @@ export function startKabiroLifecycle(
         [
           "Retained Build admission failed",
           async () => (await app.agentController?.dispatchReadyPending()) ?? false,
-        ],
-        [
-          "Retained Stop settlement is unavailable",
-          async () => (await app.agentController?.recoverRetainedStops()) ?? false,
         ],
       ],
       { maxIdleDelayMs: 30_000 },
@@ -173,7 +168,6 @@ export function startKabiroLifecycle(
         drainNativeOperations(100_000),
         jobs.close(),
         app.workspaceCommands.close(),
-        app.workspaceFiles.close(),
         app.workspaceSSHGateway?.close(),
         app.workspaceSubmission.close(),
         app.monitoringWorker.close(),

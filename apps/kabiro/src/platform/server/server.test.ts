@@ -47,7 +47,6 @@ const SERVICE_NAMES = [
   "wikiSourceUpdates",
   "accessRevocation",
   "workspaceCommands",
-  "workspaceFiles",
   "workspaceSubmission",
 ] as const;
 
@@ -66,7 +65,6 @@ function makeLifecycleApp(overrides: Record<string, unknown> = {}, recordWork = 
     reclaimStorage: idle,
     drainComputeWaits: idle,
     dispatchReadyPending: work,
-    recoverRetainedStops: work,
     reconcileCleanup: work,
     shutdown: idle,
     renew: work,
@@ -357,7 +355,6 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
         deliveryController: { sweep: async () => outcomes[0], close: async () => {} },
         agentController: {
           dispatchReadyPending: async () => outcomes[1],
-          recoverRetainedStops: async () => outcomes[2],
           shutdown: async () => {},
         },
       }).application,

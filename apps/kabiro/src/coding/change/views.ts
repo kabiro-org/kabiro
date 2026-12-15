@@ -76,7 +76,6 @@ function currentBuildTurn(db: Database["db"]) {
     query`${changeTable.meta}->'submission'->>'state' = 'succeeded'`,
     query`${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}`,
     eq(changeTable.sessionState, "committed"),
-    eq(changeTable.sessionStopPending, false),
     isNull(changeTable.cancelRequestedAt),
     ne(query<string>`${turn.turnInput}->>'kind'`, "change-review"),
     inArray(turn.turnState, ["completed", "failed", "stopped"]),

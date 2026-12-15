@@ -24,7 +24,6 @@ export function createChangeAgentTransport(
             eq(agentTurn.id, turnID),
             inArray(agentTurn.state, LIVE_TURN_STATES),
             eq(change.sessionActiveTurnId, turnID),
-            eq(change.sessionStopPending, false),
           ),
         );
       if (!active) throw new CommandError("conflict", "Build authority changed before dispatch");
@@ -57,7 +56,6 @@ export function createAgentCommitTransport(
           eq(agentTurn.state, "completed"),
           eq(change.sessionActiveTurnId, operation.operationId),
           eq(change.sessionState, "waiting"),
-          eq(change.sessionStopPending, false),
         ),
       );
     if (!active)

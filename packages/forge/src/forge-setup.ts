@@ -1,7 +1,5 @@
 import { z } from "zod";
-import { setupFile } from "#domain/project";
 import type { ActionRunState, ForgeRepository, RunnerRegistration } from "./contracts";
-import type { ForgeBranches } from "./forge-files";
 import {
   collectPages,
   ForgeAmbiguousWriteError,
@@ -36,10 +34,7 @@ const setupFilesBatchPayload = (
   })),
 });
 
-export function createForgeSetup(
-  transport: ForgeTransport,
-  branches: Pick<ForgeBranches, "getBranch" | "ensureBranch">,
-) {
+export function createForgeSetup(transport: ForgeTransport) {
   return {
     setupRepository: (repository: ForgeRepository, _setupID: string) =>
       nullOnNotFound(async () => {
@@ -120,43 +115,6 @@ export function createForgeSetup(
       } catch (error) {
         if (isAmbiguousError(error))
           throw new ForgeAmbiguousWriteError("Starter initialization needs a source check");
-        throw error;
-      }
-    },
-    async applySetupFiles(input: {
-      repository: ForgeRepository;
-      branch: string;
-      baseCommit: string;
-      files: readonly { path: string; content: string }[];
-      proposalID: string;
-    }) {
-      const paths = new Set(input.files.map((file) => file.path));
-      if (
-        !input.files.length ||
-        input.files.length > 6 ||
-        paths.size !== input.files.length ||
-        input.files.some((file) => !setupFile.safeParse(file).success)
-      )
-        throw new ForgeConflictError("Invalid confirmed setup file set");
-      const branch =
-        (await branches.getBranch(input.repository, input.branch)) ??
-        (await branches.ensureBranch(input.repository, input.branch, input.baseCommit));
-      if (branch.headSha !== input.baseCommit) return branch.headSha;
-      try {
-        const result = await transport.parseBody(
-          `${repositoryPath(input.repository)}/contents`,
-          "POST",
-          setupFilesBatchPayload(
-            input.branch,
-            `Configure Kabiro Project (${input.proposalID})`,
-            input.files,
-          ),
-          z.looseObject({ commit: z.looseObject({ sha }) }),
-        );
-        return result.commit.sha;
-      } catch (error) {
-        if (isAmbiguousError(error))
-          throw new ForgeAmbiguousWriteError("Confirmed setup commit needs another source check");
         throw error;
       }
     },

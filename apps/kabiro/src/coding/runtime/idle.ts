@@ -97,7 +97,7 @@ function idleAttemptSQL(
     ${stagingBranch}
     OR (w.kind='ticket'
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE (s.id=a.change_id OR s.session_runtime_attempt_id=a.id) AND (s.session_stop_pending OR s.session_state IN ('starting','working')))
+      AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE (s.id=a.change_id OR s.session_runtime_attempt_id=a.id) AND s.session_state IN ('starting','working'))
       ${ticketReviewBusy})
   )`;
 }

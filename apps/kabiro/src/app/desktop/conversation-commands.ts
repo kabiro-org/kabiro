@@ -14,7 +14,6 @@ import { readAttachmentContent } from "../../planning/attachments/composer";
 import {
   answerConversationQuestion,
   sendConversationMessage as commissionConversationMessage,
-  getAgentView,
   getConversation,
   requestCodingChanges,
   sendCodingPrompt,
@@ -601,14 +600,6 @@ export function createCodingCommands(dependencies: {
         await mutate(async () =>
           publishIfSelected(change.id, await stopCoding({ data: [change.id] })),
         );
-    },
-    async checkStopStatus() {
-      const change = presentation.threadChange();
-      if (!change) return;
-      const read = agentState.agentReadFence.beginRead();
-      await mutate(async () =>
-        publishIfSelected(change.id, await getAgentView({ data: [change.id] }), read),
-      );
     },
     async promptAgent(event: SubmitEvent) {
       event.preventDefault();

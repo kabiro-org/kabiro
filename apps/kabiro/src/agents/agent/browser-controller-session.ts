@@ -164,7 +164,6 @@ export async function authorizeBrowserLease(
         eq(agentTurn.id, session.turnID),
         inArray(agentTurn.state, DISPATCHED_TURN_STATES),
         eq(change.sessionActiveTurnId, agentTurn.id),
-        eq(change.sessionStopPending, false),
         eq(browserSession.id, session.id),
         allowClosed ? undefined : eq(browserSession.state, "active"),
       ),

@@ -88,7 +88,7 @@ type RawStateRow = Record<
     | "revBaseSHA"
     | "revTurnState"
   > &
-  Record<"trashed" | "sessionStopPending" | "hasActiveTurn", boolean> &
+  Record<"trashed" | "hasActiveTurn", boolean> &
   Record<"meta" | "sessionTurnAuthority" | "verMeta", Record<string, unknown> | null> & {
     openReviewThreads: number;
     deliveryApproval: DeliveryApprovalRecord | null;
@@ -106,7 +106,7 @@ export async function loadDeliveryState(sql: SqlExecutor, changeID: string) {
       c.state, (t.trashed_at IS NOT NULL) AS trashed, c.created_by AS "userID",
       p.repository_url AS "repositoryURL", p.default_branch AS "defaultBranch",
       c.head_sha AS "commitSHA", c.runtime_attempt_id AS "runtimeAttemptID",
-      c.session_state AS "sessionState", c.session_stop_pending AS "sessionStopPending",
+      c.session_state AS "sessionState",
       c.approved_requirement_revision_id AS "approvedRequirementRevisionID",
       t.approved_requirement_revision_id AS "ticketApprovedRequirementRevisionID",
       c.meta, c.delivery_approval AS "deliveryApproval", c.staging_promotion AS promotion,
@@ -184,11 +184,10 @@ export function isBlockedForDelivery(
   )
     return true;
   if (
-    (s.sessionStopPending && (slot || s.sessionState !== null)) ||
-    (s.sessionState !== null &&
-      ((["failed", "stopped", "waiting"].includes(s.sessionState) &&
-        (slot || !s.workspaceSubmitted)) ||
-        (["starting", "working"].includes(s.sessionState) && !s.hasReviewAuthority)))
+    s.sessionState !== null &&
+    ((["failed", "stopped", "waiting"].includes(s.sessionState) &&
+      (slot || !s.workspaceSubmitted)) ||
+      (["starting", "working"].includes(s.sessionState) && !s.hasReviewAuthority))
   )
     return true;
   if (slot) return s.openReviewThreads > 0;
@@ -322,7 +321,7 @@ type DeliveryViewRow = NullableStrings<
   | "replacementFailure"
 > &
   Record<"projectId" | "changeState", string> &
-  Record<"sessionStopPending" | "submitted", boolean> &
+  Record<"submitted", boolean> &
   Record<
     | "cancelRequestedAt"
     | "ticketTrashedAt"
@@ -346,13 +345,12 @@ type DeliveryViewRow = NullableStrings<
 function resolveCheckFlags(r: DeliveryViewRow, diag: DiagnosisMeta) {
   const active =
     r.changeState === "active" && !r.cancelRequestedAt && Boolean(r.ticketId) && !r.ticketTrashedAt;
-  const committed = r.sessionState === "committed" && !r.sessionStopPending;
+  const committed = r.sessionState === "committed";
   return {
     checksStop:
       active &&
       r.submitted &&
       r.sessionState === "stopped" &&
-      !r.sessionStopPending &&
       Boolean(r.verificationState) &&
       r.verificationState !== "cancelled",
     checksRetry:
@@ -432,7 +430,7 @@ type ChangeMeta = {
 export async function getDeliveryView(database: Database, changeID: string) {
   const [row] = await database.client<DeliveryViewRow[]>`
     SELECT change.project_id AS "projectId", change.state AS "changeState", change.cancel_requested_at AS "cancelRequestedAt",
-      change.session_state AS "sessionState", change.session_stop_pending AS "sessionStopPending", change.meta AS "changeMeta",
+      change.session_state AS "sessionState", change.meta AS "changeMeta",
       (${submittedCandidate(database.client)}) AS submitted,
       t.id AS "ticketId", t.state AS "ticketState", t.trashed_at AS "ticketTrashedAt",
       lt.id AS "latestTurnId", lt.input AS "latestTurnInput", lt.state AS "latestTurnState",

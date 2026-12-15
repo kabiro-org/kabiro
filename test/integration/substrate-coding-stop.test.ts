@@ -76,10 +76,8 @@ test(
         });
         await expect(runtime.stop(f.attemptID)).rejects.toThrow("queued work");
         expect(
-          (
-            await sql`SELECT session_state AS state,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`
-          )[0],
-        ).toEqual({ state: "stopped", stop_pending: true });
+          (await sql`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`)[0],
+        ).toEqual({ state: "working" });
         expect(nativeCalls).toBe(0);
         expect(
           (

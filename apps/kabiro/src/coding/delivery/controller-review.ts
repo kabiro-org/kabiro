@@ -50,16 +50,14 @@ export async function ensureCandidateReview(
     repaired: boolean;
     userID: string;
     sessionState: string | null;
-    stopping: boolean;
   }>(query`
     SELECT r.id, r.turn_id AS "turnID", r.state, r.result, r.repair_command_id AS "repairCommandID",
       r.repair_prompted_at IS NOT NULL AS repaired, r.created_by AS "userID",
-      c.session_state AS "sessionState", c.session_stop_pending AS stopping
+      c.session_state AS "sessionState"
     FROM kabiro.candidate_review r JOIN kabiro.change c ON c.id=r.change_id
     WHERE r.verification_id=${ver.id} AND r.commit_sha=${change.commitSHA} ORDER BY r.ordinal DESC LIMIT 1`);
   if (
     !review ||
-    review.stopping ||
     (review.sessionState && review.sessionState !== "committed") ||
     (await hasActiveAgentTurn(db, change.id))
   )

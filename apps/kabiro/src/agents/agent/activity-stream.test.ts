@@ -139,8 +139,6 @@ const sampleView = (): AgentView =>
     messagesAvailable: true,
     sessionAvailable: true,
     runtimeConnected: true,
-    stopPending: false,
-    stopId: null,
     messages: [
       {
         id: "tool-1",

@@ -356,7 +356,6 @@ test(
             expect((await control()).providerRequests).toBe(5);
             releaseInterrupt.resolve();
             await heldStop;
-            expect((await stopOwned.controller().get(stopOwned.changeID)).stopPending).toBe(false);
             expect((await stopOwned.turn(firstCommand))?.state).toBe("stopped");
             const nextCommand = crypto.randomUUID();
             await stopOwned
@@ -677,7 +676,6 @@ test(
   () =>
     withEmptySession(async (owned, _boundary, proc) => {
       expect(await owned.controller().stop(owned.changeID)).toMatchObject({
-        stopPending: false,
         state: "stopped",
       });
       await completeLaterStart(owned, proc);
@@ -706,8 +704,7 @@ test(
       await Bun.write(retained, "Developer edits survive Stop\n");
       const stop = createChangeAgentStop(owned.database, owned.hub);
       await stop.persist(owned.changeID);
-      expect(await stop.confirm(owned.changeID)).toBe(true);
-      expect((await owned.controller().get(owned.changeID)).stopPending).toBe(false);
+      await stop.confirm(owned.changeID);
       await completeLaterStart(owned, proc);
       expect(await Bun.file(retained).text()).toBe("Developer edits survive Stop\n");
     }),

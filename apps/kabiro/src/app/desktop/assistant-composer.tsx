@@ -183,7 +183,6 @@ function buildBuildSubmitConfig(
       pending() ||
       assistantContextLoading() ||
       !presentation.agentViewLoaded() ||
-      agent.stopPending ||
       (!canPrompt && !desktop.modelRelayConfigured()) ||
       board.blockersFor(signals.assistantTicketID() ?? "").length > 0,
     icon: canPrompt ? "send" : "play",
@@ -237,7 +236,6 @@ function resolveBuildStatusLine(desktop: DesktopContext, isBuild: boolean): stri
   const { agentState, presentation } = desktop;
   if (!isBuild || !presentation.threadChange()) return undefined;
   const agent = agentState.agent();
-  if (agent.stopPending) return t("desktop.stopSavedWaiting");
   if (!presentation.agentViewLoaded()) return t("desktop.loadingImplementation");
   if (agent.state === "idle" && !presentation.agentCanRun()) return t("desktop.buildUnavailable");
   return buildAgentStatus(agent);
@@ -348,12 +346,7 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
       props.isBuild ? "change-prompt" : "project-message",
       props.isBuild ? presentation.threadChange()?.id : signals.assistantTicketID(),
     );
-  const showBuildErr = () =>
-    props.isBuild &&
-    Boolean(
-      agent().lastError &&
-        !(agent().stopPending && agent().lastError?.startsWith("Stop remains unconfirmed.")),
-    );
+  const showBuildErr = () => props.isBuild && Boolean(agent().lastError);
   const changeState = () => presentation.threadChange()?.state;
   return (
     <>
@@ -515,7 +508,7 @@ function OrchestratorComposerBody(props: {
     isBuild()
       ? {
           show: showingBuildStop(),
-          disabled: pending() || agent().stopPending,
+          disabled: pending(),
           ariaLabel: t("desktop.stopCoding"),
           srLabel: t("common.stop"),
           onStop: () => {
@@ -608,16 +601,6 @@ function OrchestratorComposerBody(props: {
             role="status"
           >
             <span class="chat-composer-context-label min-w-0 truncate">{status()}</span>
-            <Show when={agent().stopPending}>
-              <button
-                type="button"
-                class={CONTEXT_SWITCH_CLASS}
-                disabled={pending()}
-                onClick={() => void codingCommands.checkStopStatus()}
-              >
-                {t("desktop.checkStatus")}
-              </button>
-            </Show>
           </div>
         )}
       </Show>

@@ -169,10 +169,7 @@ async function readAuthorizedNativeSourceRow(
   sql: SourceSQL,
 ): Promise<{ projectID: string; current: NativeSourceRow }> {
   const activeCodingTurnExpr = mutation
-    ? expression<boolean>`(${developmentWorkspace.changeId} IS NOT NULL AND (
-        EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id = ${developmentWorkspace.changeId} AND t.state IN ('pending','dispatching','running'))
-        OR EXISTS(SELECT 1 FROM kabiro.change c WHERE c.id = ${developmentWorkspace.changeId} AND c.session_stop_pending = true)
-      ))`
+    ? expression<boolean>`(${developmentWorkspace.changeId} IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id = ${developmentWorkspace.changeId} AND t.state IN ('pending','dispatching','running')))`
     : expression<boolean>`false`;
   const [row] = await drizzleTransaction(sql)
     .select({

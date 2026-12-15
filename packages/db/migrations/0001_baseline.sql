@@ -210,7 +210,6 @@ CREATE TABLE "kabiro"."change" (
 	"session_created_by" uuid,
 	"session_updated_at" timestamp with time zone,
 	"session_active_turn_id" uuid,
-	"session_stop_pending" boolean DEFAULT false NOT NULL,
 	"meta" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"delivery_approval" jsonb,
 	"staging_promotion" jsonb,
@@ -1214,7 +1213,6 @@ CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" USING 
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" USING btree ("project_id","created_at");
 CREATE INDEX "change_project_state_idx" ON "kabiro"."change" USING btree ("project_id","state");
 CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" USING btree ("ticket_id");
-CREATE INDEX "change_stop_pending_idx" ON "kabiro"."change" USING btree ("session_runtime_attempt_id") WHERE "kabiro"."change"."session_stop_pending" = true;
 CREATE INDEX "change_reconcilable_idx" ON "kabiro"."change" USING btree ("created_at","id") WHERE "kabiro"."change"."head_sha" IS NOT NULL AND "kabiro"."change"."state" NOT IN ('delivered'::text, 'cancelled'::text);
 CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" USING btree ("ticket_id") WHERE ("kabiro"."change"."state" = ANY (ARRAY['starting'::text, 'active'::text, 'cancelling'::text]));
 CREATE UNIQUE INDEX "change_opencode_session_uidx" ON "kabiro"."change" USING btree ("opencode_session_id") WHERE ("kabiro"."change"."opencode_session_id" IS NOT NULL);
@@ -1338,5 +1336,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'69a2835222480b7e4aad1933ed84a738b6f37e1ec16e4f8feef57374fe62fd27');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'fa6e01a231a030f2fe3c5610254f2ffb7af21b0bbe99c63e919cccf2179a20dc');
 COMMIT;

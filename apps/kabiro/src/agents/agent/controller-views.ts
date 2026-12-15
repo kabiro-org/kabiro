@@ -360,8 +360,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
         session.implementationSessionID && session.implementationSessionConfirmed,
       ),
       runtimeConnected,
-      stopPending: !preparingNewTurn && session.stopPending,
-      stopId: !preparingNewTurn && session.stopPending ? session.stopID : null,
     };
   }
 
@@ -462,8 +460,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
         messagesAvailable: true,
         sessionAvailable: false,
         runtimeConnected: false,
-        stopPending: false,
-        stopId: null,
         computeWait,
       };
     }

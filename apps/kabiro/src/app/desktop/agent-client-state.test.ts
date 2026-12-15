@@ -21,8 +21,6 @@ const loaded: AgentView = {
   messagesAvailable: true,
   sessionAvailable: true,
   runtimeConnected: true,
-  stopPending: false,
-  stopId: null,
   messages: [{ id: "output", role: "assistant", text: "Build output", at: 1 }],
 };
 const unavailable: AgentView = {
@@ -30,8 +28,6 @@ const unavailable: AgentView = {
   messagesAvailable: false,
   sessionAvailable: true,
   runtimeConnected: false,
-  stopPending: false,
-  stopId: null,
   messages: [],
 };
 
@@ -64,7 +60,6 @@ describe("agent-view-state", () => {
     const stopped = { ...loaded, state: "stopped" as const, runtimeState: "stopped" };
     expect(buildAgentActivityStopped(stopped)).toBe(true);
     for (const v of [
-      { ...stopped, stopPending: true },
       { ...stopped, runtimeState: "starting" },
       { ...stopped, state: "working" as const },
       { ...loaded, runtimeConnected: false },
@@ -88,20 +83,6 @@ describe("agent-view-state", () => {
     );
     expect(buildAgentStatus(loaded)).toBe("Building");
 
-    for (const state of [
-      "idle",
-      "starting",
-      "working",
-      "waiting",
-      "stopped",
-      "failed",
-      "committed",
-    ] as const) {
-      const pending: AgentView = { ...loaded, state, stopPending: true };
-      expect(buildAgentStatus(pending)).toBe("Stop pending");
-      expect(buildAgentHint(pending)).toBe("Stop requested — waiting for confirmation.");
-    }
-
     const confirmedStopped: AgentView = { ...loaded, state: "stopped" };
     expect(buildAgentStatus(confirmedStopped)).toBe("Stopped");
     expect(buildAgentHint(confirmedStopped)).toBe(
@@ -115,7 +96,6 @@ describe("agent-view-state", () => {
       "Review the submitted changes, or describe a tweak.",
     );
     expect(buildAgentEmptyMessage(unavailable)).not.toBe(buildAgentHint(unavailable));
-    expect(buildAgentEmptyMessage({ ...unavailable, stopPending: true })).not.toContain("Resume");
   });
 
   test("buildAgentNeedsStart distinguishes startup stop, failed ready/stopped sessions, and blocked states", () => {
@@ -140,11 +120,7 @@ describe("agent-view-state", () => {
       { ...failedReady, runtimeState: "failed", runtimeConnected: false },
     ])
       expect(buildAgentNeedsStart(v)).toBe(false);
-    for (const blocked of [
-      { ...failedReady, sessionAvailable: false },
-      { ...failedReady, stopPending: true },
-    ])
-      expect(buildAgentNeedsStart(blocked)).toBe(true);
+    expect(buildAgentNeedsStart({ ...failedReady, sessionAvailable: false })).toBe(true);
 
     const failedStopped: AgentView = {
       ...failedReady,

@@ -229,8 +229,6 @@ export function createForgeFiles(transport: ForgeTransport) {
   };
 }
 
-export type ForgeFiles = ReturnType<typeof createForgeFiles>;
-
 const branchResponse = z.looseObject({ name: nonEmpty, commit: z.looseObject({ id: sha }) });
 const repositoryResponse = z.looseObject({ default_branch: nonEmpty });
 

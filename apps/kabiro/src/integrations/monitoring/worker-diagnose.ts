@@ -80,10 +80,6 @@ const incidentInvalidations = (projectId: string) => [
   { projectId, scope: "inputs" as const },
 ];
 
-/** Exclusivity is enforced by monitoring_incident_project_diagnosing_idx; retained for worker.ts. */
-export const lockMonitoringProjectIn = (_db: TransactionDb, _projectId: string): Promise<void> =>
-  Promise.resolve();
-
 export async function hasBusyProjectIncidentIn(
   db: TransactionDb,
   projectId: string,

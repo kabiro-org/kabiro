@@ -327,7 +327,6 @@ async function loadActiveBuildTurn(
     .where(
       and(
         eq(change.sessionRuntimeAttemptId, attemptID),
-        eq(change.sessionStopPending, false),
         inArray(change.sessionState, ["starting", "working"]),
         inArray(agentTurn.state, DISPATCHED_TURN_STATES),
         gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),

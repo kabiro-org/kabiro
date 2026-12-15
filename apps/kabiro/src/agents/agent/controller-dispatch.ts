@@ -8,7 +8,6 @@ import {
   isNotNull,
   isNull,
   ne,
-  not,
   notExists,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -36,7 +35,6 @@ import {
   type ExecuteTurn,
   type MonitorTurn,
   markSessionFailedIn,
-  type ReconcileStop,
   type RenewExecution,
   type RuntimeController,
   readAgentRow,
@@ -76,7 +74,6 @@ export type AgentDispatchDeps = {
   candidates?: AgentCandidates;
   activity: AgentActivity;
   renewExecution: RenewExecution;
-  reconcileStop: ReconcileStop;
   monitor: MonitorTurn;
   isMonitoring(turnID: string): boolean;
 };
@@ -101,7 +98,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     archives,
     activity,
     renewExecution,
-    reconcileStop,
     monitor,
     isMonitoring,
   } = deps;
@@ -846,7 +842,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     async recover() {
       if (activity.isClosed()) return;
       activity.run(archives.savePending());
-      const [liveTurns, uncommitted, stopped] = await Promise.all([
+      const [liveTurns, uncommitted] = await Promise.all([
         database.db
           .select({ id: agentTurn.id, state: agentTurn.state })
           .from(agentTurn)
@@ -865,7 +861,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
             and(
               inArray(changeTable.state, ["starting", "active"]),
               eq(changeTable.sessionState, "waiting"),
-              not(changeTable.sessionStopPending),
               eq(agentTurn.changeId, changeTable.id),
               eq(agentTurn.state, "completed"),
               expression`(${agentTurn.authority}->'review') IS NULL`,
@@ -874,31 +869,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
             ),
           )
           .orderBy(asc(agentTurn.createdAt)),
-        database.db
-          .select({ changeID: changeTable.id })
-          .from(changeTable)
-          .where(eq(changeTable.sessionStopPending, true)),
       ]);
       for (const turn of liveTurns) {
         activity.run(turn.state === "pending" ? execute(turn.id) : recoverExternal(turn.id));
       }
       for (const turn of uncommitted) activity.run(candidates.commitTurn(turn.id));
-      for (const session of stopped) activity.run(reconcileStop(session.changeID));
     },
 
-    recoverRuntimeWork(attemptID: string) {
-      activity.run(archives.savePending());
-      const work = database.db
-        .select({ changeID: changeTable.id })
-        .from(changeTable)
-        .where(
-          and(
-            eq(changeTable.sessionRuntimeAttemptId, attemptID),
-            eq(changeTable.sessionStopPending, true),
-          ),
-        )
-        .then((stopped) => Promise.all(stopped.map((s) => reconcileStop(s.changeID, true))))
-        .then(() => {});
+    recoverRuntimeWork(_attemptID: string) {
+      const work = archives.savePending();
       activity.run(work);
       return work;
     },
@@ -915,16 +894,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           ),
         );
       for (const turn of pending) activity.run(execute(turn.id));
-    },
-
-    async recoverRetainedStops(): Promise<boolean> {
-      if (activity.isClosed()) return false;
-      const stopped = await database.db
-        .select({ changeID: changeTable.id })
-        .from(changeTable)
-        .where(eq(changeTable.sessionStopPending, true));
-      for (const session of stopped) activity.run(reconcileStop(session.changeID));
-      return stopped.length > 0;
     },
 
     async dispatchReadyPending(): Promise<boolean> {

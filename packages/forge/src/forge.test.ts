@@ -27,34 +27,7 @@ const runObj = (id: number, event = "pull_request", commit_sha = sha) => ({
   status: "waiting",
 });
 
-test("setup admission, file discovery, action runs, and verification jobs", async () => {
-  const admit: [string, boolean][] = [
-    [".kabiro/actor-template.json", true],
-    [".kabiro/system.json", true],
-    [wf, true],
-    [".kabiro/images/work/Dockerfile", true],
-    [".devcontainer/devcontainer.json", false],
-    ["README.md", false],
-    [".kabiro/images/../Dockerfile", false],
-  ];
-  for (const [path, ok] of admit) {
-    let reads = 0;
-    const cli = mk(async (_u, i) => {
-      expect(i?.method ?? "GET").toBe("GET");
-      reads++;
-      throw new TypeError("r");
-    });
-    const p = cli.applySetupFiles({
-      repository: repo,
-      branch: "kabiro/setup",
-      baseCommit: sha,
-      files: [{ path, content: "{}" }],
-      proposalID: "p",
-    });
-    await (ok ? expect(p).rejects.toThrow() : rej(p, ForgeConflictError));
-    expect(reads).toBe(ok ? 1 : 0);
-  }
-
+test("file discovery, action runs, and verification jobs", async () => {
   const f = (path: string) => ({ path, type: "blob", sha, size: 12 });
   const pages: number[] = [];
   const paged = mk(async (u) => {
@@ -203,19 +176,10 @@ test("branches, ambiguous write classification, and local TypeErrors", async () 
   for (const k of ["fetch", "timeout"] as const) {
     const failPost = mk(async (_u, i) => (i?.method === "POST" ? boom(k) : J(br("main", sha))));
     await rej(failPost.mergeFastForward(repo, 1, shaB, "main"));
-    await rej(
-      failPost.applySetupFiles({
-        repository: repo,
-        branch: "kabiro/setup",
-        baseCommit: sha,
-        files: [{ path: ".kabiro/system.json", content: "{}" }],
-        proposalID: "p",
-      }),
-    );
   }
 });
 
-test("branch protection, initial workflow merge, and push mirrors", async () => {
+test("branch protection and push mirrors", async () => {
   for (const bad of [
     { rule_name: "main", enable_push: true, protected_file_patterns: wf },
     { rule_name: "main", enable_push: false, protected_file_patterns: "" },
@@ -240,44 +204,6 @@ test("branch protection, initial workflow merge, and push mirrors", async () => 
       enable_push: false,
       protected_file_patterns: pw ? wf : "",
     });
-  }
-
-  for (const failM of [false, true]) {
-    let pat = `${wf};secrets/**`;
-    const upd: string[] = [];
-    const cli = mk(async (u, i) => {
-      const p = new URL(String(u)).pathname;
-      if (p.endsWith("/branches/main")) return J(br("main", sha));
-      if (p.includes("/contents/")) return S(404);
-      if (p.endsWith("/branch_protections/main")) {
-        if (i?.method === "PATCH") {
-          pat = JSON.parse(String(i.body)).protected_file_patterns;
-          upd.push(pat);
-        }
-        return J({ rule_name: "main", enable_push: false, protected_file_patterns: pat });
-      }
-      expect(pat).toBe("secrets/**");
-      return failM ? S(409) : S(204);
-    });
-    const m = cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha);
-    if (failM) await expect(m).rejects.toThrow("409");
-    else expect((await m)?.headSha).toBe(shaB);
-    expect(upd).toEqual(["secrets/**", `secrets/**;${wf}`]);
-  }
-
-  for (const b of ["existing-workflow", "changed-main", "writable-main"]) {
-    const cli = mk(async (u, i) => {
-      expect(i?.method ?? "GET").toBe("GET");
-      const p = new URL(String(u)).pathname;
-      if (p.endsWith("/branches/main"))
-        return J(br("main", b === "changed-main" ? "c".repeat(40) : sha));
-      if (p.includes("/contents/"))
-        return b === "existing-workflow"
-          ? J({ content: Buffer.from("x").toString("base64"), sha })
-          : S(404);
-      return J({ rule_name: "main", enable_push: true, protected_file_patterns: wf });
-    });
-    await expect(cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha)).rejects.toThrow();
   }
 
   const nat = {
@@ -343,31 +269,6 @@ test("branch protection, initial workflow merge, and push mirrors", async () => 
   expect(reqs).toBe(3);
 });
 
-test("applySetupFiles trusts POST /contents commit SHA without readbacks", async () => {
-  const extraGets: string[] = [];
-  const cli = mk(async (u, i) => {
-    const method = i?.method ?? "GET";
-    const p = new URL(String(u)).pathname;
-    if (p.endsWith("/branches/kabiro%2Fsetup")) return J(br("kabiro/setup", sha));
-    if (p.endsWith("/contents") && method === "POST") return J({ commit: { sha: shaB } });
-    extraGets.push(`${method} ${p}`);
-    return S(500);
-  });
-  expect(
-    await cli.applySetupFiles({
-      repository: repo,
-      branch: "kabiro/setup",
-      baseCommit: sha,
-      files: [
-        { path: ".kabiro/system.json", content: '{"name":"app"}' },
-        { path: ".kabiro/actor-template.json", content: '{"image":"bun"}' },
-      ],
-      proposalID: "prop-1",
-    }),
-  ).toBe(shaB);
-  expect(extraGets).toEqual([]);
-});
-
 test.each([
   { name: "1 retry sleeps 100ms", failures: 1, expectedDelays: [100] },
   { name: "2 retries sleep 100ms then 150ms", failures: 2, expectedDelays: [100, 150] },
@@ -400,25 +301,6 @@ test.each([
   } finally {
     globalThis.setTimeout = origSetTimeout;
   }
-});
-
-test("mergeInitialSetupWorkflow uses a single getBranch check", async () => {
-  let [pat, branchGets] = [`${wf};secrets/**`, 0];
-  const cli = mk(async (u, i) => {
-    const p = new URL(String(u)).pathname;
-    if (p.endsWith("/branches/main")) {
-      branchGets += 1;
-      return J(br("main", sha));
-    }
-    if (p.includes("/contents/")) return S(404);
-    if (p.endsWith("/branch_protections/main")) {
-      if (i?.method === "PATCH") pat = JSON.parse(String(i.body)).protected_file_patterns;
-      return J({ rule_name: "main", enable_push: false, protected_file_patterns: pat });
-    }
-    return S(204);
-  });
-  expect((await cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha))?.headSha).toBe(shaB);
-  expect(branchGets).toBe(1);
 });
 
 test.each([

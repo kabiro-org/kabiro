@@ -1,8 +1,7 @@
 import { z } from "zod";
 import type { BranchState, ForgeRepository, PullRequestState } from "./contracts";
-import type { ForgeBranches, ForgeFiles } from "./forge-files";
+import type { ForgeBranches } from "./forge-files";
 import {
-  branchProtectionPath,
   ForgeAmbiguousWriteError,
   ForgeConflictError,
   ForgeHttpError,
@@ -14,8 +13,6 @@ import {
   repositoryPath,
   segment,
   sha,
-  splitProtectedPatterns,
-  VERIFICATION_WORKFLOW_PATH,
 } from "./forge-http";
 
 const refSha = z.looseObject({ ref: nonEmpty, sha });
@@ -47,8 +44,7 @@ const MERGE_RETRY_MAX_WAIT_MS = 10_000;
 
 export function createForgePullRequests(
   transport: ForgeTransport,
-  branches: Pick<ForgeBranches, "getBranch" | "protectSetupWorkflow">,
-  files: Pick<ForgeFiles, "getOptionalFile">,
+  branches: Pick<ForgeBranches, "getBranch">,
 ) {
   const getPullRequest = (
     repository: ForgeRepository,
@@ -154,60 +150,6 @@ export function createForgePullRequests(
           throw new ForgeAmbiguousWriteError("Pull request creation outcome is unknown");
         throw error;
       }
-    },
-    async mergeInitialSetupWorkflow(
-      repository: ForgeRepository,
-      pullRequestNumber: number,
-      expectedHeadSha: string,
-      defaultBranch: string,
-      baseCommit: string,
-    ) {
-      const current = await branches.getBranch(repository, defaultBranch);
-      if (current?.headSha === expectedHeadSha) {
-        await branches.protectSetupWorkflow(repository, defaultBranch);
-        return current;
-      }
-      if (current?.headSha !== baseCommit)
-        throw new ForgeConflictError("Main branch changed before initial setup merge");
-      if (
-        (await files.getOptionalFile(repository, VERIFICATION_WORKFLOW_PATH, baseCommit)) !== null
-      )
-        throw new ForgeConflictError(
-          "Initial setup cannot replace an existing Verification workflow",
-        );
-      const endpoint = branchProtectionPath(repository, defaultBranch);
-      const before = await transport.parse(
-        endpoint,
-        z.looseObject({ enable_push: z.boolean(), protected_file_patterns: z.string().optional() }),
-      );
-      if (before.enable_push)
-        throw new ForgeConflictError("Main branch protection permits direct pushes");
-      const patterns = splitProtectedPatterns(before.protected_file_patterns)
-        .filter((pattern) => pattern !== VERIFICATION_WORKFLOW_PATH)
-        .join(";");
-      if (patterns !== (before.protected_file_patterns ?? "")) {
-        await transport.jsonBody(endpoint, "PATCH", { protected_file_patterns: patterns });
-      }
-      let merged: BranchState | undefined;
-      let primaryError: unknown;
-      try {
-        merged = await mergeFastForward(
-          repository,
-          pullRequestNumber,
-          expectedHeadSha,
-          defaultBranch,
-          current,
-        );
-      } catch (cause) {
-        primaryError = cause;
-      }
-      try {
-        await branches.protectSetupWorkflow(repository, defaultBranch);
-      } catch (restoreCause) {
-        if (primaryError === undefined) throw restoreCause;
-      }
-      if (primaryError !== undefined) throw primaryError;
-      return merged as BranchState;
     },
     mergeFastForward,
   };

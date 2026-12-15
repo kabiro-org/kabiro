@@ -156,7 +156,7 @@ export function createChangeIntegration(
           c.meta->>'integrationConflictBaseSha' AS "conflictBaseSHA", p.repository_url AS repository
         FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id AND p.delivery_queue_change_id=c.id
         WHERE c.id=${changeID} AND c.state='active' AND c.cancel_requested_at IS NULL
-          AND c.session_state='committed' AND NOT c.session_stop_pending AND c.head_sha IS NOT NULL
+          AND c.session_state='committed' AND c.head_sha IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running'))`;
       if (!row?.headSHA) return false;
       const headSHA = row.headSHA;

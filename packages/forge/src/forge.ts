@@ -16,8 +16,8 @@ export function createForgejoClient(options: ForgeClientOptions) {
   const transport = createForgeTransport(options);
   const branches = createForgeBranches(transport);
   const files = createForgeFiles(transport);
-  const pulls = createForgePullRequests(transport, branches, files);
-  const setup = createForgeSetup(transport, branches);
+  const pulls = createForgePullRequests(transport, branches);
+  const setup = createForgeSetup(transport);
   const hooks = createForgeHooks(transport);
   const actions = createForgeActions(transport);
 

@@ -177,7 +177,7 @@ describe("Change Agent turns lifecycle, admission, stop & transport", () => {
       expect(stopped.state).toBe("stopped");
       await until(async () => (await owned.turn(cmd))?.state === "stopped");
       const stop = createChangeAgentStop(owned.database, owned.hub);
-      expect(await stop.confirm(owned.changeID)).toBe(true);
+      await stop.confirm(owned.changeID);
     },
   );
 

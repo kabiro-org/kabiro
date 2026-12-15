@@ -269,7 +269,6 @@ async function collectDeliveryAndReview(
       latest."projectId", latest."ticketId",
       (latest.state='passed' AND latest."verState"='succeeded' AND latest."verCommitSha"=latest."headSha"
         AND latest."cancelRequestedAt" IS NULL AND latest."sessionState"='committed'
-        AND NOT latest."sessionStopPending"
         AND latest."approvalVerId" IS DISTINCT FROM latest."verificationId"::text
         AND latest."ticketApprovedReqId"=latest."changeApprovedReqId"
         AND latest."ticketApprovedReqId"=(SELECT tr.id FROM kabiro.ticket_revision tr WHERE tr.ticket_id=latest."ticketId" AND tr.kind='requirement' ORDER BY tr.ordinal DESC LIMIT 1)
@@ -282,7 +281,7 @@ async function collectDeliveryAndReview(
         COALESCE(cr.completed_at, cr.created_at) AS "createdAt", cr.commit_sha AS "reviewCommitSha",
         ch.id AS "changeId", ch.project_id AS "projectId", ch.ticket_id AS "ticketId",
         ch.head_sha AS "headSha", ch.cancel_requested_at AS "cancelRequestedAt",
-        ch.session_state AS "sessionState", ch.session_stop_pending AS "sessionStopPending",
+        ch.session_state AS "sessionState",
         ch.delivery_approval->>'verificationId' AS "approvalVerId",
         ch.approved_requirement_revision_id AS "changeApprovedReqId",
         tk.approved_requirement_revision_id AS "ticketApprovedReqId",

@@ -33,7 +33,6 @@ import {
 } from "../../shared/workspace-tabs";
 import { appResponseNotice, boundedCause, previewStatus } from "../runtime/runtime-workspace-state";
 import { pruneMap } from "./compute-access";
-import { CHUNK_BYTES, createWorkspaceContainerFiles } from "./container-files";
 import { createDeveloperIDEEdge, isEditorApplicationFile } from "./developer-ide-edge";
 import { developmentPreviewMessage, selectedSourcePreparation } from "./ide-messages";
 
@@ -687,55 +686,7 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
   });
 });
 
-describe("workspace container files & compute access helpers", () => {
-  const files = createWorkspaceContainerFiles(
-    {} as Parameters<typeof createWorkspaceContainerFiles>[0],
-    {} as Parameters<typeof createWorkspaceContainerFiles>[1],
-    {} as Parameters<typeof createWorkspaceContainerFiles>[2],
-  );
-
-  test.each([
-    ["context invalid uuid", () => files.context("user-1", "not-a-uuid")],
-    ["read relative path", () => files.read("user-1", { workspaceID: WORKSPACE_ID, path: "rel" })],
-    [
-      "list negative offset",
-      () => files.list("user-1", { workspaceID: WORKSPACE_ID, path: "/", offset: -1 }),
-    ],
-    [
-      "mutate invalid action",
-      () =>
-        files.mutate("user-1", {
-          requestID: "bad",
-          workspaceID: WORKSPACE_ID,
-          path: "/a",
-          action: "mkdir",
-        }),
-    ],
-    [
-      "begin invalid transfer",
-      () =>
-        files.begin("user-1", {
-          requestID: "bad",
-          workspaceID: WORKSPACE_ID,
-          path: "/a",
-          direction: "download",
-        }),
-    ],
-    ["status invalid id", () => files.status("user-1", "not-a-uuid")],
-    ["upload negative offset", () => files.upload("user-1", ATTEMPT_ID, -1, new Uint8Array())],
-    [
-      "upload oversized chunk",
-      () => files.upload("user-1", ATTEMPT_ID, 0, new Uint8Array(CHUNK_BYTES + 1)),
-    ],
-    ["download invalid limit", () => files.download("user-1", ATTEMPT_ID, 0, CHUNK_BYTES + 1)],
-    ["commit invalid id", () => files.commit("user-1", "not-a-uuid")],
-    ["release invalid id", () => files.release("user-1", "not-a-uuid")],
-  ])("async boundary validation rejects Promise without sync throw: %s", async (_label, invoke) => {
-    const promise = invoke();
-    expect(promise).toBeInstanceOf(Promise);
-    await expect(promise).rejects.toThrow();
-  });
-
+describe("workspace compute access helpers", () => {
   test("pruneMap enforces both inclusive and strict limits on removable entries only", () => {
     const m = new Map<string, boolean>([
       ["a", true],

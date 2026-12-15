@@ -53,7 +53,7 @@ async function retryBootstrapIn(
     JOIN kabiro.change change ON change.id=v.change_id AND change.head_sha=v.commit_sha
     JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id AND a.verification_id=v.id AND a.state='stopped'
     WHERE v.id=${step.verificationID} AND change.id=${changeID} AND change.state='active'
-      AND (change.session_state IS NULL OR (change.session_state='committed' AND NOT change.session_stop_pending))
+      AND (change.session_state IS NULL OR change.session_state='committed')
       AND ${submittedCandidate(sql)} AND v.state='failed' AND v.runtime_attempt_id=${step.runtimeAttemptID}
       AND (v.meta->>'runnerId') IS NULL AND v.action_run_id IS NOT NULL
       AND (v.meta->>'repairPromptedAt') IS NULL AND v.completed_at IS NOT NULL
@@ -80,10 +80,10 @@ async function retryBootstrapIn(
 }
 
 async function retryResumeChecksIn(sql: DatabaseTransaction, changeID: string, available: boolean) {
-  const [row] = await sql<{ state: string | null; stopping: boolean; submitted: boolean }[]>`
-    SELECT change.session_state AS state, change.session_stop_pending AS stopping, ${submittedCandidate(sql)} AS submitted
+  const [row] = await sql<{ state: string | null; submitted: boolean }[]>`
+    SELECT change.session_state AS state, ${submittedCandidate(sql)} AS submitted
     FROM kabiro.change change WHERE change.id=${changeID}`;
-  if (!available || !row?.submitted || row.state !== "stopped" || row.stopping)
+  if (!available || !row?.submitted || row.state !== "stopped")
     conflict(
       "Resume checks only after Stop is confirmed and the current implementation is submitted",
     );
@@ -107,11 +107,10 @@ async function retryReviewIn(
       state: string;
       runtimeState: string | null;
       sha: string | null;
-      stopping: boolean;
     }[]
   >`
     SELECT COALESCE(c.integration_base_sha, c.base_sha) AS base, c.state, a.state AS "runtimeState",
-      c.head_sha AS sha, c.session_stop_pending AS stopping
+      c.head_sha AS sha
     FROM kabiro.change c LEFT JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id WHERE c.id=${changeID}`;
   if (!change) throw new CommandError("not-found", "Change not found");
   const [old] = await sql<{ changeID: string; userID: string }[]>`
@@ -146,7 +145,6 @@ async function retryReviewIn(
     !prev ||
     prev.id !== step.previousReviewID ||
     (await hasActiveAgentTurn(drizzleTransaction(sql), changeID)) ||
-    change.stopping ||
     !retryable
   )
     conflict("Resolve active or stale work before retrying an incomplete review");

@@ -45,7 +45,6 @@ import { createIdleCompute } from "../../coding/runtime/idle";
 import type { SubstrateInstallationConfiguration } from "../../coding/runtime/substrate-workspaces";
 import { createWorkspaceCommands } from "../../coding/workspace/commands";
 import { createWorkspaceComputeAccess } from "../../coding/workspace/compute-access";
-import { createWorkspaceContainerFiles } from "../../coding/workspace/container-files";
 import { createDeveloperIDEController } from "../../coding/workspace/developer-ide-controller";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
@@ -54,7 +53,6 @@ import { createWorkspaceSourceController } from "../../coding/workspace/source-c
 import { createWorkspaceSourceProtocol } from "../../coding/workspace/source-protocol";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../../coding/workspace/submission";
-import { createWorkspaceTransferRoutes } from "../../coding/workspace/transfer-routes";
 import { createMCPConnections } from "../../integrations/mcp/connections";
 import { createMCPOAuthCallback } from "../../integrations/mcp/oauth-callback";
 import { createMCPSecrets } from "../../integrations/mcp/secrets";
@@ -376,7 +374,6 @@ export async function wireRuntime({
     }),
   });
   const workspaceCommands = createWorkspaceCommands(database, runtimeHub, runtimeController);
-  const workspaceFiles = createWorkspaceContainerFiles(database, runtimeHub, runtimeController);
   const workspaceSubmission = createWorkspaceSubmission(
     database,
     runtimeHub,
@@ -536,14 +533,8 @@ export async function wireRuntime({
     learningMcpEndpoint,
     learningWorker,
     workspaceCommands,
-    workspaceFiles,
     personalCoding: createPersonalCoding(database, runtimeHub),
     workspaceSubmission,
-    workspaceTransferRoutes: createWorkspaceTransferRoutes({
-      identity: kabiroAuth,
-      files: workspaceFiles,
-      origin: kabiroOrigin,
-    }),
     userSSHKeys,
     workspaceSSHGateway,
     releaseController,

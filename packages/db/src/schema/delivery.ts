@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   check,
   foreignKey,
   index,
@@ -106,7 +105,6 @@ type ChangeMeta = {
   sessionActiveInboxId?: string | null;
   sessionLastError?: string | null;
   sessionCreatedAt?: string | null;
-  sessionStopDispatched?: boolean;
   sessionStopId?: string | null;
   sessionStopTurnId?: string | null;
   sessionNativeSessionConfirmedAt?: string | null;
@@ -139,7 +137,6 @@ export const change = kabiroSchema.table(
     sessionCreatedBy: uuid("session_created_by"),
     sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
     sessionActiveTurnId: uuid("session_active_turn_id"),
-    sessionStopPending: boolean("session_stop_pending").default(false).notNull(),
     meta: jsonb("meta").$type<ChangeMeta>().default({}).notNull(),
     deliveryApproval: jsonb("delivery_approval").$type<DeliveryApprovalRecord | null>(),
     stagingPromotion: jsonb("staging_promotion").$type<StagingPromotionRecord | null>(),
@@ -148,9 +145,6 @@ export const change = kabiroSchema.table(
     index("change_project_created_idx").on(table.projectId, table.createdAt),
     index("change_project_state_idx").on(table.projectId, table.state),
     index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
-    index("change_stop_pending_idx")
-      .on(table.sessionRuntimeAttemptId)
-      .where(sql`${table.sessionStopPending} = true`),
     index("change_reconcilable_idx")
       .on(table.createdAt, table.id)
       .where(

@@ -409,7 +409,7 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
     const pending = await sql`SELECT id FROM kabiro.runtime_attempt
       WHERE state NOT IN ('stopped','failed') LIMIT 1`;
     const unsettled = await sql`SELECT id AS change_id FROM kabiro.change
-      WHERE session_stop_pending OR session_state IN ('starting','working')
+      WHERE session_state IN ('starting','working')
       UNION ALL SELECT change_id FROM kabiro.agent_turn
       WHERE state IN ('pending','dispatching','running','uncertain') LIMIT 1`;
     if (pending.length || unsettled.length)

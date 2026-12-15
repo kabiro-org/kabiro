@@ -224,7 +224,7 @@ export async function substrateFixture(
     projectID,
     workspaceID,
     generation: 1,
-    connection: { ...DEFAULT_CONN },
+    connection: { ...DEFAULT_CONN, serverName: "api.ate-system.svc" as const },
     connectorURL: "wss://kabiro.test/internal/runtime-connect",
     atespaceUID: space.metadata.uid,
     templateUID: template.metadata.uid,
@@ -602,7 +602,7 @@ export function createMockSubstrateStore(
       if (!spec) throw new Error("Missing Tag");
       if (objects.has(key)) rpcErr("AlreadyExists", "tag already exists");
       const src = spec["sourceActor"] as { atespace?: string; name?: string } | undefined;
-      if (!src?.atespace || !src.name) rpcErr("InvalidArgument", "sourceActor required");
+      if (!src?.atespace || !src.name) return rpcErr("InvalidArgument", "sourceActor required");
       const rawSrc = bucket(src.atespace).get(`Actor:${src.name}`);
       if (!rawSrc) rpcErr("NotFound", "source actor not found");
       const tUid = tplUid(nativeActor.parse(rawSrc).actorTemplate);

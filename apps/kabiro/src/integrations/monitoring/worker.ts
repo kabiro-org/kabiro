@@ -18,7 +18,6 @@ import {
   type Database,
   hasBusyProjectIncidentIn,
   incidentColumns,
-  lockMonitoringProjectIn,
   monitoringUsageId,
 } from "./worker-diagnose";
 
@@ -63,7 +62,6 @@ export function createMonitoringWorker(
     try {
       const incident = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        await lockMonitoringProjectIn(db, projectId);
         if (await hasBusyProjectIncidentIn(db, projectId)) return;
         const [next] = await db
           .select(incidentColumns)

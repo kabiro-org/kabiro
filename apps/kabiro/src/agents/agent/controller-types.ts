@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, isNotNull, ne, not, type SQL } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, ne, type SQL } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
@@ -46,8 +46,6 @@ export type AgentRow = {
   activeInboxID: string | null;
   lastError: string | null;
   activeTurnID: string | null;
-  stopPending: boolean;
-  stopID: string | null;
 };
 
 export type AgentBrowser = ReturnType<typeof createBuildBrowserController>;
@@ -71,11 +69,6 @@ export type AgentActivity = {
 };
 
 export type RenewExecution = (turnID: string, ownerToken: string) => Promise<boolean>;
-export type ReconcileStop = (
-  changeID: string,
-  runtimeReady?: boolean,
-  expectedStopID?: string,
-) => Promise<void>;
 export type MonitorTurn = (
   changeID: string,
   userID: string,
@@ -126,16 +119,6 @@ export async function withExecutionRenewal(
   } finally {
     await stopLeaseRenewal();
   }
-}
-
-export function createStopReconciler(deps: {
-  database: Database;
-  stop: AgentStop;
-  activity: AgentActivity;
-}): ReconcileStop {
-  return async (changeID: string) => {
-    if (!deps.activity.isClosed()) await deps.stop.confirm(changeID).catch(() => {});
-  };
 }
 
 export function opencode(hub: RuntimeHub, attemptID: string) {
@@ -203,8 +186,6 @@ export async function readAgentRow(
       activeInboxID: expression<string | null>`${changeTable.meta}->>'sessionActiveInboxId'`,
       lastError: expression<string | null>`${changeTable.meta}->>'sessionLastError'`,
       activeTurnID: changeTable.sessionActiveTurnId,
-      stopPending: changeTable.sessionStopPending,
-      stopID: expression<string | null>`${changeTable.meta}->>'sessionStopId'`,
     })
     .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
@@ -239,7 +220,6 @@ export async function confirmNativeSession(
         eq(changeTable.sessionRuntimeAttemptId, attemptID),
         eq(changeTable.opencodeSessionId, sessionID),
         ne(changeTable.sessionState, "stopped"),
-        not(changeTable.sessionStopPending),
       ),
     )
     .returning({ id: changeTable.id });
@@ -294,8 +274,7 @@ export async function awaitReadyChange(
         readCurrentChange(database, changeID),
       ]);
       return {
-        active:
-          session?.state === "starting" && session.activeTurnID === turnID && !session.stopPending,
+        active: session?.state === "starting" && session.activeTurnID === turnID,
         runtimeAttemptID: change.runtimeAttemptID,
         runtimeState: change.runtimeState,
       };

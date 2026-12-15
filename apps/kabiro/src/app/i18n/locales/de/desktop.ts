@@ -354,7 +354,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   queueShort: "Vormerken",
   replyingToTicketQuestion: "Antwort zu {{ ref }}",
   replyingToQuestion: "Antwort auf Frage",
-  stopSavedWaiting: "Stopp angefordert · warte auf Bestätigung",
   loadingImplementation: "Build wird geladen…",
   buildUnavailable: "Build nicht verfügbar",
   cancelCustomAnswerAria: "Eigene Antwort abbrechen",
@@ -364,7 +363,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   askAboutDraft: "Im Chat ausarbeiten →",
   openSpaceThread: "Zum {{ space }}-Chat wechseln →",
   refineDraftPrefill: "Hilf mir, meinen Ticket-Entwurf „{{ title }}“ auszuarbeiten: ",
-  checkStatus: "Status prüfen",
   messageRecoveryAria: "Nachrichten-Wiederherstellung",
   previousSendUnconfirmed:
     "Vorheriges Senden konnte nicht bestätigt werden. Sende denselben Text noch einmal zur Prüfung.",
@@ -663,12 +661,10 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   agentStatusWorking: "Baut",
   agentStatusWaiting: "Rückmeldung nötig",
   agentStatusCommitted: "Zur Prüfung eingereicht",
-  agentStatusStopUnconfirmed: "Stopp ausstehend",
   agentStatusReconnecting: "Verbindet neu",
   agentStatusReviewing: "Prüft",
   agentStatusPreparingReview: "Review startet",
   agentStatusReviewFinished: "Review fertig",
-  agentHintStopPending: "Stopp angefordert — wartet auf Bestätigung.",
   agentHintReviewWorking:
     "Prüft die eingereichte Version. Der Produktcode bleibt schreibgeschützt.",
   agentHintReviewReconnecting:
@@ -685,7 +681,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
     "Änderungen eingereicht. Prüfungen und dein Review bestätigen, ob alles bereit zum Veröffentlichen ist.",
   agentHintFailedContinuable:
     "Der letzte Durchlauf ist fehlgeschlagen. Schicke eine Nachricht, um direkt hier weiterzumachen.",
-  agentEmptyStopPending: "Wird gestoppt… dieser Durchlauf startet nicht automatisch neu.",
   agentEmptyReview: "Aktivitäten aus dem Auto-Review erscheinen hier.",
   agentEmptyIdle: "Stelle eine Frage zum Projekt oder starte den Build für dieses Konzept.",
   agentEmptyStarting: "Build wird vorbereitet. Aktivitäten erscheinen gleich hier.",

@@ -409,16 +409,8 @@ describe("Agent observation loss", () => {
             };
             const turn = async () =>
               (
-                await sql<
-                  {
-                    state: string;
-                    owner: string | null;
-                    summary: string | null;
-                    stopPending: boolean;
-                  }[]
-                >`
-                  SELECT turn.state,turn.owner_token AS owner,turn.outcome_summary AS summary,
-                    session.session_stop_pending AS "stopPending"
+                await sql<{ state: string; owner: string | null; summary: string | null }[]>`
+                  SELECT turn.state,turn.owner_token AS owner,turn.outcome_summary AS summary
                   FROM kabiro.agent_turn turn JOIN kabiro.change session
                     ON session.session_active_turn_id=turn.id WHERE turn.command_id=${commandID}`
               )[0];
@@ -478,7 +470,7 @@ describe("Agent observation loss", () => {
                 await controller.shutdown();
                 expect(await turn()).toMatchObject(
                   scenario === "Stop"
-                    ? { state: "stopped", owner: null, stopPending: true }
+                    ? { state: "stopped", owner: null }
                     : { state: "running", owner: replacementOwner },
                 );
               } else {
@@ -494,7 +486,6 @@ describe("Agent observation loss", () => {
                 expect(settled).toMatchObject({
                   state: "failed",
                   owner: null,
-                  stopPending: false,
                   summary: expect.stringContaining("could not be observed"),
                 });
                 if (scenario === "reset") {

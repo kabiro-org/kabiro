@@ -19,7 +19,6 @@ import {
   type Database,
   type MonitorTurn,
   markSessionFailedIn,
-  type ReconcileStop,
   type RenewExecution,
   readAgentRow,
   recordNativeSkillLoads,
@@ -49,7 +48,6 @@ export type AgentMonitorDeps = {
   stop: AgentStop;
   activity: AgentActivity;
   renewExecution: RenewExecution;
-  reconcileStop: ReconcileStop;
 };
 
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
@@ -112,7 +110,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     stop,
     activity,
     renewExecution,
-    reconcileStop,
   } = deps;
   const monitors = new Set<string>();
 
@@ -136,13 +133,23 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (!current) return;
     console.warn("[kabiro] Coding ownership renewal refused", { turnID, changeID, ...current });
     await stop.persist(changeID, "authority-loss");
-    activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
+    activity.run(
+      stop
+        .confirm(changeID)
+        .catch(() => {})
+        .finally(() => activity.notifyActivity(changeID)),
+    );
   }
 
   async function handleRenewalRefusal(changeID: string, turnID: string, ownerToken: string) {
     const stopped = await readAgentRow(database, changeID);
     if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
-      activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
+      activity.run(
+        stop
+          .confirm(changeID)
+          .catch(() => {})
+          .finally(() => activity.notifyActivity(changeID)),
+      );
     } else {
       await handleOwnershipRefusal(changeID, turnID, ownerToken);
     }
@@ -260,7 +267,12 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     const session = await readAgentRow(database, changeID);
     if (!session?.sessionID || session.activeTurnID !== turnID) return { status: "stop" };
     if (session.state === "stopped") {
-      activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
+      activity.run(
+        stop
+          .confirm(changeID)
+          .catch(() => {})
+          .finally(() => activity.notifyActivity(changeID)),
+      );
       return { status: "stop" };
     }
     if (session.state !== "working") return { status: "stop" };
