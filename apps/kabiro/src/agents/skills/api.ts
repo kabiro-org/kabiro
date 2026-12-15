@@ -8,4 +8,3 @@ export {
   observedNativeSkillIds,
   skillAdvertisement,
 } from "./controller";
-export { decodeSkillContentFromStorage } from "./library-controller";

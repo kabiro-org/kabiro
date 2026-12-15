@@ -769,7 +769,6 @@ try{await createKabiroApplication();process.exitCode=1;}catch(e){console.log(JSO
       runtimeController: {} as never,
       runtimeHub: {} as never,
       runtimeReady: async () => true,
-      startFetch: async () => new Response("ok"),
       staticAssets: async () => new Response("ok"),
       serverFunctionEndpoint: async () => new Response("ok"),
     } as never);

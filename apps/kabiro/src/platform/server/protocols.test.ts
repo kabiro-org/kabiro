@@ -234,7 +234,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         kabiroCalls++;
         return new Response("Kabiro command", { status: 403 });
       },
-      startFetch: (request: Request) => createRuntimeProtocol(services)(request),
     } as unknown as Parameters<typeof startKabiroTransport>[0];
     const prevPort = process.env["KABIRO_PORT"];
     const prevBase = process.env["KABIRO_BASE_URL"];
@@ -524,7 +523,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
       runtimeHub: { open: () => {}, close: () => {}, message: () => {} },
       staticAssets: () => new Response("nope", { status: 404 }),
       serverFunctionEndpoint: () => new Response("nope", { status: 404 }),
-      startFetch: () => new Response("nope", { status: 404 }),
     } as unknown as Parameters<typeof startKabiroTransport>[0]);
 
     try {

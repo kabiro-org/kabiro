@@ -68,9 +68,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         .select(skillRevisionColumns)
         .from(libraryItem)
         .where(and(eq(libraryItem.kind, "skill"), inArray(skillRevisionColumns.id, ids)));
-      const byId = new Map(
-        (await Promise.all(rows.map((row) => parseSkillRevisionRow(row)))).map((r) => [r.id, r]),
-      );
+      const byId = new Map(rows.map((row) => [row.id, parseSkillRevisionRow(row)] as const));
       return ids.map((id) => {
         const rev = byId.get(id);
         if (!rev)

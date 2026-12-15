@@ -1,7 +1,6 @@
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, runtimeAttempt, ticketConversation } from "#db/schema";
-import type { PrivateObjects } from "../../platform/storage/objects";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
@@ -131,11 +130,7 @@ export async function listOpenCodeSessionMessages(
   };
 }
 
-export function createSessionArchives(
-  database: Database,
-  client: (attemptID: string) => Client,
-  _objects?: PrivateObjects,
-) {
+export function createSessionArchives(database: Database, client: (attemptID: string) => Client) {
   let saving: Promise<void> | undefined;
   async function retainMessages(
     target: CurrentTranscript,

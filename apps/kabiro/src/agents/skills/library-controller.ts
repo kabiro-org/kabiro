@@ -57,25 +57,15 @@ export const skillRevisionColumns = {
 export const hashSkillContent = (content: SkillContent) =>
   createHash("sha256").update(JSON.stringify(content)).digest("hex");
 
-export async function encodeSkillContentForStorage(
-  content: SkillContent,
-): Promise<Record<string, unknown>> {
-  return { ...content };
-}
-
-export async function decodeSkillContentFromStorage(raw: unknown): Promise<SkillContent> {
-  return skillContentInput.parse(raw);
-}
-
-export async function parseSkillRevisionRow(row: {
+export function parseSkillRevisionRow(row: {
   id: string | null;
   revision: number;
   content: unknown;
   digest: string | null;
-}): Promise<SkillRevision> {
+}): SkillRevision {
   return skillRevisionInput.parse({
     ...row,
-    content: await decodeSkillContentFromStorage(row.content),
+    content: skillContentInput.parse(row.content),
   });
 }
 
@@ -119,11 +109,7 @@ async function missingStarterSkills(db: ReturnType<typeof drizzleTransaction>) {
   return starterSkills.filter((s) => !existingIds.has(s.id));
 }
 
-async function seedStarterSkillsIn(
-  sql: DatabaseTransaction,
-  userId: string,
-  preEncodedStarters?: ReadonlyMap<string, Record<string, unknown>>,
-) {
+async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
   const db = drizzleTransaction(sql);
   const missing = await missingStarterSkills(db);
   if (!missing.length) return;
@@ -157,7 +143,7 @@ async function seedStarterSkillsIn(
         scope: "system",
         latestRevision: 1,
         currentRevisionId: starter.revisionId,
-        currentContent: preEncodedStarters?.get(starter.id) ?? parsedContent,
+        currentContent: parsedContent,
         currentContentDigest: hashSkillContent(parsedContent),
         currentCreatedBy: authorId,
         currentCreatedAt: new Date(now),
@@ -183,28 +169,26 @@ async function viewSkillLibraryIn(
   const choices = visibleLibraryChoices(visible, userId, projectId).map(
     ({ libraryId, choice: { scope, role, state } }) => ({ libraryId, scope, role, state }),
   );
-  const entries = (
-    await Promise.all(
-      visible.map(async (library) => {
-        if (!library.currentRevisionId || !library.currentContent || !library.currentContentDigest)
-          return null;
-        return {
-          id: library.id,
-          scope: skillScopeInput.parse(library.scope),
-          ownerId: library.ownerId,
-          projectId: library.projectId,
-          cover: covers.get(library.id) ?? null,
-          editable: canEditLibraryEntry(library, userId, access),
-          current: await parseSkillRevisionRow({
-            id: library.currentRevisionId,
-            revision: library.latestRevision,
-            content: library.currentContent,
-            digest: library.currentContentDigest,
-          }),
-        };
-      }),
-    )
-  ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const entries = visible
+    .map((library) => {
+      if (!library.currentRevisionId || !library.currentContent || !library.currentContentDigest)
+        return null;
+      return {
+        id: library.id,
+        scope: skillScopeInput.parse(library.scope),
+        ownerId: library.ownerId,
+        projectId: library.projectId,
+        cover: covers.get(library.id) ?? null,
+        editable: canEditLibraryEntry(library, userId, access),
+        current: parseSkillRevisionRow({
+          id: library.currentRevisionId,
+          revision: library.latestRevision,
+          content: library.currentContent,
+          digest: library.currentContentDigest,
+        }),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   return { ...access, choices, entries };
 }
 
@@ -246,12 +230,7 @@ async function inspectSkillRevisionIn(
   return parseSkillRevisionRow(row);
 }
 
-async function saveSkillIn(
-  sql: DatabaseTransaction,
-  value: unknown,
-  userId: string,
-  storedContent?: Record<string, unknown>,
-) {
+async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: string) {
   const input = skillLibrarySaveInput.parse(value);
   await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
   const existing = await lockLibraryItemIn(sql, "skill", input.libraryId);
@@ -260,7 +239,7 @@ async function saveSkillIn(
     ...input,
     expectedRevision: existing?.latestRevision ?? 0,
     userId,
-    storedContent: storedContent ?? input.content,
+    storedContent: input.content,
     digest: hashSkillContent(input.content),
     verifyExisting(library) {
       if (
@@ -339,37 +318,17 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       return repository ? previewRepositorySkill(value) : previewSkillImport(value);
     },
     async view(userId: string, projectId?: string) {
-      const missing = await missingStarterSkills(database.db);
-      const starters = missing.length
-        ? new Map(
-            await Promise.all(
-              missing.map(
-                async (s) =>
-                  [
-                    s.id,
-                    await encodeSkillContentForStorage(skillContentInput.parse(s.content)),
-                  ] as const,
-              ),
-            ),
-          )
-        : undefined;
-      return database.client.begin((sql) => this.viewIn(sql, userId, projectId, starters));
+      return database.client.begin((sql) => this.viewIn(sql, userId, projectId));
     },
-    async viewIn(
-      sql: DatabaseTransaction,
-      userId: string,
-      projectId?: string,
-      preEncodedStarters?: ReadonlyMap<string, Record<string, unknown>>,
-    ) {
+    async viewIn(sql: DatabaseTransaction, userId: string, projectId?: string) {
       const access = await skillCapabilitiesIn(sql, userId, projectId);
-      await seedStarterSkillsIn(sql, userId, preEncodedStarters);
+      await seedStarterSkillsIn(sql, userId);
       return viewSkillLibraryIn(sql, userId, projectId, access);
     },
     saveIn: saveSkillIn,
     async save(value: unknown, userId: string) {
       const input = skillLibrarySaveInput.parse(value);
-      const storedContent = await encodeSkillContentForStorage(input.content);
-      return database.client.begin((sql) => saveSkillIn(sql, input, userId, storedContent));
+      return database.client.begin((sql) => saveSkillIn(sql, input, userId));
     },
     cover: (value: unknown, userId: string) =>
       database.client.begin(async (sql) => {

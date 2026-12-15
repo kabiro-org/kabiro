@@ -13,13 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as SplatRouteImport } from './routes/$'
 import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as ApiSplatRouteImport } from './routes/api/$'
-import { Route as EditorSplatRouteImport } from './routes/editor/$'
-import { Route as HealthReadyRouteImport } from './routes/health/ready'
-import { Route as HooksSplatRouteImport } from './routes/hooks/$'
-import { Route as InternalSplatRouteImport } from './routes/internal/$'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
-import { Route as RuntimeSplatRouteImport } from './routes/runtime/$'
 import { Route as ProjectsProjectIdAgentsRouteImport } from './routes/projects.$projectId.agents'
 import { Route as ProjectsProjectIdSettingsRouteImport } from './routes/projects.$projectId.settings'
 import { Route as ProjectsProjectIdSystemRouteImport } from './routes/projects.$projectId.system'
@@ -47,39 +41,9 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiSplatRoute = ApiSplatRouteImport.update({
-  id: '/api/$',
-  path: '/api/$',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const EditorSplatRoute = EditorSplatRouteImport.update({
-  id: '/editor/$',
-  path: '/editor/$',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const HealthReadyRoute = HealthReadyRouteImport.update({
-  id: '/health/ready',
-  path: '/health/ready',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const HooksSplatRoute = HooksSplatRouteImport.update({
-  id: '/hooks/$',
-  path: '/hooks/$',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InternalSplatRoute = InternalSplatRouteImport.update({
-  id: '/internal/$',
-  path: '/internal/$',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ProjectsProjectIdRoute = ProjectsProjectIdRouteImport.update({
   id: '/projects/$projectId',
   path: '/projects/$projectId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const RuntimeSplatRoute = RuntimeSplatRouteImport.update({
-  id: '/runtime/$',
-  path: '/runtime/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProjectsProjectIdAgentsRoute = ProjectsProjectIdAgentsRouteImport.update({
@@ -121,13 +85,7 @@ export interface FileRoutesByFullPath {
   '/$': typeof SplatRoute
   '/inbox': typeof InboxRoute
   '/settings': typeof SettingsRoute
-  '/api/$': typeof ApiSplatRoute
-  '/editor/$': typeof EditorSplatRoute
-  '/health/ready': typeof HealthReadyRoute
-  '/hooks/$': typeof HooksSplatRoute
-  '/internal/$': typeof InternalSplatRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
-  '/runtime/$': typeof RuntimeSplatRoute
   '/projects/$projectId/agents': typeof ProjectsProjectIdAgentsRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
@@ -140,13 +98,7 @@ export interface FileRoutesByTo {
   '/$': typeof SplatRoute
   '/inbox': typeof InboxRoute
   '/settings': typeof SettingsRoute
-  '/api/$': typeof ApiSplatRoute
-  '/editor/$': typeof EditorSplatRoute
-  '/health/ready': typeof HealthReadyRoute
-  '/hooks/$': typeof HooksSplatRoute
-  '/internal/$': typeof InternalSplatRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
-  '/runtime/$': typeof RuntimeSplatRoute
   '/projects/$projectId/agents': typeof ProjectsProjectIdAgentsRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
@@ -160,13 +112,7 @@ export interface FileRoutesById {
   '/$': typeof SplatRoute
   '/inbox': typeof InboxRoute
   '/settings': typeof SettingsRoute
-  '/api/$': typeof ApiSplatRoute
-  '/editor/$': typeof EditorSplatRoute
-  '/health/ready': typeof HealthReadyRoute
-  '/hooks/$': typeof HooksSplatRoute
-  '/internal/$': typeof InternalSplatRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
-  '/runtime/$': typeof RuntimeSplatRoute
   '/projects/$projectId/agents': typeof ProjectsProjectIdAgentsRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
@@ -181,13 +127,7 @@ export interface FileRouteTypes {
     | '/$'
     | '/inbox'
     | '/settings'
-    | '/api/$'
-    | '/editor/$'
-    | '/health/ready'
-    | '/hooks/$'
-    | '/internal/$'
     | '/projects/$projectId'
-    | '/runtime/$'
     | '/projects/$projectId/agents'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
@@ -200,13 +140,7 @@ export interface FileRouteTypes {
     | '/$'
     | '/inbox'
     | '/settings'
-    | '/api/$'
-    | '/editor/$'
-    | '/health/ready'
-    | '/hooks/$'
-    | '/internal/$'
     | '/projects/$projectId'
-    | '/runtime/$'
     | '/projects/$projectId/agents'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
@@ -219,13 +153,7 @@ export interface FileRouteTypes {
     | '/$'
     | '/inbox'
     | '/settings'
-    | '/api/$'
-    | '/editor/$'
-    | '/health/ready'
-    | '/hooks/$'
-    | '/internal/$'
     | '/projects/$projectId'
-    | '/runtime/$'
     | '/projects/$projectId/agents'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
@@ -239,13 +167,7 @@ export interface RootRouteChildren {
   SplatRoute: typeof SplatRoute
   InboxRoute: typeof InboxRoute
   SettingsRoute: typeof SettingsRoute
-  ApiSplatRoute: typeof ApiSplatRoute
-  EditorSplatRoute: typeof EditorSplatRoute
-  HealthReadyRoute: typeof HealthReadyRoute
-  HooksSplatRoute: typeof HooksSplatRoute
-  InternalSplatRoute: typeof InternalSplatRoute
   ProjectsProjectIdRoute: typeof ProjectsProjectIdRouteWithChildren
-  RuntimeSplatRoute: typeof RuntimeSplatRoute
 }
 
 declare module '@tanstack/solid-router' {
@@ -278,53 +200,11 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/$': {
-      id: '/api/$'
-      path: '/api/$'
-      fullPath: '/api/$'
-      preLoaderRoute: typeof ApiSplatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/editor/$': {
-      id: '/editor/$'
-      path: '/editor/$'
-      fullPath: '/editor/$'
-      preLoaderRoute: typeof EditorSplatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/health/ready': {
-      id: '/health/ready'
-      path: '/health/ready'
-      fullPath: '/health/ready'
-      preLoaderRoute: typeof HealthReadyRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/hooks/$': {
-      id: '/hooks/$'
-      path: '/hooks/$'
-      fullPath: '/hooks/$'
-      preLoaderRoute: typeof HooksSplatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/internal/$': {
-      id: '/internal/$'
-      path: '/internal/$'
-      fullPath: '/internal/$'
-      preLoaderRoute: typeof InternalSplatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/projects/$projectId': {
       id: '/projects/$projectId'
       path: '/projects/$projectId'
       fullPath: '/projects/$projectId'
       preLoaderRoute: typeof ProjectsProjectIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/runtime/$': {
-      id: '/runtime/$'
-      path: '/runtime/$'
-      fullPath: '/runtime/$'
-      preLoaderRoute: typeof RuntimeSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/projects/$projectId/agents': {
@@ -409,13 +289,7 @@ const rootRouteChildren: RootRouteChildren = {
   SplatRoute: SplatRoute,
   InboxRoute: InboxRoute,
   SettingsRoute: SettingsRoute,
-  ApiSplatRoute: ApiSplatRoute,
-  EditorSplatRoute: EditorSplatRoute,
-  HealthReadyRoute: HealthReadyRoute,
-  HooksSplatRoute: HooksSplatRoute,
-  InternalSplatRoute: InternalSplatRoute,
   ProjectsProjectIdRoute: ProjectsProjectIdRouteWithChildren,
-  RuntimeSplatRoute: RuntimeSplatRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

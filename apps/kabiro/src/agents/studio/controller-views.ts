@@ -29,14 +29,6 @@ export type EvalResultRow = typeof projectAgentEvalResult.$inferSelect;
 export type RunRow = typeof projectAgentRun.$inferSelect;
 type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
 
-export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
-  return { ...row, steps: row.steps ?? [] };
-}
-
-export function summarizeRunRow(row: RunRow): RunRow {
-  return { ...row, steps: row.steps ?? [] };
-}
-
 export type ProjectAgentsControllerDependencies = {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;

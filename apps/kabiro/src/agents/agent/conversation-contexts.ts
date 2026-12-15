@@ -12,7 +12,6 @@ import {
   contextCommandIn,
   ensureConversationIn,
   insertContextIn,
-  prepareContextArchive,
 } from "../conversations/api";
 import type { ArchivedSessionFields } from "./session-archive";
 
@@ -24,7 +23,6 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
     expectedContextID: string | null,
     transcript: { turn?: { id: string } | null; [key: string]: unknown },
   ) => {
-    const { transcript: storedTranscript } = await prepareContextArchive({ transcript });
     return database.client.begin(async (sql) => {
       const locked = await lockChangeIn(sql, changeID);
       const db = drizzleTransaction(sql);
@@ -88,7 +86,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           activeTurnID: settled.activeTurnID,
           confirmed: settled.confirmed,
         },
-        transcript: storedTranscript,
+        transcript,
       };
       if (conversation.contextID) {
         await archiveContextIn(sql, conversation.id, conversation.contextID, archivedPayload);

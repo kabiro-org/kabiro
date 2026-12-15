@@ -37,7 +37,6 @@ import {
   learningCase,
   sampleLearningCase,
 } from "#domain/learning";
-import type { PrivateObjects } from "../../platform/storage/objects";
 import { learningEnabledIn, notifyLearningInvalidation } from "./support";
 
 export type LearningSourceCursor = { at: string; id: string };
@@ -744,11 +743,7 @@ const collectors = {
   setup: collectSetupEvidence,
 } as const;
 
-async function processOperation(
-  database: LearningDatabase,
-  op: SourceOp,
-  _objects?: PrivateObjects,
-) {
+async function processOperation(database: LearningDatabase, op: SourceOp) {
   const c = createCollector();
   const sep = op.id.indexOf(":");
   const [prefix, sourceId] =
@@ -805,7 +800,6 @@ async function processOperation(
 export async function collectLearningCases(
   database: LearningDatabase,
   cursor: LearningSourceCursor | null = null,
-  objects?: PrivateObjects,
 ) {
   const ops = await queryDueOps(drizzleTransaction(database.client), cursor);
   const notified = new Set<string>();
@@ -816,7 +810,7 @@ export async function collectLearningCases(
       userId &&
       settledAt &&
       outcome &&
-      (await processOperation(database, { ...op, projectId, userId, settledAt, outcome }, objects))
+      (await processOperation(database, { ...op, projectId, userId, settledAt, outcome }))
     )
       notified.add(projectId);
   }

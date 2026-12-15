@@ -330,9 +330,6 @@ const tokensSchema = z.object({
   cache: z.object({ read: nonNegSafeInt, write: nonNegSafeInt }),
 });
 
-const codingAllowanceDenial =
-  "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
-
 function openCodeCounters(input: unknown): UsageCounters {
   const parsed = tokensSchema.safeParse(input);
   if (!parsed.success) return unknownCounters();
@@ -354,9 +351,6 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
     event.type === "log.synced" ||
     event.data.sessionID !== sessionID ||
     event.durable.aggregateID !== sessionID ||
-    (event.type === "session.step.failed" &&
-      event.data.error.status === 403 &&
-      event.data.error.message.includes(codingAllowanceDenial)) ||
     (event.type !== "session.step.ended" &&
       event.type !== "session.step.failed" &&
       event.type !== "session.usage.recorded")

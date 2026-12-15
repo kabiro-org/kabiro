@@ -86,36 +86,3 @@ export function exportOtelSpan(input: {
     signal: AbortSignal.timeout(3_000),
   }).catch(() => undefined);
 }
-
-/** Convenience helper for embedded Mastra or custom AI routes. */
-export function exportAgentSpan(input: {
-  agentName: string;
-  model: string;
-  startMs: number;
-  endMs: number;
-  promptVersion?: string | undefined;
-  inputTokens?: number | undefined;
-  outputTokens?: number | undefined;
-  prompt?: string | undefined;
-  completion?: string | undefined;
-  feedbackScore?: number | undefined;
-  errorMessage?: string | undefined;
-}) {
-  exportOtelSpan({
-    name: `agent.${input.agentName}`,
-    startMs: input.startMs,
-    endMs: input.endMs,
-    errorMessage: input.errorMessage,
-    attributes: {
-      "gen_ai.operation.name": "chat",
-      "gen_ai.agent.name": input.agentName,
-      "gen_ai.request.model": input.model,
-      "gen_ai.prompt.version": input.promptVersion,
-      "gen_ai.usage.input_tokens": input.inputTokens,
-      "gen_ai.usage.output_tokens": input.outputTokens,
-      "gen_ai.prompt": input.prompt,
-      "gen_ai.completion": input.completion,
-      "feedback.score": input.feedbackScore,
-    },
-  });
-}

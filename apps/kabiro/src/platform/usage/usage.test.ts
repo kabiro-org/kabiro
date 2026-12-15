@@ -9,9 +9,6 @@ import {
 } from "./journal";
 import { monthLocalBounds } from "./policy-views";
 
-const CODING_ALLOWANCE_DENIAL =
-  "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
-
 describe("OpenCode usage accounting", () => {
   const mkEvent = (
     source: "generate" | "title" | "compaction" = "generate",
@@ -77,11 +74,9 @@ describe("OpenCode usage accounting", () => {
       data: {
         sessionID: "session-owned",
         assistantMessageID: "message-owned",
-        error: { type: "access_denied", message: CODING_ALLOWANCE_DENIAL, status: 403 },
+        error: { type: "provider_error", message: "Provider timeout", status: 504 },
       },
     };
-    expect(openCodeUsageEntry(failure, "session-owned")).toBeNull();
-    failure.data.error.message = "Provider timeout";
     expect(openCodeUsageEntry(failure, "session-owned")).toMatchObject({
       outcome: "failed",
       counters: { input: null, output: null },

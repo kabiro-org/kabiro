@@ -24,7 +24,7 @@ import {
   technicalDesignProblem,
 } from "./conversation-proposal-diff";
 import { observeConversationStream, streamConversation } from "./conversation-stream";
-import { insertContextIn, prepareContextArchive, readArchivedSession } from "./store";
+import { insertContextIn } from "./store";
 
 const conversation: ConversationView = {
   id: "owned",
@@ -360,12 +360,5 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
       ...Array.from({ length: 10 }, (_, i) => `ctx-${i + 4}`),
       "ctx-new",
     ]);
-    expect(await prepareContextArchive({ session: null, transcript: null })).toEqual({
-      session: null,
-      transcript: null,
-    });
-    expect(await readArchivedSession({ active_turn_id: "turn-1" })).toEqual({
-      active_turn_id: "turn-1",
-    });
   });
 });

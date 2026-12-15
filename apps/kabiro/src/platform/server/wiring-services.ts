@@ -553,7 +553,6 @@ export async function wireProductAndServices({
     agentVoiceLiveHandler,
     serverFunctionEndpoint,
     staticAssets,
-    startFetch: serverFunctions.default.fetch,
     voiceRoutes,
     voiceStreamHandler,
     sweepVoiceStreams,

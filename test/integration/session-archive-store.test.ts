@@ -7,7 +7,6 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authorit
 import { fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import { observe } from "../fixtures/pinned-opencode";
-import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
@@ -16,7 +15,6 @@ test(
   "offline transcript projection failure never blocks turn settlement and retains compact history when reachable",
   () =>
     withOwnedResource(fixture, async (owned) => {
-      const objects = memoryPrivateObjects();
       let fail = true;
       const client = createOpenCodeClient(async () => {
         if (fail) throw new Error("Workspace actor temporarily offline");
@@ -46,7 +44,7 @@ test(
             .toReversed(),
         });
       });
-      const archives = createSessionArchives(owned.database, () => client, objects);
+      const archives = createSessionArchives(owned.database, () => client);
       const commandID = uid();
       owned.finish();
       const controller = owned.controller();
@@ -101,7 +99,6 @@ test(
     withOwnedResource(
       () => substrateFixture("a".repeat(40), "ticket"),
       async (f) => {
-        const objects = memoryPrivateObjects();
         const [approval] = await f.database.client<{ revision: string }[]>`
         SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND approved_requirement_revision_id IS NOT NULL`;
         if (!approval) throw new Error("Owned approval fixture missing");
@@ -169,7 +166,7 @@ test(
             ],
           });
         });
-        const archives = createSessionArchives(f.database, () => client, objects);
+        const archives = createSessionArchives(f.database, () => client);
         await archives.savePending();
         expect(listCalls).toBe(1);
 

@@ -323,21 +323,6 @@ function capArchivedContexts(
   return contexts.filter((_item, idx) => !dropped.has(idx));
 }
 
-export async function prepareContextArchive(archive: {
-  session?: unknown;
-  transcript?: unknown;
-}): Promise<{ session: unknown; transcript: unknown }> {
-  return { session: archive.session, transcript: archive.transcript };
-}
-
-export async function readArchivedSession(
-  stored: unknown,
-): Promise<Record<string, unknown> | null> {
-  return stored && typeof stored === "object" && !Array.isArray(stored)
-    ? (stored as Record<string, unknown>)
-    : null;
-}
-
 export async function contextIn(
   connection: Database["client"] | DatabaseTransaction,
   conversationID: string,

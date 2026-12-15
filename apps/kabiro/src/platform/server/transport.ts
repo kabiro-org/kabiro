@@ -135,7 +135,6 @@ type KabiroTransportServices = KabiroProtocolServices &
     KabiroApplication,
     "kabiroHost" | "runtimeController" | "staticAssets" | "serverFunctionEndpoint"
   > & {
-    startFetch?: KabiroApplication["startFetch"];
     readInvalidationHub?: KabiroApplication["readInvalidationHub"];
     kabiroPort?: KabiroApplication["kabiroPort"];
     helmRelease?: KabiroApplication["helmRelease"];

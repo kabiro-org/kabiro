@@ -37,13 +37,11 @@ import {
 } from "./controller-runs";
 import {
   deleteEvalResultRow,
-  hydrateRunRow,
   normalizeKnowledgeMediaType,
   type ProjectAgentsContext,
   type ProjectAgentsControllerDependencies,
   resolveCompatibleModelId,
   SUPPORTED_KNOWLEDGE_MEDIA_TYPES,
-  summarizeRunRow,
   toEvalResultView,
   toRunView,
 } from "./controller-views";
@@ -63,7 +61,7 @@ type ProjectAgentsSnapshotOptions = {
   includeRuns?: boolean | undefined;
 };
 
-const SNAPSHOT_HYDRATED_RUN_LIMIT = 12;
+const SNAPSHOT_RUN_LIMIT = 120;
 
 function emptyRepoInfo(): RepoInspectionResult {
   return {
@@ -214,14 +212,8 @@ async function buildSnapshotImpl(
             .from(projectAgentRun)
             .where(eq(projectAgentRun.projectId, projectID))
             .orderBy(desc(projectAgentRun.createdAt))
-            .limit(120)
-            .then(async (rows) => {
-              const hydratedHead = await Promise.all(
-                rows.slice(0, SNAPSHOT_HYDRATED_RUN_LIMIT).map(hydrateRunRow),
-              );
-              const summarizedTail = rows.slice(SNAPSHOT_HYDRATED_RUN_LIMIT).map(summarizeRunRow);
-              return [...hydratedHead, ...summarizedTail];
-            })
+            .limit(SNAPSHOT_RUN_LIMIT)
+            .then((rows) => rows.map((row) => ({ ...row, steps: row.steps ?? [] })))
         : Promise.resolve([]),
       database.db
         .select({ id: monitoringHook.id })

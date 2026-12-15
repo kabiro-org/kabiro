@@ -1,6 +1,5 @@
 import { isRedirect } from "@tanstack/solid-router";
 import { createMiddleware, createStart } from "@tanstack/solid-start";
-import type { KabiroProtocols } from "./platform/server/protocols";
 import type { KabiroFunctionContext } from "./platform/server-functions/context";
 import {
   isServerResult,
@@ -10,20 +9,15 @@ import {
 
 declare module "@tanstack/solid-router" {
   interface Register {
-    server: { requestContext: { kabiro?: KabiroFunctionContext; protocols?: KabiroProtocols } };
+    server: { requestContext: { kabiro?: KabiroFunctionContext } };
   }
 }
 
 const trustedHost = createMiddleware().server(async ({ context, next }) => {
-  const host = context as
-    | {
-        kabiro?: KabiroFunctionContext;
-        protocols?: KabiroProtocols;
-      }
-    | undefined;
+  const host = context as { kabiro?: KabiroFunctionContext } | undefined;
   // This runs before parsing client function context. Publishing an explicit
   // null prevents a client from supplying a replacement when no host is bound.
-  return next({ context: { kabiro: host?.kabiro ?? null, protocols: host?.protocols } });
+  return next({ context: { kabiro: host?.kabiro ?? null } });
 });
 
 const kabiroRequest = createMiddleware({ type: "function" })

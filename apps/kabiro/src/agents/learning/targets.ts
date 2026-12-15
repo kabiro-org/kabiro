@@ -14,7 +14,7 @@ import { editInputInstructionsIn } from "../../integrations/monitoring/instructi
 import { editKnowledgeIn } from "../../planning/knowledge/edit";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError, type CommandErrorCode } from "../../shared/command-error";
-import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
+import { createSkillController } from "../skills/api";
 
 type Database = ReturnType<typeof createDatabase>;
 type Scope = { scope: "project" | "system"; label: string };
@@ -360,7 +360,7 @@ export function createLearningTargets(database: Database) {
         .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, target.id)));
       if (!item || item.currentRevisionId !== target.revisionId || !item.currentContent)
         throw new CommandError("not-found", "The original Skill revision is unavailable");
-      return (await decodeSkillContentFromStorage(item.currentContent))[target.field];
+      return skillContentInput.parse(item.currentContent)[target.field];
     }
     if (target.kind === "knowledge") {
       if (previous.instructions !== null && previous.policyId === target.revisionId)
