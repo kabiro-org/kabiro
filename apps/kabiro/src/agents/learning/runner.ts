@@ -5,7 +5,18 @@ import {
   ProtocolError,
   ProtocolErrorCode,
 } from "@modelcontextprotocol/server";
-import { and, asc, count, desc, eq, gt, isNotNull, notExists, sql as typedSQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  isNotNull,
+  ne,
+  notExists,
+  sql as typedSQL,
+} from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import {
@@ -139,7 +150,7 @@ export async function loadRepoAuditSummary(db: AuditDrizzle, projectId: string) 
         and(
           eq(learningReview.projectId, projectId),
           eq(learningReview.kind, "repo-audit"),
-          onlyDone ? eq(learningReview.state, "completed") : undefined,
+          onlyDone ? eq(learningReview.state, "completed") : ne(learningReview.state, "requested"),
         ),
       )
       .orderBy(desc(learningReview.createdAt))

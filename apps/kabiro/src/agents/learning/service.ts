@@ -121,8 +121,9 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
           ? await countEligibleWorkCasesIn(db, input.projectId, input.cases)
           : 0;
 
-      try {
-        await db.insert(learningReview).values({
+      const [inserted] = await db
+        .insert(learningReview)
+        .values({
           id: crypto.randomUUID(),
           projectId: input.projectId,
           kind: input.kind,
@@ -134,17 +135,16 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
           input: [],
           ownerToken: crypto.randomUUID(),
           ownerExpiresAt: typedSQL`now()`,
-        });
-      } catch (cause) {
-        if ((cause as { code?: string })?.code === "23505")
-          throw new CommandError(
-            "conflict",
-            (await hasRunningReview(db, input.projectId, input.kind))
-              ? `${label} is already running.`
-              : `${label} is already requested.`,
-          );
-        throw cause;
-      }
+        })
+        .onConflictDoNothing()
+        .returning({ id: learningReview.id });
+      if (!inserted)
+        throw new CommandError(
+          "conflict",
+          (await hasRunningReview(db, input.projectId, input.kind))
+            ? `${label} is already running.`
+            : `${label} is already requested.`,
+        );
       await notifyLearningInvalidation(db, input.projectId);
       return { kind: input.kind, cases: scheduledCases };
     }),

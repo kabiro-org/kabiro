@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, lt, sql as typedSQL } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, lte, sql as typedSQL } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   learningCase as caseTable,
@@ -16,6 +16,7 @@ import {
   learningBatchSize,
   learningCase,
   learningRepoAuditRubric,
+  learningReviewWindowMs,
   learningRubric,
   validateLearningResult,
 } from "#domain/learning";
@@ -58,6 +59,7 @@ type ModelRef = Awaited<ReturnType<ReturnType<typeof createModelConnections>["re
 type AdmittedReview = {
   id: string;
   token: string;
+  fromRequest: boolean;
   kind: LearningKind;
   projectId: string;
   commitSha: string;
@@ -142,9 +144,10 @@ async function admitAuthorityIn(
 
 async function insertReviewIn(
   db: WorkerDrizzle,
-  params: Omit<AdmittedReview, "id" | "token"> & { requestId?: string | undefined },
+  params: Omit<AdmittedReview, "id" | "token" | "fromRequest"> & { requestId?: string | undefined },
 ): Promise<AdmittedReview | null> {
   const token = crypto.randomUUID();
+  const fromRequest = Boolean(params.requestId);
   let id: string;
   if (params.requestId) {
     const [claimed] = await db
@@ -200,7 +203,7 @@ async function insertReviewIn(
         ),
       );
   await notifyLearningInvalidation(db, params.projectId);
-  return { ...params, id, token };
+  return { ...params, id, token, fromRequest };
 }
 
 const failureReason = (cause: unknown) =>
@@ -404,7 +407,20 @@ export function createLearningWorker(database: Database, input: LearningWorkerIn
             .update(caseTable)
             .set({ batchId: null })
             .where(eq(caseTable.batchId, admitted.id));
-          await tx.delete(learningReview).where(reviewOwned);
+          if (admitted.fromRequest)
+            await tx
+              .update(learningReview)
+              .set({
+                state: "requested",
+                commitSha: null,
+                rubric: "",
+                modelId: "",
+                modelConnection: null,
+                input: [],
+                ownerExpiresAt: typedSQL`now()`,
+              })
+              .where(reviewOwned);
+          else await tx.delete(learningReview).where(reviewOwned);
           await notifyLearningInvalidation(tx, admitted.projectId);
         });
       } else {
@@ -455,26 +471,43 @@ export function createLearningWorker(database: Database, input: LearningWorkerIn
     if (closed || sweeping) return false;
     sweeping = true;
     try {
-      const expired = await database.db
-        .update(learningReview)
-        .set({
-          state: "failed",
-          completedAt: typedSQL`now()`,
-          reason: "Review timed out before completing. It will not be repeated automatically.",
-        })
-        .where(
-          and(
-            eq(learningReview.state, "running"),
-            lt(learningReview.ownerExpiresAt, typedSQL`now()`),
-          ),
-        )
-        .returning({ id: learningReview.id, projectId: learningReview.projectId });
+      const [expired, staleRequests] = await Promise.all([
+        database.db
+          .update(learningReview)
+          .set({
+            state: "failed",
+            completedAt: typedSQL`now()`,
+            reason: "Review timed out before completing. It will not be repeated automatically.",
+          })
+          .where(
+            and(
+              eq(learningReview.state, "running"),
+              lt(learningReview.ownerExpiresAt, typedSQL`now()`),
+            ),
+          )
+          .returning({ id: learningReview.id, projectId: learningReview.projectId }),
+        database.db
+          .delete(learningReview)
+          .where(
+            and(
+              eq(learningReview.state, "requested"),
+              lte(
+                learningReview.createdAt,
+                typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`,
+              ),
+            ),
+          )
+          .returning({ projectId: learningReview.projectId }),
+      ]);
       for (const row of expired) await createUsageJournal(database).abandon(`learning:${row.id}`);
-      for (const pid of new Set(expired.map((r) => r.projectId)))
+      for (const pid of new Set([
+        ...expired.map((r) => r.projectId),
+        ...staleRequests.map((r) => r.projectId),
+      ]))
         await notifyLearningInvalidation(database.db, pid);
 
       sourceCursor = await collectLearningCases(database, sourceCursor);
-      let didWork = expired.length > 0 || sourceCursor !== null;
+      let didWork = expired.length > 0 || staleRequests.length > 0 || sourceCursor !== null;
       let remaining = 4;
       const reqRuns = await runQueue(await pendingReviewRequests(database.client), remaining, (r) =>
         tryRun(r.projectId, r.kind, r),
