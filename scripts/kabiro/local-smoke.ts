@@ -296,7 +296,10 @@ const page = await (
   await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
 ).newPage();
 const pageErrors: string[] = [];
-page.on("pageerror", (e) => pageErrors.push(e.message));
+page.on("pageerror", (e) => {
+  console.error("[smoke:live] pageerror:", e.stack ?? e.message);
+  pageErrors.push(e.message);
+});
 
 try {
   await signInDesktop(page, baseURL, email, password);

@@ -37,16 +37,33 @@ export function createSharedReadTransport(options: {
     }
     if (typeof init.body !== "string" || (init.method ?? "POST").toUpperCase() !== "POST")
       return send(address, init);
+    const { signal, ...rest } = init;
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const key = `${address}\n${init.body}`;
     let pending = inflight.get(key);
     if (!pending) {
-      const created = Promise.resolve(send(address, init)).finally(() => {
+      const created = Promise.resolve(send(address, rest)).finally(() => {
         if (inflight.get(key) === created) inflight.delete(key);
       });
       inflight.set(key, created);
       pending = created;
     }
-    return pending.then((response) => response.clone());
+    const result = pending.then((response) => response.clone());
+    if (!signal) return result;
+    return new Promise<Response>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      result.then(
+        (response) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(response);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   };
 
   return { fetch: transport, invalidate, pending: () => inflight.size };

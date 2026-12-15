@@ -322,6 +322,18 @@ describe("shared-reads, result normalization, and client transport", () => {
     expect(sent).toHaveLength(1);
     await expect(callRead(t4, "read-a", "[]")).rejects.toThrow("offline");
     expect(sent).toHaveLength(2);
+
+    const s5 = fakeServer();
+    const t5 = createSharedReadTransport({ isRead: () => true, send: s5.send });
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const abortedCaller = callRead(t5, "read-a", "[]", c1.signal);
+    c1.abort();
+    const survivingCaller = callRead(t5, "read-a", "[]", c2.signal);
+    expect(s5.requests).toHaveLength(1);
+    s5.requests[0]?.release();
+    await expect(abortedCaller).rejects.toThrow();
+    expect(await (await survivingCaller).text()).toBe("answer-1");
   });
 
   test("server function endpoint gzip-compresses JSON responses > 1 KiB when client accepts gzip", async () => {
