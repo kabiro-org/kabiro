@@ -393,8 +393,7 @@ export const settingsCoreEn = {
   envSaveError: "Could not save environment",
   envImportError: "Check the pasted variable names, quotes, and duplicate entries.",
 
-  // Usage & contract prices
-  usageFieldSpendingUsd: "Monthly spending cap",
+  // Usage & limits
   usageFieldSandboxes: "Execution Sandboxes",
   usageUnavailable: "Usage is unavailable",
   usageSaved: "Saved. Existing work is retained.",
@@ -410,18 +409,13 @@ export const settingsCoreEn = {
   usageReloadButton: "Reload usage",
   usageMonthlyTitle: "Monthly consumption",
   usageMonthlyDescription:
-    "Selected month {{ month }} · {{ timezone }}. Estimated from observed tokens and saved rates.",
-  usageMonthlyFooterHint:
-    "Start thresholds are estimates, not invoice caps. Limits never stop IDE access or ongoing turns.",
-  usageBlockedProject: "This Project's monthly spending cap is reached.",
-  usageBlockedInstallation: "The installation monthly spending cap is reached.",
-  usageResets: "Resets {{ when }}.",
+    "Selected month {{ month }} · {{ timezone }}. Observed token consumption.",
+  usageMonthlyFooterHint: "Limits never stop IDE access or ongoing turns.",
   usageModelUsage: "Model usage",
-  usageModelUsageDescription: "Observed token usage and estimated spend by model.",
+  usageModelUsageDescription: "Observed token usage by model.",
   usageModelTableAria: "Model usage table",
   usageColWork: "Work",
   usageColInputOutput: "Input / output",
-  usageColEstimate: "Estimate",
   usageComputeTitle: "Compute allocation",
   usageComputeTier: "Workspace size",
   usageComputeTierSmall: "Lean",
@@ -440,7 +434,6 @@ export const settingsCoreEn = {
   usageEgressHostsInvalid:
     "Enter a public hostname like cdn.contentful.com (no wildcards, IPs, or local/cluster hosts).",
   usageCapUnlimited: "No limit",
-  usageCapCustom: "Custom",
   usageMonthSelectAria: "Billing month",
   usageSaveChanges: "Save changes",
   usageInstallationTimezone: "Installation timezone",

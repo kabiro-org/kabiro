@@ -6,6 +6,5 @@ export function createUsageService(database: ReturnType<typeof createDatabase>) 
   return {
     get: policies.get,
     set: policies.set,
-    status: policies.status,
   };
 }

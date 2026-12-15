@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
-import { defaultExecutionPolicy } from "#domain/usage";
-import { buildSpendingBudget, monthLocalBounds } from "./budget";
 import {
   createMastraUsage,
   createUsageJournal,
@@ -9,6 +7,7 @@ import {
   openCodeUsageEntry,
   type UsageEntry,
 } from "./journal";
+import { monthLocalBounds } from "./policy-views";
 
 const CODING_ALLOWANCE_DENIAL =
   "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
@@ -134,33 +133,8 @@ describe("Mastra usage sink", () => {
   });
 });
 
-describe("2-scope budget evaluation", () => {
-  test("evaluates installation and project scopes with project priority", () => {
-    const kabiro = { ...defaultExecutionPolicy(), spendingUSD: 100 };
-    const project = { ...defaultExecutionPolicy(), spendingUSD: 20 };
-    const budget = buildSpendingBudget({
-      policy: {
-        kabiro,
-        project,
-        effective: project,
-        timezone: "UTC",
-        version: 1,
-      },
-      usage: {
-        kabiroCost: "85000000000",
-        kabiroUnknown: false,
-        projectCost: "20000000000",
-        projectUnknown: false,
-        currentMonth: "2026-12",
-        reset: new Date("2027-01-01T00:00:00.000Z"),
-      },
-      projectID: crypto.randomUUID(),
-    });
-    expect(budget.scopes.map((s) => s.kind)).toEqual(["installation", "project"]);
-    expect(budget.allowed).toBe(false);
-    expect(budget.blockingKind).toBe("project");
-    expect(budget.warning).toBe(true);
-    expect(budget.warningKind).toBe("project");
+describe("monthLocalBounds", () => {
+  test("computes calendar month bounds including year rollover", () => {
     expect(monthLocalBounds("2026-12")).toEqual({
       startLocal: "2026-12-01 00:00:00",
       endLocal: "2027-01-01 00:00:00",

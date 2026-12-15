@@ -5,13 +5,12 @@ import {
   foreignKey,
   index,
   integer,
-  jsonb,
   type PgTableExtraConfigValue,
   text,
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { UsagePurpose, UsageRate } from "#domain/usage";
+import type { UsagePurpose } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -26,13 +25,11 @@ export const usageOperation = kabiroSchema.table(
     engine: text("engine").$type<"opencode" | "mastra">().notNull(),
     provider: text("provider").notNull(),
     model: text("model").notNull(),
-    rate: jsonb("rate").$type<UsageRate>(),
     steps: integer("steps").default(0).notNull(),
     inputTokens: bigint("input_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     outputTokens: bigint("output_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     cacheReadTokens: bigint("cache_read_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     cacheWriteTokens: bigint("cache_write_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
-    knownNanoUsd: bigint("known_nano_usd", { mode: "bigint" }).default(sql`0`).notNull(),
     hasUnknown: boolean("has_unknown").default(false).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     settledAt: timestamp("settled_at", { withTimezone: true }),

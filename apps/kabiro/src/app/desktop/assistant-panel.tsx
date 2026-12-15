@@ -5,7 +5,6 @@ import type {
 } from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { listPersonalCodingSessions } from "../../platform/server-functions/coding";
-import { SpendingCapBanner } from "../../platform/usage/spending-banner";
 import { t } from "../i18n/client";
 import { createLiveQuery } from "../realtime/reads";
 import { Button } from "../ui/button";
@@ -630,7 +629,6 @@ export function AssistantPanel(props: {
   const desktop = useDesktopWorkspace();
   const { signals, permissions, windowState, conversationSelection } = desktop.core;
   const { presentation, derived } = desktop;
-  const { workspaceActions } = desktop.controllers;
   const { composerRequests, spaceActions } = desktop.commands;
 
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
@@ -750,12 +748,6 @@ export function AssistantPanel(props: {
           <PinnedLiveStatusBar
             showPersonalCoding={showPersonalCoding()}
             codingControls={showPersonalCoding() ? coding : undefined}
-          />
-          <SpendingCapBanner
-            projectID={signals.selectedProjectID()}
-            onOpenLimits={() =>
-              workspaceActions.openSettings({ scope: "project", category: "limits" })
-            }
           />
           <div
             class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${

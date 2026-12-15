@@ -27,8 +27,6 @@ export const unavailableTurnUsage = (): TurnUsage => ({
   observedAt: null,
 });
 
-const price = z.number().finite().nonnegative().max(1_000_000).nullable();
-
 export const usagePurpose = z.enum([
   "coding",
   "research",
@@ -41,9 +39,7 @@ export const usagePurpose = z.enum([
 
 export type UsagePurpose = z.infer<typeof usagePurpose>;
 
-export const isCappedUsagePurpose = (purpose: UsagePurpose): boolean => purpose !== "probe";
-
-// Billing buckets are disjoint. Reasoning is a detail of output, not another charge.
+// Token counters are disjoint. Reasoning is a detail of output.
 export const usageCounters = z.object({
   input: nullableCount,
   output: nullableCount,
@@ -54,38 +50,6 @@ export const usageCounters = z.object({
 
 export type UsageCounters = z.infer<typeof usageCounters>;
 
-export const usageRate = z
-  .object({
-    provider: nonEmpty(100),
-    model: nonEmpty(200),
-    source: z.enum(["catalogue", "contract"]),
-    fetchedAt: isoTimestamp,
-    tiers: z
-      .array(
-        z.object({
-          above: safeNonNegInt,
-          input: price,
-          output: price,
-          cacheRead: price,
-          cacheWrite: price,
-        }),
-      )
-      .min(1)
-      .max(8),
-  })
-  .superRefine((value, context) => {
-    if (
-      value.tiers[0]?.above !== 0 ||
-      value.tiers.some((tier, i) => i > 0 && tier.above <= (value.tiers[i - 1]?.above ?? 0))
-    )
-      context.addIssue({
-        code: "custom",
-        message: "Rates need a base tier and ascending context thresholds",
-      });
-  });
-
-export type UsageRate = z.infer<typeof usageRate>;
-
 export const unknownCounters = (): UsageCounters => ({
   input: null,
   output: null,
@@ -93,28 +57,6 @@ export const unknownCounters = (): UsageCounters => ({
   cacheWrite: null,
   reasoning: null,
 });
-
-export function estimateUsage(counters: UsageCounters, rate: UsageRate | null) {
-  const fields = ["input", "output", "cacheRead", "cacheWrite"] as const;
-  const context = [counters.input, counters.cacheRead, counters.cacheWrite];
-  const contextSize = context.reduce<number>((sum, value) => sum + (value ?? 0), 0);
-  const tier = rate?.tiers.findLast((t) => contextSize > t.above || t.above === 0);
-  if (!tier || (rate && rate.tiers.length > 1 && context.some((v) => v === null)))
-    return { nanoUSD: null, knownNanoUSD: "0", complete: false };
-  let known = 0n;
-  let complete = true;
-  for (const field of fields) {
-    const tokens = counters[field];
-    const cost = tier[field];
-    if (tokens === null || (tokens > 0 && cost === null)) {
-      complete = false;
-      continue;
-    }
-    const scaled = BigInt(Math.round((cost ?? 0) * 1_000_000_000));
-    known += (BigInt(tokens) * scaled + 999_999n) / 1_000_000n;
-  }
-  return { nanoUSD: complete ? known.toString() : null, knownNanoUSD: known.toString(), complete };
-}
 
 const computeTier = z.enum(["small", "medium", "large"]);
 
@@ -195,9 +137,6 @@ export function effectiveComputeReservation(
   };
 }
 
-const allowance = z.number().finite().nonnegative();
-const MAX_SPENDING_USD = 10_000_000;
-
 const DNS_HOSTNAME =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const ALPHABETIC_TLD = /\.[a-z]{2,63}$/;
@@ -243,7 +182,6 @@ const egressHostsList = z
   .default([]);
 
 export const executionPolicy = z.strictObject({
-  spendingUSD: allowance.max(MAX_SPENDING_USD).nullable().default(null),
   sandboxes: nonNegInt.max(256).nullable().default(null),
   cpuMilli: nonNegInt.max(1_000_000).nullable().default(null),
   memoryMiB: nonNegInt.max(10_000_000).nullable().default(null),
@@ -256,22 +194,16 @@ export type ExecutionPolicy = z.output<typeof executionPolicy>;
 
 export const defaultExecutionPolicy = (): ExecutionPolicy => executionPolicy.parse({});
 
-/**
- * Safely parses stored JSONB `execution_policy` rows, migrating legacy
- * `codingUSD` -> `spendingUSD` and dropping retired fields (`finishPercent`, `defaultUserUSD`).
- */
 export function parseStoredExecutionPolicy(raw: unknown): ExecutionPolicy {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultExecutionPolicy();
-  const record = raw as Record<string, unknown>;
-  const { codingUSD, finishPercent: _retired, defaultUserUSD: _retiredUserCap, ...rest } = record;
-  const normalized =
-    "spendingUSD" in rest
-      ? rest
-      : {
-          ...rest,
-          ...(codingUSD !== undefined ? { spendingUSD: codingUSD } : {}),
-        };
-  return executionPolicy.parse(normalized);
+  const {
+    spendingUSD: _s,
+    codingUSD: _c,
+    finishPercent: _f,
+    defaultUserUSD: _u,
+    ...rest
+  } = raw as Record<string, unknown>;
+  return executionPolicy.parse(rest);
 }
 
 export const executionPolicyCommand = z.strictObject({
@@ -297,7 +229,6 @@ export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: Execu
   const min = (a: number | null, b: number | null) =>
     a === null ? b : b === null ? a : Math.min(a, b);
   return {
-    spendingUSD: min(kabiro.spendingUSD, project?.spendingUSD ?? null),
     sandboxes: min(kabiro.sandboxes, project?.sandboxes ?? null),
     cpuMilli: min(kabiro.cpuMilli, project?.cpuMilli ?? null),
     memoryMiB: min(kabiro.memoryMiB, project?.memoryMiB ?? null),
@@ -317,7 +248,7 @@ export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: Executi
     ((kabiro.cpuMilli === null || tierSize.cpuMilli <= kabiro.cpuMilli) &&
       (kabiro.memoryMiB === null || tierSize.memoryMiB <= kabiro.memoryMiB));
   return (
-    (["spendingUSD", "sandboxes", "cpuMilli", "memoryMiB"] as const).every(
+    (["sandboxes", "cpuMilli", "memoryMiB"] as const).every(
       (key) => project[key] === null || kabiro[key] === null || project[key] <= kabiro[key],
     ) &&
     project.overcommitPercent <= kabiro.overcommitPercent &&
@@ -325,42 +256,10 @@ export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: Executi
   );
 }
 
-export type SpendingCapScope = "installation" | "project";
-
-export function spendingDecision(input: {
-  capUSD: number | null;
-  knownNanoUSD: bigint;
-  unknown: boolean;
-}) {
-  const { capUSD, knownNanoUSD } = input;
-  if (capUSD === null) return { allowed: true, warning: false, reason: null };
-  const threshold = BigInt(Math.round(capUSD * 1_000_000_000));
-  const reason = knownNanoUSD >= threshold ? ("spending-budget-used" as const) : null;
-  return {
-    allowed: reason === null,
-    warning: knownNanoUSD * 100n >= threshold * 80n,
-    reason,
-  };
-}
-
-export type UsageScopeDecision = {
-  kind: SpendingCapScope;
-  allowed: boolean;
-  warning: boolean;
-  reason: string | null;
-  scope: string | null;
-  capUSD: number | null;
-  knownNanoUSD: string;
-  incomplete: boolean;
-  reset: string | null;
-};
-
 export type UsageSummaryRow = {
   provider: string;
   model: string;
   purpose: UsagePurpose;
-  knownNanoUSD: string;
-  incomplete: boolean;
   steps: number;
   input: string;
   output: string;
@@ -373,11 +272,12 @@ export type UsageSettingsView = {
   currentMonth: string;
   availableMonths: string[];
   isCurrentMonth: boolean;
-  totalSpend: {
-    knownNanoUSD: string;
-    codingNanoUSD: string;
-    agentNanoUSD: string;
-    incomplete: boolean;
+  totalTokens: {
+    input: string;
+    output: string;
+    cacheRead: string;
+    cacheWrite: string;
+    steps: number;
   };
   kabiro: ExecutionPolicy;
   project: ExecutionPolicy | null;
@@ -385,29 +285,7 @@ export type UsageSettingsView = {
   timezone: string;
   version: number;
   canEdit: boolean;
-  allowed: boolean;
-  reason: string | null;
-  blockingKind: SpendingCapScope | null;
-  scopes: UsageScopeDecision[];
   summary: UsageSummaryRow[];
   detailScope: "kabiro" | "project" | "own";
   allocation: { sandboxes: number; cpuMilli: number; memoryMiB: number };
-};
-
-type SpendingScopeSummary = {
-  usedNanoUSD: string;
-  capUSD: number | null;
-  warning: boolean;
-  blocked: boolean;
-};
-
-export type SpendingStatusView = {
-  allowed: boolean;
-  warning: boolean;
-  blockingKind: SpendingCapScope | null;
-  warningKind: SpendingCapScope | null;
-  reset: string | null;
-  project: SpendingScopeSummary | null;
-  installationBlocked: boolean;
-  installationWarning: boolean;
 };

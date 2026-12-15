@@ -674,12 +674,6 @@ export const desktopEn = {
   agentEmptyCommitted: "Review the submitted changes, or describe a tweak.",
 
   // Guided Studio & Personal Coding
-  spendingBlockedProject: "This Project's monthly spending cap is reached.",
-  spendingBlockedInstallation:
-    "Installation monthly spending cap is reached. Contact a System Manager.",
-  spendingWarningProject: "Approaching this Project's monthly spending cap.",
-  spendingWarningInstallation: "Approaching the installation monthly spending cap.",
-  spendingViewLimits: "Usage & limits",
   studioSessionBuilding: "Building… · View",
   studioSessionNeedsInput: "Needs input · View",
   studioSessionInReview: "In review · Open ticket →",

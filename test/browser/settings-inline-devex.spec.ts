@@ -76,11 +76,12 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
         currentMonth: "2026-12",
         availableMonths: ["2026-12", "2026-11"],
         isCurrentMonth: true,
-        totalSpend: {
-          knownNanoUSD: "0",
-          codingNanoUSD: "0",
-          agentNanoUSD: "0",
-          incomplete: false,
+        totalTokens: {
+          input: "0",
+          output: "0",
+          cacheRead: "0",
+          cacheWrite: "0",
+          steps: 0,
         },
         kabiro: savedPolicy,
         project: savedPolicy,
@@ -88,23 +89,7 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
         version: usageVersion,
         timezone: "UTC",
         canEdit: true,
-        allowed: true,
-        reason: null,
-        blockingKind: null,
         detailScope: "project",
-        scopes: [
-          {
-            kind: "project",
-            scope: projectID,
-            allowed: true,
-            warning: false,
-            reason: null,
-            capUSD: savedPolicy.spendingUSD,
-            incomplete: false,
-            knownNanoUSD: "0",
-            reset: "2027-01-01T00:00:00.000Z",
-          },
-        ],
         allocation: { sandboxes: 0, cpuMilli: 0, memoryMiB: 0 },
         summary: [],
       };
@@ -115,18 +100,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
       savedPolicy = input.policy;
       usageVersion += 1;
       return usageFixture.get(_actor, _scope);
-    },
-    async status() {
-      return {
-        allowed: true,
-        warning: false,
-        blockingKind: null,
-        warningKind: null,
-        reset: "2027-01-01T00:00:00.000Z",
-        project: null,
-        installationBlocked: false,
-        installationWarning: false,
-      };
     },
   };
 
@@ -243,19 +216,10 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
     "STRIPE_KEY",
   ]);
 
-  // 2. Usage settings: inline spending cap presets & Project Compute Tier selector (zero modals).
+  // 2. Usage settings: Project Compute Tier selector & sandbox limits (zero modals).
   await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
   const usageSection = page.getByRole("region", { name: "Usage & limits" });
   await expect(usageSection).toBeVisible();
-
-  await usageSection.getByRole("button", { name: "$200", exact: true }).click();
-  await expect(usageSection.getByRole("button", { name: "$200", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await usageSection.getByRole("button", { name: "Custom", exact: true }).first().click();
-  await expect(usageSection.getByLabel("Monthly spending cap")).toBeVisible();
-  await usageSection.getByRole("button", { name: "$500", exact: true }).click();
 
   const tierGroup = usageSection.getByRole("group", { name: "Workspace size" });
   await expect(tierGroup.getByRole("button", { name: /Lean/ })).toBeVisible();
@@ -274,7 +238,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   await expect(usageSection.getByText("Saved. Existing work is retained.")).toBeVisible();
   expect(usageWrites).toHaveLength(1);
   expect(usageWrites[0]?.policy).toMatchObject({
-    spendingUSD: 500,
     computeTier: "large",
     overcommitPercent: 200,
     sandboxes: 5,

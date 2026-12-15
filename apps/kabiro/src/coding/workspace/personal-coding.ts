@@ -4,7 +4,6 @@ import type { createDatabase } from "#db/client";
 import { workspaceCodingSession } from "#db/schema";
 import { createOpenCodeClient, readOpenCodeWorkspace } from "../../agents/agent/api";
 import { createModelSettingsController } from "../../agents/models/api";
-import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
@@ -71,12 +70,6 @@ export type PersonalCodingDeps = Partial<{
     workspaceID: string,
   ) => Promise<Awaited<ReturnType<typeof loadAllPersonalSessions>>>;
   readGitStatus: typeof readPersonalGitStatus;
-  assertSpendingBudget: (input: {
-    projectID: string;
-    userID: string;
-    modelID: string;
-    modelConnection?: { connectionID: string; version: number } | undefined;
-  }) => Promise<void>;
   prepareUsage: (input: {
     operationID: string;
     projectID: string;
@@ -148,14 +141,6 @@ export function createPersonalCoding(
   const loadSessions = deps?.loadSessions ?? loadPersonalSessions;
   const loadAllSessions = deps?.loadAllSessions ?? loadAllPersonalSessions;
   const readGitStatus = deps?.readGitStatus ?? readPersonalGitStatus;
-  const assertSpendingBudget: NonNullable<PersonalCodingDeps["assertSpendingBudget"]> =
-    deps?.assertSpendingBudget ??
-    (async (budgetInput) => {
-      await assertSpendingBudgetIn(database, database.client, {
-        ...budgetInput,
-        purpose: "coding",
-      });
-    });
   const prepareUsage: NonNullable<PersonalCodingDeps["prepareUsage"]> =
     deps?.prepareUsage ?? ((input) => openCodeUsage.preparePersonal(input));
 
@@ -490,15 +475,7 @@ export function createPersonalCoding(
         });
       }
 
-      const [, prevCached] = await Promise.all([
-        assertSpendingBudget({
-          projectID: target.projectID,
-          userID,
-          modelID: resolvedModel.modelId,
-          modelConnection: resolvedModel.modelConnection,
-        }),
-        existing ? loadSessionCachedMessages(database, existing) : Promise.resolve([]),
-      ]);
+      const prevCached = existing ? await loadSessionCachedMessages(database, existing) : [];
       await ensureSessionReady(client, {
         hasExistingSession: Boolean(existing?.opencodeSessionId),
         sessionID,

@@ -2,12 +2,17 @@ import { and, asc, eq, gte, lt, ne, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { usageOperation } from "#db/schema";
 import { type UsageSettingsView, type UsageSummaryRow, usageMonth } from "#domain/usage";
-import {
-  buildSpendingBudget,
-  monthLocalBounds,
-  type policyIn,
-  queryCurrentMonthUsageIn,
-} from "./budget";
+import type { policyIn } from "./policy";
+
+export function monthLocalBounds(month: string): { startLocal: string; endLocal: string } {
+  const [y, m] = month.split("-").map(Number) as [number, number];
+  const nextYear = m === 12 ? y + 1 : y;
+  const nextMonth = m === 12 ? 1 : m + 1;
+  return {
+    startLocal: `${month}-01 00:00:00`,
+    endLocal: `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}-01 00:00:00`,
+  };
+}
 
 type DB = ReturnType<typeof createDatabase>["client"];
 
@@ -42,8 +47,6 @@ async function queryMonthSummary(
   const ends = bounds?.ends ? new Date(bounds.ends) : new Date();
 
   const db = drizzleTransaction(client);
-  const incompleteExpr = query<boolean>`(${usageOperation.rate} IS NULL OR ${usageOperation.hasUnknown} OR (${usageOperation.steps} = 0 AND ${usageOperation.settledAt} IS NOT NULL))`;
-
   const conditions = [
     gte(usageOperation.createdAt, starts),
     lt(usageOperation.createdAt, ends),
@@ -52,13 +55,11 @@ async function queryMonthSummary(
   if (input.projectID) conditions.push(eq(usageOperation.projectId, input.projectID));
   if (!input.manager) conditions.push(eq(usageOperation.userId, input.actorID));
 
-  const rows = await db
+  return db
     .select({
       provider: usageOperation.provider,
       model: usageOperation.model,
       purpose: usageOperation.purpose,
-      knownNanoUSD: query<string>`coalesce(sum(${usageOperation.knownNanoUsd}), 0)::text`,
-      incomplete: query<boolean>`coalesce(bool_or(${incompleteExpr}), false)`,
       steps: query<number>`coalesce(sum(${usageOperation.steps}), 0)::int`,
       input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
       output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
@@ -69,27 +70,27 @@ async function queryMonthSummary(
     .where(and(...conditions))
     .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
     .orderBy(asc(usageOperation.purpose), asc(usageOperation.provider), asc(usageOperation.model));
-
-  return rows;
 }
 
-function sumTotalSpend(summary: readonly UsageSummaryRow[]) {
-  let known = 0n;
-  let coding = 0n;
-  let agent = 0n;
-  let incomplete = false;
+function sumTotalTokens(summary: readonly UsageSummaryRow[]) {
+  let input = 0n;
+  let output = 0n;
+  let cacheRead = 0n;
+  let cacheWrite = 0n;
+  let steps = 0;
   for (const row of summary) {
-    const nano = BigInt(row.knownNanoUSD);
-    known += nano;
-    if (row.purpose === "coding") coding += nano;
-    else agent += nano;
-    if (row.incomplete) incomplete = true;
+    input += BigInt(row.input);
+    output += BigInt(row.output);
+    cacheRead += BigInt(row.cacheRead);
+    cacheWrite += BigInt(row.cacheWrite);
+    steps += row.steps;
   }
   return {
-    knownNanoUSD: known.toString(),
-    codingNanoUSD: coding.toString(),
-    agentNanoUSD: agent.toString(),
-    incomplete,
+    input: input.toString(),
+    output: output.toString(),
+    cacheRead: cacheRead.toString(),
+    cacheWrite: cacheWrite.toString(),
+    steps,
   };
 }
 
@@ -104,9 +105,9 @@ export async function readUsageSettingsView(input: {
 }): Promise<UsageSettingsView> {
   const { client, actorID, projectID, rights, policy } = input;
   const requestedMonth = input.month ? usageMonth.parse(input.month) : null;
-
-  const currentUsage = await queryCurrentMonthUsageIn(client, projectID, policy.timezone);
-  const currentMonth = currentUsage.currentMonth;
+  const [period] = await client<Array<{ currentMonth: string }>>`
+    SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth"`;
+  const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
   const selectedMonth = requestedMonth ?? currentMonth;
   const summary = await queryMonthSummary(client, {
     projectID,
@@ -122,32 +123,18 @@ export async function readUsageSettingsView(input: {
     availableMonths.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
   }
 
-  const budget = buildSpendingBudget({ policy, usage: currentUsage, projectID });
-  const scopes = rights.systemManager
-    ? budget.scopes
-    : budget.scopes
-        .filter((s) => s.kind !== "installation")
-        .map((s) => (!rights.manager && s.kind === "project" ? { ...s, knownNanoUSD: "0" } : s));
-
   return {
     selectedMonth,
     currentMonth,
     availableMonths,
     isCurrentMonth: selectedMonth === currentMonth,
-    totalSpend: sumTotalSpend(summary),
-    kabiro:
-      rights.systemManager || rights.manager
-        ? policy.kabiro
-        : { ...policy.kabiro, spendingUSD: null },
+    totalTokens: sumTotalTokens(summary),
+    kabiro: policy.kabiro,
     project: policy.project,
     effective: policy.effective,
     timezone: policy.timezone,
     version: policy.version,
     canEdit: rights.manager,
-    allowed: budget.allowed,
-    reason: budget.reason,
-    blockingKind: budget.blockingKind,
-    scopes,
     summary,
     detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
     allocation: input.allocation,

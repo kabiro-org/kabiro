@@ -101,7 +101,6 @@ export function createRecordedOpenCodeUsage(database: Database) {
         engine: "opencode",
         provider: turn.provider ?? "openai",
         model: turn.model,
-        rate: null,
       });
     },
     async settle(
@@ -161,7 +160,6 @@ export function createRecordedOpenCodeUsage(database: Database) {
         engine: "opencode",
         provider,
         model: input.modelID,
-        rate: null,
       });
     },
     async settlePersonal(

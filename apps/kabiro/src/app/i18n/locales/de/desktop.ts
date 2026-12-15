@@ -699,12 +699,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   provisionalMessageAria: "Nachricht wird gesendet",
 
   // Guided Studio & Personal Coding
-  spendingBlockedProject: "Das Monatslimit dieses Projekts ist erreicht.",
-  spendingBlockedInstallation:
-    "Das Monatslimit der Installation ist erreicht. Wende dich an einen System-Manager.",
-  spendingWarningProject: "Das Monatslimit dieses Projekts ist fast erreicht.",
-  spendingWarningInstallation: "Das Monatslimit der Installation ist fast erreicht.",
-  spendingViewLimits: "Nutzung & Limits",
   studioSessionBuilding: "Wird gebaut… · Ansehen",
   studioSessionNeedsInput: "Eingabe nötig · Ansehen",
   studioSessionInReview: "Im Review · Ticket öffnen →",

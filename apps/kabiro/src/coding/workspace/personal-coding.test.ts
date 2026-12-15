@@ -147,7 +147,6 @@ function makeHarness(
         attemptState: connected ? "ready" : "starting",
       }),
       loadSessions: async () => (options.sessions ?? [makeSessionRow()]) as never,
-      assertSpendingBudget: async () => {},
       prepareUsage: async () => {},
       settleUsage: async () => {},
       readGitStatus: async () => null,

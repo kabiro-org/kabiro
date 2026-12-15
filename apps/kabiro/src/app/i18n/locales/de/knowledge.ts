@@ -258,7 +258,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningSupported: "Bestätigt",
   learningProblem: "Problem",
   learningInsufficientEvidence: "Unzureichende Belege",
-  learningPlusUnknown: "+ unbekannt",
   learningActivitySetup: "Projekt-Setup",
   learningActivityProjectMessage: "Projekt-Chat",
   learningActivityProjectAnswer: "Projekt-Antwort",
@@ -330,8 +329,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningTooFewForRate: "zu wenige für eine Quote",
   learningKnownCases: "bekannte Fälle",
   learningUntilReviewed: "bis zur Prüfung",
-  learningKnownModelCost: "Bekannte Modellkosten",
-  learningEstimated: "geschätzt",
   learningFewCasesOne: "Bisher nur {{ count }} Fall geprüft — zu wenig für einen Trend.",
   learningFewCasesOther: "Bisher nur {{ count }} Fälle geprüft — zu wenige für einen Trend.",
   learningNoWork28Days:

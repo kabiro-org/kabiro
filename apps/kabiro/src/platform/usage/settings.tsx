@@ -6,13 +6,7 @@ import {
   isAllowedEgressHostname,
   type UsageSettingsView,
 } from "#domain/usage";
-import {
-  formatCurrency,
-  formatDate,
-  formatNumber,
-  type TranslationKey,
-  t,
-} from "../../app/i18n/client";
+import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
 import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -28,7 +22,6 @@ import {
 import { createSettingsAction } from "../../shared/settings-action";
 import { getUsage, saveUsage } from "../server-functions/platform";
 
-const SPENDING_PRESETS = [null, 50, 200, 500] as const;
 const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
 
 const COMPUTE_TIERS: ReadonlyArray<
@@ -65,7 +58,6 @@ const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
 };
 
 const POLICY_KEYS = [
-  "spendingUSD",
   "sandboxes",
   "cpuMilli",
   "memoryMiB",
@@ -76,11 +68,6 @@ const samePolicy = (a: ExecutionPolicy, b: ExecutionPolicy) =>
   POLICY_KEYS.every((k) => a[k] === b[k]) &&
   a.egressHosts.length === b.egressHosts.length &&
   a.egressHosts.every((host, i) => host === b.egressHosts[i]);
-
-const usd = (nano: string, maximumFractionDigits = 4) =>
-  formatCurrency(Number(nano) / 1_000_000_000, "USD", { maximumFractionDigits });
-const usdCap = (amount: number) =>
-  formatCurrency(amount, "USD", { maximumFractionDigits: Number.isInteger(amount) ? 0 : 2 });
 
 const pillClass = (active: boolean) =>
   `inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
@@ -152,7 +139,6 @@ export function UsageSettings(props: {
     return cur;
   });
   const [selectedMonth, setSelectedMonth] = createSignal<string | null>(null);
-  const [customSpending, setCustomSpending] = createSignal(false);
   const [egressInput, setEgressInput] = createSignal("");
   const [egressError, setEgressError] = createSignal("");
 
@@ -201,7 +187,6 @@ export function UsageSettings(props: {
       ),
     onScopeChange: () => {
       epoch++;
-      setCustomSpending(false);
       setEgressInput("");
       setEgressError("");
       saveState.reset();
@@ -253,8 +238,6 @@ export function UsageSettings(props: {
       patchPolicy({ egressHosts: [...form.draft.policy.egressHosts, host] });
   }
 
-  const primaryScope = () =>
-    view()?.scopes.find((s) => (scope() ? s.kind === "project" : s.kind === "installation"));
   const scopeOptions = createMemo<SettingsScopeOption<"project" | "system">[]>(() => [
     ...(effectiveProjectID()
       ? [
@@ -276,10 +259,6 @@ export function UsageSettings(props: {
   const authority = () => resolveAuthority(activeProjectID(), view());
   const disabled = () => !view()?.canEdit || saveState.busy();
   const error = () => saveState.error() || usage.error();
-  const showCustomSpending = () =>
-    customSpending() ||
-    (form.draft.policy.spendingUSD !== null &&
-      !SPENDING_PRESETS.includes(form.draft.policy.spendingUSD as 50 | 200 | 500));
 
   return (
     <section
@@ -355,98 +334,17 @@ export function UsageSettings(props: {
                 <div class="flex flex-wrap items-baseline justify-between gap-2">
                   <div class="flex items-baseline gap-2">
                     <strong class="text-xl font-semibold text-ink">
-                      {usd(current().totalSpend.knownNanoUSD, 2)}
-                    </strong>
-                    <Show
-                      when={primaryScope()?.capUSD !== null && primaryScope()?.capUSD !== undefined}
-                    >
-                      <span class="text-xs text-ink-muted">
-                        / {usdCap(primaryScope()?.capUSD ?? 0)}
-                      </span>
-                    </Show>
-                  </div>
-                  <Show when={primaryScope()?.reset}>
-                    {(reset) => (
-                      <span class="text-xs text-ink-muted">
-                        {t("settingsCore.usageResets", {
-                          when: formatDate(reset(), { dateStyle: "medium" }),
-                        })}
-                      </span>
-                    )}
-                  </Show>
-                  <Show when={!current().allowed}>
-                    <span class="text-xs font-medium text-danger">
-                      {t(
-                        current().blockingKind === "installation"
-                          ? "settingsCore.usageBlockedInstallation"
-                          : "settingsCore.usageBlockedProject",
+                      {formatNumber(
+                        Number(current().totalTokens.input) + Number(current().totalTokens.output),
                       )}
+                    </strong>
+                    <span class="text-xs text-ink-muted">
+                      {t("settingsCore.usageColInputOutput")} (
+                      {formatNumber(Number(current().totalTokens.input))} /{" "}
+                      {formatNumber(Number(current().totalTokens.output))})
                     </span>
-                  </Show>
-                </div>
-
-                <Show when={current().canEdit}>
-                  <div class="grid gap-2">
-                    <span class="text-xs font-medium text-ink">
-                      {t("settingsCore.usageFieldSpendingUsd")}
-                    </span>
-                    <div class="flex flex-wrap gap-1.5">
-                      <For each={SPENDING_PRESETS}>
-                        {(preset) => (
-                          <button
-                            type="button"
-                            class={pillClass(
-                              !showCustomSpending() && form.draft.policy.spendingUSD === preset,
-                            )}
-                            aria-pressed={
-                              !showCustomSpending() && form.draft.policy.spendingUSD === preset
-                                ? "true"
-                                : "false"
-                            }
-                            disabled={disabled()}
-                            onClick={() => {
-                              setCustomSpending(false);
-                              patchPolicy({ spendingUSD: preset });
-                            }}
-                          >
-                            {preset === null ? t("settingsCore.usageCapUnlimited") : usdCap(preset)}
-                          </button>
-                        )}
-                      </For>
-                      <button
-                        type="button"
-                        class={pillClass(showCustomSpending())}
-                        aria-pressed={showCustomSpending() ? "true" : "false"}
-                        disabled={disabled()}
-                        onClick={() => setCustomSpending(true)}
-                      >
-                        {t("settingsCore.usageCapCustom")}
-                      </button>
-                    </div>
-                    <Show when={showCustomSpending()}>
-                      <label class="grid gap-1 text-xs text-ink-muted max-w-56">
-                        {t("settingsCore.usageFieldSpendingUsd")}
-                        <Input
-                          type="number"
-                          min="0"
-                          step="1"
-                          disabled={disabled()}
-                          value={
-                            form.draft.policy.spendingUSD === null
-                              ? ""
-                              : String(form.draft.policy.spendingUSD)
-                          }
-                          onValueChange={(raw) => {
-                            const trimmed = raw.trim();
-                            if (!trimmed) return patchPolicy({ spendingUSD: null });
-                            const n = Number(trimmed);
-                            if (Number.isFinite(n) && n >= 0) patchPolicy({ spendingUSD: n });
-                          }}
-                        />
-                      </label>
-                    </Show>
                   </div>
-                </Show>
+                </div>
 
                 <Show when={!activeProjectID() && current().canEdit}>
                   <label class="grid gap-1 text-xs text-ink-muted max-w-64">
@@ -614,7 +512,6 @@ export function UsageSettings(props: {
                         <th class="py-2 pr-3 text-right">
                           {t("settingsCore.usageColInputOutput")}
                         </th>
-                        <th class="py-2 text-right">{t("settingsCore.usageColEstimate")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -630,9 +527,6 @@ export function UsageSettings(props: {
                               <td class="py-2 pr-3 text-right">
                                 {formatNumber(Number(row.input))} /{" "}
                                 {formatNumber(Number(row.output))}
-                              </td>
-                              <td class="py-2 text-right font-medium">
-                                {usd(row.knownNanoUSD, 4)}
                               </td>
                             </tr>
                           );

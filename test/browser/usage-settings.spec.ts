@@ -63,11 +63,12 @@ test("Usage settings displays 2-scope spend summary, saves budget caps and compu
       currentMonth: "2026-12",
       availableMonths: ["2026-12", "2026-11"],
       isCurrentMonth: selectedMonth === "2026-12",
-      totalSpend: {
-        knownNanoUSD: "1500000000",
-        codingNanoUSD: "1500000000",
-        agentNanoUSD: "0",
-        incomplete: false,
+      totalTokens: {
+        input: "1000000",
+        output: "250000",
+        cacheRead: "0",
+        cacheWrite: "0",
+        steps: 3,
       },
       kabiro: saved,
       project: scopeID ? saved : null,
@@ -75,30 +76,12 @@ test("Usage settings displays 2-scope spend summary, saves budget caps and compu
       timezone: "UTC",
       version,
       canEdit: true,
-      allowed: true,
-      reason: null,
-      blockingKind: null,
       detailScope: scopeID ? "project" : "kabiro",
-      scopes: [
-        {
-          kind: scopeID ? "project" : "installation",
-          scope: scopeID,
-          allowed: true,
-          warning: false,
-          reason: null,
-          capUSD: saved.spendingUSD,
-          incomplete: false,
-          knownNanoUSD: "1500000000",
-          reset: "2027-01-01T00:00:00.000Z",
-        },
-      ],
       summary: [
         {
           provider: "openai",
           model: "gpt-test",
           purpose: "coding",
-          knownNanoUSD: "1500000000",
-          incomplete: false,
           steps: 3,
           input: "1000000",
           output: "250000",
@@ -119,16 +102,6 @@ test("Usage settings displays 2-scope spend summary, saves budget caps and compu
       writes.push({ policy: input.policy });
       return getView(actor, scopeID);
     },
-    status: async () => ({
-      allowed: true,
-      warning: false,
-      blockingKind: null,
-      warningKind: null,
-      reset: "2027-01-01T00:00:00.000Z",
-      project: null,
-      installationBlocked: false,
-      installationWarning: false,
-    }),
   });
 
   await signIn(page);
@@ -138,16 +111,14 @@ test("Usage settings displays 2-scope spend summary, saves budget caps and compu
 
   const section = page.getByRole("region", { name: "Usage & limits" });
   await expect(section).toBeVisible();
-  await expect(section.getByText("$1.50")).toBeVisible();
   await expect(section.getByText("openai/gpt-test")).toBeVisible();
 
-  await section.getByRole("button", { name: "$200", exact: true }).click();
   await section.getByRole("button", { name: /Standard/ }).click();
   await section.getByRole("button", { name: "Save changes", exact: true }).click();
 
   await expect(section.getByText("Saved. Existing work is retained.")).toBeVisible();
   expect(writes).toHaveLength(1);
-  expect(writes[0]?.policy).toMatchObject({ spendingUSD: 200, computeTier: "medium" });
+  expect(writes[0]?.policy).toMatchObject({ computeTier: "medium" });
   await expectNoHorizontalOverflow(page);
   expect(errors).toEqual([]);
 });

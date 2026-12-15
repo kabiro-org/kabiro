@@ -147,7 +147,6 @@ test.each([
         engine: "mastra",
         provider: "openai",
         model: "owned-maintenance",
-        rate: null,
       });
       if (observed) {
         await journal.record(operationID, {

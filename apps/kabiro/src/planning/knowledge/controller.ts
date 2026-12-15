@@ -14,7 +14,7 @@ import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
-import { assertSpendingBudgetIn, createUsageJournal } from "../../platform/usage/api";
+import { createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import {
@@ -248,13 +248,6 @@ export function createKnowledgeController(
 
         const id = crypto.randomUUID();
         await assertInstallationAdmittingIn(db);
-        await assertSpendingBudgetIn(database, sql, {
-          projectID,
-          userID: automatic ? null : userID,
-          purpose: "wiki",
-          modelID: settings.projectEffective.planning.modelId,
-          role: "planning",
-        });
         const nextEntry = buildPendingGeneration({
           id,
           projectID,

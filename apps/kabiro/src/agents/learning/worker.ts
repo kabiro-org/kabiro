@@ -22,11 +22,7 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import {
-  assertSpendingBudgetIn,
-  ComputeCapacityError,
-  createUsageJournal,
-} from "../../platform/usage/api";
+import { ComputeCapacityError, createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import {
@@ -115,7 +111,7 @@ async function selectPendingBatch(
 }
 
 async function admitAuthorityIn(
-  database: Database,
+  _database: Database,
   sql: DatabaseTransaction,
   db: WorkerDrizzle,
   projectId: string,
@@ -158,18 +154,6 @@ async function admitAuthorityIn(
     await models.resolve("build", sql, { projectID: projectId, userID: actorId, personal: false }),
     (await connections.reference("build", sql)) ?? null,
   ];
-  try {
-    await assertSpendingBudgetIn(database, sql, {
-      projectID: projectId,
-      userID: null,
-      purpose: "learning",
-      modelID: modelId,
-      modelConnection: reference ?? undefined,
-    });
-  } catch (cause) {
-    if (cause instanceof CommandError && cause.code === "conflict") return null;
-    throw cause;
-  }
   return { actorId, modelId, reference };
 }
 

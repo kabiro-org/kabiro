@@ -35,7 +35,6 @@ import { attachmentContextIn, freezeFeedbackAttachmentsIn } from "../../planning
 import { searchExpression } from "../../planning/knowledge/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { escapeInlineTextBlob, readTextBlob } from "../../platform/storage/objects";
-import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
@@ -241,15 +240,6 @@ export function createChangeAdmission(
         "Reasoning selection is available for OpenAI Coding models only.",
       );
     }
-    await assertSpendingBudgetIn(database, sql, {
-      projectID,
-      userID,
-      purpose: "coding",
-      provider,
-      modelID,
-      modelConnection,
-      role: "build",
-    });
     return { modelID, modelConnection, codingReasoning };
   }
 

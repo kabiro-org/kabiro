@@ -1,32 +1,82 @@
-import { and, eq, ne, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { and, eq, sql as query } from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
   installationSetting,
   type ProjectExecutionPolicyRecord,
   project as projectTable,
-  usageOperation,
 } from "#db/schema";
 import {
+  defaultExecutionPolicy,
   type ExecutionPolicy,
+  effectiveExecutionPolicy,
   executionPolicyCommand,
-  type SpendingStatusView,
+  parseStoredExecutionPolicy,
   tighterExecutionPolicy,
   type UsageSettingsView,
   usageMonth,
 } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
-import {
-  authorizeUsageScopeIn,
-  EXECUTION_POLICY_SETTING_KEY,
-  type GlobalExecutionPolicyPayload,
-  policyIn,
-  spendingStatusForUser,
-  type UsageSQL,
-} from "./budget";
+import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 import { readUsageSettingsView } from "./policy-views";
 
-export { policyIn };
+const EXECUTION_POLICY_SETTING_KEY = "execution_policy";
+
+type GlobalExecutionPolicyPayload = {
+  version: number;
+  policy: ExecutionPolicy;
+  timezone: string;
+  updatedBy: string;
+  updatedAt: string;
+};
+type UsageSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
+
+async function authorizeUsageScopeIn(
+  sql: UsageSQL,
+  actorID: string,
+  projectID: string | null,
+  options: { manage?: boolean; lock?: boolean } = {},
+) {
+  const { systemManager } = await requireActiveAccountIn(sql, actorID, options.lock ?? false);
+  if (!projectID) {
+    if (!systemManager)
+      throw new CommandError("forbidden", "Kabiro usage requires System management");
+    return { systemManager: true, manager: true };
+  }
+  const access = await projectAccessIn(sql, actorID, projectID, options.lock ?? false, {
+    systemManager,
+  });
+  if (options.manage && !access.manage)
+    throw new CommandError("forbidden", "Project management is required");
+  return { systemManager, manager: access.manage };
+}
+
+export async function policyIn(sql: UsageSQL, projectID: string | null) {
+  const db = drizzleTransaction(sql);
+  const [[kabiroRow], [projectRow]] = await Promise.all([
+    db
+      .select({ payload: installationSetting.payload })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, EXECUTION_POLICY_SETTING_KEY)),
+    projectID
+      ? db
+          .select({ executionPolicy: projectTable.executionPolicy })
+          .from(projectTable)
+          .where(eq(projectTable.id, projectID))
+      : Promise.resolve([]),
+  ]);
+  const kp = kabiroRow?.payload as Partial<GlobalExecutionPolicyPayload> | undefined;
+  const pr = projectRow?.executionPolicy ?? null;
+  const kabiro = kp?.policy ? parseStoredExecutionPolicy(kp.policy) : defaultExecutionPolicy();
+  const project = pr ? parseStoredExecutionPolicy(pr.policy) : null;
+  return {
+    kabiro,
+    project,
+    effective: effectiveExecutionPolicy(kabiro, project),
+    timezone: typeof kp?.timezone === "string" && kp.timezone.length > 0 ? kp.timezone : "UTC",
+    version: Number(projectID ? (pr?.version ?? 0) : (kp?.version ?? 0)),
+  };
+}
 
 export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
@@ -224,18 +274,6 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             "Project settings may only tighten Kabiro restrictions",
           );
         const timezone = projectID ? null : (input.timezone ?? current.timezone);
-        if (!projectID && timezone !== current.timezone) {
-          const existing = await db
-            .select({ id: usageOperation.id })
-            .from(usageOperation)
-            .where(ne(usageOperation.purpose, "probe"))
-            .limit(1);
-          if (existing.length)
-            throw new CommandError(
-              "conflict",
-              "The installation timezone is fixed once LLM usage exists",
-            );
-        }
         await persistExecutionPolicyIn(db, {
           projectID,
           actorID,
@@ -247,10 +285,6 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         return { rights, policy: await policyIn(sql, projectID) };
       });
       return readView(actorID, projectID, saved.rights, saved.policy);
-    },
-    async status(actorID: string, projectID: string): Promise<SpendingStatusView> {
-      const rights = await authorize(database.client, actorID, projectID, false, false);
-      return spendingStatusForUser(database.client, actorID, projectID, rights.manager);
     },
   };
 }

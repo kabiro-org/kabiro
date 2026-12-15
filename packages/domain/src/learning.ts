@@ -363,7 +363,6 @@ export type LearningDay = {
   completed: number;
   failed: number;
   unknown: number;
-  knownNanoUSD: string;
   incomplete: boolean;
   elapsedSeconds: number | null;
   observed: number;

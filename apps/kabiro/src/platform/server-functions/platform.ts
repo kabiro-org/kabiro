@@ -115,12 +115,6 @@ export const saveUsage = createServerFn({ method: "POST" })
     },
   );
 
-export const getSpendingStatus = createServerFn({ method: "POST" })
-  .validator(idArg)
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.usage.status(kabiro.actorID, projectID),
-  );
-
 // --- Access & Identity ---
 
 export const getMCPAuthorization = createServerFn({ method: "POST" })
@@ -279,7 +273,6 @@ registerSharedReads(
   getSetupInspection,
   getSetupReadiness,
   getUsage,
-  getSpendingStatus,
   getSecurityPolicy,
   getAuthenticationState,
   getAccounts,

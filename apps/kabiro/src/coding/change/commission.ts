@@ -10,7 +10,6 @@ import { changeIdentity } from "#domain/change";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { requireDeliveredPrerequisites } from "./dependencies";
 import {
@@ -140,11 +139,6 @@ export async function commissionChangeIn(
       return { changeID: existing.id, ...(defaultBranch ? { defaultBranch } : {}) };
     }
 
-    await assertSpendingBudgetIn(database, sql, {
-      projectID: locked.projectID,
-      userID,
-      purpose: "coding",
-    });
     const latestRevision = db
       .select({ id: ticketRevision.id })
       .from(ticketRevision)

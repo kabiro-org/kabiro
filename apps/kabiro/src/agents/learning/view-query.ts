@@ -181,7 +181,6 @@ async function loadDailyMetrics(db: ViewDrizzle, projectId: string | null) {
     db
       .select({
         day: costDay.as("day"),
-        cost: typedSQL<string>`sum(${usageOperation.knownNanoUsd})::text`.as("cost"),
         incomplete: typedSQL<boolean>`bool_or(${usageOperation.hasUnknown})`.as("incomplete"),
       })
       .from(usageOperation)
@@ -231,7 +230,6 @@ async function loadDailyMetrics(db: ViewDrizzle, projectId: string | null) {
       completed: col0(o, o.completed),
       failed: col0(o, o.failed),
       unknown: col0(o, o.unknown),
-      knownNanoUSD: typedSQL<string>`coalesce(${c}.${c.cost},'0')`,
       incomplete: typedSQL<boolean>`coalesce(${c}.${c.incomplete},false) OR coalesce(${o}.${o.missingUsage},false)`,
       elapsedSeconds: o.elapsed,
       observed: col0(v, v.observed),

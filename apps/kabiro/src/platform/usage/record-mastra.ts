@@ -3,9 +3,8 @@ import { createUsageJournal, type MastraUsageSink, type UsageOperation } from ".
 
 export function recordedMastraUsage(
   database: ReturnType<typeof createDatabase>,
-  input: Omit<UsageOperation, "engine" | "rate"> & {
+  input: Omit<UsageOperation, "engine"> & {
     engine?: UsageOperation["engine"];
-    rate?: UsageOperation["rate"];
   },
 ): MastraUsageSink {
   const journal = createUsageJournal(database);
@@ -14,7 +13,6 @@ export function recordedMastraUsage(
       journal.begin({
         ...input,
         engine: input.engine ?? "mastra",
-        rate: input.rate ?? null,
       }),
     record: (value) => journal.record(input.id, value),
     settle: (outcome) => journal.settle(input.id, outcome),

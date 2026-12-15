@@ -420,8 +420,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   envSaveError: "Environment konnte nicht gespeichert werden",
   envImportError: "Prüfe eingefügte Variablennamen, Anführungszeichen und doppelte Einträge.",
 
-  // Usage & contract prices
-  usageFieldSpendingUsd: "Monatliches Ausgabenlimit",
+  // Usage & limits
   usageFieldSandboxes: "Ausführungs-Sandboxes",
   usageUnavailable: "Nutzungsdaten sind nicht verfügbar",
   usageSaved: "Gespeichert. Bestehende Arbeit bleibt erhalten.",
@@ -438,18 +437,13 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageReloadButton: "Nutzung neu laden",
   usageMonthlyTitle: "Monatlicher Verbrauch",
   usageMonthlyDescription:
-    "Ausgewählter Monat {{ month }} · {{ timezone }}. Geschätzt anhand beobachteter Tokens und gespeicherter Tarife.",
-  usageMonthlyFooterHint:
-    "Start-Schwellenwerte sind Schätzungen, keine Rechnungsdeckel. Limits stoppen niemals den IDE-Zugriff oder laufende Schritte.",
-  usageBlockedProject: "Das monatliche Ausgabenlimit dieses Projekts ist erreicht.",
-  usageBlockedInstallation: "Das monatliche Ausgabenlimit der Installation ist erreicht.",
-  usageResets: "Wird zurückgesetzt: {{ when }}.",
+    "Ausgewählter Monat {{ month }} · {{ timezone }}. Beobachteter Token-Verbrauch.",
+  usageMonthlyFooterHint: "Limits stoppen niemals den IDE-Zugriff oder laufende Schritte.",
   usageModelUsage: "Modellnutzung",
-  usageModelUsageDescription: "Beobachtete Token-Nutzung und geschätzte Kosten nach Modell.",
+  usageModelUsageDescription: "Beobachtete Token-Nutzung nach Modell.",
   usageModelTableAria: "Modellnutzungs-Tabelle",
   usageColWork: "Arbeit",
   usageColInputOutput: "Input / Output",
-  usageColEstimate: "Schätzung",
   usageComputeTitle: "Compute-Zuteilung",
   usageComputeTier: "Workspace-Größe",
   usageComputeTierSmall: "Kompakt",
@@ -468,7 +462,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageEgressHostsInvalid:
     "Gib einen öffentlichen Hostnamen wie cdn.contentful.com an (keine Wildcards, IPs oder lokale/Cluster-Hosts).",
   usageCapUnlimited: "Kein Limit",
-  usageCapCustom: "Eigener Wert",
   usageMonthSelectAria: "Abrechnungsmonat",
   usageSaveChanges: "Änderungen speichern",
   usageInstallationTimezone: "Installations-Zeitzone",

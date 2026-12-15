@@ -14,7 +14,6 @@ import type { createMCPConnections } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import type { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { createAgentTurnStore, createUsageObservations } from "../agent/api";
 import {
@@ -435,13 +434,6 @@ async function admitProjectTurnInTransaction(
         modelConnection: await modelConnections.reference("planning", tx),
       };
   const assignedSkills = await skills.resolveAssignment("planning", tx, scope);
-  await assertSpendingBudgetIn(deps.database, tx, {
-    projectID: request.projectId,
-    userID: request.createdBy,
-    purpose: "requirements",
-    modelID: modelId,
-    modelConnection,
-  });
 
   return turns.admitIn(
     tx,

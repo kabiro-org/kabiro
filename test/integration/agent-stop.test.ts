@@ -118,7 +118,6 @@ describe("Agent Stop lifecycle", () => {
             engine: "opencode",
             provider: "openai",
             model: buildModelID,
-            rate: null,
           });
           await stop.confirm(owned.changeID);
           expect([owned.requests(), owned.interrupts(), owned.commitCalls.length]).toEqual([
@@ -130,17 +129,15 @@ describe("Agent Stop lifecycle", () => {
               settled: boolean;
               steps: number;
               has_unknown: boolean;
-              known_nano_usd: string;
             }[]
           >`
-            SELECT outcome,settled_at IS NOT NULL AS settled,steps,has_unknown,known_nano_usd::text AS known_nano_usd
+            SELECT outcome,settled_at IS NOT NULL AS settled,steps,has_unknown
             FROM kabiro.usage_operation WHERE id=${opID}`;
           expect(op).toEqual({
             outcome: "interrupted",
             settled: true,
             steps: 0,
             has_unknown: true,
-            known_nano_usd: "0",
           });
         } finally {
           owned.hub.connected = connected;

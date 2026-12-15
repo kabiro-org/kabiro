@@ -1,6 +1,6 @@
 import { createMemo, createStore, For, Show } from "solid-js";
 import { type LearningDay, type LearningView, learningBatchSize } from "#domain/learning";
-import { formatCurrency, formatDateTime, formatNumber, t } from "../../app/i18n/client";
+import { formatDateTime, formatNumber, t } from "../../app/i18n/client";
 import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import {
   SettingsAuthorityBadge,
@@ -52,8 +52,6 @@ const DASH_CLS =
   "learning-dashboard min-w-0 text-sm text-ink [&_code]:text-xs [&_code]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:[overflow-wrap:anywhere] [&_summary]:hover:text-river-deep pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-11 pointer-coarse:[&_summary]:py-3";
 
 const sum = (days: LearningDay[], key: DayKey) => days.reduce((total, d) => total + d[key], 0);
-const money = (nano: string | number) =>
-  formatCurrency(Number(nano) / 1e9, "USD", { maximumFractionDigits: Number(nano) < 1e9 ? 4 : 2 });
 
 function MetricGrid(p: { class: string; items: readonly Tile[] }) {
   return (
@@ -111,7 +109,6 @@ function summaryTilesFor(c: LearningView, proposedCount: number): Tile[] {
 
 function qualityTilesFor(c: LearningView): Tile[] {
   const rk = sum(c.days, "reworkKnown");
-  const cost = c.days.reduce((a, d) => a + BigInt(d.knownNanoUSD), 0n).toString();
   return [
     {
       label: t("knowledge.learningSettledOperations"),
@@ -133,15 +130,6 @@ function qualityTilesFor(c: LearningView): Tile[] {
           : rk < FEW_CASES
             ? "knowledge.learningTooFewForRate"
             : "knowledge.learningKnownCases",
-      ),
-    },
-    {
-      label: t("knowledge.learningKnownModelCost"),
-      value: money(cost),
-      note: t(
-        c.days.some((d) => d.incomplete)
-          ? "knowledge.learningPlusUnknown"
-          : "knowledge.learningEstimated",
       ),
     },
   ];

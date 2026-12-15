@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { defaultExecutionPolicy } from "#domain/usage";
 import {
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
@@ -52,14 +51,6 @@ const withPinnedDb = <T>(
     (fixture) => withTestDb((database) => fn({ fixture, database }), { endTimeout: 2 }),
   );
 
-const contractRate = () => ({
-  provider: "openai",
-  model: buildModelID,
-  source: "contract" as const,
-  fetchedAt: new Date().toISOString(),
-  tiers: [{ above: 0, input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1 }],
-});
-
 async function createAndPrompt(client: Pinned["client"], id: string, text: string, title?: string) {
   await client.session.create({
     id,
@@ -105,10 +96,9 @@ const readOp = async (db: Db, id: string) =>
         input_tokens: string;
         output_tokens: string;
         cache_read_tokens: string;
-        known_nano_usd: string;
         has_unknown: boolean;
       }>
-    >`SELECT outcome,steps,input_tokens::text,output_tokens::text,cache_read_tokens::text,known_nano_usd::text,has_unknown
+    >`SELECT outcome,steps,input_tokens::text,output_tokens::text,cache_read_tokens::text,has_unknown
       FROM kabiro.usage_operation WHERE id=${id}`
   )[0];
 
@@ -200,7 +190,6 @@ test(
         engine: "opencode",
         provider: "openai",
         model: buildModelID,
-        rate: contractRate(),
       });
       await createAndPrompt(fixture.client, id, "Return only a short answer");
       await observe(
@@ -233,7 +222,6 @@ test(
         input_tokens: String(events.length * 70),
         output_tokens: String(events.length * 20),
         cache_read_tokens: String(events.length * 30),
-        known_nano_usd: String(events.length * 125000),
         has_unknown: false,
       });
 
@@ -274,7 +262,6 @@ test(
           engine: "opencode",
           provider: "openai",
           model: buildModelID,
-          rate: contractRate(),
         },
         [{ sessionID: id, sequence: baseline }],
       );
@@ -442,7 +429,6 @@ test(
         engine: "opencode",
         provider: "openai",
         model: buildModelID,
-        rate: null,
       });
       for (const entry of entries) await journal.record(`turn:${turnID}`, entry);
       await createRecordedOpenCodeUsage(database).settle(turnID, "interrupted");
@@ -503,8 +489,6 @@ test(
         );
         const turn = await owned.turn(commandID);
         if (!turn) throw new Error("Owned native turn missing");
-        await database.client`INSERT INTO kabiro.installation_setting(key,state,payload,updated_by)
-        VALUES('execution_policy','ready',${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), spendingUSD: 0 }, timezone: "UTC", updatedBy: owned.userID, updatedAt: new Date().toISOString() })}::jsonb,${owned.userID})`;
         await native.control("/deny", "POST");
         await native.control("/release", "POST");
         await observe(
@@ -522,10 +506,6 @@ test(
         expect(Number(before?.input_tokens ?? 0)).toBeGreaterThanOrEqual(70);
         expect(Number(before?.output_tokens ?? 0)).toBeGreaterThanOrEqual(20);
         const calls = (await native.control()).providerRequests;
-        await expect(
-          controller.prompt(owned.changeID, "Continue work", owned.userID, crypto.randomUUID()),
-        ).rejects.toMatchObject({ code: "conflict" });
-        await database.client`UPDATE kabiro.installation_setting SET payload=jsonb_set(payload,'{policy}',${JSON.stringify(defaultExecutionPolicy())}::jsonb) WHERE key='execution_policy'`;
         await native.control("/clear", "POST");
         await native.control("/hold", "POST");
         expect((await native.control()).providerRequests).toBe(calls);

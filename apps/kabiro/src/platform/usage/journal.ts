@@ -5,14 +5,7 @@ import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { usageOperation } from "#db/schema";
-import {
-  estimateUsage,
-  type UsageCounters,
-  unknownCounters,
-  usageCounters,
-  usagePurpose,
-  usageRate,
-} from "#domain/usage";
+import { type UsageCounters, unknownCounters, usageCounters, usagePurpose } from "#domain/usage";
 import { runBounded } from "../../shared/run-bounded";
 
 const identity = z.string().min(1).max(400);
@@ -25,7 +18,6 @@ const operation = z.object({
   engine: z.enum(["opencode", "mastra"]),
   provider: z.string().min(1).max(100),
   model: z.string().min(1).max(200),
-  rate: usageRate.nullable(),
 });
 export type UsageOperation = z.infer<typeof operation>;
 
@@ -72,8 +64,6 @@ export function createUsageJournal(database: Database) {
     baselines: Array<{ sessionID: string; sequence: number }> = [],
   ) {
     const value = operation.parse(input);
-    if (value.rate && (value.rate.provider !== value.provider || value.rate.model !== value.model))
-      throw new Error("Usage rate must name the exact admitted model");
     for (const { sessionID, sequence } of baselines) {
       identity.parse(sessionID);
       nonNegSafeInt.parse(sequence);
@@ -91,7 +81,6 @@ export function createUsageJournal(database: Database) {
           engine: value.engine,
           provider: value.provider,
           model: value.model,
-          rate: value.rate,
         })
         .onConflictDoNothing()
         .returning({ id: usageOperation.id });
@@ -137,7 +126,7 @@ export function createUsageJournal(database: Database) {
 
     try {
       const [existing] = await database.db
-        .select({ rate: usageOperation.rate, settledAt: usageOperation.settledAt })
+        .select({ settledAt: usageOperation.settledAt })
         .from(usageOperation)
         .where(eq(usageOperation.id, operationID))
         .limit(1);
@@ -147,10 +136,8 @@ export function createUsageJournal(database: Database) {
         return;
       }
 
-      const rate = existing.rate ? usageRate.parse(existing.rate) : null;
-      const estimate = estimateUsage(value.counters, rate);
       const stepDelta = value.source === "unobserved" ? 0 : 1;
-      const isUnknown = estimate.nanoUSD === null;
+      const isUnknown = value.counters.input === null || value.counters.output === null;
 
       await database.db
         .update(usageOperation)
@@ -160,7 +147,6 @@ export function createUsageJournal(database: Database) {
           outputTokens: expression`${usageOperation.outputTokens} + ${String(value.counters.output ?? 0)}::bigint`,
           cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${String(value.counters.cacheRead ?? 0)}::bigint`,
           cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${String(value.counters.cacheWrite ?? 0)}::bigint`,
-          knownNanoUsd: expression`${usageOperation.knownNanoUsd} + ${estimate.knownNanoUSD}::bigint`,
           hasUnknown: expression`${usageOperation.hasUnknown} OR ${isUnknown}`,
         })
         .where(eq(usageOperation.id, operationID));
