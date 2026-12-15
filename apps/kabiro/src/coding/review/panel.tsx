@@ -425,7 +425,11 @@ export function ReviewPanel(props: {
   onSettled(() => {
     const publish = untrack(() => props.onActions);
     publish?.(actions);
-    return () => publish?.(undefined);
+    return () => {
+      publish?.(undefined);
+      activeScope = "";
+      stage?.pause();
+    };
   });
 
   const seekOnStage = (item: ReviewFeedback, recordingID: string | undefined) => {

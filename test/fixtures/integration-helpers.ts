@@ -99,18 +99,23 @@ export async function initGitRepo(repo: string, files: Record<string, string>): 
 
 export async function spawnText(
   cmd: string[],
-  opts: { stdin?: string; env?: Record<string, string | undefined>; cwd?: string } = {},
+  opts: {
+    stdin?: string;
+    env?: Record<string, string | undefined>;
+    cwd?: string;
+    stderr?: "pipe" | "ignore";
+  } = {},
 ) {
   const child = Bun.spawn(cmd, {
     ...(opts.stdin !== undefined && { stdin: new Response(opts.stdin) }),
     ...(opts.env && { env: opts.env }),
     ...(opts.cwd && { cwd: opts.cwd }),
     stdout: "pipe",
-    stderr: "pipe",
+    stderr: opts.stderr ?? "pipe",
   });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
+    opts.stderr === "ignore" ? Promise.resolve("") : new Response(child.stderr).text(),
     child.exited,
   ]);
   return { stdout, stderr, exitCode };
@@ -120,7 +125,9 @@ export async function dockerRun(
   args: string[],
   opts: { label?: string; suppressStderr?: boolean; mergeLogs?: boolean } = {},
 ) {
-  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args]);
+  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args], {
+    stderr: opts.suppressStderr ? "ignore" : "pipe",
+  });
   if (exitCode !== 0) {
     const prefix = opts.label ?? "Docker command";
     throw new Error(

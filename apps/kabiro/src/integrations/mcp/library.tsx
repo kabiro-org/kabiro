@@ -66,11 +66,6 @@ export function MCPLibrary(props: {
     fallbackError: "The MCP action failed. Try again.",
     scope: setupId,
   });
-  const [detail, setDetail] = createSignal((prev?: ReturnType<typeof initialMCPDetailState>) => {
-    const id = setupId();
-    if (!id) return initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? []));
-    return prev ? { token: "", allowed: prev.allowed } : initialMCPDetailState();
-  });
 
   let lastSyncedView: MCPLibraryView | undefined;
   const libraryQuery = createLiveQuery<MCPLibraryView, string | null>({
@@ -112,6 +107,11 @@ export function MCPLibrary(props: {
     return cur?.scope === "project" && cur.projectId === props.monitoringSetup?.projectId;
   };
   const entry = createMemo(() => view()?.entries.find((item) => item.id === nav.selected()));
+  const [detail, setDetail] = createSignal((prev?: ReturnType<typeof initialMCPDetailState>) => {
+    const id = setupId();
+    if (!id) return initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? []));
+    return prev ? { token: "", allowed: prev.allowed } : initialMCPDetailState();
+  });
   const entries = createMemo(() =>
     filterMCPEntries(view(), {
       query: nav.query(),
@@ -244,39 +244,45 @@ export function MCPLibrary(props: {
       data-detail={entry() ? "true" : "false"}
       data-monitoring={props.monitoringSetup ? "true" : undefined}
     >
-      <Show when={props.monitoringSetup}>
-        {(setup) => (
-          <section
-            class="mcp-monitoring-setup mb-4 border-b border-line-subtle pt-0 pb-4 [&>h2]:mt-3 [&>h2]:mb-2 [&>h2]:text-2xl! [&>h2]:font-medium! [&>h2]:[overflow-wrap:anywhere] [&>p]:mb-0 [&>p]:max-w-[65ch] [&>p]:leading-[1.6]"
-            aria-label={t("settingsOps.mcpMonitoringSetupAria")}
-          >
-            <button
-              type="button"
-              class="quiet-button skill-back mb-0 inline-flex items-center gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
-              disabled={action.busy()}
-              onClick={() => props.onMonitoringReturn?.()}
-            >
-              <Icon name="chevron" />
-              {t("settingsOps.monitoringBackToInputs")}
-            </button>
-            <h2
-              tabindex="-1"
-              ref={(el) => {
-                requestAnimationFrame(() => el.focus({ preventScroll: true }));
-              }}
-            >
-              {t("settingsOps.mcpMonitoringSetupTitle", { project: setup().projectName })}
-            </h2>
-            <p>{t("settingsOps.mcpMonitoringSetupDesc")}</p>
-            <Show when={!setupHere()}>
-              <p role="alert">
-                {t("settingsOps.mcpMonitoringSetupWrongProject", { project: setup().projectName })}
-              </p>
-            </Show>
-            <Show when={setupHere() && Boolean(view()) && !view()?.canManageProject}>
-              <p role="alert">{t("settingsOps.mcpMonitoringSetupNoAccess")}</p>
-            </Show>
-          </section>
+      <Show keyed when={setupId()}>
+        {(_id) => (
+          <Show when={props.monitoringSetup}>
+            {(setup) => (
+              <section
+                class="mcp-monitoring-setup mb-4 border-b border-line-subtle pt-0 pb-4 [&>h2]:mt-3 [&>h2]:mb-2 [&>h2]:text-2xl! [&>h2]:font-medium! [&>h2]:[overflow-wrap:anywhere] [&>p]:mb-0 [&>p]:max-w-[65ch] [&>p]:leading-[1.6]"
+                aria-label={t("settingsOps.mcpMonitoringSetupAria")}
+              >
+                <button
+                  type="button"
+                  class="quiet-button skill-back mb-0 inline-flex items-center gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
+                  disabled={action.busy()}
+                  onClick={() => props.onMonitoringReturn?.()}
+                >
+                  <Icon name="chevron" />
+                  {t("settingsOps.monitoringBackToInputs")}
+                </button>
+                <h2
+                  tabindex="-1"
+                  ref={(el) => {
+                    requestAnimationFrame(() => el.focus({ preventScroll: true }));
+                  }}
+                >
+                  {t("settingsOps.mcpMonitoringSetupTitle", { project: setup().projectName })}
+                </h2>
+                <p>{t("settingsOps.mcpMonitoringSetupDesc")}</p>
+                <Show when={!setupHere()}>
+                  <p role="alert">
+                    {t("settingsOps.mcpMonitoringSetupWrongProject", {
+                      project: setup().projectName,
+                    })}
+                  </p>
+                </Show>
+                <Show when={setupHere() && Boolean(view()) && !view()?.canManageProject}>
+                  <p role="alert">{t("settingsOps.mcpMonitoringSetupNoAccess")}</p>
+                </Show>
+              </section>
+            )}
+          </Show>
         )}
       </Show>
       <LibraryHeader

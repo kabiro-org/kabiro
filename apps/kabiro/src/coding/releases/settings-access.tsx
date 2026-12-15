@@ -136,12 +136,12 @@ export function RefRow(props: { value: string; label: string }) {
 function ConfirmShell(props: {
   ariaLabel: string;
   title: string;
-  focusKey?: string | boolean | undefined;
+  autoFocus?: boolean | undefined;
   children: JSX.Element;
 }) {
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => {
-    if (props.focusKey) heading?.focus();
+    if (props.autoFocus) heading?.focus();
   });
   return (
     <section
@@ -163,7 +163,7 @@ function ConfirmShell(props: {
 export function ConfirmBox(props: {
   ariaLabel: string;
   title: string;
-  focusKey?: string | boolean;
+  autoFocus?: boolean;
   variant: "primary" | "danger";
   confirmLabel: string;
   cancelLabel: string;
@@ -173,7 +173,7 @@ export function ConfirmBox(props: {
   children: JSX.Element;
 }) {
   return (
-    <ConfirmShell ariaLabel={props.ariaLabel} title={props.title} focusKey={props.focusKey}>
+    <ConfirmShell ariaLabel={props.ariaLabel} title={props.title} autoFocus={props.autoFocus}>
       {props.children}
       <div class={RELEASE_ACTIONS}>
         <Btn variant={props.variant} disabled={props.busy} onClick={() => props.onConfirm()}>
@@ -229,7 +229,7 @@ function CredentialCard(props: {
     <ConfirmShell
       ariaLabel={t("settingsOps.releaseNewCredentialAria")}
       title={t("settingsOps.releaseSaveCredentialTitle")}
-      focusKey={true}
+      autoFocus={true}
     >
       <p class="m-0 max-w-[72ch]">{t("settingsOps.releaseSaveCredentialDesc")}</p>
       <CredentialField

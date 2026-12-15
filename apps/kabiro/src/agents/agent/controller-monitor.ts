@@ -472,6 +472,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     let detach: (() => void) | undefined;
     let stopLeaseRenewal: (() => Promise<void>) | undefined;
     let onOuterAbort: (() => void) | undefined;
+    let refusalWork: Promise<void> | undefined;
     try {
       const [promptID, initial] = await Promise.all([
         known?.promptID
@@ -492,8 +493,9 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       };
       if (known?.signal) {
         onOuterAbort = () => {
-          if (!state.settled)
-            void handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
+          if (!state.settled && !activity.isClosed() && !activity.signal.aborted) {
+            refusalWork = handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
+          }
           wake.notify();
         };
         if (known.signal.aborted) onOuterAbort();
@@ -530,6 +532,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       );
     } finally {
       if (onOuterAbort) known?.signal?.removeEventListener("abort", onOuterAbort);
+      await refusalWork;
       await stopLeaseRenewal?.();
       detach?.();
       wake.dispose();

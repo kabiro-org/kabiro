@@ -265,7 +265,7 @@ function ReleasePublishPanel(props: {
                   title={t("settingsOps.releaseConfirmPublishTitle", {
                     version: confirmed().version,
                   })}
-                  focusKey={confirmed().commandID}
+                  autoFocus={true}
                   variant="primary"
                   confirmLabel={
                     props.state.busy()
