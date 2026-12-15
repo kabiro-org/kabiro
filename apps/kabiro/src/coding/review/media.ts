@@ -24,11 +24,7 @@ import {
   runtimeAttempt,
 } from "#db/schema";
 import type { ReviewCue } from "#domain/review";
-import {
-  createPrivateObjects,
-  type PrivateObjects,
-  readJsonBlob,
-} from "../../platform/storage/objects";
+import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { reviewChangeIn } from "./controller";
@@ -142,7 +138,7 @@ async function resolveStillOrigin(
     );
   if (recording && input.timestampMs > recording.duration + 100)
     throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
-  const decoded = recording ? await readJsonBlob<unknown>(recording.evidence) : undefined;
+  const decoded = recording?.evidence;
   const observed = (Array.isArray(decoded) ? decoded : [])
     .flatMap((item) => {
       const ctx =

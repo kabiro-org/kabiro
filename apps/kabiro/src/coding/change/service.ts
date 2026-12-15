@@ -27,7 +27,6 @@ import { renderArchitectureDiagrams } from "../../planning/technical-design/diag
 import type { createAccessController } from "../../platform/access/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
-import { isBlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { ticketDetailSchema } from "./contracts";
 import type { createChangeController } from "./controller";
@@ -35,10 +34,6 @@ import type { createTicketDocumentController } from "./document";
 import type { createTicketTrashController } from "./trash";
 
 async function readDiagramRenders(raw: unknown): Promise<(string | null)[]> {
-  if (isBlobRef(raw)) return readJsonBlob<(string | null)[]>(raw);
-  if (Array.isArray(raw) && raw.length === 1 && isBlobRef(raw[0])) {
-    return readJsonBlob<(string | null)[]>(raw[0]);
-  }
   return Array.isArray(raw) ? (raw as (string | null)[]) : [];
 }
 

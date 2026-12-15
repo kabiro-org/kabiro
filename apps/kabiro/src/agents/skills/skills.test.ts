@@ -23,9 +23,7 @@ import {
   skillContentInput,
 } from "#domain/skills-and-mcp";
 import { installSkills } from "../../../../../deploy/opencode-server/install-skills.mjs";
-import { memoryPrivateObjects } from "../../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { isBlobRef } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
   type createSkillController,
@@ -431,8 +429,7 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     );
   });
 
-  test("encodeSkillContentForStorage offloads files and sourceSkill to S3 while keeping metadata inline", async () => {
-    const objects = memoryPrivateObjects();
+  test("encodeSkillContentForStorage preserves metadata and digest across JSONB key reordering", async () => {
     const content = skillContentInput.parse({
       ...requirementsInterviewSkill,
       roles: ["build" as const],
@@ -447,19 +444,17 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       sourceSkill: `# Source skill\n${"Detailed original guidance.\n".repeat(40)}`,
     });
     const originalDigest = hashSkillContent(content);
-    const stored = await encodeSkillContentForStorage(content, { objects });
+    const stored = await encodeSkillContentForStorage(content);
 
     expect(stored["key"]).toBe(content.key);
     expect(stored["name"]).toBe(content.name);
     expect(stored["description"]).toBe(content.description);
     expect(stored["roles"]).toEqual(content.roles);
     expect(stored["instructions"]).toBe(content.instructions);
-    expect(isBlobRef(stored["files"])).toBe(true);
-    expect(isBlobRef(stored["sourceSkill"])).toBe(true);
 
     // Simulate PostgreSQL jsonb key reordering on read-back.
     const reordered = Object.fromEntries(Object.entries(stored).reverse());
-    const decoded = await decodeSkillContentFromStorage(reordered, { objects });
+    const decoded = await decodeSkillContentFromStorage(reordered);
     expect(decoded).toEqual(content);
     expect(hashSkillContent(decoded)).toBe(originalDigest);
   });

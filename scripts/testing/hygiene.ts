@@ -247,7 +247,6 @@ function checkSingleAppFile(
   browserIntervals: Set<string>,
 ) {
   const { file, source, clean } = e;
-  violations.push(...ast.findBlobStoreInTransactionViolations(file, source, syntax));
   runSolidStartAstRules(file, source, syntax, violations);
   violations.push(...ast.findMissingStaleCacheKeyViolations(file, source, syntax));
   violations.push(...ast.findUnboundedFormDataViolations(file, source));

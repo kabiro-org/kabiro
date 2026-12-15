@@ -173,21 +173,6 @@ const specs: readonly Spec[] = [
     [Array.from({ length: 4 }, () => `jobs.lane(5000, [], true);`).join("\n")],
   ],
   [
-    "blob store inside DB transaction",
-    h.findBlobStoreInTransactionViolations,
-    "apps/kabiro/src/demo/store.ts",
-    [
-      [
-        `await sql.begin(async (tx) => { const ref = await storeTextBlob("notes", body); return ref; });`,
-        1,
-      ],
-      [`await database.client.begin(async (tx) => { await storeJsonBlob("a", x); });`, 1],
-    ],
-    [
-      `const ref = await storeTextBlob("notes", body);\nawait database.client.begin(async (tx) => { return ref; });`,
-    ],
-  ],
-  [
     "duplicate bounded command guard",
     h.findDuplicateBoundedCommandViolations,
     "apps/kabiro/src/demo/service.ts",

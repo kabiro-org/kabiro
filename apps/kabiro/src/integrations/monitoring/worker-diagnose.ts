@@ -22,7 +22,6 @@ import { installationPlanningConnection } from "../../agents/models/resolver";
 import type { clarifyProjectInput, InputClarification } from "../../agents/orchestrator/api";
 import type { createSkillController } from "../../agents/skills/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
-import { readTextBlob } from "../../platform/storage/objects";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "../mcp/api";
@@ -377,7 +376,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           ...authority,
           database,
           title: incident.title,
-          context: await readTextBlob(incident.context),
+          context: incident.context,
           modelId: admitted.modelId,
           connection,
           code: deps.code,

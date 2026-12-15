@@ -1,7 +1,7 @@
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, runtimeAttempt, ticketConversation } from "#db/schema";
-import { type PrivateObjects, readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
+import type { PrivateObjects } from "../../platform/storage/objects";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
@@ -134,24 +134,18 @@ export async function listOpenCodeSessionMessages(
 export function createSessionArchives(
   database: Database,
   client: (attemptID: string) => Client,
-  objects?: PrivateObjects,
+  _objects?: PrivateObjects,
 ) {
   let saving: Promise<void> | undefined;
-  const blobOptions = objects ? { objects } : undefined;
-
   async function retainMessages(
     target: CurrentTranscript,
     messages: readonly AgentProjectedMessage[],
   ) {
     const compact = messages.slice(-MAX_RETAINED_MESSAGES);
-    const stored =
-      compact.length === 0
-        ? []
-        : await storeJsonBlob("conversation-transcripts", compact, blobOptions);
     const payload = JSON.stringify({
       sessionID: target.sessionID,
       runtimeAttemptID: target.runtimeAttemptID,
-      messages: stored,
+      messages: compact,
       ...(compact.length === 0 ? { empty: true } : {}),
     });
     await database.db
@@ -191,8 +185,7 @@ export function createSessionArchives(
       return undefined;
     }
     if (rec["empty"] === true) return { messages: [], messagesAvailable: true };
-    const decoded = await readJsonBlob<unknown>(rec["messages"], blobOptions);
-    return { messages: parseRetainedMessages(decoded), messagesAvailable: true };
+    return { messages: parseRetainedMessages(rec["messages"]), messagesAvailable: true };
   }
 
   return {
@@ -211,15 +204,13 @@ export function createSessionArchives(
           (i) => i.id === target && i.kind === "coding" && i.archivedSession !== undefined,
         );
         if (!ctx) return undefined;
-        const transcript = await readJsonBlob<unknown>(ctx.transcript, blobOptions);
+        const transcript = ctx.transcript;
         const messages = parseRetainedMessages(transcript);
         if (messages.length > 0 || asRecord(transcript)?.["messagesAvailable"] === true) {
           return { messages, messagesAvailable: true };
         }
         if (!ctx.changeId || !ctx.nativeSessionId) return undefined;
-        const archived = parseArchivedSessionFields(
-          await readJsonBlob<unknown>(ctx.archivedSession, blobOptions),
-        );
+        const archived = parseArchivedSessionFields(ctx.archivedSession);
         if (!archived.activeTurnID || !archived.runtimeAttemptID) return undefined;
         return readTurnTranscript({
           changeID: ctx.changeId,

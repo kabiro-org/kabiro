@@ -25,13 +25,7 @@ import {
 import { attachmentIDs, attachmentLimits, attachmentSummary } from "#domain/conversation";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import {
-  type BlobRef,
-  type PrivateObjects,
-  readJsonBlob,
-  readTextBlob,
-  storeJsonBlob,
-} from "../../platform/storage/objects";
+import type { PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import type { ConvertedAttachment } from "./conversion";
 
@@ -170,20 +164,18 @@ async function recordTurnContextIn(
   const [row] = await db
     .select({
       attachmentContexts: expression<
-        Record<string, string> | BlobRef
+        Record<string, string>
       >`COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb)`,
     })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnId))
     .for("update");
-  const current = row
-    ? await readJsonBlob<Record<string, string>>(row.attachmentContexts)
-    : undefined;
+  const current = row?.attachmentContexts as Record<string, string> | undefined;
   if (!current || Object.hasOwn(current, source)) {
     if (ignoreConflict) return;
     throw new CommandError("conflict", "Turn attachment context already recorded");
   }
-  const stored = await storeJsonBlob("turn-attachments", { ...current, [source]: content });
+  const stored = { ...current, [source]: content };
   await db
     .update(agentTurn)
     .set({
@@ -208,15 +200,14 @@ async function readTurnContextsIn(
 ): Promise<Record<string, string>> {
   const [row] = await db
     .select({
-      attachmentContexts: expression<
-        Record<string, string> | BlobRef | null
-      >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
+      attachmentContexts: expression<Record<
+        string,
+        string
+      > | null>`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
     })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnIdExpr));
-  return row?.attachmentContexts
-    ? readJsonBlob<Record<string, string>>(row.attachmentContexts)
-    : {};
+  return row?.attachmentContexts ?? {};
 }
 
 async function inheritedChangeSourcesIn(
@@ -409,7 +400,7 @@ export async function freezeAttachmentContextIn(
       mediaType: asset.mediaType,
       sha256: asset.sha256,
       pages: Math.max(0, asset.objects.length - 1),
-      textCharacters: asset.textCharacters ?? (await readTextBlob(asset.text)).length,
+      textCharacters: asset.textCharacters ?? asset.text.length,
     });
     await insertTurnRefIn(db, id, record.id, sharedInput && currentIDs.includes(id));
   }

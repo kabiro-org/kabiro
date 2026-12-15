@@ -18,7 +18,6 @@ import type {
 } from "#domain/conversation";
 import { mentionedPeople } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -328,22 +327,14 @@ export async function prepareContextArchive(archive: {
   session?: unknown;
   transcript?: unknown;
 }): Promise<{ session: unknown; transcript: unknown }> {
-  const store = (prefix: string, value: unknown) =>
-    value === null || value === undefined ? value : storeJsonBlob(prefix, value);
-  const [session, transcript] = await Promise.all([
-    store("conversation-sessions", archive.session),
-    store("conversation-transcripts", archive.transcript),
-  ]);
-  return { session, transcript };
+  return { session: archive.session, transcript: archive.transcript };
 }
 
 export async function readArchivedSession(
   stored: unknown,
 ): Promise<Record<string, unknown> | null> {
-  if (stored === null || stored === undefined) return null;
-  const decoded = await readJsonBlob<unknown>(stored);
-  return decoded && typeof decoded === "object" && !Array.isArray(decoded)
-    ? (decoded as Record<string, unknown>)
+  return stored && typeof stored === "object" && !Array.isArray(stored)
+    ? (stored as Record<string, unknown>)
     : null;
 }
 
@@ -448,7 +439,7 @@ export async function contextTranscriptIn(
     contextID ? context.id === contextID : context.original,
   );
   if (!archive) return undefined;
-  return { transcript: (await readJsonBlob(archive.transcript)) as Record<string, unknown> };
+  return { transcript: archive.transcript as Record<string, unknown> };
 }
 
 type ContextCommand = {

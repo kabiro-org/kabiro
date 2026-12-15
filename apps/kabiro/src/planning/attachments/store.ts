@@ -17,7 +17,6 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, installationSetting } from "#db/schema";
 import { attachmentIDs, attachmentInput } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import type { ConvertedAttachment } from "./conversion";
@@ -235,10 +234,10 @@ async function uploadAttachmentData(
     });
     const reserved =
       manifest.reduce((sum, i) => sum + i.bytes, 0) + Buffer.byteLength(converted.text);
-    const storedText = await storeTextBlob("attachment-text", converted.text);
+    const storedText = converted.text;
     if (
       row.objects.length > 0 &&
-      ((await readTextBlob(row.text)) !== converted.text ||
+      (row.text !== converted.text ||
         row.objects.length !== manifest.length ||
         !row.objects.every(
           (p, i) =>
@@ -367,10 +366,8 @@ async function readAttachmentContentForModel(
   if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
   if (asset.textCharacters !== null && offset > asset.textCharacters)
     z.number().int().nonnegative().max(asset.textCharacters).parse(offset);
-  const [text, image] = await Promise.all([
-    readTextBlob(asset.text),
-    preview ? readVerifiedAttachmentBytes(objects, preview) : Promise.resolve(undefined),
-  ]);
+  const text = asset.text;
+  const image = preview ? await readVerifiedAttachmentBytes(objects, preview) : undefined;
   z.number().int().nonnegative().max(text.length).parse(offset);
   if (offset > 0 && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
     throw new CommandError(

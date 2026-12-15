@@ -7,7 +7,6 @@ import {
   attachmentToolCallInput,
   attachmentToolCatalogue,
 } from "#domain/conversation";
-import { type BlobRef, readJsonBlob, readTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createAttachmentStore, readableAttachmentIn } from "./store";
 import {
@@ -80,15 +79,16 @@ export function createAttachmentTools(
           textContent: string;
           textCharacters: number | null;
         }> = [];
-        let rawContexts: Record<string, string> | BlobRef | null = null;
+        let rawContexts: Record<string, string> | null = null;
         const valid = await turns.validateExecution(turnID, token, async (sql) => {
           const db = drizzleTransaction(sql);
           const [turnRow] = await db
             .select({
               input: agentTurn.input,
-              attachmentContexts: query<
-                Record<string, string> | BlobRef | null
-              >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
+              attachmentContexts: query<Record<
+                string,
+                string
+              > | null>`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
             })
             .from(agentTurn)
             .where(eq(agentTurn.id, turnID));
@@ -122,18 +122,11 @@ export function createAttachmentTools(
         });
         if (!valid)
           throw new CommandError("forbidden", "Attachment access no longer owns this task.");
-        const [files, contexts] = await Promise.all([
-          Promise.all(
-            rows.slice(0, 40).map(async ({ textContent, textCharacters, ...file }) => ({
-              ...file,
-              textCharacters:
-                textCharacters !== null ? textCharacters : (await readTextBlob(textContent)).length,
-            })),
-          ),
-          rawContexts
-            ? readJsonBlob<Record<string, string>>(rawContexts)
-            : Promise.resolve({} as Record<string, string>),
-        ]);
+        const files = rows.slice(0, 40).map(({ textContent, textCharacters, ...file }) => ({
+          ...file,
+          textCharacters: textCharacters !== null ? textCharacters : textContent.length,
+        }));
+        const contexts = (rawContexts as Record<string, string> | null) ?? {};
         const context = formatAttachmentContext(contexts);
         const offset = call.arguments.contextOffset;
         if (offset > context.length)

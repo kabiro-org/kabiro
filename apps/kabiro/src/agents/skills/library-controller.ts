@@ -38,13 +38,6 @@ import {
   saveLibraryCoverIn,
 } from "../../integrations/library-covers/api";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
-import {
-  type BlobRef,
-  isBlobRef,
-  type PrivateObjects,
-  readJsonBlob,
-  storeJsonBlob,
-} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { repositorySkillImportInput, skillImportInput } from "./commands";
 import { starterSkills } from "./starters";
@@ -66,48 +59,23 @@ export const hashSkillContent = (content: SkillContent) =>
 
 export async function encodeSkillContentForStorage(
   content: SkillContent,
-  options?: { minBytes?: number; objects?: PrivateObjects },
 ): Promise<Record<string, unknown>> {
-  const stored: Record<string, unknown> = { ...content };
-  if (content.files?.length)
-    stored["files"] = await storeJsonBlob("skill-files", content.files, options);
-  if (content.sourceSkill !== undefined)
-    stored["sourceSkill"] = await storeJsonBlob("skill-source", content.sourceSkill, options);
-  return stored;
+  return { ...content };
 }
 
-export async function decodeSkillContentFromStorage(
-  raw: unknown,
-  options?: { objects?: PrivateObjects },
-): Promise<SkillContent> {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
-    return skillContentInput.parse(raw);
-  const record = raw as Record<string, unknown>;
-  const hasFiles = isBlobRef(record["files"]);
-  const hasSource = isBlobRef(record["sourceSkill"]);
-  if (!hasFiles && !hasSource) return skillContentInput.parse(raw);
-  const [files, sourceSkill] = await Promise.all([
-    hasFiles
-      ? readJsonBlob<SkillContent["files"]>(record["files"] as BlobRef, options)
-      : record["files"],
-    hasSource
-      ? readJsonBlob<SkillContent["sourceSkill"]>(record["sourceSkill"] as BlobRef, options)
-      : record["sourceSkill"],
-  ]);
-  return skillContentInput.parse({
-    ...record,
-    ...(files !== undefined ? { files } : {}),
-    ...(sourceSkill !== undefined ? { sourceSkill } : {}),
-  });
+export async function decodeSkillContentFromStorage(raw: unknown): Promise<SkillContent> {
+  return skillContentInput.parse(raw);
 }
 
-export async function parseSkillRevisionRow(
-  row: { id: string | null; revision: number; content: unknown; digest: string | null },
-  options?: { objects?: PrivateObjects },
-): Promise<SkillRevision> {
+export async function parseSkillRevisionRow(row: {
+  id: string | null;
+  revision: number;
+  content: unknown;
+  digest: string | null;
+}): Promise<SkillRevision> {
   return skillRevisionInput.parse({
     ...row,
-    content: await decodeSkillContentFromStorage(row.content, options),
+    content: await decodeSkillContentFromStorage(row.content),
   });
 }
 

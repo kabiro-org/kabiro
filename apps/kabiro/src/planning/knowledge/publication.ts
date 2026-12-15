@@ -15,7 +15,6 @@ import {
 } from "../../agents/models/api";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { WikiGenerationError } from "./generation-support";
 import {
   type KnowledgeDatabase,
@@ -158,23 +157,10 @@ const selectRawSnapshotsIn = (
       current_revision_id AS "revisionId", parent_id AS "parentId", state, citations
     FROM kabiro.knowledge_page WHERE project_id=${projectID} ORDER BY sort_order ASC, id ASC`);
 
-const decodeSnapshots = (
-  rows: readonly WikiPublicationSnapshot[],
-  cache = new Map<string, string>(),
-) =>
-  Promise.all(
-    rows.map(async (r) => {
-      const body = cache.get(r.generatedBody) ?? (await readTextBlob(r.generatedBody));
-      cache.set(r.generatedBody, body);
-      return { ...r, generatedBody: body };
-    }),
-  );
-
 export const wikiPublicationSnapshotsIn = async (
   db: Pick<ReturnType<typeof createDatabase>["db"], "execute">,
   projectID: string,
-  decodedBodies?: Map<string, string>,
-) => decodeSnapshots(await selectRawSnapshotsIn(db, projectID), decodedBodies);
+) => selectRawSnapshotsIn(db, projectID);
 
 export function prepareWikiPublication(
   pages: readonly WikiPublicationSnapshot[],
@@ -192,11 +178,7 @@ export function prepareWikiPublication(
   };
 }
 
-async function preparePageBlobs(
-  database: ReturnType<typeof createDatabase>,
-  input: PublishInput,
-  decodedBodies: Map<string, string>,
-) {
+async function preparePageBlobs(database: ReturnType<typeof createDatabase>, input: PublishInput) {
   const ids = [
     ...new Set(input.output.pages.map((p) => p.id).filter((id): id is string => Boolean(id))),
   ];
@@ -226,10 +208,7 @@ async function preparePageBlobs(
         const prev = byId.get(page.id);
         if (!prev) return;
         expected = { expectedVersion: prev.version, expectedRevisionId: prev.revisionId };
-        const cachedGen =
-          decodedBodies.get(prev.generatedBody) ?? (await readTextBlob(prev.generatedBody));
-        decodedBodies.set(prev.generatedBody, cachedGen);
-        const merged = mergeGeneratedDocument(cachedGen, prev.body, page.body);
+        const merged = mergeGeneratedDocument(prev.generatedBody, prev.body, page.body);
         if (merged.conflict) return void prepared.set(key, { conflict: true, ...expected });
         const snap = snapById.get(page.id);
         if (snap && snap.title === page.title && snap.body === merged.body)
@@ -237,8 +216,7 @@ async function preparePageBlobs(
         [mergedBody, generatedBody] = [merged.body, merged.generatedBody];
       }
       const revisionID = crypto.randomUUID();
-      const storedGeneratedBody = await storeTextBlob("wiki-generated", generatedBody);
-      decodedBodies.set(storedGeneratedBody, generatedBody);
+      const storedGeneratedBody = generatedBody;
       prepared.set(key, {
         conflict: false,
         unchanged: false,
@@ -337,8 +315,7 @@ export async function publishWikiPackage(
   database: ReturnType<typeof createDatabase>,
   input: PublishInput,
 ) {
-  const decodedBodies = input.decodedBodies ?? new Map<string, string>();
-  const prepared = await preparePageBlobs(database, input, decodedBodies);
+  const prepared = await preparePageBlobs(database, input);
   const rawSnapshots = await database.client.begin(async (tx) => {
     await projectAuthorityIn(tx, input.userID, input.projectID);
     const db = drizzleTransaction(tx);
@@ -411,5 +388,5 @@ export async function publishWikiPackage(
     );
     return selectRawSnapshotsIn(db, input.projectID);
   });
-  return rawSnapshots ? decodeSnapshots(rawSnapshots, decodedBodies) : false;
+  return rawSnapshots ?? false;
 }

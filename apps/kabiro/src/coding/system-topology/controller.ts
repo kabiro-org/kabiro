@@ -16,7 +16,6 @@ import type {
 import type { createForgejoClient } from "#forge/forge";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import { projectAccessIn } from "../../platform/access/authority";
-import { readTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import type { RuntimeHub } from "../runtime/api";
@@ -24,7 +23,6 @@ import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 const REPO_SCAN_CONCURRENCY = 8;
 const REPO_SCAN_CACHE_MAX = 64;
-const INCIDENT_HYDRATION_CONCURRENCY = 8;
 
 const repositoryNameFromURL = (rawUrl: string): string | null =>
   /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim())?.[1] ?? null;
@@ -241,22 +239,7 @@ export function createSystemTopologyController(dependencies: {
             .orderBy(desc(monitoringIncident.lastSeenAt))
             .limit(60)
             .then(async (rows) => {
-              const hydrated: Array<{
-                id: string;
-                title: string;
-                status: (typeof rows)[number]["status"];
-                context: string;
-                ticketId: string | null;
-                createdAt: string;
-              }> = new Array(rows.length);
-              await runBounded(rows, INCIDENT_HYDRATION_CONCURRENCY, async (row, index) => {
-                hydrated[index] = {
-                  ...row,
-                  context: await readTextBlob(row.context),
-                  createdAt: row.createdAt.toISOString(),
-                };
-              });
-              return hydrated;
+              return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
             }),
           database.db
             .select({

@@ -34,7 +34,6 @@ import { requireDeliveredPrerequisites } from "../../coding/change/api";
 import { attachmentContextIn, freezeFeedbackAttachmentsIn } from "../../planning/attachments/api";
 import { searchExpression } from "../../planning/knowledge/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { escapeInlineTextBlob, readTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
@@ -539,7 +538,7 @@ export function createChangeAdmission(
         codingSessionId: ctx.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
         codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
         meta: query`${agentTurn.meta} || jsonb_build_object(
-          'codingPromptText', ${escapeInlineTextBlob(promptText)}::text,
+          'codingPromptText', ${promptText}::text,
           'codingBootstrap', ${input.kind === "change-start" || !ctx.nativeConfirmed}::boolean,
           'codingSessionTitle', ${ctx.title}::text,
           'codingSkillAttachments', ${JSON.stringify(skillAttachments)}::jsonb,
@@ -595,11 +594,11 @@ export function createChangeAdmission(
         throw new Error("Change Agent dispatch intent not found");
       }
       const authority = row.authority as AgentTurnAuthority;
-      const [promptText, attachmentContext, admittedSkills] = await Promise.all([
-        readTextBlob(row.text),
+      const [attachmentContext, admittedSkills] = await Promise.all([
         database.client.begin((sql) => attachmentContextIn(sql, turnID)),
         skills.load(authority.skillRevisionIds),
       ]);
+      const promptText = row.text;
       return {
         turnID: row.turnID,
         changeID: row.changeID,
@@ -838,9 +837,7 @@ export function createReviewAdmission(
             (row.technicalDesign
               ? `\n\nApproved technical design. Check the implementation and evidence against these commitments as well:\n${row.technicalDesign}`
               : "");
-          const storedPromptText = escapeInlineTextBlob(
-            `${policy}\n\n${buildBrowserInstructions(record.id)}`,
-          );
+          const storedPromptText = `${policy}\n\n${buildBrowserInstructions(record.id)}`;
           await txDb
             .update(agentTurn)
             .set({

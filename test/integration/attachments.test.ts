@@ -18,9 +18,7 @@ import {
 } from "../../apps/kabiro/src/planning/attachments/store";
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
-import { collectReferencedBlobKeys } from "../../apps/kabiro/src/platform/storage/blob-gc";
 import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
-import * as obj from "../../apps/kabiro/src/platform/storage/objects";
 import { ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
@@ -28,7 +26,7 @@ import * as h from "../fixtures/integration-helpers";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";
 
-const { uid, sha, withEnv, withOwnedResource, withMockHttpServer } = h;
+const { uid, sha, withEnv, withOwnedResource } = h;
 const { seedMember, seedUser, seedVerification, createMemoryAttachmentObjects: memObjs } = h;
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -42,7 +40,6 @@ const enc = (t: string) => new TextEncoder().encode(t);
 const J = JSON.stringify;
 const emptyExt = async () => ({ text: "", previews: [] });
 const decodeText = async (d: Uint8Array) => ({ text: new TextDecoder().decode(d), previews: [] });
-const parseRef = (s: string) => JSON.parse(s.slice("s3blob:v1:".length)) as obj.BlobRef;
 const rejects = (p: Promise<unknown>, status: number) =>
   expect(p).rejects.toMatchObject({ status });
 const readTxt = async (s: Store, u: string, id: string) => (await s.read(u, id)).text();
@@ -450,13 +447,6 @@ rTest("startup refuses empty replacement store and verifies explicit transfer", 
   await expectMissing();
   repl.blobs.set(videoKey, data);
 
-  const longTxt = "Large extracted attachment text offloaded to S3.\n".repeat(40);
-  const blobText = await obj.storeTextBlob("attachment-text", longTxt, { objects: orig });
-  const blobRef = parseRef(blobText);
-  await x.sql`UPDATE kabiro.attachment SET text_content = ${blobText} WHERE id = ${id}`;
-  await expectMissing();
-  repl.blobs.set(blobRef.key, must(orig.blobs.get(blobRef.key), "Missing original offloaded blob"));
-
   await requireObjectStorage(f.database, repl);
   const count = repl.blobs.size;
   await requireObjectStorage(f.database, repl);
@@ -486,44 +476,6 @@ rTest("recording claims content before writes and rejects different staged retry
   } finally {
     release.resolve();
     await first?.catch(() => {});
-  }
-});
-
-rTest("collectReferencedBlobKeys finds JSONB, envelope, text & nested blob refs", async (f, x) => {
-  const objects = memoryPrivateObjects();
-  try {
-    const big = { padding: "x".repeat(800) };
-    const jRef = async (p: string, v: unknown) => {
-      const r = await obj.storeJsonBlob(p, v, { objects });
-      if (!obj.isBlobRef(r)) throw new Error(`Expected BlobRef for ${p}`);
-      return r;
-    };
-    const [ev, kase, rev, sess, tx, meta] = await Promise.all([
-      jRef("review-evidence", [big]),
-      jRef("learning-cases", big),
-      jRef("learning-review-inputs", [big]),
-      jRef("conversation-sessions", big),
-      jRef("conversation-transcripts", big),
-      jRef("turn-attachments", big),
-    ]);
-    const [pageGen, attText] = await Promise.all([
-      obj.storeTextBlob("wiki-generated", "Generated wiki content.\n".repeat(40), { objects }),
-      obj.storeTextBlob("attachment-text", "Attachment body.\n".repeat(40), { objects }),
-    ]);
-    await x.sql`UPDATE kabiro.candidate_review SET evidence = ${J(ev)}::jsonb WHERE id = ${f.reviewID}`;
-    await x.sql`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by) VALUES(${uid()},${f.projectID},'gc-test','GC Test','inline',${pageGen},${sha("a")},${f.userID})`;
-    await x.sql`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,sha256,byte_length,reserved_bytes,state,text_content) VALUES(${uid()},${f.projectID},${f.userID},'gc.txt','text/plain',${"a".repeat(64)},10,10,'ready',${attText})`;
-    await x.sql`INSERT INTO kabiro.learning_case(id,project_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected) VALUES(${`case:${uid()}`},${f.projectID},${f.userID},false,'coding','failed',now(),${J({ targets: [], data: kase })}::jsonb,true)`;
-    await x.sql`INSERT INTO kabiro.learning_review(id,project_id,developer_only,reviewer_id,rubric,model_id,state,input,owner_token,owner_expires_at) VALUES(${uid()},${f.projectID},false,${f.userID},'r','m','completed',${J([{ id: "c1", activity: "coding", $cases: rev }])}::jsonb,${uid()},now())`;
-    await x.sql`UPDATE kabiro.ticket_conversation SET contexts = ${J([{ id: uid(), archivedSession: sess, transcript: tx }])}::jsonb WHERE ticket_id = ${f.ticketID}`;
-    await x.sql`UPDATE kabiro.agent_turn SET meta = meta || jsonb_build_object('attachmentContexts', ${J(meta)}::jsonb) WHERE id = ${f.initial.id}`;
-
-    const referenced = await collectReferencedBlobKeys(f.database);
-    const all = [ev, kase, rev, sess, tx, meta, parseRef(pageGen), parseRef(attText)];
-    for (const r of all) expect(referenced.has(r.key)).toBe(true);
-  } finally {
-    await x.sql`DELETE FROM kabiro.attachment WHERE project_id = ${f.projectID}`;
-    await x.sql`DELETE FROM kabiro.knowledge_page WHERE project_id = ${f.projectID}`;
   }
 });
 
@@ -593,106 +545,3 @@ test.each(["agent", "integration"] as const)(
     }),
   30_000,
 );
-
-test("storeTextBlob and storeJsonBlob round-trip gzipped unique-key blobs against S3", async () => {
-  const bucket = "kabiro-blob-test";
-  const objects = new Map<string, { data: Uint8Array; contentType: string }>();
-  const requests: Array<{ method: string; key: string }> = [];
-  const s3 = async (req: Request) => {
-    const { pathname } = new URL(req.url);
-    if (!pathname.startsWith(`/${bucket}/`)) return new Response("Not Found", { status: 404 });
-    const key = decodeURIComponent(pathname.slice(bucket.length + 2));
-    requests.push({ method: req.method, key });
-    if (req.method === "GET") {
-      const e = objects.get(key);
-      if (!e) return new Response("Not Found", { status: 404 });
-      const hdrs = { "content-type": e.contentType, "content-length": String(e.data.byteLength) };
-      return new Response(new Uint8Array(e.data).buffer, { status: 200, headers: hdrs });
-    }
-    if (req.method === "PUT") {
-      if (req.headers.get("if-none-match") === "*" && objects.has(key))
-        return new Response("Precondition Failed", { status: 412 });
-      const contentType = req.headers.get("content-type") ?? "application/octet-stream";
-      objects.set(key, { data: new Uint8Array(await req.arrayBuffer()), contentType });
-      return new Response(null, { status: 200 });
-    }
-    if (req.method === "DELETE") {
-      objects.delete(key);
-      return new Response(null, { status: 204 });
-    }
-    return new Response("Method Not Allowed", { status: 405 });
-  };
-  const s3Env = (url: string) => ({
-    KABIRO_OBJECT_S3_ENDPOINT: url,
-    KABIRO_OBJECT_S3_BUCKET: bucket,
-    KABIRO_OBJECT_S3_REGION: "garage",
-    KABIRO_OBJECT_S3_ACCESS_KEY_ID: "GKtestaccesskey00000000000000000000",
-    KABIRO_OBJECT_S3_SECRET_ACCESS_KEY: "0".repeat(64),
-  });
-  await withMockHttpServer(s3, ({ url }) =>
-    withEnv(s3Env(url), async () => {
-      expect(obj.objectStorageConfigured()).toBe(true);
-      const keyRe = (p: string) =>
-        new RegExp(`^kabiro-blobs/v1/${p}/[0-9a-f-]{36}-[a-f0-9]{16}\\.gz$`);
-      const txt = "Retained S3 text blob content for real HTTP presigned round-trip.\n".repeat(40);
-      const [s1, s2] = [
-        await obj.storeTextBlob("integration-text", txt),
-        await obj.storeTextBlob("integration-text", txt),
-      ];
-      const tRef = parseRef(s1);
-      expect(
-        s1.startsWith("s3blob:v1:") && obj.isBlobRef(tRef) && parseRef(s2).key !== tRef.key,
-      ).toBe(true);
-      expect(tRef.key).toMatch(keyRe("integration-text"));
-      expect(requests.filter((r) => r.key === tRef.key)).toEqual([
-        { method: "PUT", key: tRef.key },
-      ]);
-      expect(objects.get(tRef.key)?.contentType).toBe("application/gzip");
-      expect([await obj.readTextBlob(s1), await obj.readTextBlob(s2)]).toEqual([txt, txt]);
-
-      const litSmall = 's3blob:v1:{"$blob":"s3","key":"kabiro-blobs/v1/forged"}';
-      const storedSmall = await obj.storeTextBlob("integration-text", litSmall);
-      expect(storedSmall).toBe(`s3esc:v1:${litSmall}`);
-      expect(await obj.readTextBlob(storedSmall)).toBe(litSmall);
-
-      const litLarge = `s3blob:v1:${"literal-user-text-".repeat(40)}`;
-      const storedLarge = await obj.storeTextBlob("integration-text", litLarge);
-      expect(storedLarge.startsWith("s3blob:v1:")).toBe(true);
-      expect(await obj.readTextBlob(storedLarge)).toBe(litLarge);
-
-      const schema = { type: "object", properties: { id: { type: "string" } }, required: ["id"] };
-      const toolSpec = (_: unknown, i: number) => ({
-        name: `mcp_tool_${i}`,
-        description: "MCP tool schema verified over presigned HTTP S3.",
-        inputSchema: schema,
-        digest: "a".repeat(64),
-        readOnlyHint: true,
-      });
-      const jsonPayload = { tools: Array.from({ length: 15 }, toolSpec) };
-      const asRef = (v: unknown) => {
-        if (!obj.isBlobRef(v)) throw new Error("Expected BlobRef");
-        return v;
-      };
-      const j1 = asRef(await obj.storeJsonBlob("integration-json", jsonPayload));
-      const j2 = asRef(await obj.storeJsonBlob("integration-json", jsonPayload));
-      expect(j1.key).toMatch(keyRe("integration-json"));
-      expect(objects.get(j1.key)?.contentType).toBe("application/gzip");
-      expect([j2.key !== j1.key, objects.size]).toEqual([true, 5]);
-      expect(await obj.readJsonBlob<typeof jsonPayload>(j1)).toEqual(jsonPayload);
-
-      const tamper = (key: string) => {
-        const e = must(objects.get(key), "Missing stored JSON object");
-        const data = e.data.slice();
-        data[0] = (data[0] ?? 0) ^ 0xff;
-        objects.set(key, { ...e, data });
-      };
-      for (const [ref, opts] of [
-        [j2, undefined],
-        [j1, { cache: obj.createBlobLruCache() }],
-      ] as const) {
-        tamper(ref.key);
-        await expect(obj.readJsonBlob(ref, opts)).rejects.toThrow("integrity verification");
-      }
-    }),
-  );
-});

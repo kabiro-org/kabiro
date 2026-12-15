@@ -10,11 +10,6 @@ import {
   candidateReviewToolCatalogue,
   reviewNeedsBrowser,
 } from "#domain/review";
-import {
-  objectStorageConfigured,
-  readJsonBlob,
-  storeJsonBlob,
-} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore } from "../turn-authority/api";
 import {
@@ -299,7 +294,6 @@ export function createCandidateReviewController(
     decodedEvidence: ReviewRowArray,
     result: CandidateReviewResult,
     uiRequired: boolean,
-    storedEvidence: ReviewRowArray | undefined,
   ) {
     const db = drizzleTransaction(sql);
     if (current.result) {
@@ -320,7 +314,7 @@ export function createCandidateReviewController(
     validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
     const [saved] = await db
       .update(candidateReview)
-      .set({ result, ...(storedEvidence !== undefined ? { evidence: storedEvidence } : {}) })
+      .set({ result })
       .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
       .returning({ changeId: candidateReview.changeId });
     if (saved) await notifyChangeById(db, saved.changeId);
@@ -346,36 +340,13 @@ export function createCandidateReviewController(
       ? (await sourceReader.revisionFiles(scope, inventory, "previous")).files
       : inventory.base;
     const uiRequired = computeReviewUiRequired(scope, before, inventory.candidate);
-    let expectedRaw = scope.evidence;
-    let expectedSerialized = JSON.stringify(expectedRaw);
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const decoded = expectedRaw == null ? [] : await readJsonBlob<unknown>(expectedRaw);
-      const decodedEvidence = Array.isArray(decoded) ? (decoded as ReviewRowArray) : [];
-      if (!scope.result) validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
-      const storedEvidence =
-        !scope.result && objectStorageConfigured() && Array.isArray(expectedRaw)
-          ? ((await storeJsonBlob("review-evidence", decodedEvidence)) as unknown as ReviewRowArray)
-          : undefined;
-      const outcome = await authorized(turnID, ownerToken, async (sql, current) => {
-        const currentSerialized = JSON.stringify(current.evidence);
-        if (currentSerialized !== expectedSerialized) {
-          return { retry: true as const, raw: current.evidence, serialized: currentSerialized };
-        }
-        await savePrimaryReportIn(
-          sql,
-          current,
-          decodedEvidence,
-          result,
-          uiRequired,
-          storedEvidence,
-        );
-        return { retry: false as const };
-      });
-      if (!outcome.retry) return;
-      expectedRaw = outcome.raw;
-      expectedSerialized = outcome.serialized;
-    }
-    throw new CommandError("conflict", "Review evidence changed concurrently");
+    await authorized(turnID, ownerToken, async (sql, current) => {
+      const decodedEvidence = Array.isArray(current.evidence)
+        ? (current.evidence as ReviewRowArray)
+        : [];
+      if (!current.result) validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
+      await savePrimaryReportIn(sql, current, decodedEvidence, result, uiRequired);
+    });
   }
 
   return {

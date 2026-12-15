@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { substrateKabiroURL } from "#domain/runtime";
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
 import { drainNativeOperations } from "../../coding/runtime/native-lock";
-import { sweepOrphanedBlobs } from "../storage/blob-gc";
 import { createUsageJournal } from "../usage/journal";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
@@ -134,7 +133,6 @@ export function startKabiroLifecycle(
           async () => (await app.monitoringWorker.pruneRetention?.()) ?? false,
           HOUR,
         ],
-        ["Orphaned S3 blob cleanup failed", () => sweepOrphanedBlobs(app.database), 6 * HOUR],
         [
           "Usage journal retention cleanup failed",
           () => (app.database ? createUsageJournal(app.database).prune() : Promise.resolve(false)),

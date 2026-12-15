@@ -14,7 +14,6 @@ import {
   validateTechnicalDesignCoverage,
 } from "#domain/requirement";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { isBlobRef, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { diagramRendererVersion } from "./diagrams";
 
@@ -90,9 +89,7 @@ export async function technicalPlanningOutstandingIn(
 export async function prepareTechnicalDesignRenders(
   renders: (string | null)[],
 ): Promise<(string | null)[]> {
-  const storedRenders = await storeJsonBlob("diagram-renders", renders);
-  // Keep meta->'diagramRenders' a JSON array.
-  return (isBlobRef(storedRenders) ? [storedRenders] : storedRenders) as (string | null)[];
+  return renders;
 }
 
 export async function saveTechnicalDesignIn(

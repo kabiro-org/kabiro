@@ -1,7 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, installationSetting, reviewMedia } from "#db/schema";
-import { collectReferencedBlobKeys } from "./blob-gc";
 import { createPrivateObjects, type PrivateObjects } from "./objects";
 
 export async function requireObjectStorage(
@@ -46,7 +45,6 @@ export async function requireObjectStorage(
     const retainedKeys = [
       ...attachments.flatMap((row) => row.objects.map((item) => item.key)),
       ...media.map((item) => `kabiro-review/${storageId}/${item.id}`),
-      ...(await collectReferencedBlobKeys(database)),
     ];
     try {
       for (const objectKey of retainedKeys) {

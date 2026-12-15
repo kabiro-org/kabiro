@@ -17,14 +17,6 @@ import type { createForgejoClient } from "#forge/forge";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
 import type { projectAccessIn } from "../../platform/access/authority";
-import {
-  type BlobRef,
-  isBlobRef,
-  readJsonBlob,
-  readTextBlob,
-  storeJsonBlob,
-  storeTextBlob,
-} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import { createNativeAgent } from "../models/execution-policy";
@@ -38,21 +30,11 @@ export type RunRow = typeof projectAgentRun.$inferSelect;
 type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
 
 export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
-  const [outputText, steps] = await Promise.all([
-    readTextBlob(row.outputText),
-    row.steps
-      ? readJsonBlob<ProjectAgentRunStep[]>(row.steps as BlobRef | ProjectAgentRunStep[])
-      : [],
-  ]);
-  return { ...row, outputText, steps };
+  return { ...row, steps: row.steps ?? [] };
 }
 
 export function summarizeRunRow(row: RunRow): RunRow {
-  return {
-    ...row,
-    outputText: row.outputText.startsWith("s3blob:v1:") ? "" : row.outputText,
-    steps: isBlobRef(row.steps) ? [] : (row.steps ?? []),
-  };
+  return { ...row, steps: row.steps ?? [] };
 }
 
 export type ProjectAgentsControllerDependencies = {
@@ -323,24 +305,18 @@ export async function recordAgentRun(
     createdAt?: Date;
   },
 ): Promise<RunRow | undefined> {
-  const [storedOutputText, storedSteps] = await Promise.all([
-    storeTextBlob("agent-run-output", values.outputText),
-    storeJsonBlob("agent-run-steps", values.steps) as Promise<ProjectAgentRunStep[]>,
-  ]);
   const [saved] = await db
     .insert(projectAgentRun)
     .values({
       id: crypto.randomUUID(),
       ...values,
-      outputText: storedOutputText,
-      steps: storedSteps,
       createdAt: values.createdAt ?? new Date(),
     })
     .returning();
   if (saved) {
     await notifyInvalidation(db, [{ projectId: values.projectId, scope: "agents" }]);
   }
-  return saved ? { ...saved, outputText: values.outputText, steps: values.steps } : undefined;
+  return saved;
 }
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";

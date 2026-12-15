@@ -251,11 +251,7 @@ function RuntimeWorkspace(props: {
                   </Button>
                 </Show>
                 <Show when={props.onRetry && (props.failure || retryError())}>
-                  <Button
-                    class="quiet-button"
-                    disabled={retrying()}
-                    onClick={() => void retry()}
-                  >
+                  <Button class="quiet-button" disabled={retrying()} onClick={() => void retry()}>
                     {t("common.retry")}
                   </Button>
                 </Show>

@@ -115,7 +115,6 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       generation,
       modelConnections,
     );
-    const decodedBodies = new Map<string, string>();
     const recordProgress = async (progress: unknown) => {
       try {
         await updateCurrentGeneration(
@@ -138,11 +137,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       signal.throwIfAborted();
       failureMessage =
         "Wiki source could not be read at this revision. Saved pages are retained; retry the update.";
-      const pages = await wikiPublicationSnapshotsIn(
-        database.db,
-        generation.projectID,
-        decodedBodies,
-      );
+      const pages = await wikiPublicationSnapshotsIn(database.db, generation.projectID);
       const pageContext = () => pages.map(({ generatedBody: _, ...page }) => page);
       const completedPageIDs = await completedPublications(
         database,
@@ -164,7 +159,6 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
           pages,
           output: out,
           complete,
-          decodedBodies,
         });
       failureMessage =
         "The Wiki model could not finish a supported update. Saved pages are retained; retry the update.";

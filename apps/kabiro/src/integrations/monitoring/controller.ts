@@ -17,7 +17,6 @@ import {
 } from "#domain/monitoring";
 import { slugifyAgentName } from "#domain/project-agents";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { type BlobRef, storeJsonBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 import {
   ACTIVE_INCIDENT_STATES,
@@ -72,86 +71,6 @@ async function loadAuthenticatedHookIn(db: DrizzleTx, id: string, presented: str
     throw new CommandError("not-found", "Webhook not found");
   }
   return hook;
-}
-
-async function prepareNewSignalContexts(
-  database: MonitoringDatabase,
-  hookId: string,
-  signals: readonly MonitoringSignal[],
-): Promise<Map<string, string>> {
-  const unique = new Map<string, MonitoringSignal>();
-  for (const s of signals) {
-    if (!s.ignored && !unique.has(s.fingerprint)) unique.set(s.fingerprint, s);
-  }
-  if (unique.size === 0) return new Map();
-  const existing = new Set(
-    (
-      await database.db
-        .select({ fingerprint: monitoringIncident.fingerprint })
-        .from(monitoringIncident)
-        .where(
-          and(
-            eq(monitoringIncident.hookId, hookId),
-            inArray(monitoringIncident.fingerprint, [...unique.keys()]),
-          ),
-        )
-    ).map((r) => r.fingerprint),
-  );
-  const toStore = [...unique.values()].filter((s) => !existing.has(s.fingerprint));
-  if (toStore.length === 0) return new Map();
-  return new Map(
-    await Promise.all(
-      toStore.map(
-        async (s) => [s.fingerprint, await storeTextBlob("monitoring-context", s.context)] as const,
-      ),
-    ),
-  );
-}
-
-async function prepareNewProductionTraces(
-  database: MonitoringDatabase,
-  projectId: string,
-  agentTraces: readonly OtelAgentTrace[],
-): Promise<Map<string, { outputText: string; steps: OtelAgentTrace["steps"] }>> {
-  const unique = new Map<string, OtelAgentTrace>();
-  for (const trace of agentTraces) {
-    if (!unique.has(trace.traceId)) unique.set(trace.traceId, trace);
-  }
-  if (unique.size === 0) return new Map();
-  const existing = new Set(
-    (
-      await database.db
-        .select({ traceId: projectAgentRun.traceId })
-        .from(projectAgentRun)
-        .where(
-          and(
-            eq(projectAgentRun.projectId, projectId),
-            eq(projectAgentRun.source, "production"),
-            inArray(projectAgentRun.traceId, [...unique.keys()]),
-          ),
-        )
-    )
-      .map((r) => r.traceId)
-      .filter((v): v is string => Boolean(v)),
-  );
-  const toStore = [...unique.values()].filter((trace) => !existing.has(trace.traceId));
-  if (toStore.length === 0) return new Map();
-  return new Map(
-    await Promise.all(
-      toStore.map(async (trace) => {
-        const [outputText, steps] = await Promise.all([
-          storeTextBlob("agent-run-output", trace.outputText),
-          storeJsonBlob("agent-run-steps", trace.steps) as Promise<
-            BlobRef | OtelAgentTrace["steps"]
-          >,
-        ]);
-        return [
-          trace.traceId,
-          { outputText, steps: steps as unknown as OtelAgentTrace["steps"] },
-        ] as const;
-      }),
-    ),
-  );
 }
 
 async function bumpExistingIncidentsIn(
@@ -211,7 +130,6 @@ async function ingestIncidentSignals(
   hookId: string,
   payloadDigest: string,
   signals: readonly MonitoringSignal[],
-  storedContexts: ReadonlyMap<string, string>,
   throwOnQueueFull: boolean,
 ) {
   const activeSignals = signals.filter((s) => !s.ignored);
@@ -290,7 +208,7 @@ async function ingestIncidentSignals(
           meta: {
             policySnapshot,
             payloadDigest,
-            context: storedContexts.get(signal.fingerprint) ?? signal.context,
+            context: signal.context,
           },
         })),
       )
@@ -318,7 +236,6 @@ async function ingestProductionTraces(
   db: DrizzleTx,
   projectId: string,
   agentTraces: readonly OtelAgentTrace[],
-  storedTraces: ReadonlyMap<string, { outputText: string; steps: OtelAgentTrace["steps"] }>,
 ): Promise<number> {
   if (agentTraces.length === 0) return 0;
   const existingRows = await db
@@ -340,7 +257,6 @@ async function ingestProductionTraces(
     if (seen.has(trace.traceId)) continue;
     seen.add(trace.traceId);
     const agentSlug = slugifyAgentName(trace.entityName);
-    const prepared = storedTraces.get(trace.traceId);
     rows.push({
       id: crypto.randomUUID(),
       projectId,
@@ -355,13 +271,13 @@ async function ingestProductionTraces(
       entityName: trace.entityName,
       status: trace.status,
       inputText: trace.inputText,
-      outputText: prepared?.outputText ?? trace.outputText,
+      outputText: trace.outputText,
       errorMessage: trace.errorMessage,
       modelId: trace.modelId,
       durationMs: trace.durationMs,
       inputTokens: trace.inputTokens,
       outputTokens: trace.outputTokens,
-      steps: prepared?.steps ?? trace.steps,
+      steps: trace.steps,
       createdBy: null,
     });
   }
@@ -631,19 +547,10 @@ export function createMonitoringController(
       if (!rateLimiter.consume(id)) {
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
       }
-      const storedContexts = await prepareNewSignalContexts(database, id, signals);
       const result = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const hook = await loadAuthenticatedHookIn(db, id, presented);
-        const counts = await ingestIncidentSignals(
-          db,
-          hook,
-          id,
-          payloadDigest,
-          signals,
-          storedContexts,
-          true,
-        );
+        const counts = await ingestIncidentSignals(db, hook, id, payloadDigest, signals, true);
         return { projectId: hook.projectId, limited: false, ...counts };
       });
       if (result.accepted) wake(result.projectId);
@@ -668,10 +575,6 @@ export function createMonitoringController(
         };
       }
       const parsed = parseOtlpTraces(rawPayload, { capturePayloads: preview.captureOtelPayloads });
-      const [storedContexts, storedTraces] = await Promise.all([
-        prepareNewSignalContexts(database, id, parsed.signals),
-        prepareNewProductionTraces(database, preview.projectId, parsed.agentTraces),
-      ]);
       const outcome = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const hook = await loadAuthenticatedHookIn(db, id, presented);
@@ -681,15 +584,9 @@ export function createMonitoringController(
           id,
           payloadDigest,
           parsed.signals,
-          storedContexts,
           false,
         );
-        const tracesAccepted = await ingestProductionTraces(
-          db,
-          hook.projectId,
-          parsed.agentTraces,
-          storedTraces,
-        );
+        const tracesAccepted = await ingestProductionTraces(db, hook.projectId, parsed.agentTraces);
         if (
           parsed.serviceTelemetry.services.length > 0 ||
           parsed.serviceTelemetry.edges.length > 0

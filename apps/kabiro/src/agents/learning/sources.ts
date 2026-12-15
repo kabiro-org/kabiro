@@ -37,16 +37,8 @@ import {
   learningCase,
   sampleLearningCase,
 } from "#domain/learning";
-import {
-  objectStorageConfigured,
-  type PrivateObjects,
-  readJsonBlob,
-} from "../../platform/storage/objects";
-import {
-  learningEnabledIn,
-  notifyLearningInvalidation,
-  storeLearningCaseSnapshot,
-} from "./support";
+import type { PrivateObjects } from "../../platform/storage/objects";
+import { learningEnabledIn, notifyLearningInvalidation } from "./support";
 
 export type LearningSourceCursor = { at: string; id: string };
 type LearningDatabase = ReturnType<typeof createDatabase>;
@@ -432,7 +424,7 @@ async function collectTurnEvidence(
       {
         id: r.id,
         result: r.result,
-        evidence: await readJsonBlob(r.evidence),
+        evidence: r.evidence,
         commit: r.commitSha,
         base: r.baseSha,
         state: r.state,
@@ -755,7 +747,7 @@ const collectors = {
 async function processOperation(
   database: LearningDatabase,
   op: SourceOp,
-  objects?: PrivateObjects,
+  _objects?: PrivateObjects,
 ) {
   const c = createCollector();
   const sep = op.id.indexOf(":");
@@ -789,11 +781,7 @@ async function processOperation(
     snapshot.evidence = [];
     snapshot.targets = [];
   }
-  let stored: unknown = snapshot;
-  if (objects || objectStorageConfigured()) {
-    if (!(await learningEnabledIn(database.client, snapshot.projectId, false))) return false;
-    stored = await storeLearningCaseSnapshot(snapshot, objects ? { objects } : undefined);
-  }
+  const stored = snapshot;
   return database.client.begin(async (sql) => {
     if (!(await learningEnabledIn(sql, snapshot.projectId))) return false;
     const rows = await drizzleTransaction(sql)

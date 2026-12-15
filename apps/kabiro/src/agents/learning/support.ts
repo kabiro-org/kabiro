@@ -27,16 +27,8 @@ import {
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
 import { requireSetupReady } from "../../platform/setup/execution-gate";
-import {
-  type BlobRef,
-  isBlobRef,
-  type PrivateObjects,
-  readJsonBlob,
-  storeJsonBlob,
-} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { isRecord } from "../models/inference-contracts";
 import type { createLearningTargets } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
@@ -308,57 +300,14 @@ export function pendingReviewRequests(sql: Sql | TransactionSql, projectId: stri
     .limit(8);
 }
 
-type BlobOptions = { minBytes?: number; objects?: PrivateObjects };
+export const readLearningCaseSnapshot = (stored: unknown): Promise<LearningCase> =>
+  Promise.resolve(learningCase.parse(stored));
 
-const extractStoredBlobRef = (stored: unknown): BlobRef | null =>
-  isBlobRef(stored)
-    ? stored
-    : Array.isArray(stored) && isRecord(stored[0]) && isBlobRef(stored[0]["$cases"])
-      ? stored[0]["$cases"]
-      : isRecord(stored) && isBlobRef(stored["data"])
-        ? stored["data"]
-        : null;
-
-async function readStoredBlob<T extends z.ZodType>(
-  stored: unknown,
-  schema: T,
-  options?: { objects?: PrivateObjects },
-): Promise<z.output<T>> {
-  const ref = extractStoredBlobRef(stored);
-  return schema.parse(ref ? await readJsonBlob(ref, options) : stored);
+export async function storeLearningReviewInput(admittedCases: LearningCase[]) {
+  return admittedCases;
 }
 
-export async function storeLearningCaseSnapshot(snapshot: LearningCase, options?: BlobOptions) {
-  const stored = await storeJsonBlob("learning-cases", snapshot, options);
-  return isBlobRef(stored)
-    ? { targets: snapshot.targets.map(({ target }) => ({ target })), data: stored }
-    : snapshot;
-}
-
-export const readLearningCaseSnapshot = (
-  stored: unknown,
-  options?: { objects?: PrivateObjects },
-): Promise<LearningCase> => readStoredBlob(stored, learningCase, options);
-
-export async function storeLearningReviewInput(
-  admittedCases: LearningCase[],
-  options?: BlobOptions,
-) {
-  if (!admittedCases.length) return [];
-  const stored = await storeJsonBlob("learning-review-inputs", admittedCases, options);
-  return isBlobRef(stored)
-    ? admittedCases.map((item, i) => ({
-        id: item.id,
-        activity: item.activity,
-        ...(i === 0 ? { $cases: stored } : {}),
-      }))
-    : admittedCases;
-}
-
-export const readLearningReviewInput = (
-  stored: unknown,
-  options?: { objects?: PrivateObjects },
-): Promise<LearningCase[]> => {
+export const readLearningReviewInput = (stored: unknown): Promise<LearningCase[]> => {
   if (Array.isArray(stored) && stored.length === 0) return Promise.resolve([]);
-  return readStoredBlob(stored, z.array(learningCase), options);
+  return Promise.resolve(z.array(learningCase).parse(stored));
 };

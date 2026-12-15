@@ -488,28 +488,6 @@ export const findDeadGovernanceArtifactViolations = regexRule(
   ),
 );
 
-const BLOB_STORE_FNS = new Set(["storeTextBlob", "storeJsonBlob"]);
-
-export const findBlobStoreInTransactionViolations = astRule(
-  (_, s) => /store(?:Text|Json)Blob/.test(s) && /\.begin\s*\(/.test(s),
-  ({ syntax, push }) => {
-    const visit = (n: ts.Node, inTx: boolean) => {
-      if (isPropCall(n, "begin")) {
-        visit(n.expression, inTx);
-        for (const a of n.arguments) visit(a, inTx || isFn(a));
-        return;
-      }
-      if (inTx && ts.isCallExpression(n) && BLOB_STORE_FNS.has(calleeName(n)))
-        push(
-          `${calleeName(n)}() called inside a database .begin() transaction (upload blobs before opening the transaction to avoid holding PG connections/locks during S3 I/O)`,
-          n,
-        );
-      ts.forEachChild(n, (c) => visit(c, inTx));
-    };
-    visit(syntax, false);
-  },
-);
-
 export const findDuplicateBoundedCommandViolations = regexRule(
   [
     [

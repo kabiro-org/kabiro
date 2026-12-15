@@ -13,7 +13,6 @@ import {
   freezeFeedbackAttachmentsIn,
 } from "../../apps/kabiro/src/planning/attachments/store";
 import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/store-context";
-import { type BlobRef, readJsonBlob } from "../../apps/kabiro/src/platform/storage/objects";
 import { attachmentReferenceCases } from "../fixtures/attachment-files";
 import {
   makeAttachmentInput,
@@ -466,12 +465,9 @@ test("attachment context pins authored sources to the exact turn and feedback so
         { body: attachmentMarkdown(first.file) },
       ]);
     });
-    const [feedbackRow] = await sql<
-      { attachmentContexts: Record<string, string> | BlobRef }[]
-    >`SELECT meta->'attachmentContexts' AS "attachmentContexts" FROM kabiro.agent_turn WHERE id=${record.id}`;
-    const contexts = feedbackRow
-      ? await readJsonBlob<Record<string, string>>(feedbackRow.attachmentContexts)
-      : {};
+    const [feedbackRow] = await sql<{ attachmentContexts: Record<string, string> }[]>`
+      SELECT meta->'attachmentContexts' AS "attachmentContexts" FROM kabiro.agent_turn WHERE id=${record.id}`;
+    const contexts = feedbackRow?.attachmentContexts ?? {};
     expect(contexts["feedback"]).toContain(later.file.id);
     expect(contexts["feedback"]).not.toContain(first.file.id);
   });
