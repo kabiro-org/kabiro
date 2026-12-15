@@ -1,260 +1,106 @@
 import { z } from "zod";
+import type { AgentRuntimeAdapter } from "./agents-contract";
 import { IGNORED_REPO_PATH, nonEmpty, trimmed, trimmedOpt } from "./schema-primitives";
 
-const projectAgentVoiceConfigSchema = z.object({
-  mode: z.enum(["off", "composite", "realtime"]).default("off"),
-  provider: trimmedOpt(80).optional(),
-  inputProvider: trimmedOpt(80).optional(),
-  outputProvider: trimmedOpt(80).optional(),
-  model: trimmedOpt(120).optional(),
-  speaker: trimmedOpt(80).optional(),
-  language: trimmedOpt(24).optional(),
-});
+export type AgentReasoningEffort = "minimal" | "low" | "medium" | "high";
 
-type ProjectAgentVoiceConfig = z.infer<typeof projectAgentVoiceConfigSchema>;
+export const AGENT_STUDIO_MAX_KNOWLEDGE_DOCS = 20;
+export const AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES = 150_000;
 
-const projectAgentChannelKindSchema = z.enum(["web", "voice-ws", "slack", "teams", "discord"]);
-
-const projectAgentPiiRuleSchema = z.enum(["iban", "email", "phone", "secrets"]);
-
-const projectAgentMcpServerSchema = z.object({
-  id: trimmed(80),
-  name: trimmed(100),
-  url: trimmed(500).refine((v) => /^https?:\/\//i.test(v), "MCP URL must use http(s)"),
-  authEnvVar: trimmedOpt(80)
-    .refine((v) => !v || /^[A-Z][A-Z0-9_]{0,79}$/.test(v), "Auth env var must be UPPER_SNAKE_CASE")
-    .optional(),
-  enabled: z.boolean().default(true),
-});
-
-export type ProjectAgentMcpServer = z.infer<typeof projectAgentMcpServerSchema>;
-
-const projectAgentCapabilitiesSchema = z.object({
-  tools: z.array(trimmed(100)).max(40).default([]),
-  mcpServers: z.array(projectAgentMcpServerSchema).max(16).default([]),
-  voice: projectAgentVoiceConfigSchema.nullable().default(null),
-  channels: z
-    .array(z.object({ kind: projectAgentChannelKindSchema, enabled: z.boolean().default(true) }))
-    .max(12)
-    .default([]),
-  guardrails: z
-    .object({
-      pii: z.array(projectAgentPiiRuleSchema).max(10).default([]),
-      promptInjection: z.boolean().default(false),
-      customProcessors: z.array(trimmed(100)).max(20).default([]),
-    })
-    .default({ pii: [], promptInjection: false, customProcessors: [] }),
-  scorers: z.array(trimmed(100)).max(20).default([]),
-  schedules: z
-    .array(
-      z.object({
-        id: trimmed(80),
-        cron: trimmed(80),
-        prompt: trimmed(1000),
-        enabled: z.boolean().default(true),
-      }),
-    )
-    .max(12)
-    .default([]),
-  a2a: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
-});
-
-export type ProjectAgentCapabilities = z.infer<typeof projectAgentCapabilitiesSchema>;
-
-export type ProjectAgentCapabilitiesInput = z.input<typeof projectAgentCapabilitiesSchema>;
-
-export const DEFAULT_AGENT_CAPABILITIES: ProjectAgentCapabilities =
-  projectAgentCapabilitiesSchema.parse({});
-
-const VOICE_OPTIONAL_KEYS = [
-  "provider",
-  "inputProvider",
-  "outputProvider",
-  "model",
-  "speaker",
-  "language",
-] as const;
-
-const dedupBy = <T, K>(items: readonly T[], key: (item: T) => K): T[] => {
-  const seen = new Set<K>();
-  return items.filter((item) => {
-    const k = key(item);
-    return !seen.has(k) && Boolean(seen.add(k));
-  });
-};
-
-export function normalizeProjectAgentCapabilities(
-  raw: ProjectAgentCapabilitiesInput | null | undefined,
-): ProjectAgentCapabilities {
-  const parsed = projectAgentCapabilitiesSchema.safeParse(raw ?? {});
-  if (!parsed.success) return projectAgentCapabilitiesSchema.parse({});
-  const cap = parsed.data;
-  const voice: ProjectAgentVoiceConfig | null =
-    cap.voice && cap.voice.mode !== "off"
-      ? {
-          mode: cap.voice.mode,
-          ...Object.fromEntries(
-            VOICE_OPTIONAL_KEYS.flatMap((key) => (cap.voice?.[key] ? [[key, cap.voice[key]]] : [])),
-          ),
-        }
-      : null;
-
-  return {
-    tools: [...new Set(cap.tools)],
-    mcpServers: dedupBy(cap.mcpServers, (srv) => srv.id).map(
-      ({ id, name, url, authEnvVar, enabled }) => ({
-        id,
-        name,
-        url,
-        ...(authEnvVar ? { authEnvVar } : {}),
-        enabled,
-      }),
-    ),
-    voice,
-    channels: dedupBy(cap.channels, (ch) => ch.kind),
-    guardrails: {
-      pii: [...new Set(cap.guardrails.pii)],
-      promptInjection: cap.guardrails.promptInjection,
-      customProcessors: [...new Set(cap.guardrails.customProcessors)],
-    },
-    scorers: [...new Set(cap.scorers)],
-    schedules: cap.schedules,
-    a2a: { enabled: cap.a2a.enabled },
-  };
-}
-
-export function hasActiveCapabilities(
-  raw: ProjectAgentCapabilitiesInput | null | undefined,
-): boolean {
-  const cap = normalizeProjectAgentCapabilities(raw);
-  return (
-    cap.tools.length > 0 ||
-    cap.mcpServers.some((s) => s.enabled) ||
-    (cap.voice !== null && cap.voice.mode !== "off") ||
-    cap.channels.some((c) => c.enabled) ||
-    cap.guardrails.pii.length > 0 ||
-    cap.guardrails.promptInjection ||
-    cap.guardrails.customProcessors.length > 0 ||
-    cap.scorers.length > 0 ||
-    cap.schedules.length > 0 ||
-    cap.a2a.enabled
-  );
-}
-
-const capabilitiesEqual = (
-  a: ProjectAgentCapabilitiesInput | null | undefined,
-  b: ProjectAgentCapabilitiesInput | null | undefined,
-): boolean =>
-  JSON.stringify(normalizeProjectAgentCapabilities(a)) ===
-  JSON.stringify(normalizeProjectAgentCapabilities(b));
-
-export const PROJECT_AGENT_MAX_KNOWLEDGE_DOCS = 10;
-
-export const PROJECT_AGENT_MAX_KNOWLEDGE_DOC_BYTES = 150_000;
-
-const PROJECT_AGENT_MAX_SKILLS = 12;
-
-const projectAgentSkillSchema = z.object({
-  id: trimmed(80),
-  name: trimmed(100),
-  content: z.string().max(40_000),
-});
-
-export type ProjectAgentSkill = z.infer<typeof projectAgentSkillSchema>;
-
-export type ProjectAgentKnowledgeDoc = {
+export type AgentMcpServerSummary = {
   id: string;
   name: string;
-  mediaType: string;
+  url: string;
+  authEnvVar?: string | undefined;
+  enabled: boolean;
+};
+
+export type AgentVoiceSummary = {
+  enabled: boolean;
+  mode?: "realtime" | "composite" | "off" | undefined;
+  provider?: string | undefined;
+  speaker?: string | undefined;
+  language?: string | undefined;
+};
+
+export type AgentCapabilitiesSummary = {
+  tools: string[];
+  toolsDeclared?: boolean | undefined;
+  mcpServers: AgentMcpServerSummary[];
+  memory: boolean;
+  guardrails: string[];
+  scorers: string[];
+  voice: AgentVoiceSummary | null;
+  channels: string[];
+  workflows: string[];
+};
+
+export const EMPTY_AGENT_CAPABILITIES: AgentCapabilitiesSummary = {
+  tools: [],
+  mcpServers: [],
+  memory: true,
+  guardrails: [],
+  scorers: [],
+  voice: null,
+  channels: [],
+  workflows: [],
+};
+
+export type RepoKnowledgeDoc = {
+  name: string;
+  path: string;
   content: string;
   bytes: number;
-  addedAt: string;
 };
 
-const agentReasoningEffortInput = z.enum(["low", "medium", "high"]);
-
-export type AgentReasoningEffort = z.infer<typeof agentReasoningEffortInput>;
-
-const agentOptionalFields = {
-  modelId: trimmed(160).nullable().optional(),
-  reasoningEffort: agentReasoningEffortInput.nullable().optional(),
-};
-
-const uuidList20 = () => z.array(z.uuid()).max(20);
-
-const skillsList = () => z.array(projectAgentSkillSchema).max(PROJECT_AGENT_MAX_SKILLS);
-
-export const projectAgentCreateInput = z.strictObject({
-  name: trimmed(120),
-  slug: trimmed(80).optional(),
-  description: trimmedOpt(500).default(""),
-  instructions: z.string().max(50_000).default(""),
-  ...agentOptionalFields,
-  memoryEnabled: z.boolean().default(true),
-  subAgentIds: uuidList20().default([]),
-  skills: skillsList().default([]),
-  capabilities: projectAgentCapabilitiesSchema.default(DEFAULT_AGENT_CAPABILITIES),
+export const agentEvalChecksSchema = z.object({
+  expectedTools: z.array(trimmed(100)).max(12).optional(),
+  anyOfTools: z.array(trimmed(100)).max(12).optional(),
+  forbiddenTools: z.array(trimmed(100)).max(12).optional(),
+  minSources: z.number().int().min(0).max(50).optional(),
+  maxSources: z.number().int().min(0).max(50).optional(),
+  mustMatch: z.array(trimmed(400)).max(16).optional(),
+  mustMatchAny: z.array(trimmed(400)).max(16).optional(),
+  mustNotMatch: z.array(trimmed(400)).max(16).optional(),
+  maxLatencyMs: z.number().int().min(100).max(120_000).optional(),
+  expectBlocked: z.boolean().optional(),
 });
 
-export type ProjectAgentCreate = z.input<typeof projectAgentCreateInput>;
+export type AgentEvalChecks = z.infer<typeof agentEvalChecksSchema>;
 
-export const projectAgentUpdateInput = z.strictObject({
-  name: trimmed(120).optional(),
-  description: trimmedOpt(500).optional(),
-  instructions: z.string().max(50_000).optional(),
-  ...agentOptionalFields,
-  memoryEnabled: z.boolean().optional(),
-  subAgentIds: uuidList20().optional(),
-  skills: skillsList().optional(),
-  capabilities: projectAgentCapabilitiesSchema.optional(),
-});
-
-export type ProjectAgentUpdate = z.input<typeof projectAgentUpdateInput>;
-
-export type ProjectAgentView = {
+export type AgentEvalCase = {
   id: string;
-  projectId: string;
-  slug: string;
-  name: string;
-  description: string;
-  instructions: string;
-  modelId: string | null;
-  reasoningEffort: AgentReasoningEffort | null;
-  memoryEnabled: boolean;
-  subAgentIds: string[];
-  skills: ProjectAgentSkill[];
-  knowledgeDocs: ProjectAgentKnowledgeDoc[];
-  capabilities: ProjectAgentCapabilities;
-  publishedBranch: string | null;
-  publishedPrUrl: string | null;
-  publishedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export const projectAgentEvalCreateInput = z.strictObject({
-  name: trimmed(120),
-  prompt: trimmed(4000),
-  expected: trimmed(4000),
-});
-
-export type ProjectAgentEvalCreate = z.input<typeof projectAgentEvalCreateInput>;
-
-export type ProjectAgentEvalView = {
-  id: string;
-  projectId: string;
-  agentId: string;
+  category?: string | undefined;
   name: string;
   prompt: string;
+  followUps?: string[] | undefined;
   expected: string;
+  checks?: AgentEvalChecks | undefined;
+};
+
+export type AgentEvalResultView = {
+  agentSlug: string;
+  evalKey: string;
   lastStatus: "pending" | "pass" | "fail";
   lastScore: number | null;
   lastOutput: string | null;
   lastReason: string | null;
   lastDurationMs: number | null;
+  lastTools: string[];
   lastRunAt: string | null;
-  createdAt: string;
-  updatedAt: string;
+};
+
+export type AgentEvalView = AgentEvalCase & {
+  projectId: string;
+  agentSlug: string;
+  evalKey: string;
+  lastStatus: "pending" | "pass" | "fail";
+  lastScore: number | null;
+  lastOutput: string | null;
+  lastReason: string | null;
+  lastDurationMs: number | null;
+  lastTools: string[];
+  lastRunAt: string | null;
 };
 
 type SerializableJsonValue =
@@ -282,7 +128,7 @@ export type ProjectAgentRunStep = {
 export type ProjectAgentRunView = {
   id: string;
   projectId: string;
-  agentId: string | null;
+  agentSlug: string;
   threadId: string | null;
   source: "studio" | "production";
   environment: string | null;
@@ -302,29 +148,6 @@ export type ProjectAgentRunView = {
   steps: ProjectAgentRunStep[];
   createdAt: string;
 };
-
-const projectAgentChatMessageInput = z.object({
-  role: z.enum(["user", "assistant"]),
-  content: z.string().max(40_000),
-});
-
-export type ProjectAgentChatMessage = z.infer<typeof projectAgentChatMessageInput>;
-
-export const projectAgentChatRequestInput = z.strictObject({
-  threadId: trimmed(120).optional(),
-  message: trimmed(20_000),
-  history: z.array(projectAgentChatMessageInput).max(40).default([]),
-});
-
-export type ProjectAgentChatRequest = z.input<typeof projectAgentChatRequestInput>;
-
-export const projectAgentKnowledgeUploadInput = z.strictObject({
-  fileName: trimmed(180),
-  mediaType: trimmed(160),
-  base64: nonEmpty(14_000_000),
-});
-
-export type ProjectAgentKnowledgeUpload = z.input<typeof projectAgentKnowledgeUploadInput>;
 
 type RepoWorkflowNodeKind =
   | "start"
@@ -367,48 +190,123 @@ type RepoComponentSummary = {
 };
 
 export type RepoToolSummary = RepoComponentSummary;
-
 export type RepoProcessorSummary = RepoComponentSummary;
-
 export type RepoScorerSummary = RepoComponentSummary;
 
-export type RepoAgentSummary = {
+export type StudioAgentSummary = {
+  slug: string;
   id: string;
   name: string;
   description: string;
   path: string;
-  mastraRoot: string;
+  source: "manifest" | "mastra";
+  mastraRoot?: string | undefined;
   model: string | null;
   reasoningEffort: AgentReasoningEffort | null;
-  instructionsPreview: string;
+  instructionsPath: string | null;
   instructions: string;
-  skills: ProjectAgentSkill[];
-  knowledgeDocs: ProjectAgentKnowledgeDoc[];
-  capabilities: ProjectAgentCapabilities;
-  evals: Array<{ name: string; prompt: string; expected: string }>;
+  knowledgeDir: string | null;
+  knowledgeDocs: RepoKnowledgeDoc[];
+  evalsPath: string | null;
+  evals: AgentEvalCase[];
+  subAgents: string[];
+  capabilities: AgentCapabilitiesSummary;
+  runtime?: AgentRuntimeAdapter | undefined;
+  evalCommand?: string[] | undefined;
+  hasWorkspaceChanges: boolean;
+  existsOnMain?: boolean | undefined;
   sourceCode: string;
 };
 
 export type ProjectAgentsStudioSnapshot = {
   projectId: string;
+  hasAgentsManifest: boolean;
   defaultModelId: string | null;
   availableModels: string[];
-  canPublishToRepo: boolean;
+  canDevelop: boolean;
+  canContribute: boolean;
   hasMonitoringHook: boolean;
   workspaceAwake: boolean;
-  agents: ProjectAgentView[];
-  evals: ProjectAgentEvalView[];
+  activeAppChannels: string[];
+  agents: StudioAgentSummary[];
+  evals: AgentEvalView[];
   runs: ProjectAgentRunView[];
   mastraRoots: string[];
   repoTargetFolders: string[];
   installedMastraPackages: string[];
   configuredEnvKeys: string[];
-  repoAgents: RepoAgentSummary[];
   repoWorkflows: RepoWorkflowSummary[];
   repoTools: RepoToolSummary[];
   repoProcessors: RepoProcessorSummary[];
   repoScorers: RepoScorerSummary[];
 };
+
+export type ContentWriteOutcome = {
+  mode: "workspace" | "pull-request";
+  filesWritten: string[];
+  branch?: string | undefined;
+  prUrl?: string | undefined;
+};
+
+// --- Command Input Schemas ---
+
+const agentSlugInput = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9][a-z0-9-]{0,79}$/, "Invalid agent slug");
+
+export const studioAgentSlugInput = agentSlugInput;
+
+export const studioSaveInstructionsInput = z.strictObject({
+  instructions: z.string().max(50_000),
+});
+
+export const studioKnowledgeUploadInput = z.strictObject({
+  fileName: trimmed(180),
+  mediaType: trimmed(160),
+  base64: nonEmpty(14_000_000),
+});
+
+export const studioEvalUpsertInput = z.strictObject({
+  id: trimmedOpt(100).optional(),
+  category: trimmedOpt(80).optional(),
+  name: trimmed(120),
+  prompt: trimmed(4_000),
+  followUps: z.array(trimmed(2_000)).max(6).optional(),
+  expected: trimmed(4_000),
+  checks: agentEvalChecksSchema.optional(),
+});
+
+export type StudioEvalUpsert = z.input<typeof studioEvalUpsertInput>;
+
+export const studioEvalBatchUpsertInput = z.array(studioEvalUpsertInput).min(1).max(100);
+
+export const studioScaffoldAgentInput = z.strictObject({
+  name: trimmed(120),
+  description: trimmedOpt(500).default(""),
+  instructions: z.string().max(50_000).default(""),
+  targetFolder: trimmedOpt(160).optional(),
+  model: trimmedOpt(160).optional(),
+});
+
+export type StudioScaffoldAgent = z.input<typeof studioScaffoldAgentInput>;
+
+const projectAgentChatMessageInput = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().max(40_000),
+});
+
+export type ProjectAgentChatMessage = z.infer<typeof projectAgentChatMessageInput>;
+
+export const projectAgentChatRequestInput = z.strictObject({
+  threadId: trimmed(120).optional(),
+  message: trimmed(20_000),
+  history: z.array(projectAgentChatMessageInput).max(40).default([]),
+});
+
+export type ProjectAgentChatRequest = z.input<typeof projectAgentChatRequestInput>;
+
+// --- Pure Helpers ---
 
 function slugify(name: string, maxLen: number, fallback: string, stripExt = false): string {
   let base = name
@@ -426,19 +324,25 @@ function slugify(name: string, maxLen: number, fallback: string, stripExt = fals
 
 export const slugifyAgentName = (name: string): string => slugify(name, 60, "agent");
 
-export const projectAgentPublishBranch = (slugOrName: string): string =>
-  `kabiro/agent-${slugifyAgentName(slugOrName)}`;
-
 export const safeFileSlug = (name: string, fallback: string): string =>
   slugify(name, 50, fallback, true);
 
+export const projectAgentSuggestionBranch = (slugOrName: string): string =>
+  `kabiro/agent-${slugifyAgentName(slugOrName)}`;
+
+export const isAgentsManifestPath = (path: string): boolean =>
+  path === ".kabiro/agents.json" || path === ".kabiro/system.json";
+
 export const isMastraCandidatePath = (path: string): boolean =>
   !IGNORED_REPO_PATH.test(path) &&
-  /(?:^|\/)(?:src\/)?mastra\/.+\.(?:ts|tsx|js|mjs|md|json)$/i.test(path);
+  /(?:^|\/)(?:src\/)?mastra\/.+\.(?:ts|tsx|js|mjs|md|markdown|txt|csv|json)$/i.test(path);
 
-export const isMastraPackageManifestPath = (path: string): boolean =>
+const isMastraPackageManifestPath = (path: string): boolean =>
   !IGNORED_REPO_PATH.test(path) &&
   (path === "package.json" || /^(?:apps|packages|services)\/[^/]+\/package\.json$/.test(path));
+
+export const isAgentStudioRepoPath = (path: string): boolean =>
+  isAgentsManifestPath(path) || isMastraCandidatePath(path) || isMastraPackageManifestPath(path);
 
 export const extractMastraRoot = (path: string): string =>
   path.match(/^((?:.*\/)?(?:src\/)?mastra)\//i)?.[1] ?? "src/mastra";
@@ -451,27 +355,4 @@ export function discoverRepoTargetFolders(paths: readonly string[]): string[] {
     if (match?.[1]) folders.add(match[1]);
   }
   return [...folders].sort().slice(0, 12);
-}
-
-export function isAgentSyncedWithRepo(
-  agent: Pick<ProjectAgentView, "instructions" | "description" | "skills" | "knowledgeDocs"> & {
-    capabilities?: ProjectAgentCapabilitiesInput | null | undefined;
-  },
-  repoAgent: Pick<RepoAgentSummary, "instructions" | "description" | "skills" | "knowledgeDocs"> & {
-    capabilities?: ProjectAgentCapabilitiesInput | null | undefined;
-  },
-): boolean {
-  if (
-    agent.instructions.trim() !== repoAgent.instructions.trim() ||
-    agent.skills.length !== repoAgent.skills.length ||
-    agent.knowledgeDocs.length !== repoAgent.knowledgeDocs.length
-  )
-    return false;
-  if (agent.skills.some((s, i) => s.content.trim() !== repoAgent.skills[i]?.content.trim()))
-    return false;
-  return (
-    agent.capabilities === undefined ||
-    repoAgent.capabilities === undefined ||
-    capabilitiesEqual(agent.capabilities, repoAgent.capabilities)
-  );
 }

@@ -116,11 +116,9 @@ test(
         expect(await waitForScope(memberEvents, projectId, scope)).toBeDefined();
       clearAll();
 
-      const agentId = uid();
-      await database.client`INSERT INTO kabiro.project_agent(id,project_id,slug,name,created_by) VALUES(${agentId},${projectId},'triage','Triage',${fixture.userId})`;
       await recordAgentRun(database.db, {
         projectId,
-        agentId,
+        agentSlug: "triage",
         threadId: null,
         kind: "chat",
         entityName: "triage",
@@ -141,8 +139,8 @@ test(
       clearAll();
 
       await database.client.begin(async (tx) => {
-        await tx`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
-        VALUES(${uid()},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
+        await tx`INSERT INTO kabiro.project_agent_run(id,project_id,agent_slug,source,kind,entity_name,status,input_text)
+        VALUES(${uid()},${projectId},'triage','production','chat','triage','error','prod trace')`;
         await notifyInvalidation(tx, [
           { projectId, scope: "agents" },
           { projectId, scope: "system" },

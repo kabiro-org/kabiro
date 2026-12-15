@@ -1,16 +1,15 @@
 import {
+  type AgentEvalChecks,
   type ProjectAgentChatMessage,
-  type ProjectAgentEvalView,
-  type ProjectAgentKnowledgeDoc,
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
-  type ProjectAgentSkill,
-  slugifyAgentName,
+  type StudioEvalUpsert,
+  agentEvalChecksSchema,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { readEventStream } from "../conversations/client";
-import type { AgentStudioChatTurn } from "./agent-studio-evals-pane";
+import type { AgentStudioChatTurn } from "./agent-studio-chat-pane";
 
 export const errorText = (cause: unknown): string =>
   plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
@@ -73,26 +72,6 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export function speakPreviewText(raw: string, language?: string | null, onDone?: () => void): void {
-  const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
-  const clean = raw
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[*_`#>]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 600);
-  if (!synth || !clean) {
-    onDone?.();
-    return;
-  }
-  synth.cancel();
-  const utterance = new SpeechSynthesisUtterance(clean);
-  if (language && language !== "auto") utterance.lang = language;
-  utterance.onend = () => onDone?.();
-  utterance.onerror = () => onDone?.();
-  synth.speak(utterance);
-}
-
 export type ChatThreadSummary = { id: string; label: string; count: number; lastAt: string };
 
 export function buildChatThreads(runs: readonly ProjectAgentRunView[]): ChatThreadSummary[] {
@@ -135,64 +114,6 @@ export function hydrateThreadTurns(
     ]);
 }
 
-export function buildIntegratePrompt(input: {
-  name: string;
-  description: string;
-  instructions: string;
-  modelId: string;
-  defaultModelId: string | null;
-  integrateMode: "auto" | "folder";
-  integrateFolder: string;
-  skills: readonly ProjectAgentSkill[];
-  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
-  evals: readonly ProjectAgentEvalView[];
-}): { title: string; prompt: string } {
-  const slug = slugifyAgentName(input.name);
-  const targetHint =
-    input.integrateMode === "folder" && input.integrateFolder
-      ? `Place the Mastra setup inside \`${input.integrateFolder}/src/mastra/\` (using \`${input.integrateFolder}/src/mastra/agents/${slug}/\`).`
-      : `Inspect the repository structure and place \`src/mastra/agents/${slug}/\` where it fits the architecture best (e.g. inside the relevant backend app/package in a monorepo, or \`src/mastra/\` in a single-package repo).`;
-
-  const section = (heading: string, body: string) => (body ? `\n\n${heading}:\n${body}` : "");
-  return {
-    title: `Integrate agent: ${input.name}`,
-    prompt: [
-      `Integrate the project agent **${input.name}** (\`${slug}\`) into this repository using \`@mastra/core\`.`,
-      targetHint,
-      "",
-      `Description: ${input.description || "N/A"}`,
-      `Model: ${input.modelId || input.defaultModelId || "project default"}`,
-      "",
-      "System instructions (`instructions.md`):",
-      "```markdown",
-      input.instructions,
-      "```",
-      section(
-        "Skills",
-        input.skills.map((s) => `- **${s.name}**: ${s.content.slice(0, 600)}`).join("\n"),
-      ),
-      section(
-        `Knowledge files (${input.knowledgeDocs.length})`,
-        input.knowledgeDocs.map((d) => `- **${d.name}**:\n${d.content.slice(0, 1200)}`).join("\n"),
-      ),
-      section(
-        `Eval cases (${input.evals.length}) for \`evals.json\``,
-        input.evals.length > 0
-          ? JSON.stringify(
-              input.evals.map((e) => ({ name: e.name, prompt: e.prompt, expected: e.expected })),
-              null,
-              2,
-            )
-          : "",
-      ),
-      "",
-      "Create standard file-based Mastra files (`config.ts`, `instructions.md`, sibling `skills/`, `knowledge/`, `evals.json`) plus `<mastraRoot>/index.ts` and `<mastraRoot>/telemetry.ts` (if missing) pre-wired to Kabiro's OTLP/HTTP JSON `/v1/traces` intake via `KABIRO_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` (tagging `gen_ai.agent.name` and `gen_ai.prompt.version` — never hardcoding secret hook URLs in Git). Install `@mastra/core` if missing, wire the agent cleanly into the project's existing server/API/workflow structure, add an automated test running the `evals.json` checks, and verify build & tests pass.",
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  };
-}
-
 type SsePayload =
   | { type: "delta"; text: string }
   | { type: "step"; step: ProjectAgentRunStep }
@@ -202,25 +123,31 @@ type SsePayload =
 function sseJsonStream(body: ReadableStream<Uint8Array>): ReadableStream<unknown> {
   const decoder = new TextDecoder();
   let buffer = "";
+  const emitFrame = (frame: string, controller: TransformStreamDefaultController<unknown>) => {
+    const data = frame
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+      .join("\n");
+    if (!data) return;
+    try {
+      controller.enqueue(JSON.parse(data));
+    } catch {
+      /* Ignore malformed SSE comment/keepalive frames. */
+    }
+  };
   return body.pipeThrough(
     new TransformStream<Uint8Array, unknown>({
       transform(chunk, controller) {
-        buffer += decoder.decode(chunk, { stream: true });
+        buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
         for (let idx = buffer.indexOf("\n\n"); idx !== -1; idx = buffer.indexOf("\n\n")) {
-          const data = buffer
-            .slice(0, idx)
-            .split("\n")
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trim())
-            .join("\n");
+          emitFrame(buffer.slice(0, idx), controller);
           buffer = buffer.slice(idx + 2);
-          if (!data) continue;
-          try {
-            controller.enqueue(JSON.parse(data));
-          } catch {
-            // Ignore malformed SSE comment/keepalive frames.
-          }
         }
+      },
+      flush(controller) {
+        buffer += decoder.decode().replace(/\r\n/g, "\n");
+        if (buffer.trim()) emitFrame(buffer, controller);
       },
     }),
   );
@@ -241,7 +168,7 @@ function parseSsePayload(value: unknown): { success: true; data: SsePayload | nu
 
 export async function streamAgentChatTurn(input: {
   projectID: string;
-  agentID: string;
+  agentSlug: string;
   threadId: string;
   message: string;
   history: readonly ProjectAgentChatMessage[];
@@ -253,7 +180,7 @@ export async function streamAgentChatTurn(input: {
     disconnectMessage: "Chat stream disconnected before completion.",
     open: async (signal) => {
       const response = await fetch(
-        `/api/project-agents/${encodeURIComponent(input.projectID)}/agents/${encodeURIComponent(input.agentID)}/chat/stream`,
+        `/api/project-agents/${encodeURIComponent(input.projectID)}/agents/${encodeURIComponent(input.agentSlug)}/chat/stream`,
         {
           method: "POST",
           headers: { "content-type": "application/json", accept: "text/event-stream" },
@@ -288,9 +215,8 @@ export async function streamAgentChatTurn(input: {
   });
 }
 
-export type ParsedEvalCase = { name: string; prompt: string; expected: string };
 export type EvalImportParseResult =
-  | { ok: true; cases: readonly ParsedEvalCase[] }
+  | { ok: true; cases: readonly StudioEvalUpsert[] }
   | { ok: false; error: string };
 
 const MAX_IMPORT_EVAL_CASES = 100;
@@ -327,8 +253,45 @@ function parseCsvRows(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.trim().length > 0));
 }
 
+function parseOptionalEvalExtras(raw: {
+  id?: unknown;
+  category?: unknown;
+  followUps?: unknown;
+  checks?: unknown;
+}) {
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 100) : undefined;
+  const category =
+    typeof raw.category === "string" && raw.category.trim()
+      ? raw.category.trim().slice(0, 80)
+      : undefined;
+  const followUps = Array.isArray(raw.followUps)
+    ? raw.followUps
+        .filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+        .slice(0, 6)
+    : undefined;
+  let checks: AgentEvalChecks | undefined;
+  if (raw.checks && typeof raw.checks === "object") {
+    const parsed = agentEvalChecksSchema.safeParse(raw.checks);
+    if (parsed.success && Object.keys(parsed.data).length > 0) checks = parsed.data;
+  }
+  return {
+    ...(id ? { id } : {}),
+    ...(category ? { category } : {}),
+    ...(followUps?.length ? { followUps } : {}),
+    ...(checks ? { checks } : {}),
+  };
+}
+
 function validateEvalRows(
-  rows: readonly { name: unknown; prompt: unknown; expected: unknown }[],
+  rows: readonly {
+    id?: unknown;
+    category?: unknown;
+    name: unknown;
+    prompt: unknown;
+    followUps?: unknown;
+    expected: unknown;
+    checks?: unknown;
+  }[],
   rowNumber: (index: number) => number,
   emptyError: string,
   rowError: (rowNum: number, missingType: boolean) => string,
@@ -340,7 +303,7 @@ function validateEvalRows(
       error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
     };
   }
-  const cases: ParsedEvalCase[] = [];
+  const cases: StudioEvalUpsert[] = [];
   for (let i = 0; i < rows.length; i += 1) {
     const raw = rows[i];
     if (
@@ -354,7 +317,7 @@ function validateEvalRows(
     const prompt = raw.prompt.trim().slice(0, 4000);
     const expected = raw.expected.trim().slice(0, 4000);
     if (!name || !prompt || !expected) return { ok: false, error: rowError(rowNumber(i), false) };
-    cases.push({ name, prompt, expected });
+    cases.push({ name, prompt, expected, ...parseOptionalEvalExtras(raw) });
   }
   return { ok: true, cases };
 }
@@ -379,7 +342,15 @@ function parseEvalImportJson(text: string): EvalImportParseResult {
   }
   const rows = list.map((item) => {
     const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
-    return { name: rec?.["name"], prompt: rec?.["prompt"], expected: rec?.["expected"] };
+    return {
+      id: rec?.["id"],
+      category: rec?.["category"],
+      name: rec?.["name"],
+      prompt: rec?.["prompt"],
+      followUps: rec?.["followUps"],
+      expected: rec?.["expected"],
+      checks: rec?.["checks"],
+    };
   });
   return validateEvalRows(
     rows,
@@ -399,11 +370,13 @@ function parseEvalImportCsv(text: string): EvalImportParseResult {
     header.findIndex((c) => c === "prompt" || c === "input" || c === "message"),
     header.findIndex((c) => c === "expected" || c === "expectation" || c === "criteria"),
   ];
+  const categoryCol = header.findIndex((c) => c === "category" || c === "group");
   const hasHeader = cols.every((idx) => idx !== -1);
   const [nameCol, promptCol, expectedCol] = hasHeader ? cols : [0, 1, 2];
   const startRow = hasHeader ? 1 : 0;
   return validateEvalRows(
     rows.slice(startRow).map((cells) => ({
+      ...(categoryCol !== -1 ? { category: cells[categoryCol] ?? "" } : {}),
       name: cells[nameCol ?? 0] ?? "",
       prompt: cells[promptCol ?? 1] ?? "",
       expected: cells[expectedCol ?? 2] ?? "",
@@ -420,4 +393,57 @@ export function parseEvalImportText(raw: string): EvalImportParseResult {
   return text.startsWith("[") || text.startsWith("{")
     ? parseEvalImportJson(text)
     : parseEvalImportCsv(text);
+}
+
+export const SANDBOX_CSP_META =
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; connect-src 'none'; form-action 'none'; navigate-to 'none';\">";
+
+function findTagOpenEnd(html: string, start: number, pattern: RegExp): number {
+  if (!pattern.test(html.slice(start, start + 6))) return -1;
+  let quote: '"' | "'" | null = null;
+  for (let i = start + 1; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === ">") return i + 1;
+  }
+  return -1;
+}
+
+function skipHtmlComment(html: string, start: number): number {
+  if (html[start + 4] === ">") return start + 5;
+  if (html.startsWith("->", start + 4)) return start + 6;
+  const end = html.indexOf("-->", start + 4);
+  return end === -1 ? -1 : end + 3;
+}
+
+export function withSandboxCsp(html: string): string {
+  let i = 0;
+  let insertAfterLeading = 0;
+  while (i < html.length) {
+    while (i < html.length && /\s/.test(html[i] ?? "")) i += 1;
+    if (i >= html.length) break;
+    if (html.startsWith("<!--", i)) {
+      const next = skipHtmlComment(html, i);
+      if (next === -1) break;
+      i = next;
+      continue;
+    }
+    const doctypeNext = /^<!doctype\b/i.test(html.slice(i, i + 10)) ? html.indexOf(">", i + 9) : -1;
+    const leadingNext =
+      doctypeNext !== -1 ? doctypeNext + 1 : findTagOpenEnd(html, i, /^<html(?=[\s/>])/i);
+    if (leadingNext !== -1) {
+      i = insertAfterLeading = leadingNext;
+      continue;
+    }
+    const headTagNext = findTagOpenEnd(html, i, /^<head(?=[\s/>])/i);
+    if (headTagNext !== -1) {
+      return `${html.slice(0, headTagNext)}${SANDBOX_CSP_META}${html.slice(headTagNext)}`;
+    }
+    break;
+  }
+  return insertAfterLeading > 0
+    ? `${html.slice(0, insertAfterLeading)}${SANDBOX_CSP_META}${html.slice(insertAfterLeading)}`
+    : `<!doctype html><html><head>${SANDBOX_CSP_META}</head><body>${html}</body></html>`;
 }

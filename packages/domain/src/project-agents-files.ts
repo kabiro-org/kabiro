@@ -1,13 +1,5 @@
-import {
-  type AgentReasoningEffort,
-  hasActiveCapabilities,
-  normalizeProjectAgentCapabilities,
-  type ProjectAgentCapabilitiesInput,
-  type ProjectAgentKnowledgeDoc,
-  type ProjectAgentSkill,
-  safeFileSlug,
-  slugifyAgentName,
-} from "./project-agents";
+import { isSafeRepoRelativePath, upsertAgentsManifestEntry } from "./agents-contract";
+import { slugifyAgentName } from "./project-agents";
 
 type GeneratedFile = { path: string; content: string };
 
@@ -16,15 +8,14 @@ const SAFE_MASTRA_SEGMENT = /^[a-zA-Z0-9._-]+$/;
 
 /**
  * Validates and normalizes a repository-relative Mastra root path (e.g. `src/mastra` or
- * `apps/assistant-api/src/mastra`). Rejects traversal, empty segments, backslashes,
- * null bytes, non-safe characters, and reserved repository directories (`.git`, `.forgejo`, `.kabiro`).
+ * `apps/assistant-api/src/mastra`).
  */
 export function validateMastraRoot(raw: string | undefined): string {
   if (raw === undefined) return "src/mastra";
   if (raw.includes("\0") || raw.includes("\\")) {
     throw new Error("Invalid Mastra root path: backslashes and null bytes are not allowed.");
   }
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, "");
   if (!trimmed) return "src/mastra";
   if (trimmed.length > 200) {
     throw new Error("Invalid Mastra root path: path exceeds 200 characters.");
@@ -33,8 +24,7 @@ export function validateMastraRoot(raw: string | undefined): string {
   if (segments.length > 16) {
     throw new Error("Invalid Mastra root path: too many path segments.");
   }
-  for (let i = 0; i < segments.length; i += 1) {
-    const segment = segments[i] ?? "";
+  for (const segment of segments) {
     if (!segment || segment === "." || segment === ".." || /^\.{2,}$/.test(segment)) {
       throw new Error(`Invalid Mastra root path segment: "${segment}".`);
     }
@@ -48,11 +38,11 @@ export function validateMastraRoot(raw: string | undefined): string {
   return segments.join("/");
 }
 
-function buildTelemetryFile(cleanRoot: string, promptVersion: string): GeneratedFile {
+function buildTelemetryFile(cleanRoot: string): GeneratedFile {
   return {
     path: `${cleanRoot}/telemetry.ts`,
     content: `/**
- * Kabiro OTLP/HTTP JSON trace reporter (auto-scaffolded by Kabiro Agents Studio).
+ * Kabiro OTLP/HTTP JSON trace reporter (scaffolded by Kabiro Agents Studio).
  * Set KABIRO_OTEL_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT) to your project's
  * Signals & Delivery OTel hook URL — never hardcode the hook URL in Git.
  */
@@ -78,7 +68,7 @@ export async function reportAgentTrace(trace: AgentTraceReport): Promise<void> {
   const startNs = endNs - BigInt(Math.max(1, Math.round(trace.durationMs))) * 1_000_000n;
   const attributes: Array<{ key: string; value: Record<string, string | number> }> = [
     { key: "gen_ai.agent.name", value: { stringValue: trace.agentName } },
-    { key: "gen_ai.prompt.version", value: { stringValue: trace.promptVersion || ${JSON.stringify(promptVersion)} } },
+    { key: "gen_ai.prompt.version", value: { stringValue: trace.promptVersion || "v1" } },
     { key: "gen_ai.prompt", value: { stringValue: trace.inputText.slice(0, 4000) } },
   ];
   if (trace.model) attributes.push({ key: "gen_ai.request.model", value: { stringValue: trace.model } });
@@ -123,132 +113,76 @@ export async function reportAgentTrace(trace: AgentTraceReport): Promise<void> {
   };
 }
 
-function buildUniqueNamedFiles<T extends { name: string; content: string }>(
-  items: readonly T[],
-  fallbackPrefix: string,
-  format: (fileSlug: string, item: T) => GeneratedFile,
-): GeneratedFile[] {
-  const used = new Set<string>();
-  return items.map((item, i) => {
-    let fileSlug = safeFileSlug(item.name, `${fallbackPrefix}-${i + 1}`);
-    while (used.has(fileSlug)) fileSlug = `${fileSlug}-${i + 1}`;
-    used.add(fileSlug);
-    return format(fileSlug, item);
-  });
-}
-
 /**
- * Generates clean, standard Mastra file-based agent files (`<mastraRoot>/agents/<slug>/...`)
- * for Fast-Path Git publishing so CI/CD builds and deploys the agent seamlessly.
+ * Generates clean starter files for a brand-new project agent (Mastra files + non-destructive
+ * `.kabiro/agents.json` registration). Never used to overwrite existing custom agent configs.
  */
-export function generateMastraAgentFiles(input: {
+export function generateStarterAgentScaffold(input: {
   mastraRoot?: string | undefined;
-  slug: string;
   name: string;
   description: string;
   instructions: string;
-  modelId: string | null;
-  defaultModelId: string | null;
-  reasoningEffort: AgentReasoningEffort | null;
-  memoryEnabled: boolean;
-  skills: readonly ProjectAgentSkill[];
-  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
-  evals: readonly { name: string; prompt: string; expected: string }[];
-  capabilities?: ProjectAgentCapabilitiesInput | null | undefined;
-  bootstrap?:
-    | {
-        includeTelemetry?: boolean | undefined;
-        includeIndex?: boolean | undefined;
-        promptVersion?: string | undefined;
-      }
-    | undefined;
-}): GeneratedFile[] {
-  const slug = slugifyAgentName(input.slug || input.name);
+  model?: string | undefined;
+  existingManifest?: string | undefined;
+  includeTelemetry?: boolean | undefined;
+  includeIndex?: boolean | undefined;
+}): { slug: string; files: GeneratedFile[] } {
+  const slug = slugifyAgentName(input.name);
   const cleanRoot = validateMastraRoot(input.mastraRoot);
-  const root = `${cleanRoot}/agents/${slug}`;
-  const modelId = input.modelId || input.defaultModelId || "openai/gpt-6.1-sol";
-  const normalizedModel = modelId.includes("/") ? modelId : `openai/${modelId}`;
+  const agentRoot = `${cleanRoot}/agents/${slug}`;
+  const model = input.model?.trim() || "openai/gpt-6.1-sol";
   const camelId =
     slug.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase()).replace(/^[^a-z]/i, "a") ||
     "agent";
+
+  const instructionsPath = `${agentRoot}/instructions.md`;
+  const knowledgeDir = `${agentRoot}/knowledge`;
+  const evalsPath = `${agentRoot}/evals.json`;
+  if (
+    !isSafeRepoRelativePath(instructionsPath) ||
+    !isSafeRepoRelativePath(knowledgeDir) ||
+    !isSafeRepoRelativePath(evalsPath)
+  ) {
+    throw new Error("Generated agent paths failed repository safety validation.");
+  }
 
   const configLines = [
     'import { agentConfig } from "@mastra/core/agent";',
     "",
     "export default agentConfig({",
     `  id: ${JSON.stringify(slug)},`,
-    `  name: ${JSON.stringify(input.name)},`,
+    `  name: ${JSON.stringify(input.name.trim())},`,
     ...(input.description.trim()
       ? [`  description: ${JSON.stringify(input.description.trim())},`]
       : []),
-    `  model: ${JSON.stringify(normalizedModel)},`,
-    ...(input.reasoningEffort !== null
-      ? [
-          normalizedModel.startsWith("google/")
-            ? `  defaultOptions: { providerOptions: { google: { thinkingConfig: { thinkingLevel: ${JSON.stringify(input.reasoningEffort)} } } } },`
-            : `  defaultOptions: { providerOptions: { openai: { reasoningEffort: ${JSON.stringify(input.reasoningEffort)} } } },`,
-        ]
-      : []),
+    `  model: ${JSON.stringify(model)},`,
     "});",
     "",
   ];
 
   const files: GeneratedFile[] = [
-    { path: `${root}/config.ts`, content: configLines.join("\n") },
+    { path: `${agentRoot}/config.ts`, content: configLines.join("\n") },
     {
-      path: `${root}/instructions.md`,
-      content: `${input.instructions.trim() || `You are ${input.name}.`}\n`,
+      path: instructionsPath,
+      content: `${input.instructions.trim() || `You are ${input.name.trim()}.`}\n`,
+    },
+    { path: evalsPath, content: "[]\n" },
+    {
+      path: ".kabiro/agents.json",
+      content: upsertAgentsManifestEntry(input.existingManifest, {
+        id: slug,
+        name: input.name.trim(),
+        description: input.description.trim(),
+        model,
+        instructionsPath,
+        knowledgeDir,
+        evalsPath,
+      }),
     },
   ];
 
-  const normalizedCapabilities = normalizeProjectAgentCapabilities(input.capabilities);
-  if (hasActiveCapabilities(normalizedCapabilities)) {
-    files.push({
-      path: `${root}/capabilities.json`,
-      content: `${JSON.stringify({ memory: input.memoryEnabled, ...normalizedCapabilities }, null, 2)}\n`,
-    });
-  }
-
-  const enabledMcpServers = normalizedCapabilities.mcpServers.filter((srv) => srv.enabled);
-  if (enabledMcpServers.length > 0) {
-    const serverEntries = enabledMcpServers
-      .map((srv) => {
-        const key = JSON.stringify(srv.id);
-        const authLine = srv.authEnvVar
-          ? `\n      requestInit: process.env[${JSON.stringify(srv.authEnvVar)}] ? { headers: { Authorization: \`Bearer \${process.env[${JSON.stringify(srv.authEnvVar)}]}\` } } : undefined,`
-          : "";
-        return `    ${key}: {\n      url: new URL(${JSON.stringify(srv.url)}),${authLine}\n    },`;
-      })
-      .join("\n");
-    files.push({
-      path: `${cleanRoot}/mcp.ts`,
-      content: `import { MCPClient } from "@mastra/mcp";\n\nexport const agentMcpClient = new MCPClient({\n  servers: {\n${serverEntries}\n  },\n});\n`,
-    });
-  }
-
-  files.push(
-    ...buildUniqueNamedFiles(input.skills, "skill", (fileSlug, skill) => ({
-      path: `${root}/skills/${fileSlug}/SKILL.md`,
-      content: `---\nname: ${skill.name}\n---\n\n${skill.content.trim()}\n`,
-    })),
-    ...buildUniqueNamedFiles(input.knowledgeDocs, "doc", (fileSlug, doc) => ({
-      path: `${root}/knowledge/${fileSlug}.md`,
-      content: `# ${doc.name}\n\n${doc.content.trim()}\n`,
-    })),
-  );
-
-  if (input.evals.length > 0) {
-    const casesJson = JSON.stringify(
-      input.evals.map(({ name, prompt, expected }) => ({ name, prompt, expected })),
-      null,
-      2,
-    );
-    files.push({ path: `${root}/evals.json`, content: `${casesJson}\n` });
-  }
-  if (input.bootstrap?.includeTelemetry) {
-    files.push(buildTelemetryFile(cleanRoot, input.bootstrap.promptVersion ?? "v1"));
-  }
-  if (input.bootstrap?.includeIndex) {
+  if (input.includeTelemetry) files.push(buildTelemetryFile(cleanRoot));
+  if (input.includeIndex) {
     files.push({
       path: `${cleanRoot}/index.ts`,
       content: `import { readFileSync } from "node:fs";
@@ -270,5 +204,6 @@ export const mastra = new Mastra({
 `,
     });
   }
-  return files;
+
+  return { slug, files };
 }

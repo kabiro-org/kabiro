@@ -575,6 +575,9 @@ export function DocumentWindowPanels(props: {
           personalWorkspaceID={derived.personalWorkspaceID()}
           windowChrome={props.studioWindowChrome}
           onOpenTicket={(ticketID) => workspaceActions.selectTicket(ticketID)}
+          onCreateTicketDraft={(input) =>
+            createTicketFromWikiSelection(desktop, input.body, input.title)
+          }
           onBuildWithOrchestrator={(input) => buildWithOrchestrator("agents", input)}
           onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
           onOpenSettings={(category) =>
@@ -586,7 +589,6 @@ export function DocumentWindowPanels(props: {
           }
           onOpenSystem={() => derived.openSystemSpace(false, undefined, "topology")}
           onOpenSystemSignals={() => derived.openSystemSpace(false, undefined, "signals")}
-          onOpenPreview={() => void spaceActions.openLiveApp()}
           onOpenIDE={(file) =>
             file?.path
               ? void runtimeNavigation.openIDEFile(file.path, file.line)

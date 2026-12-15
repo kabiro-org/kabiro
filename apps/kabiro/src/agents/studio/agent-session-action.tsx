@@ -2,7 +2,6 @@ import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
-import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import type { PersonalCodingView } from "../../coding/workspace/contracts";
 import { getPersonalCodingView, shipPersonalCoding } from "../../platform/server-functions/coding";
@@ -16,13 +15,7 @@ export interface AgentSessionActionProps {
   chatOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   agentName: string;
-  hasMastraInRepo: boolean;
-  canPublishToRepo: boolean;
-  hasDraftChanges?: boolean | undefined;
-  publishing: boolean;
   evalSummary?: { passed: number; total: number } | undefined;
-  onPublishFastPath: () => Promise<void>;
-  onOpenIntegrate: () => void;
   onViewOrchestrator?: (() => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
 }
@@ -145,7 +138,10 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
       </Match>
       <Match when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID)}>
         <Popover open={popoverOpen()} onOpenChange={setPopoverOpen}>
-          <PopoverTrigger type="button" class={`primary-button ${STATUS_BTN_BASE} rounded-pill`}>
+          <PopoverTrigger
+            type="button"
+            class={`${PRIMARY_SMALL_BTN} inline-flex cursor-pointer items-center gap-1.5 rounded-pill font-medium`}
+          >
             <span class="size-1.5 rounded-full bg-current opacity-80" />
             <span>
               {dirtyFiles().length === 1
@@ -176,7 +172,11 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
                 <div class="flex items-center justify-between rounded-md border border-line-subtle bg-window/60 px-2.5 py-1.5 text-[11px]">
                   <span class="text-ink-muted">{t("desktop.studioSessionAgentTests")}</span>
                   <span
-                    class={`font-mono font-medium ${summary().passed === summary().total ? "text-[var(--color-success)]" : "text-ink"}`}
+                    class={`font-mono font-medium ${
+                      summary().passed === summary().total
+                        ? "text-[var(--color-success)]"
+                        : "text-ink"
+                    }`}
                   >
                     {t("desktop.studioSessionTestsPassed", {
                       passed: summary().passed,
@@ -230,25 +230,6 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
             </div>
           </PopoverContent>
         </Popover>
-      </Match>
-      <Match when={!props.hasMastraInRepo}>
-        <Button type="button" class={PRIMARY_SMALL_BTN} onClick={props.onOpenIntegrate}>
-          <Icon name="agent" />
-          <span>{t("desktop.agentsIntegrateButton")}</span>
-        </Button>
-      </Match>
-      <Match when={props.canPublishToRepo && props.hasDraftChanges !== false}>
-        <Button
-          type="button"
-          class={PRIMARY_SMALL_BTN}
-          disabled={props.publishing}
-          onClick={() => void props.onPublishFastPath()}
-        >
-          <Icon name="external" />
-          <span>
-            {props.publishing ? t("desktop.agentsPublishing") : t("desktop.agentsPublishToRepo")}
-          </span>
-        </Button>
       </Match>
     </Switch>
   );

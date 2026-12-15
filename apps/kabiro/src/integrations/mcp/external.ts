@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import type { implementationInput } from "#domain/change";
 import type { publishRelease } from "#domain/project";
-import type { ProjectAgentCreate, ProjectAgentUpdate } from "#domain/project-agents";
+import type { StudioScaffoldAgent } from "#domain/project-agents";
 import type { TicketDocumentInput } from "#domain/requirement";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import {
@@ -34,19 +34,18 @@ export type ExternalMCPServices = {
   planning?: ReturnType<typeof createPlanningService>;
   studio?: {
     snapshot(userID: string, projectID: string): Promise<unknown>;
-    createAgent(userID: string, projectID: string, input: ProjectAgentCreate): Promise<unknown>;
-    updateAgent(
+    scaffoldAgent(userID: string, projectID: string, input: StudioScaffoldAgent): Promise<unknown>;
+    saveInstructions(
       userID: string,
       projectID: string,
-      agentID: string,
-      input: ProjectAgentUpdate,
+      agentSlug: string,
+      instructions: string,
     ): Promise<unknown>;
-    syncFromRepo(userID: string, projectID: string, agentID: string): Promise<unknown>;
-    publishToRepo(
+    runEvals(
       userID: string,
       projectID: string,
-      agentID: string,
-      mastraRoot?: string,
+      agentSlug: string,
+      evalKey?: string,
     ): Promise<unknown>;
   };
   topology?: { snapshot(userID: string, projectID: string): Promise<unknown> };

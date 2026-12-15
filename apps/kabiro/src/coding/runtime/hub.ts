@@ -616,6 +616,18 @@ export class RuntimeHub {
   openBrowserAppSocket = (...args: Parameters<RuntimeStreamManager["openBrowserApp"]>) =>
     this.#streams.openBrowserApp(...args);
 
+  openAppSocket(id: string, ch: string, req: Request, path: string) {
+    const r = this.#attempts.get(id);
+    const target = r?.appTargets.get(ch);
+    const auth = r?.authority;
+    if (!r || !target || !auth?.actorUID) throw new Error("Declared App channel is not ready");
+    return this.#streams.openBrowserApp(id, ch, req, path, {
+      actorUID: auth.actorUID,
+      generation: auth.generation,
+      target,
+    });
+  }
+
   request(
     id: string,
     ch: string,

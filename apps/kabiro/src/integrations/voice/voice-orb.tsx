@@ -153,10 +153,13 @@ export function AgentVoiceOrb(props: {
 
   function handleServerMessage(
     audio: DuplexAudioEngine,
-    msg: { type?: string; data?: string; text?: string; message?: string },
+    msg: { type?: string; data?: string; text?: string; tool?: string; message?: string },
     onReady: () => void,
   ) {
     if (msg.type === "ready") return onReady();
+    if (msg.type === "tool_status" && msg.tool) {
+      return setStatus("connecting", `${msg.tool}…`);
+    }
     if (msg.type === "audio" && msg.data) {
       if (orbState() !== "speaking")
         setStatus("speaking", t("desktop.agentsVoiceLiveSpeaking", { name: props.agentName }));

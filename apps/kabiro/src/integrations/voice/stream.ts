@@ -54,17 +54,10 @@ export const wsSafeClose = (
   reason?: string,
 ) => tryIgnore(() => target?.close(code, reason));
 
-export function openUpstreamWebSocket(url: string, headers?: Record<string, string>): WebSocket {
+function openUpstreamWebSocket(url: string, headers?: Record<string, string>): WebSocket {
   const Ctor = WebSocket as BunWsCtor;
   return headers && Object.keys(headers).length > 0 ? new Ctor(url, { headers }) : new Ctor(url);
 }
-
-export const decodeWsText = (data: unknown): Promise<string> =>
-  typeof data === "string"
-    ? Promise.resolve(data)
-    : data instanceof Blob
-      ? data.text()
-      : Promise.resolve(Buffer.from(data as ArrayBuffer).toString("utf8"));
 
 function parseJsonRecord(raw: unknown): Record<string, unknown> | undefined {
   const text =

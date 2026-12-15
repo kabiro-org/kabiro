@@ -1,22 +1,18 @@
-import { createTool } from "@mastra/core/tools";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { projectAgent, projectAgentEval, projectAgentRun } from "#db/schema";
-import {
-  type AgentReasoningEffort,
-  normalizeProjectAgentCapabilities,
-  type ProjectAgentChatMessage,
-  type ProjectAgentEvalView,
-  type ProjectAgentKnowledgeDoc,
-  type ProjectAgentRunStep,
-  type ProjectAgentRunView,
-  type ProjectAgentSkill,
-  type ProjectAgentView,
-  type RepoAgentSummary,
-  slugifyAgentName,
+import { projectAgentEvalResult, projectAgentRun } from "#db/schema";
+import type {
+  AgentEvalResultView,
+  AgentReasoningEffort,
+  ProjectAgentChatMessage,
+  ProjectAgentRunStep,
+  ProjectAgentRunView,
+  RepoKnowledgeDoc,
+  StudioAgentSummary,
 } from "#domain/project-agents";
+import type { SystemContract } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
@@ -34,32 +30,21 @@ import type { createModelConnections, createModelSettingsController } from "../m
 import { createNativeAgent } from "../models/execution-policy";
 import { detectModelProvider, type ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
-import type { createWorkspaceAgentExecutor } from "./agent-workspace-exec";
+import type { WorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
 
-export type AgentRow = typeof projectAgent.$inferSelect;
-export type EvalRow = typeof projectAgentEval.$inferSelect;
+export type EvalResultRow = typeof projectAgentEvalResult.$inferSelect;
 export type RunRow = typeof projectAgentRun.$inferSelect;
 type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
 
-export async function storeJsonColumn<T>(namespace: string, value: T): Promise<T> {
-  // Drizzle types jsonb columns as their domain shape while runtime storage may
-  // persist an S3 BlobRef envelope that readJsonColumn transparently decodes.
+async function storeJsonColumn<T>(namespace: string, value: T): Promise<T> {
   const stored: BlobRef | T = await storeJsonBlob(namespace, value);
   return stored as unknown as T;
 }
 
-export async function readJsonColumn<T>(stored: T | null | undefined, fallback: T): Promise<T> {
+async function readJsonColumn<T>(stored: T | null | undefined, fallback: T): Promise<T> {
   if (stored === null || stored === undefined) return fallback;
   return readJsonBlob<T>(stored as BlobRef | T);
-}
-
-export async function hydrateAgentRow(row: AgentRow): Promise<AgentRow> {
-  const [skills, knowledgeDocs] = await Promise.all([
-    readJsonColumn(row.skills, []),
-    readJsonColumn(row.knowledgeDocs, []),
-  ]);
-  return { ...row, skills, knowledgeDocs };
 }
 
 export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
@@ -89,7 +74,23 @@ export type ProjectAgentsControllerDependencies = {
     | ((data: Uint8Array, mediaType: string) => Promise<{ text: string }>)
     | undefined;
   workspaceCommands?: ReturnType<typeof createWorkspaceCommands> | undefined;
-  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
+  runtimeHub?:
+    | Pick<
+        RuntimeHub,
+        | "connected"
+        | "parentOperation"
+        | "childRequest"
+        | "requestBrowserApp"
+        | "hasAppChannel"
+        | "appChannels"
+      >
+    | undefined;
+  environmentSecrets?: {
+    readonly configured: boolean;
+    read(
+      key: string,
+    ): Promise<{ bundle: { variables: Array<{ name: string; value: string }> } } | undefined>;
+  };
 };
 
 export type ProjectAgentsContext = {
@@ -104,61 +105,21 @@ export type ProjectAgentsContext = {
     userID: string,
     preferredModelId?: string | null,
   ) => Promise<{ modelId: string; connection: ResolvedModelConnection }>;
-  inspectProjectRepository: ReturnType<
-    typeof createProjectAgentRepoSync
-  >["inspectProjectRepository"];
-  buildAgentToolBindings: (input: {
-    projectID: string;
-    userID: string;
-    agent: AgentRow;
-    connection: ResolvedModelConnection;
-    defaultModelId: string;
-    depth?: number;
-  }) => Promise<RuntimeToolBinding[]>;
-  executeWorkspaceAgent: ReturnType<typeof createWorkspaceAgentExecutor> | undefined;
+  repoSync: ReturnType<typeof createProjectAgentRepoSync>;
+  executeWorkspaceAgent: WorkspaceAgentExecutor | undefined;
 };
 
-export async function invalidateAgentScopes(db: DrizzleDB, projectId: string): Promise<void> {
-  await notifyInvalidation(db, [
-    { projectId, scope: "agents" },
-    { projectId, scope: "system" },
-  ]);
-}
-
-export function emptyRepoInfo(repoTargetFolders: string[] = []) {
+export function toEvalResultView(row: EvalResultRow): AgentEvalResultView {
   return {
-    mastraRoots: [] as string[],
-    repoTargetFolders,
-    installedMastraPackages: [] as string[],
-    repoAgents: [] as RepoAgentSummary[],
-    repoWorkflows: [] as import("#domain/project-agents").RepoWorkflowSummary[],
-    repoTools: [] as import("#domain/project-agents").RepoToolSummary[],
-    repoProcessors: [] as import("#domain/project-agents").RepoProcessorSummary[],
-    repoScorers: [] as import("#domain/project-agents").RepoScorerSummary[],
-  };
-}
-
-export function toAgentView(row: AgentRow): ProjectAgentView {
-  const { createdBy: _, ...rest } = row;
-  return {
-    ...rest,
-    subAgentIds: row.subAgentIds ?? [],
-    skills: row.skills ?? [],
-    knowledgeDocs: row.knowledgeDocs ?? [],
-    capabilities: normalizeProjectAgentCapabilities(row.capabilities),
-    publishedAt: row.publishedAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-export function toEvalView(row: EvalRow): ProjectAgentEvalView {
-  const { createdBy: _, ...rest } = row;
-  return {
-    ...rest,
+    agentSlug: row.agentSlug,
+    evalKey: row.evalKey,
+    lastStatus: row.lastStatus,
+    lastScore: row.lastScore ?? null,
+    lastOutput: row.lastOutput ?? null,
+    lastReason: row.lastReason ?? null,
+    lastDurationMs: row.lastDurationMs ?? null,
+    lastTools: row.lastTools ?? [],
     lastRunAt: row.lastRunAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
@@ -176,30 +137,7 @@ export function toRunView(row: RunRow): ProjectAgentRunView {
   };
 }
 
-export async function requireProjectAgent(
-  db: DrizzleDB,
-  projectID: string,
-  agentID: string,
-  options?: { lock?: boolean; notFoundMessage?: string },
-): Promise<AgentRow> {
-  const base = db
-    .select()
-    .from(projectAgent)
-    .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)));
-  const [row] = await (options?.lock ? base.for("update") : base);
-  if (!row) throw new CommandError("not-found", options?.notFoundMessage ?? "Agent not found.");
-  return hydrateAgentRow(row);
-}
-
-export function uniqueAgentSlug(baseSlug: string, existingSlugs: ReadonlySet<string>): string {
-  let slug = baseSlug;
-  for (let suffix = 2; existingSlugs.has(slug); suffix += 1) {
-    slug = `${baseSlug.slice(0, 52)}-${suffix}`;
-  }
-  return slug;
-}
-
-export function stripModelProvider(model: string | null | undefined): string | null {
+function stripModelProvider(model: string | null | undefined): string | null {
   if (!model) return null;
   return model.includes("/") ? model.split("/").slice(1).join("/") : model;
 }
@@ -226,82 +164,77 @@ export function resolveCompatibleModelId(
   return null;
 }
 
-export function findRepoAgentMatch(
-  repoAgents: readonly RepoAgentSummary[],
-  slug: string,
-  name?: string,
-): RepoAgentSummary | undefined {
-  return repoAgents.find(
-    (ra) =>
-      slugifyAgentName(ra.id || ra.name) === slug ||
-      (name !== undefined && (slugifyAgentName(ra.id) === slug || ra.name === name)),
-  );
-}
-
-export async function insertAgentEvalRow(
+export async function upsertEvalResultRow(
   db: DrizzleDB,
   values: {
     projectId: string;
-    agentId: string;
-    name: string;
-    prompt: string;
-    expected: string;
-    createdBy: string;
+    agentSlug: string;
+    evalKey: string;
+    lastStatus: "pending" | "pass" | "fail";
+    lastScore: number | null;
+    lastOutput: string | null;
+    lastReason: string | null;
+    lastDurationMs: number | null;
+    lastTools: string[];
     now?: Date;
   },
-): Promise<EvalRow | undefined> {
+): Promise<EvalResultRow | undefined> {
   const now = values.now ?? new Date();
-  const [created] = await db
-    .insert(projectAgentEval)
+  const [saved] = await db
+    .insert(projectAgentEvalResult)
     .values({
       id: crypto.randomUUID(),
       projectId: values.projectId,
-      agentId: values.agentId,
-      name: values.name,
-      prompt: values.prompt,
-      expected: values.expected,
-      lastStatus: "pending",
-      createdBy: values.createdBy,
-      createdAt: now,
+      agentSlug: values.agentSlug,
+      evalKey: values.evalKey,
+      lastStatus: values.lastStatus,
+      lastScore: values.lastScore,
+      lastOutput: values.lastOutput,
+      lastReason: values.lastReason,
+      lastDurationMs: values.lastDurationMs,
+      lastTools: values.lastTools,
+      lastRunAt: now,
       updatedAt: now,
     })
+    .onConflictDoUpdate({
+      target: [
+        projectAgentEvalResult.projectId,
+        projectAgentEvalResult.agentSlug,
+        projectAgentEvalResult.evalKey,
+      ],
+      set: {
+        lastStatus: values.lastStatus,
+        lastScore: values.lastScore,
+        lastOutput: values.lastOutput,
+        lastReason: values.lastReason,
+        lastDurationMs: values.lastDurationMs,
+        lastTools: values.lastTools,
+        lastRunAt: now,
+        updatedAt: now,
+      },
+    })
     .returning();
-  if (created) {
+  if (saved) {
     await notifyInvalidation(db, { projectId: values.projectId, scope: "agents" });
   }
-  return created;
+  return saved;
 }
 
-export async function prepareAgentExecution(
-  ctx: ProjectAgentsContext,
-  userID: string,
-  projectID: string,
-  agentRow: AgentRow,
-) {
-  const { modelId, connection } = await ctx.resolveProjectModel(
-    projectID,
-    userID,
-    agentRow.modelId,
-  );
-  const tools = await ctx.buildAgentToolBindings({
-    projectID,
-    userID,
-    agent: agentRow,
-    connection,
-    defaultModelId: modelId,
-  });
-  return { modelId, connection, tools };
-}
-
-export async function findWorkspaceRepoMatch(
-  ctx: ProjectAgentsContext,
-  projectID: string,
-  userID: string,
-  slug: string,
-): Promise<RepoAgentSummary | undefined> {
-  if (!ctx.executeWorkspaceAgent) return undefined;
-  const repoScan = await ctx.inspectProjectRepository(projectID, userID).catch(() => null);
-  return repoScan ? findRepoAgentMatch(repoScan.repoAgents, slug) : undefined;
+export async function deleteEvalResultRow(
+  db: DrizzleDB,
+  projectId: string,
+  agentSlug: string,
+  evalKey: string,
+): Promise<void> {
+  await db
+    .delete(projectAgentEvalResult)
+    .where(
+      and(
+        eq(projectAgentEvalResult.projectId, projectId),
+        eq(projectAgentEvalResult.agentSlug, agentSlug),
+        eq(projectAgentEvalResult.evalKey, evalKey),
+      ),
+    );
 }
 
 export async function executeAgentTurn(
@@ -309,15 +242,13 @@ export async function executeAgentTurn(
   input: {
     userID: string;
     projectID: string;
-    agentRow: AgentRow;
+    agent: StudioAgentSummary;
+    systemContract?: SystemContract | null | undefined;
+    sessionId?: string | undefined;
     message: string;
-    history: readonly { role: "user" | "assistant"; content: string }[];
-    memoryEnabled: boolean;
-    modelId: string;
-    connection: ResolvedModelConnection;
-    tools: RuntimeToolBinding[];
-    repoMatch?: RepoAgentSummary | undefined;
-    scorerIds?: readonly string[] | undefined;
+    history: readonly ProjectAgentChatMessage[];
+    modelId?: string | undefined;
+    connection?: ResolvedModelConnection | undefined;
     stream?:
       | {
           signal?: AbortSignal | undefined;
@@ -327,54 +258,67 @@ export async function executeAgentTurn(
       | undefined;
   },
 ) {
-  if (ctx.executeWorkspaceAgent && input.repoMatch) {
-    const wsRes = await ctx.executeWorkspaceAgent({
+  if (ctx.executeWorkspaceAgent) {
+    const wsRes = await ctx.executeWorkspaceAgent.runTurn({
       userID: input.userID,
       projectID: input.projectID,
-      mastraRoot: input.repoMatch.mastraRoot,
-      agentSlug: input.repoMatch.id || input.agentRow.slug,
+      agentSlug: input.agent.id || input.agent.slug,
+      mastraRoot: input.agent.mastraRoot,
+      runtime: input.agent.runtime,
+      systemContract: input.systemContract,
+      sessionId: input.sessionId,
       message: input.message,
-      history: input.memoryEnabled ? input.history : [],
-      scorerIds: input.scorerIds,
+      history: input.agent.capabilities.memory ? input.history : [],
+      scorerIds: input.agent.capabilities.scorers,
+      signal: input.stream?.signal,
+      onDelta: input.stream?.onDelta,
+      onStep: input.stream?.onStep,
     });
     if (wsRes.executed) {
-      for (const step of wsRes.steps) input.stream?.onStep?.(step);
-      if (wsRes.outputText) input.stream?.onDelta?.(wsRes.outputText);
-      const { executed: _, scorerResults, ...execution } = wsRes;
-      return { execution, scorerResults };
+      const {
+        executed: _,
+        runtimeKind: __,
+        scorerResults,
+        sourcesCount,
+        blocked,
+        ...execution
+      } = wsRes;
+      return { execution, scorerResults, sourcesCount, blocked };
     }
-    if (wsRes.reason === "compile-error") {
+    if (wsRes.reason === "compile-error" || wsRes.reason === "adapter-error") {
       throw new CommandError(
         "conflict",
-        `Workspace agent failed to load (${input.repoMatch.mastraRoot}): ${wsRes.error || "Unknown compile or import error."}`,
+        `Workspace agent failed (${input.agent.slug}): ${wsRes.error || "Unknown runtime error."}`,
       );
     }
   }
+  const resolved =
+    input.modelId && input.connection
+      ? { modelId: input.modelId, connection: input.connection }
+      : await ctx.resolveProjectModel(input.projectID, input.userID, input.agent.model);
   const execution = await executeProjectAgentChat({
-    agentId: input.agentRow.id,
-    name: input.agentRow.name,
-    instructions: input.agentRow.instructions,
-    skills: input.agentRow.skills ?? [],
-    knowledgeDocs: input.agentRow.knowledgeDocs ?? [],
-    modelId: input.modelId,
-    reasoningEffort: input.agentRow.reasoningEffort,
-    memoryEnabled: input.memoryEnabled,
-    connection: input.connection,
+    agentSlug: input.agent.slug,
+    name: input.agent.name,
+    instructions: input.agent.instructions,
+    knowledgeDocs: input.agent.knowledgeDocs,
+    modelId: resolved.modelId,
+    reasoningEffort: input.agent.reasoningEffort,
+    memoryEnabled: input.agent.capabilities.memory,
+    connection: resolved.connection,
     message: input.message,
     history: input.history,
-    tools: input.tools,
     ...(input.stream?.signal ? { signal: input.stream.signal } : {}),
     ...(input.stream?.onDelta ? { onDelta: input.stream.onDelta } : {}),
     ...(input.stream?.onStep ? { onStep: input.stream.onStep } : {}),
   });
-  return { execution, scorerResults: undefined };
+  return { execution, scorerResults: undefined, sourcesCount: undefined, blocked: undefined };
 }
 
 export async function recordAgentRun(
   db: ReturnType<typeof createDatabase>["db"],
   values: {
     projectId: string;
-    agentId: string;
+    agentSlug: string;
     threadId: string | null;
     kind: "chat" | "eval";
     entityName: string;
@@ -406,15 +350,7 @@ export async function recordAgentRun(
     })
     .returning();
   if (saved) {
-    await notifyInvalidation(db, [
-      { projectId: values.projectId, scope: "agents" },
-      ...(saved.source === "production"
-        ? ([
-            { projectId: values.projectId, scope: "system" },
-            { projectId: values.projectId, scope: "inputs" },
-          ] as const)
-        : []),
-    ]);
+    await notifyInvalidation(db, [{ projectId: values.projectId, scope: "agents" }]);
   }
   return saved ? { ...saved, outputText: values.outputText, steps: values.steps } : undefined;
 }
@@ -447,25 +383,17 @@ export function normalizeKnowledgeMediaType(fileName: string, mediaType: string)
   return mediaType.split(";")[0]?.trim().toLowerCase() ?? "text/plain";
 }
 
-export type RuntimeToolBinding = {
-  id: string;
-  description: string;
-  execute: (args: Record<string, unknown>) => Promise<string>;
-};
-
 export type ProjectAgentChatExecutionInput = {
-  agentId: string;
+  agentSlug: string;
   name: string;
   instructions: string;
-  skills: readonly ProjectAgentSkill[];
-  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
+  knowledgeDocs: readonly RepoKnowledgeDoc[];
   modelId: string;
   reasoningEffort: AgentReasoningEffort | null;
   memoryEnabled: boolean;
   connection: ResolvedModelConnection;
   message: string;
   history: readonly ProjectAgentChatMessage[];
-  tools?: readonly RuntimeToolBinding[] | undefined;
   signal?: AbortSignal | undefined;
   onDelta?: ((text: string) => void) | undefined;
   onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
@@ -483,34 +411,22 @@ export type ProjectAgentChatExecutionResult = {
 function composeAgentSystemInstructions(input: {
   name: string;
   instructions: string;
-  skills: readonly ProjectAgentSkill[];
-  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
+  knowledgeDocs: readonly RepoKnowledgeDoc[];
 }): string {
   const sections: string[] = [
     input.instructions.trim() || `You are ${input.name}, a helpful project agent.`,
   ];
-
-  if (input.skills.length > 0) {
-    sections.push(
-      [
-        "## Attached Skills",
-        ...input.skills.map((skill) => `### ${skill.name}\n${skill.content.trim()}`),
-      ].join("\n\n"),
-    );
-  }
-
   if (input.knowledgeDocs.length > 0) {
     sections.push(
       [
-        "## Attached Knowledge Documents",
-        "Use the following uploaded reference documents to ground your answers. Cite document names when relevant. Do not invent facts that contradict these documents.",
+        "## Reference Knowledge Documents",
+        "Use the following repository reference documents to ground your answers. Cite document names when relevant. Do not invent facts that contradict these documents.",
         ...input.knowledgeDocs.map(
           (doc) => `### Document: ${doc.name}\n${doc.content.trim().slice(0, 32_000)}`,
         ),
       ].join("\n\n"),
     );
   }
-
   return sections.join("\n\n");
 }
 
@@ -533,7 +449,8 @@ function resolveChatProviderOptions(
   if (!reasoningEffort) return base;
   const provider = connection.provider ?? "openai";
   if (provider === "openai") {
-    return { ...base, openai: { ...(base?.openai ?? {}), reasoningEffort } };
+    const effort = reasoningEffort === "minimal" ? "low" : reasoningEffort;
+    return { ...base, openai: { ...(base?.openai ?? {}), reasoningEffort: effort } };
   }
   if (provider === "google") {
     return { ...base, google: { thinkingConfig: { thinkingLevel: reasoningEffort } } };
@@ -547,59 +464,12 @@ export async function executeProjectAgentChat(
   const startedAt = Date.now();
   const signal = timeoutSignal(input.signal, 90_000);
   const steps: ProjectAgentRunStep[] = [];
-  const pushStep = (step: ProjectAgentRunStep) => {
-    steps.push(step);
-    input.onStep?.(step);
-  };
 
-  const mastraTools: Record<string, ReturnType<typeof createTool>> = {};
-  for (const binding of input.tools ?? []) {
-    const safeKey = binding.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60);
-    const kind = binding.id.startsWith("subagent_") ? "sub-agent" : "tool";
-    mastraTools[safeKey] = createTool({
-      id: safeKey,
-      description: binding.description.slice(0, 500),
-      inputSchema: z.record(z.string(), z.unknown()).describe("JSON arguments for the tool"),
-      outputSchema: z.object({ result: z.string() }),
-      execute: async (toolArgs) => {
-        const stepStart = Date.now();
-        try {
-          const payload =
-            toolArgs && typeof toolArgs === "object" ? (toolArgs as Record<string, unknown>) : {};
-          const output = await binding.execute(payload);
-          pushStep({
-            id: crypto.randomUUID(),
-            kind,
-            name: binding.id,
-            status: "ok",
-            durationMs: Math.max(1, Date.now() - stepStart),
-            inputPreview: previewText(payload, 300),
-            outputPreview: previewText(output, 500),
-          });
-          return { result: output };
-        } catch (cause) {
-          const errorMessage = cause instanceof Error ? cause.message : String(cause);
-          pushStep({
-            id: crypto.randomUUID(),
-            kind,
-            name: binding.id,
-            status: "error",
-            durationMs: Math.max(1, Date.now() - stepStart),
-            error: errorMessage.slice(0, 400),
-          });
-          return { result: `Error: ${errorMessage}` };
-        }
-      },
-    });
-  }
-
-  const hasTools = Object.keys(mastraTools).length > 0;
   const agent = createNativeAgent({
-    id: `kabiro-project-agent-${input.agentId}`,
+    id: `kabiro-sandbox-${input.agentSlug}`,
     name: input.name,
     model: await nativeModel(input.connection, input.modelId),
     instructions: composeAgentSystemInstructions(input),
-    ...(hasTools ? { tools: mastraTools } : {}),
   });
 
   const messages: Array<
@@ -622,11 +492,8 @@ export async function executeProjectAgentChat(
   const modelStepStart = Date.now();
   const runOptions = {
     abortSignal: signal,
-    maxSteps: hasTools ? 6 : 1,
-    modelSettings: {
-      maxRetries: 0,
-      maxOutputTokens: 4_000,
-    },
+    maxSteps: 1,
+    modelSettings: { maxRetries: 0, maxOutputTokens: 4_000 },
     ...(providerOptions ? { providerOptions } : {}),
   };
 
@@ -664,7 +531,7 @@ export async function executeProjectAgentChat(
   const pickToken = (a?: number, b?: number) =>
     typeof a === "number" ? a : typeof b === "number" ? b : null;
 
-  steps.push({
+  const modelStep: ProjectAgentRunStep = {
     id: crypto.randomUUID(),
     kind: "model",
     name: input.modelId,
@@ -672,7 +539,9 @@ export async function executeProjectAgentChat(
     durationMs: Math.max(1, Date.now() - modelStepStart),
     inputPreview: previewText(input.message, 300),
     outputPreview: previewText(outputText, 500),
-  });
+  };
+  steps.push(modelStep);
+  input.onStep?.(modelStep);
 
   return {
     outputText,

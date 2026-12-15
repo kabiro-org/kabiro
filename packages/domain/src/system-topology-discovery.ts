@@ -1,5 +1,5 @@
 import { slugifyAgentName } from "./project-agents";
-import { parseMastraRepoFiles } from "./project-agents-repo";
+import { parseStudioRepoFiles } from "./project-agents-repo";
 import { IGNORED_REPO_PATH } from "./schema-primitives";
 
 export type SystemNodeKind = "service" | "agent" | "workflow" | "datastore" | "mcp" | "release";
@@ -177,16 +177,9 @@ export type SystemTopologyInput = {
   releases?: readonly SystemTopologyReleaseSummary[] | undefined;
   observedServices?: readonly ObservedOtelService[] | undefined;
   observedEdges?: readonly ObservedOtelEdge[] | undefined;
-  studioAgents: ReadonlyArray<{
-    id: string;
-    slug: string;
-    name: string;
-    description: string;
-    subAgentIds: readonly string[];
-  }>;
   productionRuns: ReadonlyArray<{
     id: string;
-    agentId: string | null;
+    agentSlug: string;
     entityName: string;
     kind: string;
     status: string;
@@ -288,7 +281,6 @@ export function createTopologyGraphBuilder() {
   const nodes = new Map<string, SystemTopologyNode>();
   const edges = new Map<string, SystemTopologyEdge>();
   const envSet = new Set<string>();
-  const agentNodeById = new Map<string, string>();
   const agentNodeBySlug = new Map<string, string>();
 
   const ensureNode = (spec: TopologyNodeSpec): SystemTopologyNode => {
@@ -327,7 +319,7 @@ export function createTopologyGraphBuilder() {
     }
   };
 
-  return { nodes, edges, envSet, agentNodeById, agentNodeBySlug, ensureNode, addEdge };
+  return { nodes, edges, envSet, agentNodeBySlug, ensureNode, addEdge };
 }
 
 export function discoverRepoServicesAndDatastores(
@@ -380,24 +372,9 @@ export function discoverMastraAndStudioEntities(
   builder: TopologyGraphBuilder,
   input: SystemTopologyInput,
 ): void {
-  const mastra = parseMastraRepoFiles(input.repoFiles);
-  for (const agent of input.studioAgents) {
-    const nodeId = `agent:${agent.slug}`;
-    builder.agentNodeById.set(agent.id, nodeId);
-    builder.agentNodeBySlug.set(agent.slug, nodeId);
-    const repo = mastra.repoAgents.find((ra) => slugifyAgentName(ra.id || ra.name) === agent.slug);
-    builder.ensureNode({
-      id: nodeId,
-      kind: "agent",
-      label: agent.name,
-      subtitle: agent.description || (repo ? repo.path : "Agents Studio"),
-      source: repo ? "repo" : "studio",
-      repoPath: repo?.path,
-      agentId: agent.id,
-    });
-  }
-  for (const ra of mastra.repoAgents) {
-    const slug = slugifyAgentName(ra.id || ra.name);
+  const discovered = parseStudioRepoFiles(input.repoFiles);
+  for (const ra of discovered.repoAgents) {
+    const slug = slugifyAgentName(ra.slug || ra.id || ra.name);
     if (builder.agentNodeBySlug.has(slug)) continue;
     const nodeId = `agent:${slug}`;
     builder.agentNodeBySlug.set(slug, nodeId);
@@ -405,12 +382,21 @@ export function discoverMastraAndStudioEntities(
       id: nodeId,
       kind: "agent",
       label: ra.name,
-      subtitle: ra.path,
+      subtitle: ra.description || ra.path,
       source: "repo",
       repoPath: ra.path,
+      agentId: slug,
     });
   }
-  for (const wf of mastra.repoWorkflows) {
+  for (const ra of discovered.repoAgents) {
+    const fromId = builder.agentNodeBySlug.get(slugifyAgentName(ra.slug || ra.id || ra.name));
+    if (!fromId) continue;
+    for (const sub of ra.subAgents) {
+      const toId = builder.agentNodeBySlug.get(slugifyAgentName(sub));
+      if (toId) builder.addEdge(fromId, toId, "calls", "sub-agent", false);
+    }
+  }
+  for (const wf of discovered.repoWorkflows) {
     const nodeId = `workflow:${slugifyAgentName(wf.id)}`;
     builder.ensureNode({
       id: nodeId,

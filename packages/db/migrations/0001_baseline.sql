@@ -606,51 +606,26 @@ CREATE TABLE "kabiro"."project" (
 	CONSTRAINT "project_actor_template_path_check" CHECK (("kabiro"."project"."actor_template_path" <> ''::text) AND ("kabiro"."project"."actor_template_path" !~ '(^/|(^|/)\.\.(/|$))'::text))
 );
 
-CREATE TABLE "kabiro"."project_agent" (
+CREATE TABLE "kabiro"."project_agent_eval_result" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"project_id" uuid NOT NULL,
-	"slug" text NOT NULL,
-	"name" text NOT NULL,
-	"description" text DEFAULT '' NOT NULL,
-	"instructions" text DEFAULT '' NOT NULL,
-	"model_id" text,
-	"reasoning_effort" text,
-	"memory_enabled" boolean DEFAULT true NOT NULL,
-	"sub_agent_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"skills" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"knowledge_docs" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"capabilities" jsonb DEFAULT '{}'::jsonb NOT NULL,
-	"published_branch" text,
-	"published_pr_url" text,
-	"published_at" timestamp with time zone,
-	"created_by" uuid NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "project_agent_project_slug_key" UNIQUE("project_id","slug")
-);
-
-CREATE TABLE "kabiro"."project_agent_eval" (
-	"id" uuid PRIMARY KEY NOT NULL,
-	"project_id" uuid NOT NULL,
-	"agent_id" uuid NOT NULL,
-	"name" text NOT NULL,
-	"prompt" text NOT NULL,
-	"expected" text NOT NULL,
+	"agent_slug" text NOT NULL,
+	"eval_key" text NOT NULL,
 	"last_status" text DEFAULT 'pending' NOT NULL,
 	"last_score" double precision,
 	"last_output" text,
 	"last_reason" text,
 	"last_duration_ms" integer,
+	"last_tools" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"last_run_at" timestamp with time zone,
-	"created_by" uuid NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "project_agent_eval_result_key" UNIQUE("project_id","agent_slug","eval_key")
 );
 
 CREATE TABLE "kabiro"."project_agent_run" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"project_id" uuid NOT NULL,
-	"agent_id" uuid,
+	"agent_slug" text NOT NULL,
 	"thread_id" text,
 	"source" text DEFAULT 'studio' NOT NULL,
 	"environment" text,
@@ -1146,13 +1121,8 @@ ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_clientI
 ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "auth"."session"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project" ADD CONSTRAINT "project_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."project_agent" ADD CONSTRAINT "project_agent_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."project_agent" ADD CONSTRAINT "project_agent_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."project_agent_eval" ADD CONSTRAINT "project_agent_eval_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."project_agent_eval" ADD CONSTRAINT "project_agent_eval_agent_id_fkey" FOREIGN KEY ("agent_id") REFERENCES "kabiro"."project_agent"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."project_agent_eval" ADD CONSTRAINT "project_agent_eval_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent_eval_result" ADD CONSTRAINT "project_agent_eval_result_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_agent_id_fkey" FOREIGN KEY ("agent_id") REFERENCES "kabiro"."project_agent"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -1292,10 +1262,8 @@ CREATE INDEX "oauthRefreshToken_authorizationCodeId_idx" ON "auth"."oauthRefresh
 CREATE INDEX "oauthRefreshToken_clientId_idx" ON "auth"."oauthRefreshToken" USING btree ("clientId");
 CREATE INDEX "oauthRefreshToken_sessionId_idx" ON "auth"."oauthRefreshToken" USING btree ("sessionId");
 CREATE INDEX "oauthRefreshToken_userId_idx" ON "auth"."oauthRefreshToken" USING btree ("userId");
-CREATE INDEX "project_agent_project_updated_idx" ON "kabiro"."project_agent" USING btree ("project_id","updated_at");
-CREATE INDEX "project_agent_eval_agent_idx" ON "kabiro"."project_agent_eval" USING btree ("agent_id","created_at");
-CREATE INDEX "project_agent_eval_project_idx" ON "kabiro"."project_agent_eval" USING btree ("project_id","created_at");
-CREATE INDEX "project_agent_run_agent_created_idx" ON "kabiro"."project_agent_run" USING btree ("agent_id","created_at");
+CREATE INDEX "project_agent_eval_result_project_slug_idx" ON "kabiro"."project_agent_eval_result" USING btree ("project_id","agent_slug");
+CREATE INDEX "project_agent_run_project_slug_created_idx" ON "kabiro"."project_agent_run" USING btree ("project_id","agent_slug","created_at");
 CREATE INDEX "project_agent_run_project_source_created_idx" ON "kabiro"."project_agent_run" USING btree ("project_id","source","created_at");
 CREATE INDEX "project_agent_run_trace_idx" ON "kabiro"."project_agent_run" USING btree ("project_id","trace_id");
 CREATE INDEX "project_agent_run_source_created_idx" ON "kabiro"."project_agent_run" USING btree ("created_at") WHERE "kabiro"."project_agent_run"."source" = 'production'::text;
@@ -1372,5 +1340,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'2c2dd43493c72b079dc4642383a95070a5745f18321997170e478873eab9bbe8');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'07e0c72e0f8b9d50781afb2bb19ae81fb945b807a254cb567add3a0fa7f8859a');
 COMMIT;

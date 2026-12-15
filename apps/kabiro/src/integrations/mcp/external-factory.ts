@@ -8,7 +8,7 @@ import {
   knowledgePage,
   monitoringIncident,
   project,
-  projectAgent,
+  projectAgentRun,
   projectRelease,
   ticket,
   ticketConversation,
@@ -16,7 +16,11 @@ import {
 } from "#db/schema";
 import { implementationInput } from "#domain/change";
 import { publishRelease } from "#domain/project";
-import { projectAgentCreateInput, projectAgentUpdateInput } from "#domain/project-agents";
+import {
+  studioAgentSlugInput,
+  studioSaveInstructionsInput,
+  studioScaffoldAgentInput,
+} from "#domain/project-agents";
 import { createPlanningService } from "../../planning/board/service";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -171,14 +175,14 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
               .limit(20)
           : [],
         conn
-          .select({
-            id: projectAgent.id,
-            slug: projectAgent.slug,
-            name: projectAgent.name,
-            modelId: projectAgent.modelId,
+          .selectDistinctOn([projectAgentRun.agentSlug], {
+            slug: projectAgentRun.agentSlug,
+            name: projectAgentRun.entityName,
+            modelId: projectAgentRun.modelId,
           })
-          .from(projectAgent)
-          .where(eq(projectAgent.projectId, projectID))
+          .from(projectAgentRun)
+          .where(eq(projectAgentRun.projectId, projectID))
+          .orderBy(projectAgentRun.agentSlug, desc(projectAgentRun.createdAt))
           .limit(20),
         conn
           .select({
@@ -491,37 +495,37 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
 
   tool(
     "agents",
-    "Inspect or manage Project Agents Studio (list agents/workflows/runs/evals, create or update an agent, sync an agent from repo, or publish an agent to a repo PR).",
+    "Inspect or manage Project Agents Studio (list repo agents/workflows/runs/evals, scaffold a new agent, update instructions, or run evals).",
     z.strictObject({
-      action: z.enum(["list", "createAgent", "updateAgent", "syncRepo", "publishToRepo"]),
+      action: z.enum(["list", "scaffoldAgent", "saveInstructions", "runEvals"]),
       projectID: z.uuid(),
-      agentID: z.uuid().optional(),
-      create: projectAgentCreateInput.optional(),
-      update: projectAgentUpdateInput.optional(),
-      mastraRoot: z.string().trim().max(240).optional(),
+      agentSlug: studioAgentSlugInput.optional(),
+      scaffold: studioScaffoldAgentInput.optional(),
+      instructions: studioSaveInstructionsInput.optional(),
+      evalKey: z.string().trim().max(120).optional(),
     }),
     { readOnlyHint: false },
     async (input, call) => {
       const studio = requireService(services.studio, "Agents Studio");
       if (input.action === "list") return studio.snapshot(call.userID, input.projectID);
       call.requireWorkScope();
-      if (input.action === "createAgent")
-        return studio.createAgent(
+      if (input.action === "scaffoldAgent") {
+        return studio.scaffoldAgent(
           call.userID,
           input.projectID,
-          requireArg(input.create, "create payload is required"),
+          requireArg(input.scaffold, "scaffold payload is required"),
         );
-      const agentID = requireArg(input.agentID, `agentID is required for ${input.action}`);
-      if (input.action === "updateAgent")
-        return studio.updateAgent(
+      }
+      const slug = requireArg(input.agentSlug, `agentSlug is required for ${input.action}`);
+      if (input.action === "saveInstructions") {
+        return studio.saveInstructions(
           call.userID,
           input.projectID,
-          agentID,
-          requireArg(input.update, "update payload is required"),
+          slug,
+          requireArg(input.instructions, "instructions payload is required").instructions,
         );
-      return input.action === "syncRepo"
-        ? studio.syncFromRepo(call.userID, input.projectID, agentID)
-        : studio.publishToRepo(call.userID, input.projectID, agentID, input.mastraRoot);
+      }
+      return studio.runEvals(call.userID, input.projectID, slug, input.evalKey);
     },
   );
 

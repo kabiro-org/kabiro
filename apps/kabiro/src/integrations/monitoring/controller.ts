@@ -3,13 +3,7 @@ import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import {
-  monitoringHook,
-  monitoringIncident,
-  project,
-  projectAgent,
-  projectAgentRun,
-} from "#db/schema";
+import { monitoringHook, monitoringIncident, project, projectAgentRun } from "#db/schema";
 import {
   defaultInputInstructions,
   type MonitoringView,
@@ -309,39 +303,30 @@ async function ingestProductionTraces(
   storedTraces: ReadonlyMap<string, { outputText: string; steps: OtelAgentTrace["steps"] }>,
 ): Promise<number> {
   if (agentTraces.length === 0) return 0;
-  const [agents, existingRows] = await Promise.all([
-    db
-      .select({ id: projectAgent.id, slug: projectAgent.slug, name: projectAgent.name })
-      .from(projectAgent)
-      .where(eq(projectAgent.projectId, projectId)),
-    db
-      .select({ traceId: projectAgentRun.traceId })
-      .from(projectAgentRun)
-      .where(
-        and(
-          eq(projectAgentRun.projectId, projectId),
-          eq(projectAgentRun.source, "production"),
-          inArray(
-            projectAgentRun.traceId,
-            agentTraces.map((t) => t.traceId),
-          ),
+  const existingRows = await db
+    .select({ traceId: projectAgentRun.traceId })
+    .from(projectAgentRun)
+    .where(
+      and(
+        eq(projectAgentRun.projectId, projectId),
+        eq(projectAgentRun.source, "production"),
+        inArray(
+          projectAgentRun.traceId,
+          agentTraces.map((t) => t.traceId),
         ),
       ),
-  ]);
+    );
   const seen = new Set(existingRows.map((r) => r.traceId).filter((v): v is string => Boolean(v)));
   const rows: Array<typeof projectAgentRun.$inferInsert> = [];
   for (const trace of agentTraces) {
     if (seen.has(trace.traceId)) continue;
     seen.add(trace.traceId);
-    const targetSlug = slugifyAgentName(trace.entityName);
-    const matched = agents.find(
-      (a) => a.slug === targetSlug || a.name.toLowerCase() === trace.entityName.toLowerCase(),
-    );
+    const agentSlug = slugifyAgentName(trace.entityName);
     const prepared = storedTraces.get(trace.traceId);
     rows.push({
       id: crypto.randomUUID(),
       projectId,
-      agentId: matched?.id ?? null,
+      agentSlug,
       threadId: null,
       source: "production",
       environment: trace.environment,
@@ -349,7 +334,7 @@ async function ingestProductionTraces(
       feedbackScore: trace.feedbackScore,
       traceId: trace.traceId,
       kind: trace.kind,
-      entityName: matched?.name ?? trace.entityName,
+      entityName: trace.entityName,
       status: trace.status,
       inputText: trace.inputText,
       outputText: prepared?.outputText ?? trace.outputText,

@@ -36,7 +36,7 @@ test.afterEach(async () => {
   await session?.dispose();
 });
 
-test("Agents Studio provides streamlined tree nav, 2-column flat document editor, autosave, and coding-agent integration", async ({
+test("Agents Studio provides streamlined 3-tab repo-first navigation and scaffold dialog", async ({
   page,
 }) => {
   const { projectId: projectID } = await session.addProject({
@@ -46,81 +46,29 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
 
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
 
-  // 1. Verify calm typographic top nav (Agents | Tools & MCPs | Tests & Traces)
+  // 1. Verify calm typographic top nav (Agents | Tools & Flows | Tests & Traces)
   await expect(page.getByRole("button", { name: "Agents", exact: true }).first()).toBeVisible();
   await expect(
     page.getByRole("heading", { name: /Build your first project agent/i }),
   ).toBeVisible();
-  const nav = page.getByRole("navigation", { name: "Agents Studio" });
-  await expect(nav.getByRole("button", { name: /Agents/ })).toBeVisible();
-  await expect(nav.getByRole("button", { name: /Tools & MCPs/ })).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Agents" });
+  await expect(nav.getByRole("button", { name: /^Agents/ })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /Tools & Flows/ })).toBeVisible();
   await expect(nav.getByRole("button", { name: /Tests & Traces/ })).toBeVisible();
 
-  // 2. Create an agent via starter preset -> enters calm 2-zone document editor with explicit Flow toggle
-  await page.getByRole("button", { name: /Customer Support Agent/i }).click();
-  await expect(
-    page.getByRole("heading", { name: "Customer Support Agent", exact: true }),
-  ).toBeVisible();
-  await expect(page.locator('[data-agent-flow-canvas="true"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Flow", exact: true }).click();
-  await expect(page.locator('[data-agent-flow-canvas="true"]')).toBeVisible();
-  await page.getByRole("button", { name: "Flow", exact: true }).click();
-  await expect(page.locator('[data-agent-flow-canvas="true"]')).toHaveCount(0);
-  await expect(page.getByText("Draft", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Playground", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Playground", exact: true }).click();
-  await expect(page.getByPlaceholder(/Message Customer Support Agent/i)).toBeVisible();
-  await page.getByRole("button", { name: "Configure", exact: true }).click();
+  // 2. Open New Agent scaffold dialog
+  await page.getByRole("button", { name: /New agent/i }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
 
-  // 3. Calm Capabilities empty state, Reference docs upload & prompt autosave
-  await expect(page.getByRole("heading", { name: /^Capabilities$/i })).toBeVisible();
-  await expect(page.getByText(/Uses its model and instructions only/i)).toBeVisible();
-  await page.locator('.agents-workspace input[type="file"]').setInputFiles({
-    name: "faq.md",
-    mimeType: "text/markdown",
-    buffer: Buffer.from("# FAQ\n\nShipping takes 2 business days.\n"),
-  });
-  await expect(page.getByText("faq.md")).toBeVisible();
-
-  const promptBox = page.locator("#agent-instructions-input");
-  const originalPrompt = await promptBox.inputValue();
-  await promptBox.fill(`${originalPrompt}\nAlways cite the order number.`);
-  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
-
-  // 4. Since no Mastra folder exists yet, "Integrate in repo" opens the 2-option dialog
-  await page.getByRole("button", { name: /Integrate in repo/i }).click();
-  await expect(
-    page.getByRole("heading", { name: /Integrate agent into repository/i }),
-  ).toBeVisible();
-  await expect(page.getByText(/Automatic \(Recommended\)/i)).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
-
-  // 5. Add an Eval test case + Batch CSV import in the Tests tab
-  await page.getByRole("button", { name: /^Tests \(0\)/ }).click();
-  await page.getByPlaceholder(/Test name/i).fill("Shipping duration");
-  await page.getByPlaceholder(/User message/i).fill("How long does shipping take?");
-  await page.getByPlaceholder(/What must a good answer/i).fill("Mentions 2 business days");
-  await page.getByRole("button", { name: "Add test" }).click();
-  await expect(page.getByText("Shipping duration")).toBeVisible();
-
-  await page.getByRole("button", { name: /Import CSV \/ JSON/i }).click();
-  await page
-    .getByPlaceholder(/name,prompt,expected/i)
-    .fill(
-      'name,prompt,expected\nReturn window,"Can I return after 14 days?","Mentions 30-day window"\nVIP escalation,"Refund 900 EUR","Escalates to billing"',
-    );
-  await expect(page.getByText("2 test cases ready")).toBeVisible();
-  await page.getByRole("button", { name: "Import", exact: true }).click();
-  await expect(page.getByText("Return window")).toBeVisible();
-  await expect(page.getByText("VIP escalation")).toBeVisible();
-
-  // 6. Navigate back to Studio overview & verify Tools & MCPs and Tests & Traces
-  await page.getByRole("button", { name: "← Studio" }).click();
-  await nav.getByRole("button", { name: /Tools & MCPs/ }).click();
+  // 3. Navigate Tools & Flows and Tests & Traces top-nav tabs
+  await nav.getByRole("button", { name: /Tools & Flows/ }).click();
+  await expect(page.getByRole("button", { name: /^Workflows/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Repository tools/ })).toBeVisible();
 
   await nav.getByRole("button", { name: /Tests & Traces/ }).click();
-  await expect(page.getByText("Shipping duration")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Tests/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Traces/ })).toBeVisible();
 });
 
 test("Agents Studio responds to G,A keyboard chord and stays clean on 390px mobile viewport", async ({
@@ -151,7 +99,7 @@ test("Agents Studio responds to G,A keyboard chord and stays clean on 390px mobi
   await expectNoHorizontalOverflow(page, undefined, 2);
 });
 
-test("Agents Studio Version Comparison Traces support Turn into test and Replay in chat without polluting Studio Chat", async ({
+test("Agents Studio Version Comparison Traces ingest OTLP spans with PII redaction", async ({
   page,
 }) => {
   const { projectId: projectID } = await session.addProject({
@@ -160,14 +108,8 @@ test("Agents Studio Version Comparison Traces support Turn into test and Replay 
     membership: { role: "developer", manageProject: true },
   });
 
-  // 1. Create an agent so incoming OTLP traces map directly to it
+  // 1. Register an OTel monitoring hook and post real OTLP/HTTP JSON traces
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: /Customer Support Agent/i }).click();
-  await expect(
-    page.getByRole("heading", { name: "Customer Support Agent", exact: true }),
-  ).toBeVisible();
-
-  // 2. Register an OTel monitoring hook and post real OTLP/HTTP JSON traces
   const savedHook = await serverCall(
     browserFunction(page, "saveProjectMonitoring", [
       projectID,
@@ -186,43 +128,15 @@ test("Agents Studio Version Comparison Traces support Turn into test and Replay 
   expect(savedHook.url).toBeTruthy();
   await postOtlpTraces(page, savedHook.url ?? "");
 
-  // 3. Reload Agents Studio -> verify Studio Playground stays clean (production traces never pollute it)
+  // 2. Open Tests & Traces -> verify Version comparison and PII redaction
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
-  const studioNav = page.getByRole("navigation", { name: "Agents Studio" });
-  const agentRow = page.getByRole("button", { name: /Customer Support Agent/i }).first();
-  await expect(agentRow).toBeVisible();
-  await agentRow.click();
-  await page.getByRole("button", { name: "Playground", exact: true }).click();
-  await expect(page.getByText(/Test Customer Support Agent live/i)).toBeVisible();
-  await expect(page.getByText(/Refund 780 EUR/i)).toHaveCount(0);
-
-  // 4. Open Tests & Traces -> verify Version comparison, PII redaction, and "Turn into test"
-  await page.getByRole("button", { name: "← Studio" }).click();
+  const studioNav = page.getByRole("navigation", { name: "Agents" });
   await studioNav.getByRole("button", { name: /Tests & Traces/ }).click();
   await page.getByRole("button", { name: /^Traces \(2\)/ }).click();
   await expect(page.getByText("Version comparison")).toBeVisible();
   await expect(page.getByText("~$1.77 / 1k")).toBeVisible();
   await expect(page.getByText("Rating 96%")).toBeVisible();
   await expect(page.getByText(/\[redacted-email\]/)).toBeVisible();
-
-  await page.getByRole("button", { name: "Turn into test" }).first().click();
-  await expect(page.getByRole("button", { name: /Test added/ })).toBeVisible();
-
-  const testsTab = page.getByRole("button", { name: /^Tests \(1\)/ });
-  await testsTab.click();
-  await expect(testsTab).toHaveAttribute("data-active", "true");
-  await expect(page.getByRole("button", { name: "Run" })).toBeVisible();
-
-  // 5. Return to Traces -> 1-click "Replay in chat" loads production prompt into Studio Chat
-  await page.getByRole("button", { name: /^Traces \(2\)/ }).click();
-  await page
-    .getByRole("button", { name: /Replay in chat/i })
-    .first()
-    .click();
-  await expect(page.getByText(/Prompt loaded from trace/i)).toBeVisible();
-  await expect(page.getByPlaceholder(/Message Customer Support Agent/i)).toHaveValue(
-    /780 EUR refund/i,
-  );
 });
 
 test("Signals OTel setup ingests OTLP traces into 3-tab System Studio with Releases versions and GitOps handoff", async ({
@@ -233,11 +147,6 @@ test("Signals OTel setup ingests OTLP traces into 3-tab System Studio with Relea
     slugPrefix: "otel-topo",
     membership: { role: "developer", manageProject: true },
   });
-
-  await session.database.client`
-    INSERT INTO kabiro.project_agent(id, project_id, slug, name, description, instructions, created_by)
-    VALUES(${crypto.randomUUID()}, ${projectID}, 'customer-support-agent', 'Customer Support Agent', 'Handles support tickets', 'Help customers.', ${session.userID})
-  `;
 
   // 1. Open System Studio (3 tabs: Topology, Releases, Signals) -> Signals -> create OTel endpoint
   await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });

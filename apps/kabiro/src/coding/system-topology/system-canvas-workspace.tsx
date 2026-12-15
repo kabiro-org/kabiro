@@ -272,11 +272,6 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               chatOpen={props.codingChatOpen}
               personalWorkspaceID={props.personalWorkspaceID}
               agentName={props.projectName}
-              hasMastraInRepo={true}
-              canPublishToRepo={false}
-              publishing={false}
-              onPublishFastPath={async () => undefined}
-              onOpenIntegrate={() => undefined}
               onViewOrchestrator={() =>
                 s.openSystemChat({
                   focus: {

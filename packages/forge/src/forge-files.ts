@@ -138,7 +138,7 @@ export function createForgeFiles(transport: ForgeTransport) {
       repository: ForgeRepository;
       branch: string;
       message: string;
-      files: readonly { path: string; content: string }[];
+      files: readonly ({ path: string; content: string } | { path: string; delete: true })[];
     }): Promise<{ commitSha: string }> {
       if (!input.files.length || input.files.length > 50)
         throw new Error("Invalid file batch size");
@@ -147,13 +147,27 @@ export function createForgeFiles(transport: ForgeTransport) {
       }
       const existing = await nullOnNotFound(() => listFiles(input.repository, input.branch));
       const shaByPath = new Map<string, string>(existing?.map((entry) => [entry.path, entry.sha]));
-      const batch = input.files.map((file) => {
-        const content = Buffer.from(file.content).toString("base64");
+      const batch: Array<
+        | { operation: "delete"; path: string; sha: string }
+        | { operation: "update"; path: string; sha: string; content: string }
+        | { operation: "create"; path: string; content: string }
+      > = [];
+      for (const file of input.files) {
         const existingSha = shaByPath.get(file.path);
-        return existingSha !== undefined
-          ? { operation: "update" as const, path: file.path, sha: existingSha, content }
-          : { operation: "create" as const, path: file.path, content };
-      });
+        if ("delete" in file) {
+          if (existingSha !== undefined) {
+            batch.push({ operation: "delete", path: file.path, sha: existingSha });
+          }
+          continue;
+        }
+        const content = Buffer.from(file.content).toString("base64");
+        batch.push(
+          existingSha !== undefined
+            ? { operation: "update", path: file.path, sha: existingSha, content }
+            : { operation: "create", path: file.path, content },
+        );
+      }
+      if (batch.length === 0) throw new Error("No repository file changes to commit");
       const response = await transport.parseBody(
         `${repositoryPath(input.repository)}/contents`,
         "POST",

@@ -4,7 +4,7 @@ import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import type { createProjectAgentsController } from "./controller";
 
 const STREAM_PATH =
-  /^\/api\/project-agents\/([0-9a-f-]{36})\/agents\/([0-9a-f-]{36})\/chat\/stream$/;
+  /^\/api\/project-agents\/([0-9a-f-]{36})\/agents\/([a-z0-9][a-z0-9-]{0,79})\/chat\/stream$/;
 
 export function createProjectAgentRoutes(
   controller: ReturnType<typeof createProjectAgentsController>,
@@ -15,8 +15,10 @@ export function createProjectAgentRoutes(
     if (!match || request.method !== "POST") return undefined;
 
     const projectID = match[1];
-    const agentID = match[2];
-    if (!projectID || !agentID) return undefined;
+    const agentSlug = match[2];
+    if (!projectID || !agentSlug || !z.uuid().safeParse(projectID).success) {
+      return json({ error: "Invalid project ID." }, 400);
+    }
 
     const parsed = await readBoundedJSON(request, { maxBytes: 256 * 1024, timeoutMs: 15_000 });
     if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
@@ -33,7 +35,7 @@ export function createProjectAgentRoutes(
           }
         };
         try {
-          const result = await controller.chat(userID, projectID, agentID, body as never, {
+          const result = await controller.chat(userID, projectID, agentSlug, body as never, {
             signal: request.signal,
             onDelta: (text) => send({ type: "delta", text }),
             onStep: (step) => send({ type: "step", step }),

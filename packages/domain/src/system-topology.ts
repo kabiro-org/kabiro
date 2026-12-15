@@ -88,10 +88,8 @@ function resolveRunNodeId(
   builder: TopologyGraphBuilder,
   run: SystemTopologyInput["productionRuns"][number],
 ): string {
-  const slug = slugifyAgentName(run.entityName);
-  const existing =
-    (run.agentId ? builder.agentNodeById.get(run.agentId) : undefined) ??
-    builder.agentNodeBySlug.get(slug);
+  const slug = slugifyAgentName(run.agentSlug || run.entityName);
+  const existing = builder.agentNodeBySlug.get(slug);
   if (existing) return existing;
   const kind = run.kind === "workflow" ? "workflow" : "agent";
   const nodeId = `${kind}:${slug}`;
@@ -284,15 +282,6 @@ function owningServiceForPath(
 }
 
 function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
-  for (const agent of input.studioAgents) {
-    const fromId = builder.agentNodeById.get(agent.id);
-    if (!fromId) continue;
-    for (const subId of agent.subAgentIds) {
-      const subNodeId = builder.agentNodeById.get(subId);
-      if (subNodeId) builder.addEdge(fromId, subNodeId, "calls", "sub-agent", false);
-    }
-  }
-
   const explicitIncoming = new Set([...builder.edges.values()].map((e) => e.to));
   const nodes = [...builder.nodes.values()];
   const serviceNodes = nodes.filter((n) => n.kind === "service");

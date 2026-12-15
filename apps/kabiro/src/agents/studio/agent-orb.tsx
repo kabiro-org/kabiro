@@ -1,4 +1,4 @@
-import { createMemo, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createUniqueId, For } from "solid-js";
 
 export type OrbPalette = {
   base: string;
@@ -93,13 +93,9 @@ function hashSeed(input: string): number {
   return (hash ^ (hash >>> 16)) >>> 0;
 }
 
-export const resolveAgentOrbPalette = (seed: string): OrbPalette =>
-  ORB_PALETTES[hashSeed(seed || "agent") % ORB_PALETTES.length] ?? DEFAULT_PALETTE;
-
 export function AgentOrb(props: {
   seed: string;
   size?: number | undefined;
-  status?: "published" | "draft" | undefined;
   class?: string | undefined;
 }) {
   const uid = createUniqueId();
@@ -237,17 +233,6 @@ export function AgentOrb(props: {
           stroke-width="0.75"
         />
       </svg>
-      <Show when={props.status}>
-        {(st) => {
-          const dot = () => `${Math.max(8, Math.round(size() * 0.26))}px`;
-          return (
-            <span
-              class={`absolute -right-0.5 -bottom-0.5 rounded-full border-[1.5px] border-card ${st() === "published" ? "bg-[var(--color-success)]" : "bg-ink-faint"}`}
-              style={{ width: dot(), height: dot() }}
-            />
-          );
-        }}
-      </Show>
     </span>
   );
 }

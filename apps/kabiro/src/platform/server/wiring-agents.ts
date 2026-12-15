@@ -146,14 +146,15 @@ export function wireProjectAgentStudio({
     convertDocument: convertAttachment,
     workspaceCommands: runtime.workspaceCommands,
     runtimeHub: runtime.runtimeHub,
+    environmentSecrets: platform.environmentSecrets,
   });
   return {
     projectAgentsController,
     projectAgentRoutes: createProjectAgentRoutes(projectAgentsController),
     agentVoiceLiveHandler: createAgentVoiceLiveHandler({
-      database,
-      environmentSecrets: platform.environmentSecrets,
-      modelConnections: platform.modelConnections,
+      runtimeHub: runtime.runtimeHub,
+      resolveVoiceTarget: (userID, projectID, agentSlug) =>
+        projectAgentsController.resolveVoiceTarget(userID, projectID, agentSlug),
     }),
   };
 }

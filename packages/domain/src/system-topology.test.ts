@@ -16,7 +16,6 @@ const topo = (o: Partial<TopoIn> = {}) =>
     hasMonitoringHook: false,
     repoPaths: [],
     repoFiles: [],
-    studioAgents: [],
     productionRuns: [],
     incidents: [],
     mcps: [],
@@ -32,11 +31,11 @@ const mkRun = (
   status: string,
   feedbackScore: number | null,
   i = 0,
-  agentId = "a1",
+  agentSlug = "helper",
   entityName = "helper",
 ) => ({
   id: `r-${i}`,
-  agentId,
+  agentSlug,
   entityName,
   kind: "agent" as const,
   status,
@@ -73,17 +72,12 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
       rf("src/mastra/agents/refund-agent/config.ts", agCfg),
       rf("src/mastra/workflows/refund-flow.ts", wfCfg),
     ],
-    studioAgents: [
-      {
-        id: "a1",
-        slug: "refund-agent",
-        name: "Refund Agent",
-        description: "R",
-        subAgentIds: [],
-      },
-    ],
     productionRuns: [
-      { ...mkRun("ok", 0.92, 1, "a1", "refund-agent"), promptVersion: "v3", durationMs: 420 },
+      {
+        ...mkRun("ok", 0.92, 1, "refund-agent", "refund-agent"),
+        promptVersion: "v3",
+        durationMs: 420,
+      },
     ],
     incidents: [
       {
@@ -128,7 +122,12 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
   ]);
   expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(6);
 
-  const hAgent = [{ id: "a1", slug: "helper", name: "H", description: "", subAgentIds: [] }];
+  const hRepo = [
+    rf(
+      ".kabiro/agents.json",
+      JSON.stringify({ version: 1, agents: [{ id: "helper", name: "H" }] }),
+    ),
+  ];
   const hCases: [ReturnType<typeof mkRun>[], SystemNodeHealth][] = [
     [[mkRun("error", null, 0), mkRun("ok", null, 1)], "error"],
     [[mkRun("ok", 0.3)], "error"],
@@ -136,7 +135,7 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
   ];
   for (const [productionRuns, want] of hCases)
     expect(
-      nd(topo({ hasMonitoringHook: true, studioAgents: hAgent, productionRuns }), "agent:helper")
+      nd(topo({ hasMonitoringHook: true, repoFiles: hRepo, productionRuns }), "agent:helper")
         ?.health,
     ).toBe(want);
 

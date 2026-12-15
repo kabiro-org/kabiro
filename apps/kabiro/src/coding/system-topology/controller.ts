@@ -4,11 +4,10 @@ import {
   monitoringHook,
   monitoringIncident,
   project,
-  projectAgent,
   projectAgentRun,
   projectRelease,
 } from "#db/schema";
-import { isMastraCandidatePath } from "#domain/project-agents";
+import { isAgentsManifestPath, isMastraCandidatePath } from "#domain/project-agents";
 import { synthesizeSystemTopology } from "#domain/system-topology";
 import type {
   SystemTopologyReleaseSummary,
@@ -32,8 +31,8 @@ const repositoryNameFromURL = (rawUrl: string): string | null =>
 
 const isTopologyCandidatePath = (path: string): boolean =>
   isMastraCandidatePath(path) ||
-  path === ".kabiro/actor-template.json" ||
-  path === ".kabiro/system.json";
+  isAgentsManifestPath(path) ||
+  path === ".kabiro/actor-template.json";
 
 type RepoScanResult = {
   repoPaths: string[];
@@ -184,7 +183,7 @@ export function createSystemTopologyController(dependencies: {
       const access = await requireSystemAuthority(userID, projectID);
       const includeRepo = options?.includeRepo ?? true;
 
-      const [{ proj, scan }, hooks, agents, prodRuns, hydratedIncidents, releases, mcps, overlay] =
+      const [{ proj, scan }, hooks, prodRuns, hydratedIncidents, releases, mcps, overlay] =
         await Promise.all([
           database.db
             .select({
@@ -209,18 +208,8 @@ export function createSystemTopologyController(dependencies: {
             .limit(1),
           database.db
             .select({
-              id: projectAgent.id,
-              slug: projectAgent.slug,
-              name: projectAgent.name,
-              description: projectAgent.description,
-              subAgentIds: projectAgent.subAgentIds,
-            })
-            .from(projectAgent)
-            .where(eq(projectAgent.projectId, projectID)),
-          database.db
-            .select({
               id: projectAgentRun.id,
-              agentId: projectAgentRun.agentId,
+              agentSlug: projectAgentRun.agentSlug,
               entityName: projectAgentRun.entityName,
               kind: projectAgentRun.kind,
               status: projectAgentRun.status,
@@ -317,7 +306,6 @@ export function createSystemTopologyController(dependencies: {
         releases: releaseSummaries,
         observedServices: Array.isArray(rawOtelTopo.services) ? rawOtelTopo.services : [],
         observedEdges: Array.isArray(rawOtelTopo.edges) ? rawOtelTopo.edges : [],
-        studioAgents: agents.map((a) => ({ ...a, subAgentIds: a.subAgentIds ?? [] })),
         productionRuns: prodRuns,
         incidents: hydratedIncidents,
         mcps,

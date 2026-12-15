@@ -1,73 +1,32 @@
-import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createStore, For, Show } from "solid-js";
-import {
-  type ProjectAgentEvalView,
-  type ProjectAgentRunStep,
-  slugifyAgentName,
-} from "#domain/project-agents";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import type { AgentEvalView } from "#domain/project-agents";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import {
-  COMPOSER_FORM_CLASS,
-  COMPOSER_INPUT_SHELL_BASE_CLASS,
-  COMPOSER_PRIMARY_BUTTON_CLASS,
-  COMPOSER_TEXTAREA_CLASS,
-  resizeComposer,
-} from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
-import {
-  AgentVoiceOrb,
-  insertDictatedText,
-  VoiceInputButton,
-} from "../../integrations/voice/client";
 import { markdownHTML } from "../../planning/editor/client";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
-import {
-  formatDuration,
-  formatScorePct,
-  parseEvalImportText,
-  visibleRunSteps,
-} from "./agent-detail-helpers";
+import { formatDuration, formatScorePct, parseEvalImportText } from "./agent-detail-helpers";
 import { useAgentDetailContext } from "./agent-detail-workbench-state";
-import { AgentOrb, resolveAgentOrbPalette } from "./agent-orb";
-import {
-  STUDIO_INLINE_BTN,
-  STUDIO_LIST_DIVIDER,
-  STUDIO_ROW_HOVER,
-  statusDotColor,
-} from "./agents-workspace-catalog";
-import { McpAppFrame } from "./mcp-app-frame";
 
 const EVAL_ACTION_BTN =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5";
 const DISMISS_BTN =
   "cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink";
-const WAVEFORM_BARS = [
-  "h-1.5",
-  "h-3 [animation-delay:120ms]",
-  "h-2 [animation-delay:240ms]",
-  "h-3 [animation-delay:360ms]",
-  "h-1.5 [animation-delay:480ms]",
-] as const;
+export const STUDIO_ROW_HOVER =
+  "transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]";
+export const STUDIO_LIST_DIVIDER = "divide-y divide-line-subtle border-b border-line-subtle";
+export const STUDIO_INLINE_BTN =
+  "inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50";
 
-export type AgentStudioChatTurn = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  durationMs?: number | undefined;
-  tokens?: number | undefined;
-  steps?: ProjectAgentRunStep[] | undefined;
-  error?: string | undefined;
-  comparison?:
-    | {
-        published: { outputText: string; durationMs: number; tokens: number | null };
-        draft: { outputText: string; durationMs: number; tokens: number | null };
-      }
-    | undefined;
-};
+export const statusDotColor = (status: string) =>
+  status === "pass" || status === "ok"
+    ? "bg-[var(--color-success)]"
+    : status === "fail" || status === "error"
+      ? "bg-[var(--color-danger)]"
+      : "bg-ink-faint";
 
-export function EvalStatusTitle(props: { item: ProjectAgentEvalView; showInlineScore?: boolean }) {
+export function EvalStatusTitle(props: { item: AgentEvalView; showInlineScore?: boolean }) {
   const label = () =>
     t(
       props.item.lastStatus === "pass"
@@ -83,76 +42,130 @@ export function EvalStatusTitle(props: { item: ProjectAgentEvalView; showInlineS
         title={label()}
       />
       <strong class="truncate text-xs font-semibold text-ink">{props.item.name}</strong>
+      <Show when={props.item.category}>
+        {(cat) => (
+          <span class="rounded-pill border border-line-subtle bg-card px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+            {cat()}
+          </span>
+        )}
+      </Show>
+      <Show when={(props.item.followUps?.length ?? 0) > 0}>
+        <span class="rounded-pill bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+          {1 + (props.item.followUps?.length ?? 0)} turns
+        </span>
+      </Show>
       <Show when={props.showInlineScore && props.item.lastScore !== null}>
         <span class="font-mono text-[11px] tabular-nums text-ink-muted">
           {formatScorePct(props.item.lastScore)}
+        </span>
+      </Show>
+      <Show when={props.showInlineScore && props.item.lastDurationMs !== null}>
+        <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
+          · {formatDuration(props.item.lastDurationMs ?? 0)}
         </span>
       </Show>
     </div>
   );
 }
 
-function EvalFormPanel(props: {
-  title: string;
-  headerActions: JSX.Element;
-  onSubmit: (e: Event) => void;
-  children: JSX.Element;
-}) {
-  return (
-    <form class="grid gap-2 border-t border-line-subtle pt-3" onSubmit={props.onSubmit}>
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-xs font-semibold text-ink">{props.title}</span>
-        <div class="flex items-center gap-1.5">{props.headerActions}</div>
-      </div>
-      {props.children}
-    </form>
-  );
+function summarizeChecks(item: AgentEvalView): string[] {
+  const c = item.checks;
+  if (!c) return [];
+  const pills: string[] = [];
+  if (c.expectedTools?.length) pills.push(`tools: ${c.expectedTools.join(", ")}`);
+  if (c.anyOfTools?.length) pills.push(`any tool: ${c.anyOfTools.join(" | ")}`);
+  if (c.forbiddenTools?.length) pills.push(`no tool: ${c.forbiddenTools.join(", ")}`);
+  if (c.minSources !== undefined) pills.push(`≥ ${c.minSources} src`);
+  if (c.maxLatencyMs !== undefined) pills.push(`≤ ${formatDuration(c.maxLatencyMs)}`);
+  if (c.expectBlocked) pills.push("guardrail block");
+  if (c.mustMatch?.length || c.mustMatchAny?.length) pills.push("pattern match");
+  return pills;
 }
-
-const EVAL_INPUT_FIELDS = [
-  ["name", "desktop.agentsEvalsNamePlaceholder"],
-  ["prompt", "desktop.agentsEvalsPromptPlaceholder"],
-  ["expected", "desktop.agentsEvalsExpectedPlaceholder"],
-] as const;
 
 export function AgentStudioEvalsPane() {
   const ctx = useAgentDetailContext();
+  const wb = () => ctx.wb;
+  const agent = () => ctx.detail.agent;
   const evals = () => ctx.agentEvals();
-  const [form, setForm] = createStore({
-    mode: "idle" as "idle" | "new" | "import",
-    name: "",
-    prompt: "",
-    expected: "",
-    importText: "",
-    importing: false,
-    importProgress: null as { done: number; total: number } | null,
-    importError: "",
-  });
+  const canEditEvals = () => Boolean(agent().evalsPath && ctx.detail.canContribute);
+  const [categoryFilter, setCategoryFilter] = createSignal<string>("all");
+  const [searchQuery, setSearchQuery] = createSignal("");
+  const [expandedEvalKey, setExpandedEvalKey] = createSignal<string | null>(null);
+  const [evalFormOpen, setEvalFormOpen] = createSignal(false);
+  const [evalCategory, setEvalCategory] = createSignal("");
+  const [evalName, setEvalName] = createSignal("");
+  const [evalPrompt, setEvalPrompt] = createSignal("");
+  const [evalExpected, setEvalExpected] = createSignal("");
+  const [importOpen, setImportOpen] = createSignal(false);
+  const [importText, setImportText] = createSignal("");
+  const [importing, setImporting] = createSignal(false);
+  const [importProgress, setImportProgress] = createSignal<{ done: number; total: number } | null>(
+    null,
+  );
+  const [importError, setImportError] = createSignal("");
   let importFileInput: HTMLInputElement | undefined;
-  const patchForm = (u: Partial<typeof form>) => setForm((s) => void Object.assign(s, u));
+
+  const categories = createMemo(() =>
+    [...new Set(evals().flatMap((e) => (e.category ? [e.category] : [])))].sort(),
+  );
+  const filteredEvals = createMemo(() => {
+    const cat = categoryFilter();
+    const q = searchQuery().trim().toLowerCase();
+    return evals().filter((item) => {
+      if (cat !== "all" && item.category !== cat) return false;
+      if (
+        q &&
+        !item.name.toLowerCase().includes(q) &&
+        !item.prompt.toLowerCase().includes(q) &&
+        !(item.category ?? "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  });
+
   const parsedImport = createMemo(() => {
-    const raw = form.importText.trim();
+    const raw = importText().trim();
     return raw ? parseEvalImportText(raw) : null;
   });
-  const importProgressText = () =>
-    form.importProgress ? t("desktop.agentsEvalsImportProgress", form.importProgress) : null;
+  const importProgressText = () => {
+    const prog = importProgress();
+    return prog
+      ? t("desktop.agentsEvalsImportProgress", { done: prog.done, total: prog.total })
+      : null;
+  };
+  const openImportPanel = () => {
+    setEvalFormOpen(false);
+    setImportError("");
+    setImportOpen(true);
+  };
 
   async function submitNewEval(event: Event) {
     event.preventDefault();
-    const [name, prompt, expected] = [form.name.trim(), form.prompt.trim(), form.expected.trim()];
+    const [name, prompt, expected] = [
+      evalName().trim(),
+      evalPrompt().trim(),
+      evalExpected().trim(),
+    ];
     if (!name || !prompt || !expected) return;
-    if (await ctx.wb.createEval({ name, prompt, expected })) {
-      patchForm({ name: "", prompt: "", expected: "", mode: "idle" });
+    const category = evalCategory().trim() || undefined;
+    if (await wb().upsertEval({ ...(category ? { category } : {}), name, prompt, expected })) {
+      setEvalCategory("");
+      setEvalName("");
+      setEvalPrompt("");
+      setEvalExpected("");
+      setEvalFormOpen(false);
     }
   }
 
   async function handleImportFile(file: File | undefined) {
     if (!file) return;
-    patchForm({ importError: "" });
+    setImportError("");
     try {
-      patchForm({ importText: await file.text() });
+      setImportText(await file.text());
     } catch {
-      patchForm({ importError: "Failed to read file." });
+      setImportError("Failed to read file.");
     } finally {
       if (importFileInput) importFileInput.value = "";
     }
@@ -160,66 +173,126 @@ export function AgentStudioEvalsPane() {
 
   async function submitBatchImport(event: Event) {
     event.preventDefault();
-    if (form.importing) return;
-    const parsed = parseEvalImportText(form.importText);
-    if (!parsed.ok) return patchForm({ importError: parsed.error });
-    patchForm({
-      importing: true,
-      importError: "",
-      importProgress: { done: 0, total: parsed.cases.length },
-    });
+    if (importing()) return;
+    const parsed = parseEvalImportText(importText());
+    if (!parsed.ok) {
+      setImportError(parsed.error);
+      return;
+    }
+    setImporting(true);
+    setImportError("");
+    setImportProgress({ done: 0, total: parsed.cases.length });
     try {
-      const outcome = await ctx.wb.importEvalBatch(parsed.cases, (done, total) =>
-        patchForm({ importProgress: { done, total } }),
+      const outcome = await wb().importEvalBatch(parsed.cases, (done, total) =>
+        setImportProgress({ done, total }),
       );
       if (outcome.failed > 0) {
         const prefix = `${outcome.created}/${parsed.cases.length} imported`;
-        patchForm({ importError: outcome.error ? `${prefix}: ${outcome.error}` : `${prefix}.` });
-      } else patchForm({ importText: "", mode: "idle" });
+        setImportError(outcome.error ? `${prefix}: ${outcome.error}` : `${prefix}.`);
+      } else {
+        setImportText("");
+        setImportOpen(false);
+      }
     } finally {
-      patchForm({ importing: false, importProgress: null });
+      setImporting(false);
+      setImportProgress(null);
     }
   }
 
+  const busy = () => wb().runningEvals() || wb().runningRepoSuite();
+
   return (
     <div class="flex min-h-0 flex-1 flex-col">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/50 px-5 py-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/45 px-5 py-2">
         <span class="text-xs text-ink-muted">
           {evals().filter((e) => e.lastStatus === "pass").length}/{evals().length}{" "}
           {t("desktop.agentsEvalsPass")}
         </span>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             class="quiet-button h-7.5 px-2.5 text-xs"
-            disabled={ctx.wb.state.runningEvals}
+            disabled={busy()}
             onClick={ctx.onGenerateEvals}
           >
             <Icon name="agent" />
             <span>{t("desktop.agentsEvalsGenerate")}</span>
           </Button>
+          <Show when={Boolean(agent().evalCommand?.length)}>
+            <Button
+              type="button"
+              class="quiet-button h-7.5 px-2.5 text-xs"
+              disabled={busy() || !ctx.detail.workspaceAwake}
+              title={
+                ctx.detail.workspaceAwake
+                  ? agent().evalCommand?.join(" ")
+                  : t("desktop.agentsEvalRepoSuiteNeedsWorkspace")
+              }
+              onClick={() => void wb().runRepoEvalSuite()}
+            >
+              <Icon name="play" />
+              <span>
+                {wb().runningRepoSuite()
+                  ? t("desktop.agentsEvalsRunning")
+                  : t("desktop.agentsEvalRunRepoSuite")}
+              </span>
+            </Button>
+          </Show>
           <Button
             type="button"
             class="primary-button h-7.5 px-3 text-xs"
-            disabled={ctx.wb.state.runningEvals || evals().length === 0}
-            onClick={() => void ctx.wb.runEvals()}
+            disabled={busy() || evals().length === 0}
+            onClick={() => void wb().runEvals()}
           >
             <Icon name="play" />
             <span>
-              {t(
-                ctx.wb.state.runningEvals
-                  ? "desktop.agentsEvalsRunning"
-                  : "desktop.agentsEvalsRunAll",
-              )}
+              {t(wb().runningEvals() ? "desktop.agentsEvalsRunning" : "desktop.agentsEvalsRunAll")}
             </span>
           </Button>
         </div>
       </div>
 
+      <Show when={categories().length > 0 || evals().length > 5}>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/25 px-5 py-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Show when={categories().length > 0}>
+              <button
+                type="button"
+                data-active={categoryFilter() === "all" ? "true" : "false"}
+                class="cursor-pointer rounded-pill border border-line-subtle bg-transparent px-2.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                onClick={() => setCategoryFilter("all")}
+              >
+                {t("common.all")} ({evals().length})
+              </button>
+              <For each={categories()}>
+                {(cat) => (
+                  <button
+                    type="button"
+                    data-active={categoryFilter() === cat ? "true" : "false"}
+                    class="cursor-pointer rounded-pill border border-line-subtle bg-transparent px-2.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                    onClick={() => setCategoryFilter(cat)}
+                  >
+                    {cat} ({evals().filter((e) => e.category === cat).length})
+                  </button>
+                )}
+              </For>
+            </Show>
+          </div>
+          <Show when={evals().length > 5}>
+            <Input
+              class="h-7 w-52 text-xs"
+              placeholder={t("desktop.agentsEvalsSearchPlaceholder")}
+              value={searchQuery()}
+              onValueChange={setSearchQuery}
+            />
+          </Show>
+        </div>
+      </Show>
+
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <div class="grid gap-4">
           <Show
-            when={evals().length > 0}
+            when={filteredEvals().length > 0}
             fallback={
               <p class="m-0 py-6 text-center text-xs text-ink-muted">
                 {t("desktop.agentsEvalsEmpty")}
@@ -227,82 +300,151 @@ export function AgentStudioEvalsPane() {
             }
           >
             <div class={STUDIO_LIST_DIVIDER}>
-              <For each={evals()}>
-                {(item) => (
-                  <article class={`grid gap-1.5 px-1.5 py-3 ${STUDIO_ROW_HOVER}`}>
-                    <div class="flex items-center justify-between gap-2">
-                      <EvalStatusTitle item={item} showInlineScore />
-                      <Show when={Boolean(ctx.detail.agent)}>
+              <For each={filteredEvals()}>
+                {(item) => {
+                  const checkPills = summarizeChecks(item);
+                  const isExpanded = () => expandedEvalKey() === item.evalKey;
+                  const hasOutputDetails = () =>
+                    Boolean(item.lastOutput || item.lastTools.length > 0);
+                  return (
+                    <article class={`grid gap-1.5 px-1.5 py-3 ${STUDIO_ROW_HOVER}`}>
+                      <div class="flex items-center justify-between gap-2">
+                        <EvalStatusTitle item={item} showInlineScore />
                         <div class="flex flex-none items-center gap-1">
+                          <Show when={hasOutputDetails()}>
+                            <button
+                              type="button"
+                              class={STUDIO_INLINE_BTN}
+                              onClick={() =>
+                                setExpandedEvalKey((cur) =>
+                                  cur === item.evalKey ? null : item.evalKey,
+                                )
+                              }
+                            >
+                              {isExpanded()
+                                ? t("desktop.agentsEvalHideOutput")
+                                : t("desktop.agentsEvalShowOutput")}
+                            </button>
+                          </Show>
                           <button
                             type="button"
                             class={STUDIO_INLINE_BTN}
-                            disabled={ctx.wb.state.runningEvals}
-                            onClick={() => void ctx.wb.runEvals(item.id)}
+                            disabled={busy()}
+                            onClick={() => void wb().runEvals(item.evalKey)}
                           >
                             {t("desktop.agentsEvalsRunOne")}
                           </button>
-                          <button
-                            type="button"
-                            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-                            aria-label={`Delete ${item.name}`}
-                            onClick={() => void ctx.wb.removeEval(item.id)}
-                          >
-                            ×
-                          </button>
+                          <Show when={canEditEvals()}>
+                            <button
+                              type="button"
+                              class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+                              aria-label={t("common.removeNamed", { name: item.name })}
+                              onClick={() => void wb().removeEval(item.evalKey)}
+                            >
+                              ×
+                            </button>
+                          </Show>
+                        </div>
+                      </div>
+                      <p class="m-0 pl-4 text-xs text-ink-soft">
+                        <strong class="font-medium text-ink">
+                          {t("desktop.agentsEvalsPromptLabel")}:
+                        </strong>{" "}
+                        {item.prompt}
+                        <Show when={(item.followUps?.length ?? 0) > 0}>
+                          <span class="text-ink-muted"> → {item.followUps?.join(" → ")}</span>
+                        </Show>
+                      </p>
+                      <p class="m-0 pl-4 text-xs text-ink-muted">
+                        <strong class="font-medium text-ink-soft">
+                          {t("desktop.agentsEvalsExpectedLabel")}:
+                        </strong>{" "}
+                        {item.expected}
+                      </p>
+                      <Show when={checkPills.length > 0}>
+                        <div class="flex flex-wrap items-center gap-1 pl-4">
+                          <For each={checkPills}>
+                            {(pill) => (
+                              <span class="rounded-pill border border-line-subtle bg-window px-2 py-0.5 font-mono text-[10px] text-ink-muted">
+                                {pill}
+                              </span>
+                            )}
+                          </For>
                         </div>
                       </Show>
-                    </div>
-                    <p class="m-0 pl-4 text-xs text-ink-soft">
-                      <strong class="font-medium text-ink">
-                        {t("desktop.agentsEvalsPromptLabel")}:
-                      </strong>{" "}
-                      {item.prompt}
-                    </p>
-                    <p class="m-0 pl-4 text-xs text-ink-muted">
-                      <strong class="font-medium text-ink-soft">
-                        {t("desktop.agentsEvalsExpectedLabel")}:
-                      </strong>{" "}
-                      {item.expected}
-                    </p>
-                    <Show when={item.lastReason}>
-                      {(reason) => (
-                        <p class="m-0 pl-4 font-mono text-[11px] text-ink-muted">{reason()}</p>
-                      )}
-                    </Show>
-                  </article>
-                )}
+                      <Show when={item.lastReason}>
+                        {(reason) => (
+                          <p class="m-0 pl-4 font-mono text-[11px] text-ink-muted">{reason()}</p>
+                        )}
+                      </Show>
+                      <Show when={isExpanded() && hasOutputDetails()}>
+                        <div class="mt-1 ml-4 grid gap-2 rounded-md border border-line-subtle bg-window/80 p-3">
+                          <Show when={item.lastTools.length > 0}>
+                            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span class="font-semibold text-ink-faint uppercase">
+                                {t("desktop.agentsToolsTitle")}:
+                              </span>
+                              <For each={item.lastTools}>
+                                {(tool) => (
+                                  <span class="rounded-pill bg-code px-2 py-0.5 font-mono text-[10.5px] text-ink">
+                                    {tool}
+                                  </span>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                          <Show when={item.lastOutput}>
+                            {(output) => (
+                              <div class="grid gap-1">
+                                <span class="text-[10.5px] font-semibold text-ink-faint uppercase">
+                                  {t("desktop.agentsStepOutputLabel")}
+                                </span>
+                                <div
+                                  class={`${MARKDOWN_BODY_CLASS} max-h-56 overflow-y-auto rounded-xs bg-card/70 p-2.5 text-xs text-ink`}
+                                  innerHTML={markdownHTML(output())}
+                                />
+                              </div>
+                            )}
+                          </Show>
+                        </div>
+                      </Show>
+                    </article>
+                  );
+                }}
               </For>
             </div>
           </Show>
 
-          <Show when={evals().length > 0 && form.mode === "idle"}>
+          <Show when={canEditEvals() && evals().length > 0 && !evalFormOpen() && !importOpen()}>
             <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 class={EVAL_ACTION_BTN}
-                onClick={() => patchForm({ mode: "new" })}
+                onClick={() => {
+                  setImportOpen(false);
+                  setEvalFormOpen(true);
+                }}
               >
                 <Icon name="plus" />
                 <span>{t("desktop.agentsEvalsNewToggle")}</span>
               </button>
-              <button
-                type="button"
-                class={EVAL_ACTION_BTN}
-                onClick={() => patchForm({ importError: "", mode: "import" })}
-              >
+              <button type="button" class={EVAL_ACTION_BTN} onClick={openImportPanel}>
                 <Icon name="attachment" />
                 <span>{t("desktop.agentsEvalsImportToggle")}</span>
               </button>
             </div>
           </Show>
 
-          <Show when={form.mode === "import"}>
-            <EvalFormPanel
-              title={t("desktop.agentsEvalsImportTitle")}
+          <Show when={canEditEvals() && importOpen()}>
+            <form
+              class="grid gap-2 border-t border-line-subtle pt-3"
               onSubmit={(e) => void submitBatchImport(e)}
-              headerActions={
-                <>
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-ink">
+                  {t("desktop.agentsEvalsImportTitle")}
+                </span>
+                <div class="flex items-center gap-1.5">
                   <input
                     ref={importFileInput}
                     type="file"
@@ -313,7 +455,7 @@ export function AgentStudioEvalsPane() {
                   <button
                     type="button"
                     class={EVAL_ACTION_BTN}
-                    disabled={form.importing}
+                    disabled={importing()}
                     onClick={() => importFileInput?.click()}
                   >
                     <Icon name="attachment" />
@@ -322,24 +464,26 @@ export function AgentStudioEvalsPane() {
                   <button
                     type="button"
                     class={DISMISS_BTN}
-                    aria-label="Close import"
-                    disabled={form.importing}
-                    onClick={() => patchForm({ mode: "idle" })}
+                    aria-label={t("common.close")}
+                    disabled={importing()}
+                    onClick={() => setImportOpen(false)}
                   >
                     ×
                   </button>
-                </>
-              }
-            >
+                </div>
+              </div>
               <Textarea
                 rows={5}
                 class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 font-mono text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
                 placeholder={t("desktop.agentsEvalsImportPlaceholder")}
-                value={form.importText}
-                disabled={form.importing}
-                onValueChange={(importText) => patchForm({ importText, importError: "" })}
+                value={importText()}
+                disabled={importing()}
+                onValueChange={(value) => {
+                  setImportText(value);
+                  setImportError("");
+                }}
               />
-              <Show when={form.importError}>
+              <Show when={importError()}>
                 {(err) => (
                   <p class="m-0 text-xs font-medium text-danger" role="alert">
                     {err()}
@@ -365,25 +509,25 @@ export function AgentStudioEvalsPane() {
                 <Button
                   type="submit"
                   class="primary-button h-7.5 px-3 text-xs"
-                  disabled={form.importing || !parsedImport()?.ok}
+                  disabled={importing() || !parsedImport()?.ok}
                 >
-                  {(form.importing && importProgressText()) || t("common.import")}
+                  {(importing() && importProgressText()) || t("common.import")}
                 </Button>
               </div>
-            </EvalFormPanel>
+            </form>
           </Show>
 
-          <Show when={form.mode !== "import" && (form.mode === "new" || evals().length === 0)}>
-            <EvalFormPanel
-              title={t("desktop.agentsEvalsAddTitle")}
+          <Show when={canEditEvals() && !importOpen() && (evalFormOpen() || evals().length === 0)}>
+            <form
+              class="grid gap-2 border-t border-line-subtle pt-3"
               onSubmit={(e) => void submitNewEval(e)}
-              headerActions={
-                <>
-                  <button
-                    type="button"
-                    class={EVAL_ACTION_BTN}
-                    onClick={() => patchForm({ importError: "", mode: "import" })}
-                  >
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-ink">
+                  {t("desktop.agentsEvalsAddTitle")}
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" class={EVAL_ACTION_BTN} onClick={openImportPanel}>
                     <Icon name="attachment" />
                     <span>{t("desktop.agentsEvalsImportToggle")}</span>
                   </button>
@@ -391,460 +535,50 @@ export function AgentStudioEvalsPane() {
                     <button
                       type="button"
                       class={DISMISS_BTN}
-                      onClick={() => patchForm({ mode: "idle" })}
+                      onClick={() => setEvalFormOpen(false)}
                     >
                       ×
                     </button>
                   </Show>
-                </>
-              }
-            >
-              <For each={EVAL_INPUT_FIELDS}>
-                {([field, placeholderKey]) => (
-                  <Input
-                    class="h-8 text-xs"
-                    placeholder={t(placeholderKey)}
-                    value={form[field]}
-                    onValueChange={(value) => patchForm({ [field]: value })}
-                  />
-                )}
-              </For>
+                </div>
+              </div>
+              <div class="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+                <Input
+                  class="h-8 text-xs"
+                  placeholder={t("desktop.agentsEvalsNamePlaceholder")}
+                  value={evalName()}
+                  onValueChange={setEvalName}
+                />
+                <Input
+                  class="h-8 text-xs"
+                  placeholder={t("desktop.agentsEvalsCategoryPlaceholder")}
+                  value={evalCategory()}
+                  onValueChange={setEvalCategory}
+                />
+              </div>
+              <Input
+                class="h-8 text-xs"
+                placeholder={t("desktop.agentsEvalsPromptPlaceholder")}
+                value={evalPrompt()}
+                onValueChange={setEvalPrompt}
+              />
+              <Input
+                class="h-8 text-xs"
+                placeholder={t("desktop.agentsEvalsExpectedPlaceholder")}
+                value={evalExpected()}
+                onValueChange={setEvalExpected}
+              />
               <div class="flex justify-end">
                 <Button
                   type="submit"
                   class="primary-button h-7.5 px-3 text-xs"
-                  disabled={!form.name.trim() || !form.prompt.trim() || !form.expected.trim()}
+                  disabled={!evalName().trim() || !evalPrompt().trim() || !evalExpected().trim()}
                 >
                   {t("desktop.agentsEvalsAddButton")}
                 </Button>
               </div>
-            </EvalFormPanel>
+            </form>
           </Show>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ComparisonPane(props: {
-  title: string;
-  titleClass: string;
-  data: { outputText: string; durationMs: number; tokens: number | null };
-  divider?: boolean;
-}) {
-  return (
-    <div
-      class={`grid content-start gap-1.5 ${props.divider ? "border-b border-line-subtle pb-2.5 sm:border-r sm:border-b-0 sm:pr-3 sm:pb-0" : ""}`}
-    >
-      <div class="flex items-center justify-between gap-2 text-[11px]">
-        <span class={`font-semibold ${props.titleClass}`}>{props.title}</span>
-        <span class="font-mono text-[10px] tabular-nums text-ink-faint">
-          {formatDuration(props.data.durationMs)}
-          {props.data.tokens !== null ? ` · ${props.data.tokens} tok` : ""}
-        </span>
-      </div>
-      <div
-        class={`${MARKDOWN_BODY_CLASS} text-xs`}
-        innerHTML={markdownHTML(props.data.outputText)}
-      />
-    </div>
-  );
-}
-
-function ToolStepInspectorCard(props: {
-  step: ProjectAgentRunStep;
-  onSendMessage: (text: string) => void;
-}) {
-  const hasUi = () => Boolean(props.step.uiHtml);
-  const [expanded, setExpanded] = createSignal(false);
-  const [showJson, setShowJson] = createSignal(false);
-  const formattedOutput = createMemo(() => {
-    if (!props.step.structuredContent) return props.step.outputPreview ?? "";
-    try {
-      return JSON.stringify(props.step.structuredContent, null, 2);
-    } catch {
-      return props.step.outputPreview ?? "";
-    }
-  });
-
-  return (
-    <div class="grid gap-1.5">
-      <div class="overflow-hidden rounded-md border border-line-subtle bg-window/80">
-        <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
-          <button
-            type="button"
-            class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-semibold text-ink hover:text-river-deep"
-            onClick={() => setExpanded((v) => !v)}
-          >
-            <span class="text-[10px] text-ink-faint">{expanded() ? "▾" : "▸"}</span>
-            <span class={`size-1.5 flex-none rounded-full ${statusDotColor(props.step.status)}`} />
-            <span class="truncate">{props.step.name}</span>
-            <Show when={hasUi()}>
-              <span class="flex-none rounded-pill bg-accent px-1.5 py-0.5 text-[9.5px] font-medium text-river-deep">
-                MCP App
-              </span>
-            </Show>
-          </button>
-          <div class="flex flex-none items-center gap-2">
-            <Show when={hasUi()}>
-              <button
-                type="button"
-                class="cursor-pointer rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-muted hover:text-ink"
-                onClick={() => {
-                  setShowJson((v) => !v);
-                  if (!expanded()) setExpanded(true);
-                }}
-              >
-                {showJson() ? "UI" : "JSON"}
-              </button>
-            </Show>
-            <span class="text-ink-faint">{formatDuration(props.step.durationMs)}</span>
-          </div>
-        </div>
-        <Show when={expanded()}>
-          <div class="grid gap-2 border-t border-line-subtle bg-card/60 px-3 py-2 font-mono text-[11px]">
-            <Show when={props.step.inputPreview}>
-              {(input) => (
-                <div class="grid gap-0.5">
-                  <span class="text-[10px] font-semibold text-ink-faint uppercase">Input</span>
-                  <pre class="m-0 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft">
-                    {input()}
-                  </pre>
-                </div>
-              )}
-            </Show>
-            <Show when={formattedOutput()}>
-              {(output) => (
-                <div class="grid gap-0.5">
-                  <span class="text-[10px] font-semibold text-ink-faint uppercase">Output</span>
-                  <pre class="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft">
-                    {output()}
-                  </pre>
-                </div>
-              )}
-            </Show>
-          </div>
-        </Show>
-      </div>
-      <Show when={!showJson() ? props.step.uiHtml : undefined}>
-        {(html) => (
-          <McpAppFrame
-            toolName={props.step.name}
-            resourceUri={props.step.uiResourceUri}
-            html={html()}
-            inputPreview={props.step.inputPreview}
-            structuredContent={props.step.structuredContent}
-            onSendMessage={props.onSendMessage}
-          />
-        )}
-      </Show>
-    </div>
-  );
-}
-
-export function AgentStudioChatPane() {
-  const ctx = useAgentDetailContext();
-  let chatTextarea: HTMLTextAreaElement | undefined;
-  const agentName = () => ctx.draft.state.name || t("desktop.agentsUntitled");
-  const hasModel = () => Boolean(ctx.detail.snapshot.defaultModelId || ctx.draft.state.modelId);
-  const syncTextareaHeight = () =>
-    queueMicrotask(() => chatTextarea && resizeComposer(chatTextarea));
-  const sendIfReady = () => {
-    if (!ctx.wb.state.sending && ctx.wb.state.chatInput.trim()) {
-      void ctx.wb.sendChat();
-      syncTextareaHeight();
-    }
-  };
-  const sendPrompt = (text: string) => {
-    ctx.wb.patch({ chatInput: text });
-    void ctx.wb.sendChat(undefined, text);
-    syncTextareaHeight();
-  };
-
-  return (
-    <div class="relative flex min-h-0 flex-1 flex-col bg-[color-mix(in_srgb,var(--color-paper-cool)_54%,transparent)]">
-      <Show when={ctx.wb.liveVoiceSession()} keyed>
-        {(session) => (
-          <AgentVoiceOrb
-            agentName={agentName()}
-            palette={resolveAgentOrbPalette(slugifyAgentName(agentName() || "agent"))}
-            wsUrl={session.wsUrl}
-            audio={session.audio}
-            onAudioEvent={session.onAudioEvent}
-            onTurnCommit={(turn) => ctx.wb.commitLiveVoiceTurn(turn)}
-            onClose={() => ctx.wb.closeLiveVoice()}
-          />
-        )}
-      </Show>
-      <Show when={!hasModel() || Boolean(ctx.modelMismatch())}>
-        <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/60 px-5 py-2 text-xs text-ink">
-          <span>
-            {!hasModel()
-              ? t("desktop.agentsNoModelWarning")
-              : t("desktop.agentsModelMismatchBanner", { model: ctx.modelMismatch() ?? "" })}
-          </span>
-          <Show when={ctx.detail.onOpenSettings}>
-            <button
-              type="button"
-              class="cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
-              onClick={() => ctx.detail.onOpenSettings?.()}
-            >
-              {t("desktop.shortcutOpenSettings")}
-            </button>
-          </Show>
-        </div>
-      </Show>
-      <Show when={ctx.wb.state.replayHintVisible}>
-        <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/55 px-5 py-1.5 text-xs text-ink">
-          <span>{t("desktop.agentsTraceReplayBanner")}</span>
-          <button
-            type="button"
-            class={DISMISS_BTN}
-            aria-label="Dismiss replay notice"
-            onClick={() => ctx.wb.patch({ replayHintVisible: false })}
-          >
-            ×
-          </button>
-        </div>
-      </Show>
-
-      <div ref={ctx.wb.setChatScrollRef} class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-        <Show
-          when={ctx.wb.state.turns.length > 0}
-          fallback={
-            <div class="mx-auto flex max-w-md flex-col items-center gap-3.5 py-16 text-center">
-              <AgentOrb seed={slugifyAgentName(agentName() || "agent")} size={44} />
-              <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-accent/55 bg-accent/55 px-2.5 py-0.5 text-[11px] font-medium text-river-deep">
-                <span class="size-1.5 rounded-full bg-river-deep" />
-                <span>{t("desktop.agentsPlaygroundSandboxBadge")}</span>
-              </span>
-              <div class="grid gap-1">
-                <h2 class="m-0 font-sans text-sm font-semibold text-ink">
-                  {t("desktop.agentsChatEmptyTitle", { name: agentName() })}
-                </h2>
-                <p class="m-0 text-xs leading-relaxed text-ink-muted">
-                  {t("desktop.agentsChatEmptyBody")}
-                </p>
-              </div>
-              <Show when={ctx.agentEvals().length > 0}>
-                <div class="mt-1 flex flex-wrap justify-center gap-1.5">
-                  <For each={ctx.agentEvals().slice(0, 3)}>
-                    {(sample) => (
-                      <button
-                        type="button"
-                        class="max-w-[260px] cursor-pointer truncate rounded-pill border border-line-subtle bg-card px-3 py-1.5 text-xs text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
-                        onClick={() => sendPrompt(sample.prompt)}
-                      >
-                        {sample.prompt}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
-          }
-        >
-          <div class="mx-auto grid max-w-2xl gap-2.5">
-            <For each={ctx.wb.state.turns}>
-              {(turn) => (
-                <div
-                  class={`grid gap-1 ${turn.role === "user" ? "justify-items-end" : "justify-items-start"}`}
-                >
-                  <div
-                    class={`max-w-[90%] px-3 py-2 text-sm leading-relaxed ${
-                      turn.role === "user"
-                        ? "rounded-[14px_14px_4px_14px] border border-line-default bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-card))] text-ink"
-                        : "rounded-[14px_14px_14px_4px] border border-line-subtle bg-window/90 text-ink"
-                    }`}
-                  >
-                    <Show
-                      when={turn.role === "assistant"}
-                      fallback={<p class="m-0 whitespace-pre-wrap">{turn.content}</p>}
-                    >
-                      <Show
-                        when={turn.comparison}
-                        fallback={
-                          <>
-                            <Show when={turn.content}>
-                              <div
-                                class={MARKDOWN_BODY_CLASS}
-                                innerHTML={markdownHTML(turn.content)}
-                              />
-                            </Show>
-                            <Show when={!turn.content && !turn.error && ctx.wb.state.sending}>
-                              <span class="text-xs text-ink-muted">
-                                {t("desktop.agentsChatSending")}
-                              </span>
-                            </Show>
-                          </>
-                        }
-                      >
-                        {(cmp) => (
-                          <div class="grid gap-3 sm:grid-cols-2">
-                            <ComparisonPane
-                              title={t("desktop.agentsChatComparePublished")}
-                              titleClass="text-ink-muted"
-                              data={cmp().published}
-                              divider
-                            />
-                            <ComparisonPane
-                              title={t("desktop.agentsChatCompareDraft")}
-                              titleClass="text-river-deep"
-                              data={cmp().draft}
-                            />
-                          </div>
-                        )}
-                      </Show>
-                    </Show>
-                    <Show when={turn.error}>
-                      {(err) => <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>}
-                    </Show>
-                  </div>
-                  <Show when={visibleRunSteps(turn.steps).length > 0}>
-                    <div class="grid w-full max-w-[92%] gap-1.5">
-                      <For each={visibleRunSteps(turn.steps)}>
-                        {(step) => <ToolStepInspectorCard step={step} onSendMessage={sendPrompt} />}
-                      </For>
-                    </div>
-                  </Show>
-                  <Show when={turn.role === "assistant" && turn.durationMs !== undefined}>
-                    <div class="flex items-center gap-2 font-mono text-[10px] text-ink-faint">
-                      <span>{formatDuration(turn.durationMs ?? 0)}</span>
-                      <Show when={turn.tokens !== undefined}>
-                        <span>
-                          · {t("desktop.agentsTracesTokensLabel", { count: turn.tokens ?? 0 })}
-                        </span>
-                      </Show>
-                      <Show when={ctx.wb.voiceActive() && turn.content}>
-                        <button
-                          type="button"
-                          class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] font-medium text-ink-muted hover:text-river-deep"
-                          onClick={() => void ctx.wb.speakTurnText(turn.content)}
-                        >
-                          · {t("desktop.agentsVoiceReplay")}
-                        </button>
-                      </Show>
-                    </div>
-                  </Show>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
-      </div>
-
-      <div class="flex-none px-4 pt-1 pb-3.5">
-        <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} mx-auto w-full max-w-2xl`}>
-          <form
-            class={`agent-composer playground-composer ${COMPOSER_FORM_CLASS}`}
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendIfReady();
-            }}
-          >
-            <Textarea
-              ref={chatTextarea}
-              rows={1}
-              name="message"
-              class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
-              aria-label={t("desktop.agentsChatPlaceholder", { name: agentName() })}
-              placeholder={t("desktop.agentsChatPlaceholder", { name: agentName() })}
-              value={ctx.wb.state.chatInput}
-              onValueChange={(chatInput) => {
-                ctx.wb.patch({ chatInput });
-                if (chatTextarea) resizeComposer(chatTextarea);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  sendIfReady();
-                }
-              }}
-            />
-            <div class="min-w-0 self-center [grid-area:attachments]">
-              <Show
-                when={ctx.wb.state.voicePlaybackSource !== "idle"}
-                fallback={
-                  <span class="block truncate text-[11px] text-ink-faint">
-                    {t("desktop.agentsPlaygroundComposerHint")}
-                  </span>
-                }
-              >
-                <span class="inline-flex items-center gap-2 rounded-pill border border-river-deep/40 bg-accent py-0.5 pr-2.5 pl-1 text-[11px] font-medium text-river-deep">
-                  <span
-                    class="relative inline-grid size-5 flex-none animate-pulse place-items-center rounded-full bg-[radial-gradient(circle_at_30%_30%,#ffffff,var(--color-river-deep)_55%,#111_100%)] shadow-[0_0_12px_color-mix(in_srgb,var(--color-river-deep)_55%,transparent)]"
-                    aria-hidden="true"
-                  />
-                  <span class="inline-flex h-3 items-center gap-0.5" aria-hidden="true">
-                    <For each={WAVEFORM_BARS}>
-                      {(bar) => (
-                        <span class={`w-0.5 animate-pulse rounded-full bg-current ${bar}`} />
-                      )}
-                    </For>
-                  </span>
-                  <span>{t("desktop.agentsVoiceSourceBrowser")}</span>
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 bg-transparent p-0 text-[10.5px] font-semibold text-river-deep underline"
-                    onClick={() => ctx.wb.stopVoicePlayback()}
-                  >
-                    Stop
-                  </button>
-                </span>
-              </Show>
-            </div>
-            <div class="composer-actions [grid-area:send] m-0 flex flex-none items-center gap-1.5 justify-self-end self-center">
-              <Show when={ctx.wb.realtimeVoiceActive()}>
-                <button
-                  type="button"
-                  disabled={
-                    ctx.wb.state.sending ||
-                    ctx.wb.state.startingLiveVoice ||
-                    Boolean(ctx.wb.liveVoiceSession())
-                  }
-                  class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-river-deep/45 bg-accent px-2.5 text-[11px] font-semibold text-river-deep transition-colors hover:border-river-deep hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-50"
-                  onClick={() => void ctx.wb.startLiveVoice()}
-                >
-                  <span class="size-2 rounded-full bg-river-deep" aria-hidden="true" />
-                  <span>{t("desktop.agentsVoiceLiveBadge")}</span>
-                </button>
-              </Show>
-              <VoiceInputButton
-                compact
-                disabled={ctx.wb.state.sending}
-                onTranscript={(transcript) => {
-                  if (!chatTextarea) return;
-                  insertDictatedText(chatTextarea, transcript);
-                  ctx.wb.patch({ chatInput: chatTextarea.value });
-                  resizeComposer(chatTextarea);
-                  if (
-                    ctx.wb.voiceActive() &&
-                    !ctx.wb.realtimeVoiceActive() &&
-                    ctx.wb.state.voiceAutoSend
-                  ) {
-                    const spoken = chatTextarea.value;
-                    if (!ctx.wb.state.sending && spoken.trim()) {
-                      void ctx.wb.sendChat(undefined, spoken);
-                      syncTextareaHeight();
-                    }
-                  }
-                }}
-              />
-              <button
-                type="submit"
-                class={COMPOSER_PRIMARY_BUTTON_CLASS}
-                disabled={ctx.wb.state.sending || !ctx.wb.state.chatInput.trim()}
-                aria-label={t(ctx.wb.state.sending ? "desktop.agentsChatSending" : "common.send")}
-                data-tip={t("desktop.sendMessage")}
-                data-tip-kbd="Enter"
-              >
-                <Icon name="send" />
-                <span class="sr-only">
-                  {t(ctx.wb.state.sending ? "desktop.agentsChatSending" : "common.send")}
-                </span>
-              </button>
-            </div>
-          </form>
         </div>
       </div>
     </div>

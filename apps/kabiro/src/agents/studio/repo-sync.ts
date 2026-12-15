@@ -1,40 +1,33 @@
-import { asc, eq } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
-import { project, projectAgent, projectAgentEval } from "#db/schema";
+import { eq } from "drizzle-orm";
+import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
+import { project } from "#db/schema";
+import { type AgentsContract, parseAgentsContract } from "#domain/agents-contract";
 import {
+  type ContentWriteOutcome,
   discoverRepoTargetFolders,
-  isMastraCandidatePath,
-  isMastraPackageManifestPath,
-  normalizeProjectAgentCapabilities,
-  type ProjectAgentView,
-  projectAgentPublishBranch,
-  type RepoAgentSummary,
+  isAgentStudioRepoPath,
+  projectAgentSuggestionBranch,
+  type StudioAgentSummary,
   slugifyAgentName,
 } from "#domain/project-agents";
-import { generateMastraAgentFiles, validateMastraRoot } from "#domain/project-agents-files";
-import { parseMastraRepoFiles } from "#domain/project-agents-repo";
+import { parseStudioRepoFiles } from "#domain/project-agents-repo";
+import { parseSystemContract, type SystemContract } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import type { RuntimeHub } from "../../coding/runtime/api";
-import { readPersonalWorkspaceOverlay } from "../../coding/workspace/api";
+import {
+  deletePersonalWorkspaceFile,
+  readPersonalWorkspaceOverlay,
+  writePersonalWorkspaceFiles,
+} from "../../coding/workspace/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import {
-  emptyRepoInfo,
-  findRepoAgentMatch,
-  hydrateAgentRow,
-  invalidateAgentScopes,
-  requireProjectAgent,
-  storeJsonColumn,
-  stripModelProvider,
-  uniqueAgentSlug,
-} from "./controller-views";
 
-export type RepoInspectionResult = ReturnType<typeof parseMastraRepoFiles> & {
+export type RepoInspectionResult = ReturnType<typeof parseStudioRepoFiles> & {
   repoTargetFolders: string[];
+  systemContract: SystemContract | null;
+  fileMap: ReadonlyMap<string, string>;
 };
-
-const isMastraPath = (path: string) =>
-  isMastraCandidatePath(path) || isMastraPackageManifestPath(path);
 
 async function resolveProjectRepoName(
   database: ReturnType<typeof createDatabase>,
@@ -50,16 +43,50 @@ async function resolveProjectRepoName(
   return match?.[1] ?? null;
 }
 
-function mapRepoAssets(target: RepoAgentSummary, now: Date) {
-  return {
-    skills: target.skills.map((s) => ({ ...s, id: crypto.randomUUID() })),
-    knowledgeDocs: target.knowledgeDocs.map((d) => ({
-      ...d,
-      id: crypto.randomUUID(),
-      addedAt: now.toISOString(),
-    })),
-    capabilities: normalizeProjectAgentCapabilities(target.capabilities),
-  };
+function extractManifestOverlayTargets(manifestRaw: string | undefined): Set<string> {
+  const targets = new Set<string>();
+  if (!manifestRaw) return targets;
+  try {
+    const m = parseAgentsContract(manifestRaw);
+    for (const a of m.agents) {
+      if (a.instructionsPath) targets.add(a.instructionsPath);
+      if (a.evalsPath) targets.add(a.evalsPath);
+      if (a.knowledgeDir) targets.add(`${a.knowledgeDir.replace(/\/+$/, "")}/`);
+    }
+    for (const w of m.workflows) targets.add(w.path);
+  } catch {
+    /* ignore malformed manifest */
+  }
+  return targets;
+}
+
+function safeParseSystemContract(raw: string | undefined): SystemContract | null {
+  if (!raw) return null;
+  try {
+    return parseSystemContract(raw);
+  } catch {
+    return null;
+  }
+}
+
+function collectManifestReferencedPaths(
+  manifest: AgentsContract | null,
+  allRepoPaths: readonly string[],
+): string[] {
+  if (!manifest) return [];
+  const wanted = new Set<string>();
+  for (const agent of manifest.agents) {
+    if (agent.instructionsPath) wanted.add(agent.instructionsPath);
+    if (agent.evalsPath) wanted.add(agent.evalsPath);
+    if (agent.knowledgeDir) {
+      const prefix = `${agent.knowledgeDir.replace(/\/+$/, "")}/`;
+      for (const p of allRepoPaths) {
+        if (p.startsWith(prefix) && !p.slice(prefix.length).includes("/")) wanted.add(p);
+      }
+    }
+  }
+  for (const wf of manifest.workflows) wanted.add(wf.path);
+  return [...wanted];
 }
 
 export function createProjectAgentRepoSync(dependencies: {
@@ -67,14 +94,8 @@ export function createProjectAgentRepoSync(dependencies: {
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
   runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
-  toAgentView: (row: typeof projectAgent.$inferSelect) => ProjectAgentView;
-  listAvailableModels: (
-    projectID: string,
-    userID: string,
-  ) => Promise<{ defaultModelId: string | null; availableModels: string[] }>;
 }) {
-  const { database, forge, forgeOwner, runtimeHub, toAgentView, listAvailableModels } =
-    dependencies;
+  const { database, forge, forgeOwner, runtimeHub } = dependencies;
 
   const forgeFileCache = new Map<
     string,
@@ -104,17 +125,37 @@ export function createProjectAgentRepoSync(dependencies: {
         return { paths: cached.paths, files: new Map(cached.files) };
       }
       const entries = await forge.listFiles(repository, defaultBranch.headSha);
+      const entryMap = new Map(entries.map((e) => [e.path, e]));
       const candidateEntries = entries
-        .filter((entry) => isMastraPath(entry.path) && entry.size <= 128_000)
-        .slice(0, 115);
+        .filter((entry) => isAgentStudioRepoPath(entry.path) && entry.size <= 150_000)
+        .slice(0, 120);
       const files = new Map<string, string>();
       await runBounded(candidateEntries, 8, async (entry) => {
         const content =
           (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "";
-        if (content.length > 0) {
-          files.set(entry.path, content);
-        }
+        if (content.length > 0) files.set(entry.path, content);
       });
+
+      const manifestRaw = files.get(".kabiro/agents.json");
+      if (manifestRaw) {
+        try {
+          const parsedManifest = parseAgentsContract(manifestRaw);
+          const extraPaths = collectManifestReferencedPaths(
+            parsedManifest,
+            entries.map((e) => e.path),
+          )
+            .filter((p) => !files.has(p) && (entryMap.get(p)?.size ?? 0) <= 150_000)
+            .slice(0, 80);
+          await runBounded(extraPaths, 8, async (p) => {
+            const content =
+              (await forge.getOptionalFile(repository, p, defaultBranch.headSha)) ?? "";
+            if (content.length > 0) files.set(p, content);
+          });
+        } catch {
+          /* Malformed manifest falls back gracefully */
+        }
+      }
+
       const paths = entries.map((entry) => entry.path);
       if (forgeFileCache.size >= FORGE_CACHE_MAX) {
         const oldest = forgeFileCache.keys().next().value;
@@ -128,12 +169,33 @@ export function createProjectAgentRepoSync(dependencies: {
     }
   }
 
-  async function readBoundedOverlay(projectID: string, userID: string | undefined) {
+  async function readBoundedOverlay(
+    projectID: string,
+    userID: string | undefined,
+    extraPaths: ReadonlySet<string>,
+  ) {
     if (!userID || !runtimeHub) return null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const matchesTarget = (path: string, targets: ReadonlySet<string>) =>
+      targets.has(path) || [...targets].some((dir) => dir.endsWith("/") && path.startsWith(dir));
+    const shouldInclude = (path: string) =>
+      isAgentStudioRepoPath(path) || matchesTarget(path, extraPaths);
+    const expandPaths = (loaded: ReadonlyMap<string, string>, liveDirty: readonly string[]) => {
+      const updatedManifest = loaded.get(".kabiro/agents.json");
+      if (!updatedManifest) return [];
+      const nextTargets = extractManifestOverlayTargets(updatedManifest);
+      return liveDirty.filter((p) => matchesTarget(p, nextTargets));
+    };
     try {
       return await Promise.race([
-        readPersonalWorkspaceOverlay(database, runtimeHub, userID, projectID, isMastraPath),
+        readPersonalWorkspaceOverlay(
+          database,
+          runtimeHub,
+          userID,
+          projectID,
+          shouldInclude,
+          expandPaths,
+        ),
         new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), 1_200);
         }),
@@ -146,280 +208,232 @@ export function createProjectAgentRepoSync(dependencies: {
   async function inspectProjectRepository(
     projectID: string,
     userID?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; includeOverlay?: boolean },
   ): Promise<RepoInspectionResult> {
-    const [forgeResult, overlay] = await Promise.all([
-      loadForgeFiles(projectID, options?.fresh ?? false),
-      readBoundedOverlay(projectID, userID),
-    ]);
+    const forgeResult = await loadForgeFiles(projectID, options?.fresh ?? false);
+    const extraOverlayTargets = extractManifestOverlayTargets(
+      forgeResult.files.get(".kabiro/agents.json"),
+    );
+    const overlay =
+      options?.includeOverlay === false
+        ? null
+        : await readBoundedOverlay(projectID, userID, extraOverlayTargets);
+
+    const dirtyPaths = overlay?.dirtyPaths ?? [];
+    const mainAgentSlugs =
+      dirtyPaths.length > 0 && forgeResult.files.size > 0
+        ? new Set(
+            parseStudioRepoFiles(
+              [...forgeResult.files.entries()].map(([path, content]) => ({ path, content })),
+            ).repoAgents.map((a) => a.slug),
+          )
+        : null;
+
     const fileByPath = forgeResult.files;
-    let repoPaths = forgeResult.paths;
+    for (const del of overlay?.deletedPaths ?? []) fileByPath.delete(del);
+    for (const f of overlay?.files ?? []) fileByPath.set(f.path, f.content);
 
-    if (overlay) {
-      repoPaths = [...new Set([...repoPaths, ...overlay.dirtyPaths])];
-      for (const f of overlay.files) fileByPath.set(f.path, f.content);
-    }
+    const deletedSet = new Set(overlay?.deletedPaths ?? []);
+    const repoPaths = overlay
+      ? [...new Set([...forgeResult.paths.filter((p) => !deletedSet.has(p)), ...dirtyPaths])]
+      : forgeResult.paths;
 
+    const systemContract = safeParseSystemContract(fileByPath.get(".kabiro/system.json"));
     const repoTargetFolders = discoverRepoTargetFolders(repoPaths);
     const loadedFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));
-    if (loadedFiles.length === 0) return emptyRepoInfo(repoTargetFolders);
-    return { ...parseMastraRepoFiles(loadedFiles), repoTargetFolders };
-  }
-
-  async function importRepoAgent(
-    userID: string,
-    projectID: string,
-    repoAgentId: string,
-  ): Promise<ProjectAgentView> {
-    const repoInfo = await inspectProjectRepository(projectID, userID);
-    const target = repoInfo.repoAgents.find(
-      (candidate) => candidate.id === repoAgentId || candidate.name === repoAgentId,
-    );
-    if (!target) throw new CommandError("not-found", "Repository agent not found.");
-
-    const existingRows = await database.db
-      .select()
-      .from(projectAgent)
-      .where(eq(projectAgent.projectId, projectID));
-    const existing = existingRows.find(
-      (row) => row.slug === slugifyAgentName(target.id) || row.name === target.name,
-    );
-    if (existing) return toAgentView(await hydrateAgentRow(existing));
-
-    const now = new Date();
-    const slug = uniqueAgentSlug(
-      slugifyAgentName(target.id || target.name),
-      new Set(existingRows.map((r) => r.slug)),
-    );
-    const modelId = stripModelProvider(target.model);
-    const instructions = target.instructions || target.instructionsPreview;
-    const assets = mapRepoAssets(target, now);
-    const [storedSkills, storedKnowledgeDocs] = await Promise.all([
-      storeJsonColumn("agent-skills", assets.skills),
-      storeJsonColumn("agent-knowledge", assets.knowledgeDocs),
-    ]);
-
-    const created = await database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const [inserted] = await db
-        .insert(projectAgent)
-        .values({
-          id: crypto.randomUUID(),
-          projectId: projectID,
-          slug,
-          name: target.name,
-          description: target.description || `Imported from ${target.path}`,
-          instructions,
-          modelId,
-          reasoningEffort: target.reasoningEffort ?? null,
-          memoryEnabled: true,
-          subAgentIds: [],
-          ...assets,
-          skills: storedSkills,
-          knowledgeDocs: storedKnowledgeDocs,
-          createdBy: userID,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning();
-      if (!inserted) throw new CommandError("conflict", "Failed to import repository agent.");
-
-      if (target.evals.length > 0) {
-        await db.insert(projectAgentEval).values(
-          target.evals.map((evalDef) => ({
-            id: crypto.randomUUID(),
-            projectId: projectID,
-            agentId: inserted.id,
-            name: evalDef.name,
-            prompt: evalDef.prompt,
-            expected: evalDef.expected,
-            lastStatus: "pending" as const,
-            createdBy: userID,
-            createdAt: now,
-            updatedAt: now,
-          })),
-        );
-      }
-      await invalidateAgentScopes(db, projectID);
-      return inserted;
-    });
-
-    return toAgentView({
-      ...created,
-      skills: assets.skills,
-      knowledgeDocs: assets.knowledgeDocs,
-    });
-  }
-
-  async function syncFromRepo(projectID: string, agentID: string): Promise<ProjectAgentView> {
-    invalidateRepoCache(projectID);
-    const [existing, repoInfo] = await Promise.all([
-      requireProjectAgent(database.db, projectID, agentID),
-      inspectProjectRepository(projectID, undefined, { fresh: true }),
-    ]);
-    const match = findRepoAgentMatch(repoInfo.repoAgents, existing.slug, existing.name);
-    if (!match) {
-      throw new CommandError("not-found", "Matching repository agent not found on default branch.");
+    if (loadedFiles.length === 0) {
+      return {
+        hasAgentsManifest: false,
+        mastraRoots: [],
+        installedMastraPackages: [],
+        repoTargetFolders,
+        systemContract,
+        fileMap: fileByPath,
+        repoAgents: [],
+        repoWorkflows: [],
+        repoTools: [],
+        repoProcessors: [],
+        repoScorers: [],
+      };
     }
-
-    const now = new Date();
-    const nextModelId = stripModelProvider(match.model) ?? existing.modelId;
-    const nextInstructions = match.instructions || match.instructionsPreview;
-    const assets = mapRepoAssets(match, now);
-    const [storedSkills, storedKnowledgeDocs] = await Promise.all([
-      storeJsonColumn("agent-skills", assets.skills),
-      storeJsonColumn("agent-knowledge", assets.knowledgeDocs),
-    ]);
-    const [updated] = await database.db
-      .update(projectAgent)
-      .set({
-        name: match.name || existing.name,
-        description: match.description || existing.description,
-        instructions: nextInstructions,
-        modelId: nextModelId,
-        reasoningEffort: match.reasoningEffort ?? existing.reasoningEffort,
-        ...assets,
-        skills: storedSkills,
-        knowledgeDocs: storedKnowledgeDocs,
-        updatedAt: now,
-      })
-      .where(eq(projectAgent.id, existing.id))
-      .returning();
-    if (!updated) throw new CommandError("conflict", "Failed to sync agent from repository.");
-    await invalidateAgentScopes(database.db, projectID);
-    return toAgentView({
-      ...updated,
-      skills: assets.skills,
-      knowledgeDocs: assets.knowledgeDocs,
-    });
+    const parsed = parseStudioRepoFiles(loadedFiles, dirtyPaths);
+    return {
+      ...parsed,
+      repoAgents: parsed.repoAgents.map((agent) => ({
+        ...agent,
+        existsOnMain: mainAgentSlugs ? mainAgentSlugs.has(agent.slug) : true,
+      })),
+      repoTargetFolders,
+      systemContract,
+      fileMap: fileByPath,
+    };
   }
 
-  async function publishToRepo(
-    userID: string,
+  async function readSuggestionFile(
     projectID: string,
-    agentID: string,
-    targetMastraRoot?: string | undefined,
-  ): Promise<{ agent: ProjectAgentView; branch: string; prUrl: string; filesWritten: string[] }> {
+    agentSlug: string,
+    filePath: string,
+  ): Promise<string | undefined> {
+    if (!forge || !forgeOwner) return undefined;
+    const repoName = await resolveProjectRepoName(database, projectID);
+    if (!repoName) return undefined;
+    try {
+      const repository = { owner: forgeOwner, name: repoName };
+      const defaultBranch = await forge.getDefaultBranchCached(repository);
+      const branchName = projectAgentSuggestionBranch(agentSlug);
+      const existingPr = await forge.getPullRequest(repository, defaultBranch.name, branchName);
+      if (existingPr?.state !== "open") return undefined;
+      return (await forge.getOptionalFile(repository, filePath, existingPr.headSha)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function findAgentBySlug(
+    repoAgents: readonly StudioAgentSummary[],
+    agentSlug: string,
+  ): StudioAgentSummary | undefined {
+    const normalized = slugifyAgentName(agentSlug);
+    return repoAgents.find((a) => a.slug === normalized || slugifyAgentName(a.id) === normalized);
+  }
+
+  async function openSuggestionPullRequest(input: {
+    projectID: string;
+    agentSlug: string;
+    commitMessage: string;
+    prTitle: string;
+    files: readonly ({ path: string; content: string } | { path: string; delete: true })[];
+  }): Promise<ContentWriteOutcome> {
     if (!forge || !forgeOwner) {
       throw new CommandError("conflict", "Git repository integration is unavailable.");
     }
-    const repoName = await resolveProjectRepoName(database, projectID);
-    if (!repoName) throw new CommandError("conflict", "Project repository is not initialized yet.");
-    invalidateRepoCache(projectID);
-
-    const [agentRow, repoInfo] = await Promise.all([
-      requireProjectAgent(database.db, projectID, agentID),
-      inspectProjectRepository(projectID, undefined, { fresh: true }),
-    ]);
-    const evalRows = await database.db
-      .select()
-      .from(projectAgentEval)
-      .where(eq(projectAgentEval.agentId, agentRow.id))
-      .orderBy(asc(projectAgentEval.createdAt));
-
-    const matchingRepoAgent = findRepoAgentMatch(repoInfo.repoAgents, agentRow.slug, agentRow.name);
-    const rawMastraRoot =
-      targetMastraRoot !== undefined && targetMastraRoot.trim().length > 0
-        ? targetMastraRoot
-        : matchingRepoAgent?.mastraRoot || repoInfo.mastraRoots[0] || "src/mastra";
-    let resolvedMastraRoot: string;
-    try {
-      resolvedMastraRoot = validateMastraRoot(rawMastraRoot);
-    } catch (cause) {
-      throw new CommandError(
-        "invalid",
-        cause instanceof Error ? cause.message : "Invalid target Mastra root path.",
-      );
+    const repoName = await resolveProjectRepoName(database, input.projectID);
+    if (!repoName) {
+      throw new CommandError("conflict", "Project repository is not initialized yet.");
     }
-
     const repository = { owner: forgeOwner, name: repoName };
     const defaultBranch = await forge.getDefaultBranch(repository);
-    const [existingTelemetry, existingIndex] = await Promise.all([
-      forge.getOptionalFile(
-        repository,
-        `${resolvedMastraRoot}/telemetry.ts`,
-        defaultBranch.headSha,
-      ),
-      forge.getOptionalFile(repository, `${resolvedMastraRoot}/index.ts`, defaultBranch.headSha),
-    ]);
-
-    const { defaultModelId } = await listAvailableModels(projectID, userID);
-    const files = generateMastraAgentFiles({
-      mastraRoot: resolvedMastraRoot,
-      slug: agentRow.slug,
-      name: agentRow.name,
-      description: agentRow.description,
-      instructions: agentRow.instructions,
-      modelId: agentRow.modelId,
-      defaultModelId,
-      reasoningEffort: agentRow.reasoningEffort,
-      memoryEnabled: agentRow.memoryEnabled,
-      skills: agentRow.skills ?? [],
-      knowledgeDocs: agentRow.knowledgeDocs ?? [],
-      capabilities: normalizeProjectAgentCapabilities(agentRow.capabilities),
-      evals: evalRows.map((e) => ({ name: e.name, prompt: e.prompt, expected: e.expected })),
-      bootstrap: {
-        includeTelemetry: !existingTelemetry,
-        includeIndex: !existingIndex,
-      },
-    });
-
-    const branchName = projectAgentPublishBranch(agentRow.slug);
-    if (!(await forge.getBranch(repository, branchName))) {
+    const baseBranchName = projectAgentSuggestionBranch(input.agentSlug);
+    const existingPr = await forge.getPullRequest(repository, defaultBranch.name, baseBranchName);
+    let branchName = baseBranchName;
+    if (existingPr?.state === "open") {
+      branchName = baseBranchName;
+    } else if (await forge.getBranch(repository, baseBranchName)) {
+      branchName = `${baseBranchName}-${crypto.randomUUID().slice(0, 6)}`;
+      await forge.ensureBranch(repository, branchName, defaultBranch.headSha);
+    } else {
       await forge.ensureBranch(repository, branchName, defaultBranch.headSha);
     }
     const commit = await forge.upsertFiles({
       repository,
       branch: branchName,
-      message: `Add/update project agent: ${agentRow.name}`,
-      files,
+      message: input.commitMessage,
+      files: input.files,
     });
-    invalidateRepoCache(projectID);
+    invalidateRepoCache(input.projectID);
     const pr = await forge.ensurePullRequest({
       repository,
       baseBranch: defaultBranch.name,
       headBranch: branchName,
       expectedHeadSha: commit.commitSha,
-      title: `Agent: ${agentRow.name}`,
+      title: input.prTitle,
       body: [
-        `Published from Kabiro Agents Studio for **${agentRow.name}** (\`${agentRow.slug}\`).`,
+        `Proposed from Kabiro Agents Studio for **${input.agentSlug}**.`,
         "",
-        ...(!existingTelemetry
-          ? [
-              "Observability: auto-scaffolded OTLP trace exporter (`telemetry.ts`). Set `KABIRO_OTEL_ENDPOINT` in your environment to stream live production traces straight into Kabiro Tests & Traces.",
-              "",
-            ]
-          : []),
         "Files:",
-        ...files.map((f) => `- \`${f.path}\``),
+        ...input.files.map((f) => `- \`${f.path}\`${"delete" in f ? " (deleted)" : ""}`),
       ].join("\n"),
     });
-
-    const now = new Date();
-    const [updated] = await database.db
-      .update(projectAgent)
-      .set({
-        publishedBranch: branchName,
-        publishedPrUrl: pr.url,
-        publishedAt: now,
-        updatedAt: now,
-      })
-      .where(eq(projectAgent.id, agentRow.id))
-      .returning();
-    if (!updated) throw new CommandError("conflict", "Failed to record published agent state.");
-    await invalidateAgentScopes(database.db, agentRow.projectId);
-
+    await notifyInvalidation(database.db, [
+      { projectId: input.projectID, scope: "agents" },
+      { projectId: input.projectID, scope: "system" },
+    ]);
     return {
-      agent: toAgentView({
-        ...updated,
-        skills: agentRow.skills,
-        knowledgeDocs: agentRow.knowledgeDocs,
-      }),
+      mode: "pull-request",
+      filesWritten: input.files.map((f) => f.path),
       branch: branchName,
       prUrl: pr.url,
-      filesWritten: files.map((f) => f.path),
     };
   }
 
-  return { inspectProjectRepository, importRepoAgent, syncFromRepo, publishToRepo };
+  async function writeAgentContentFiles(input: {
+    userID: string;
+    projectID: string;
+    agentSlug: string;
+    canDevelop: boolean;
+    files: ReadonlyArray<{ path: string; content: string }>;
+    commitMessage: string;
+    prTitle: string;
+  }): Promise<ContentWriteOutcome> {
+    if (input.canDevelop && runtimeHub) {
+      const ws = await writePersonalWorkspaceFiles(
+        database,
+        runtimeHub,
+        input.userID,
+        input.projectID,
+        input.files,
+      );
+      if (ws.written) {
+        invalidateRepoCache(input.projectID);
+        await notifyInvalidation(database.db, [
+          { projectId: input.projectID, scope: "agents" },
+          { projectId: input.projectID, scope: "personal-coding", resourceId: ws.workspaceID },
+          { projectId: input.projectID, scope: "system" },
+        ]);
+        return { mode: "workspace", filesWritten: input.files.map((f) => f.path) };
+      }
+    }
+    return openSuggestionPullRequest({
+      projectID: input.projectID,
+      agentSlug: input.agentSlug,
+      commitMessage: input.commitMessage,
+      prTitle: input.prTitle,
+      files: input.files,
+    });
+  }
+
+  async function deleteAgentContentFile(input: {
+    userID: string;
+    projectID: string;
+    agentSlug: string;
+    canDevelop: boolean;
+    filePath: string;
+    commitMessage: string;
+    prTitle: string;
+  }): Promise<ContentWriteOutcome> {
+    if (input.canDevelop && runtimeHub) {
+      const ws = await deletePersonalWorkspaceFile(
+        database,
+        runtimeHub,
+        input.userID,
+        input.projectID,
+        input.filePath,
+      );
+      if (ws.deleted) {
+        invalidateRepoCache(input.projectID);
+        await notifyInvalidation(database.db, [
+          { projectId: input.projectID, scope: "agents" },
+          { projectId: input.projectID, scope: "personal-coding", resourceId: ws.workspaceID },
+          { projectId: input.projectID, scope: "system" },
+        ]);
+        return { mode: "workspace", filesWritten: [input.filePath] };
+      }
+    }
+    return openSuggestionPullRequest({
+      projectID: input.projectID,
+      agentSlug: input.agentSlug,
+      commitMessage: input.commitMessage,
+      prTitle: input.prTitle,
+      files: [{ path: input.filePath, delete: true }],
+    });
+  }
+
+  return {
+    inspectProjectRepository,
+    findAgentBySlug,
+    invalidateRepoCache,
+    readSuggestionFile,
+    writeAgentContentFiles,
+    deleteAgentContentFile,
+  };
 }

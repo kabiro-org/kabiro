@@ -1,5 +1,6 @@
 import { createSignal, onSettled } from "solid-js";
 import { createChangeEffect } from "../../app/realtime/reads";
+import { withSandboxCsp } from "./agent-detail-helpers";
 
 export interface McpAppFrameProps {
   toolName: string;
@@ -10,9 +11,6 @@ export interface McpAppFrameProps {
   onSendMessage?: ((text: string) => void) | undefined;
 }
 
-export const SANDBOX_CSP_META =
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; navigate-to 'none';\">";
-
 function parseJsonSafe(raw: string | undefined): unknown {
   if (!raw) return {};
   try {
@@ -20,56 +18,6 @@ function parseJsonSafe(raw: string | undefined): unknown {
   } catch {
     return { raw };
   }
-}
-
-function findTagOpenEnd(html: string, start: number, pattern: RegExp): number {
-  if (!pattern.test(html.slice(start, start + 6))) return -1;
-  let quote: '"' | "'" | null = null;
-  for (let i = start + 1; i < html.length; i += 1) {
-    const ch = html[i];
-    if (quote) {
-      if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === ">") return i + 1;
-  }
-  return -1;
-}
-
-function skipComment(html: string, start: number): number {
-  if (html[start + 4] === ">") return start + 5;
-  if (html.startsWith("->", start + 4)) return start + 6;
-  const end = html.indexOf("-->", start + 4);
-  return end === -1 ? -1 : end + 3;
-}
-
-export function withSandboxCsp(html: string): string {
-  let i = 0;
-  let insertAfterLeading = 0;
-  while (i < html.length) {
-    while (i < html.length && /\s/.test(html[i] ?? "")) i += 1;
-    if (i >= html.length) break;
-    if (html.startsWith("<!--", i)) {
-      const next = skipComment(html, i);
-      if (next === -1) break;
-      i = next;
-      continue;
-    }
-    const doctypeNext = /^<!doctype\b/i.test(html.slice(i, i + 10)) ? html.indexOf(">", i + 9) : -1;
-    const leadingNext =
-      doctypeNext !== -1 ? doctypeNext + 1 : findTagOpenEnd(html, i, /^<html(?=[\s/>])/i);
-    if (leadingNext !== -1) {
-      i = insertAfterLeading = leadingNext;
-      continue;
-    }
-    const headTagNext = findTagOpenEnd(html, i, /^<head(?=[\s/>])/i);
-    if (headTagNext !== -1) {
-      return `${html.slice(0, headTagNext)}${SANDBOX_CSP_META}${html.slice(headTagNext)}`;
-    }
-    break;
-  }
-  return insertAfterLeading > 0
-    ? `${html.slice(0, insertAfterLeading)}${SANDBOX_CSP_META}${html.slice(insertAfterLeading)}`
-    : `<!doctype html><html><head>${SANDBOX_CSP_META}</head><body>${html}</body></html>`;
 }
 
 function openSandboxLink(url: unknown) {

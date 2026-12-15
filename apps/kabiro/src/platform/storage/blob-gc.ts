@@ -45,14 +45,6 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
       WHERE jsonb_typeof(tools) = 'object' AND tools ? '$blob' AND tools->>'$blob' = 's3'
     UNION ALL
     SELECT v.key
-      FROM kabiro.project_agent,
-      LATERAL (VALUES
-        (CASE WHEN jsonb_typeof(knowledge_docs) = 'object' AND knowledge_docs ? '$blob' AND knowledge_docs->>'$blob' = 's3' THEN knowledge_docs->>'key' END),
-        (CASE WHEN jsonb_typeof(skills) = 'object' AND skills ? '$blob' AND skills->>'$blob' = 's3' THEN skills->>'key' END)
-      ) AS v(key)
-      WHERE v.key IS NOT NULL
-    UNION ALL
-    SELECT v.key
       FROM kabiro.project_agent_run,
       LATERAL (VALUES
         (CASE WHEN jsonb_typeof(steps) = 'object' AND steps ? '$blob' AND steps->>'$blob' = 's3' THEN steps->>'key' END),

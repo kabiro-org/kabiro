@@ -5,7 +5,7 @@ import {
   monitoringHook,
   monitoringIncident,
   project,
-  projectAgent,
+  projectAgentEvalResult,
   projectAgentRun,
   projectRelease,
 } from "#db/schema";
@@ -105,22 +105,29 @@ function projectStudioTools(
       run: (args) => {
         const input = inspectAgentsInput.parse(args ?? {});
         return guarded(async () => {
-          const [agents, runs] = await Promise.all([
+          const [evalResults, runs] = await Promise.all([
             database.db
               .select({
-                id: projectAgent.id,
-                slug: projectAgent.slug,
-                name: projectAgent.name,
-                description: projectAgent.description,
-                instructions: projectAgent.instructions,
-                subAgentIds: projectAgent.subAgentIds,
-                capabilities: projectAgent.capabilities,
+                agentSlug: projectAgentEvalResult.agentSlug,
+                evalKey: projectAgentEvalResult.evalKey,
+                lastStatus: projectAgentEvalResult.lastStatus,
+                lastScore: projectAgentEvalResult.lastScore,
+                lastReason: projectAgentEvalResult.lastReason,
+                lastRunAt: projectAgentEvalResult.lastRunAt,
               })
-              .from(projectAgent)
-              .where(eq(projectAgent.projectId, scope.projectID))
-              .limit(25),
+              .from(projectAgentEvalResult)
+              .where(
+                input.agentSlug
+                  ? and(
+                      eq(projectAgentEvalResult.projectId, scope.projectID),
+                      eq(projectAgentEvalResult.agentSlug, input.agentSlug),
+                    )
+                  : eq(projectAgentEvalResult.projectId, scope.projectID),
+              )
+              .limit(40),
             database.db
               .select({
+                agentSlug: projectAgentRun.agentSlug,
                 entityName: projectAgentRun.entityName,
                 kind: projectAgentRun.kind,
                 status: projectAgentRun.status,
@@ -133,24 +140,23 @@ function projectStudioTools(
               })
               .from(projectAgentRun)
               .where(
-                and(
-                  eq(projectAgentRun.projectId, scope.projectID),
-                  eq(projectAgentRun.source, "production"),
-                ),
+                input.agentSlug
+                  ? and(
+                      eq(projectAgentRun.projectId, scope.projectID),
+                      eq(projectAgentRun.agentSlug, input.agentSlug),
+                    )
+                  : and(
+                      eq(projectAgentRun.projectId, scope.projectID),
+                      eq(projectAgentRun.source, "production"),
+                    ),
               )
               .orderBy(desc(projectAgentRun.createdAt))
               .limit(12),
           ]);
-          const filtered = input.agentSlug
-            ? agents.filter((a) => a.slug === input.agentSlug)
-            : agents;
           return {
-            agents: filtered.map(({ instructions, subAgentIds, capabilities, ...a }) => ({
-              ...a,
-              instructionsExcerpt: instructions.slice(0, 400),
-              mcpCount: capabilities?.mcpServers?.filter((s) => s.enabled).length ?? 0,
-              subAgentCount: subAgentIds?.length ?? 0,
-              capabilities: capabilities ?? {},
+            evalResults: evalResults.map((e) => ({
+              ...e,
+              lastRunAt: e.lastRunAt?.toISOString() ?? null,
             })),
             recentProductionRuns: runs.map(({ errorMessage, createdAt, ...r }) => ({
               ...r,

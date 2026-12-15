@@ -1,492 +1,221 @@
 import { expect, test } from "bun:test";
-import {
-  DEFAULT_AGENT_CAPABILITIES,
-  type ProjectAgentCapabilities,
-  projectAgentUpdateInput,
-} from "#domain/project-agents";
+import type { createForgejoClient } from "#forge/forge";
 import { createProjectAgentsController } from "../../apps/kabiro/src/agents/studio/controller";
-import { createSystemTopologyController } from "../../apps/kabiro/src/coding/system-topology/controller";
-import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
-import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import {
   seedMember,
   seedProjectGraph,
   seedUser,
-  type TestDb,
   uid,
   withTestDb,
 } from "../fixtures/integration-helpers";
 
-const attr = (key: string, value: string) => ({ key, value: { stringValue: value } });
-const otlpTraces = (
-  resourceAttrs: Array<{ key: string; value: Record<string, unknown> }>,
-  spans: Array<Record<string, unknown>>,
-) =>
-  JSON.stringify({
-    resourceSpans: [{ resource: { attributes: resourceAttrs }, scopeSpans: [{ spans }] }],
-  });
+function createMemoryForge(initialFiles: Record<string, string>) {
+  const files = new Map<string, string>(Object.entries(initialFiles));
+  const branches = new Map<string, string>([["main", "a".repeat(40)]]);
+  const prs: Array<{ branch: string; title: string; url: string }> = [];
+  let rev = 1;
 
-function withAgentsDb<T>(
-  prefix: string,
-  run: (ctx: {
-    db: TestDb;
-    ctrl: ReturnType<typeof createProjectAgentsController>;
-    mgr: string;
-    pid: string;
-    addUser: (
-      name: string,
-      role?: "developer" | "product-contributor",
-      manage?: boolean,
-    ) => Promise<string>;
-  }) => Promise<T>,
-) {
-  return withTestDb(async (db) => {
-    const pid = uid();
-    const { userId: mgr } = await seedProjectGraph(db.client, {
-      userName: "Project Manager",
-      projectId: pid,
-      projectSlug: `${prefix}-${pid.slice(0, 8)}`,
-      projectName: "Agents Studio Test",
-      repositoryUrl: `https://example.invalid/${prefix}.git`,
-      desktopBackgroundKey: "the-harvesters",
-    });
-    const addUser = async (
-      name: string,
-      role?: "developer" | "product-contributor",
-      manage = false,
-    ) => {
-      const id = uid();
-      await seedUser(db.client, { id, name, email: `${id}@agents.test` });
-      if (role)
-        await seedMember(db.client, pid, id, { role, manageProject: manage, updatedBy: mgr });
-      return id;
-    };
-    return run({
-      db,
-      ctrl: createProjectAgentsController({ database: db }),
-      mgr,
-      pid,
-      addUser,
-    });
-  });
+  const forge = {
+    getDefaultBranch: async () => ({
+      name: "main",
+      headSha: branches.get("main") ?? "a".repeat(40),
+    }),
+    getDefaultBranchCached: async () => ({
+      name: "main",
+      headSha: branches.get("main") ?? "a".repeat(40),
+    }),
+    listFiles: async () =>
+      [...files.entries()].map(([path, content]) => ({
+        path,
+        sha: "b".repeat(40),
+        size: Buffer.byteLength(content),
+      })),
+    getOptionalFile: async (_repo: unknown, path: string) => files.get(path) ?? null,
+    getBranch: async (_repo: unknown, branch: string) => {
+      const sha = branches.get(branch);
+      return sha ? { name: branch, headSha: sha } : null;
+    },
+    ensureBranch: async (_repo: unknown, branch: string, sha: string) => {
+      branches.set(branch, sha);
+    },
+    upsertFiles: async (input: {
+      branch: string;
+      files: readonly ({ path: string; content: string } | { path: string; delete: true })[];
+    }) => {
+      for (const f of input.files) {
+        if ("delete" in f) files.delete(f.path);
+        else files.set(f.path, f.content);
+      }
+      const nextSha = String(rev++).padStart(40, "c");
+      branches.set(input.branch, nextSha);
+      branches.set("main", nextSha);
+      return { commitSha: nextSha };
+    },
+    getPullRequest: async (_repo: unknown, base: string, head: string) => {
+      const found = prs.find((p) => p.branch === head);
+      if (!found) return null;
+      return {
+        number: 1,
+        url: found.url,
+        state: "open",
+        merged: false,
+        baseBranch: base,
+        baseSha: branches.get(base) ?? "a".repeat(40),
+        headBranch: head,
+        headSha: branches.get(head) ?? "a".repeat(40),
+      };
+    },
+    ensurePullRequest: async (input: { headBranch: string; title: string }) => {
+      const url = `https://forge.example/org/repo/pulls/${prs.length + 1}`;
+      prs.push({ branch: input.headBranch, title: input.title, url });
+      return { url, number: prs.length };
+    },
+  } as unknown as ReturnType<typeof createForgejoClient>;
+
+  return { forge, files, prs };
 }
 
-test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", () =>
-  withAgentsDb("agents", async ({ db, ctrl, mgr, pid, addUser }) => {
-    const contrib = await addUser("Product Contributor", "product-contributor", false);
-    const devOnly = await addUser("Pure Developer", "developer", false);
-    const outsider = await addUser("Outsider");
-    const forbidden = { code: "forbidden", status: 403 };
-    const conflict = { code: "conflict", status: 409 };
-
-    await expect(ctrl.snapshot(outsider, pid)).rejects.toThrow(/Project not found/i);
-    await expect(
-      ctrl.createAgent(contrib, pid, {
-        name: "Unauthorized Agent",
-        instructions: "Should be blocked for contributors.",
-      }),
-    ).rejects.toMatchObject(forbidden);
-
-    const created = await ctrl.createAgent(devOnly, pid, {
-      name: "Kunden-Support Agent",
-      description: "Answers policy questions",
-      instructions: "Always cite our return policy.",
-      skills: [{ id: "sk-1", name: "Tone Guide", content: "Be concise and polite." }],
+test("repo-first Agents Studio discovers manifest agents, enforces roles, and patches content non-destructively", async () => {
+  await withTestDb(async (database) => {
+    const projectId = uid();
+    const { userId: devId } = await seedProjectGraph(database.client, {
+      projectId,
+      projectSlug: "repo-agents-studio",
+      projectName: "Repo Agents Studio",
+      repositoryUrl: "https://forge.example/kabiro/repo-agents.git",
     });
-    expect(created.slug).toBe("kunden-support-agent");
-    expect(created.skills).toHaveLength(1);
-
-    await expect(
-      ctrl.updateAgent(contrib, pid, created.id, {
-        instructions: "Contributor update must be rejected.",
-      }),
-    ).rejects.toMatchObject(forbidden);
-
-    const voice = {
-      mode: "realtime" as const,
-      provider: "google-gemini-live" as const,
-      speaker: "Puck",
-      language: "de-DE",
-    };
-    const revised = await ctrl.updateAgent(devOnly, pid, created.id, {
-      instructions: "Always cite our return policy and escalate above 500 EUR.",
-      capabilities: {
-        tools: ["fuel-prices"],
-        voice,
-        channels: [{ kind: "slack", enabled: true }],
-        guardrails: { pii: ["iban"], promptInjection: true, customProcessors: ["pii-guardrail"] },
-        scorers: ["citation-grounding"],
-        schedules: [],
-        a2a: { enabled: false },
-      },
+    const contributorId = await seedUser(database.client, {
+      email: "contributor@studio.test",
+      name: "Contributor",
     });
-    expect(revised.instructions).toContain("escalate above 500 EUR");
-    expect(revised.capabilities.voice).toMatchObject(voice);
-    expect(revised.capabilities.tools).toEqual(["fuel-prices"]);
-    expect(revised.capabilities.guardrails.promptInjection).toBe(true);
+    await seedMember(database.client, projectId, contributorId, {
+      role: "product-contributor",
+      manageProject: false,
+    });
+    const outsiderId = await seedUser(database.client, {
+      email: "outsider@studio.test",
+      name: "Outsider",
+    });
 
-    const dup = await ctrl.createAgent(mgr, pid, { name: "Kunden-Support Agent" });
-    expect(dup.slug).toBe("kunden-support-agent-2");
+    const mem = createMemoryForge({
+      ".kabiro/agents.json": JSON.stringify({
+        version: 1,
+        agents: [
+          {
+            id: "support",
+            name: "Support Assistant",
+            description: "Helps users",
+            model: "google/gemini-3.5-flash-lite",
+            reasoningEffort: "minimal",
+            instructionsPath: "apps/api/agents/support/instructions.md",
+            knowledgeDir: "apps/api/agents/support/knowledge",
+            evalsPath: "apps/api/agents/support/evals.json",
+            capabilities: { tools: ["search"], memory: true },
+            runtime: { kind: "http", app: "api", chatPath: "/chat", voiceWsPath: "/voice" },
+          },
+        ],
+      }),
+      "apps/api/agents/support/instructions.md": "You are Support.",
+      "apps/api/agents/support/evals.json": JSON.stringify([
+        {
+          id: "refund-1",
+          category: "Billing",
+          name: "Refund policy",
+          prompt: "Refund?",
+          expected: "30 days",
+          initialChecks: { expectedTools: ["search"] },
+        },
+      ]),
+    });
+
+    const controller = createProjectAgentsController({
+      database,
+      forge: mem.forge,
+      forgeOwner: "kabiro",
+    });
+
+    await expect(controller.snapshot(outsiderId, projectId)).rejects.toThrow();
+
+    const devSnap = await controller.snapshot(devId, projectId);
+    expect(devSnap.hasAgentsManifest).toBe(true);
+    expect(devSnap.canDevelop).toBe(true);
+    expect(devSnap.agents).toHaveLength(1);
+    expect(devSnap.agents[0]?.model).toBe("google/gemini-3.5-flash-lite");
+    expect(devSnap.evals).toHaveLength(1);
+
+    const contribSnap = await controller.snapshot(contributorId, projectId);
+    expect(contribSnap.canDevelop).toBe(false);
+    expect(contribSnap.canContribute).toBe(true);
 
     await expect(
-      ctrl.uploadKnowledge(contrib, pid, created.id, {
-        fileName: "refund-policy.md",
-        mediaType: "text/markdown",
-        base64: Buffer.from("# Refunds\n").toString("base64"),
-      }),
-    ).rejects.toMatchObject(forbidden);
+      controller.scaffoldAgent(contributorId, projectId, { name: "Blocked Agent" }),
+    ).rejects.toThrow();
 
-    const withKnow = await ctrl.uploadKnowledge(devOnly, pid, created.id, {
-      fileName: "refund-policy.md",
+    const instrOutcome = await controller.saveInstructions(
+      contributorId,
+      projectId,
+      "support",
+      "Updated support rules.",
+    );
+    expect(instrOutcome.mode).toBe("pull-request");
+    expect(mem.files.get("apps/api/agents/support/instructions.md")).toBe(
+      "Updated support rules.\n",
+    );
+
+    const docOutcome = await controller.uploadKnowledge(contributorId, projectId, "support", {
+      fileName: "faq.md",
       mediaType: "text/markdown",
-      base64: Buffer.from("# Refunds\n\nCustomers may return items within 30 days.\n").toString(
-        "base64",
-      ),
+      base64: Buffer.from("Refunds take 30 days.").toString("base64"),
     });
-    expect(withKnow.knowledgeDocs).toHaveLength(1);
-    expect(withKnow.knowledgeDocs[0]?.content).toContain("30 days");
+    expect(docOutcome.filesWritten).toEqual(["apps/api/agents/support/knowledge/faq.md"]);
 
-    const contribEval = await ctrl.createEval(contrib, pid, created.id, {
-      name: "Contributor eval",
-      prompt: "Test refund policy",
-      expected: "Mentions 30 days",
+    const evalOutcome = await controller.upsertEval(contributorId, projectId, "support", {
+      category: "Policy",
+      name: "Escalation",
+      prompt: "Delete my account",
+      expected: "Hands off to human team",
     });
-    const evalCase = await ctrl.createEval(devOnly, pid, created.id, {
-      name: "Refund window check",
-      prompt: "How many days do I have for a refund?",
-      expected: "Mentions 30 days",
-    });
-    expect([contribEval.lastStatus, evalCase.lastStatus]).toEqual(["pending", "pending"]);
-    await expect(ctrl.runEvals(contrib, pid, created.id, evalCase.id)).rejects.toMatchObject(
-      conflict,
+    expect(evalOutcome.evalKey).toBe("escalation");
+    const evalsJson = JSON.parse(
+      mem.files.get("apps/api/agents/support/evals.json") ?? "[]",
+    ) as Array<Record<string, unknown>>;
+    expect(evalsJson).toHaveLength(2);
+    expect(evalsJson[0]?.["initialChecks"]).toEqual({ expectedTools: ["search"] });
+
+    await controller.deleteKnowledge(
+      contributorId,
+      projectId,
+      "support",
+      "apps/api/agents/support/knowledge/faq.md",
     );
-    await expect(ctrl.chat(contrib, pid, created.id, { message: "Hello" })).rejects.toMatchObject(
-      conflict,
-    );
+    expect(mem.files.has("apps/api/agents/support/knowledge/faq.md")).toBe(false);
 
-    const snap = await ctrl.snapshot(contrib, pid);
-    expect([snap.agents.length, snap.evals.length, snap.canPublishToRepo]).toEqual([2, 2, false]);
-    await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toMatchObject(forbidden);
-    await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toThrow(
-      /Developer or Project Manager/i,
-    );
+    await controller.deleteEval(contributorId, projectId, "support", "escalation");
+    const afterDelete = JSON.parse(
+      mem.files.get("apps/api/agents/support/evals.json") ?? "[]",
+    ) as Array<Record<string, unknown>>;
+    expect(afterDelete).toHaveLength(1);
 
-    const docId = withKnow.knowledgeDocs[0]?.id;
-    if (!docId) throw new Error("Expected knowledge document");
-    for (const denied of [
-      ctrl.deleteKnowledge(contrib, pid, created.id, docId),
-      ctrl.deleteEval(contrib, pid, evalCase.id),
-      ctrl.deleteEval(contrib, pid, contribEval.id),
-      ctrl.deleteAgent(contrib, pid, created.id),
-    ])
-      await expect(denied).rejects.toMatchObject(forbidden);
-    expect(
-      (await ctrl.deleteKnowledge(devOnly, pid, created.id, docId)).knowledgeDocs,
-    ).toHaveLength(0);
-    await ctrl.deleteEval(devOnly, pid, contribEval.id);
-    await ctrl.deleteEval(devOnly, pid, evalCase.id);
-    await ctrl.deleteAgent(devOnly, pid, created.id);
-    await ctrl.deleteAgent(mgr, pid, dup.id);
-    const finalSnap = await ctrl.snapshot(mgr, pid);
-    expect([finalSnap.agents.length, finalSnap.evals.length]).toEqual([0, 0]);
-
-    const otelAgent = await ctrl.createAgent(mgr, pid, {
-      name: "Support Assistant",
-      instructions: "Help customers.",
+    const scaffolded = await controller.scaffoldAgent(devId, projectId, {
+      name: "Billing Bot",
+      description: "Handles invoices",
+      instructions: "Be concise.",
     });
-    const woke: string[] = [];
-    const monitoring = createMonitoringController(
-      db,
-      "test-signing-key",
-      "https://kabiro.test",
-      (id) => woke.push(id),
-    );
-    const routes = createMonitoringRoutes(monitoring);
-    const savedHook = await monitoring.save(pid, mgr, {
-      commandId: uid(),
-      id: uid(),
-      expectedVersion: 0,
-      name: "Prod OTel",
-      instructions: "Investigate prod errors.",
-      connectionIds: [],
-      enabled: true,
-      captureOtelPayloads: true,
-    });
-    expect(savedHook.url).toBeTruthy();
-    const postTraces = (body: string) =>
-      routes.intake(
-        new Request(`${savedHook.url}/v1/traces`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body,
-        }),
-      );
+    expect(scaffolded.slug).toBe("billing-bot");
+    expect(mem.files.has("src/mastra/agents/billing-bot/instructions.md")).toBe(true);
+    expect(mem.files.get(".kabiro/agents.json")).toContain('"billing-bot"');
 
-    const otlpRes = await postTraces(
-      otlpTraces(
-        [attr("service.name", "demo-app"), attr("deployment.environment.name", "production")],
-        [
-          {
-            traceId: "trace-prod-001",
-            spanId: "span-1",
-            name: "agent.support",
-            startTimeUnixNano: "1700000000000000000",
-            endTimeUnixNano: "1700000000850000000",
-            attributes: [
-              attr("gen_ai.agent.name", "support-assistant"),
-              attr("gen_ai.request.model", "gpt-6.1-sol"),
-              attr("gen_ai.prompt.version", "v3"),
-              { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
-              { key: "gen_ai.usage.output_tokens", value: { intValue: "45" } },
-              { key: "feedback.score", value: { doubleValue: 0.95 } },
-              attr("gen_ai.prompt", "Refund for max@example.de?"),
-              attr("gen_ai.completion", "Within 30 days."),
-            ],
-          },
-          {
-            traceId: "trace-err-002",
-            spanId: "span-2",
-            name: "POST /api/pay",
-            startTimeUnixNano: "1700000000000000000",
-            endTimeUnixNano: "1700000000400000000",
-            status: { code: 2, message: "Stripe timeout" },
-            attributes: [attr("http.route", "/api/pay")],
-          },
-        ],
-      ),
-    );
-    expect(otlpRes?.status).toBe(200);
-    expect(await otlpRes?.json()).toMatchObject({ tracesAccepted: 1, incidentsAccepted: 1 });
-    expect(woke).toContain(pid);
-    const otelSnap = await ctrl.snapshot(mgr, pid);
-    expect(otelSnap.hasMonitoringHook).toBe(true);
-    expect(otelSnap.runs.find((r) => r.traceId === "trace-prod-001")).toMatchObject({
-      agentId: otelAgent.id,
-      source: "production",
-      environment: "production",
-      promptVersion: "v3",
-      feedbackScore: 0.95,
-      inputTokens: 120,
-      outputTokens: 45,
-      inputText: "Refund for [redacted-email]?",
-    });
+    const batchOutcome = await controller.upsertEvalBatch(contributorId, projectId, "support", [
+      { name: "Batch One", prompt: "Q1", expected: "A1" },
+      { name: "Batch Two", prompt: "Q2", expected: "A2" },
+    ]);
+    expect(batchOutcome.count).toBe(2);
+    expect(JSON.parse(mem.files.get("apps/api/agents/support/evals.json") ?? "[]")).toHaveLength(3);
 
-    const topo = createSystemTopologyController({ database: db });
-    await expect(topo.snapshot(contrib, pid)).rejects.toThrow(/Developer or Project Manager/i);
-    expect(
-      (await topo.snapshot(devOnly, pid)).nodes.some((n) => n.id === "agent:support-assistant"),
-    ).toBe(true);
+    const contribVoice = await controller.resolveVoiceTarget(contributorId, projectId, "support");
+    expect(contribVoice).toMatchObject({ ok: false, status: 403 });
 
-    const liveRes = await postTraces(
-      otlpTraces(
-        [
-          attr("service.name", "checkout-api"),
-          attr("service.version", "2.1.0"),
-          attr("deployment.environment.name", "staging"),
-        ],
-        [
-          {
-            traceId: "live-topo-1",
-            spanId: "s-root",
-            name: "GET /health",
-            startTimeUnixNano: "1700000000000000000",
-            endTimeUnixNano: "1700000000024000000",
-            status: { code: 1 },
-          },
-          {
-            traceId: "live-topo-1",
-            spanId: "s-db",
-            parentSpanId: "s-root",
-            name: "SELECT 1",
-            startTimeUnixNano: "1700000000002000000",
-            endTimeUnixNano: "1700000000006000000",
-            status: { code: 1 },
-            attributes: [attr("db.system", "postgresql")],
-          },
-        ],
-      ),
-    );
-    expect(liveRes?.status).toBe(200);
-    const liveTopo = await topo.snapshot(devOnly, pid);
-    expect(liveTopo.nodes.find((n) => n.id === "service:checkout-api")).toMatchObject({
-      health: "healthy",
-      version: "2.1.0",
-      environment: "staging",
-    });
-    expect(
-      liveTopo.edges.find(
-        (e) => e.from === "service:checkout-api" && e.to === "datastore:postgres",
-      ),
-    ).toBeDefined();
-    expect(liveTopo.workspaceOverlayPaths).toEqual([]);
-  }));
-
-test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabilities>?]>([
-  [
-    "Dual Voice realtime (Google Gemini Live)",
-    {
-      voice: {
-        mode: "realtime",
-        provider: "google-gemini-live",
-        model: "gemini-2.5-flash-native-audio",
-        speaker: "Puck",
-        language: "de-DE",
-      },
-    },
-  ],
-  [
-    "Dual Voice composite (Deepgram STT + ElevenLabs TTS)",
-    {
-      voice: {
-        mode: "composite",
-        inputProvider: "deepgram",
-        outputProvider: "elevenlabs",
-        speaker: "Rachel",
-        language: "en-US",
-      },
-    },
-  ],
-  [
-    "Voice mode off normalizes to null",
-    { voice: { mode: "off", provider: "openai-realtime" } },
-    { voice: null },
-  ],
-  [
-    "Channels persist and deduplicate duplicate kinds",
-    {
-      channels: [
-        { kind: "web", enabled: true },
-        { kind: "voice-ws", enabled: true },
-        { kind: "slack", enabled: true },
-        { kind: "slack", enabled: false },
-        { kind: "teams", enabled: false },
-        { kind: "discord", enabled: true },
-      ],
-    },
-    {
-      channels: [
-        { kind: "web", enabled: true },
-        { kind: "voice-ws", enabled: true },
-        { kind: "slack", enabled: true },
-        { kind: "teams", enabled: false },
-        { kind: "discord", enabled: true },
-      ],
-    },
-  ],
-  [
-    "Guardrails PII, promptInjection, and customProcessors persist deduplicated",
-    {
-      guardrails: {
-        pii: ["iban", "email", "iban", "phone", "secrets"],
-        promptInjection: true,
-        customProcessors: ["pii-guardrail", "pii-guardrail", "tone-filter"],
-      },
-    },
-    {
-      guardrails: {
-        pii: ["iban", "email", "phone", "secrets"],
-        promptInjection: true,
-        customProcessors: ["pii-guardrail", "tone-filter"],
-      },
-    },
-  ],
-  [
-    "Scorers trim and deduplicate",
-    { scorers: [" citation-grounding ", "citation-grounding", "faithfulness"] },
-    { scorers: ["citation-grounding", "faithfulness"] },
-  ],
-  [
-    "Schedules persist cron, prompt, and enabled flags",
-    {
-      schedules: [
-        { id: "daily-audit", cron: "0 8 * * 1-5", prompt: "Summarize open alerts", enabled: true },
-        { id: "weekly-sync", cron: "0 9 * * 1", prompt: "Audit stale docs", enabled: false },
-      ],
-    },
-  ],
-  [
-    "Agent runtime MCP servers persist deduplicated",
-    {
-      mcpServers: [
-        {
-          id: "crm",
-          name: "Customer CRM",
-          url: "https://mcp.example.com/crm/sse",
-          authEnvVar: "CRM_MCP_TOKEN",
-          enabled: true,
-        },
-        {
-          id: "crm",
-          name: "Duplicate CRM",
-          url: "https://mcp.example.com/dup",
-          enabled: false,
-        },
-      ],
-    },
-    {
-      mcpServers: [
-        {
-          id: "crm",
-          name: "Customer CRM",
-          url: "https://mcp.example.com/crm/sse",
-          authEnvVar: "CRM_MCP_TOKEN",
-          enabled: true,
-        },
-      ],
-    },
-  ],
-  ["A2A enabled persists cleanly", { a2a: { enabled: true } }],
-  ["A2A disabled persists cleanly", { a2a: { enabled: false } }],
-])("Mastra capabilities persist and normalize: %s", (_label, input, expected = input) =>
-  withAgentsDb("cap", async ({ ctrl, mgr, pid }) => {
-    const created = await ctrl.createAgent(mgr, pid, {
-      name: "Capabilities Agent",
-      instructions: "Test Mastra capability persistence.",
-    });
-    const updated = await ctrl.updateAgent(mgr, pid, created.id, {
-      capabilities: { ...DEFAULT_AGENT_CAPABILITIES, ...input },
-    });
-    expect(updated.capabilities).toMatchObject(expected);
-    expect(
-      (await ctrl.snapshot(mgr, pid)).agents.find((a) => a.id === created.id)?.capabilities,
-    ).toMatchObject(expected);
-  }),
-);
-
-test.each<[string, Record<string, unknown>]>([
-  ["unsupported voice mode", { voice: { mode: "telepathy" } }],
-  [
-    "invalid MCP URL scheme",
-    { mcpServers: [{ id: "bad", name: "Bad", url: "file:///etc/passwd", enabled: true }] },
-  ],
-  [
-    "lowercase MCP authEnvVar rejected",
-    {
-      mcpServers: [
-        {
-          id: "bad-env",
-          name: "Bad Env",
-          url: "https://mcp.example.com/sse",
-          authEnvVar: "not_upper",
-          enabled: true,
-        },
-      ],
-    },
-  ],
-  ["unknown channel kind", { channels: [{ kind: "telegram", enabled: true }] }],
-  ["invalid PII rule", { guardrails: { pii: ["passport"], promptInjection: false } }],
-  ["non-boolean promptInjection flag", { guardrails: { pii: ["iban"], promptInjection: "yes" } }],
-  ["empty scorer id", { scorers: ["   "] }],
-  ["more than 20 scorers", { scorers: Array.from({ length: 21 }, (_, i) => `scorer-${i}`) }],
-  [
-    "schedule with blank cron",
-    { schedules: [{ id: "s1", cron: "   ", prompt: "Run check", enabled: true }] },
-  ],
-  [
-    "schedule with blank prompt",
-    { schedules: [{ id: "s1", cron: "0 * * * *", prompt: " ", enabled: true }] },
-  ],
-  ["non-boolean a2a enabled flag", { a2a: { enabled: "true" } }],
-])("Mastra capabilities validation rejects %s", (_label, capabilities) => {
-  expect(projectAgentUpdateInput.safeParse({ capabilities }).success).toBe(false);
+    const voiceTarget = await controller.resolveVoiceTarget(devId, projectId, "support");
+    expect(voiceTarget).toMatchObject({ ok: false, status: 409 });
+  });
 });
