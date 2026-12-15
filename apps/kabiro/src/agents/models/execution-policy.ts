@@ -1,6 +1,3 @@
-import { Agent, type AgentConfig, type ToolsInput } from "@mastra/core/agent";
-import { noopLogger } from "@mastra/core/logger";
-import type { ProcessInputStepArgs } from "@mastra/core/processors";
 import { z } from "zod";
 import { ModelExecutionBoundError, modelExecutionBound } from "../../shared/model-execution-bound";
 import type { createAiSdkModel } from "./native";
@@ -89,6 +86,7 @@ async function invokeStreamStep(
   model: AiSdkLanguageModel,
   callOptions: AiSdkCallOptions,
   signal: AbortSignal,
+  onDelta?: (chunk: string) => void,
 ) {
   let stepText = "";
   const toolCalls: ParsedToolCall[] = [];
@@ -107,8 +105,10 @@ async function invokeStreamStep(
         break;
       }
       if (value.type === "error") throw value.error;
-      if (value.type === "text-delta") stepText += value.delta;
-      else if (value.type === "tool-call")
+      if (value.type === "text-delta") {
+        stepText += value.delta;
+        if (value.delta) onDelta?.(value.delta);
+      } else if (value.type === "tool-call")
         toolCalls.push(buildToolCall(value.toolCallId, value.toolName, value.input));
       else if (value.type === "finish") {
         usage = value.usage as AiSdkStepSummary["usage"];
@@ -127,8 +127,9 @@ async function invokeModelStep(
   callOptions: AiSdkCallOptions,
   stream: boolean,
   signal: AbortSignal,
+  onDelta?: (chunk: string) => void,
 ) {
-  if (stream) return invokeStreamStep(model, callOptions, signal);
+  if (stream) return invokeStreamStep(model, callOptions, signal, onDelta);
 
   let stepText = "";
   const toolCalls: ParsedToolCall[] = [];
@@ -256,10 +257,36 @@ function buildStepCallOptions(params: {
   };
 }
 
+function parseStructuredLoopOutput(finalText: string, schema: z.ZodType, truncated: boolean) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extractJsonText(finalText));
+  } catch (cause) {
+    throw Object.assign(
+      new Error(truncated ? "Structured output truncated" : "Structured output is not valid JSON", {
+        cause,
+      }),
+      {
+        id: truncated
+          ? "STRUCTURED_OUTPUT_TRUNCATED"
+          : "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
+      },
+    );
+  }
+  const checked = schema.safeParse(parsed);
+  if (checked.success) return checked.data;
+  if (truncated)
+    throw Object.assign(new Error("Structured output truncated", { cause: checked.error }), {
+      id: "STRUCTURED_OUTPUT_TRUNCATED",
+    });
+  throw checked.error;
+}
+
 export async function runAiSdkLoop(options: {
   model: AiSdkLanguageModel;
   system: string;
-  prompt: string;
+  prompt?: string;
+  messages?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
   tools?: Record<string, AiSdkToolDef>;
   outputSchema?: z.ZodType;
   maxSteps: number;
@@ -270,8 +297,11 @@ export async function runAiSdkLoop(options: {
   preparePrompt?: (messages: AiSdkPrompt) => Promise<AiSdkPrompt> | AiSdkPrompt;
   prepareStep?: (args: {
     stepNumber: number;
+    messages: AiSdkPrompt;
+    systemMessages: readonly unknown[];
   }) => Promise<{ activeTools?: string[]; toolChoice?: "auto" | "none" | "required" } | undefined>;
   onStepFinish?: (step: AiSdkStepSummary) => Promise<void> | void;
+  onDelta?: (chunk: string) => void;
   onText?: (text: string) => Promise<void> | void;
 }): Promise<{ text: string; object: unknown; steps: AiSdkStepSummary[] }> {
   const toolEntries = Object.entries(options.tools ?? {});
@@ -285,10 +315,13 @@ export async function runAiSdkLoop(options: {
   const systemText = jsonOutputSchema
     ? `${options.system}\n\nRespond with a single valid JSON object matching this schema:\n${JSON.stringify(jsonOutputSchema)}`
     : options.system;
-  const messages: AiSdkMessage[] = [
-    { role: "system", content: systemText },
-    { role: "user", content: [{ type: "text", text: options.prompt }] },
-  ];
+  const initialMessages: AiSdkMessage[] = options.messages
+    ? options.messages.map((m) => ({
+        role: m.role,
+        content: [{ type: "text" as const, text: m.content }],
+      }))
+    : [{ role: "user", content: [{ type: "text", text: options.prompt ?? "" }] }];
+  const messages: AiSdkMessage[] = [{ role: "system", content: systemText }, ...initialMessages];
   const steps: AiSdkStepSummary[] = [];
   let finalText = "";
 
@@ -297,7 +330,12 @@ export async function runAiSdkLoop(options: {
     const preparedMessages = options.preparePrompt
       ? await options.preparePrompt(messages)
       : messages;
-    const stepConfig = await options.prepareStep?.({ stepNumber });
+    const stepConfig =
+      (await options.prepareStep?.({
+        stepNumber,
+        messages: preparedMessages,
+        systemMessages: [],
+      })) ?? undefined;
     const callOptions = buildStepCallOptions({
       prompt: preparedMessages,
       toolEntries,
@@ -310,8 +348,9 @@ export async function runAiSdkLoop(options: {
     const step = await invokeModelStep(
       options.model,
       callOptions,
-      Boolean(options.stream),
+      Boolean(options.stream || options.onDelta),
       options.abortSignal,
+      options.onDelta,
     );
     const assistantParts = [
       ...(step.stepText ? [{ type: "text" as const, text: step.stepText }] : []),
@@ -350,35 +389,14 @@ export async function runAiSdkLoop(options: {
   }
 
   const object = options.outputSchema
-    ? options.outputSchema.parse(JSON.parse(extractJsonText(finalText)))
+    ? parseStructuredLoopOutput(
+        finalText,
+        options.outputSchema,
+        steps.at(-1)?.finishReason === "length",
+      )
     : undefined;
   if (options.onText && finalText) await options.onText(finalText);
   return { text: finalText, object, steps };
-}
-
-// These are native Mastra controls, shared by our four inference adapters.
-// A lost request is never retried by the SDK or an error processor.
-export const nativeAgentPolicy = {
-  maxRetries: 0,
-  errorProcessorDefaults: false,
-  maxProcessorRetries: 0,
-} as const;
-
-/**
- * Constructs a non-durable Mastra Agent with Kabiro's retry/processor policy
- * and `noopLogger` so raw provider errors or credentials never leak to stderr.
- */
-export function createNativeAgent<
-  TAgentId extends string = string,
-  TTools extends ToolsInput = ToolsInput,
->(config: AgentConfig<TAgentId, TTools>): Agent<TAgentId, TTools> {
-  const agent = new Agent({
-    durable: false,
-    ...nativeAgentPolicy,
-    ...config,
-  });
-  agent.__setLogger(noopLogger);
-  return agent;
 }
 
 export function nativeInputSize(input: {
@@ -432,16 +450,10 @@ export function nativeStepGuard(input: {
   maxMediaBytes?: number;
   requests?: { remaining: number };
 }) {
-  return async (step: {
-    messages: readonly unknown[];
-    systemMessages: readonly unknown[];
-    messageList?: ProcessInputStepArgs["messageList"];
-  }) => {
+  return async (step: { messages: readonly unknown[]; systemMessages: readonly unknown[] }) => {
     input.signal.throwIfAborted();
-    // Stored messages repeat text in content.parts and content.content.
-    // Count the provider projection once, or the already-projected prompt.
     const size = nativeInputSize({
-      messages: step.messageList?.get.all.aiV5.model() ?? step.messages,
+      messages: step.messages,
       systemMessages: step.systemMessages,
       ...(input.maxMediaBytes ? { maxMediaBytes: input.maxMediaBytes } : {}),
     });

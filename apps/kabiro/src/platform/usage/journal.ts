@@ -1,4 +1,3 @@
-import type { LLMStepResult } from "@mastra/core/stream";
 import type { SessionLogOutput } from "@opencode/client";
 import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
@@ -296,7 +295,7 @@ export function createMastraUsage(
       await sink?.begin();
       started = true;
     },
-    async onStepFinish(step: Pick<LLMStepResult, "usage" | "finishReason">) {
+    async onStepFinish(step: { usage?: unknown; finishReason?: unknown }) {
       if (!started) throw new Error("Model usage must be admitted before inference");
       await sink?.record({
         eventID: `step:${++ordinal}`,

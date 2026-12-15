@@ -42,7 +42,6 @@ WORKDIR /opt/kabiro
 COPY package.json bun.lock ./
 COPY patches ./patches
 # Prune CLI/build-only packages, TypeScript source/types, docs, and tests from production node_modules.
-# Keep posthog-node/@posthog dist (statically imported by @mastra/core) while trimming their TypeScript src.
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile \
   && rm -rf \
     node_modules/drizzle-kit \
@@ -78,9 +77,6 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production 
     node_modules/effect/ai-docs \
     node_modules/zod/src \
     node_modules/@ai-sdk/*/src \
-    node_modules/posthog-node/src \
-    node_modules/@posthog/*/src \
-    node_modules/@mastra/core/dist/test-utils \
     node_modules/.cache \
   && find node_modules -type d \( -name test -o -name tests -o -name __tests__ -o -name docs -o -name ai-docs \) -prune -exec rm -rf {} + \
   && find node_modules -type f \( \

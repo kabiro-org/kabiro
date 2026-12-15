@@ -1,4 +1,3 @@
-import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { isStructuredOutputFailure } from "#domain/conversation";
 import {
@@ -10,12 +9,17 @@ import {
   type WikiPageSnapshot,
   wikiGenerationOutput,
 } from "#domain/knowledge";
-import { createNativeAgent, nativeStepGuard } from "../../agents/models/execution-policy";
+import {
+  type AiSdkLanguageModel,
+  type AiSdkToolDef,
+  nativeStepGuard,
+  runAiSdkLoop,
+} from "../../agents/models/execution-policy";
 import type {
   ModelUsageSink,
   ResolvedModelConnection,
 } from "../../agents/models/inference-contracts";
-import { modelProviderOptions, nativeModel } from "../../agents/models/native";
+import { createAiSdkModel, modelProviderOptions } from "../../agents/models/native";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import { createMastraUsage } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
@@ -189,14 +193,14 @@ function openSourceScope(
     read,
     readFiles,
     tools: {
-      readSource: createTool({
-        id: "read-wiki-source",
+      readSource: {
         description: "Read source files.",
         inputSchema: z.object({
           paths: z.array(z.string().min(1).max(500)).min(1).max(8),
           startLine: z.number().int().min(1).max(1_000_000).optional(),
         }),
-        execute: async ({ paths, startLine }) => {
+        execute: async (raw) => {
+          const { paths, startLine } = raw as { paths: string[]; startLine?: number };
           let budget = 24_000;
           return (await readFiles(paths)).map((f) => {
             const ex = support.sourceExcerpt(f, Math.min(12_000, budget), startLine ?? 1);
@@ -204,29 +208,29 @@ function openSourceScope(
             return ex;
           });
         },
-      }),
-      listDirectory: createTool({
-        id: "list-wiki-directory",
+      },
+      listDirectory: {
         description: "List one repository directory level.",
         inputSchema: z.object({
           path: z.string().max(500),
           offset: z.number().int().min(0).max(100_000).optional(),
         }),
-        execute: async ({ path, offset }) => {
+        execute: async (raw) => {
+          const { path, offset } = raw as { path: string; offset?: number };
           signal.throwIfAborted();
           return support.listDirectory(inventory, path, offset ?? 0);
         },
-      }),
-      findFiles: createTool({
-        id: "find-wiki-files",
+      },
+      findFiles: {
         description: "Find source and documentation paths.",
         inputSchema: z.object({ query: z.string().min(1).max(200) }),
-        execute: async ({ query }) => {
+        execute: async (raw) => {
+          const { query } = raw as { query: string };
           signal.throwIfAborted();
           return findReadableCodePaths(inventory, query);
         },
-      }),
-    },
+      },
+    } satisfies Record<string, AiSdkToolDef>,
   };
 }
 
@@ -330,7 +334,7 @@ const repairPrompt = (idx: number, cause: unknown, truncated: boolean) => {
 };
 
 async function invokeStage<T extends z.ZodType>(
-  agent: ReturnType<typeof createNativeAgent>,
+  stage: { model: AiSdkLanguageModel; system: string; tools: Record<string, AiSdkToolDef> },
   schema: T,
   payload: unknown,
   tokens: number,
@@ -351,23 +355,26 @@ async function invokeStage<T extends z.ZodType>(
     ...(rt.requests ? { requests: rt.requests } : {}),
   });
   try {
-    const res = await agent.generate(JSON.stringify(payload), {
-      maxSteps: Infinity,
+    const res = await runAiSdkLoop({
+      model: stage.model,
+      system: stage.system,
+      prompt: JSON.stringify(payload),
+      tools: stage.tools,
+      outputSchema: schema,
+      maxSteps: rounds + 2,
+      maxOutputTokens: tokens,
       abortSignal: rt.signal,
       onStepFinish: async (step) => {
         rt.stats.modelSteps++;
-        if (((step as { toolCalls?: unknown[] }).toolCalls?.length ?? 0) > 0) rt.stats.toolRounds++;
+        if (step.toolCalls.length > 0) rt.stats.toolRounds++;
         await usage.onStepFinish(step);
       },
       prepareStep: async (step) => {
         await guard(step);
         if (!allowTools || step.stepNumber >= rounds) return { toolChoice: "none" as const };
       },
-      modelSettings: { maxRetries: 0, maxOutputTokens: tokens },
       ...(rt.providerOptions ? { providerOptions: rt.providerOptions } : {}),
-      structuredOutput: { schema, jsonPromptInjection: "auto" },
     });
-    if (res.error) throw res.error;
     rt.signal.throwIfAborted();
     failed = false;
     return res.object;
@@ -388,10 +395,8 @@ async function askWithRepair<T extends z.ZodType>(
   rt.signal.throwIfAborted();
   const rounds = TOOL_ROUNDS[id] ?? 2;
   const baseTokens = id === "writer" ? TOKENS.writer : TOKENS.default;
-  const agent = createNativeAgent({
-    id,
-    name: `Kabiro Wiki ${id}`,
-    model: support.retryRateLimited(await nativeModel(rt.connection, rt.modelId), {
+  const stage = {
+    model: support.retryRateLimited(await createAiSdkModel(rt.connection, rt.modelId), {
       signal: rt.signal,
       state: rt.rateLimit,
       requests: rt.requests,
@@ -400,8 +405,8 @@ async function askWithRepair<T extends z.ZodType>(
       },
     }),
     tools,
-    instructions: `${support.WIKI_INSTRUCTIONS}\n${task}\nYou have at most ${rounds} rounds of tool calls.`,
-  });
+    system: `${support.WIKI_INSTRUCTIONS}\n${task}\nYou have at most ${rounds} rounds of tool calls.`,
+  };
   let [rejectedResult, firstCause, truncated]: [unknown, unknown, boolean] = [
     undefined,
     undefined,
@@ -415,7 +420,7 @@ async function askWithRepair<T extends z.ZodType>(
         : { input: prompt, rejectedResult, correction: repairPrompt(idx, firstCause, truncated) };
     const tokens = truncated ? Math.min(baseTokens * 2, TOKENS.max) : baseTokens;
     try {
-      const raw = await invokeStage(agent, schema, payload, tokens, allowTools, rounds, rt);
+      const raw = await invokeStage(stage, schema, payload, tokens, allowTools, rounds, rt);
       if (idx === 0) rejectedResult = raw;
       const checked = schema.safeParse(raw);
       if (checked.success) {

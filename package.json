@@ -63,7 +63,6 @@
     "@better-auth/oauth-provider": "1.7.27",
     "@better-auth/scim": "1.7.27",
     "@better-auth/sso": "1.7.27",
-    "@mastra/core": "1.85.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@napi-rs/canvas": "1.2.0",

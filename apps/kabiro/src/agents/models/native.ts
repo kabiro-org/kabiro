@@ -1,10 +1,4 @@
-import type { MastraModelConfig } from "@mastra/core/llm";
-import {
-  type ModelConnectionMetadata,
-  type ModelProvider,
-  modelIdInput,
-  modelProvider,
-} from "#domain/models";
+import { type ModelConnectionMetadata, type ModelProvider, modelIdInput } from "#domain/models";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
 
@@ -30,55 +24,119 @@ export function isModernCatalogueModel(id: string): boolean {
   return !LEGACY_OR_DATED_MODEL_RE.test(id);
 }
 
-function compareModelsNewestFirst(a: string, b: string): number {
-  const rank = (id: string) => {
-    const match = id.match(/(\d+(?:\.\d+)?)/);
-    return match ? Number.parseFloat(match[1] ?? "0") : 0;
-  };
-  const diff = rank(b) - rank(a);
-  if (diff !== 0) return diff;
-  return a.localeCompare(b);
-}
+const PROVIDER_CATALOGUE: ReadonlyArray<{
+  provider: ModelProvider;
+  label: string;
+  models: readonly string[];
+}> = [
+  {
+    provider: "openai",
+    label: "OpenAI",
+    models: [
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6-astra",
+      "gpt-6-luna",
+      "gpt-6-sol",
+      "gpt-5.6",
+      "gpt-5.6-luna",
+      "gpt-5.6-sol",
+      "gpt-5.6-terra",
+      "gpt-5.5",
+      "gpt-5.5-pro",
+      "gpt-5.4",
+      "gpt-5.4-mini",
+      "gpt-5.4-nano",
+      "gpt-5.4-pro",
+      "gpt-5.3-codex",
+      "gpt-5.3-codex-spark",
+      "gpt-5.2",
+      "gpt-5.2-pro",
+      "gpt-5.1",
+      "gpt-5",
+      "gpt-5-mini",
+      "gpt-5-nano",
+      "gpt-5-pro",
+      "gpt-4.1",
+      "gpt-4.1-mini",
+      "gpt-4.1-nano",
+      "gpt-4o",
+      "gpt-4o-mini",
+      "o4-mini",
+      "o3",
+      "o3-mini",
+      "o3-pro",
+    ],
+  },
+  {
+    provider: "anthropic",
+    label: "Anthropic",
+    models: [
+      "claude-fable-5",
+      "claude-fable-5-1",
+      "claude-fable-5-2",
+      "claude-haiku-5-5",
+      "claude-opus-5",
+      "claude-opus-5-5",
+      "claude-sonnet-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-4-5",
+      "claude-opus-4-5",
+      "claude-opus-4-6",
+      "claude-opus-4-7",
+      "claude-opus-4-8",
+      "claude-sonnet-4-5",
+      "claude-sonnet-4-6",
+    ],
+  },
+  {
+    provider: "deepseek",
+    label: "DeepSeek",
+    models: [
+      "deepseek-v4-flash",
+      "deepseek-v4-flash-vision-exp",
+      "deepseek-v4-pro",
+      "deepseek-flash",
+    ],
+  },
+  {
+    provider: "google",
+    label: "Google",
+    models: [
+      "gemini-4-argon",
+      "gemini-4-carbon",
+      "gemini-4-hydrogen",
+      "gemma-4-26b-a4b-it",
+      "gemma-4-31b-it",
+      "gemini-3.8-flash",
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemini-3.1-flash-lite-preview",
+      "gemini-3.1-pro-preview",
+      "gemini-3.1-pro-preview-customtools",
+      "gemini-3-flash-preview",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-2.5-pro",
+      "gemini-flash-latest",
+      "gemini-flash-lite-latest",
+      "gemini-omni-flash-preview",
+      "gemini-pro-latest",
+    ],
+  },
+];
 
-type ProviderCatalogue = Awaited<ReturnType<typeof loadProviderCatalogue>>;
-let cachedProviderCatalogue: Promise<ProviderCatalogue> | undefined;
-
-async function loadProviderCatalogue() {
-  const { getProviderConfig } = await import("@mastra/core/llm");
-  return modelProvider.options.map((provider) => {
-    const upstream = getProviderConfig(provider);
-    if (!upstream) throw new Error(`Pinned Mastra provider unavailable: ${provider}`);
-    return {
-      provider,
-      label: upstream.name,
-      // The upstream catalogue includes image, embedding, Realtime, and legacy/dated models.
-      // These are not candidates for Kabiro's text/tool conversation roles.
-      // Explicit deployment/connection model IDs remain separately configurable.
-      models: upstream.models
-        .filter(
-          (id) =>
-            modelIdInput.safeParse(id).success &&
-            isModernCatalogueModel(id) &&
-            (provider !== "openai" ||
-              !/^(?:chatgpt-image|gpt-image|gpt-realtime|text-embedding)(?:-|$)/.test(id)) &&
-            (provider !== "google" ||
-              (!/^(?:lyria|deep-research)(?:-|$)/.test(id) &&
-                !/(?:-image|-tts|-live|-embedding|computer-use)(?:-|$)/.test(id))),
-        )
-        .sort(compareModelsNewestFirst),
-    };
-  });
-}
-
-export function providerCatalogue(): Promise<ProviderCatalogue> {
-  if (!cachedProviderCatalogue) {
-    const pending = loadProviderCatalogue().catch((error) => {
-      if (cachedProviderCatalogue === pending) cachedProviderCatalogue = undefined;
-      throw error;
-    });
-    cachedProviderCatalogue = pending;
-  }
-  return cachedProviderCatalogue;
+export async function providerCatalogue() {
+  return PROVIDER_CATALOGUE.map((entry) => ({
+    provider: entry.provider,
+    label: entry.label,
+    models: [...entry.models],
+  }));
 }
 
 export function validateModelEndpoint(
@@ -146,20 +204,6 @@ export async function createAiSdkModel(connection: ResolvedModelConnection, mode
       return responses ? sdk.responses(id) : sdk.chat(id);
     }
   }
-}
-
-export async function nativeModel(
-  connection: ResolvedModelConnection,
-  modelId: string,
-): Promise<MastraModelConfig> {
-  const provider = connection.provider ?? "openai";
-  const id = modelIdInput.parse(modelId);
-  if (id.startsWith(`${provider}/`))
-    throw new CommandError("conflict", "Select the provider model ID without a provider prefix");
-  if (connection.baseURL || modelProviderOptions(connection, id) !== undefined) {
-    return createAiSdkModel(connection, id);
-  }
-  return { id: `${provider}/${id}` as const, apiKey: connection.apiKey };
 }
 
 export function modelProviderOptions(connection: ResolvedModelConnection, modelId: string) {

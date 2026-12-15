@@ -19,9 +19,9 @@ import type { createWorkspaceCommands } from "../../coding/workspace/api";
 import type { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
-import { createNativeAgent } from "../models/execution-policy";
+import { runAiSdkLoop } from "../models/execution-policy";
 import { detectModelProvider, type ResolvedModelConnection } from "../models/inference-contracts";
-import { modelProviderOptions, nativeModel } from "../models/native";
+import { createAiSdkModel, modelProviderOptions } from "../models/native";
 import type { DevelopmentRuntimeSecrets, WorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
 
@@ -429,13 +429,7 @@ export async function executeProjectAgentChat(
   const signal = timeoutSignal(input.signal, 90_000);
   const steps: ProjectAgentRunStep[] = [];
 
-  const agent = createNativeAgent({
-    id: `kabiro-sandbox-${input.agentSlug}`,
-    name: input.name,
-    model: await nativeModel(input.connection, input.modelId),
-    instructions: composeAgentSystemInstructions(input),
-  });
-
+  const model = await createAiSdkModel(input.connection, input.modelId);
   const messages: Array<
     { role: "user"; content: string } | { role: "assistant"; content: string }
   > = [
@@ -454,46 +448,33 @@ export async function executeProjectAgentChat(
     input.reasoningEffort,
   );
   const modelStepStart = Date.now();
-  const runOptions = {
-    abortSignal: signal,
+  const response = await runAiSdkLoop({
+    model,
+    system: composeAgentSystemInstructions(input),
+    messages,
     maxSteps: 1,
-    modelSettings: { maxRetries: 0, maxOutputTokens: 4_000 },
+    maxOutputTokens: 4_000,
+    abortSignal: signal,
     ...(providerOptions ? { providerOptions } : {}),
-  };
-
-  let outputText = "";
-  let usage:
+    ...(input.onDelta ? { stream: true, onDelta: input.onDelta } : {}),
+  });
+  const outputText = response.text.trim();
+  const rawUsage = response.steps[0]?.usage as
     | {
-        inputTokens?: number;
-        outputTokens?: number;
+        inputTokens?: number | { total?: number };
+        outputTokens?: number | { total?: number };
         promptTokens?: number;
         completionTokens?: number;
       }
     | undefined;
-
-  if (input.onDelta) {
-    const stream = await agent.stream(messages, runOptions);
-    for await (const chunk of stream.textStream) {
-      if (chunk) {
-        outputText += chunk;
-        input.onDelta(chunk);
-      }
-    }
-    outputText = outputText.trim();
-    const streamError = await Promise.resolve((stream as { error?: unknown }).error).catch(
-      () => undefined,
-    );
-    if (streamError) throw streamError;
-    usage = (await Promise.resolve(stream.usage).catch(() => undefined)) as typeof usage;
-  } else {
-    const response = await agent.generate(messages, runOptions);
-    if (response.error) throw response.error;
-    outputText = (response.text ?? "").trim();
-    usage = response.usage as typeof usage;
-  }
-
-  const pickToken = (a?: number, b?: number) =>
-    typeof a === "number" ? a : typeof b === "number" ? b : null;
+  const pickToken = (a?: number | { total?: number }, b?: number) =>
+    typeof a === "number"
+      ? a
+      : typeof a?.total === "number"
+        ? a.total
+        : typeof b === "number"
+          ? b
+          : null;
 
   const modelStep: ProjectAgentRunStep = {
     id: crypto.randomUUID(),
@@ -511,8 +492,8 @@ export async function executeProjectAgentChat(
     outputText,
     modelId: input.modelId,
     durationMs: Math.max(1, Date.now() - startedAt),
-    inputTokens: pickToken(usage?.inputTokens, usage?.promptTokens),
-    outputTokens: pickToken(usage?.outputTokens, usage?.completionTokens),
+    inputTokens: pickToken(rawUsage?.inputTokens, rawUsage?.promptTokens),
+    outputTokens: pickToken(rawUsage?.outputTokens, rawUsage?.completionTokens),
     steps,
   };
 }
@@ -531,28 +512,21 @@ export async function gradeAgentEvalResponse(input: {
   connection: ResolvedModelConnection;
   signal?: AbortSignal | undefined;
 }): Promise<{ pass: boolean; score: number; reason: string }> {
-  const agent = createNativeAgent({
-    id: "kabiro-agent-eval-judge-model",
-    name: "Eval Judge",
-    model: await nativeModel(input.connection, input.modelId),
-    instructions:
-      "You are a strict, fair QA evaluator. Compare the actual agent answer against the expected criteria. Return pass=true only if the actual answer clearly satisfies the expected requirement, score between 0.0 and 1.0, and a short 1-sentence reason in the same language as the prompt/expected criteria.",
-  });
   const providerOptions = modelProviderOptions(input.connection, input.modelId);
-  const response = await agent.generate(
-    JSON.stringify({
+  const response = await runAiSdkLoop({
+    model: await createAiSdkModel(input.connection, input.modelId),
+    system:
+      "You are a strict, fair QA evaluator. Compare the actual agent answer against the expected criteria. Return pass=true only if the actual answer clearly satisfies the expected requirement, score between 0.0 and 1.0, and a short 1-sentence reason in the same language as the prompt/expected criteria.",
+    prompt: JSON.stringify({
       prompt: input.prompt,
       expected: input.expected,
       actualOutput: input.actualOutput,
     }),
-    {
-      abortSignal: timeoutSignal(input.signal, 45_000),
-      maxSteps: 1,
-      modelSettings: { maxRetries: 0, maxOutputTokens: 600 },
-      ...(providerOptions ? { providerOptions } : {}),
-      structuredOutput: { schema: evalVerdictSchema, jsonPromptInjection: "auto" },
-    },
-  );
-  if (response.error) throw response.error;
+    outputSchema: evalVerdictSchema,
+    maxSteps: 1,
+    maxOutputTokens: 600,
+    abortSignal: timeoutSignal(input.signal, 45_000),
+    ...(providerOptions ? { providerOptions } : {}),
+  });
   return evalVerdictSchema.parse(response.object);
 }

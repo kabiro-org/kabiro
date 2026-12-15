@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { ErrorCategory, ErrorDomain, MastraError } from "@mastra/core/error";
 import { ZodError, z } from "zod";
 import type { DatabaseTransaction } from "#db/client";
 import type { ModelConnectionReference, ModelRole } from "#domain/models";
@@ -219,11 +218,8 @@ describe("structured output & diagnostics", () => {
   });
 
   test("ProjectAgentOutputError redacts private provider payloads", () => {
-    const nat = new MastraError({
+    const nat = Object.assign(new Error("Failed with private-secret"), {
       id: "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
-      domain: ErrorDomain.AGENT,
-      category: ErrorCategory.SYSTEM,
-      text: "Failed with private-secret",
       details: {
         value: JSON.stringify({
           output: { kind: "answer", message: { p: "private-secret" }, citations: [] },

@@ -1,7 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { Agent } from "@mastra/core/agent";
-import { ModelRouterLanguageModel } from "@mastra/core/llm";
-import { createTool } from "@mastra/core/tools";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import ts from "typescript";
@@ -13,7 +10,6 @@ import {
   uid,
   withEnv,
 } from "../../../../../test/fixtures/integration-helpers";
-import { fakeResponsesOutput } from "../../../../../test/support/fake-openai-responses";
 import { t } from "../../app/i18n/client";
 import { maximumHTTPRequestBytes } from "../../platform/server/http";
 import * as cs from "./connection-state";
@@ -31,7 +27,6 @@ afterEach(async () => {
   while (servers.length) await servers.pop()?.stop(true);
 });
 
-type AgentCfg = ConstructorParameters<typeof Agent>[0];
 const sig = () => AbortSignal.timeout(2000);
 const pathOf = (r: Request) => new URL(r.url).pathname;
 const provOf = (m: unknown) => typeof m === "object" && m !== null && Reflect.get(m, "provider");
@@ -70,26 +65,25 @@ const providerReply = (provider: string, model?: string) => {
   }
   return chatOk(model ?? "owned-model", { role: "assistant", content: "ok" });
 };
-const mkTool = (id: string, execute?: () => Promise<unknown>) =>
-  createTool({
-    id,
-    description: id,
-    inputSchema: z.object({}).strict(),
-    ...(execute && { execute }),
-  });
-const mkAgent = (
-  model: AgentCfg["model"],
-  tools?: AgentCfg["tools"],
-  extra?: Partial<AgentCfg>,
-) => {
-  const base = { id: "t", name: "t", instructions: "Brief.", model, maxRetries: 0 };
-  return new Agent({ ...base, ...(tools && { tools }), ...extra });
-};
+const mkTool = (id: string, execute?: () => Promise<unknown>): ep.AiSdkToolDef => ({
+  description: id,
+  inputSchema: z.object({}).strict(),
+  execute: execute ?? (async () => ({})),
+});
 const runAgent = (
-  m: AgentCfg["model"],
-  opts?: Record<string, unknown>,
-  tools?: AgentCfg["tools"],
-) => mkAgent(m, tools).generate("hi", { abortSignal: sig(), ...opts });
+  model: ep.AiSdkLanguageModel,
+  opts?: Partial<Parameters<typeof ep.runAiSdkLoop>[0]>,
+  tools?: Record<string, ep.AiSdkToolDef>,
+) =>
+  ep.runAiSdkLoop({
+    model,
+    system: "Brief.",
+    prompt: "hi",
+    maxSteps: 1,
+    abortSignal: sig(),
+    ...(tools ? { tools } : {}),
+    ...opts,
+  });
 
 function makeRelay(failVault = false) {
   const [secret, attemptID] = ["s".repeat(40), uid()];
@@ -133,16 +127,15 @@ function makeRelay(failVault = false) {
 }
 
 test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, and env defaults", async () => {
-  const [cat, cat2] = await Promise.all([nm.providerCatalogue(), nm.providerCatalogue()]);
-  expect([cat2 === cat, (await nm.providerCatalogue()) === cat]).toEqual([true, true]);
+  const cat = await nm.providerCatalogue();
   expect(cat.map((e) => e.provider)).toEqual(["openai", "anthropic", "deepseek", "google"]);
   expect(cat.every((e) => e.models.length > 0)).toBe(true);
   for (const [provider, id] of [
     ["anthropic", "claude-haiku-4-5"],
     ["google", "gemini-2.5-flash"],
   ] as const) {
-    const m = await nm.nativeModel({ provider, apiKey: "test" }, id);
-    expect(m).toEqual({ id: `${provider}/${id}` as const, apiKey: "test" });
+    const m = await nm.createAiSdkModel({ provider, apiKey: "test" }, id);
+    expect(m.modelId).toBe(id);
   }
 
   const byP = new Map(cat.map((e) => [e.provider, e.models]));
@@ -161,7 +154,7 @@ test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, an
 
   const [opt, val, u] = [nm.modelProviderOptions, nm.validateModelEndpoint, { apiKey: "u" }];
   for (const id of ["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"])
-    expect(provOf(await nm.nativeModel({ provider: "openai", apiKey: "u" }, id))).toBe(
+    expect(provOf(await nm.createAiSdkModel({ provider: "openai", apiKey: "u" }, id))).toBe(
       "openai.responses",
     );
   expect(opt(u, "gpt-6.1-sol-2026-09-29")).toEqual({ openai: { store: false } });
@@ -214,72 +207,7 @@ test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, an
     });
 });
 
-test("Mastra URL overrides select compatible Chat and keep credentials out of spans", async () => {
-  for (const p of modelProvider.options) {
-    const r = new ModelRouterLanguageModel({
-      id: `${p}/m`,
-      url: "https://owned.invalid/v1",
-      apiKey: "owned-key",
-      headers: { "x-h": "owned-secret" },
-    });
-    expect([await r.resolveApiProviderId(), "config" in r.serializeForSpan()]).toEqual([
-      `${p}.chat`,
-      false,
-    ]);
-    const s = JSON.stringify(r.serializeForSpan());
-    for (const bad of ["owned.invalid", "owned-key", "owned-secret"]) expect(s).not.toContain(bad);
-  }
-});
-
-test.each(["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"])(
-  "Mastra explicit Responses sends %s tools, options and headers privately",
-  async (modelID) => {
-    const s = serve(async (req) => {
-      const b = await req.json();
-      const gotH = [pathOf(req), req.headers.get("authorization"), req.headers.get("x-h")];
-      expect(gotH).toEqual(["/v1/responses", "Bearer owned-router-key", "owned-header"]);
-      const gotB = [b.model, b.store, b.reasoning.effort, b.tools[0].name];
-      expect(gotB).toEqual([modelID, false, "low", "owned_tool"]);
-      const item = {
-        id: "i1",
-        call_id: "c1",
-        type: "function_call" as const,
-        name: "owned_tool",
-        arguments: "{}",
-      };
-      if (b.stream) return fakeResponsesOutput(item);
-      const usage = { input_tokens: 3, output_tokens: 2 };
-      const body = {
-        id: "r1",
-        created_at: 1,
-        status: "completed",
-        model: modelID,
-        output: [item],
-        error: null,
-        incomplete_details: null,
-        usage,
-      };
-      return Response.json(body);
-    });
-    const router = new ModelRouterLanguageModel({
-      id: `openai/${modelID}`,
-      url: s.url,
-      api: "responses",
-      apiKey: "owned-router-key",
-      headers: { "x-h": "owned-header" },
-    });
-    expect(await router.resolveApiProviderId()).toBe("openai.responses");
-    const opts = { maxSteps: 1, providerOptions: oaiLow };
-    const res = await runAgent(router, opts, { owned_tool: mkTool("owned_tool") });
-    expect([res.toolCalls.length, s.hits()]).toEqual([1, 1]);
-  },
-);
-
-test("Mastra compatible Chat vs native OpenAI limits and DeepSeek V4 reasoning history", async () => {
-  const pair = async (provider: "openai" | "deepseek", id: string, url: string) => [
-    { id: `${provider}/${id}` as const, url, apiKey: "k" },
-    await nm.nativeModel({ provider, baseURL: url, apiKey: "k" }, id),
-  ];
+test("native OpenAI limits and DeepSeek V4 reasoning history via AI SDK", async () => {
   const chatBodies: Record<string, unknown>[] = [];
   const chat = serve(async (req) => {
     const b = await req.json();
@@ -288,10 +216,12 @@ test("Mastra compatible Chat vs native OpenAI limits and DeepSeek V4 reasoning h
     expect(got).toEqual(["/v1/chat/completions", "Bearer k", false, "low"]);
     return chatOk(b.model, { role: "assistant", content: "ok" });
   });
-  for (const m of await pair("openai", "gpt-5.6-terra", chat.url))
-    await runAgent(m, { modelSettings: { maxOutputTokens: 64 }, providerOptions: oaiLow });
+  const m = await nm.createAiSdkModel(
+    { provider: "openai", baseURL: chat.url, apiKey: "k" },
+    "gpt-5.6-terra",
+  );
+  await runAgent(m, { maxOutputTokens: 64, providerOptions: oaiLow });
   expect(chatBodies.map((b) => [b["max_tokens"], b["max_completion_tokens"]])).toEqual([
-    [64, undefined],
     [undefined, 64],
   ]);
 
@@ -309,12 +239,15 @@ test("Mastra compatible Chat vs native OpenAI limits and DeepSeek V4 reasoning h
     return chatOk("deepseek-v4-pro", msg, tc ? "tool_calls" : "stop");
   });
   const dsTool = { owned_tool: mkTool("owned_tool", async () => ({ value: "v" })) };
-  for (const m of await pair("deepseek", "deepseek-v4-pro", ds.url))
-    expect((await runAgent(m, { maxSteps: 2 }, dsTool)).text).toBe("ok");
-  expect(dsBodies).toHaveLength(4);
-  const asst = (i: number) => dsBodies[i]?.messages.find((m) => m.role === "assistant");
-  expect(asst(1)).not.toHaveProperty("reasoning_content");
-  expect(asst(3)).toMatchObject({ reasoning_content: "" });
+  const dsModel = await nm.createAiSdkModel(
+    { provider: "deepseek", baseURL: ds.url, apiKey: "k" },
+    "deepseek-v4-pro",
+  );
+  expect((await runAgent(dsModel, { maxSteps: 2 }, dsTool)).text).toBe("ok");
+  expect(dsBodies).toHaveLength(2);
+  expect(dsBodies[1]?.messages.find((msg) => msg.role === "assistant")).toMatchObject({
+    reasoning_content: "",
+  });
 });
 
 test.each(["../learning/worker.ts", "../../integrations/monitoring/worker-diagnose.ts"])(
@@ -399,12 +332,12 @@ test.each(modelProvider.options)(
       const conn = installationPlanningConnection();
       expect(conn).toEqual({ provider, apiKey: "owned-native-key" });
       const mid = provider === "openai" ? "gpt-6-luna" : "owned-model";
-      const model = await nm.nativeModel(conn, mid);
+      const model = await nm.createAiSdkModel(conn, mid);
       if (provider === "openai") {
         expect(provOf(model)).toBe("openai.responses");
         expect(nm.modelProviderOptions(conn, mid)).toEqual(oaiLow);
       } else {
-        expect(model).toEqual({ id: `${provider}/${mid}` as const, apiKey: "owned-native-key" });
+        expect(model.modelId).toBe(mid);
         expect(nm.modelProviderOptions(conn, mid)).toBeUndefined();
       }
     });
@@ -429,7 +362,7 @@ test.each(modelProvider.options)(
       return providerReply(provider, b.model);
     });
     await withEnv(mkEnv(srv.url, "owned-native-key", provider), async () => {
-      const model = await nm.nativeModel(installationPlanningConnection(), "owned-model");
+      const model = await nm.createAiSdkModel(installationPlanningConnection(), "owned-model");
       expect([(await runAgent(model)).text, srv.hits()]).toEqual(["ok", 1]);
     });
   },
@@ -440,11 +373,16 @@ test.each([
   [9000, false],
 ] as const)("native step input counts provider prompt once (%i bytes)", async (len, ok) => {
   const srv = serve(() => chatOk("owned-input-bound", { role: "assistant", content: "Known" }));
-  const model = await nm.nativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-input-bound");
+  const model = await nm.createAiSdkModel({ baseURL: srv.url, apiKey: "k" }, "owned-input-bound");
   const guard = ep.nativeStepGuard({ signal: sig(), maxInputBytes: 8192 });
-  const opts = { maxSteps: 1, modelSettings: { maxRetries: 0 }, prepareStep: guard };
-  const agent = mkAgent(model, undefined, { ...ep.nativeAgentPolicy, instructions: "Known." });
-  const run = agent.generate("x".repeat(len), opts);
+  const run = runAgent(model, {
+    system: "Known.",
+    prompt: "x".repeat(len),
+    maxSteps: 1,
+    prepareStep: async (step) => {
+      await guard(step);
+    },
+  });
   if (ok) expect((await run).text).toBe("Known");
   else await expect(run).rejects.toThrow("Model input bound reached");
   expect(srv.hits()).toBe(ok ? 1 : 0);
@@ -481,20 +419,21 @@ test("multimodal bounds, policy tool-loop budget, and rejection classification",
   const srv = serve(() =>
     chatOk("owned-policy", { role: "assistant", tool_calls: [tc] }, "tool_calls"),
   );
-  const model = await nm.nativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-policy");
-  const agent = mkAgent(
-    model,
-    { read: mkTool("r", async () => "Known") },
-    { ...ep.nativeAgentPolicy, instructions: "Read" },
-  );
-  expect(await agent.listErrorProcessors()).toEqual([]);
+  const model = await nm.createAiSdkModel({ baseURL: srv.url, apiKey: "k" }, "owned-policy");
   const requests = { remaining: 1 };
   const prepareStep = ep.nativeStepGuard({ signal: sig(), requests, maxInputBytes: 8192 });
-  const gen = agent.generate("Read", {
-    maxSteps: 4,
-    modelSettings: { maxRetries: 0 },
-    prepareStep,
-  });
+  const gen = runAgent(
+    model,
+    {
+      system: "Read",
+      prompt: "Read",
+      maxSteps: 4,
+      prepareStep: async (step) => {
+        await prepareStep(step);
+      },
+    },
+    { read: mkTool("r", async () => "Known") },
+  );
   await expect(gen).rejects.toThrow("Model requests bound reached");
   expect([srv.hits(), requests.remaining]).toEqual([1, 0]);
 
