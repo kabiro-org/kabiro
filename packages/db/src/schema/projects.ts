@@ -89,9 +89,8 @@ type ProjectLearningPolicyMap = Record<string, ProjectLearningPolicyEntry>;
 type ProjectLearningReviewRequest = {
   id: string;
   actorId: string;
-  ownerId: string | null;
-  developerOnly: boolean;
-  cases: number;
+  kind: "work" | "repo-audit";
+  cases?: number | null;
   requestedAt: string;
 };
 

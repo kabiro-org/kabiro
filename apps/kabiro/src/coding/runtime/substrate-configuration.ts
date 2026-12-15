@@ -62,7 +62,7 @@ type SubstrateSQL = SubstrateDatabase["client"] | Tx;
 type Cols<K extends string> = Record<K, AnyPgColumn>;
 
 export type SubstrateIsolatedOwner = {
-  isolatedKind: "staging" | "publication";
+  isolatedKind: "staging" | "publication" | "learning";
   isolatedID: string;
   promotionID: string | null;
 };
@@ -251,7 +251,7 @@ export function applyProjectExecutionPolicy(
 export async function previousCrashedOomResources(
   sql: SubstrateSQL,
   ownerID: string,
-  kind: "workspace" | "staging" | "publication" | "verification",
+  kind: "workspace" | "staging" | "publication" | "verification" | "learning",
 ): Promise<ComputeSize | null> {
   const [row] = await sql<
     {
@@ -699,7 +699,7 @@ export async function retainedSourceIn(sql: Tx, workspaceID: string, attemptID: 
 export async function isolatedPrincipalIn(
   sql: Tx,
   id: string,
-  kinds: readonly ("verification" | "staging" | "publication")[],
+  kinds: readonly ("verification" | "staging" | "publication" | "learning")[],
 ) {
   const [a] = await sql<{ userID: string }[]>`
     SELECT created_by AS "userID" FROM kabiro.runtime_attempt
@@ -802,6 +802,18 @@ export async function substrateIsolatedAuthorityIn(
   userID: string,
   attemptID: string,
 ): Promise<IsolatedScope & { projectID: string; changeID: null }> {
+  if (owner.isolatedKind === "learning") {
+    if (owner.promotionID) throw new CommandError("conflict", "Learning owner is invalid");
+    await projectDevelopmentAuthorityIn(sql, userID, projectID);
+    const [scope] = await sql<IsolatedScope[]>`
+      SELECT r.commit_sha AS revision, p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
+        NULL::text AS "runnerUUID", NULL::text AS "runnerToken", NULL::text AS "jobHandle", NULL::text AS version
+      FROM kabiro.learning_review r JOIN kabiro.project p ON p.id=r.project_id
+      WHERE r.id=${owner.isolatedID} AND r.project_id=${projectID} AND r.state='running'
+        AND r.commit_sha IS NOT NULL AND r.owner_expires_at > clock_timestamp()`;
+    if (!scope) throw new CommandError("conflict", "Active learning review authority is required");
+    return { ...scope, projectID, changeID: null };
+  }
   if (owner.isolatedKind === "publication") {
     if (owner.promotionID) throw new CommandError("conflict", "Publication owner is invalid");
     await projectDevelopmentAuthorityIn(sql, userID, projectID);

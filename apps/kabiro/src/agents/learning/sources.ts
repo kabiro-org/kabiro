@@ -15,7 +15,7 @@ import {
   or,
   sql as typedSQL,
 } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   candidateReview,
@@ -43,8 +43,7 @@ import {
   type PrivateObjects,
   readJsonBlob,
 } from "../../platform/storage/objects";
-import { CommandError } from "../../shared/command-error";
-import { learningAuthorityIn, learningEnabledIn, storeLearningCaseSnapshot } from "./support";
+import { learningEnabledIn, storeLearningCaseSnapshot } from "./support";
 
 export type LearningSourceCursor = { at: string; id: string };
 type LearningDatabase = ReturnType<typeof createDatabase>;
@@ -59,8 +58,6 @@ type SourceOperation = {
   cursorAt: string;
 };
 type SnapshotMetadata = {
-  ownerId: string | null;
-  developerOnly: boolean;
   activity: string;
   outcome: LearningCase["outcome"];
   settledAt: Date;
@@ -75,8 +72,6 @@ const makeMeta = (
   op: SourceOperation,
   patch: Partial<SnapshotMetadata> = {},
 ): SnapshotMetadata => ({
-  ownerId: op.userId,
-  developerOnly: false,
   activity: op.purpose,
   outcome: op.outcome,
   settledAt: op.settledAt,
@@ -126,7 +121,11 @@ function createEvidenceCollector() {
           truncated: excerpt.length < value.length,
         });
     },
-    addReviewReasons: (...reasons: string[]) => void reviewReasons.push(...reasons),
+    addReviewReasons: (...reasons: string[]) => {
+      for (const reason of reasons) {
+        if (reason && !reviewReasons.includes(reason)) reviewReasons.push(reason);
+      }
+    },
     finalize(operation: SourceOperation, metadata: SnapshotMetadata) {
       evidence.splice(24);
       const caseTargets = targets.filter((t) => evidence.some((e) => e.id === t.evidenceId));
@@ -164,6 +163,66 @@ function createEvidenceCollector() {
 }
 
 type EvidenceCollector = ReturnType<typeof createEvidenceCollector>;
+
+function hasBlockingReviewFindings(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const findings = (result as { findings?: unknown }).findings;
+  if (!Array.isArray(findings)) return false;
+  return findings.some(
+    (entry) =>
+      entry &&
+      typeof entry === "object" &&
+      (entry as { severity?: unknown }).severity === "blocking",
+  );
+}
+
+async function collectTurnFeedbackEvidence(
+  db: LearningDrizzle,
+  turnId: string,
+  commit: { sha: string | null; changeId: string | null } | undefined,
+  collector: EvidenceCollector,
+) {
+  const filters = [
+    exists(
+      db
+        .select({ id: agentTurn.id })
+        .from(agentTurn)
+        .where(
+          and(
+            eq(agentTurn.id, turnId),
+            typedSQL`${agentTurn.meta} ? 'reviewFeedbackBatch'`,
+            typedSQL`${reviewFeedback.id} IN (SELECT (entry->>'id')::uuid FROM jsonb_array_elements(COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', '[]'::jsonb)) AS entry)`,
+          ),
+        ),
+    ),
+    ...(commit?.sha && commit.changeId
+      ? [
+          and(
+            eq(reviewFeedback.changeId, commit.changeId),
+            eq(reviewFeedback.commitSha, commit.sha),
+          ),
+        ]
+      : []),
+  ];
+  const feedback = await db
+    .select({
+      id: typedSQL<string>`message.value->>'id'`,
+      body: typedSQL<string>`message.value->>'body'`,
+      commit: reviewFeedback.commitSha,
+    })
+    .from(reviewFeedback)
+    .innerJoin(
+      typedSQL`LATERAL jsonb_array_elements(${reviewFeedback.messages}) message(value)`,
+      typedSQL`true`,
+    )
+    .where(or(...filters))
+    .orderBy(asc(typedSQL`(message.value->>'createdAt')::timestamptz`))
+    .limit(4);
+  for (const item of feedback) {
+    if (item.id) collector.add(`feedback:${item.id}`, "feedback", item, 2_000);
+  }
+  if (feedback.length > 0) collector.addReviewReasons("human-review-feedback");
+}
 
 async function collectTurnBuildEvidence(
   db: LearningDrizzle,
@@ -226,25 +285,7 @@ async function collectTurnBuildEvidence(
     if (req) collector.add(`requirements:${reqId}`, "task", req.content, 3_000);
   }
 
-  const feedback = await db
-    .select({
-      id: typedSQL<string>`message.value->>'id'`,
-      body: typedSQL<string>`message.value->>'body'`,
-      commit: reviewFeedback.commitSha,
-    })
-    .from(agentTurn)
-    .innerJoin(
-      reviewFeedback,
-      typedSQL`${reviewFeedback.id} IN (SELECT (entry->>'id')::uuid FROM jsonb_array_elements(COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', '[]'::jsonb)) AS entry)`,
-    )
-    .innerJoin(
-      typedSQL`LATERAL jsonb_array_elements(${reviewFeedback.messages}) message(value)`,
-      typedSQL`true`,
-    )
-    .where(and(eq(agentTurn.id, turnId), typedSQL`${agentTurn.meta} ? 'reviewFeedbackBatch'`))
-    .orderBy(asc(typedSQL`(message.value->>'createdAt')::timestamptz`))
-    .limit(3);
-  for (const item of feedback) collector.add(`feedback:${item.id}`, "feedback", item, 2_000);
+  await collectTurnFeedbackEvidence(db, turnId, commit, collector);
   return true;
 }
 
@@ -257,8 +298,8 @@ async function collectTurnConversationEvidence(
     updatedAt: Date;
   },
   collector: EvidenceCollector,
-): Promise<boolean> {
-  if (!turn.conversationId) return false;
+) {
+  if (!turn.conversationId) return;
   const qId = turn.input["questionEntryId"];
   if (typeof qId === "string" && uuidPattern.test(qId)) {
     const [q] = await db
@@ -294,10 +335,7 @@ async function collectTurnConversationEvidence(
     )
     .orderBy(asc(conversationEntry.ordinal))
     .limit(3);
-  let developerOnly = false;
   for (const e of entries) {
-    if (e.payload["visibility"] === "developer" || JSON.stringify(e.citations).includes('"code"'))
-      developerOnly = true;
     collector.add(
       `entry:${e.id}`,
       "outcome",
@@ -310,15 +348,14 @@ async function collectTurnConversationEvidence(
       2_000,
     );
   }
-  return developerOnly;
 }
 
 async function collectTurnSkills(
   db: LearningDrizzle,
   loadedIds: readonly string[],
   collector: EvidenceCollector,
-): Promise<boolean> {
-  if (!loadedIds.length) return false;
+) {
+  if (!loadedIds.length) return;
   const skills = await db
     .select({
       id: libraryItem.currentRevisionId,
@@ -326,7 +363,6 @@ async function collectTurnSkills(
       digest: libraryItem.currentContentDigest,
       scope: libraryItem.scope,
       libraryId: libraryItem.id,
-      personalLoaded: typedSQL<boolean>`bool_or(${libraryItem.scope}='personal') OVER ()`,
       content: typedSQL<Record<string, unknown>>`jsonb_build_object(
         'key',${libraryItem.currentContent}->'key','name',${libraryItem.currentContent}->'name',
         'description',${libraryItem.currentContent}->'description','roles',${libraryItem.currentContent}->'roles',
@@ -339,10 +375,8 @@ async function collectTurnSkills(
     )
     .orderBy(asc(libraryItem.currentRevisionId))
     .limit(6);
-  let personal = false;
   for (const s of skills) {
-    if (!s.id) continue;
-    if (s.scope === "personal" || s.personalLoaded) personal = true;
+    if (!s.id || s.scope === "personal") continue;
     collector.add(`skill:${s.id}`, "configuration", s, 2_000);
     if (!s.libraryId || !s.content || typeof s.content !== "object") continue;
     for (const field of ["instructions", "description"] as const)
@@ -352,7 +386,6 @@ async function collectTurnSkills(
         s.content[field],
       );
   }
-  return personal;
 }
 
 async function collectTurnEvidence(
@@ -364,6 +397,7 @@ async function collectTurnEvidence(
   const [turn] = await db
     .select({
       id: agentTurn.id,
+      state: agentTurn.state,
       input: typedSQL<Record<string, unknown>>`${agentTurn.input}`,
       authority: typedSQL<Record<string, unknown>>`${agentTurn.authority}`,
       loadedSkillRevisionIds: typedSQL<
@@ -372,9 +406,7 @@ async function collectTurnEvidence(
       learningArtifacts: typedSQL<
         Array<{ ordinal: number; reference: string; body: string; truncated: boolean }>
       >`COALESCE(${agentTurn.meta}->'learningArtifacts', '[]'::jsonb)`,
-      ticketId: agentTurn.ticketId,
       conversationId: agentTurn.conversationId,
-      createdBy: agentTurn.createdBy,
       summary: agentTurn.outcomeSummary,
       createdAt: agentTurn.createdAt,
       updatedAt: agentTurn.updatedAt,
@@ -389,8 +421,8 @@ async function collectTurnEvidence(
     );
   if (!turn) return null;
 
-  let ownerId: string | null = turn.ticketId ? null : turn.createdBy;
-  let developerOnly = turn.authority["mode"] === "build";
+  if (turn.state !== "completed") collector.addReviewReasons("turn-not-completed");
+
   collector.add(`turn:${turn.id}:task`, "task", {
     kind: turn.input["kind"],
     text: turn.input["text"],
@@ -411,7 +443,7 @@ async function collectTurnEvidence(
   );
   collector.add(`turn:${turn.id}:summary`, "outcome", turn.summary);
 
-  if (await collectTurnConversationEvidence(db, turn, collector)) developerOnly = true;
+  await collectTurnConversationEvidence(db, turn, collector);
 
   const designs = await db
     .select({
@@ -424,10 +456,7 @@ async function collectTurnEvidence(
     .where(and(eq(ticketRevision.kind, "technical_design"), eq(ticketRevision.turnId, turn.id)))
     .orderBy(asc(ticketRevision.ordinal))
     .limit(1);
-  for (const d of designs) {
-    developerOnly = true;
-    collector.add(`technical-design:${d.id}`, "artifact", d, 6_000);
-  }
+  for (const d of designs) collector.add(`technical-design:${d.id}`, "artifact", d, 6_000);
 
   if (
     turn.authority["mode"] === "build" &&
@@ -470,17 +499,19 @@ async function collectTurnEvidence(
     )
     .orderBy(asc(candidateReview.ordinal))
     .limit(2);
-  for (const r of reviews)
+  for (const r of reviews) {
+    if (r.state === "changes-requested" || hasBlockingReviewFindings(r.result))
+      collector.addReviewReasons("candidate-review-changes-requested");
     collector.add(
       `candidate-review:${r.id}`,
       "artifact",
       { ...r, evidence: await readJsonBlob(r.evidence) },
       6_000,
     );
+  }
 
-  if (await collectTurnSkills(db, turn.loadedSkillRevisionIds, collector)) ownerId = turn.createdBy;
+  await collectTurnSkills(db, turn.loadedSkillRevisionIds, collector);
   for (const a of turn.learningArtifacts.toSorted((x, y) => x.ordinal - y.ordinal)) {
-    if (a.reference.startsWith("code:")) developerOnly = true;
     collector.add(
       `turn:${turn.id}:source:${a.ordinal}`,
       "artifact",
@@ -490,8 +521,6 @@ async function collectTurnEvidence(
     );
   }
   return makeMeta(operation, {
-    ownerId,
-    developerOnly,
     activity: String(turn.input["kind"] ?? operation.purpose),
   });
 }
@@ -648,24 +677,6 @@ async function queryDueOperations(db: LearningDrizzle, cursor: LearningSourceCur
   );
 }
 
-async function authorizedForCaseIn(
-  sql: DatabaseTransaction,
-  reviewerId: string,
-  snapshot: LearningCase,
-) {
-  if (!(await learningEnabledIn(sql, snapshot.projectId, snapshot.ownerId))) return false;
-  try {
-    await learningAuthorityIn(sql, reviewerId, {
-      ...snapshot,
-      managerOnly: snapshot.activity === "setup",
-    });
-    return true;
-  } catch (cause) {
-    if (cause instanceof CommandError) return false;
-    throw cause;
-  }
-}
-
 async function collectMonitoringEvidence(
   db: LearningDrizzle,
   operation: SourceOperation,
@@ -701,7 +712,7 @@ async function collectMonitoringEvidence(
     );
   if (!inc) return null;
   const assign = inc.assignment as Record<string, unknown> | null;
-  const diag = inc.diagnosis as Record<string, unknown> | null;
+  collector.addReviewReasons("monitoring-incident");
   collector.add(`input:${incidentId}:task`, "task", {
     title: inc.title,
     instructions: inc.instructions,
@@ -732,12 +743,7 @@ async function collectMonitoringEvidence(
       `input:${incidentId}:task`,
       inc.instructions,
     );
-  return makeMeta(operation, {
-    ownerId: null,
-    developerOnly:
-      assign?.["codeAccess"] === true || (Array.isArray(diag?.["code"]) && diag["code"].length > 0),
-    activity: "input",
-  });
+  return makeMeta(operation, { activity: "input" });
 }
 
 async function collectWikiEvidence(
@@ -761,6 +767,7 @@ async function collectWikiEvidence(
     pages: asOptNum(found["pageCount"]),
     conflicts: asOptNum(found["conflictCount"]),
   };
+  if (gen.state !== "succeeded") collector.addReviewReasons("wiki-generation-failed");
   collector.add(`wiki:${generationId}:outcome`, "outcome", gen);
   const revIds = Array.isArray(found["revisionIds"])
     ? found["revisionIds"].filter((v): v is string => typeof v === "string")
@@ -818,8 +825,6 @@ async function collectWikiEvidence(
       );
   }
   return makeMeta(operation, {
-    ownerId: null,
-    developerOnly: true,
     outcome: gen.state === "succeeded" ? "completed" : "failed",
     settledAt: new Date(found["completedAt"]),
   });
@@ -843,6 +848,7 @@ async function collectSetupEvidence(
     cand.state === "confirming"
   )
     return null;
+  if (cand.state === "failed") collector.addReviewReasons("setup-inspection-failed");
   collector.add(
     `setup:${inspectionId}:outcome`,
     "outcome",
@@ -904,20 +910,17 @@ async function processOperation(
   }
   let storedSnapshot: unknown = snapshot;
   if (objects || objectStorageConfigured()) {
-    if (!(await database.client.begin((sql) => authorizedForCaseIn(sql, reviewerId, snapshot))))
-      return;
+    if (!(await learningEnabledIn(database.client, snapshot.projectId, false))) return;
     storedSnapshot = await storeLearningCaseSnapshot(snapshot, objects ? { objects } : undefined);
   }
   await database.client.begin(async (sql) => {
-    if (!(await authorizedForCaseIn(sql, reviewerId, snapshot))) return;
+    if (!(await learningEnabledIn(sql, snapshot.projectId))) return;
     await drizzleTransaction(sql)
       .insert(savedCase)
       .values({
         id: snapshot.id,
         projectId: snapshot.projectId,
-        ownerId: snapshot.ownerId,
         reviewerId,
-        developerOnly: snapshot.developerOnly,
         activity: snapshot.activity,
         outcome: snapshot.outcome,
         settledAt: new Date(snapshot.settledAt),

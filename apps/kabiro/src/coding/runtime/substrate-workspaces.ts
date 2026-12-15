@@ -262,7 +262,7 @@ export async function startOwnedSubstrateAttempt<
     config: SubstrateWorkspaceConfiguration;
     ownerID: string;
     userID: string;
-    kind: "verification" | "staging" | "publication";
+    kind: "verification" | "staging" | "publication" | "learning";
     scopedProjectID?: string | undefined;
     editor: SubstrateCall;
     owner: SubstrateCall;

@@ -773,47 +773,6 @@ export async function seedKnowledgePage(
   return id;
 }
 
-/** Append a generation entry onto kabiro.project.knowledge_state->'generations'. */
-export async function seedWikiGeneration(
-  sql: SqlExecutor,
-  projectId: string,
-  createdBy: string,
-  opts: {
-    id?: string;
-    state: "pending" | "running" | "succeeded" | "failed";
-    sourceCommitSha?: string;
-    pageCount?: number | null;
-    failure?: string | null;
-    modelId?: string | null;
-    attemptId?: string | null;
-  },
-): Promise<string> {
-  const id = opts.id ?? uid();
-  const now = new Date().toISOString();
-  const entry = {
-    id,
-    projectId,
-    state: opts.state,
-    sourceCommitSha: opts.sourceCommitSha ?? sha("a"),
-    pageCount: opts.pageCount ?? null,
-    failure: opts.failure ?? null,
-    createdBy,
-    modelId: opts.modelId ?? null,
-    attemptId: opts.attemptId ?? null,
-    modelConnectionId: null,
-    modelConnectionVersion: null,
-    progress: null,
-    createdAt: now,
-    updatedAt: now,
-    completedAt: opts.state === "succeeded" || opts.state === "failed" ? now : null,
-  };
-  await sql`UPDATE kabiro.project
-    SET knowledge_state = jsonb_set(knowledge_state, '{generations}',
-      COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([entry])}::jsonb)
-    WHERE id=${projectId}`;
-  return id;
-}
-
 /** Build a JSON string for a kabiro.project.setup_readiness task entry. */
 function setupReadinessEntryJson(
   task: string,

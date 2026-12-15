@@ -1,6 +1,7 @@
 # Starter App Conventions (Solid 2.0 + TanStack Solid Start)
 
 ## Solid 2.0 Reactivity & UI
+
 - Import DOM/SSR helpers (`hydrate`, `isServer`, `markSafeError`, `Portal`, `dynamic`) from `@solidjs/web` and core/store APIs from `solid-js`. Never import removed 1.x subpaths (`solid-js/{web,store,h,html,universal}`) or removed exports (`onMount`, `Suspense`, `ErrorBoundary`, `Index`, `mergeProps`, `splitProps`).
 - Props are reactive values, never accessors: call accessors at the JSX boundary (`<View user={user()} />`) and read `props.user` in children. Never destructure `props` or read reactive values at the top of a component body.
 - Use `<Loading>` (not `Suspense`), `<Errored fallback={(err, retry) => ...}>` reading `err()` as an accessor (not `ErrorBoundary`), `<Repeat>` or keyed `<For>` (not `Index`), `onSettled` with a returned cleanup (not `onMount`), two-arg `createEffect(compute, apply)`, and default-less `createContext<T>()` for mandatory contexts.
@@ -8,6 +9,7 @@
 - Keep server reads in route `loader`s or async `createMemo`s; reconcile writes with `refresh(memo)` or `router.invalidate()` so retrying a failed read never repeats a write.
 
 ## TanStack Solid Start & Server Functions
+
 - Import `createServerFn`, `createMiddleware`, `createStart`, and `useServerFn` from `@tanstack/solid-start` (never `@tanstack/solid-router`). Register global request/function middleware and typed request context in `src/start.ts` (`export const startInstance = createStart(...)`).
 - Compose reusable function middleware in `src/server-functions/middleware.ts` (`sessionMiddleware`, `requireAuthMiddleware`). Keep database and auth singletons in `src/services.server.ts`.
 - Define application RPCs with `createServerFn` in `src/server-functions/`: attach middleware first, validate every input with Zod (`.validator(schema)`), then authorize inside `.handler(...)`.
@@ -16,6 +18,7 @@
 - Never edit `src/routeTree.gen.ts` manually; Start regenerates it on dev/build.
 
 ## Runtime, Proxy & Verification
+
 - Preserve Kabiro proxy compatibility: scope client asset/auth URLs with `applicationBase()` / `scopedAsset()` and keep dynamic responses `cache-control: no-store, no-transform` + `x-accel-buffering: no`.
 - Better Auth owns `/api/auth/*`; PostgreSQL migrations live in `src/db/schema.ts` and `drizzle/`.
-- Run `npm run check` (build + tests + `tsc --noEmit`) before claiming completion.
+- Run `npm run check` (hygiene guardrails + build + tests + `tsc --noEmit`) before claiming completion. Add project-specific AST and architecture guardrails in `scripts/hygiene.ts`.

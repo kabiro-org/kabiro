@@ -12,8 +12,9 @@
     "start": "node .output/server/index.mjs",
     "db:wait": "node src/db/wait.ts",
     "db:migrate": "node src/db/migrate.ts",
+    "lint": "node scripts/hygiene.ts",
     "test": "npm run build && node --test test/*.test.ts",
-    "check": "npm test && tsc --noEmit"
+    "check": "npm run lint && npm test && tsc --noEmit"
   },
   "dependencies": {
     "@solidjs/web": "2.0.3",

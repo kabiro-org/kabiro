@@ -129,7 +129,8 @@ export function createRecordedOpenCodeUsage(database: Database) {
     async preparePersonal(input: {
       operationID: string;
       projectID: string;
-      userID: string;
+      userID: string | null;
+      purpose?: "coding" | "learning" | undefined;
       modelID: string;
       modelConnection?: { connectionID: string; version: number } | undefined;
       client: Client;
@@ -156,7 +157,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
         id: input.operationID,
         projectID: input.projectID,
         userID: input.userID,
-        purpose: "coding",
+        purpose: input.purpose ?? "coding",
         engine: "opencode",
         provider,
         model: input.modelID,
@@ -170,14 +171,28 @@ export function createRecordedOpenCodeUsage(database: Database) {
       outcome: "completed" | "failed" | "interrupted" | "unknown",
     ) {
       const [admitted] = await database.db
-        .select({ id: usageOperation.id, settledAt: usageOperation.settledAt })
+        .select({
+          id: usageOperation.id,
+          createdAt: usageOperation.createdAt,
+          settledAt: usageOperation.settledAt,
+        })
         .from(usageOperation)
         .where(eq(usageOperation.id, operationID));
       if (!admitted || admitted.settledAt !== null) return;
+      let drainFailed = false;
       try {
         await drainSessions(operationID, client, root);
       } catch {
-        // Best-effort log drain before settlement.
+        drainFailed = true;
+      }
+      if (drainFailed || outcome !== "completed") {
+        await journal.record(operationID, {
+          eventID: "unobserved",
+          source: "unobserved",
+          outcome,
+          counters: unknownCounters(),
+          occurredAt: admitted.createdAt.toISOString(),
+        });
       }
       await journal.settle(operationID, outcome);
     },

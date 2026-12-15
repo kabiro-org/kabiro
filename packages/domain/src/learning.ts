@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  buildToolCatalogue,
   fnv1a32,
   isoTimestamp,
   nonEmpty,
@@ -9,9 +10,11 @@ import {
   trimmed,
 } from "./schema-primitives";
 
-export const learningRubric = "work-review/v1";
+export const learningRubric = "work-review/v2";
+export const learningRepoAuditRubric = "repo-audit/v1";
 
-const learningScope = z.enum(["project", "personal"]);
+const learningKind = z.enum(["work", "repo-audit"]);
+export type LearningKind = z.infer<typeof learningKind>;
 
 const targetScopeEnum = z.enum(["personal", "project", "system"]);
 
@@ -57,8 +60,6 @@ const learningEvidence = z.object({
 export const learningCase = z.object({
   id: trimmed(400),
   projectId: z.uuid(),
-  ownerId: z.uuid().nullable(),
-  developerOnly: z.boolean().default(false),
   activity: trimmed(80),
   outcome: z.enum(["completed", "failed", "interrupted", "unknown"]),
   settledAt: isoTimestamp,
@@ -70,30 +71,41 @@ export const learningCase = z.object({
 export type LearningCase = z.infer<typeof learningCase>;
 
 const refIds = {
-  caseIds: z.array(trimmed(400)).min(1).max(8),
+  caseIds: z.array(trimmed(400)).max(8).default([]),
   evidenceIds: z.array(trimmed(400)).min(1).max(16),
 };
 
-export const learningFinding = z.object({
+const learningFinding = z.object({
   ...refIds,
   dimension: z.enum(["fulfillment", "rework", "verification", "method"]),
   cause: trimmed(1_200),
   observation: trimmed(2_000),
 });
 
+const learningProposalTarget = z.enum([
+  "guardrail",
+  "skill",
+  "knowledge",
+  "input",
+  "tests",
+  "ci",
+  "instructions",
+  "kabiro-defect",
+]);
+
 export const learningProposal = z.object({
   ...refIds,
   title: trimmed(200),
-  target: z.enum(["skill", "knowledge", "input", "tests", "ci", "instructions", "kabiro-defect"]),
+  target: learningProposalTarget,
   change: trimmed(4_000),
   expectedEffect: trimmed(1_200),
   validation: trimmed(2_000),
   edit: learningEdit.nullable().optional(),
 });
 
-type LearningProposal = z.infer<typeof learningProposal>;
+export type LearningProposal = z.infer<typeof learningProposal>;
 
-export const learningVerdictCase = z.object({
+const learningVerdictCase = z.object({
   caseId: trimmed(400),
   fulfillment: z.enum(["supported", "problem", "unknown"]),
   rework: z.enum(["avoidable", "necessary", "unknown"]),
@@ -102,18 +114,30 @@ export const learningVerdictCase = z.object({
   evidenceIds: z.array(trimmed(400)).max(16),
 });
 
-type LearningVerdictCase = z.infer<typeof learningVerdictCase>;
-
 export const learningResult = z.object({
-  cases: z.array(learningVerdictCase).min(1).max(8),
-  findings: z.array(learningFinding).max(12),
-  proposals: z.array(learningProposal).max(4),
+  cases: z.array(learningVerdictCase).max(8).default([]),
+  findings: z.array(learningFinding).max(12).default([]),
+  proposals: z.array(learningProposal).max(4).default([]),
 });
 
 export type LearningResult = z.infer<typeof learningResult>;
 
-// The model answered, but its output cannot be trusted. Unlike a lost call this is a
-// known outcome, so the retained review says so instead of "unconfirmed".
+export const learningReportCallInput = z.discriminatedUnion("name", [
+  z.strictObject({
+    name: z.literal("learning_report"),
+    arguments: learningResult,
+  }),
+]);
+
+export const learningReportToolCatalogue = buildToolCatalogue(
+  learningReportCallInput,
+  {
+    learning_report:
+      "Submit the validated learning review or repository audit report. Proposals are human-reviewed; this never modifies the repository or creates tickets automatically.",
+  },
+  "input",
+);
+
 export class LearningResultRejected extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -123,11 +147,17 @@ export class LearningResultRejected extends Error {
 
 const OBSERVED_EVIDENCE_KINDS = new Set(["outcome", "artifact", "feedback"]);
 
-// A judge can interpret the packet, never invent source identities or treat an
-// unobserved result as proof. Findings need an observed outcome, not task text alone.
-export function validateLearningResult(input: unknown, cases: LearningCase[]): LearningResult {
+// A learning agent can interpret observed evidence and inspect the repository,
+// never invent case identities or propose edits outside observed exact revisions.
+export function validateLearningResult(
+  input: unknown,
+  cases: LearningCase[],
+  kind: LearningKind = "work",
+): LearningResult {
   try {
-    return validatedLearningResult(input, cases);
+    return kind === "repo-audit"
+      ? validatedRepoAuditResult(input)
+      : validatedWorkResult(input, cases);
   } catch (cause) {
     throw new LearningResultRejected(
       cause instanceof Error ? cause.message : "The review result is invalid",
@@ -136,7 +166,17 @@ export function validateLearningResult(input: unknown, cases: LearningCase[]): L
   }
 }
 
-function validatedLearningResult(input: unknown, cases: LearningCase[]): LearningResult {
+function validatedRepoAuditResult(input: unknown): LearningResult {
+  const value = learningResult.parse(input);
+  if (value.cases.length > 0) throw new Error("Repository audit must not emit work-case verdicts");
+  for (const proposal of value.proposals) {
+    if (proposal.edit)
+      throw new Error("Repository audit proposals cannot attach direct settings edits");
+  }
+  return value;
+}
+
+function validatedWorkResult(input: unknown, cases: LearningCase[]): LearningResult {
   const value = learningResult.parse(input);
   const byId = new Map(cases.map((item) => [item.id, item]));
   if (
@@ -152,6 +192,7 @@ function validatedLearningResult(input: unknown, cases: LearningCase[]): Learnin
     return item;
   };
   const references = (caseIds: string[], evidenceIds: string[]) => {
+    if (!caseIds.length) throw new Error("A learning finding needs observed work");
     const evidence = caseIds.flatMap((id) => observedCase(id).evidence);
     if (evidenceIds.some((id) => !evidence.some((item) => item.id === id)))
       throw new Error("Work review cited unobserved evidence");
@@ -200,19 +241,24 @@ export function applyLearningEdit(body: string, edit: Pick<LearningEdit, "before
   return body.replace(edit.before, () => edit.after);
 }
 
-// Stable sampling does not re-roll on restart. Failed operations are
-// always eligible; healthy work supplies a comparison without judging every turn.
+// Signal-first sampling: friction signals (failed/interrupted outcomes, review blockers,
+// human review feedback, failed verification, incidents) are always selected; a 5% healthy
+// baseline keeps the 28-day avoidable-rework comparison meaningful with minimal noise.
 export function sampleLearningCase(
   id: string,
   outcome: LearningCase["outcome"],
   reviewReasons: readonly string[] = [],
 ) {
-  return outcome !== "completed" || reviewReasons.length > 0 || fnv1a32(id) % 5 === 0;
+  return outcome !== "completed" || reviewReasons.length > 0 || fnv1a32(id) % 20 === 0;
 }
 
 export const learningBatchSize = 6;
-
 export const learningBatchAgeMs = 24 * 60 * 60_000;
+export const learningRepoAuditMergeThreshold = 10;
+export const learningRepoAuditCooldownMs = 24 * 60 * 60_000;
+export const learningWorkTimeoutMs = 10 * 60_000;
+export const learningRepoAuditTimeoutMs = 15 * 60_000;
+export const learningReviewWindowMs = 60 * 60_000;
 
 export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
   return (
@@ -221,32 +267,39 @@ export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
   );
 }
 
-export const learningReviewWindowMs = 60 * 60_000;
-
 export const learningReviewNowCommand = z.strictObject({
-  kind: z.literal("review-now").default("review-now"),
+  kind: learningKind.default("work"),
   commandId: z.uuid(),
   projectId: z.uuid(),
-  scope: learningScope,
-  developerOnly: z.boolean(),
-  cases: z.int().min(1).max(learningBatchSize),
+  cases: z.int().min(1).max(learningBatchSize).optional(),
 });
 
 export const learningPolicyCommand = z.strictObject({
   commandId: z.uuid(),
   projectId: z.uuid(),
-  scope: learningScope,
   expectedVersion: nonNegInt,
   enabled: z.boolean(),
 });
 
-export const learningDecisionCommand = z.strictObject({
-  commandId: z.uuid(),
-  proposalId: z.uuid(),
-  decision: z.enum(["dismiss", "create-ticket", "apply"]),
-  releasePrivate: z.boolean().default(false),
-  editDigest: sha256Hex.nullable().default(null),
-});
+export const learningDecisionCommand = z.discriminatedUnion("decision", [
+  z.strictObject({
+    commandId: z.uuid(),
+    decision: z.literal("dismiss"),
+    proposalId: z.uuid(),
+  }),
+  z.strictObject({
+    commandId: z.uuid(),
+    decision: z.literal("apply"),
+    proposalId: z.uuid(),
+    editDigest: sha256Hex,
+  }),
+  z.strictObject({
+    commandId: z.uuid(),
+    decision: z.literal("create-ticket"),
+    proposalIds: z.array(z.uuid()).min(1).max(12),
+    editDigest: sha256Hex.nullable().default(null),
+  }),
+]);
 
 export const learningRollbackCommand = z.strictObject({
   commandId: z.uuid(),
@@ -272,27 +325,29 @@ export type LearningDay = {
   reworkKnown: number;
 };
 
-type LearningScope = z.infer<typeof learningScope>;
-
 type LearningTargetScope = z.infer<typeof targetScopeEnum>;
 
 export type LearningView = {
   projectId: string | null;
-  scope: LearningScope;
-  detailScope: "kabiro" | "project" | "own";
+  detailScope: "kabiro" | "project";
   enabled: boolean;
-  parentEnabled: boolean;
   canManage: boolean;
+  runtimeReady: boolean;
   version: number;
   waiting: number;
   waitingSince: string | null;
-  waitingDeveloperOnly: boolean;
   reviewRunning: boolean;
   reviewRequestedAt: string | null;
+  auditRunning: boolean;
+  auditRequestedAt: string | null;
+  lastAuditAt: string | null;
+  lastAuditCommitSha: string | null;
+  mergedSinceLastAudit: number;
   days: LearningDay[];
   reviews: Array<{
     id: string;
-    kind: "work";
+    kind: LearningKind;
+    commitSha: string | null;
     state: string;
     modelId: string;
     rubric: string;
@@ -308,12 +363,10 @@ export type LearningView = {
     content: LearningProposal;
     state: "proposed" | "dismissed" | "ticket-created" | "applied";
     ticketId: string | null;
-    private: boolean;
     editDigest?: string | null;
     canApply?: boolean;
     applyBlockedReason?: string | null;
     targetScope?: LearningTargetScope | null;
-    requiresPrivateRelease?: boolean;
     targetLabel?: string | null;
   }>;
   applications: Array<{
@@ -330,15 +383,5 @@ export type LearningView = {
     revertedAt: string | null;
     targetLabel?: string | null;
     targetScope?: LearningTargetScope | null;
-    subsequent: {
-      sampled: number;
-      reviewed: number;
-      problems: number;
-      cases: Array<{
-        source: LearningCase;
-        reviewId: string | null;
-        verdict: LearningVerdictCase | null;
-      }>;
-    };
   }>;
 };

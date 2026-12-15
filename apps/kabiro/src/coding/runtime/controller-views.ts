@@ -262,7 +262,7 @@ export async function listRuntimeAttempts(
   const sql = database.client;
   const attempts = await sql<Omit<RuntimeAttemptView, "native">[]>`
     ${INVENTORY_SELECT(sql)}
-    WHERE TRUE
+    WHERE a.isolated_kind IS DISTINCT FROM 'learning'
       ${projectID === undefined ? sql`` : sql`AND a.project_id=${projectID}`}
       AND (w.kind IS DISTINCT FROM 'personal' OR w.owner_user_id=${userID})
       AND (EXISTS(SELECT 1 FROM kabiro.account_access aa WHERE aa.user_id=${userID} AND aa.administrator_since IS NOT NULL)

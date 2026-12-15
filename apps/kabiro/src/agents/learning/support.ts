@@ -1,33 +1,18 @@
-import {
-  and,
-  eq,
-  exists,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notExists,
-  or,
-  type SQL,
-  sql as typedSQL,
-} from "drizzle-orm";
-import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
+import { and, desc, eq, gt, isNull, notExists, type SQL, sql as typedSQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Sql, TransactionSql } from "postgres";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  accountAccess,
   agentTurn,
   learningCase as caseRecord,
   learningReview,
-  libraryItem,
   project,
-  projectMembership,
   learningProposal as proposalRecord,
 } from "#db/schema";
 import {
   type LearningCase,
+  type LearningKind,
   LearningResultRejected,
   type LearningTarget,
   learningCase,
@@ -40,6 +25,7 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
+import { requireSetupReady } from "../../platform/setup/execution-gate";
 import {
   type BlobRef,
   isBlobRef,
@@ -54,17 +40,18 @@ import type { createLearningTargets } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
 export type LearningTargets = ReturnType<typeof createLearningTargets>;
-export type LearningRights = { manager: boolean; developer: boolean; ownUsage: boolean };
+export type LearningRights = { manager: boolean; developer: boolean };
 export type LearningAccess = Pick<
   ReturnType<typeof createAccessController>,
-  "requireSystemManager" | "canDevelop"
+  "requireSystemManager"
 >;
 export type LearningSourceArtifact = { reference: string; body: string; truncated: boolean };
-export type LearningScope = { projectId: string; ownerId: string | null; developerOnly: boolean };
-export type ReviewRequest = LearningScope & {
+export type ReviewRequest = {
   id: string;
   actorId: string;
-  cases: number;
+  projectId: string;
+  kind: LearningKind;
+  cases: number | null;
   requestedAt: Date;
 };
 
@@ -76,6 +63,9 @@ const semanticPredicates = new Set([
   "A learning finding needs observed work",
   "An improvement edit must change its declared target",
   "An improvement edit must name an observed exact revision and text",
+  "Repository audit must not emit work-case verdicts",
+  "Repository audit proposals cannot attach direct settings edits",
+  "The learning agent finished without calling learning_report",
 ]);
 
 export const learningRejectionReason = (cause: unknown, genericReason: string) =>
@@ -103,91 +93,62 @@ export const makeApplicationRecord = (input: {
   revertedAt: null,
 });
 
-export const ownerPredicate = (column: AnyPgColumn, ownerId: string | null) =>
-  ownerId ? eq(column, ownerId) : isNull(column);
-
 export async function resolveLearningRights(
   database: LearningDatabase,
   userId: string,
   projectId: string | null,
-  personal: boolean,
   providedAccess?: LearningAccess,
 ): Promise<LearningRights> {
   if (!projectId) {
     const access = providedAccess ?? createAccessController(database);
     await access.requireSystemManager(userId);
-    return { manager: true, developer: true, ownUsage: false };
+    return { manager: true, developer: true };
   }
   const capabilities = await projectAccessIn(database.db, userId, projectId);
+  if (!capabilities.develop && !capabilities.manage)
+    throw new CommandError(
+      "forbidden",
+      "Project developer or manager access is required for Learning.",
+    );
   return {
     manager: capabilities.manage,
     developer: capabilities.develop,
-    ownUsage: personal || !capabilities.manage,
   };
 }
 
-export const reviewVisibility = (
-  projectId: string | null,
-  ownerId: string | null,
-  permitted: LearningRights,
-) =>
-  and(
-    projectId ? eq(learningReview.projectId, projectId) : undefined,
-    ownerPredicate(learningReview.ownerId, ownerId),
-    permitted.developer ? undefined : eq(learningReview.developerOnly, false),
-    permitted.manager
-      ? undefined
-      : typedSQL`NOT(${learningReview.input} @> '[{"activity":"setup"}]'::jsonb)`,
-  );
+export async function learningAuthorityIn(
+  sql: DatabaseTransaction,
+  actorId: string,
+  projectId: string,
+  requireDevelop = false,
+) {
+  if (requireDevelop) {
+    await projectDevelopmentAuthorityIn(sql, actorId, projectId);
+    return;
+  }
+  try {
+    await projectDevelopmentAuthorityIn(sql, actorId, projectId);
+  } catch (cause) {
+    if (!(cause instanceof CommandError) || cause.code !== "forbidden") throw cause;
+    await projectAuthorityIn(sql, actorId, projectId, true);
+  }
+}
 
-export const caseVisibility = (
-  projectId: string | null,
-  ownerId: string | null,
-  permitted: LearningRights,
-) =>
-  and(
-    projectId ? eq(caseRecord.projectId, projectId) : undefined,
-    ownerPredicate(caseRecord.ownerId, ownerId),
-    permitted.developer ? undefined : eq(caseRecord.developerOnly, false),
-    permitted.manager ? undefined : ne(caseRecord.activity, "setup"),
-  );
+export async function isProjectRuntimeReadyIn(sql: Sql | TransactionSql, projectId: string) {
+  try {
+    await requireSetupReady(sql, projectId);
+    return true;
+  } catch (cause) {
+    if (cause instanceof CommandError && cause.code === "unavailable") return false;
+    throw cause;
+  }
+}
 
-export const eligiblePendingCasePredicate = (
-  db: ReturnType<typeof drizzleTransaction>,
-  scope: LearningScope,
-) =>
+export const eligiblePendingCasePredicate = (projectId: string) =>
   and(
-    eq(caseRecord.projectId, scope.projectId),
-    ownerPredicate(caseRecord.ownerId, scope.ownerId),
-    eq(caseRecord.developerOnly, scope.developerOnly),
+    eq(caseRecord.projectId, projectId),
     eq(caseRecord.selected, true),
     isNull(caseRecord.batchId),
-    or(
-      ne(caseRecord.activity, "setup"),
-      exists(
-        db
-          .select({ userId: projectMembership.userId })
-          .from(projectMembership)
-          .where(
-            and(
-              eq(projectMembership.projectId, caseRecord.projectId),
-              eq(projectMembership.userId, caseRecord.reviewerId),
-              eq(projectMembership.manageProject, true),
-            ),
-          ),
-      ),
-      exists(
-        db
-          .select({ userId: accountAccess.userId })
-          .from(accountAccess)
-          .where(
-            and(
-              eq(accountAccess.userId, caseRecord.reviewerId),
-              isNotNull(accountAccess.administratorSince),
-            ),
-          ),
-      ),
-    ),
   );
 
 const lockedProposal = alias(proposalRecord, "proposal");
@@ -199,14 +160,12 @@ const proposalWithReviewQuery = (
   db
     .select({
       proposalId: lockedProposal.id,
+      reviewId: lockedProposal.reviewId,
       content: lockedProposal.content,
       state: lockedProposal.state,
       application: lockedProposal.application,
       projectId: learningReview.projectId,
-      ownerId: learningReview.ownerId,
-      developerOnly: learningReview.developerOnly,
       cases: learningReview.input,
-      managerOnly: typedSQL<boolean>`${learningReview.input} @> '[{"activity":"setup"}]'::jsonb`,
     })
     .from(lockedProposal)
     .innerJoin(learningReview, eq(learningReview.id, lockedProposal.reviewId))
@@ -217,10 +176,18 @@ export const readProposalWithReview = async (
   where: (proposal: typeof lockedProposal) => SQL | undefined,
 ) => (await proposalWithReviewQuery(db, where))[0];
 
+export const lockProposalsWithReview = (
+  db: ReturnType<typeof drizzleTransaction>,
+  where: (proposal: typeof lockedProposal) => SQL | undefined,
+) =>
+  proposalWithReviewQuery(db, where)
+    .orderBy(desc(learningReview.createdAt), lockedProposal.ordinal)
+    .for("update", { of: lockedProposal });
+
 export const lockProposalWithReview = async (
   db: ReturnType<typeof drizzleTransaction>,
   where: (proposal: typeof lockedProposal) => SQL | undefined,
-) => (await proposalWithReviewQuery(db, where).for("update", { of: lockedProposal }))[0];
+) => (await lockProposalsWithReview(db, where))[0];
 
 export const tryAuthorizeTargets = (
   database: LearningDatabase,
@@ -233,60 +200,37 @@ export const tryAuthorizeTargets = (
     ? Promise.resolve(new Map())
     : database.client.begin((sql) => targets.authorizeMany(sql, targetList, userId, projectId));
 
-export async function learningAuthorityIn(
-  sql: DatabaseTransaction,
-  actorId: string,
-  scope: LearningScope & { managerOnly?: boolean },
-) {
-  if (scope.ownerId && scope.ownerId !== actorId)
-    throw new CommandError("not-found", "Work review not found");
-  await projectAuthorityIn(sql, actorId, scope.projectId, scope.managerOnly ?? false);
-  if (scope.developerOnly) await projectDevelopmentAuthorityIn(sql, actorId, scope.projectId);
-}
+const learningProjectQueues = createKeyedQueue();
 
-const learningGroupQueues = createKeyedQueue();
-
-export const serializeLearningGroup = <T>(scope: LearningScope, run: () => Promise<T>) =>
-  learningGroupQueues.run(
-    `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`,
-    run,
-  );
+export const serializeLearningProject = <T>(projectId: string, run: () => Promise<T>) =>
+  learningProjectQueues.run(projectId, run);
 
 export async function hasRunningReview(
   db: ReturnType<typeof drizzleTransaction>,
-  scope: LearningScope,
+  projectId: string,
+  kind?: LearningKind,
 ) {
   const [busy] = await db
     .select({ id: learningReview.id })
     .from(learningReview)
     .where(
       and(
-        eq(learningReview.projectId, scope.projectId),
-        ownerPredicate(learningReview.ownerId, scope.ownerId),
-        eq(learningReview.developerOnly, scope.developerOnly),
+        eq(learningReview.projectId, projectId),
         eq(learningReview.state, "running"),
+        kind ? eq(learningReview.kind, kind) : undefined,
       ),
     )
     .limit(1);
   return Boolean(busy);
 }
 
-export async function learningEnabledIn(
-  sql: Sql | TransactionSql,
-  projectId: string,
-  ownerId: string | null,
-  lock = true,
-) {
+export async function learningEnabledIn(sql: Sql | TransactionSql, projectId: string, lock = true) {
   const query = drizzleTransaction(sql)
     .select({ learningPolicy: project.learningPolicy })
     .from(project)
     .where(eq(project.id, projectId));
   const [row] = lock ? await query.for("share") : await query.limit(1);
-  const policies = row?.learningPolicy;
-  return (
-    !policies ||
-    (policies["project"]?.enabled !== false && (!ownerId || policies[ownerId]?.enabled !== false))
-  );
+  return row?.learningPolicy?.["project"]?.enabled !== false;
 }
 
 export async function retainLearningArtifactsIn(
@@ -295,31 +239,7 @@ export async function retainLearningArtifactsIn(
   artifacts: LearningSourceArtifact[],
 ) {
   if (!sampleLearningCase(`turn:${turn.id}`, "completed") || !artifacts.length) return;
-  const db = drizzleTransaction(sql);
-  const [turnRow] = await db
-    .select({
-      loadedIds: typedSQL<
-        string[]
-      >`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`,
-    })
-    .from(agentTurn)
-    .where(eq(agentTurn.id, turn.id));
-  const loadedIds = turnRow?.loadedIds ?? [];
-  const [personal] = loadedIds.length
-    ? await db
-        .select({ id: libraryItem.currentRevisionId })
-        .from(libraryItem)
-        .where(
-          and(
-            eq(libraryItem.kind, "skill"),
-            eq(libraryItem.scope, "personal"),
-            inArray(libraryItem.currentRevisionId, loadedIds),
-          ),
-        )
-        .limit(1)
-    : [];
-  const ownerId = turn.command.ticketId && !personal ? null : turn.command.createdBy;
-  if (!(await learningEnabledIn(sql, turn.command.projectId, ownerId))) return;
+  if (!(await learningEnabledIn(sql, turn.command.projectId))) return;
   const retained = artifacts
     .filter((item) => item.body.trim())
     .slice(0, 3)
@@ -330,7 +250,7 @@ export async function retainLearningArtifactsIn(
       truncated: a.truncated || a.body.length > 2_000,
     }));
   if (retained.length)
-    await db
+    await drizzleTransaction(sql)
       .update(agentTurn)
       .set({
         meta: typedSQL`${agentTurn.meta} || jsonb_build_object('learningArtifacts', ${JSON.stringify(retained)}::jsonb)`,
@@ -338,22 +258,17 @@ export async function retainLearningArtifactsIn(
       .where(eq(agentTurn.id, turn.id));
 }
 
-export function pendingReviewRequests(
-  sql: Sql | TransactionSql,
-  scope: { projectId: string; ownerId: string | null } | null = null,
-) {
+export function pendingReviewRequests(sql: Sql | TransactionSql, projectId: string | null = null) {
   const db = drizzleTransaction(sql);
-  const ownerId = typedSQL<string | null>`(req.value->>'ownerId')::uuid`;
-  const developerOnly = typedSQL<boolean>`(req.value->>'developerOnly')::boolean`;
+  const kind = typedSQL<LearningKind>`coalesce(req.value->>'kind', 'work')`;
   const requestedAt = typedSQL<Date>`(req.value->>'requestedAt')::timestamptz`;
   return db
     .select({
       id: typedSQL<string>`req.value->>'id'`,
       actorId: typedSQL<string>`req.value->>'actorId'`,
       projectId: project.id,
-      ownerId,
-      developerOnly,
-      cases: typedSQL<number>`(req.value->>'cases')::int`,
+      kind,
+      cases: typedSQL<number | null>`(req.value->>'cases')::int`,
       requestedAt: requestedAt.mapWith((v) => (v instanceof Date ? v : new Date(String(v)))),
     })
     .from(project)
@@ -363,9 +278,8 @@ export function pendingReviewRequests(
     )
     .where(
       and(
-        scope ? eq(project.id, scope.projectId) : undefined,
+        projectId ? eq(project.id, projectId) : undefined,
         gt(requestedAt, typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`),
-        scope ? typedSQL`${ownerId} is not distinct from ${scope.ownerId}::uuid` : undefined,
         notExists(
           db
             .select({ id: learningReview.id })
@@ -373,8 +287,7 @@ export function pendingReviewRequests(
             .where(
               and(
                 eq(learningReview.projectId, project.id),
-                typedSQL`${learningReview.ownerId} is not distinct from ${ownerId}`,
-                eq(learningReview.developerOnly, developerOnly),
+                eq(learningReview.kind, kind),
                 gt(learningReview.createdAt, requestedAt),
               ),
             ),
@@ -421,6 +334,7 @@ export async function storeLearningReviewInput(
   admittedCases: LearningCase[],
   options?: BlobOptions,
 ) {
+  if (!admittedCases.length) return [];
   const stored = await storeJsonBlob("learning-review-inputs", admittedCases, options);
   return isBlobRef(stored)
     ? admittedCases.map((item, i) => ({
@@ -434,4 +348,7 @@ export async function storeLearningReviewInput(
 export const readLearningReviewInput = (
   stored: unknown,
   options?: { objects?: PrivateObjects },
-): Promise<LearningCase[]> => readStoredBlob(stored, z.array(learningCase), options);
+): Promise<LearningCase[]> => {
+  if (Array.isArray(stored) && stored.length === 0) return Promise.resolve([]);
+  return readStoredBlob(stored, z.array(learningCase), options);
+};

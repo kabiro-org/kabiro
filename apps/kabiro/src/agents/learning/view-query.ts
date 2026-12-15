@@ -13,7 +13,6 @@ import {
   type SQL,
   sql as typedSQL,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   learningCase as caseRecord,
@@ -28,21 +27,16 @@ import {
   learningProposal,
   learningResult,
   learningTarget,
-  learningVerdictCase,
 } from "#domain/learning";
-import { CommandError } from "../../shared/command-error";
+import { loadRepoAuditSummary } from "./runner";
 import {
-  caseVisibility,
+  isProjectRuntimeReadyIn,
   type LearningAccess,
   type LearningDatabase,
-  type LearningRights,
   type LearningTargets,
-  ownerPredicate,
   pendingReviewRequests,
-  readLearningCaseSnapshot,
   readLearningReviewInput,
   resolveLearningRights,
-  reviewVisibility,
   tryAuthorizeTargets,
 } from "./support";
 import { learningEditDigest, learningTargetKey } from "./targets";
@@ -51,6 +45,8 @@ type ViewDrizzle = ReturnType<typeof drizzleTransaction>;
 
 const reviewFields = {
   id: learningReview.id,
+  kind: learningReview.kind,
+  commitSha: learningReview.commitSha,
   state: learningReview.state,
   modelId: learningReview.modelId,
   rubric: learningReview.rubric,
@@ -69,11 +65,6 @@ const cnt = (filter?: SQL) =>
     ? typedSQL<number>`count(*) FILTER(WHERE ${filter})::int`
     : typedSQL<number>`count(*)::int`;
 const utcDay = (col: unknown) => typedSQL<string>`(${col} AT TIME ZONE 'UTC')::date`;
-const verdictJoin = (resultCol: unknown) =>
-  [
-    typedSQL`LATERAL jsonb_array_elements(${resultCol}->'cases') verdict(value)`,
-    typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
-  ] as const;
 
 const selectReviews = (db: ViewDrizzle, where: SQL | undefined, limit?: number) => {
   const q = db
@@ -88,71 +79,70 @@ async function loadQueueStatus(
   db: ViewDrizzle,
   database: LearningDatabase,
   projectId: string | null,
-  ownerId: string | null,
-  permitted: LearningRights,
-  caseVisible: SQL | undefined,
 ) {
   if (!projectId)
     return {
+      runtimeReady: true,
       waiting: 0,
       waitingSince: null,
-      waitingDeveloperOnly: false,
       reviewRunning: false,
       reviewRequestedAt: null,
+      auditRunning: false,
+      auditRequestedAt: null,
+      lastAuditAt: null,
+      lastAuditCommitSha: null,
+      mergedSinceLastAudit: 0,
     };
-  const [[waiting], [running], requests] = await Promise.all([
+
+  const [[waiting], runningRows, requests, auditSummary, runtimeReady] = await Promise.all([
     db
       .select({
         count: count(),
         since: typedSQL`min(${caseRecord.settledAt})`.mapWith(caseRecord.settledAt),
-        developerOnly: caseRecord.developerOnly,
       })
       .from(caseRecord)
-      .where(and(caseVisible, eq(caseRecord.selected, true), isNull(caseRecord.batchId)))
-      .groupBy(caseRecord.developerOnly)
-      .orderBy(desc(count()), typedSQL`min(${caseRecord.settledAt})`)
-      .limit(1),
-    db
-      .select({ id: learningReview.id })
-      .from(learningReview)
       .where(
         and(
-          eq(learningReview.projectId, projectId),
-          ownerPredicate(learningReview.ownerId, ownerId),
-          eq(learningReview.state, "running"),
-          permitted.developer ? undefined : eq(learningReview.developerOnly, false),
+          eq(caseRecord.projectId, projectId),
+          eq(caseRecord.selected, true),
+          isNull(caseRecord.batchId),
         ),
-      )
-      .limit(1),
-    pendingReviewRequests(database.client, { projectId, ownerId }),
+      ),
+    db
+      .select({ kind: learningReview.kind })
+      .from(learningReview)
+      .where(and(eq(learningReview.projectId, projectId), eq(learningReview.state, "running"))),
+    pendingReviewRequests(database.client, projectId),
+    loadRepoAuditSummary(db, projectId),
+    isProjectRuntimeReadyIn(database.client, projectId),
   ]);
-  const req = requests.find((item) => !item.developerOnly || permitted.developer);
+
+  const workReq = requests.find((item) => item.kind === "work");
+  const auditReq = requests.find((item) => item.kind === "repo-audit");
   return {
+    runtimeReady,
     waiting: waiting?.count ?? 0,
-    waitingSince: waiting ? toIso(waiting.since) : null,
-    waitingDeveloperOnly: waiting?.developerOnly ?? false,
-    reviewRunning: Boolean(running),
-    reviewRequestedAt: req ? toIso(req.requestedAt) : null,
+    waitingSince: waiting?.count && waiting.since ? toIso(waiting.since) : null,
+    reviewRunning: runningRows.some((r) => r.kind === "work"),
+    reviewRequestedAt: workReq ? toIso(workReq.requestedAt) : null,
+    auditRunning: runningRows.some((r) => r.kind === "repo-audit"),
+    auditRequestedAt: auditReq ? toIso(auditReq.requestedAt) : null,
+    lastAuditAt: auditSummary.lastAuditAt,
+    lastAuditCommitSha: auditSummary.lastAuditCommitSha,
+    mergedSinceLastAudit: auditSummary.mergedSinceLastAudit,
   };
 }
 
-async function loadDailyMetrics(
-  db: ViewDrizzle,
-  userId: string,
-  projectId: string | null,
-  permitted: LearningRights,
-  caseVisible: SQL | undefined,
-) {
+async function loadDailyMetrics(db: ViewDrizzle, projectId: string | null) {
   const start = typedSQL`((now() AT TIME ZONE 'UTC')::date-27) AT TIME ZONE 'UTC'`;
   const [opDay, costDay, caseDay] = [
     utcDay(usageOperation.settledAt),
     utcDay(usageOperation.createdAt),
     utcDay(caseRecord.settledAt),
   ];
-  const scope = and(
-    projectId ? eq(usageOperation.projectId, projectId) : undefined,
-    permitted.ownUsage ? eq(usageOperation.userId, userId) : undefined,
-  );
+  const projectScope = projectId ? eq(usageOperation.projectId, projectId) : undefined;
+  const caseScope = projectId ? eq(caseRecord.projectId, projectId) : undefined;
+
   const d = db
     .$with("dates")
     .as(
@@ -181,7 +171,7 @@ async function loadDailyMetrics(
       .where(
         and(
           gte(usageOperation.settledAt, start),
-          scope,
+          projectScope,
           notInArray(usageOperation.purpose, ["probe", "learning"]),
         ),
       )
@@ -198,14 +188,13 @@ async function loadDailyMetrics(
       .where(
         and(
           gte(usageOperation.createdAt, start),
-          scope,
+          projectScope,
           ne(usageOperation.purpose, "probe"),
           typedSQL`(${usageOperation.steps} > 0 OR ${usageOperation.hasUnknown})`,
         ),
       )
       .groupBy(costDay),
   );
-  const [verdictLateral, verdictOn] = verdictJoin(learningReview.result);
   const v = db.$with("covered").as(
     db
       .select({
@@ -225,8 +214,11 @@ async function loadDailyMetrics(
         learningReview,
         and(eq(learningReview.id, caseRecord.batchId), eq(learningReview.state, "completed")),
       )
-      .leftJoin(verdictLateral, verdictOn)
-      .where(and(gte(caseRecord.settledAt, start), caseVisible))
+      .leftJoin(
+        typedSQL`LATERAL jsonb_array_elements(${learningReview.result}->'cases') verdict(value)`,
+        typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
+      )
+      .where(and(gte(caseRecord.settledAt, start), caseScope))
       .groupBy(caseDay),
   );
   const col0 = (cte: unknown, col: unknown) => n0(typedSQL`${cte}.${col}`);
@@ -257,59 +249,9 @@ async function loadDailyMetrics(
     .orderBy(asc(typedSQL`${d}.${d.day}`));
 }
 
-async function loadApplications(
-  db: ViewDrizzle,
-  projectId: string | null,
-  permitted: LearningRights,
-  reviewVisible: SQL | undefined,
-) {
+async function loadApplications(db: ViewDrizzle, projectId: string | null) {
   if (!projectId) return [];
-  const later = alias(learningReview, "later");
   const app = proposalRecord.application;
-  const [verdictLateral, verdictOn] = verdictJoin(later.result);
-  const recent = db
-    .select({
-      id: caseRecord.id,
-      snapshot: caseRecord.snapshot,
-      settledAt: caseRecord.settledAt,
-      reviewId: typedSQL<string | null>`${later.id}`.as("review_id"),
-      verdict: typedSQL<unknown>`verdict.value`.as("verdict"),
-      sampled: typedSQL<number>`count(*) OVER()`.as("sampled"),
-      reviewed: typedSQL<number>`count(verdict.value) OVER()`.as("reviewed"),
-      problems:
-        typedSQL<number>`count(*) FILTER(WHERE verdict.value->>'fulfillment'='problem') OVER()`.as(
-          "problems",
-        ),
-    })
-    .from(caseRecord)
-    .leftJoin(later, and(eq(later.id, caseRecord.batchId), eq(later.state, "completed")))
-    .leftJoin(verdictLateral, verdictOn)
-    .where(
-      and(
-        eq(caseRecord.projectId, learningReview.projectId),
-        typedSQL`${caseRecord.ownerId} IS NOT DISTINCT FROM ${learningReview.ownerId}`,
-        eq(caseRecord.developerOnly, learningReview.developerOnly),
-        eq(caseRecord.selected, true),
-        typedSQL`${caseRecord.snapshot}->'targets' @> jsonb_build_array(jsonb_build_object('target',jsonb_build_object('kind',${app}->'target'->>'kind','id',${app}->'target'->>'id','revisionId',${app}->>'appliedRevisionId')))`,
-        permitted.manager ? undefined : ne(caseRecord.activity, "setup"),
-      ),
-    )
-    .orderBy(desc(caseRecord.settledAt), asc(caseRecord.id))
-    .limit(3)
-    .as("recent");
-  const sub = db
-    .select({
-      sampled: typedSQL<number>`max(${recent.sampled})::int`.as("sampled"),
-      reviewed: typedSQL<number>`max(${recent.reviewed})::int`.as("reviewed"),
-      problems: typedSQL<number>`max(${recent.problems})::int`.as("problems"),
-      cases: typedSQL<
-        unknown[]
-      >`jsonb_agg(jsonb_build_object('source',${recent.snapshot},'reviewId',${recent.reviewId},'verdict',${recent.verdict}) ORDER BY ${recent.settledAt} DESC,${recent.id})`.as(
-        "cases",
-      ),
-    })
-    .from(recent)
-    .as("subsequent");
   return db
     .select({
       id: typedSQL<string>`${app}->>'id'`,
@@ -322,12 +264,10 @@ async function loadApplications(
       state: typedSQL<"applied" | "reverted">`${app}->>'state'`,
       createdAt: typedSQL<string>`${app}->>'createdAt'`,
       revertedAt: typedSQL<string | null>`${app}->>'revertedAt'`,
-      subsequent: typedSQL<unknown>`jsonb_build_object('sampled',coalesce(${sub.sampled},0),'reviewed',coalesce(${sub.reviewed},0),'problems',coalesce(${sub.problems},0),'cases',coalesce(${sub.cases},'[]'::jsonb))`,
     })
     .from(proposalRecord)
     .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
-    .leftJoinLateral(sub, typedSQL`true`)
-    .where(and(reviewVisible, isNotNull(app)))
+    .where(and(eq(learningReview.projectId, projectId), isNotNull(app)))
     .orderBy(desc(typedSQL`(${app}->>'createdAt')::timestamptz`))
     .limit(24);
 }
@@ -337,14 +277,11 @@ export async function loadLearningView(
   targets: LearningTargets,
   userId: string,
   projectId: string | null,
-  personal = false,
   access?: LearningAccess,
-) {
+): Promise<LearningView> {
   const db = drizzleTransaction(database.client);
-  const permitted = await resolveLearningRights(database, userId, projectId, personal, access);
-  const ownerId = personal ? userId : null;
-  const reviewVisible = reviewVisibility(projectId, ownerId, permitted);
-  const caseVisible = caseVisibility(projectId, ownerId, permitted);
+  const permitted = await resolveLearningRights(database, userId, projectId, access);
+  const reviewWhere = projectId ? eq(learningReview.projectId, projectId) : undefined;
 
   const [policyRow, days, queue, initialReviews, proposals, applications] = await Promise.all([
     projectId
@@ -354,9 +291,9 @@ export async function loadLearningView(
           .where(eq(project.id, projectId))
           .then((r) => r[0])
       : undefined,
-    loadDailyMetrics(db, userId, projectId, permitted, caseVisible),
-    loadQueueStatus(db, database, projectId, ownerId, permitted, caseVisible),
-    projectId ? selectReviews(db, reviewVisible, 12) : [],
+    loadDailyMetrics(db, projectId),
+    loadQueueStatus(db, database, projectId),
+    projectId ? selectReviews(db, reviewWhere, 12) : [],
     projectId
       ? db
           .select({
@@ -365,15 +302,14 @@ export async function loadLearningView(
             content: proposalRecord.content,
             state: proposalRecord.state,
             ticketId: proposalRecord.ticketId,
-            private: isNotNull(learningReview.ownerId),
           })
           .from(proposalRecord)
           .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
-          .where(reviewVisible)
+          .where(reviewWhere)
           .orderBy(desc(learningReview.createdAt), asc(proposalRecord.ordinal))
           .limit(24)
       : [],
-    loadApplications(db, projectId, permitted, reviewVisible),
+    loadApplications(db, projectId),
   ]);
 
   const knownReviewIds = new Set(initialReviews.map((r) => r.id));
@@ -382,7 +318,7 @@ export async function loadLearningView(
   );
   const extraReviews =
     projectId && missingIds.length
-      ? await selectReviews(db, and(inArray(learningReview.id, missingIds), reviewVisible))
+      ? await selectReviews(db, and(inArray(learningReview.id, missingIds), reviewWhere))
       : [];
 
   const parsedProposals = proposals.map((row) => ({
@@ -408,90 +344,54 @@ export async function loadLearningView(
     const auth = content.edit
       ? (authByKey.get(learningTargetKey(content.edit.target)) ?? null)
       : null;
-    const scope = auth?.ok ? auth.scope : null;
     return {
       ...row,
       content,
-      private: Boolean(row.private),
       editDigest: content.edit ? learningEditDigest(content.edit) : null,
       canApply: auth?.ok ?? false,
       applyBlockedReason: auth && !auth.ok ? auth.reason : null,
-      targetScope: scope,
+      targetScope: auth?.ok ? auth.scope : null,
       targetLabel: auth?.ok ? auth.label : null,
-      requiresPrivateRelease: Boolean(row.private && scope && scope !== "personal"),
     };
   });
 
-  const [applicationViews, resolvedReviews] = await Promise.all([
-    Promise.all(
-      parsedApplications.map(async ({ row, target }) => {
-        const auth = authByKey.get(learningTargetKey(target)) ?? null;
-        const sub = row.subsequent as
-          | {
-              sampled: number;
-              reviewed: number;
-              problems: number;
-              cases: Array<{ source: unknown; reviewId: string | null; verdict: unknown }>;
-            }
-          | undefined;
-        return {
-          ...row,
-          target,
-          edit: learningEdit.parse(row.edit),
-          subsequent: {
-            sampled: sub?.sampled ?? 0,
-            reviewed: sub?.reviewed ?? 0,
-            problems: sub?.problems ?? 0,
-            cases: await Promise.all(
-              (sub?.cases ?? []).slice(0, 3).map(async (i) => ({
-                reviewId: i.reviewId,
-                source: await readLearningCaseSnapshot(i.source),
-                verdict: i.verdict ? learningVerdictCase.parse(i.verdict) : null,
-              })),
-            ),
-          },
-          canRevert: Boolean(auth?.ok && row.state === "applied"),
-          targetLabel: auth?.ok ? auth.label : null,
-          targetScope: auth?.ok ? auth.scope : null,
-          createdAt: toIso(row.createdAt),
-          revertedAt: toIsoOrNull(row.revertedAt),
-        };
-      }),
-    ),
-    Promise.all(
-      [...initialReviews, ...extraReviews].map(async (row) => ({
-        ...row,
-        kind: "work" as const,
-        result: row.result ? learningResult.parse(row.result) : null,
-        cases: await readLearningReviewInput(row.cases),
-        createdAt: toIso(row.createdAt),
-        completedAt: toIsoOrNull(row.completedAt),
-      })),
-    ),
-  ]);
+  const applicationViews = parsedApplications.map(({ row, target }) => {
+    const auth = authByKey.get(learningTargetKey(target)) ?? null;
+    return {
+      ...row,
+      target,
+      edit: learningEdit.parse(row.edit),
+      canRevert: Boolean(auth?.ok && row.state === "applied"),
+      targetLabel: auth?.ok ? auth.label : null,
+      targetScope: auth?.ok ? auth.scope : null,
+      createdAt: toIso(row.createdAt),
+      revertedAt: toIsoOrNull(row.revertedAt),
+    };
+  });
 
-  const fresh = await resolveLearningRights(database, userId, projectId, personal, access);
-  if ((permitted.developer && !fresh.developer) || (permitted.manager && !fresh.manager))
-    throw new CommandError(
-      "conflict",
-      "Project permissions changed while reading Monitoring. Refresh before continuing.",
-    );
+  const resolvedReviews = await Promise.all(
+    [...initialReviews, ...extraReviews].map(async (row) => ({
+      ...row,
+      kind: row.kind,
+      commitSha: row.commitSha ?? null,
+      result: row.result ? learningResult.parse(row.result) : null,
+      cases: await readLearningReviewInput(row.cases),
+      createdAt: toIso(row.createdAt),
+      completedAt: toIsoOrNull(row.completedAt),
+    })),
+  );
 
-  const policies = policyRow?.learningPolicy;
-  const policy = policies?.[ownerId ?? "project"];
-  const parentEnabled = policies?.["project"]?.enabled ?? true;
+  const policy = policyRow?.learningPolicy?.["project"];
   return {
     projectId,
-    scope: personal ? "personal" : "project",
-    detailScope: !projectId ? "kabiro" : permitted.ownUsage ? "own" : "project",
-    enabled: (policy?.enabled ?? true) && parentEnabled,
-    parentEnabled,
-    canManage: Boolean(projectId && (personal || permitted.manager)),
+    detailScope: projectId ? "project" : "kabiro",
+    enabled: policy?.enabled !== false,
+    canManage: Boolean(projectId && (permitted.developer || permitted.manager)),
     version: policy?.version ?? 0,
     days: [...days],
     ...queue,
     reviews: resolvedReviews,
     proposals: proposalViews,
     applications: applicationViews,
-  } satisfies LearningView;
+  };
 }

@@ -39,9 +39,7 @@ export const learningCase = kabiroSchema.table(
   {
     id: text("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
-    ownerId: uuid("owner_id"),
     reviewerId: uuid("reviewer_id").notNull(),
-    developerOnly: boolean("developer_only").notNull(),
     activity: text("activity").notNull(),
     outcome: text("outcome").$type<"completed" | "failed" | "interrupted" | "unknown">().notNull(),
     settledAt: timestamp("settled_at", { withTimezone: true }).notNull(),
@@ -52,24 +50,13 @@ export const learningCase = kabiroSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("learning_case_observed")
-      .using(
-        "btree",
-        table.projectId.asc().nullsLast(),
-        table.ownerId.asc().nullsLast(),
-        table.developerOnly.asc().nullsLast(),
-        table.settledAt.asc().nullsLast(),
-      )
+      .using("btree", table.projectId.asc().nullsLast(), table.settledAt.asc().nullsLast())
       .where(sql`${table.selected}`),
     foreignKey({
       columns: [table.batchId],
       foreignColumns: [learningReview.id],
       name: "learning_case_batch_fk",
     }),
-    foreignKey({
-      columns: [table.ownerId],
-      foreignColumns: [authUser.id],
-      name: "learning_case_owner_id_fkey",
-    }).onDelete("cascade"),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],
@@ -117,7 +104,7 @@ export const learningProposal = kabiroSchema.table(
       name: "learning_proposal_ticket_id_fkey",
     }),
     unique("learning_proposal_review_id_ordinal_key").on(table.reviewId, table.ordinal),
-    unique("learning_proposal_decision_id_key").on(table.decisionId),
+    index("learning_proposal_decision_id_idx").on(table.decisionId),
   ],
 );
 
@@ -126,8 +113,8 @@ export const learningReview = kabiroSchema.table(
   {
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
-    ownerId: uuid("owner_id"),
-    developerOnly: boolean("developer_only").notNull(),
+    kind: text("kind").$type<"work" | "repo-audit">().default("work").notNull(),
+    commitSha: text("commit_sha"),
     reviewerId: uuid("reviewer_id").notNull(),
     rubric: text("rubric").notNull(),
     modelId: text("model_id").notNull(),
@@ -142,16 +129,7 @@ export const learningReview = kabiroSchema.table(
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("learning_review_project_owner_created_idx").on(
-      table.projectId,
-      table.ownerId,
-      table.createdAt,
-    ),
-    foreignKey({
-      columns: [table.ownerId],
-      foreignColumns: [authUser.id],
-      name: "learning_review_owner_id_fkey",
-    }).onDelete("cascade"),
+    index("learning_review_project_created_idx").on(table.projectId, table.createdAt),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],

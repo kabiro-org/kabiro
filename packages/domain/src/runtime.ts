@@ -199,5 +199,8 @@ export const runtimeModelToken = (secret: string, attemptID: string, generation:
 export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation: number) =>
   hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`, generation);
 
+export const runtimeLearningMcpToken = (secret: string, attemptID: string, generation: number) =>
+  hmacToken(secret, `kabiro-learning-mcp-v1:${attemptID}:${generation}`, generation);
+
 /** One bounded window for a native Sandbox lifecycle step, shared by every observer of it. */
 export const nativeLifecycleWindowMS = 420_000;

@@ -328,9 +328,7 @@ CREATE TABLE "kabiro"."knowledge_page" (
 CREATE TABLE "kabiro"."learning_case" (
 	"id" text PRIMARY KEY NOT NULL,
 	"project_id" uuid NOT NULL,
-	"owner_id" uuid,
 	"reviewer_id" uuid NOT NULL,
-	"developer_only" boolean NOT NULL,
 	"activity" text NOT NULL,
 	"outcome" text NOT NULL,
 	"settled_at" timestamp with time zone NOT NULL,
@@ -351,15 +349,14 @@ CREATE TABLE "kabiro"."learning_proposal" (
 	"decided_at" timestamp with time zone,
 	"ticket_id" uuid,
 	"application" jsonb,
-	CONSTRAINT "learning_proposal_review_id_ordinal_key" UNIQUE("review_id","ordinal"),
-	CONSTRAINT "learning_proposal_decision_id_key" UNIQUE("decision_id")
+	CONSTRAINT "learning_proposal_review_id_ordinal_key" UNIQUE("review_id","ordinal")
 );
 
 CREATE TABLE "kabiro"."learning_review" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"project_id" uuid NOT NULL,
-	"owner_id" uuid,
-	"developer_only" boolean NOT NULL,
+	"kind" text DEFAULT 'work' NOT NULL,
+	"commit_sha" text,
 	"reviewer_id" uuid NOT NULL,
 	"rubric" text NOT NULL,
 	"model_id" text NOT NULL,
@@ -778,7 +775,7 @@ CREATE TABLE "kabiro"."runtime_attempt" (
         ("kabiro"."runtime_attempt"."workspace_id" IS NOT NULL AND "kabiro"."runtime_attempt"."isolated_kind" IS NULL AND "kabiro"."runtime_attempt"."verification_id" IS NULL AND "kabiro"."runtime_attempt"."isolated_owner_id" IS NULL)
         OR ("kabiro"."runtime_attempt"."workspace_id" IS NULL AND "kabiro"."runtime_attempt"."change_id" IS NULL AND (
           ("kabiro"."runtime_attempt"."isolated_kind" = 'verification'::text AND "kabiro"."runtime_attempt"."verification_id" IS NOT NULL AND "kabiro"."runtime_attempt"."isolated_owner_id" IS NULL)
-          OR ("kabiro"."runtime_attempt"."isolated_kind" = ANY (ARRAY['staging'::text, 'publication'::text]) AND "kabiro"."runtime_attempt"."verification_id" IS NULL AND "kabiro"."runtime_attempt"."isolated_owner_id" IS NOT NULL)
+          OR ("kabiro"."runtime_attempt"."isolated_kind" = ANY (ARRAY['staging'::text, 'publication'::text, 'learning'::text]) AND "kabiro"."runtime_attempt"."verification_id" IS NULL AND "kabiro"."runtime_attempt"."isolated_owner_id" IS NOT NULL)
         ))
       ) IS TRUE),
 	CONSTRAINT "runtime_attempt_meta_object_check" CHECK (jsonb_typeof("kabiro"."runtime_attempt"."meta") = 'object'::text)
@@ -1116,13 +1113,11 @@ ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_updated_by_
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_project" FOREIGN KEY ("project_id","parent_id") REFERENCES "kabiro"."knowledge_page"("project_id","id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_batch_fk" FOREIGN KEY ("batch_id") REFERENCES "kabiro"."learning_review"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_reviewer_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_decided_by_fkey" FOREIGN KEY ("decided_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_review_id_fkey" FOREIGN KEY ("review_id") REFERENCES "kabiro"."learning_review"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_reviewer_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -1271,8 +1266,9 @@ CREATE UNIQUE INDEX "epic_confirmation_proposal_uidx" ON "kabiro"."epic" USING b
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" USING btree ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
-CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE "kabiro"."learning_case"."selected";
-CREATE INDEX "learning_review_project_owner_created_idx" ON "kabiro"."learning_review" USING btree ("project_id","owner_id","created_at");
+CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","settled_at") WHERE "kabiro"."learning_case"."selected";
+CREATE INDEX "learning_proposal_decision_id_idx" ON "kabiro"."learning_proposal" USING btree ("decision_id");
+CREATE INDEX "learning_review_project_created_idx" ON "kabiro"."learning_review" USING btree ("project_id","created_at");
 CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" USING btree ("kind","project_id");
 CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" USING btree ("kind","owner_id");
 CREATE INDEX "library_item_current_revision_idx" ON "kabiro"."library_item" USING btree ("current_revision_id");
@@ -1376,5 +1372,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'f641097a14cf6e1ffe4defdd57594474f1922a7b0f0a929f33ffbc356fdbf802');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'2c2dd43493c72b079dc4642383a95070a5745f18321997170e478873eab9bbe8');
 COMMIT;

@@ -161,7 +161,7 @@ export function createSubstrateExecution(
     connectorPort: Number(endpoint.port || 443),
     egressHosts: config.egressHosts,
     openRegistryEgress: config.openRegistryEgress,
-    isolated: Boolean(isolated || verificationID),
+    isolated: Boolean((isolated && isolated.isolatedKind !== "learning") || verificationID),
   });
 
   const locked = <T>(action: (sql: Database["client"]) => Promise<T>) =>
@@ -296,10 +296,10 @@ export function createSubstrateExecution(
     if (!env) return undefined;
     const environment = "isolatedID" in config ? config.environment.environment : "development";
     if (
-      isolated?.isolatedKind === "publication" &&
+      (isolated?.isolatedKind === "publication" || isolated?.isolatedKind === "learning") &&
       (environment !== "development" || env.version !== 0 || env.secretKey !== null)
     )
-      throw new Error("Publication cannot inherit Project environments");
+      throw new Error(`${isolated.isolatedKind} cannot inherit Project secrets`);
     return { environment, version: env.version, secretKey: env.secretKey };
   }
 
@@ -374,6 +374,13 @@ export function createSubstrateExecution(
     owner: SubstrateIsolatedConfiguration,
     revision: string,
   ) {
+    if (owner.isolatedKind === "learning") {
+      const [linked] = await tx<{ id: string }[]>`
+        SELECT id FROM kabiro.learning_review
+        WHERE id=${owner.isolatedID} AND project_id=${pid} AND state='running'`;
+      if (!linked) throw new Error("Learning review owner changed before binding");
+      return;
+    }
     if (owner.isolatedKind === "publication") {
       const [linked] = await tx<{ id: string }[]>`
         UPDATE kabiro.project_release
@@ -769,7 +776,7 @@ export function createSubstrateExecution(
       verificationID
         ? isolatedPrincipalIn(tx, attemptID, ["verification"])
         : isolated
-          ? isolatedPrincipalIn(tx, attemptID, ["staging", "publication"])
+          ? isolatedPrincipalIn(tx, attemptID, ["staging", "publication", "learning"])
           : runtimePrincipalIn(tx, attemptID, Boolean(workspaceID)),
     );
 

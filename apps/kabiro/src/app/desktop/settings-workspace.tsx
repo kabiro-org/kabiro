@@ -284,7 +284,7 @@ export function SettingsWorkspace(props: {
     {
       id: "usage",
       label: () => t("settingsCore.navSelfLearning"),
-      available: () => Boolean(props.project || props.systemManager),
+      available: () => canSeeModels(),
       render: () => (
         <PANELS.usage
           project={props.project}
@@ -371,7 +371,8 @@ export function SettingsWorkspace(props: {
         ...(canSeeModels() ? (["models"] as Category[]) : []),
         "mcp",
         "skills",
-        ...(props.project || props.systemManager ? (["usage", "limits"] as Category[]) : []),
+        ...(canSeeModels() ? (["usage"] as Category[]) : []),
+        ...(props.project || props.systemManager ? (["limits"] as Category[]) : []),
       ] as Category[],
     },
     {

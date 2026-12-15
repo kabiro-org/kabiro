@@ -59,7 +59,7 @@ type AttemptRecord = {
   workspaceID: string | null;
   changeID: string | null;
   verificationID: string | null;
-  isolatedKind: "staging" | "verification" | "publication" | null;
+  isolatedKind: "staging" | "verification" | "publication" | "learning" | null;
   isolatedOwnerID: string | null;
   generation: number;
   revision: string;
@@ -333,6 +333,33 @@ async function buildIsolatedRunnerWorkloadIn(
   throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
 }
 
+async function learningAgentConfigurationIn(
+  sql: DatabaseTransaction,
+  reviewID: string,
+  secret: string,
+  attemptID: string,
+  generation: number,
+  binding: unknown,
+) {
+  const [review] = await sql<{ modelID: string; provider: ModelProvider | null }[]>`
+    SELECT r.model_id AS "modelID", m.settings->>'provider' AS provider
+    FROM kabiro.learning_review r
+    LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
+      AND m.connection_id::text=r.model_connection->>'connectionID'
+      AND m.connection_version::text=r.model_connection->>'version'
+    WHERE r.id=${reviewID} AND r.state='running'`;
+  if (!review) throw new CommandError("forbidden", "Active learning review is unavailable");
+  return {
+    modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
+    modelToken: runtimeModelToken(secret, attemptID, generation),
+    modelID: review.modelID,
+    modelIDs: [review.modelID],
+    provider: review.provider ?? "openai",
+    browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
+    browserToken: "",
+  };
+}
+
 async function buildWorkloadIn(
   sql: DatabaseTransaction,
   secret: string,
@@ -381,6 +408,25 @@ async function buildWorkloadIn(
       processes: [...(appAssignment?.processes ?? []), runtimeAgentProcess(agent)],
       sourceWorkspaceID: row.workspaceID,
       branch: typeof intent["branch"] === "string" ? intent["branch"] : undefined,
+    };
+  }
+  if (row.isolatedKind === "learning" && row.isolatedOwnerID) {
+    const agent = await learningAgentConfigurationIn(
+      sql,
+      row.isolatedOwnerID,
+      secret,
+      row.id,
+      row.generation,
+      config,
+    );
+    return {
+      ...base,
+      channels: [
+        { name: "agent", kind: "agent", target: "http://127.0.0.1:4096", healthPath: "/api/info" },
+      ],
+      processes: [runtimeAgentProcess(agent)],
+      sourceWorkspaceID: row.id,
+      branch: undefined,
     };
   }
   if (row.isolatedKind === "staging" && row.isolatedOwnerID) {

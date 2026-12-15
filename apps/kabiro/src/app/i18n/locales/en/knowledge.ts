@@ -227,6 +227,7 @@ export const knowledgeEn = {
   learningTargetSkill: "Skill",
   learningTargetInput: "Project Input",
   learningTargetCi: "Project CI",
+  learningTargetGuardrail: "Guardrail",
   learningTargetInstructions: "Repository instructions",
   learningTargetKabiroDefect: "Kabiro defect",
   learningFieldBody: "Page content",
@@ -251,35 +252,54 @@ export const knowledgeEn = {
   // Learning dashboard
   learningWaitingStartsAt: "Starts at 6 selected cases or {{ clock }}.",
   learningWaitingPassed: "24h threshold passed ({{ clock }}); starts on the next background pass.",
+  learningRuntimeNotReady:
+    "Waiting for project runtime. Confirm this project's runtime setup before code learning and repository audits can run.",
   learningDashboardAria: "Kabiro monitoring",
   learningPendingProposalsCount: "Pending proposals · {{ count }}",
   learningActiveReview: "Active review",
   learningQueuedForReview: "Queued for review",
   learningPendingProposalsDesc:
-    "Review grounded suggestions before applying or sharing as a Ticket.",
+    "Review grounded proposals before applying exact edits or creating a Ticket.",
   learningWaitingCaseOne: "{{ count }} selected case is waiting for a review.",
   learningWaitingCaseOther: "{{ count }} selected cases are waiting for a review.",
   learningWaitingPaused: "Paused while learning is off.",
   learningWaitingDefault: "Starts at 6 selected cases or after 24 hours.",
-  learningReviewRunning: "A review of this work is running.",
+  learningReviewRunning: "A review of this work is running in an isolated sandbox.",
   learningWhyThisChange: "Why this change",
-  learningShareAsTicket: "Share as Ticket",
   learningCreateTicket: "Create Ticket",
+  learningBundleCreateTicket: "Bundle {{ count }} selected into 1 Ticket",
+  learningBundleClearSelection: "Clear selection",
+  learningSelectProposalAria: "Select proposal for ticket bundling: {{ title }}",
   learningDismissProposal: "Dismiss",
   learningPolicyTitle: "Learning policy",
-  learningPolicyDesc: "Control automatic background reviews and compared Skill updates.",
+  learningPolicyDesc:
+    "Control automatic OpenCode work reviews, periodic repository audits, and guardrail proposals.",
   learningPolicyCounts:
     "{{ observed }} observed · {{ selected }} selected · {{ reviewed }} reviewed",
   learningHowReviewsWork: "How reviews work",
   learningHistoryEvidenceCount: "History & evidence ({{ count }})",
   learningAutoReviewOn: "Automatic review on",
   learningPaused: "Learning paused",
-  learningParentPausedHint: "Project learning is paused. Your personal setting cannot override it.",
-  learningBatchCadenceHint: "Batched review after 6 selected cases or 24 hours.",
+  learningBatchCadenceHint:
+    "Batched work review after 6 selected cases or 24 hours; repository audit after 10 merged changes.",
   learningPauseAction: "Pause learning",
   learningResumeAction: "Resume learning",
+  learningRepoAuditTitle: "Repository audit",
+  learningRepoAuditDesc:
+    "Periodic clean-context audit of the default branch and recent review blockers to derive idiomatic repository guardrails.",
+  learningRepoAuditCadence:
+    "Runs automatically after 10 merged changes (at most once every 24 hours).",
+  learningRepoAuditStatus: "{{ count }} of 10 merged changes since last audit",
+  learningRepoAuditLast: "Last audit: {{ date }} · {{ commit }}",
+  learningRepoAuditNever: "No repository audit completed yet.",
+  learningRepoAuditNow: "Run repo audit now",
+  learningRepoAuditRunning: "A repository audit is running in an isolated sandbox.",
+  learningRepoAuditRequestedStatus:
+    "Repository audit requested {{ clock }}. It starts when compute capacity is free.",
+  learningRepoAuditRequestedNotice:
+    "Repository audit requested. It starts within a minute when compute capacity is free.",
+  learningRepoAuditLabel: "Repository audit",
   learningWorkQualityCost: "Work, quality & cost",
-  learningWorkSummaryPersonal: "Last 28 days of your private work.",
   learningWorkSummaryShared: "Last 28 days of settled work and review coverage.",
   learningRefreshObservations: "Refresh observations",
   learningSettledOperations: "Settled operations",
@@ -294,15 +314,11 @@ export const knowledgeEn = {
   learningFewCasesOne: "Only {{ count }} case reviewed so far — too few for a trend.",
   learningFewCasesOther: "Only {{ count }} cases reviewed so far — too few for a trend.",
   learningNoWork28Days: "No work settled in the last 28 days. Charts fill in as work settles.",
-  learningDetailScopeOwnHint:
-    "Costs and operation counts are yours; review coverage reflects shared work.",
-  learningMethodSubtitle: "Observations, batched work reviews, and compared Skill updates.",
+  learningMethodSubtitle: "Signal-driven OpenCode work reviews and repository guardrail audits.",
   learningMethodCadence:
-    "One batched review runs after 6 selected cases or 24 hours, sampling failed work with retained evidence and 1 in 5 completed operations. Opening this page never starts an AI call.",
-  learningMethodAuthorityPersonal:
-    "Analysis grants no write authority. Approvals and Verification stay in force. Automatic Skill updates only edit enabled Planning Skills in this personal context; newer human edits always win.",
+    "Work reviews run after 6 selected cases or 24 hours, always selecting failed work, candidate review blockers, human review feedback, and incidents plus a 5% healthy baseline. Repository audits run after 10 merged changes (min. 24h cooldown). Opening this page never starts an AI call.",
   learningMethodAuthorityProject:
-    "Analysis grants no write authority. Approvals and Verification stay in force. Automatic Skill updates only edit enabled Planning Skills in this Project; newer human edits always win.",
+    "Learning runs in a disposable, secret-free OpenCode sandbox with no push credentials. Every guardrail proposal requires a human to create a Ticket and approve Delivery.",
   learningProposalEvidence: "Proposal evidence",
   learningProposalEvidenceSubtitle: "Why this change, and how to check it",
   learningExpectedEffect: "Expected effect (unmeasured)",
@@ -313,10 +329,9 @@ export const knowledgeEn = {
   learningSourceEvidenceRefs: "{{ count }} evidence references",
   learningCaseLabel: "Case",
   learningEvidenceLabel: "Evidence",
-  learningPrivateTicketNotice:
-    "Creating a Ticket shares only the title, change, expected effect and validation. Private chats and source packets stay private.",
   learningReviewHistoryTitle: "Review history & evidence",
-  learningReviewHistorySubtitle: "Matched text comparisons and retained review evidence packets.",
+  learningReviewHistorySubtitle:
+    "Completed OpenCode work reviews, repository audits, and evidence.",
 
   // Learning edit preview
   learningReviewExactEdit: "Review exact edit",
@@ -332,11 +347,8 @@ export const knowledgeEn = {
     "Creates a new Wiki revision. Writing outside this exact passage stays unchanged.",
   learningEditEffectInput:
     "Changes only the saved task after current Input work settles. Sources, delegation, key and enabled state stay unchanged.",
-  learningShareExactEditCheckbox:
-    "Share this exact edit outside my private work. Do not share the private case packet.",
   learningApplyBlockedDefault: "The owning settings manager must apply this edit.",
   learningApplyExactEdit: "Apply exact edit",
-  learningShareExactEditTicket: "Share exact edit as Ticket",
   learningRequestSettingsEditTicket: "Request settings edit in Ticket",
 
   // Learning summary strip
@@ -362,25 +374,17 @@ export const knowledgeEn = {
   learningStateApplied: "Applied",
   learningAppliedMeta: "{{ scope }} {{ kind }} · {{ label }} · version {{ version }} · {{ date }}",
   learningAppliedHuman: "Applied by an explicit human decision.",
-  learningLaterUse:
-    "Later use: {{ sampled }} sampled · {{ reviewed }} reviewed · {{ problems }} with problems.",
-  learningInspectEditUses: "Inspect edit & sampled uses",
+  learningInspectEdit: "Inspect edit",
   learningUndoEdit: "Undo this edit",
   learningRevertKnowledgeWarning:
     "Check the previous text against current sources before restoring Knowledge. Do not restore a disproven fact.",
   learningAppliedEditTitle: "Applied edit",
-  learningAppliedEditSubtitle: "Accepted edit, revision, and later sampled uses",
+  learningAppliedEditSubtitle: "Accepted edit and saved revision",
   learningTargetLabel: "Target",
   learningRevisionLabel: "Revision",
   learningPreviousPassage: "Previous passage",
   learningAcceptedPassage: "Accepted passage",
-  learningLatestSampledUses: "Latest sampled uses",
-  learningLatestSampledUsesCount: "Latest sampled uses · {{ shown }} of {{ total }}",
-  learningCasesExactRevisionPrefix: "These cases record exact revision",
   learningNotReviewed: "Not reviewed",
-  learningNoVerdictYet: "No settled review verdict yet.",
-  learningReviewLabel: "Review",
-  learningExcerpt: "excerpt",
   learningCreatedTicketsAria: "Created improvement tickets",
   learningImprovementTickets: "Improvement Tickets",
   learningTicketCreatedApproval: "Ticket created · approval still required",
@@ -397,30 +401,26 @@ export const knowledgeEn = {
   learningShortened: "shortened",
 
   // Learning review now
-  learningReviewCallsPassed: "1 review call",
+  learningReviewCallsPassed: "1 isolated OpenCode run",
   learningReviewRequestedStatus:
     "Review requested {{ clock }}. It starts within a minute. A request expires after an hour.",
   learningReviewNow: "Review now",
   learningConfirmReviewNowAria: "Confirm review now",
   learningReviewNowConfirmOne:
-    "Review {{ count }} selected case now using the configured Planning model ({{ calls }})? Reads only retained evidence from this case.",
+    "Review {{ count }} selected case now using the configured Coding model ({{ calls }})?",
   learningReviewNowConfirmOther:
-    "Review {{ count }} selected cases now using the configured Planning model ({{ calls }})? Reads only retained evidence from these cases.",
+    "Review {{ count }} selected cases now using the configured Coding model ({{ calls }})?",
   learningStartPaidReview: "Run review",
 
   // Learning settings
-  learningScopeTabProject: "Shared Project work",
-  learningScopeTabPersonal: "My private work",
+  learningScopeTabProject: "Project learning",
   learningScopeTabSystem: "Kabiro overview",
   learningAuthoritySystemDetail: "Installation-wide 28-day summary.",
-  learningAuthorityPrivateLabel: "Private scope",
-  learningAuthorityPrivateDetail:
-    "Private learning from your work; nothing is shared without your decision.",
   learningAuthorityLoadingDetail: "Loading learning scope permissions…",
   learningAuthorityViewOnlyDetail:
-    "Project Manager access required to change shared learning settings.",
+    "Project Developer or Manager access is required to manage Project learning.",
   learningAuthorityManagingProject: "Managing Project",
-  learningAuthorityManagingDetail: "Changes apply to shared Project learning.",
+  learningAuthorityManagingDetail: "Changes apply to Project learning and repository audits.",
   learningLoadFailed:
     "Self-learning status could not be loaded. Check your connection and refresh.",
   learningCommandUnconfirmed: "The command is unconfirmed. Retry the same action or refresh.",

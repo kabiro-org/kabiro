@@ -40,14 +40,14 @@ import {
 } from "./substrate-workspaces";
 
 type Database = ReturnType<typeof createDatabase>;
-type IsolatedRuntimeKind = "staging" | "verification" | "publication" | null;
+type IsolatedRuntimeKind = "staging" | "verification" | "publication" | "learning" | null;
 type PersonalStartRecorder = (sql: DatabaseTransaction, workspaceID: string) => Promise<void>;
 
 export function selectRuntimeOwner<I, V, W>(
   owners: { isolated: I; verification: V; workspaces: W },
   isolatedKind: IsolatedRuntimeKind,
 ): I | V | W {
-  return isolatedKind === "staging" || isolatedKind === "publication"
+  return isolatedKind === "staging" || isolatedKind === "publication" || isolatedKind === "learning"
     ? owners.isolated
     : isolatedKind === "verification"
       ? owners.verification
@@ -262,6 +262,10 @@ export function createRuntimeController(
         "Publication",
       );
       return this.get(await project(projectID).isolated.publish(publicationID, userID));
+    },
+    async startLearning(projectID: string, reviewID: string, userID: string) {
+      await requireSetupReady(database.client, projectID);
+      return this.get(await project(projectID).isolated.learn(reviewID, userID));
     },
     async startStagingReplacement(promotionID: string, userID: string) {
       const projectID = requireProjectID(

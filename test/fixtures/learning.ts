@@ -8,8 +8,6 @@ export function sampleWorkCases(
     {
       id: "work:healthy",
       projectId,
-      ownerId: null,
-      developerOnly: false,
       activity: "research",
       outcome: "completed",
       settledAt: "2026-10-26T08:50:00.000Z",
@@ -38,8 +36,6 @@ export function sampleWorkCases(
     {
       id: "work:defect",
       projectId,
-      ownerId: null,
-      developerOnly: true,
       activity: "coding",
       outcome: "failed",
       settledAt: "2026-10-26T08:55:00.000Z",
@@ -92,19 +88,15 @@ export async function retainedEditProposal(
     userId: string;
     edit: LearningEdit;
     text: string;
-    private?: boolean;
-    developerOnly?: boolean;
     title?: string;
     activity?: string;
   },
 ) {
-  const reviewId = crypto.randomUUID(),
-    id = crypto.randomUUID();
+  const reviewId = crypto.randomUUID();
+  const id = crypto.randomUUID();
   const source: LearningCase = {
     id: `owned:case:${id}`,
     projectId: input.projectId,
-    ownerId: input.private ? input.userId : null,
-    developerOnly: input.developerOnly ?? false,
     activity: input.activity ?? "research",
     outcome: "completed",
     settledAt: new Date().toISOString(),
@@ -156,9 +148,9 @@ export async function retainedEditProposal(
     proposals: [content],
   };
   const snapshot = JSON.stringify([source]);
-  await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,
+  await database.client`INSERT INTO kabiro.learning_review(id,project_id,kind,commit_sha,reviewer_id,rubric,model_id,
     state,input,result,owner_token,owner_expires_at,completed_at)
-    VALUES(${reviewId},${input.projectId},${source.ownerId},${source.developerOnly},${input.userId},'work-review/v1','owned-model',
+    VALUES(${reviewId},${input.projectId},'work','0000000000000000000000000000000000000001',${input.userId},'work-review/v2','owned-model',
       'completed',${snapshot}::jsonb,
       ${JSON.stringify(result)}::jsonb,${crypto.randomUUID()},now(),now())`;
   await database.client`INSERT INTO kabiro.learning_proposal(id,review_id,ordinal,content)

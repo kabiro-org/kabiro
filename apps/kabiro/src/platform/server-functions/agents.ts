@@ -149,14 +149,12 @@ export const stopConversationTurn = createServerFn({ method: "POST", strict: { o
 
 // --- Learning ---
 
-const learningArgs = z.tuple([z.uuid().nullable(), z.boolean().default(false)]);
+const learningArgs = z.tuple([z.uuid().nullable()]);
 
 export const getLearning = createServerFn({ method: "POST" })
-  .validator((args: [projectId: string | null, personal?: boolean | undefined]) =>
-    learningArgs.parse(args),
-  )
-  .handler(({ data: [projectId, personal], context: { kabiro } }) =>
-    kabiro.learning.get(kabiro.actorID, projectId, personal),
+  .validator((args: [projectId: string | null]) => learningArgs.parse(args))
+  .handler(({ data: [projectId], context: { kabiro } }) =>
+    kabiro.learning.get(kabiro.actorID, projectId),
   );
 
 export const saveLearning = createServerFn({ method: "POST", strict: { output: false } })

@@ -247,6 +247,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningTargetSkill: "Skill",
   learningTargetInput: "Projekt-Input",
   learningTargetCi: "Projekt-CI",
+  learningTargetGuardrail: "Guardrail",
   learningTargetInstructions: "Repository-Anweisungen",
   learningTargetKabiroDefect: "Kabiro-Defekt",
   learningFieldBody: "Seiteninhalt",
@@ -272,36 +273,54 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningWaitingStartsAt: "Startet bei 6 ausgewählten Fällen oder um {{ clock }}.",
   learningWaitingPassed:
     "24-Stunden-Grenze erreicht ({{ clock }}); startet beim nächsten Hintergrundlauf.",
+  learningRuntimeNotReady:
+    "Wartet auf Projekt-Runtime. Bestätige das Runtime-Setup dieses Projekts, bevor Code-Lernen und Repository-Audits laufen können.",
   learningDashboardAria: "Kabiro-Monitoring",
   learningPendingProposalsCount: "Ausstehende Vorschläge · {{ count }}",
   learningActiveReview: "Aktive Prüfung",
   learningQueuedForReview: "Zur Prüfung vorgemerkt",
   learningPendingProposalsDesc:
-    "Prüfe belegte Vorschläge, bevor du sie übernimmst oder als Ticket teilst.",
+    "Prüfe belegte Vorschläge, bevor du exakte Änderungen übernimmst oder ein Ticket erstellst.",
   learningWaitingCaseOne: "{{ count }} ausgewählter Fall wartet auf eine Prüfung.",
   learningWaitingCaseOther: "{{ count }} ausgewählte Fälle warten auf eine Prüfung.",
   learningWaitingPaused: "Pausiert, solange Lernen deaktiviert ist.",
   learningWaitingDefault: "Startet bei 6 ausgewählten Fällen oder nach 24 Stunden.",
-  learningReviewRunning: "Eine Prüfung dieser Arbeit läuft gerade.",
+  learningReviewRunning: "Eine Prüfung dieser Arbeit läuft gerade in einer isolierten Sandbox.",
   learningWhyThisChange: "Warum diese Änderung",
-  learningShareAsTicket: "Als Ticket teilen",
   learningCreateTicket: "Ticket erstellen",
+  learningBundleCreateTicket: "{{ count }} ausgewählte in 1 Ticket bündeln",
+  learningBundleClearSelection: "Auswahl aufheben",
+  learningSelectProposalAria: "Vorschlag für Ticket-Bündelung auswählen: {{ title }}",
   learningDismissProposal: "Verwerfen",
   learningPolicyTitle: "Lernrichtlinie",
-  learningPolicyDesc: "Steuere automatische Hintergrundprüfungen und verglichene Skill-Updates.",
+  learningPolicyDesc:
+    "Steuere automatische OpenCode-Prüfungen, periodische Repository-Audits und Guardrail-Vorschläge.",
   learningPolicyCounts:
     "{{ observed }} beobachtet · {{ selected }} ausgewählt · {{ reviewed }} geprüft",
   learningHowReviewsWork: "So funktionieren Prüfungen",
   learningHistoryEvidenceCount: "Verlauf & Belege ({{ count }})",
   learningAutoReviewOn: "Automatische Prüfung aktiv",
   learningPaused: "Lernen pausiert",
-  learningParentPausedHint:
-    "Das Projekt-Lernen ist pausiert. Deine persönliche Einstellung kann das nicht überschreiben.",
-  learningBatchCadenceHint: "Gebündelte Prüfung nach 6 ausgewählten Fällen oder 24 Stunden.",
+  learningBatchCadenceHint:
+    "Gebündelte Prüfung nach 6 ausgewählten Fällen oder 24 Stunden; Repository-Audit nach 10 gemergten Änderungen.",
   learningPauseAction: "Lernen pausieren",
   learningResumeAction: "Lernen fortsetzen",
+  learningRepoAuditTitle: "Repository-Audit",
+  learningRepoAuditDesc:
+    "Periodischer Clean-Context-Audit des Standard-Branches und aktueller Review-Blocker zur Ableitung idiomatischer Repository-Guardrails.",
+  learningRepoAuditCadence:
+    "Läuft automatisch nach 10 gemergten Änderungen (höchstens alle 24 Stunden).",
+  learningRepoAuditStatus: "{{ count }} von 10 gemergten Änderungen seit dem letzten Audit",
+  learningRepoAuditLast: "Letzter Audit: {{ date }} · {{ commit }}",
+  learningRepoAuditNever: "Noch kein Repository-Audit abgeschlossen.",
+  learningRepoAuditNow: "Repo-Audit jetzt starten",
+  learningRepoAuditRunning: "Ein Repository-Audit läuft gerade in einer isolierten Sandbox.",
+  learningRepoAuditRequestedStatus:
+    "Repository-Audit angefordert am {{ clock }}. Startet, sobald Rechenkapazität frei ist.",
+  learningRepoAuditRequestedNotice:
+    "Repository-Audit angefordert. Startet innerhalb einer Minute, sobald Rechenkapazität frei ist.",
+  learningRepoAuditLabel: "Repository-Audit",
   learningWorkQualityCost: "Arbeit, Qualität & Kosten",
-  learningWorkSummaryPersonal: "Letzte 28 Tage deiner privaten Arbeit.",
   learningWorkSummaryShared: "Letzte 28 Tage abgeschlossener Arbeit und Prüfabdeckung.",
   learningRefreshObservations: "Beobachtungen aktualisieren",
   learningSettledOperations: "Abgeschlossene Vorgänge",
@@ -317,16 +336,11 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningFewCasesOther: "Bisher nur {{ count }} Fälle geprüft — zu wenige für einen Trend.",
   learningNoWork28Days:
     "Keine abgeschlossene Arbeit in den letzten 28 Tagen. Diagramme füllen sich, sobald Arbeit abgeschlossen wird.",
-  learningDetailScopeOwnHint:
-    "Kosten und Vorgangszahlen sind deine eigenen; die Prüfabdeckung spiegelt die gemeinsame Arbeit wider.",
-  learningMethodSubtitle:
-    "Beobachtungen, gebündelte Arbeitsprüfungen und verglichene Skill-Updates.",
+  learningMethodSubtitle: "Signal-getriebene OpenCode-Prüfungen und Repository-Guardrail-Audits.",
   learningMethodCadence:
-    "Eine gebündelte Prüfung läuft nach 6 ausgewählten Fällen oder 24 Stunden und berücksichtigt fehlgeschlagene Arbeit mit gespeicherten Belegen sowie 1 von 5 abgeschlossenen Vorgängen. Das Öffnen dieser Seite startet niemals einen KI-Aufruf.",
-  learningMethodAuthorityPersonal:
-    "Die Analyse verleiht keine Schreibrechte. Freigaben und Verifikation bleiben bestehen. Automatische Skill-Updates ändern nur aktive Planungs-Skills in diesem persönlichen Kontext; neuere manuelle Bearbeitungen haben immer Vorrang.",
+    "Arbeitsprüfungen laufen nach 6 ausgewählten Fällen oder 24 Stunden und berücksichtigen immer fehlgeschlagene Arbeit, Review-Blocker, menschliches Review-Feedback und Incidents sowie 5 % gesunde Vergleichsfälle. Repository-Audits laufen nach 10 gemergten Änderungen (mind. 24h Abstand). Das Öffnen dieser Seite startet niemals einen KI-Aufruf.",
   learningMethodAuthorityProject:
-    "Die Analyse verleiht keine Schreibrechte. Freigaben und Verifikation bleiben bestehen. Automatische Skill-Updates ändern nur aktive Planungs-Skills in diesem Projekt; neuere manuelle Bearbeitungen haben immer Vorrang.",
+    "Lernen läuft in einer flüchtigen, geheimnisfreien OpenCode-Sandbox ohne Push-Zugangsdaten. Jeder Guardrail-Vorschlag erfordert eine menschliche Ticket-Erstellung und Delivery-Freigabe.",
   learningProposalEvidence: "Vorschlagsbelege",
   learningProposalEvidenceSubtitle: "Warum diese Änderung und wie du sie prüfst",
   learningExpectedEffect: "Erwarteter Effekt (ungemessen)",
@@ -337,10 +351,9 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningSourceEvidenceRefs: "{{ count }} Belegverweise",
   learningCaseLabel: "Fall",
   learningEvidenceLabel: "Beleg",
-  learningPrivateTicketNotice:
-    "Beim Erstellen eines Tickets werden nur Titel, Änderung, erwarteter Effekt und Validierung geteilt. Private Chats und Quellpakete bleiben privat.",
   learningReviewHistoryTitle: "Prüfverlauf & Belege",
-  learningReviewHistorySubtitle: "Verglichene Text-Replays und gespeicherte Prüfbeleg-Pakete.",
+  learningReviewHistorySubtitle:
+    "Abgeschlossene OpenCode-Arbeitsprüfungen, Repository-Audits und Belege.",
 
   // Learning edit preview
   learningReviewExactEdit: "Exakte Änderung prüfen",
@@ -356,12 +369,9 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
     "Erstellt eine neue Wiki-Revision. Inhalte außerhalb dieses exakten Abschnitts bleiben unverändert.",
   learningEditEffectInput:
     "Ändert nur die gespeicherte Aufgabe, nachdem die laufende Input-Arbeit abgeschlossen ist. Quellen, Delegation, Schlüssel und Aktivierungsstatus bleiben unverändert.",
-  learningShareExactEditCheckbox:
-    "Diese exakte Änderung außerhalb meiner privaten Arbeit teilen. Das private Fallpaket nicht teilen.",
   learningApplyBlockedDefault:
     "Die für diese Einstellungen verantwortliche Person muss diese Änderung übernehmen.",
   learningApplyExactEdit: "Exakte Änderung übernehmen",
-  learningShareExactEditTicket: "Exakte Änderung als Ticket teilen",
   learningRequestSettingsEditTicket: "Einstellungsänderung als Ticket anfragen",
 
   // Learning summary strip
@@ -387,25 +397,17 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningStateApplied: "Übernommen",
   learningAppliedMeta: "{{ scope }} {{ kind }} · {{ label }} · Version {{ version }} · {{ date }}",
   learningAppliedHuman: "Durch ausdrückliche menschliche Entscheidung übernommen.",
-  learningLaterUse:
-    "Spätere Nutzung: {{ sampled }} erfasst · {{ reviewed }} geprüft · {{ problems }} mit Problemen.",
-  learningInspectEditUses: "Änderung & Stichproben prüfen",
+  learningInspectEdit: "Änderung prüfen",
   learningUndoEdit: "Änderung rückgängig machen",
   learningRevertKnowledgeWarning:
     "Prüfe den vorherigen Text gegen aktuelle Quellen, bevor du Wiki-Inhalte wiederherstellst. Stelle keine widerlegten Fakten wieder her.",
   learningAppliedEditTitle: "Übernommene Änderung",
-  learningAppliedEditSubtitle: "Akzeptierte Änderung, Revision und spätere Stichproben",
+  learningAppliedEditSubtitle: "Akzeptierte Änderung und gespeicherte Revision",
   learningTargetLabel: "Ziel",
   learningRevisionLabel: "Revision",
   learningPreviousPassage: "Vorheriger Abschnitt",
   learningAcceptedPassage: "Akzeptierter Abschnitt",
-  learningLatestSampledUses: "Neueste Stichproben",
-  learningLatestSampledUsesCount: "Neueste Stichproben · {{ shown }} von {{ total }}",
-  learningCasesExactRevisionPrefix: "Diese Fälle protokollieren exakt Revision",
   learningNotReviewed: "Nicht geprüft",
-  learningNoVerdictYet: "Noch kein abgeschlossenes Prüfergebnis.",
-  learningReviewLabel: "Prüfung",
-  learningExcerpt: "Auszug",
   learningCreatedTicketsAria: "Erstellte Verbesserungs-Tickets",
   learningImprovementTickets: "Verbesserungs-Tickets",
   learningTicketCreatedApproval: "Ticket erstellt · Freigabe weiterhin erforderlich",
@@ -423,30 +425,26 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningShortened: "gekürzt",
 
   // Learning review now
-  learningReviewCallsPassed: "1 Prüfaufruf",
+  learningReviewCallsPassed: "1 isolierter OpenCode-Lauf",
   learningReviewRequestedStatus:
     "Prüfung angefordert am {{ clock }}. Sie startet innerhalb einer Minute. Eine Anfrage verfällt nach einer Stunde.",
   learningReviewNow: "Jetzt prüfen",
   learningConfirmReviewNowAria: "Sofortige Prüfung bestätigen",
   learningReviewNowConfirmOne:
-    "{{ count }} ausgewählten Fall jetzt mit dem konfigurierten Planungsmodell prüfen ({{ calls }})? Liest nur gespeicherte Belege dieses Falls.",
+    "{{ count }} ausgewählten Fall jetzt mit dem konfigurierten Coding-Modell prüfen ({{ calls }})?",
   learningReviewNowConfirmOther:
-    "{{ count }} ausgewählte Fälle jetzt mit dem konfigurierten Planungsmodell prüfen ({{ calls }})? Liest nur gespeicherte Belege dieser Fälle.",
+    "{{ count }} ausgewählte Fälle jetzt mit dem konfigurierten Coding-Modell prüfen ({{ calls }})?",
   learningStartPaidReview: "Prüfung starten",
 
   // Learning settings
-  learningScopeTabProject: "Gemeinsame Projektarbeit",
-  learningScopeTabPersonal: "Meine private Arbeit",
+  learningScopeTabProject: "Projekt-Lernen",
   learningScopeTabSystem: "Kabiro-Übersicht",
   learningAuthoritySystemDetail: "Installationsweite 28-Tage-Übersicht.",
-  learningAuthorityPrivateLabel: "Privater Bereich",
-  learningAuthorityPrivateDetail:
-    "Privates Lernen aus deiner Arbeit; nichts wird ohne deine Entscheidung geteilt.",
   learningAuthorityLoadingDetail: "Berechtigungen für den Lernbereich werden geladen…",
   learningAuthorityViewOnlyDetail:
-    "Zum Ändern gemeinsamer Lerneinstellungen ist Projektmanager-Zugriff erforderlich.",
+    "Zum Verwalten des Projekt-Lernens ist Entwickler- oder Projektmanager-Zugriff erforderlich.",
   learningAuthorityManagingProject: "Projekt verwalten",
-  learningAuthorityManagingDetail: "Änderungen gelten für das gemeinsame Projekt-Lernen.",
+  learningAuthorityManagingDetail: "Änderungen gelten für Projekt-Lernen und Repository-Audits.",
   learningLoadFailed:
     "Der Status des Selbstlernens konnte nicht geladen werden. Prüfe deine Verbindung und aktualisiere die Ansicht.",
   learningCommandUnconfirmed:

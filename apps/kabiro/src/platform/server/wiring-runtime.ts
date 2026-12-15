@@ -12,6 +12,10 @@ import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint"
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
 import { createOpenCodeClient } from "../../agents/agent/opencode-adapter";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
+import {
+  createLearningMcpEndpoint,
+  createOpenCodeLearningRunner,
+} from "../../agents/learning/runner";
 import { createLearningService } from "../../agents/learning/service";
 import { createLearningWorker } from "../../agents/learning/worker";
 import { createModelConnections, createModelService } from "../../agents/models/connections";
@@ -162,7 +166,6 @@ export async function wirePlatform({
 
   const usageService = createUsageService(database);
   const learningService = createLearningService(database, accessController);
-  const learningWorker = createLearningWorker(database, { signingKey: runtimeSecret });
 
   async function requireSession(request: Request) {
     return kabiroAuth.session(request);
@@ -184,7 +187,6 @@ export async function wirePlatform({
     mcpOAuthCallback,
     usageService,
     learningService,
-    learningWorker,
   };
 }
 
@@ -382,6 +384,21 @@ export async function wireRuntime({
     access: accessController,
   });
   runtimeControllerRef = runtimeController;
+
+  const learningMcpEndpoint = createLearningMcpEndpoint(runtimeSecret);
+  const learningWorker = createLearningWorker(database, {
+    signingKey: runtimeSecret,
+    forge: forgeClient,
+    runLearning: createOpenCodeLearningRunner({
+      database,
+      runtime: runtimeController,
+      hub: runtimeHub,
+      mcp: learningMcpEndpoint,
+      usage: recordedOpenCodeUsage,
+      signingKey: runtimeSecret,
+      connectorURL: nativeSetup.connectorURL,
+    }),
+  });
 
   const workspaceCommands = createWorkspaceCommands(database, runtimeHub, runtimeController);
   const workspaceFiles = createWorkspaceContainerFiles(database, runtimeHub, runtimeController);
@@ -593,6 +610,8 @@ export async function wireRuntime({
     runtimeAccess,
     workspaceSources,
     runtimeController,
+    learningMcpEndpoint,
+    learningWorker,
     workspaceCommands,
     workspaceFiles,
     personalCoding,

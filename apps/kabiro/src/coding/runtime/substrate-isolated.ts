@@ -1,8 +1,8 @@
-import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { project, runtimeAttempt } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime";
+import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
@@ -20,7 +20,9 @@ import {
 import {
   type FrozenProjectTemplate,
   type ProjectConfigurationReader,
+  projectAtespaceName,
   renderOwnedProjectTemplate,
+  resolveProjectBaseTag,
   type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
@@ -50,6 +52,7 @@ type IsolatedIntent = {
   systemContract?: SystemContract | null;
   templateName?: string;
   templateSHA256: string;
+  sourceTag?: { atespace: string; name: string } | undefined;
 };
 
 async function buildIsolatedPlan(opts: {
@@ -61,13 +64,15 @@ async function buildIsolatedPlan(opts: {
   purpose: SubstrateIsolatedOwner;
   userID: string;
   scope: IsolatedScope;
+  editor: SubstrateCall;
   priorIntent?: IsolatedIntent | undefined;
   readContract: (repository: string, revision: string) => Promise<SystemContract>;
   readConfiguration?: ProjectConfigurationReader | undefined;
 }) {
-  const { sql, secret, selected, attemptID, purpose, userID, scope, priorIntent } = opts;
+  const { sql, secret, selected, attemptID, purpose, userID, scope, editor, priorIntent } = opts;
   const isStaging = purpose.isolatedKind === "staging";
-  if (!isStaging) {
+  const isLearning = purpose.isolatedKind === "learning";
+  if (purpose.isolatedKind === "publication") {
     new URL(substrateRepositoryCloneURL(scope.repository, selected));
     if (!scope.runnerUUID || !scope.runnerToken || !scope.jobHandle || !scope.version)
       throw new Error("Native publication requires its bound runner and version");
@@ -88,9 +93,14 @@ async function buildIsolatedPlan(opts: {
   ]);
   const environment = priorIntent?.environment ?? {
     environment: isStaging ? ("main-preview" as const) : ("development" as const),
-    version: rendered.envRow?.version ?? 0,
-    secretKey: rendered.envRow?.secretKey ?? null,
+    version: isStaging ? (rendered.envRow?.version ?? 0) : 0,
+    secretKey: isStaging ? (rendered.envRow?.secretKey ?? null) : null,
   };
+  const atespace = selected.atespace ?? projectAtespaceName(selected.projectID);
+  const sourceTag = isLearning
+    ? (priorIntent?.sourceTag ??
+      (await resolveProjectBaseTag(editor, atespace, rendered.template.metadata.name, 0)))
+    : undefined;
   const assignment = contract ? buildDeclaredAppAssignment(contract, selected, attemptID) : null;
   const declaration: StagingDeclaration | null = assignment
     ? {
@@ -123,6 +133,7 @@ async function buildIsolatedPlan(opts: {
       systemContract: contract ?? null,
       templateName: rendered.template.metadata.name,
       templateSHA256: rendered.templateSHA256,
+      ...(sourceTag ? { sourceTag } : {}),
     },
   };
 }
@@ -139,12 +150,13 @@ export function createSubstrateIsolated(
   readConfiguration?: ProjectConfigurationReader,
   preemptIdle?: IdlePreemptHandler,
 ) {
+  const isolatedKinds = ["staging", "publication", "learning"] as const;
   const saved = (attemptID: string, sql = database.client) =>
     runtime.loadByWhere(
       and(
         eq(runtimeAttempt.id, attemptID),
         eq(runtimeAttempt.projectId, runtime.config.projectID),
-        inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
+        inArray(runtimeAttempt.isolatedKind, [...isolatedKinds]),
       ),
       sql,
     );
@@ -162,26 +174,38 @@ export function createSubstrateIsolated(
     attemptWhere: and(
       isNull(runtimeAttempt.workspaceId),
       isNull(runtimeAttempt.changeId),
-      inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
+      inArray(runtimeAttempt.isolatedKind, [...isolatedKinds]),
     ),
     recoverWhere: and(
-      inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
       isNotNull(runtimeAttempt.atespace),
-      inArray(runtimeAttempt.state, ["starting", "ready"]),
+      isNull(runtimeAttempt.deletedAt),
+      or(
+        and(
+          inArray(runtimeAttempt.isolatedKind, [...isolatedKinds]),
+          inArray(runtimeAttempt.state, ["starting", "ready"]),
+        ),
+        and(eq(runtimeAttempt.isolatedKind, "learning"), eq(runtimeAttempt.state, "failed")),
+      ),
     ),
     recoverLabel: "Isolated runtime recovery skipped an attempt",
     bindExtra: (row) => ({
       isolatedID: row.ownerId,
-      isolatedKind: row.kind as "staging" | "publication",
+      isolatedKind: row.kind as "staging" | "publication" | "learning",
       promotionID: row.intent.promotionID,
       environment: row.intent.environment,
+      ...(row.intent.sourceTag ? { sourceTag: row.intent.sourceTag } : {}),
       ...(row.intent.declaration
         ? { declaredApps: row.intent.declaration.channels.map((c) => c.name) }
         : {}),
     }),
     recoverRow: async (row, exec) => {
+      const bound = await saved(row.id);
+      if (bound.kind === "learning") {
+        await exec?.stop();
+        return;
+      }
       if (row.state === "starting" && row.actorUid === null)
-        await exec?.start((await saved(row.id)).intent.createdBy);
+        await exec?.start(bound.intent.createdBy);
       else await exec?.recover();
     },
   });
@@ -262,6 +286,7 @@ export function createSubstrateIsolated(
           ...args,
           purpose,
           userID,
+          editor,
           readContract,
           readConfiguration,
         }),
@@ -301,6 +326,26 @@ export function createSubstrateIsolated(
           database.client,
         ),
       );
+    },
+    learn(reviewID: string, userID: string) {
+      return withRuntimeSingleflight(`native-isolated:learning:${reviewID}`, async () => {
+        try {
+          return await startIsolated(
+            { isolatedID: reviewID, isolatedKind: "learning", promotionID: null },
+            userID,
+            database.client,
+          );
+        } catch (cause) {
+          const boundAttemptID = runtimeIdentity(reviewID, 1).attemptID;
+          await runtime
+            .forAttempt(boundAttemptID)
+            .then((exec) => exec?.stop())
+            .catch(() => {
+              /* Best-effort cleanup of partially created ephemeral learning actor. */
+            });
+          throw cause;
+        }
+      });
     },
   };
 }

@@ -1,6 +1,12 @@
 import { and, desc, eq, sql as expression, gt, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
+import {
+  agentTurn,
+  change,
+  learningReview,
+  runtimeAttempt,
+  workspaceCodingSession,
+} from "#db/schema";
 import { type ModelConnectionReference, modelConnectionReference } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { json, maximumHTTPRequestBytes } from "../../platform/server/http";
@@ -154,10 +160,18 @@ async function authorizeRelayRuntime(
       generation: runtimeAttempt.generation,
       changeId: runtimeAttempt.changeId,
       workspaceId: runtimeAttempt.workspaceId,
+      isolatedKind: runtimeAttempt.isolatedKind,
+      isolatedOwnerId: runtimeAttempt.isolatedOwnerId,
     })
     .from(runtimeAttempt)
     .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")));
-  if (!runtime || (runtime.changeId === null && runtime.workspaceId === null)) return null;
+  if (
+    !runtime ||
+    (runtime.changeId === null &&
+      runtime.workspaceId === null &&
+      runtime.isolatedKind !== "learning")
+  )
+    return null;
   const token = runtimeModelToken(secret, attemptID, Number(runtime.generation));
   const authorized =
     timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) ||
@@ -193,7 +207,11 @@ async function fetchPersonalUpstream(params: {
     retry++
   ) {
     const errText = await response.text().catch(() => "");
-    if (errText.includes("reasoning_effort") && errText.includes("'none'")) {
+    if (
+      params.suffix === "chat/completions" &&
+      errText.includes("reasoning_effort") &&
+      errText.includes("'none'")
+    ) {
       params.parsedBodyForRetry["reasoning_effort"] = params.codingReasoning || "medium";
       delete params.parsedBodyForRetry["temperature"];
       delete params.parsedBodyForRetry["top_p"];
@@ -318,6 +336,18 @@ async function loadActiveBuildTurn(
   return active;
 }
 
+function validateProviderTransport(provider: string, suffix: string): Response | null {
+  const googleModel = googleRelayModel(suffix);
+  if (
+    (provider === "anthropic" && suffix !== "messages") ||
+    (provider !== "anthropic" && suffix === "messages") ||
+    (provider === "google" && !googleModel) ||
+    (provider !== "google" && Boolean(googleModel))
+  )
+    return json({ error: "Model transport does not match the admitted provider" }, 403);
+  return null;
+}
+
 function validateBuildTransport(
   active: ActiveBuildTurn,
   payload: Awaited<ReturnType<typeof readModelRequest>>,
@@ -332,14 +362,7 @@ function validateBuildTransport(
     if (suffix !== "responses" || !payload.reasoningValid)
       return json({ error: "Coding reasoning does not match the admitted Build" }, 403);
   }
-  if (
-    (provider === "anthropic" && suffix !== "messages") ||
-    (provider !== "anthropic" && suffix === "messages") ||
-    (provider === "google" && !googleModel) ||
-    (provider !== "google" && Boolean(googleModel))
-  )
-    return json({ error: "Model transport does not match the admitted provider" }, 403);
-  return null;
+  return validateProviderTransport(provider, suffix);
 }
 
 async function relayBuildTurn(params: {
@@ -385,6 +408,65 @@ async function relayBuildTurn(params: {
   return forwardUpstreamResponse(response);
 }
 
+async function relayLearningReview(params: {
+  database: RelayDatabase;
+  connections: RelayConnections;
+  fallbackConnection: RelayFallbackConnection;
+  request: Request;
+  reviewID: string;
+  suffix: string;
+}): Promise<Response> {
+  const [review] = await params.database.db
+    .select({
+      modelId: learningReview.modelId,
+      modelConnection: learningReview.modelConnection,
+    })
+    .from(learningReview)
+    .where(
+      and(
+        eq(learningReview.id, params.reviewID),
+        eq(learningReview.state, "running"),
+        gt(learningReview.ownerExpiresAt, expression`clock_timestamp()`),
+      ),
+    );
+  if (!review) return json({ error: "No active Learning authority for model inference" }, 403);
+  const [parsed, resolvedOutcome] = await Promise.all([
+    parseRelayPayload(params.request, null),
+    resolveRelayConnection(
+      params.connections,
+      params.fallbackConnection,
+      review.modelConnection as ModelConnectionReference | null,
+    ).then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    ),
+  ]);
+  if (!parsed.ok) return parsed.response;
+  if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
+  const payload = parsed.payload;
+  const resolved = resolvedOutcome.value;
+  if (!resolved.baseURL || !resolved.apiKey)
+    return json({ error: "Kabiro model relay is not configured" }, 503);
+  const googleModel = googleRelayModel(params.suffix);
+  const requestedModel = googleModel ?? payload.model;
+  if (requestedModel !== review.modelId)
+    return json({ error: "Model does not match the admitted Learning review" }, 403);
+  const transportRejection = validateProviderTransport(resolved.provider, params.suffix);
+  if (transportRejection) return transportRejection;
+  const parsedBodyForRetry = !googleModel && payload.parsed ? { ...payload.parsed } : undefined;
+  return fetchPersonalUpstream({
+    baseURL: resolved.baseURL,
+    request: params.request,
+    provider: resolved.provider,
+    apiKey: resolved.apiKey,
+    body: payload.body,
+    parsedBodyForRetry,
+    codingReasoning: null,
+    suffix: params.suffix,
+    modelLabel: review.modelId,
+  });
+}
+
 export function createModelRelay(
   database: ReturnType<typeof createDatabase>,
   secret: string,
@@ -398,6 +480,8 @@ export function createModelRelay(
   const connections =
     connectionsOverride ?? createDefaultModelConnections(database, { signingKey: secret });
   return async (request: Request, attemptID: string, suffix: string) => {
+    if (request.headers.has("origin"))
+      return json({ error: "Browser-origin model relay requests are not permitted" }, 403);
     if (
       request.method !== "POST" ||
       (!["chat/completions", "responses", "messages"].includes(suffix) &&
@@ -406,6 +490,17 @@ export function createModelRelay(
       return new Response("Not found", { status: 404 });
     const runtime = await authorizeRelayRuntime(database, secret, request, attemptID);
     if (!runtime) return new Response("Unauthorized", { status: 401 });
+
+    if (runtime.isolatedKind === "learning" && runtime.isolatedOwnerId !== null) {
+      return relayLearningReview({
+        database,
+        connections,
+        fallbackConnection: connection,
+        request,
+        reviewID: runtime.isolatedOwnerId,
+        suffix,
+      });
+    }
 
     if (runtime.changeId === null && runtime.workspaceId !== null) {
       return relayPersonalWorkspace({
