@@ -55,9 +55,18 @@ export function createMonitoringSettingsState(props: {
     fallbackError: "Sources could not load.",
     staleCacheKey: (id) => `mcp:library:${id}`,
   });
-  const [screen, setScreen] = createSignal<MonitoringScreen>({ kind: "list" });
+  const [screen, setScreen] = createSignal<MonitoringScreen>((prev) => {
+    const projectId = props.project?.id;
+    const active = props.active;
+    if (!prev) return { kind: "list" };
+    return prev.kind === "edit" ||
+      (prev.kind === "secret" && prev.projectId === projectId && active)
+      ? prev
+      : { kind: "list" };
+  });
   const action = createSettingsAction({
     fallbackError: "The Input command could not be confirmed.",
+    scope: () => `${props.project?.id ?? ""}:${props.active}`,
   });
   let handledSource: string | undefined;
 
@@ -90,18 +99,6 @@ export function createMonitoringSettingsState(props: {
     Boolean(draft()?.input.name.trim()) &&
     Boolean(draft()?.input.instructions.trim()) &&
     selectedIds().every((id) => available().some((s) => s.id === id));
-
-  createChangeEffect(
-    () => [props.project?.id, props.active] as const,
-    ([projectId, active]) => {
-      setScreen((cur) =>
-        cur.kind === "edit" || (cur.kind === "secret" && cur.projectId === projectId && active)
-          ? cur
-          : { kind: "list" },
-      );
-      if (!untrack(action.busy)) action.reset();
-    },
-  );
 
   createChangeEffect(
     () => {

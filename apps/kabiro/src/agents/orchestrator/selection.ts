@@ -1,7 +1,6 @@
-import { type Accessor, createSignal } from "solid-js";
+import { type Accessor, createSignal, untrack } from "solid-js";
 import { z } from "zod";
 import type { NonTicketConversationSpace } from "#domain/conversation";
-import { createChangeEffect } from "../../shared/change-effect";
 
 export function createConversationSelection(
   userID: string,
@@ -15,7 +14,7 @@ export function createConversationSelection(
     const currentSpace = space?.() ?? "project";
     return `${projectID() ?? "none"}:${currentSpace === "project" ? "none" : `space:${currentSpace}`}`;
   };
-  const [selections, setSelections] = createSignal<Record<string, string>>(
+  const [selections, setSelectionsRaw] = createSignal<Record<string, string>>(
     (() => {
       try {
         return z
@@ -26,6 +25,18 @@ export function createConversationSelection(
       }
     })(),
   );
+  const setSelections = (
+    next: Record<string, string> | ((previous: Record<string, string>) => Record<string, string>),
+  ) => {
+    const updated = typeof next === "function" ? next(untrack(selections)) : next;
+    setSelectionsRaw(updated);
+    try {
+      sessionStorage.setItem(`chat-contexts:${userID}`, JSON.stringify(updated));
+    } catch {
+      /* Selection remains usable in this browser tab. */
+    }
+    return updated;
+  };
   const selected = () => selections()[scope()];
   const key = () => `assistant:${scope()}:${selected() ?? "original"}`;
   const [readyKey, setReadyKeySignal] = createSignal<string>();
@@ -41,17 +52,6 @@ export function createConversationSelection(
     });
   }
   const isReady = (targetKey = key()) => readyKeys().has(targetKey);
-  createChangeEffect(
-    selections,
-    (value) => {
-      try {
-        sessionStorage.setItem(`chat-contexts:${userID}`, JSON.stringify(value));
-      } catch {
-        /* Selection remains usable in this browser tab. */
-      }
-    },
-    { defer: true },
-  );
   return {
     scope,
     selected,

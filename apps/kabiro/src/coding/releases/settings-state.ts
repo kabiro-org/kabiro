@@ -1,7 +1,7 @@
-import { createSignal, onCleanup, untrack } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project";
 import { formatDate, type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import {
   createReleaseAccess,
   endProjectPublication,
@@ -58,20 +58,32 @@ export function focusDecision(trigger: HTMLElement) {
 }
 
 export function createReleaseSettingsState(props: { projectID: string; active: boolean }) {
-  const [version, setVersion] = createSignal("");
-  const [notes, setNotes] = createSignal("");
-  const [name, setName] = createSignal("");
-  const [scope, setScope] = createSignal<"git" | "packages">("git");
-  const [dialog, setDialog] = createSignal<ReleaseDialog>({ kind: "none" });
-  const action = createSettingsAction({ fallbackError: UNCONFIRMED });
-
-  let generation = 0;
-  let shownProject = "";
-  let accessCommand: { commandID: string; name: string; scope: "git" | "packages" } | undefined;
-
-  onCleanup(() => {
-    generation++;
+  const [version, setVersion] = createSignal(() => {
+    props.projectID;
+    return "";
   });
+  const [notes, setNotes] = createSignal(() => {
+    props.projectID;
+    return "";
+  });
+  const [name, setName] = createSignal(() => {
+    props.projectID;
+    return "";
+  });
+  const [scope, setScope] = createSignal<"git" | "packages">("git");
+  const [dialog, setDialog] = createSignal<ReleaseDialog>((): ReleaseDialog => {
+    props.projectID;
+    props.active;
+    return { kind: "none" };
+  });
+  const action = createSettingsAction({
+    fallbackError: UNCONFIRMED,
+    scope: () => props.projectID,
+  });
+
+  let accessCommand:
+    | { projectID: string; commandID: string; name: string; scope: "git" | "packages" }
+    | undefined;
 
   const releases = createLiveQuery<ReleaseSettingsView>({
     scope: () => (props.active && props.projectID ? props.projectID : undefined),
@@ -84,8 +96,10 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
   });
 
   const runAction = (execute: (current: () => boolean) => Promise<string | undefined>) => {
-    const epoch = generation;
-    const isCurrent = () => !action.disposed() && epoch === generation;
+    const startProject = props.projectID;
+    const startActive = props.active;
+    const isCurrent = () =>
+      !action.disposed() && props.projectID === startProject && props.active === startActive;
     void action.run(
       async () => {
         try {
@@ -99,22 +113,6 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       { isCurrent, notice: (msg) => msg },
     );
   };
-
-  createChangeEffect(
-    () => [props.projectID, props.active] as const,
-    ([projectID]) => {
-      generation++;
-      setDialog({ kind: "none" });
-      accessCommand = undefined;
-      if (shownProject !== projectID) {
-        shownProject = projectID;
-        setVersion("");
-        setNotes("");
-        setName("");
-        action.reset();
-      }
-    },
-  );
 
   const view = releases.data;
   const activePublication = () =>
@@ -198,9 +196,21 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     submitAccess: () =>
       runAction(async (cur) => {
         setDialog({ kind: "none" });
-        if (accessCommand?.name !== name() || accessCommand?.scope !== scope())
-          accessCommand = { commandID: crypto.randomUUID(), name: name(), scope: scope() };
-        const result = await createReleaseAccess({ data: [props.projectID, accessCommand] });
+        if (
+          accessCommand?.projectID !== props.projectID ||
+          accessCommand.name !== name() ||
+          accessCommand.scope !== scope()
+        )
+          accessCommand = {
+            projectID: props.projectID,
+            commandID: crypto.randomUUID(),
+            name: name(),
+            scope: scope(),
+          };
+        const { commandID, name: grantName, scope: grantScope } = accessCommand;
+        const result = await createReleaseAccess({
+          data: [props.projectID, { commandID, name: grantName, scope: grantScope }],
+        });
         if (!cur()) return undefined;
         accessCommand = undefined;
         showCredential(result);

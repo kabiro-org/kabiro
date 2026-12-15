@@ -8,7 +8,7 @@ import {
   Show,
 } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -150,20 +150,15 @@ export function AccessSettings(props: {
   const [pendingManagement, setPendingManagement] = createOptimistic<Record<string, boolean>>({});
   const settingsAction = createSettingsAction({
     fallbackError: t("settingsCore.accessUpdateFailed"),
+    scope,
   });
-  const [ui, setUi] = createSignal<AccessUiState>({ kind: "idle" });
+  const [ui, setUi] = createSignal<AccessUiState>((): AccessUiState => {
+    scope();
+    return { kind: "idle" };
+  });
   const [inviteRole, setInviteRole] = createSignal("developer");
   const busy = () => settingsAction.busy() || query.loading();
   const error = () => settingsAction.error() || query.error();
-
-  createChangeEffect(
-    scope,
-    () => {
-      settingsAction.reset();
-      setUi({ kind: "idle" });
-    },
-    { defer: true },
-  );
 
   const act = (operation: () => Promise<void>) =>
     busy() ? Promise.resolve() : settingsAction.run(operation);

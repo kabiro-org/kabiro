@@ -1,7 +1,7 @@
 import { createSignal, For, Show, untrack } from "solid-js";
 import type { RepositoryMirror, RepositoryMirrorView } from "#domain/project";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import {
   createRepositoryMirror,
   getRepositoryMirrors,
@@ -15,10 +15,27 @@ import { clearMirrorToken, emptyMirrorDraft, type MirrorDraftState } from "./mir
 export function ProjectMirrors(props: { projectID: string; active: boolean }) {
   const action = createSettingsAction({
     fallbackError: t("settingsOps.mirrorOperationUnconfirmed"),
+    scope: () => props.projectID,
   });
   const [syncing, setSyncing] = createSignal(false);
-  const [confirmingRemote, setConfirmingRemote] = createSignal<string>();
-  const [draft, setDraft] = createSignal<MirrorDraftState>(emptyMirrorDraft());
+  const [confirmingRemote, setConfirmingRemote] = createSignal<string | undefined>(() => {
+    props.projectID;
+    return undefined;
+  });
+  const [draftBase, setDraftBase] = createSignal<MirrorDraftState>(() => {
+    props.projectID;
+    return emptyMirrorDraft();
+  });
+  const [tokenState, setTokenState] = createSignal<{ projectID: string; value: string }>((prev) => {
+    const projectID = props.projectID;
+    return props.active && prev?.projectID === projectID ? prev : { projectID, value: "" };
+  });
+  const draft = (): MirrorDraftState => ({ ...draftBase(), token: tokenState().value });
+  const setDraft = (next: MirrorDraftState | ((current: MirrorDraftState) => MirrorDraftState)) => {
+    const resolved = typeof next === "function" ? next(untrack(draft)) : next;
+    setDraftBase(resolved);
+    setTokenState({ projectID: untrack(() => props.projectID), value: resolved.token });
+  };
   let targetInput: HTMLInputElement | undefined;
   let addButton: HTMLButtonElement | undefined;
   let syncButton: HTMLButtonElement | undefined;
@@ -39,23 +56,6 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
   const busy = () => action.busy() || query.loading();
   const error = () => action.error() || query.error();
   const notice = action.notice;
-
-  createChangeEffect(
-    () => props.active,
-    (active) => {
-      if (!active) setDraft(clearMirrorToken);
-    },
-  );
-
-  createChangeEffect(
-    () => props.projectID,
-    () => {
-      action.reset();
-      setConfirmingRemote(undefined);
-      setDraft(emptyMirrorDraft());
-    },
-    { defer: true },
-  );
 
   async function load() {
     if (busy() || action.disposed()) return;

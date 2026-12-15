@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createSignal, onCleanup, untrack } from "solid-js";
 import { plainErrorMessage } from "./command-error";
 
 export function readableSettingsError(cause: unknown, fallback: string): string {
@@ -8,10 +8,25 @@ export function readableSettingsError(cause: unknown, fallback: string): string 
 /**
  * Shared busy / error / notice / disposal primitive for Kabiro settings panels.
  */
-export function createSettingsAction(defaults?: { fallbackError?: string }) {
+export function createSettingsAction(defaults?: { fallbackError?: string; scope?: () => unknown }) {
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [notice, setNotice] = createSignal("");
+  const readScope = defaults?.scope;
+  const [error, setError] = readScope
+    ? createSignal((prev?: string) => {
+        readScope();
+        return untrack(busy) ? (prev ?? "") : "";
+      })
+    : createSignal("");
+  const [notice, setNotice] = readScope
+    ? createSignal((prev?: string) => {
+        readScope();
+        return untrack(busy) ? (prev ?? "") : "";
+      })
+    : createSignal("");
+  if (readScope) {
+    untrack(error);
+    untrack(notice);
+  }
   let disposed = false;
 
   onCleanup(() => {
