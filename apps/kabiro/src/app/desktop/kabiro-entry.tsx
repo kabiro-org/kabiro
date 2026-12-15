@@ -211,12 +211,13 @@ export function Kabiro() {
   let preloadedDesktop = false;
   const authenticated = createMemo(() => {
     const value = bootstrap();
-    if (!value?.session) return undefined;
-    if (typeof window !== "undefined" && !preloadedDesktop && !authorizationHref()) {
+    return value?.session ? { ...value, session: value.session } : undefined;
+  });
+  onSettled(() => {
+    if (authenticated() && !preloadedDesktop && !authorizationHref()) {
       preloadedDesktop = true;
       void loadAuthenticatedKabiro();
     }
-    return { ...value, session: value.session };
   });
   return (
     <Errored

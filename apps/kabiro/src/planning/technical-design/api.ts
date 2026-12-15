@@ -1,5 +1,4 @@
 export {
-  prepareTechnicalDesignRenders,
   readPreviousTechnicalDesign,
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,

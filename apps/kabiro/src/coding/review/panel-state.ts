@@ -1,4 +1,4 @@
-import { createMemo, onCleanup } from "solid-js";
+import { createSignal, onSettled } from "solid-js";
 import { z } from "zod";
 import {
   type CandidateReviewResult,
@@ -18,13 +18,21 @@ const STANDARD_UNAVAILABLE_RECORDING_REASONS = new Set([
 ]);
 
 export function createObjectURL(source: () => Blob | undefined): () => string {
-  return createMemo(() => {
+  const [url, setUrl] = createSignal("");
+  onSettled(() => {
     const blob = source();
-    if (!blob) return "";
-    const url = URL.createObjectURL(blob);
-    onCleanup(() => URL.revokeObjectURL(url));
-    return url;
+    if (!blob) {
+      setUrl("");
+      return;
+    }
+    const created = URL.createObjectURL(blob);
+    setUrl(created);
+    return () => {
+      setUrl("");
+      URL.revokeObjectURL(created);
+    };
   });
+  return url;
 }
 
 export function resolveRecordingNotice(

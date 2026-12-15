@@ -1,6 +1,6 @@
 import { CommandError } from "../../shared/command-error";
 import { logFailure } from "../server/failure-log";
-import { classifyCommandFailure, compressResponse, json } from "../server/http";
+import { classifyCommandFailure, json } from "../server/http";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
 import type { ServerResult } from "./result";
 
@@ -76,7 +76,7 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
         return session.session.id;
       },
       ...(session?.systemManager !== undefined ? { systemManager: session.systemManager } : {}),
-      readBootstrap: () => dependencies.services.bootstrap.get(session),
+      readBootstrap: (route) => dependencies.services.bootstrap.get(session, route),
       signal: request.signal,
       async assertSession() {
         const current = await dependencies.session(request);
@@ -136,6 +136,6 @@ export function createServerFunctionEndpoint(
     const response = await dependencies.handle(canonicalRequest, { context: { kabiro } });
     response.headers.set("cache-control", "no-store");
     response.headers.set("x-accel-buffering", "no");
-    return compressResponse(request, response);
+    return response;
   };
 }

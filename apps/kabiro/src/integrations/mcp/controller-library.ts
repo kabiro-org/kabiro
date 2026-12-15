@@ -6,7 +6,6 @@ import {
   type LibraryItemRow,
   libraryInvalidationReturning,
   libraryItemWhere,
-  lockLibraryItemIn,
   notifyMCPItemInvalidationIn,
 } from "#db/library-item";
 import { libraryItem, type MCPProjectGrantRecord } from "#db/schema";
@@ -43,10 +42,6 @@ export type MCPConnection = {
 
 export const normalizeMCPTools = (raw: unknown): MCPTool[] =>
   Array.isArray(raw) ? (raw as MCPTool[]) : [];
-
-export async function lockMCPKeyIn(sql: DatabaseTransaction, key: string) {
-  await lockLibraryItemIn(sql, "mcp", key.slice(key.lastIndexOf(":") + 1), "no key update");
-}
 
 export async function capabilitiesIn(
   sql: DatabaseTransaction,
@@ -94,8 +89,7 @@ export async function connectionIn(sql: DatabaseTransaction, id: string): Promis
       projectGrants: libraryItem.projectGrants,
     })
     .from(libraryItem)
-    .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)))
-    .for("share");
+    .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)));
   if (!conn?.state || !conn.revisionId || !conn.authorizedBy)
     throw new CommandError("not-found", "MCP connection not found");
   return {

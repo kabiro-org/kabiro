@@ -2,21 +2,9 @@ import {
   createTableRelationsHelpers,
   type ExtractTablesWithRelations,
   extractTablesRelationalConfig,
-  type Query,
 } from "drizzle-orm";
-import type { WithCacheConfig } from "drizzle-orm/cache/core/types";
-import {
-  PgDialect,
-  type PgTransactionConfig,
-  type PreparedQueryConfig,
-  type SelectedFieldsOrdered,
-} from "drizzle-orm/pg-core";
-import {
-  drizzle,
-  PostgresJsDatabase,
-  PostgresJsSession,
-  PostgresJsTransaction,
-} from "drizzle-orm/postgres-js";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { drizzle, PostgresJsDatabase, PostgresJsSession } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "./schema";
 
@@ -33,103 +21,6 @@ const relationalSchema = {
   tableNamesMap: tables.tableNamesMap,
 };
 const dialect = new PgDialect();
-
-const MAX_PREPARABLE_SQL_LENGTH = 4096;
-const UNPREPARABLE_SQL_RE =
-  /\b(?:in\s*\(\s*\$\d+|array\s*\[\s*\$\d+|set\s+local\b|create\s+|alter\s+|drop\s+|truncate\s+)/i;
-const MULTI_ROW_VALUES_RE = /\bvalues\s*\(.*\)\s*,\s*\(/is;
-
-export function shouldPrepareQuery(sql: string): boolean {
-  return (
-    sql.length <= MAX_PREPARABLE_SQL_LENGTH &&
-    !UNPREPARABLE_SQL_RE.test(sql) &&
-    !MULTI_ROW_VALUES_RE.test(sql)
-  );
-}
-
-class PreparedPostgresJsTransaction extends PostgresJsTransaction<
-  typeof schema,
-  typeof tables.tables
-> {
-  constructor(
-    private readonly txDialect: PgDialect,
-    private readonly txClient: postgres.TransactionSql,
-    session: PreparedPostgresJsSession,
-    nestedIndex = 0,
-  ) {
-    super(
-      txDialect,
-      session as unknown as ConstructorParameters<
-        typeof PostgresJsTransaction<typeof schema, typeof tables.tables>
-      >[1],
-      relationalSchema,
-      nestedIndex,
-    );
-  }
-
-  override transaction<T>(
-    transaction: (tx: PostgresJsTransaction<typeof schema, typeof tables.tables>) => Promise<T>,
-  ): Promise<T> {
-    return this.txClient.savepoint((client) => {
-      const txClient = client as unknown as postgres.TransactionSql;
-      return transaction(
-        new PreparedPostgresJsTransaction(
-          this.txDialect,
-          txClient,
-          new PreparedPostgresJsSession(
-            txClient as unknown as postgres.Sql,
-            this.txDialect,
-            relationalSchema,
-          ),
-          this.nestedIndex + 1,
-        ),
-      );
-    }) as Promise<T>;
-  }
-}
-
-class PreparedPostgresJsSession extends PostgresJsSession<
-  postgres.Sql,
-  typeof schema,
-  typeof tables.tables
-> {
-  override prepareQuery<T extends PreparedQueryConfig = PreparedQueryConfig>(
-    query: Query,
-    fields: SelectedFieldsOrdered | undefined,
-    name: string | undefined,
-    isResponseInArrayMode: boolean,
-    customResultMapper?: (rows: unknown[][]) => T["execute"],
-    queryMetadata?: { type: "select" | "update" | "delete" | "insert"; tables: string[] },
-    cacheConfig?: WithCacheConfig,
-  ) {
-    const prepare = name !== undefined || shouldPrepareQuery(query.sql);
-    return super.prepareQuery(
-      query,
-      fields,
-      prepare ? (name ?? "__kabiro_prepared__") : undefined,
-      isResponseInArrayMode,
-      customResultMapper,
-      queryMetadata,
-      cacheConfig,
-    );
-  }
-
-  override transaction<T>(
-    transaction: (tx: PostgresJsTransaction<typeof schema, typeof tables.tables>) => Promise<T>,
-    config?: PgTransactionConfig,
-  ): Promise<T> {
-    return this.client.begin(async (client) => {
-      const session = new PreparedPostgresJsSession(
-        client as unknown as postgres.Sql,
-        this.dialect,
-        relationalSchema,
-      );
-      const tx = new PreparedPostgresJsTransaction(this.dialect, client, session);
-      if (config) await tx.setTransaction(config);
-      return transaction(tx);
-    }) as Promise<T>;
-  }
-}
 
 /** True when `cause` (or any wrapped `.cause`) is a PostgreSQL unique_violation (`23505`). */
 export function isUniqueViolation(cause: unknown): boolean {
@@ -151,13 +42,18 @@ export function drizzleTransaction(
 export function drizzleTransaction(client: DatabaseConnection) {
   const existing = databases.get(client);
   if (existing) return existing;
-  if ("options" in client) drizzle(client, { schema });
-  const db = new PostgresJsDatabase<typeof schema>(
-    dialect,
-    new PreparedPostgresJsSession(client as unknown as postgres.Sql, dialect, relationalSchema),
-    relationalSchema,
-  );
-  (db as PostgresJsDatabase<typeof schema> & { $client: DatabaseConnection }).$client = client;
+  // Root postgres.Sql exposes `options.parsers`; TransactionSql/ReservedSql do not.
+  const db =
+    "options" in client
+      ? drizzle(client as postgres.Sql, { schema })
+      : Object.assign(
+          new PostgresJsDatabase<typeof schema>(
+            dialect,
+            new PostgresJsSession(client as unknown as postgres.Sql, dialect, relationalSchema),
+            relationalSchema,
+          ),
+          { $client: client },
+        );
   databases.set(client, db);
   return db;
 }

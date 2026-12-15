@@ -11,10 +11,7 @@ import {
 } from "#db/schema";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
-import {
-  prepareTechnicalDesignRenders,
-  saveTechnicalDesignIn,
-} from "../../planning/technical-design/api";
+import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -122,7 +119,6 @@ export async function persistProjectOutput(
   technical?: {
     base: TechnicalPlanningBase;
     renders: (string | null)[];
-    preparedRenders?: (string | null)[];
   },
   fullPlanningSource?: string,
 ) {
@@ -175,7 +171,6 @@ export async function persistProjectOutput(
       content: output.design,
       citations: output.citations,
       renders: technical.renders,
-      preparedRenders: technical.preparedRenders,
       turnID: turn.id,
     });
     await appendAgentEntry(
@@ -522,7 +517,6 @@ export async function publishProjectOutput(
             return {
               base: technicalPlanning,
               renders,
-              preparedRenders: await prepareTechnicalDesignRenders(renders),
             };
           })()
         : undefined;

@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { configuredAttachmentLimits } from "../../planning/attachments/api";
 import type {
@@ -86,23 +85,21 @@ export function createBootstrapService(options: {
     userID: string,
     route?: BootstrapRouteContext,
   ): Promise<InitialPlanningBootstrap | undefined>;
-}) {
-  const routeStore = new AsyncLocalStorage<BootstrapRouteContext | undefined>();
+}): {
+  modelAvailability(): Promise<boolean>;
+  get(rawSession: unknown, route?: BootstrapRouteContext): Promise<Bootstrap>;
+} {
   return {
     modelAvailability: options.modelAvailability,
-    withRoute<T>(route: BootstrapRouteContext | undefined, run: () => T): T {
-      return routeStore.run(route, run);
-    },
     async get(rawSession: unknown, route?: BootstrapRouteContext): Promise<Bootstrap> {
       // Auth's internal session contains tokens and expiry metadata. The UI
       // receives only this public projection, not the auth SDK's native object.
       const session = sessionSchema.nullable().parse(rawSession);
-      const rawRoute = route ?? routeStore.getStore();
-      const resolvedRoute: BootstrapRouteContext | undefined = rawRoute
+      const resolvedRoute: BootstrapRouteContext | undefined = route
         ? {
-            ...(rawRoute.pathname !== undefined ? parseBootstrapRoute(rawRoute.pathname) : {}),
-            ...(rawRoute.projectId !== undefined ? { projectId: rawRoute.projectId } : {}),
-            ...(rawRoute.skipBoard !== undefined ? { skipBoard: rawRoute.skipBoard } : {}),
+            ...(route.pathname !== undefined ? parseBootstrapRoute(route.pathname) : {}),
+            ...(route.projectId !== undefined ? { projectId: route.projectId } : {}),
+            ...(route.skipBoard !== undefined ? { skipBoard: route.skipBoard } : {}),
           }
         : undefined;
       const [modelRelayConfigured, initialPlanning] = await Promise.all([

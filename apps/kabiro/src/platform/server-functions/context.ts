@@ -6,7 +6,7 @@ import type { createModelService } from "../../agents/models/api";
 import type { createConversationService } from "../../agents/orchestrator/service";
 import type { createSkillService } from "../../agents/skills/api";
 import type { createProjectAgentsController } from "../../agents/studio/controller";
-import type { Bootstrap } from "../../app/bootstrap/contracts";
+import type { Bootstrap, BootstrapRouteContext } from "../../app/bootstrap/contracts";
 import type { createBootstrapService } from "../../app/bootstrap/service";
 import type { createTicketService } from "../../coding/change/service";
 import type { createDeliveryService } from "../../coding/delivery/controller";
@@ -69,7 +69,7 @@ export type KabiroFunctionContext = KabiroServices & {
   signal: AbortSignal;
   freshUntilMs?: number | null;
   assertSession(): Promise<void>;
-  readBootstrap(): Promise<Bootstrap>;
+  readBootstrap(route?: BootstrapRouteContext): Promise<Bootstrap>;
   isFresh(): Promise<boolean>;
   beforeWrite(fresh: boolean): Promise<void>;
   run<T>(execute: () => Promise<T>): Promise<ServerResult<T>>;

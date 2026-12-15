@@ -19,7 +19,6 @@ import type {
 import type { createAgentController } from "../../agents/agent/api";
 import type { createProjectAgentController } from "../../agents/orchestrator/api";
 import {
-  prepareTechnicalDesignRenders,
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
 } from "../../planning/technical-design/api";
@@ -325,7 +324,6 @@ export function createTicketService(options: {
         .orderBy(desc(ticketRevision.ordinal))
         .limit(1);
       const renders = await renderArchitectureDiagrams(input.content);
-      const preparedRenders = await prepareTechnicalDesignRenders(renders);
       await database.client.begin((sql) =>
         saveTechnicalDesignIn(sql, {
           id: input.commandId,
@@ -333,7 +331,6 @@ export function createTicketService(options: {
           userID,
           content: input.content,
           renders,
-          preparedRenders,
           citations: z.array(sourceCitationInput).parse(previous.citations),
           base: {
             requirementRevisionId,

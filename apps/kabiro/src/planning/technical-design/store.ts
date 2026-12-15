@@ -86,12 +86,6 @@ export async function technicalPlanningOutstandingIn(
   return Boolean(outstanding);
 }
 
-export async function prepareTechnicalDesignRenders(
-  renders: (string | null)[],
-): Promise<(string | null)[]> {
-  return renders;
-}
-
 export async function saveTechnicalDesignIn(
   sql: DatabaseTransaction,
   input: {
@@ -102,7 +96,6 @@ export async function saveTechnicalDesignIn(
     content: TechnicalDesignContent;
     citations: z.infer<typeof sourceCitationInput>[];
     renders: (string | null)[];
-    preparedRenders?: (string | null)[] | undefined;
     turnID?: string;
   },
 ) {
@@ -198,7 +191,7 @@ export async function saveTechnicalDesignIn(
   }
   if (input.renders.length !== content.diagrams.length)
     throw new CommandError("conflict", "Every architecture diagram needs a rendering outcome.");
-  const diagramRenders = input.preparedRenders ?? input.renders;
+  const diagramRenders = input.renders;
   await db.insert(ticketRevision).values({
     id: input.id,
     ticketId: input.ticketID,

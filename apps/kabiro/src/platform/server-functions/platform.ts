@@ -34,9 +34,7 @@ export const getBootstrap = createServerFn({ method: "POST" })
   .validator((args: never[] | [string]): [] | [string] => bootstrapArgs.parse(args))
   .handler(({ data, context: { kabiro } }) => {
     const pathname = data[0];
-    return pathname !== undefined && typeof kabiro.bootstrap.withRoute === "function"
-      ? kabiro.bootstrap.withRoute({ pathname }, () => kabiro.readBootstrap())
-      : kabiro.readBootstrap();
+    return kabiro.readBootstrap(pathname !== undefined ? { pathname } : undefined);
   });
 
 export const getModelAvailability = createServerFn({ method: "POST" })

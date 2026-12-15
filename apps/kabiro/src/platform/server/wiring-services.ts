@@ -69,7 +69,6 @@ import { createSetupService } from "../setup/service";
 import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
 import { reportFailure } from "./failure-log";
-import { compressResponse } from "./http";
 import { createPageHint, createStaticAssets } from "./static-assets";
 import type { Database, PlatformSubsystem, RuntimeSubsystem, WiringRefs } from "./wiring-runtime";
 
@@ -514,12 +513,9 @@ export async function wireProductAndServices({
   const staticAssets = createStaticAssets(
     clientDir,
     async (req) =>
-      compressResponse(
-        req,
-        await serverFunctions.default.fetch(req, {
-          context: { kabiro: await buildKabiroContext(req) },
-        }),
-      ),
+      serverFunctions.default.fetch(req, {
+        context: { kabiro: await buildKabiroContext(req) },
+      }),
     { kabiroOrigin, pageHint: createPageHint(clientDir) },
   );
 

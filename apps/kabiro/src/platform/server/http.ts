@@ -1,12 +1,8 @@
-import { promisify } from "node:util";
-import { gzip } from "node:zlib";
 import { z } from "zod";
 import { SystemContractError } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
 import { isolatedRuntimeOrigin } from "../../shared/runtime-origins";
 import { logFailure } from "./failure-log";
-
-const gzipAsync = promisify(gzip);
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
 
@@ -274,100 +270,4 @@ export function resolveTransportRequest(
       url.pathname.startsWith(`/runtime/${originApp.attemptID}/app/`));
   if (!existing) url.pathname = `${prefix}${url.pathname}`;
   return { request: new Request(url, connectionRequest), url, originApp };
-}
-
-const COMPRESSION_MIN_BYTES = 1024;
-
-function acceptsGzip(header: string | null): boolean {
-  if (!header) return false;
-  let wildcardQ = -1;
-  for (const part of header.split(",")) {
-    const [rawEnc = "", ...params] = part.toLowerCase().split(";");
-    const encoding = rawEnc.trim();
-    if (encoding !== "gzip" && encoding !== "*") continue;
-    const qParam = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
-    const parsed = qParam ? Number(qParam.slice(2)) : 1;
-    const q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
-    if (encoding === "gzip") return q > 0;
-    wildcardQ = q;
-  }
-  return wildcardQ > 0;
-}
-
-function isCompressibleContentType(contentType: string | null): boolean {
-  const mime = contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (
-    mime === "application/json" ||
-    mime === "text/html" ||
-    mime === "text/plain" ||
-    mime.endsWith("+json")
-  );
-}
-
-function applyGzipHeaders(headers: Headers, byteLength?: number) {
-  headers.set("content-encoding", "gzip");
-  if (byteLength !== undefined) headers.set("content-length", String(byteLength));
-  else headers.delete("content-length");
-  const etag = headers.get("etag")?.trim();
-  if (etag && !etag.startsWith("W/")) {
-    headers.set("etag", etag.startsWith("w/") ? `W/${etag.slice(2)}` : `W/${etag}`);
-  }
-  const vary = headers.get("vary");
-  if (!vary) {
-    headers.set("vary", "Accept-Encoding");
-  } else if (
-    !vary.split(",").some((item) => {
-      const token = item.trim().toLowerCase();
-      return token === "accept-encoding" || token === "*";
-    })
-  ) {
-    headers.set("vary", `${vary}, Accept-Encoding`);
-  }
-}
-
-export async function compressResponse(request: Request, response: Response): Promise<Response> {
-  if (
-    request.method === "HEAD" ||
-    response.body === null ||
-    response.bodyUsed ||
-    response.headers.has("content-encoding") ||
-    response.status < 200 ||
-    response.status >= 300 ||
-    response.status === 204 ||
-    response.status === 206 ||
-    !isCompressibleContentType(response.headers.get("content-type")) ||
-    (response.headers
-      .get("cache-control")
-      ?.split(",")
-      .some((d) => d.trim().toLowerCase() === "no-transform") ??
-      false)
-  )
-    return response;
-  const declared = response.headers.get("content-length");
-  if (declared !== null) {
-    const parsed = Number(declared);
-    if (Number.isFinite(parsed) && parsed <= COMPRESSION_MIN_BYTES) return response;
-  }
-  if (!acceptsGzip(request.headers.get("accept-encoding"))) return response;
-  const mime = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  if (declared === null && mime === "text/html") {
-    const headers = new Headers(response.headers);
-    applyGzipHeaders(headers);
-    return new Response(response.body.pipeThrough(new CompressionStream("gzip")), {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
-  const raw = new Uint8Array(await response.arrayBuffer());
-  const headers = new Headers(response.headers);
-  let body: Uint8Array<ArrayBuffer> = raw;
-  if (raw.byteLength > COMPRESSION_MIN_BYTES) {
-    const compressed = await gzipAsync(raw);
-    if (compressed.byteLength < raw.byteLength) {
-      applyGzipHeaders(headers, compressed.byteLength);
-      body = new Uint8Array(compressed.buffer, compressed.byteOffset, compressed.byteLength);
-    }
-  }
-  return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }

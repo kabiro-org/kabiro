@@ -370,10 +370,6 @@
       outline-offset: -2px;
     }
   }
-  .workspace-window-ide .workspace-view-body:not(.runtime-pane-body) {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content minmax(0, 1fr);
-  }
   .agents-workspace,
   .runtime-workspace,
   .inbox-workspace {
@@ -445,14 +441,6 @@ main.loading[data-background] {
 @media (max-width: 760px) {
   .signin::after {
     background: linear-gradient(var(--material-auth-veil), var(--material-auth-veil));
-  }
-  .settings-menu {
-    position: fixed;
-    top: calc(var(--desktop-gutter) + 48px + env(safe-area-inset-top, 0px));
-    right: 0.5rem;
-    left: 0.5rem;
-    width: auto;
-    max-height: calc(100dvh - 5.5rem);
   }
 }
 @media (pointer: coarse) {

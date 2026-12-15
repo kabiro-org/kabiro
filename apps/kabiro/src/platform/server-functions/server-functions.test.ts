@@ -336,39 +336,6 @@ describe("shared-reads, result normalization, and client transport", () => {
     expect(await (await survivingCaller).text()).toBe("answer-1");
   });
 
-  test("server function endpoint gzip-compresses JSON responses > 1 KiB when client accepts gzip", async () => {
-    const origin = "https://kabiro.example";
-    const bigPayload = { data: "x".repeat(2048) };
-    const ep = createServerFunctionEndpoint({
-      origin,
-      services: {} as KabiroServices,
-      session: async () => ({ user: { id: "actor" } }),
-      maintenance: async () => false,
-      requireFresh: async () => {},
-      handle: async () => Response.json(bigPayload),
-    });
-    const compressed = await ep(
-      new Request(`${origin}/_server/data/big`, {
-        method: "POST",
-        headers: { origin, "accept-encoding": "gzip, br" },
-      }),
-    );
-    expect(compressed.headers.get("content-encoding")).toBe("gzip");
-    expect(compressed.headers.get("vary")).toContain("Accept-Encoding");
-    expect(compressed.headers.get("cache-control")).toBe("no-store");
-    const decoded = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(await compressed.bytes())));
-    expect(decoded).toEqual(bigPayload);
-
-    const uncompressed = await ep(
-      new Request(`${origin}/_server/data/big`, {
-        method: "POST",
-        headers: { origin, "accept-encoding": "gzip;q=0" },
-      }),
-    );
-    expect(uncompressed.headers.get("content-encoding")).toBeNull();
-    expect(await uncompressed.json()).toEqual(bigPayload);
-  });
-
   test("serverCall normalizes errors without replay and configureKabiroFunctionClient forwards signal", async () => {
     await expect(
       serverCall(Promise.resolve({ ok: false, status: 409, message: "Name is already used." })),

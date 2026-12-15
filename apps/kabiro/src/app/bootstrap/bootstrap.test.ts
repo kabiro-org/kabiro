@@ -347,7 +347,7 @@ test.each([
 
     const result =
       pathname !== undefined
-        ? await service.withRoute({ pathname }, () => service.get(session))
+        ? await service.get(session, { pathname })
         : await service.get(session);
 
     expect(result.initialProjects).toEqual(sampleProjects);

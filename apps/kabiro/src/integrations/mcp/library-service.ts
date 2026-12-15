@@ -42,7 +42,6 @@ import {
   authorizeIn,
   capabilitiesIn,
   connectionIn,
-  lockMCPKeyIn,
   type MCPConnection,
   type MCPDatabase,
   mcpDigest,
@@ -214,7 +213,6 @@ export function createMCPLibrary(database: MCPDatabase) {
     cover: async (value: unknown, userId: string) => {
       const input = libraryCoverInput.parse(value);
       return database.client.begin(async (sql) => {
-        await lockMCPKeyIn(sql, input.libraryId);
         await authorizeIn(sql, input.libraryId, userId);
         return saveLibraryCoverIn(sql, "mcp", input, userId);
       });
@@ -287,8 +285,7 @@ export function createMCPLibrary(database: MCPDatabase) {
             credentialEpoch: libraryItem.credentialEpoch,
           })
           .from(libraryItem)
-          .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)))
-          .for("update");
+          .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)));
         if (!conn?.state) throw new CommandError("not-found", "MCP connection not found");
         if (enabled && conn.state !== "ready")
           throw new CommandError(

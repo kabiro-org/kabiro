@@ -41,12 +41,10 @@ export function createClipboardFeedback(scope: () => unknown) {
   let request = 0;
   let busy = false;
   let disposed = false;
+  let lastScope = untrack(scope);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [state, setState] = createSignal<FeedbackState>(() => {
     scope();
-    request += 1;
-    busy = false;
-    clearTimeout(timer);
     return "idle" as const;
   });
   onCleanup(() => {
@@ -57,9 +55,13 @@ export function createClipboardFeedback(scope: () => unknown) {
   return {
     state,
     async copy(text: string) {
-      untrack(state);
-      if (busy || disposed) return;
       const identity = untrack(scope);
+      if (identity !== lastScope) {
+        lastScope = identity;
+        busy = false;
+        clearTimeout(timer);
+      }
+      if (busy || disposed) return;
       const current = ++request;
       const active = () => !disposed && request === current && untrack(scope) === identity;
       busy = true;
