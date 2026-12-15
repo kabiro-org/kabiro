@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import {
   Dialog,
@@ -19,7 +19,7 @@ export function WikiSearch(props: {
   onSelect(result: KnowledgeSearchResult): void;
   onClose(): void;
 }) {
-  let lastDispatchedQuery = untrack(() => props.query);
+  let lastDispatchedQuery: string | undefined;
   // Only sync external resets (not echoes of our own debounced search) so active typing isn't clobbered.
   const [text, setText] = createSignal<string>((prev) => {
     const query = props.query;

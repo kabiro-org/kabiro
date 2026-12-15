@@ -124,7 +124,11 @@ export function SignIn(props: {
                 class="error"
                 role="alert"
                 // On a phone the form sits below the brand text, so a failure can land under the fold.
-                ref={(el) => el.scrollIntoView({ block: "nearest" })}
+                ref={(el) => {
+                  queueMicrotask(() => {
+                    if (el.isConnected) el.scrollIntoView?.({ block: "nearest" });
+                  });
+                }}
               >
                 {error}
               </p>

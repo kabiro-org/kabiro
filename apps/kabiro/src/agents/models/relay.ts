@@ -293,14 +293,13 @@ async function executeRelay(params: {
   const modelChanged = Boolean(
     !googleModel && payload.parsed && rewriteId && payload.model !== rewriteId,
   );
+  const rewrittenBody =
+    modelChanged && payload.parsed ? { ...payload.parsed, model: rewriteId } : undefined;
   const parsedBodyForRetry =
     params.retryOn400 && !googleModel && payload.parsed
-      ? modelChanged
-        ? { ...payload.parsed, model: rewriteId }
-        : { ...payload.parsed }
+      ? (rewrittenBody ?? { ...payload.parsed })
       : undefined;
-  const upstreamBody: BodyInit =
-    modelChanged && parsedBodyForRetry ? JSON.stringify(parsedBodyForRetry) : payload.body;
+  const upstreamBody: BodyInit = rewrittenBody ? JSON.stringify(rewrittenBody) : payload.body;
 
   try {
     if (params.retryOn400) {
@@ -328,7 +327,7 @@ async function executeRelay(params: {
       params.drainUsage?.(),
     ]);
     if (!response) return json({ error: "Model provider is unavailable" }, 502);
-    return forwardUpstreamResponse(response);
+    return await forwardUpstreamResponse(response);
   } catch {
     return json({ error: "Model provider is unavailable" }, 502);
   }
