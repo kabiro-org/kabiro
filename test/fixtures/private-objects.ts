@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { objectDigest, type PrivateObjects } from "../../apps/kabiro/src/platform/storage/objects";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
+import { dockerRun } from "./integration-helpers";
 
 export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Uint8Array> } {
   const blobs = new Map<string, Uint8Array>();
@@ -67,17 +68,7 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
 }
 
 const attachmentS3Image = imagePins.garage;
-
-async function docker(...args: string[]) {
-  const child = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "pipe" });
-  const [output, error, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (status) throw new Error(`Owned attachment S3 ${args[0]} failed: ${error.slice(-1000)}`);
-  return output.trim();
-}
+const docker = (...args: string[]) => dockerRun(args, { label: "Owned attachment S3" });
 
 export async function ownedAttachmentS3(resumeOwner?: string, parentOwnsCleanup = false) {
   if (resumeOwner && !/^[a-f0-9-]{36}$/.test(resumeOwner))

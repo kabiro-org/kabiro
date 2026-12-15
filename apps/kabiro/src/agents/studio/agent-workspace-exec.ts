@@ -1,6 +1,6 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { developmentWorkspace, project, runtimeAttempt } from "#db/schema";
+import { project } from "#db/schema";
 import type { AgentRuntimeAdapter } from "#domain/agents-contract";
 import {
   type ProjectAgentChatMessage,
@@ -9,7 +9,10 @@ import {
 } from "#domain/project-agents";
 import type { SystemContract } from "#domain/system-contract";
 import type { RuntimeHub } from "../../coding/runtime/api";
-import type { createWorkspaceCommands } from "../../coding/workspace/api";
+import {
+  type createWorkspaceCommands,
+  findConnectedPersonalWorkspace,
+} from "../../coding/workspace/api";
 import { workspaceAuthorityIn } from "../../platform/access/api";
 
 type WorkspaceAgentExecutionResult =
@@ -185,35 +188,13 @@ export async function findAwakeWorkspace(
   userID: string,
 ): Promise<{ workspaceID: string; attemptID: string } | null> {
   if (!runtimeHub) return null;
-  const [ws] = await database.db
-    .select({
-      workspaceId: developmentWorkspace.id,
-      attemptId: runtimeAttempt.id,
-    })
-    .from(developmentWorkspace)
-    .innerJoin(
-      runtimeAttempt,
-      and(
-        eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        eq(runtimeAttempt.state, "ready"),
-        isNull(runtimeAttempt.deletedAt),
-      ),
-    )
-    .where(
-      and(
-        eq(developmentWorkspace.projectId, projectID),
-        eq(developmentWorkspace.kind, "personal"),
-        eq(developmentWorkspace.ownerUserId, userID),
-      ),
-    )
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
-  if (!ws || !runtimeHub.connected(ws.attemptId)) return null;
+  const ws = await findConnectedPersonalWorkspace(database, runtimeHub, userID, projectID);
+  if (!ws) return null;
   const authorized = await database.client
-    .begin((sql) => workspaceAuthorityIn(sql, ws.workspaceId, userID))
+    .begin((sql) => workspaceAuthorityIn(sql, ws.workspaceID, userID))
     .then(() => true)
     .catch(() => false);
-  return authorized ? { workspaceID: ws.workspaceId, attemptID: ws.attemptId } : null;
+  return authorized ? ws : null;
 }
 
 function shellQuote(arg: string): string {

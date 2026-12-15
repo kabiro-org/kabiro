@@ -7,6 +7,7 @@ export type { createWorkspaceCommands } from "./commands";
 export { createWorkspaceLifecycle } from "./developer-ide-runtime";
 export {
   deletePersonalWorkspaceFile,
+  findConnectedPersonalWorkspace,
   readPersonalWorkspaceOverlay,
   writePersonalWorkspaceFiles,
 } from "./personal-git";

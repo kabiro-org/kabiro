@@ -1,8 +1,7 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { CopyButton } from "../../app/ui/feedback";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -141,12 +140,9 @@ function ConfirmShell(props: {
   children: JSX.Element;
 }) {
   let heading: HTMLHeadingElement | undefined;
-  createChangeEffect(
-    () => props.focusKey ?? false,
-    (key) => {
-      if (key) heading?.focus();
-    },
-  );
+  onSettled(() => {
+    if (props.focusKey) heading?.focus();
+  });
   return (
     <section
       class="release-confirmation grid gap-4 min-w-0 p-4 bg-input rounded-sm scroll-my-4"

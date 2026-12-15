@@ -15,7 +15,7 @@ import {
   kubernetesCommand,
   kubernetesConnectionEnvironment,
 } from "../../scripts/kubernetes/config";
-import { signInCookie, spawnText, withEnvSync } from "./integration-helpers";
+import { dockerRun, signInCookie, withEnvSync } from "./integration-helpers";
 import {
   nativeLiveArtifacts,
   nativeLiveConfiguration,
@@ -32,11 +32,7 @@ function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
   return [process.execPath, "--no-env-file", entrypoint, ...args];
 }
 
-async function docker(...args: string[]) {
-  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args]);
-  if (exitCode !== 0) throw new Error(`Owned Kabiro database ${args[0]} failed: ${stderr}`);
-  return stdout.trim();
-}
+const docker = (...args: string[]) => dockerRun(args, { label: "Owned Kabiro database" });
 
 export async function eventually<T>(
   read: () => Promise<T>,

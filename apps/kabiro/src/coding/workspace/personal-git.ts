@@ -367,7 +367,7 @@ export function createPersonalGit(
   };
 }
 
-async function findConnectedPersonalWorkspace(
+export async function findConnectedPersonalWorkspace(
   database: Database,
   hub: Pick<RuntimeHub, "connected">,
   userID: string,

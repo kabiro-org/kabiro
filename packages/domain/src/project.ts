@@ -378,7 +378,7 @@ export const projectSetupRetry = z.strictObject({
 export const projectSetupView = projectSetupFields
   .extend({
     id: z.uuid(),
-    state: z.enum(["creating", "checking", "created", "failed"]),
+    state: z.enum(["creating", "created", "failed"]),
     projectID: z.uuid().nullable(),
     commandID: z.uuid().nullable(),
     failure: z.string().nullable(),

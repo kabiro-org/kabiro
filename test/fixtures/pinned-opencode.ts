@@ -8,28 +8,18 @@ import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import upstream from "../../upstream.json";
 import { buildModelID } from "./change-agent-turns";
-import { spawnText } from "./integration-helpers";
+import { dockerRun } from "./integration-helpers";
+import { eventually } from "./kabiro-process";
 
-export async function docker(...args: string[]) {
-  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args]);
-  if (exitCode !== 0) throw new Error(`Owned process fixture failed: ${args[0]}: ${stderr}`);
-  return (args[0] === "logs" ? stdout + stderr : stdout).trim();
-}
+export const docker = (...args: string[]) =>
+  dockerRun(args, { label: "Owned process fixture", mergeLogs: true });
 
-export async function observe<T>(
+export const observe = <T>(
   read: () => Promise<T>,
   accepts: (value: T) => boolean,
   failure = "Owned process assertion did not become true",
   timeout = 15_000,
-) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const value = await read();
-    if (accepts(value)) return value;
-    await Bun.sleep(50);
-  }
-  throw new Error(failure);
-}
+) => eventually(read, accepts, failure, timeout);
 
 export async function pinnedOpenCode(
   artifactImage?: string,

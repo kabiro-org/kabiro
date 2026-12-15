@@ -116,6 +116,22 @@ export async function spawnText(
   return { stdout, stderr, exitCode };
 }
 
+export async function dockerRun(
+  args: string[],
+  opts: { label?: string; suppressStderr?: boolean; mergeLogs?: boolean } = {},
+) {
+  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args]);
+  if (exitCode !== 0) {
+    const prefix = opts.label ?? "Docker command";
+    throw new Error(
+      opts.suppressStderr
+        ? `${prefix} ${args[0]} failed. Sensitive output suppressed.`
+        : `${prefix} ${args[0]} failed: ${stderr.slice(-1000)}`,
+    );
+  }
+  return (opts.mergeLogs && args[0] === "logs" ? stdout + stderr : stdout).trim();
+}
+
 export async function approveTicketRequirement(
   sql: SqlExecutor,
   ticketId: string,

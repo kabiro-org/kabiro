@@ -24,7 +24,7 @@ export type AccountExternalIdentityRecord = {
 
 export type ProjectSetupDraftRecord = {
   id: string;
-  state: "creating" | "checking" | "failed" | "created";
+  state: "creating" | "failed" | "created";
   version: number;
   name: string;
   slug: string;

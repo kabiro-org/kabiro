@@ -7,7 +7,7 @@ import { normalizeMCPTools } from "../../apps/kabiro/src/integrations/mcp/contro
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import type { MonitoringRateLimiter } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
-import { seedProjectGraph, withMockHttpServer } from "./integration-helpers";
+import { dockerRun, seedProjectGraph, withMockHttpServer } from "./integration-helpers";
 import { eventually, kabiroProcess } from "./kabiro-process";
 
 export async function monitoringFixture(
@@ -198,13 +198,8 @@ export async function ownedMonitoringForge(
   const tokenFile = resolve(directory, "forge-token");
   const originFile = resolve(directory, "forge-origin");
   const publicFile = resolve(directory, "forge-public-origin");
-  async function docker(...args: string[]) {
-    const child = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "ignore" });
-    const [output, status] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    if (status !== 0)
-      throw new Error(`Owned monitoring Forge ${args[0]} failed. Sensitive output suppressed.`);
-    return output.trim();
-  }
+  const docker = (...args: string[]) =>
+    dockerRun(args, { label: "Owned monitoring Forge", suppressStderr: true });
   async function requireOwnership() {
     const found = await docker(
       "inspect",
