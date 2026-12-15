@@ -22,19 +22,21 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     props.projectID;
     return undefined;
   });
-  const [draftBase, setDraftBase] = createSignal<MirrorDraftState>(() => {
-    props.projectID;
-    return emptyMirrorDraft();
-  });
-  const [tokenState, setTokenState] = createSignal<{ projectID: string; value: string }>((prev) => {
-    const projectID = props.projectID;
-    return props.active && prev?.projectID === projectID ? prev : { projectID, value: "" };
-  });
-  const draft = (): MirrorDraftState => ({ ...draftBase(), token: tokenState().value });
+  const [draftState, setDraftState] = createSignal<{ projectID: string; draft: MirrorDraftState }>(
+    (prev) => {
+      const projectID = props.projectID;
+      const active = props.active;
+      if (!prev || prev.projectID !== projectID) return { projectID, draft: emptyMirrorDraft() };
+      return active ? prev : { projectID, draft: clearMirrorToken(prev.draft) };
+    },
+  );
+  const draft = (): MirrorDraftState => draftState().draft;
   const setDraft = (next: MirrorDraftState | ((current: MirrorDraftState) => MirrorDraftState)) => {
-    const resolved = typeof next === "function" ? next(untrack(draft)) : next;
-    setDraftBase(resolved);
-    setTokenState({ projectID: untrack(() => props.projectID), value: resolved.token });
+    const projectID = untrack(() => props.projectID);
+    setDraftState((cur) => ({
+      projectID,
+      draft: typeof next === "function" ? next(cur.draft) : next,
+    }));
   };
   let targetInput: HTMLInputElement | undefined;
   let addButton: HTMLButtonElement | undefined;

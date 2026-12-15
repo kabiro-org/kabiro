@@ -1,4 +1,4 @@
-import { createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project";
 import { formatDate, type TranslationKey, t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
@@ -81,8 +81,9 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     scope: () => props.projectID,
   });
 
+  const runEpoch = createMemo(() => ({ projectID: props.projectID, active: props.active }));
   let accessCommand:
-    | { projectID: string; commandID: string; name: string; scope: "git" | "packages" }
+    | { epoch: object; commandID: string; name: string; scope: "git" | "packages" }
     | undefined;
 
   const releases = createLiveQuery<ReleaseSettingsView>({
@@ -96,10 +97,8 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
   });
 
   const runAction = (execute: (current: () => boolean) => Promise<string | undefined>) => {
-    const startProject = props.projectID;
-    const startActive = props.active;
-    const isCurrent = () =>
-      !action.disposed() && props.projectID === startProject && props.active === startActive;
+    const startEpoch = untrack(runEpoch);
+    const isCurrent = () => !action.disposed() && untrack(runEpoch) === startEpoch;
     void action.run(
       async () => {
         try {
@@ -196,13 +195,14 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     submitAccess: () =>
       runAction(async (cur) => {
         setDialog({ kind: "none" });
+        const epoch = untrack(runEpoch);
         if (
-          accessCommand?.projectID !== props.projectID ||
+          accessCommand?.epoch !== epoch ||
           accessCommand.name !== name() ||
           accessCommand.scope !== scope()
         )
           accessCommand = {
-            projectID: props.projectID,
+            epoch,
             commandID: crypto.randomUUID(),
             name: name(),
             scope: scope(),

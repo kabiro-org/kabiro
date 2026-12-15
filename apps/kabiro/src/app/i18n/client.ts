@@ -132,14 +132,14 @@ function ensureSystemLocaleListener() {
     const pref = localePreferenceSignal();
     const nextResolved = resolveLocalePreference(pref, nextSystem);
     applyLocaleToDocument(nextResolved, pref);
-    void syncDictionaryFor(nextResolved);
+    void syncDictionaryFor(nextResolved).catch(() => {});
   };
   syncSystem();
   window.addEventListener("languagechange", syncSystem);
 }
 
 if (typeof window !== "undefined") ensureSystemLocaleListener();
-else if (initialResolved !== "en") void syncDictionaryFor(initialResolved);
+else if (initialResolved !== "en") void syncDictionaryFor(initialResolved).catch(() => {});
 
 export function localePreference(): LocalePreference {
   ensureSystemLocaleListener();

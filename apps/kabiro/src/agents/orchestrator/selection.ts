@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, untrack } from "solid-js";
+import { type Accessor, createSignal } from "solid-js";
 import { z } from "zod";
 import type { NonTicketConversationSpace } from "#domain/conversation";
 
@@ -28,8 +28,7 @@ export function createConversationSelection(
   const setSelections = (
     next: Record<string, string> | ((previous: Record<string, string>) => Record<string, string>),
   ) => {
-    const updated = typeof next === "function" ? next(untrack(selections)) : next;
-    setSelectionsRaw(updated);
+    const updated = setSelectionsRaw(next);
     try {
       sessionStorage.setItem(`chat-contexts:${userID}`, JSON.stringify(updated));
     } catch {

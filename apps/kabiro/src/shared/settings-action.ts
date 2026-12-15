@@ -23,10 +23,6 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
         return untrack(busy) ? (prev ?? "") : "";
       })
     : createSignal("");
-  if (readScope) {
-    untrack(error);
-    untrack(notice);
-  }
   let disposed = false;
 
   onCleanup(() => {
