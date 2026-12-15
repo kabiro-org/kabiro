@@ -20,16 +20,7 @@ test("learning edits, work & repo-audit validation, 5% sampling, batching, and c
     field: "instructions" as const,
   };
   const edit = L.learningEdit.parse({ target, before: "  foo", after: "  $&" });
-  expect([edit.before, L.applyLearningEdit("Start\n  foo\nEnd", edit)]).toEqual([
-    "  foo",
-    "Start\n  $&\nEnd",
-  ]);
-  expect(() => L.applyLearningEdit("foo foo", { before: "foo", after: "bar" })).toThrow(
-    "unique passage",
-  );
-  expect(() => L.applyLearningEdit("newer", { before: "foo", after: "bar" })).toThrow(
-    "no longer matches",
-  );
+  expect(edit.before).toBe("  foo");
 
   const cases = sampleWorkCases();
   const c0 = fixtureValue(cases[0], "c0");

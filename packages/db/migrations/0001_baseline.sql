@@ -346,7 +346,6 @@ CREATE TABLE "kabiro"."learning_proposal" (
 	"decided_by" uuid,
 	"decided_at" timestamp with time zone,
 	"ticket_id" uuid,
-	"application" jsonb,
 	CONSTRAINT "learning_proposal_review_id_ordinal_key" UNIQUE("review_id","ordinal")
 );
 
@@ -1335,5 +1334,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'432c27e1b8e26f96bdd0353a192374232aaa6cb990a67444c5855084382ac49c');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'960759618774cb3fbf55d25c027979b6225ed0f304a2e55deb9cf442c991f66c');
 COMMIT;

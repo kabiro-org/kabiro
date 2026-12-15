@@ -14,14 +14,12 @@ import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { labelFor } from "./learning-labels";
 
 type Proposal = LearningView["proposals"][number];
-type Application = LearningView["applications"][number];
 type Review = LearningView["reviews"][number];
 
 export type LearningReviewNow = (request: { kind: "work" | "repo-audit"; cases?: number }) => void;
 export type LearningDecision =
   | { decision: "dismiss"; proposalId: string }
-  | { decision: "apply"; proposalId: string; editDigest: string }
-  | { decision: "create-ticket"; proposalIds: string[]; editDigest?: string | null };
+  | { decision: "create-ticket"; proposalIds: string[] };
 
 export const WORK_NOTE_CLASS =
   "work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted";
@@ -53,21 +51,12 @@ export const formatCountPlural = (
 export const waitingDate = (value: string) =>
   formatDateTime(value, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-const editMeta = (p: Proposal, edit: NonNullable<Proposal["content"]["edit"]>) =>
+const editMeta = (edit: NonNullable<Proposal["content"]["edit"]>) =>
   t("knowledge.learningEditMeta", {
-    scope: labelFor("targetScope", p.targetScope, "knowledge.learningScopeExact"),
+    scope: t("knowledge.learningScopeExact"),
     kind: labelFor("targetKind", edit.target.kind),
     field: labelFor("targetField", edit.target.field),
     version: edit.target.version,
-  });
-
-const appliedMeta = (app: Application) =>
-  t("knowledge.learningAppliedMeta", {
-    scope: labelFor("appScope", app.targetScope, "knowledge.learningScopeExact"),
-    kind: labelFor("targetKind", app.target.kind),
-    label: app.targetLabel ?? t("knowledge.learningResourceLabel"),
-    version: app.appliedVersion,
-    date: formatDateTime(app.createdAt),
   });
 
 const reviewTitle = (r: Review) =>
@@ -222,14 +211,8 @@ function LearningEditPreview(p: {
 }) {
   const [open, setOpen] = createSignal(false);
   const submit = () => {
-    const editDigest = p.proposal.editDigest;
-    if (!editDigest) return;
     setOpen(false);
-    p.onDecide?.(
-      p.proposal.canApply
-        ? { decision: "apply", proposalId: p.proposal.id, editDigest }
-        : { decision: "create-ticket", proposalIds: [p.proposal.id], editDigest },
-    );
+    p.onDecide?.({ decision: "create-ticket", proposalIds: [p.proposal.id] });
   };
   return (
     <Show when={p.proposal.content.edit}>
@@ -245,11 +228,9 @@ function LearningEditPreview(p: {
             wide
             onClose={() => setOpen(false)}
           >
-            <p class={WORK_NOTE_CLASS}>{editMeta(p.proposal, edit())}</p>
+            <p class={WORK_NOTE_CLASS}>{editMeta(edit())}</p>
             <p class={WORK_NOTE_CLASS}>
-              {p.proposal.targetLabel
-                ? `${p.proposal.targetLabel} · `
-                : `${t("knowledge.learningResourceLabel")} `}
+              {`${t("knowledge.learningResourceLabel")} `}
               <code>{edit().target.id}</code>
             </p>
             <EditPassageDiff
@@ -261,27 +242,13 @@ function LearningEditPreview(p: {
             <p class={WORK_NOTE_CLASS}>
               {labelFor("editEffect", edit().target.kind, "knowledge.learningEditEffectInput")}
             </p>
-            <Show when={!p.proposal.canApply}>
-              <p class={WORK_NOTE_CLASS}>
-                {p.proposal.applyBlockedReason ?? t("knowledge.learningApplyBlockedDefault")}
-              </p>
-            </Show>
-            <Show when={p.proposal.canApply || p.canRequest}>
+            <Show when={p.canRequest}>
               <div class="control-actions">
                 <button type="button" class="quiet-button" onClick={() => setOpen(false)}>
                   {t("common.cancel")}
                 </button>
-                <button
-                  class="primary-button"
-                  type="button"
-                  disabled={p.busy || !p.proposal.editDigest}
-                  onClick={submit}
-                >
-                  {t(
-                    p.proposal.canApply
-                      ? "knowledge.learningApplyExactEdit"
-                      : "knowledge.learningRequestSettingsEditTicket",
-                  )}
+                <button class="primary-button" type="button" disabled={p.busy} onClick={submit}>
+                  {t("knowledge.learningRequestSettingsEditTicket")}
                 </button>
               </div>
             </Show>
@@ -418,13 +385,6 @@ function ProposalItem(p: {
   onDecide?: ((input: LearningDecision) => void) | undefined;
   onShowEvidence: () => void;
 }) {
-  const apply = () =>
-    p.proposal.editDigest &&
-    p.onDecide?.({
-      decision: "apply",
-      proposalId: p.proposal.id,
-      editDigest: p.proposal.editDigest,
-    });
   return (
     <li id={`work-proposal-${p.proposal.id}`} tabindex="-1" class={`work-proposal ${ITEM_CLS}`}>
       <div class={HEAD_CLS}>
@@ -448,11 +408,6 @@ function ProposalItem(p: {
       </div>
       <p>{p.proposal.content.change}</p>
       <div class={ACT_CLS}>
-        <Show when={p.proposal.content.edit && p.proposal.canApply && p.proposal.editDigest}>
-          <button type="button" class="primary-button" disabled={p.busy} onClick={apply}>
-            {t("knowledge.learningApplyExactEdit")}
-          </button>
-        </Show>
         <LearningEditPreview
           proposal={p.proposal}
           busy={p.busy ?? false}
@@ -463,18 +418,16 @@ function ProposalItem(p: {
           {t("knowledge.learningWhyThisChange")}
         </button>
         <Show when={p.canManage}>
-          <Show when={!p.proposal.content.edit}>
-            <button
-              class="quiet-button"
-              type="button"
-              disabled={p.busy}
-              onClick={() =>
-                p.onDecide?.({ decision: "create-ticket", proposalIds: [p.proposal.id] })
-              }
-            >
-              {t("knowledge.learningCreateTicket")}
-            </button>
-          </Show>
+          <button
+            class="quiet-button"
+            type="button"
+            disabled={p.busy}
+            onClick={() =>
+              p.onDecide?.({ decision: "create-ticket", proposalIds: [p.proposal.id] })
+            }
+          >
+            {t("knowledge.learningCreateTicket")}
+          </button>
           <button
             class="text-button"
             type="button"
@@ -749,124 +702,35 @@ const uniqueTickets = (proposals: readonly Proposal[]) => {
 
 export function LearningHistory(p: {
   view: LearningView;
-  busy?: boolean | undefined;
-  onRollback?: ((id: string, revisionId: string) => void) | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
 }) {
-  const [inspecting, setInspecting] = createSignal<Application | undefined>();
   return (
-    <>
-      <Show when={p.view.applications.length}>
-        <section
-          class="settings-section work-applied my-4 [&>h4]:m-0 [&>h4]:mb-2 [&>h4]:text-sm [&>h4]:font-medium"
-          aria-label={t("knowledge.learningAppliedImprovementsAria")}
+    <Show when={p.view.proposals.some((i) => i.state === "ticket-created")}>
+      <SettingsCard title={t("knowledge.learningImprovementTickets")}>
+        <ul
+          class="work-created-tickets m-0 list-none p-0 [&_li]:mb-3 [&_li]:grid [&_li]:justify-items-start [&_li]:gap-1 [&_li:last-child]:mb-0 [&_li>span]:text-xs [&_li>span]:text-ink-muted"
+          aria-label={t("knowledge.learningCreatedTicketsAria")}
         >
-          <div class="settings-section-header">
-            <div>
-              <h3>{t("knowledge.learningAppliedChanges")}</h3>
-              <p>{t("knowledge.learningAppliedChangesDesc")}</p>
-            </div>
-          </div>
-          <ol class={LIST_CLS}>
-            <For each={p.view.applications}>
-              {(app) => {
-                const canRevert = () => app.state === "applied" && app.canRevert;
-                return (
-                  <li
-                    tabindex="-1"
-                    id={`work-application-${app.id}`}
-                    class={`work-application ${ITEM_CLS} [&>button]:justify-self-start`}
-                  >
-                    <div class={HEAD_CLS}>
-                      <h4 class="m-0 mb-2 text-sm font-medium">{app.title}</h4>
-                      <span>
-                        {t(
-                          app.state === "reverted"
-                            ? "knowledge.learningStateReverted"
-                            : "knowledge.learningStateApplied",
-                        )}
-                      </span>
-                    </div>
-                    <p class={WORK_NOTE_CLASS}>{appliedMeta(app)}</p>
-                    <p class={WORK_NOTE_CLASS}>{t("knowledge.learningAppliedHuman")}</p>
-                    <div class={ACT_CLS}>
-                      <button type="button" class="quiet-button" onClick={() => setInspecting(app)}>
-                        {t("knowledge.learningInspectEdit")}
-                      </button>
-                      <Show when={canRevert()}>
-                        <button
-                          type="button"
-                          class="quiet-button"
-                          disabled={p.busy}
-                          onClick={() => p.onRollback?.(app.id, app.appliedRevisionId)}
-                        >
-                          {t("knowledge.learningUndoEdit")}
-                        </button>
-                      </Show>
-                    </div>
-                    <Show when={canRevert() && app.target.kind === "knowledge"}>
-                      <p class={WORK_NOTE_CLASS}>{t("knowledge.learningRevertKnowledgeWarning")}</p>
-                    </Show>
-                  </li>
-                );
-              }}
-            </For>
-          </ol>
-          <LearningInfoDialog
-            open={Boolean(inspecting())}
-            title={inspecting()?.title ?? t("knowledge.learningAppliedEditTitle")}
-            subtitle={t("knowledge.learningAppliedEditSubtitle")}
-            wide
-            onClose={() => setInspecting(undefined)}
-          >
-            <Show when={inspecting()}>
-              {(app) => (
-                <>
-                  <p class={WORK_NOTE_CLASS}>
-                    {t("knowledge.learningTargetLabel")} <code>{app().target.id}</code> ·{" "}
-                    {t("knowledge.learningRevisionLabel")} <code>{app().appliedRevisionId}</code>
-                  </p>
-                  <EditPassageDiff
-                    before={app().edit.before}
-                    after={app().edit.after}
-                    beforeAria={t("knowledge.learningPreviousPassage")}
-                    afterAria={t("knowledge.learningAcceptedPassage")}
-                  />
-                </>
-              )}
-            </Show>
-          </LearningInfoDialog>
-        </section>
-      </Show>
-      <Show when={p.view.proposals.some((i) => i.state === "ticket-created")}>
-        <SettingsCard title={t("knowledge.learningImprovementTickets")}>
-          <ul
-            class="work-created-tickets m-0 list-none p-0 [&_li]:mb-3 [&_li]:grid [&_li]:justify-items-start [&_li]:gap-1 [&_li:last-child]:mb-0 [&_li>span]:text-xs [&_li>span]:text-ink-muted"
-            aria-label={t("knowledge.learningCreatedTicketsAria")}
-          >
-            <For each={uniqueTickets(p.view.proposals)}>
-              {({ proposal, count }) => (
-                <li>
-                  <button
-                    type="button"
-                    class="text-button justify-self-start text-left"
-                    onClick={() =>
-                      proposal.ticketId &&
-                      p.view.projectId &&
-                      p.onOpenTicket?.(proposal.ticketId, p.view.projectId)
-                    }
-                  >
-                    {count > 1
-                      ? `${proposal.content.title} (+${count - 1})`
-                      : proposal.content.title}
-                  </button>
-                  <span>{t("knowledge.learningTicketCreatedApproval")}</span>
-                </li>
-              )}
-            </For>
-          </ul>
-        </SettingsCard>
-      </Show>
-    </>
+          <For each={uniqueTickets(p.view.proposals)}>
+            {({ proposal, count }) => (
+              <li>
+                <button
+                  type="button"
+                  class="text-button justify-self-start text-left"
+                  onClick={() =>
+                    proposal.ticketId &&
+                    p.view.projectId &&
+                    p.onOpenTicket?.(proposal.ticketId, p.view.projectId)
+                  }
+                >
+                  {count > 1 ? `${proposal.content.title} (+${count - 1})` : proposal.content.title}
+                </button>
+                <span>{t("knowledge.learningTicketCreatedApproval")}</span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </SettingsCard>
+    </Show>
   );
 }

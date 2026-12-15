@@ -13,7 +13,6 @@ import {
   decideLearning,
   getLearning,
   reviewLearningNow,
-  rollbackLearning,
   saveLearning,
 } from "../../platform/server-functions/agents";
 import { APIRequestError } from "../../shared/api-client";
@@ -72,7 +71,7 @@ function MetricGrid(p: { class: string; items: readonly Tile[] }) {
 }
 
 function summaryTilesFor(c: LearningView, proposedCount: number): Tile[] {
-  const active = c.applications.filter((i) => i.state === "applied").length;
+  const active = c.proposals.filter((i) => i.state === "ticket-created").length;
   const queue = !c.enabled
     ? t("knowledge.learningFlowPaused")
     : c.reviewRunning || c.auditRunning
@@ -421,42 +420,14 @@ export function LearningSettings(props: {
   };
 
   const onDecide = (d: LearningDecision) =>
-    void command(
-      (commandId) =>
-        decideLearning({
-          data: [
-            d.decision === "create-ticket"
-              ? {
-                  commandId,
-                  decision: "create-ticket",
-                  proposalIds: d.proposalIds,
-                  editDigest: d.editDigest ?? null,
-                }
-              : d.decision === "apply"
-                ? {
-                    commandId,
-                    decision: "apply",
-                    proposalId: d.proposalId,
-                    editDigest: d.editDigest,
-                  }
-                : { commandId, decision: "dismiss", proposalId: d.proposalId },
-          ],
-        }),
-      {
-        focus: (res) =>
-          res &&
-          typeof res === "object" &&
-          "applicationId" in res &&
-          typeof res.applicationId === "string"
-            ? `work-application-${res.applicationId}`
-            : undefined,
-      },
-    );
-
-  const onRollback = (applicationId: string, expectedRevisionId: string) =>
-    void command(
-      (commandId) => rollbackLearning({ data: [{ commandId, applicationId, expectedRevisionId }] }),
-      { focus: () => `work-application-${applicationId}` },
+    void command((commandId) =>
+      decideLearning({
+        data: [
+          d.decision === "create-ticket"
+            ? { commandId, decision: "create-ticket", proposalIds: d.proposalIds }
+            : { commandId, decision: "dismiss", proposalId: d.proposalId },
+        ],
+      }),
     );
 
   const dismissError = () => {
@@ -616,12 +587,7 @@ export function LearningSettings(props: {
                     })
                   }
                 />
-                <LearningHistory
-                  view={current()}
-                  busy={action.busy()}
-                  onRollback={onRollback}
-                  onOpenTicket={props.onOpenTicket}
-                />
+                <LearningHistory view={current()} onOpenTicket={props.onOpenTicket} />
               </Show>
               <SettingsCard
                 title={t("knowledge.learningWorkQualityCost")}

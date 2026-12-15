@@ -231,7 +231,6 @@ export const knowledgeEn = {
   learningTargetInstructions: "Repository instructions",
   learningTargetKabiroDefect: "Kabiro defect",
   learningFieldBody: "Page content",
-  learningScopeKabiroWide: "Kabiro-wide",
   learningScopeExact: "Exact",
 
   // Learning verdicts & labels
@@ -344,8 +343,6 @@ export const knowledgeEn = {
     "Creates a new Wiki revision. Writing outside this exact passage stays unchanged.",
   learningEditEffectInput:
     "Changes only the saved task after current Input work settles. Sources, delegation, key and enabled state stay unchanged.",
-  learningApplyBlockedDefault: "The owning settings manager must apply this edit.",
-  learningApplyExactEdit: "Apply exact edit",
   learningRequestSettingsEditTicket: "Request settings edit in Ticket",
 
   // Learning summary strip
@@ -363,24 +360,6 @@ export const knowledgeEn = {
   learningFlowQueuedOf: "{{ count }} of {{ total }} queued",
 
   // Learning history
-  learningAppliedImprovementsAria: "Applied improvements",
-  learningAppliedChanges: "Applied changes",
-  learningAppliedChangesDesc:
-    "Publication is recorded separately from impact. No measured improvement is claimed here.",
-  learningStateReverted: "Reverted",
-  learningStateApplied: "Applied",
-  learningAppliedMeta: "{{ scope }} {{ kind }} · {{ label }} · version {{ version }} · {{ date }}",
-  learningAppliedHuman: "Applied by an explicit human decision.",
-  learningInspectEdit: "Inspect edit",
-  learningUndoEdit: "Undo this edit",
-  learningRevertKnowledgeWarning:
-    "Check the previous text against current sources before restoring Knowledge. Do not restore a disproven fact.",
-  learningAppliedEditTitle: "Applied edit",
-  learningAppliedEditSubtitle: "Accepted edit and saved revision",
-  learningTargetLabel: "Target",
-  learningRevisionLabel: "Revision",
-  learningPreviousPassage: "Previous passage",
-  learningAcceptedPassage: "Accepted passage",
   learningNotReviewed: "Not reviewed",
   learningCreatedTicketsAria: "Created improvement tickets",
   learningImprovementTickets: "Improvement Tickets",

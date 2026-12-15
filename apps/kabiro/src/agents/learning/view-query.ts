@@ -6,7 +6,6 @@ import {
   eq,
   gte,
   inArray,
-  isNotNull,
   isNull,
   ne,
   notInArray,
@@ -25,22 +24,17 @@ import {
 import {
   type LearningView,
   learningCase,
-  learningEdit,
   learningProposal,
   learningResult,
-  learningTarget,
 } from "#domain/learning";
 import { loadRepoAuditSummary } from "./runner";
 import {
   isProjectRuntimeReadyIn,
   type LearningAccess,
   type LearningDatabase,
-  type LearningTargets,
   pendingReviewRequests,
   resolveLearningRights,
-  tryAuthorizeTargets,
 } from "./support";
-import { learningEditDigest, learningTargetKey } from "./targets";
 
 type ViewDrizzle = ReturnType<typeof drizzleTransaction>;
 
@@ -248,32 +242,8 @@ async function loadDailyMetrics(db: ViewDrizzle, projectId: string | null) {
     .orderBy(asc(typedSQL`${d}.${d.day}`));
 }
 
-async function loadApplications(db: ViewDrizzle, projectId: string | null) {
-  if (!projectId) return [];
-  const app = proposalRecord.application;
-  return db
-    .select({
-      id: typedSQL<string>`${app}->>'id'`,
-      proposalId: proposalRecord.id,
-      target: typedSQL<unknown>`${app}->'target'`,
-      title: typedSQL<string>`${proposalRecord.content}->>'title'`,
-      edit: typedSQL<unknown>`${proposalRecord.content}->'edit'`,
-      appliedRevisionId: typedSQL<string>`${app}->>'appliedRevisionId'`,
-      appliedVersion: typedSQL<number>`(${app}->>'appliedVersion')::int`,
-      state: typedSQL<"applied" | "reverted">`${app}->>'state'`,
-      createdAt: typedSQL<string>`${app}->>'createdAt'`,
-      revertedAt: typedSQL<string | null>`${app}->>'revertedAt'`,
-    })
-    .from(proposalRecord)
-    .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
-    .where(and(eq(learningReview.projectId, projectId), isNotNull(app)))
-    .orderBy(desc(typedSQL`(${app}->>'createdAt')::timestamptz`))
-    .limit(24);
-}
-
 export async function loadLearningView(
   database: LearningDatabase,
-  targets: LearningTargets,
   userId: string,
   projectId: string | null,
   access?: LearningAccess,
@@ -282,7 +252,7 @@ export async function loadLearningView(
   const permitted = await resolveLearningRights(database, userId, projectId, access);
   const reviewWhere = projectId ? eq(learningReview.projectId, projectId) : undefined;
 
-  const [policyRow, days, queue, initialReviews, proposals, applications] = await Promise.all([
+  const [policyRow, days, queue, initialReviews, proposals] = await Promise.all([
     projectId
       ? db
           .select({ learningPolicy: project.learningPolicy })
@@ -308,7 +278,6 @@ export async function loadLearningView(
           .orderBy(desc(learningReview.createdAt), asc(proposalRecord.ordinal))
           .limit(24)
       : [],
-    loadApplications(db, projectId),
   ]);
 
   const knownReviewIds = new Set(initialReviews.map((r) => r.id));
@@ -320,53 +289,10 @@ export async function loadLearningView(
       ? await selectReviews(db, and(inArray(learningReview.id, missingIds), reviewWhere))
       : [];
 
-  const parsedProposals = proposals.map((row) => ({
-    row,
+  const proposalViews = proposals.map((row) => ({
+    ...row,
     content: learningProposal.parse(row.content),
   }));
-  const parsedApplications = applications.map((row) => ({
-    row,
-    target: learningTarget.parse(row.target),
-  }));
-  const authByKey = await tryAuthorizeTargets(
-    database,
-    targets,
-    [
-      ...parsedProposals.flatMap(({ content }) => (content.edit ? [content.edit.target] : [])),
-      ...parsedApplications.map(({ target }) => target),
-    ],
-    userId,
-    projectId,
-  );
-
-  const proposalViews = parsedProposals.map(({ row, content }) => {
-    const auth = content.edit
-      ? (authByKey.get(learningTargetKey(content.edit.target)) ?? null)
-      : null;
-    return {
-      ...row,
-      content,
-      editDigest: content.edit ? learningEditDigest(content.edit) : null,
-      canApply: auth?.ok ?? false,
-      applyBlockedReason: auth && !auth.ok ? auth.reason : null,
-      targetScope: auth?.ok ? auth.scope : null,
-      targetLabel: auth?.ok ? auth.label : null,
-    };
-  });
-
-  const applicationViews = parsedApplications.map(({ row, target }) => {
-    const auth = authByKey.get(learningTargetKey(target)) ?? null;
-    return {
-      ...row,
-      target,
-      edit: learningEdit.parse(row.edit),
-      canRevert: Boolean(auth?.ok && row.state === "applied"),
-      targetLabel: auth?.ok ? auth.label : null,
-      targetScope: auth?.ok ? auth.scope : null,
-      createdAt: toIso(row.createdAt),
-      revertedAt: toIsoOrNull(row.revertedAt),
-    };
-  });
 
   const resolvedReviews = [...initialReviews, ...extraReviews].map((row) => ({
     ...row,
@@ -393,6 +319,5 @@ export async function loadLearningView(
     ...queue,
     reviews: resolvedReviews,
     proposals: proposalViews,
-    applications: applicationViews,
   };
 }

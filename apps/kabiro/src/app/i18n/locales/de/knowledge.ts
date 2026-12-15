@@ -251,7 +251,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningTargetInstructions: "Repository-Anweisungen",
   learningTargetKabiroDefect: "Kabiro-Defekt",
   learningFieldBody: "Seiteninhalt",
-  learningScopeKabiroWide: "Kabiro-weit",
   learningScopeExact: "Exakt",
 
   // Learning verdicts & labels
@@ -366,9 +365,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
     "Erstellt eine neue Wiki-Revision. Inhalte außerhalb dieses exakten Abschnitts bleiben unverändert.",
   learningEditEffectInput:
     "Ändert nur die gespeicherte Aufgabe, nachdem die laufende Input-Arbeit abgeschlossen ist. Quellen, Delegation, Schlüssel und Aktivierungsstatus bleiben unverändert.",
-  learningApplyBlockedDefault:
-    "Die für diese Einstellungen verantwortliche Person muss diese Änderung übernehmen.",
-  learningApplyExactEdit: "Exakte Änderung übernehmen",
   learningRequestSettingsEditTicket: "Einstellungsänderung als Ticket anfragen",
 
   // Learning summary strip
@@ -386,24 +382,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningFlowQueuedOf: "{{ count }} von {{ total }} vorgemerkt",
 
   // Learning history
-  learningAppliedImprovementsAria: "Übernommene Verbesserungen",
-  learningAppliedChanges: "Übernommene Änderungen",
-  learningAppliedChangesDesc:
-    "Die Veröffentlichung wird getrennt von der Wirkung protokolliert. Hier wird keine gemessene Verbesserung behauptet.",
-  learningStateReverted: "Zurückgesetzt",
-  learningStateApplied: "Übernommen",
-  learningAppliedMeta: "{{ scope }} {{ kind }} · {{ label }} · Version {{ version }} · {{ date }}",
-  learningAppliedHuman: "Durch ausdrückliche menschliche Entscheidung übernommen.",
-  learningInspectEdit: "Änderung prüfen",
-  learningUndoEdit: "Änderung rückgängig machen",
-  learningRevertKnowledgeWarning:
-    "Prüfe den vorherigen Text gegen aktuelle Quellen, bevor du Wiki-Inhalte wiederherstellst. Stelle keine widerlegten Fakten wieder her.",
-  learningAppliedEditTitle: "Übernommene Änderung",
-  learningAppliedEditSubtitle: "Akzeptierte Änderung und gespeicherte Revision",
-  learningTargetLabel: "Ziel",
-  learningRevisionLabel: "Revision",
-  learningPreviousPassage: "Vorheriger Abschnitt",
-  learningAcceptedPassage: "Akzeptierter Abschnitt",
   learningNotReviewed: "Nicht geprüft",
   learningCreatedTicketsAria: "Erstellte Verbesserungs-Tickets",
   learningImprovementTickets: "Verbesserungs-Tickets",

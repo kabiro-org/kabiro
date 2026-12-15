@@ -14,7 +14,7 @@ export const monitoringDiagnosis = z.strictObject({
 export const defaultInputInstructions =
   "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
 
-export const inputInstructions = trimmed(6000);
+const inputInstructions = trimmed(6000);
 
 export const monitoringSave = z.strictObject({
   commandId: z.uuid(),

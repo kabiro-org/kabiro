@@ -6,7 +6,6 @@ import {
   nonEmpty,
   nonNegInt,
   posInt,
-  sha256Hex,
   trimmed,
 } from "./schema-primitives";
 
@@ -16,14 +15,12 @@ export const learningRepoAuditRubric = "repo-audit/v1";
 const learningKind = z.enum(["work", "repo-audit"]);
 export type LearningKind = z.infer<typeof learningKind>;
 
-const targetScopeEnum = z.enum(["project", "system"]);
-
 const passage = (max: number) =>
   nonEmpty(max).refine((value) => value.trim().length > 0, "Use a nonempty passage");
 
 const targetBase = { id: z.uuid(), revisionId: z.uuid(), version: posInt };
 
-export const learningTarget = z.discriminatedUnion("kind", [
+const learningTarget = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("skill"),
     ...targetBase,
@@ -283,14 +280,6 @@ function validatedWorkResult(input: unknown, cases: LearningCase[]): LearningRes
   return value;
 }
 
-export function applyLearningEdit(body: string, edit: Pick<LearningEdit, "before" | "after">) {
-  if (edit.before === edit.after || !body.includes(edit.before))
-    throw new Error("The proposed text no longer matches this revision");
-  if (body.indexOf(edit.before) !== body.lastIndexOf(edit.before))
-    throw new Error("The proposed text must identify one unique passage");
-  return body.replace(edit.before, () => edit.after);
-}
-
 // Signal-first sampling: friction signals (failed/interrupted outcomes, review blockers,
 // human review feedback, failed verification, incidents) are always selected; a 5% healthy
 // baseline keeps the 28-day avoidable-rework comparison meaningful with minimal noise.
@@ -339,23 +328,10 @@ export const learningDecisionCommand = z.discriminatedUnion("decision", [
   }),
   z.strictObject({
     commandId: z.uuid(),
-    decision: z.literal("apply"),
-    proposalId: z.uuid(),
-    editDigest: sha256Hex,
-  }),
-  z.strictObject({
-    commandId: z.uuid(),
     decision: z.literal("create-ticket"),
     proposalIds: z.array(z.uuid()).min(1).max(12),
-    editDigest: sha256Hex.nullable().default(null),
   }),
 ]);
-
-export const learningRollbackCommand = z.strictObject({
-  commandId: z.uuid(),
-  applicationId: z.uuid(),
-  expectedRevisionId: z.uuid(),
-});
 
 export type LearningDay = {
   date: string;
@@ -373,8 +349,6 @@ export type LearningDay = {
   avoidable: number;
   reworkKnown: number;
 };
-
-type LearningTargetScope = z.infer<typeof targetScopeEnum>;
 
 export type LearningView = {
   projectId: string | null;
@@ -410,27 +384,7 @@ export type LearningView = {
     id: string;
     reviewId: string;
     content: LearningProposal;
-    state: "proposed" | "dismissed" | "ticket-created" | "applied";
+    state: "proposed" | "dismissed" | "ticket-created";
     ticketId: string | null;
-    editDigest?: string | null;
-    canApply?: boolean;
-    applyBlockedReason?: string | null;
-    targetScope?: LearningTargetScope | null;
-    targetLabel?: string | null;
-  }>;
-  applications: Array<{
-    id: string;
-    proposalId: string;
-    target: LearningTarget;
-    title: string;
-    edit: LearningEdit;
-    appliedRevisionId: string;
-    appliedVersion: number;
-    state: "applied" | "reverted";
-    canRevert?: boolean;
-    createdAt: string;
-    revertedAt: string | null;
-    targetLabel?: string | null;
-    targetScope?: LearningTargetScope | null;
   }>;
 };

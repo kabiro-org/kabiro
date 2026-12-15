@@ -246,7 +246,6 @@ const publicFeatureEntries = new Set([
   "planning/knowledge/code-read",
   "planning/knowledge/forge-source",
   "planning/knowledge/edit",
-  "integrations/monitoring/instructions",
   "planning/technical-design/diagrams",
   "agents/models/native",
   "agents/models/resolver",

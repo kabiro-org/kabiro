@@ -17,24 +17,6 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
-type LearningApplicationRecord = {
-  id: string;
-  proposalId: string;
-  target: unknown;
-  editDigest: string;
-  appliedRevisionId: string;
-  appliedVersion: number;
-  appliedBy: string;
-  previousPolicyId?: string | null;
-  previousInstructions?: string | null;
-  createdAt: string;
-  state: "applied" | "reverted";
-  revertedRevisionId: string | null;
-  revertedVersion: number | null;
-  revertedBy: string | null;
-  revertedAt: string | null;
-};
-
 export const learningCase = kabiroSchema.table(
   "learning_case",
   {
@@ -79,13 +61,12 @@ export const learningProposal = kabiroSchema.table(
     ordinal: integer("ordinal").notNull(),
     content: jsonb("content").notNull(),
     state: text("state")
-      .$type<"proposed" | "dismissed" | "ticket-created" | "applied">()
+      .$type<"proposed" | "dismissed" | "ticket-created">()
       .default("proposed")
       .notNull(),
     decidedBy: uuid("decided_by"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     ticketId: uuid("ticket_id"),
-    application: jsonb("application").$type<LearningApplicationRecord | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({

@@ -10,7 +10,6 @@ import {
   learningDecisionCommand,
   learningPolicyCommand,
   learningReviewNowCommand,
-  learningRollbackCommand,
 } from "#domain/learning";
 import {
   modelConnectionWrite,
@@ -162,13 +161,6 @@ export const decideLearning = createServerFn({ method: "POST", strict: { output:
   .validator(zodArgs(learningDecisionCommand))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.learning.decide(kabiro.actorID, input),
-  );
-
-export const rollbackLearning = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(learningRollbackCommand))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.learning.rollback(kabiro.actorID, input),
   );
 
 export const reviewLearningNow = createServerFn({ method: "POST", strict: { output: false } })

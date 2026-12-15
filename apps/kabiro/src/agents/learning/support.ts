@@ -13,7 +13,6 @@ import {
 import {
   type LearningKind,
   LearningResultRejected,
-  type LearningTarget,
   learningReviewWindowMs,
   sampleLearningCase,
 } from "#domain/learning";
@@ -26,10 +25,8 @@ import {
 import { requireSetupReady } from "../../platform/setup/execution-gate";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import type { createLearningTargets } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
-export type LearningTargets = ReturnType<typeof createLearningTargets>;
 export type LearningRights = { manager: boolean; developer: boolean };
 export type LearningAccess = Pick<
   ReturnType<typeof createAccessController>,
@@ -77,26 +74,6 @@ export const learningRejectionReason = (cause: unknown, genericReason: string) =
   cause instanceof LearningResultRejected && semanticPredicates.has(cause.message)
     ? `${genericReason} Diagnostic: ${cause.message}.`
     : genericReason;
-
-export const makeApplicationRecord = (input: {
-  id: string;
-  proposalId: string;
-  target: LearningTarget;
-  editDigest: string;
-  appliedRevisionId: string;
-  appliedVersion: number;
-  appliedBy: string;
-  previousPolicyId?: string | null;
-  previousInstructions?: string | null;
-}) => ({
-  ...input,
-  createdAt: new Date().toISOString(),
-  state: "applied" as const,
-  revertedRevisionId: null,
-  revertedVersion: null,
-  revertedBy: null,
-  revertedAt: null,
-});
 
 export async function resolveLearningRights(
   database: LearningDatabase,
@@ -168,7 +145,6 @@ const proposalWithReviewQuery = (
       reviewId: lockedProposal.reviewId,
       content: lockedProposal.content,
       state: lockedProposal.state,
-      application: lockedProposal.application,
       projectId: learningReview.projectId,
     })
     .from(lockedProposal)
@@ -187,17 +163,6 @@ export const lockProposalWithReview = async (
   db: ReturnType<typeof drizzleTransaction>,
   where: (proposal: typeof lockedProposal) => SQL | undefined,
 ) => (await lockProposalsWithReview(db, where))[0];
-
-export const tryAuthorizeTargets = (
-  database: LearningDatabase,
-  targets: LearningTargets,
-  targetList: readonly LearningTarget[],
-  userId: string,
-  projectId: string | null,
-) =>
-  !projectId || !targetList.length
-    ? Promise.resolve(new Map())
-    : database.client.begin((sql) => targets.authorizeMany(sql, targetList, userId, projectId));
 
 const learningProjectQueues = createKeyedQueue();
 

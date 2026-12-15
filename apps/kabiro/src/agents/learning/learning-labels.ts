@@ -1,11 +1,6 @@
 import { type TranslationKey, t } from "../../app/i18n/client";
 
 const LABELS: Record<string, Record<string, TranslationKey>> = {
-  targetScope: {
-    system: "knowledge.learningScopeKabiroWide",
-    project: "common.project",
-  },
-  appScope: { system: "common.brandName", project: "common.project" },
   editEffect: {
     skill: "knowledge.learningEditEffectSkill",
     knowledge: "knowledge.learningEditEffectKnowledge",

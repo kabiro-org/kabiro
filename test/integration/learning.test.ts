@@ -17,7 +17,6 @@ import {
   pendingReviewRequests,
   retainLearningArtifactsIn,
 } from "../../apps/kabiro/src/agents/learning/support";
-import { learningEditDigest } from "../../apps/kabiro/src/agents/learning/targets";
 import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/worker";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { listRuntimeAttempts } from "../../apps/kabiro/src/coding/runtime/controller-views";
@@ -381,7 +380,7 @@ describe("OpenCode learning & polyglot guardrails", () => {
       );
     }));
 
-  test("1-click exact prose edit apply and rollback still work cleanly for skills and wiki", () =>
+  test("settings-edit proposals create Tickets cleanly and wiki editing works directly", () =>
     withTestDb(async (db) => {
       const o = await ownedFixture(db);
       await db.client`UPDATE kabiro.project_membership SET manage_project = true WHERE project_id = ${o.projectID} AND user_id = ${o.userID}`;
@@ -424,27 +423,17 @@ describe("OpenCode learning & polyglot guardrails", () => {
         text: "Start\n  old guidance\nEnd",
       });
 
-      const applied = await service.decide(o.userID, {
+      const created = await service.decide(o.userID, {
         commandId: uid(),
-        decision: "apply",
-        proposalId: seeded.id,
-        editDigest: learningEditDigest(edit),
+        decision: "create-ticket",
+        proposalIds: [seeded.id],
       });
-      expect("applicationId" in applied).toBe(true);
-      if (!("applicationId" in applied)) return;
+      expect(typeof created.ticketId).toBe("string");
 
-      const afterApply = await service.get(o.userID, o.projectID);
-      expect(afterApply.applications).toHaveLength(1);
-      expect(afterApply.applications[0]?.state).toBe("applied");
+      const afterTicket = await service.get(o.userID, o.projectID);
+      expect(afterTicket.proposals.find((p) => p.id === seeded.id)?.state).toBe("ticket-created");
 
-      const reverted = await service.rollback(o.userID, {
-        commandId: uid(),
-        applicationId: applied.applicationId,
-        expectedRevisionId: applied.revisionId,
-      });
-      expect(reverted.version).toBe(3);
-
-      // Wiki edit target also works via editKnowledgeIn
+      // Wiki edit target still works via editKnowledgeIn
       const pageId = uid();
       const pageRev = uid();
       await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,state,version,current_revision_id,current_body,generated_body,source_commit_sha,citations,created_by)
