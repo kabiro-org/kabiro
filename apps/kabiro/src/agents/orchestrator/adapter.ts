@@ -517,10 +517,6 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
   );
   await usage.begin();
   let failed = true;
-  const runStream =
-    !input.requirementsInterview && input.streamRuntime && input.runId
-      ? input.streamRuntime.openRun(input.runId)
-      : undefined;
   try {
     progress("guidance");
     const guidance = await loadSelectedSkillGuidance(input, eligible, explicit);
@@ -534,7 +530,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       tools: buildProjectTools(input, eligible, bounded),
       outputSchema,
       maxSteps,
-      stream: Boolean(!input.requirementsInterview && (input.answerText || runStream)),
+      stream: Boolean(!input.requirementsInterview && input.answerText),
       abortSignal: input.signal,
       ...(providerOptions ? { providerOptions } : {}),
       preparePrompt: (prompt) => prepareResearchPrompt(prompt, input.signal),
@@ -565,7 +561,6 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       input.requirementsInterview,
     );
     if (result.kind === "answer" && !input.requirementsInterview) {
-      runStream?.pushText(result.message);
       await input.answerText?.(result.message);
     }
     failed = false;
@@ -576,7 +571,6 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     }
     throw cause;
   } finally {
-    runStream?.finish();
     await usage.finish(failed);
   }
 }

@@ -1,35 +1,18 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
-import { LIVE_TURN_STATES } from "../turn-authority/api";
 
 // Trust internal mTLS between Kabiro and Substrate; authorize once at command entry.
 export function createChangeAgentTransport(
-  database: ReturnType<typeof createDatabase>,
+  _database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
   attemptID: string,
-  turnID: string,
+  _turnID: string,
   _ownerToken: string,
 ) {
-  return async (request: Request, path: string) => {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      const [active] = await database.db
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
-        .innerJoin(change, eq(change.id, agentTurn.changeId))
-        .where(
-          and(
-            eq(agentTurn.id, turnID),
-            inArray(agentTurn.state, LIVE_TURN_STATES),
-            eq(change.sessionActiveTurnId, turnID),
-          ),
-        );
-      if (!active) throw new CommandError("conflict", "Build authority changed before dispatch");
-    }
-    return hub.request(attemptID, "agent", request, path);
-  };
+  return (request: Request, path: string) => hub.request(attemptID, "agent", request, path);
 }
 
 export function createAgentCommitTransport(

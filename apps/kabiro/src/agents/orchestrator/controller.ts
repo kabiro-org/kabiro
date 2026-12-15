@@ -358,35 +358,16 @@ export function createProjectAgentController(
       if (active.isDeveloperRestricted()) await access.requireDevelopment(userID, projectID);
     };
     await authorizeObserver();
-    const settledReason = Symbol("turn-settled");
-    const observeAbort = new AbortController();
-    const relaySignal = () => observeAbort.abort(signal.reason);
-    if (signal.aborted) observeAbort.abort(signal.reason);
-    else signal.addEventListener("abort", relaySignal, { once: true });
-    const stopOnSettle = () => observeAbort.abort(settledReason);
-    void active.done.then(stopOnSettle, stopOnSettle);
     const currentProgress = progress.get(turnID);
     if (currentProgress) observer.progress?.(turnID, currentProgress);
-    let unsubscribeProgress: (() => Promise<void>) | undefined;
+    const unsubscribeProgress = await streamRuntime.subscribeProgress(turnID, (value) => {
+      if (!signal.aborted) observer.progress?.(turnID, value);
+    });
     try {
-      unsubscribeProgress = await streamRuntime.subscribeProgress(turnID, (value) => {
-        if (!observeAbort.signal.aborted) observer.progress?.(turnID, value);
-      });
-      await streamRuntime.observeAnswerText(turnID, {
-        signal: observeAbort.signal,
-        authorize: authorizeObserver,
-        onText: (text) => observer.answerText(turnID, text),
-      });
-    } catch (cause) {
-      if (!(observeAbort.signal.aborted && observeAbort.signal.reason === settledReason)) {
-        if (signal.aborted) return false;
-        throw cause;
-      }
+      await waitForTurn(active.done, signal);
     } finally {
-      await unsubscribeProgress?.();
-      signal.removeEventListener("abort", relaySignal);
+      await unsubscribeProgress();
     }
-    await waitForTurn(active.done, signal);
     return !signal.aborted;
   }
 

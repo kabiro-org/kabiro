@@ -1,7 +1,6 @@
 import { createMemo, createSignal, For, lazy, Show } from "solid-js";
 import { workspacePresence } from "#domain/interface";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { PaneBoundary } from "../../app/ui/feedback";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
@@ -11,7 +10,6 @@ import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
   buildPreviewVncURL,
-  createAutoRetry,
   previewStatus,
   retryableMainPreview,
   runtimeReconnecting,
@@ -214,8 +212,6 @@ function RuntimeWorkspace(props: {
   const [retrying, setRetrying] = createSignal(false);
   const [retryError, setRetryError] = createSignal("");
   const [standaloneDesktop, setStandaloneDesktop] = createSignal(false);
-  const retries = createAutoRetry([1_500, 4_000, 10_000]);
-  let lastAttemptKey: string | undefined;
 
   async function retry() {
     if (retrying() || !props.onRetry) return;
@@ -233,21 +229,6 @@ function RuntimeWorkspace(props: {
       setRetrying(false);
     }
   }
-
-  createChangeEffect(
-    () => [props.url, props.attemptID, Boolean(props.onRetry), retrying(), props.active] as const,
-    ([url, attemptID, hasRetry, isRetrying, active]) => {
-      if (url || attemptID !== lastAttemptKey) {
-        lastAttemptKey = attemptID;
-        retries.reset();
-        setRetryError("");
-        if (url) return;
-      }
-      if (active === false || !hasRetry || isRetrying) return;
-      retries.schedule(() => void retry());
-      return retries.cancel;
-    },
-  );
 
   return (
     <div class="runtime-workspace relative flex-1">
@@ -273,10 +254,7 @@ function RuntimeWorkspace(props: {
                   <Button
                     class="quiet-button"
                     disabled={retrying()}
-                    onClick={() => {
-                      retries.reset();
-                      void retry();
-                    }}
+                    onClick={() => void retry()}
                   >
                     {t("common.retry")}
                   </Button>

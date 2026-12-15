@@ -18,45 +18,6 @@ const FORBIDDEN_AUTH_HEADERS = new Set([
   "upgrade",
   "forwarded",
 ]);
-const SHELL_BINS = new Set([
-  "ash",
-  "bash",
-  "csh",
-  "dash",
-  "fish",
-  "ksh",
-  "mksh",
-  "rbash",
-  "sh",
-  "tcsh",
-  "zsh",
-]);
-const JS_EVAL_BINS = new Set(["bun", "node", "nodejs", "tsx"]);
-const RUBY_PERL_BINS = new Set(["perl", "ruby"]);
-const SHELL_WRAPPER_BINS = new Set([
-  "busybox",
-  "command",
-  "exec",
-  "ionice",
-  "nice",
-  "nohup",
-  "stdbuf",
-  "time",
-  "timeout",
-]);
-const NODE_VALUE_FLAGS = new Set([
-  "-C",
-  "-r",
-  "--conditions",
-  "--env-file",
-  "--env-file-if-exists",
-  "--import",
-  "--loader",
-  "--require",
-  "--title",
-]);
-const PYTHON_VALUE_FLAGS = new Set(["-W", "-X", "-m"]);
-const RUBY_PERL_VALUE_FLAGS = new Set(["-C", "-F", "-I", "-K", "-M", "-m", "-r", "-x"]);
 
 function validatePathSegments(raw: string, forbiddenTop: ReadonlySet<string>): boolean {
   if (!raw || raw.length > 240 || raw.includes("\0") || raw.includes("\\") || raw.startsWith("/")) {
@@ -88,152 +49,6 @@ function isSafeAuthHeaderName(value: string): boolean {
   const lower = value.toLowerCase();
   if (FORBIDDEN_AUTH_HEADERS.has(lower)) return false;
   return !/^(?:proxy-|x-forwarded-|x-kabiro-|sec-websocket-|x-original-|x-rewrite-)/.test(lower);
-}
-
-function commandBasename(arg: string | undefined): string {
-  return (arg?.split("/").at(-1) ?? "").toLowerCase().replace(/\.exe$/, "");
-}
-
-function isPythonBin(bin: string): boolean {
-  return /^(?:python(?:\d+(?:\.\d+)*)?|pypy\d*)$/.test(bin);
-}
-
-function hasInlineFlagBeforeScript(
-  args: readonly string[],
-  isInlineFlag: (arg: string) => boolean,
-  valueFlags: ReadonlySet<string>,
-): boolean {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
-    if (arg === "--") return false;
-    if (isInlineFlag(arg)) return true;
-    if (valueFlags.has(arg)) {
-      i += 1;
-      continue;
-    }
-    if (!arg.startsWith("-") || arg === "-") return false;
-  }
-  return false;
-}
-
-function skipLeadingFlags(
-  argv: readonly string[],
-  start: number,
-  valueFlags: ReadonlySet<string>,
-): number {
-  let idx = start;
-  while (idx < argv.length && (argv[idx] ?? "").startsWith("-")) {
-    const arg = argv[idx] ?? "";
-    idx += valueFlags.has(arg) ? 2 : 1;
-  }
-  return idx;
-}
-
-const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir"]);
-const TIMEOUT_VALUE_FLAGS = new Set(["-s", "-k", "--signal", "--kill-after"]);
-const GENERIC_WRAPPER_VALUE_FLAGS = new Set(["-n", "-o", "-i", "-e"]);
-const NPX_VALUE_FLAGS = new Set(["-p", "--package"]);
-const RUNNER_VALUE_FLAGS = new Set(["--with", "--python", "-p"]);
-
-function unwrapEnvPrefix(
-  argv: readonly string[],
-  start: number,
-): { blocked: true } | { next: number } {
-  let idx = start + 1;
-  while (idx < argv.length) {
-    const arg = argv[idx] ?? "";
-    if (arg === "--") return { next: idx + 1 };
-    if (/^-[a-zA-Z]*S/.test(arg) || arg === "--split-string" || arg.startsWith("--split-string=")) {
-      return { blocked: true };
-    }
-    if (ENV_VALUE_FLAGS.has(arg)) idx += 2;
-    else if (arg.startsWith("-") || arg.includes("=")) idx += 1;
-    else return { next: idx };
-  }
-  return { next: idx };
-}
-
-function unwrapPrefixWrapper(
-  argv: readonly string[],
-  idx: number,
-  bin: string,
-): { blocked: true } | { next: number } | null {
-  if (bin === "env") return unwrapEnvPrefix(argv, idx);
-  if (SHELL_WRAPPER_BINS.has(bin)) {
-    const flags = bin === "timeout" ? TIMEOUT_VALUE_FLAGS : GENERIC_WRAPPER_VALUE_FLAGS;
-    const afterFlags = skipLeadingFlags(argv, idx + 1, flags);
-    return { next: bin === "timeout" ? Math.min(argv.length, afterFlags + 1) : afterFlags };
-  }
-  if (bin === "npx" || bin === "bunx") {
-    return { next: skipLeadingFlags(argv, idx + 1, NPX_VALUE_FLAGS) };
-  }
-  if (bin === "uv" || bin === "pnpm" || bin === "npm" || bin === "yarn") {
-    const subIdx = argv.findIndex((arg, i) => i > idx && !arg.startsWith("-"));
-    const sub = subIdx > idx ? argv[subIdx] : undefined;
-    if ((bin === "uv" && sub === "run") || (bin !== "uv" && sub === "exec")) {
-      return { next: skipLeadingFlags(argv, subIdx + 1, RUNNER_VALUE_FLAGS) };
-    }
-    return { next: argv.length };
-  }
-  if (bin === "bun" && (argv[idx + 1] === "x" || argv[idx + 1] === "run")) {
-    return { next: idx + 2 };
-  }
-  return null;
-}
-
-function checkInterpreterInlineFlag(bin: string, rest: readonly string[]): boolean {
-  if (SHELL_BINS.has(bin)) {
-    return rest.some(
-      (arg) => /^-[a-zA-Z]*c/.test(arg) || arg === "--command" || arg.startsWith("--command="),
-    );
-  }
-  if (bin === "deno") {
-    return rest.find((arg) => !arg.startsWith("-")) === "eval";
-  }
-  if (JS_EVAL_BINS.has(bin)) {
-    return hasInlineFlagBeforeScript(
-      rest,
-      (arg) =>
-        arg === "--eval" ||
-        arg.startsWith("--eval=") ||
-        arg === "--print" ||
-        arg.startsWith("--print=") ||
-        /^-[a-zA-Z]*[ep]/.test(arg),
-      NODE_VALUE_FLAGS,
-    );
-  }
-  if (isPythonBin(bin)) {
-    return hasInlineFlagBeforeScript(rest, (arg) => /^-[a-zA-Z]*c/.test(arg), PYTHON_VALUE_FLAGS);
-  }
-  if (RUBY_PERL_BINS.has(bin)) {
-    return hasInlineFlagBeforeScript(
-      rest,
-      (arg) => (bin === "perl" ? /^-[a-zA-Z]*[eE]/.test(arg) : /^-[a-zA-Z]*e/.test(arg)),
-      RUBY_PERL_VALUE_FLAGS,
-    );
-  }
-  return false;
-}
-
-/**
- * Blocks inline shell/interpreter execution flags (`sh -c`, `node -e`, `python -c`,
- * `ruby -e`, `perl -e`, `deno eval`, `env -S`, etc.), including through common wrappers
- * like `env`, `busybox`, `uv run`, `npx`, `bunx`, `pnpm exec`, `timeout`, and `nice`.
- */
-function usesInlineCodeFlag(argv: readonly string[]): boolean {
-  let idx = 0;
-  while (idx < argv.length) {
-    const bin = commandBasename(argv[idx]);
-    if (!bin) return false;
-    const unwrapped = unwrapPrefixWrapper(argv, idx, bin);
-    if (unwrapped) {
-      if ("blocked" in unwrapped) return true;
-      idx = unwrapped.next;
-      continue;
-    }
-    return checkInterpreterInlineFlag(bin, argv.slice(idx + 1));
-  }
-  return false;
 }
 
 const repoRelativePath = trimmed(240).refine(
@@ -268,10 +83,7 @@ const commandArgv = z
     }),
   )
   .min(1)
-  .max(32)
-  .refine((value) => !usesInlineCodeFlag(value), {
-    message: "Commands cannot use inline shell or script evaluation flags (-c / -e / --eval / -p)",
-  });
+  .max(32);
 
 const agentMcpServerEntry = z.strictObject({
   id: trimmed(80),

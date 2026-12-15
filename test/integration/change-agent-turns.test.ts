@@ -5,7 +5,6 @@ import { agentTurn, libraryItem } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
-import { createChangeAgentTransport } from "../../apps/kabiro/src/agents/agent/transport";
 import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
@@ -198,38 +197,4 @@ describe("Change Agent turns lifecycle, admission, stop & transport", () => {
       expect(intent.text).toContain(longCriterion);
     }, canonical);
   }, 30_000);
-
-  ownedTest(
-    "change agent transport forwards only while turn holds live owner lease",
-    async (owned) => {
-      const admission = createChangeAdmission(owned.database, buildModelID);
-      const { turn } = await admission.admit(owned.changeID, owned.userID, {
-        kind: "change-prompt",
-        commandId: uid(),
-        text: "Transport check",
-      });
-      const store = createAgentTurnStore(owned.database);
-      const claimed = await store.claimPending(turn.id);
-      if (!claimed?.ownerToken) throw new Error("Missing claim");
-      await store.beginDispatch(turn.id, claimed.ownerToken);
-
-      const transport = createChangeAgentTransport(
-        owned.database,
-        owned.hub,
-        owned.attemptID,
-        turn.id,
-        claimed.ownerToken,
-      );
-      const okRes = await transport(
-        new Request("http://opencode.runtime/api/location"),
-        "/api/location",
-      );
-      expect(okRes.status).toBe(200);
-
-      await store.settle(turn.id, claimed.ownerToken, "completed", "Finished");
-      await expect(
-        transport(new Request("http://opencode.runtime/api/location"), "/api/location"),
-      ).rejects.toThrow();
-    },
-  );
 });

@@ -297,35 +297,22 @@ describe("generateProjectResponse direct AI SDK loop", () => {
     await expect(callAgent(srv.url)).rejects.toBeInstanceOf(ProjectAgentOutputError);
   });
 
-  test("streams answer to streamRuntime and answerText callback", async () => {
-    const rt = createProjectStreamRuntime({ cleanupTimeoutMs: 5_000 });
-    cleanups.push(() => rt.shutdown());
-    const runId = crypto.randomUUID();
+  test("delivers answer to answerText callback", async () => {
     const srv = serve(() => sseChat("owned-stream", answerPayload("Streamed hello.")));
-    const observed: string[] = [];
     const direct: string[] = [];
-    const obsPromise = rt.observeAnswerText(runId, {
-      signal: AbortSignal.timeout(5_000),
-      onText: (t) => {
-        observed.push(t);
-      },
-    });
     const out = await callAgent(srv.url, {
-      runId,
-      streamRuntime: rt,
+      runId: crypto.randomUUID(),
       modelId: "owned-stream",
       answerText: async (t) => {
         direct.push(t);
       },
     });
-    await obsPromise;
     expect(out.message).toBe("Streamed hello.");
     expect(direct).toEqual(["Streamed hello."]);
-    expect(observed).toEqual(["Streamed hello."]);
   });
 
   test("stream runtime fans out progress events across subscribers", async () => {
-    const rt = createProjectStreamRuntime({ cleanupTimeoutMs: 5_000 });
+    const rt = createProjectStreamRuntime();
     cleanups.push(() => rt.shutdown());
     const runId = crypto.randomUUID();
     const received: { phase: string; completedLookups: number }[] = [];

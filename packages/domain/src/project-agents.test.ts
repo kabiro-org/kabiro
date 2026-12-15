@@ -132,10 +132,6 @@ describe("project agents domain contracts", () => {
       AgentsContractError,
     );
 
-    const badCmds =
-      "sh -c echo1|bash -lc id|env sh -c id|env -S sh|zsh -c id|dash -c id|ash -c id|ksh -c id|busybox sh -c id|node -e 1|node --eval=1|bun -p 1|deno eval 1|python3 -c 1|uv run python -c 1|ruby -e 1|perl -e 1"
-        .split("|")
-        .map((s) => cmdManifest(s.split(" ")));
     const badManifests = [
       "{bad",
       '{"version":2,"agents":[]}',
@@ -143,7 +139,6 @@ describe("project agents domain contracts", () => {
       '{"version":1,"agents":[{"id":"a","name":"A","instructionsPath":"../secret.md"}]}',
       '{"version":1,"agents":[{"id":"a","name":"A","instructionsPath":".kabiro/system.json"}]}',
       '{"version":1,"agents":[{"id":"a","name":"A","runtime":{"kind":"http","app":"api","chatPath":"/chat","authHeaderName":"Cookie"}}]}',
-      ...badCmds,
     ];
     for (const raw of badManifests)
       expect(() => parseAgentsContract(raw)).toThrow(AgentsContractError);
