@@ -80,7 +80,7 @@ export async function reviewChangeIn(
   write = false,
 ) {
   const db = drizzleTransaction(sql);
-  const select = db
+  const [current] = await db
     .select({
       projectID: change.projectId,
       state: change.state,
@@ -88,7 +88,6 @@ export async function reviewChangeIn(
     })
     .from(change)
     .where(eq(change.id, changeID));
-  const [current] = write ? await select.for("update") : await select;
   if (!current) throw new CommandError("not-found", "Change not found");
   await projectAccessIn(sql, userID, current.projectID, write);
   if (write && !EDITABLE_CHANGE_STATES.has(current.state))
@@ -345,22 +344,28 @@ async function updateFeedbackInTx(params: {
       messages: reviewFeedback.messages,
     })
     .from(reviewFeedback)
-    .where(and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)))
-    .for("update");
+    .where(and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)));
   if (!feedback) throw new CommandError("not-found", "Feedback not found");
   if (feedback.version !== input.expectedVersion)
     throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
+  const versionMatch = and(
+    eq(reviewFeedback.id, input.feedbackId),
+    eq(reviewFeedback.version, input.expectedVersion),
+  );
   if (input.action !== "reply") {
     if (feedback.authorID !== userID)
       await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
-    await db
+    const [updated] = await db
       .update(reviewFeedback)
       .set({
         state: input.action === "resolve" ? "resolved" : "open",
         resolvedBy: input.action === "resolve" ? userID : null,
         version: query`${reviewFeedback.version}+1`,
       })
-      .where(eq(reviewFeedback.id, input.feedbackId));
+      .where(versionMatch)
+      .returning({ id: reviewFeedback.id });
+    if (!updated)
+      throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
     await notifyChangeById(sql, changeID);
     return { feedbackId: input.feedbackId };
   }
@@ -380,14 +385,17 @@ async function updateFeedbackInTx(params: {
   const mentionedUserIds = [
     ...new Set(boundedMessages.flatMap((message) => mentionedPeople(message.body))),
   ];
-  await db
+  const [replied] = await db
     .update(reviewFeedback)
     .set({
       messages: boundedMessages,
       mentionedUserIds,
       version: query`${reviewFeedback.version}+1`,
     })
-    .where(eq(reviewFeedback.id, input.feedbackId));
+    .where(versionMatch)
+    .returning({ id: reviewFeedback.id });
+  if (!replied)
+    throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
   await bindAttachmentReferencesIn(db, {
     projectId: current.projectID,
     actorId: userID,

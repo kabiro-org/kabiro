@@ -231,10 +231,9 @@ export function createReviewMedia(
     const [intent] = await db
       .select({ state: reviewMedia.state, sha: reviewMedia.sha256, changeId: reviewMedia.changeId })
       .from(reviewMedia)
-      .where(eq(reviewMedia.id, proof.id))
-      .for("update");
+      .where(eq(reviewMedia.id, proof.id));
     if (assertPublishableMediaIntent(intent, proof.sha) === "already-complete") return;
-    await db
+    const [completed] = await db
       .update(reviewMedia)
       .set({
         state: "complete",
@@ -245,7 +244,22 @@ export function createReviewMedia(
         ...(cues?.length ? { sourceContext: { cues } } : {}),
         completedAt: expression`now()`,
       })
-      .where(eq(reviewMedia.id, proof.id));
+      .where(
+        and(eq(reviewMedia.id, proof.id), inArray(reviewMedia.state, ["intended", "recording"])),
+      )
+      .returning({ id: reviewMedia.id });
+    if (!completed) {
+      const [latest] = await db
+        .select({
+          state: reviewMedia.state,
+          sha: reviewMedia.sha256,
+          changeId: reviewMedia.changeId,
+        })
+        .from(reviewMedia)
+        .where(eq(reviewMedia.id, proof.id));
+      if (assertPublishableMediaIntent(latest, proof.sha) === "already-complete") return;
+      throw new CommandError("conflict", "QA recording state changed before completion");
+    }
     if (intent) await notifyChangeById(sql, intent.changeId);
   }
 

@@ -73,55 +73,50 @@ async function loadAuthenticatedHookIn(db: DrizzleTx, id: string, presented: str
   return hook;
 }
 
-async function bumpExistingIncidentsIn(
-  db: DrizzleTx,
-  hookId: string,
-  increments: ReadonlyMap<string, number>,
-): Promise<void> {
-  if (increments.size === 0) return;
-  const byIncrement = new Map<number, string[]>();
-  for (const [fp, inc] of increments) {
-    const group = byIncrement.get(inc);
-    if (group) group.push(fp);
-    else byIncrement.set(inc, [fp]);
+function deduplicateSignals(activeSignals: readonly MonitoringSignal[]) {
+  const byFingerprint = new Map<string, { signal: MonitoringSignal; occurrences: number }>();
+  for (const signal of activeSignals) {
+    const cur = byFingerprint.get(signal.fingerprint);
+    if (cur) cur.occurrences += 1;
+    else byFingerprint.set(signal.fingerprint, { signal, occurrences: 1 });
   }
-  await Promise.all(
-    [...byIncrement.entries()].map(([inc, fps]) =>
-      db
-        .update(monitoringIncident)
-        .set({
-          occurrences: query<number>`${monitoringIncident.occurrences}+${inc}`,
-          lastSeenAt: query<Date>`now()`,
-        })
-        .where(
-          and(eq(monitoringIncident.hookId, hookId), inArray(monitoringIncident.fingerprint, fps)),
-        ),
-    ),
-  );
+  return byFingerprint;
 }
 
-function partitionIncidentSignals(
-  activeSignals: readonly MonitoringSignal[],
-  existingSet: ReadonlySet<string>,
+async function admitNewIncidentCandidates(
+  db: DrizzleTx,
+  hookId: string,
+  candidates: ReadonlyArray<{ signal: MonitoringSignal; occurrences: number }>,
+  throwOnQueueFull: boolean,
 ) {
-  const existingIncrements = new Map<string, number>();
-  const newCandidates = new Map<string, { signal: MonitoringSignal; extraOccurrences: number }>();
-  let duplicates = 0;
-
-  for (const signal of activeSignals) {
-    if (existingSet.has(signal.fingerprint)) {
-      existingIncrements.set(
-        signal.fingerprint,
-        (existingIncrements.get(signal.fingerprint) ?? 0) + 1,
-      );
-      duplicates++;
-      continue;
+  if (candidates.length === 0) return { admitted: [], extraDuplicates: 0 };
+  const [q] = await db
+    .select({ count: count() })
+    .from(monitoringIncident)
+    .where(
+      and(
+        eq(monitoringIncident.hookId, hookId),
+        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
+      ),
+    );
+  let queuedCount = Number(q?.count ?? 0);
+  let extraDuplicates = 0;
+  const admitted: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
+  for (const candidate of candidates) {
+    if (queuedCount >= 50) {
+      if (throwOnQueueFull) {
+        throw new CommandError(
+          "conflict",
+          "This Input has 50 unsettled requests. Resolve them before sending more",
+        );
+      }
+      break;
     }
-    const pending = newCandidates.get(signal.fingerprint);
-    if (pending) pending.extraOccurrences++;
-    else newCandidates.set(signal.fingerprint, { signal, extraOccurrences: 0 });
+    admitted.push(candidate);
+    extraDuplicates += candidate.occurrences - 1;
+    queuedCount++;
   }
-  return { existingIncrements, newCandidates, duplicates };
+  return { admitted, extraDuplicates };
 }
 
 async function ingestIncidentSignals(
@@ -136,55 +131,39 @@ async function ingestIncidentSignals(
   const ignored = signals.length - activeSignals.length;
   if (activeSignals.length === 0) return { accepted: 0, duplicates: 0, ignored };
 
-  const fingerprints = [...new Set(activeSignals.map((s) => s.fingerprint))];
+  const grouped = deduplicateSignals(activeSignals);
   const existingRows = await db
     .select({ fingerprint: monitoringIncident.fingerprint })
     .from(monitoringIncident)
     .where(
       and(
         eq(monitoringIncident.hookId, hookId),
-        inArray(monitoringIncident.fingerprint, fingerprints),
+        inArray(monitoringIncident.fingerprint, [...grouped.keys()]),
       ),
     );
-  const {
-    existingIncrements,
-    newCandidates,
-    duplicates: existingDuplicates,
-  } = partitionIncidentSignals(activeSignals, new Set(existingRows.map((r) => r.fingerprint)));
-  let duplicates = existingDuplicates;
-
-  const toInsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
-  if (newCandidates.size > 0) {
-    const [q] = await db
-      .select({ count: count() })
-      .from(monitoringIncident)
-      .where(
-        and(
-          eq(monitoringIncident.hookId, hookId),
-          inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
-        ),
-      );
-    let queuedCount = Number(q?.count ?? 0);
-    for (const candidate of newCandidates.values()) {
-      if (queuedCount >= 50) {
-        if (throwOnQueueFull) {
-          throw new CommandError(
-            "conflict",
-            "This Input has 50 unsettled requests. Resolve them before sending more",
-          );
-        }
-        break;
-      }
-      toInsert.push({ signal: candidate.signal, occurrences: 1 + candidate.extraOccurrences });
-      duplicates += candidate.extraOccurrences;
-      queuedCount++;
+  const existingSet = new Set(existingRows.map((r) => r.fingerprint));
+  let duplicates = 0;
+  const toUpsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
+  const newCandidates: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
+  for (const [fp, entry] of grouped) {
+    if (existingSet.has(fp)) {
+      duplicates += entry.occurrences;
+      toUpsert.push(entry);
+    } else {
+      newCandidates.push(entry);
     }
   }
-
-  await bumpExistingIncidentsIn(db, hookId, existingIncrements);
+  const { admitted, extraDuplicates } = await admitNewIncidentCandidates(
+    db,
+    hookId,
+    newCandidates,
+    throwOnQueueFull,
+  );
+  toUpsert.push(...admitted);
+  duplicates += extraDuplicates;
 
   let accepted = 0;
-  if (toInsert.length > 0) {
+  if (toUpsert.length > 0) {
     const policySnapshot = {
       delegatedBy: hook.delegatedBy,
       instructions: hook.instructions,
@@ -195,7 +174,7 @@ async function ingestIncidentSignals(
     const rows = await db
       .insert(monitoringIncident)
       .values(
-        toInsert.map(({ signal, occurrences }) => ({
+        toUpsert.map(({ signal, occurrences }) => ({
           id: crypto.randomUUID(),
           hookId,
           projectId: hook.projectId,
@@ -219,10 +198,13 @@ async function ingestIncidentSignals(
           lastSeenAt: query<Date>`now()`,
         },
       })
-      .returning({ inserted: query<boolean>`(xmax = 0)` });
+      .returning({
+        fingerprint: monitoringIncident.fingerprint,
+        inserted: query<boolean>`(xmax = 0)`,
+      });
     for (const row of rows) {
       if (row.inserted) accepted++;
-      else duplicates++;
+      else if (!existingSet.has(row.fingerprint)) duplicates++;
     }
   }
 

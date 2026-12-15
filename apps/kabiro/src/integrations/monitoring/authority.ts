@@ -186,8 +186,7 @@ export async function monitoringAuthorityIn(
         eq(monitoringIncident.id, incidentId),
         inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
       ),
-    )
-    .for("share", { of: hook });
+    );
   if (!row) throw new CommandError("not-found", "Monitoring incident not found");
   if (
     !row.hookId ||

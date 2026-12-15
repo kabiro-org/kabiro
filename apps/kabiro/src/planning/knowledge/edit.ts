@@ -27,18 +27,9 @@ export async function editKnowledgeIn(
   knowledgeEditInput.parse(input);
   const db = drizzleTransaction(sql);
   const activePage = and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active"));
-  const [scope] = await db
-    .select({ projectId: knowledgePage.projectId })
-    .from(knowledgePage)
-    .where(activePage);
-  if (!scope) throw new CommandError("not-found", "Wiki page not found");
-  await projectAuthorityIn(sql, userID, scope.projectId);
-  const [page] = await db
-    .select(pageEditColumns)
-    .from(knowledgePage)
-    .where(activePage)
-    .for("update");
+  const [page] = await db.select(pageEditColumns).from(knowledgePage).where(activePage);
   if (!page) throw new CommandError("not-found", "Wiki page not found");
+  await projectAuthorityIn(sql, userID, page.projectId);
   if (page.title === input.title && page.body === input.body)
     return {
       id: pageID,
@@ -51,14 +42,14 @@ export async function editKnowledgeIn(
     throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
 
   await bindAttachmentReferencesIn(db, {
-    projectId: scope.projectId,
+    projectId: page.projectId,
     actorId: userID,
     kind: "knowledge",
     referenceId: revisionID,
     content: input.body,
     shared: true,
   });
-  await db
+  const [updated] = await db
     .update(knowledgePage)
     .set({
       title: input.title,
@@ -68,8 +59,10 @@ export async function editKnowledgeIn(
       updatedAt: expression`now()`,
       updatedBy: userID,
     })
-    .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.version, input.expectedVersion)));
-  await notifyInvalidation(db, { projectId: scope.projectId, scope: "knowledge" });
+    .where(and(activePage, eq(knowledgePage.version, input.expectedVersion)))
+    .returning({ id: knowledgePage.id });
+  if (!updated) throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
+  await notifyInvalidation(db, { projectId: page.projectId, scope: "knowledge" });
   return {
     id: pageID,
     version: page.version + 1,
