@@ -75,8 +75,7 @@ export async function isAdministratorIn(sql: DatabaseTransaction, userId: string
   const [admin] = await drizzleTransaction(sql)
     .select({ userId: accountAccess.userId })
     .from(accountAccess)
-    .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)))
-    .for("share");
+    .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)));
   return Boolean(admin);
 }
 
@@ -149,9 +148,9 @@ async function ensureLibraryItemIn(
   p: UpsertRevisionParams,
   isSkill: boolean,
 ): Promise<LibraryItemRow> {
-  const lock = async () =>
-    (await db.select().from(libraryItem).where(eq(libraryItem.id, p.libraryId)).for("update"))[0];
-  let item = await lock();
+  const load = async () =>
+    (await db.select().from(libraryItem).where(eq(libraryItem.id, p.libraryId)))[0];
+  let item = await load();
   if (!item) {
     if (p.requireZeroOnCreate && p.expectedRevision !== 0)
       p.fail("conflict", "The previous skill version is unavailable");
@@ -169,7 +168,7 @@ async function ensureLibraryItemIn(
     if (inserted) {
       await p.onInserted?.(inserted);
       item = inserted;
-    } else item = await lock();
+    } else item = await load();
   }
   if (!item) p.fail("not-found", `${isSkill ? "Skill" : "MCP"} not found`);
   if (item.kind !== p.kind)

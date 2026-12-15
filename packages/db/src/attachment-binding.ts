@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, attachmentReference } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
@@ -38,49 +38,57 @@ export async function bindAttachmentReferencesIn(
 ): Promise<void> {
   const ids = attachmentIDs(input.content ?? "");
   if (!ids.length) return;
+  const assets = await db
+    .select({
+      id: attachment.id,
+      projectId: attachment.projectId,
+      state: attachment.state,
+      ownerId: attachment.ownerId,
+    })
+    .from(attachment)
+    .where(inArray(attachment.id, ids));
+  const byId = new Map(assets.map((a) => [a.id, a]));
+  const needSharedCheck = ids.filter((id) => {
+    const a = byId.get(id);
+    return (
+      a && a.projectId === input.projectId && a.state === "ready" && a.ownerId !== input.actorId
+    );
+  });
+  const sharedIds = new Set(
+    needSharedCheck.length
+      ? (
+          await db
+            .select({ attachmentId: attachmentReference.attachmentId })
+            .from(attachmentReference)
+            .where(
+              and(
+                inArray(attachmentReference.attachmentId, needSharedCheck),
+                eq(attachmentReference.shared, true),
+              ),
+            )
+        ).map((r) => r.attachmentId)
+      : [],
+  );
   for (const id of ids) {
-    const [asset] = await db
-      .select({
-        id: attachment.id,
-        projectId: attachment.projectId,
-        state: attachment.state,
-        ownerId: attachment.ownerId,
-      })
-      .from(attachment)
-      .where(eq(attachment.id, id))
-      .for("share");
-    let sharedReference = false;
-    if (
-      asset &&
-      asset.projectId === input.projectId &&
-      asset.state === "ready" &&
-      asset.ownerId !== input.actorId
-    ) {
-      const [existing] = await db
-        .select({ attachmentId: attachmentReference.attachmentId })
-        .from(attachmentReference)
-        .where(
-          and(eq(attachmentReference.attachmentId, asset.id), eq(attachmentReference.shared, true)),
-        )
-        .limit(1);
-      sharedReference = Boolean(existing);
-    }
+    const asset = byId.get(id);
     if (
       !asset ||
       asset.projectId !== input.projectId ||
       asset.state !== "ready" ||
-      (asset.ownerId !== input.actorId && !sharedReference)
+      (asset.ownerId !== input.actorId && !sharedIds.has(asset.id))
     ) {
       throw new AttachmentContextError();
     }
-    await db
-      .insert(attachmentReference)
-      .values({
-        attachmentId: asset.id,
+  }
+  await db
+    .insert(attachmentReference)
+    .values(
+      ids.map((attachmentId) => ({
+        attachmentId,
         kind: input.kind,
         referenceId: input.referenceId,
         shared: input.shared,
-      })
-      .onConflictDoNothing();
-  }
+      })),
+    )
+    .onConflictDoNothing();
 }

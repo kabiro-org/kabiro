@@ -123,45 +123,32 @@ export async function readTicketAttentionIn(
   transaction: DatabaseTransaction,
   userID: string,
   ticketID: string,
-  write = false,
 ) {
   const db = drizzleTransaction(transaction);
   const [found] = await db
-    .select({ projectId: ticket.projectId })
-    .from(ticket)
-    .where(
-      and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
-    );
-  if (!found) throw new CommandError("not-found", "Ticket not found");
-  await projectAuthorityIn(transaction, userID, found.projectId);
-  const [locked] = await db
     .select({
       id: ticket.id,
+      projectId: ticket.projectId,
       responsibleUserId: ticket.responsibleUserId,
       version: ticket.version,
       responsibilityEvent: ticket.responsibilityEvent,
     })
     .from(ticket)
     .where(
-      and(
-        eq(ticket.id, ticketID),
-        eq(ticket.projectId, found.projectId),
-        isNull(ticket.trashedAt),
-        isNull(ticket.convertedToEpicId),
-      ),
-    )
-    .for(write ? "update" : "share");
-  if (!locked) throw new CommandError("not-found", "Ticket not found");
+      and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
+    );
+  if (!found) throw new CommandError("not-found", "Ticket not found");
+  await projectAuthorityIn(transaction, userID, found.projectId);
   const [[followRow], people] = await Promise.all([
     ticketsIn(db, userID, [found.projectId], ticketID),
     peopleIn(transaction, found.projectId),
   ]);
   return {
     projectID: found.projectId,
-    responsibilityEvent: locked.responsibilityEvent ?? null,
+    responsibilityEvent: found.responsibilityEvent ?? null,
     view: ticketAttentionSchema.parse({
-      responsibleId: locked.responsibleUserId,
-      version: locked.version,
+      responsibleId: found.responsibleUserId,
+      version: found.version,
       following: followRow?.following ?? false,
       people,
     }),
@@ -188,7 +175,7 @@ export async function updateResponsibilityIn(
   input: z.output<typeof responsibilityInput>,
 ) {
   const db = drizzleTransaction(transaction);
-  const current = await readTicketAttentionIn(transaction, userID, ticketID, true);
+  const current = await readTicketAttentionIn(transaction, userID, ticketID);
   const receipt =
     current.responsibilityEvent?.id === input.commandId ? current.responsibilityEvent : null;
   if (receipt) {
@@ -205,7 +192,7 @@ export async function updateResponsibilityIn(
   if (input.responsibleId && !current.view.people.some((p) => p.id === input.responsibleId))
     throw new CommandError("conflict", "Choose an active member of this Project.");
 
-  await db
+  const [updated] = await db
     .update(ticket)
     .set({
       responsibleUserId: input.responsibleId,
@@ -219,7 +206,17 @@ export async function updateResponsibilityIn(
         createdAt: new Date().toISOString(),
       },
     })
-    .where(eq(ticket.id, ticketID));
+    .where(
+      and(
+        eq(ticket.id, ticketID),
+        eq(ticket.version, input.expectedVersion),
+        isNull(ticket.trashedAt),
+        isNull(ticket.convertedToEpicId),
+      ),
+    )
+    .returning({ id: ticket.id });
+  if (!updated)
+    throw new CommandError("conflict", "Responsibility changed. Reload before assigning.");
   if (input.responsibleId && input.responsibleId !== current.view.responsibleId)
     await setTicketFollowIn(db, ticketID, input.responsibleId, true);
   await notifyInvalidation(
@@ -231,7 +228,12 @@ export async function updateResponsibilityIn(
       conversation: true,
     }),
   );
-  return (await readTicketAttentionIn(transaction, userID, ticketID)).view;
+  return {
+    ...current.view,
+    responsibleId: input.responsibleId,
+    version: current.view.version + 1,
+    following: input.responsibleId === userID ? true : current.view.following,
+  };
 }
 
 export async function updateFollowIn(
@@ -240,11 +242,11 @@ export async function updateFollowIn(
   ticketID: string,
   following: boolean,
 ) {
-  const current = await readTicketAttentionIn(transaction, userID, ticketID, true);
+  const current = await readTicketAttentionIn(transaction, userID, ticketID);
   await setTicketFollowIn(drizzleTransaction(transaction), ticketID, userID, following);
   await notifyInvalidation(
     transaction,
     ticketInvalidationEvents({ projectId: current.projectID, ticketId: ticketID }),
   );
-  return (await readTicketAttentionIn(transaction, userID, ticketID)).view;
+  return { ...current.view, following };
 }
