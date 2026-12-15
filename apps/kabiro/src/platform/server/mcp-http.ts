@@ -32,12 +32,14 @@ export function createScopedMcpHandler<T>(
       !wantsSSE &&
       response.headers.get("content-type")?.startsWith("text/event-stream")
     ) {
-      const dataLine = (await response.text())
+      const text = await response.text();
+      const dataLine = text
         .split("\n")
         .find((line) => line.startsWith("data:"))
         ?.slice(5)
         .trim();
       if (dataLine) return json(JSON.parse(dataLine), response.status);
+      return new Response(text, { status: response.status, headers: response.headers });
     }
     return new Response(response.body ? await response.arrayBuffer() : null, {
       status: response.status,

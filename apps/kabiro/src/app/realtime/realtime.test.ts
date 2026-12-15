@@ -462,4 +462,86 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
       }
     `);
   });
+
+  test("createLiveQuery deduplicates overlapping reads and lets one caller switch scope without aborting or stalling on another", async () => {
+    await runBrowserCondition(`
+      import assert from "node:assert/strict";
+      import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
+      import { KabiroReadProvider, createLiveQuery, deleteLiveQueryCache, clearLiveQueryCache } from ${JSON.stringify(readsPath)};
+
+      globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+      globalThis.window = { addEventListener() {}, removeEventListener() {} };
+
+      clearLiveQueryCache();
+      const gates = new Map();
+      const started = [];
+      let q1, q2, setScope1;
+      const dispose = createRoot((end) => {
+        const [scope1, updateScope1] = createSignal("t1");
+        const [scope2] = createSignal("t1");
+        setScope1 = updateScope1;
+        const makeFetch = () => async (id, signal) => {
+          const gate = Promise.withResolvers();
+          started.push({ id, signal });
+          signal?.addEventListener("abort", () => gate.reject(new DOMException("Aborted", "AbortError")), { once: true });
+          gates.set(id + ":" + started.length, gate);
+          return await gate.promise;
+        };
+        const provided = KabiroReadProvider({
+          userId: "u1",
+          get children() {
+            q1 = createLiveQuery({
+              scope: scope1,
+              staleCacheKey: (id) => "shared:" + id,
+              readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
+              fetch: makeFetch(),
+              fallbackError: "Fallback.",
+            });
+            q2 = createLiveQuery({
+              scope: scope2,
+              staleCacheKey: (id) => "shared:" + id,
+              readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
+              fetch: makeFetch(),
+              fallbackError: "Fallback.",
+            });
+            return null;
+          },
+        });
+        createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
+        return end;
+      });
+      flush();
+
+      try {
+        // Two queries on the same key coalesce into a single fetch.
+        assert.equal(started.length, 1);
+        assert.equal(started[0].signal.aborted, false);
+
+        // Caller 1 switches to t2 while t1 is still in flight: t1 stays alive for Caller 2 AND t2 starts immediately.
+        setScope1("t2"); flush();
+        await Bun.sleep(10); flush();
+        assert.equal(started[0].signal.aborted, false);
+        assert.equal(started.length, 2);
+        assert.equal(started[1].id, "t2");
+
+        gates.get("t2:2").resolve({ id: "t2" });
+        gates.get("t1:1").resolve({ id: "t1" });
+        await Bun.sleep(15); flush();
+        assert.deepEqual(untrack(q1.data), { id: "t2" });
+        assert.deepEqual(untrack(q2.data), { id: "t1" });
+
+        // deleteLiveQueryCache evicts stale cache & any in-flight entry so reload fetches fresh.
+        deleteLiveQueryCache("shared:t1");
+        const reloading = q2.reload();
+        await Bun.sleep(5);
+        assert.equal(started.length, 3);
+        gates.get("t1:3").resolve({ id: "t1", fresh: true });
+        await reloading; flush();
+        assert.deepEqual(untrack(q2.data), { id: "t1", fresh: true });
+      } finally {
+        dispose();
+        clearLiveQueryCache();
+      }
+    `);
+  });
 });

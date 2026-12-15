@@ -192,14 +192,17 @@ export async function upsertLibraryCurrentRevisionIn(
   const replayMsg = `${isSkill ? "Skill" : "MCP"} save identity was reused with different ${isSkill ? "input" : "content"}`;
   const item = await ensureLibraryItemIn(db, p, isSkill);
 
-  if (item.currentRevisionId === p.revisionId) {
+  const checkReplay = (row: LibraryItemRow) => {
+    if (row.currentRevisionId !== p.revisionId) return null;
     const bad =
-      item.currentContentDigest !== p.digest ||
+      row.currentContentDigest !== p.digest ||
       (p.strictReplay &&
-        (item.latestRevision !== p.expectedRevision + 1 || item.currentCreatedBy !== p.userId));
+        (row.latestRevision !== p.expectedRevision + 1 || row.currentCreatedBy !== p.userId));
     if (bad) p.fail("conflict", replayMsg);
-    return { libraryId: item.id, revisionId: p.revisionId, item };
-  }
+    return { libraryId: row.id, revisionId: p.revisionId, item: row };
+  };
+  const replayed = checkReplay(item);
+  if (replayed) return replayed;
   const [other] = await db
     .select({ id: libraryItem.id })
     .from(libraryItem)
@@ -222,7 +225,16 @@ export async function upsertLibraryCurrentRevisionIn(
       and(libraryItemWhere(p.kind, item.id), eq(libraryItem.latestRevision, p.expectedRevision)),
     )
     .returning();
-  if (!updated) p.fail("conflict", changedMsg);
+  if (!updated) {
+    const [latest] = await db
+      .select()
+      .from(libraryItem)
+      .where(libraryItemWhere(p.kind, item.id))
+      .limit(1);
+    const concurrentReplay = latest ? checkReplay(latest) : null;
+    if (concurrentReplay) return concurrentReplay;
+    p.fail("conflict", changedMsg);
+  }
   await p.onUpdated?.(updated);
   return { libraryId: item.id, revisionId: p.revisionId, item: updated };
 }

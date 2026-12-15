@@ -538,6 +538,7 @@ export function seedLiveQueryCache(
 export const deleteLiveQueryCache = (key: string): void => {
   STALE_CACHE.delete(key);
   FRESH_UNTIL.delete(key);
+  IN_FLIGHT.delete(key);
 };
 export const clearLiveQueryCache = (): void => {
   STALE_CACHE.clear();
@@ -561,7 +562,13 @@ function dedupedFetch<T>(
   signal: AbortSignal,
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  if (!key || !allowFresh) return run(signal);
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  if (!key || !allowFresh) {
+    if (key) IN_FLIGHT.delete(key);
+    return run(signal);
+  }
   let entry = IN_FLIGHT.get(key);
   if (!entry) {
     const controller = new AbortController();
@@ -577,16 +584,26 @@ function dedupedFetch<T>(
   }
   const active = entry;
   active.waiters += 1;
-  const onAbort = () => {
-    active.waiters -= 1;
-    if (active.waiters <= 0) {
-      if (IN_FLIGHT.get(key) === active) IN_FLIGHT.delete(key);
-      active.controller.abort();
-    }
-  };
-  signal.addEventListener("abort", onAbort, { once: true });
-  return (active.promise as Promise<T>).finally(() => {
-    signal.removeEventListener("abort", onAbort);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      active.waiters -= 1;
+      if (active.waiters <= 0) {
+        if (IN_FLIGHT.get(key) === active) IN_FLIGHT.delete(key);
+        active.controller.abort();
+      }
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    (active.promise as Promise<T>).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
   });
 }
 
@@ -735,7 +752,10 @@ export function createLiveQuery<T, Scope = string>(
       setError("");
       const cur = untrack(options.scope);
       const cacheKey = cur !== undefined ? options.staleCacheKey?.(cur) : undefined;
-      if (cacheKey) FRESH_UNTIL.delete(cacheKey);
+      if (cacheKey) {
+        FRESH_UNTIL.delete(cacheKey);
+        IN_FLIGHT.delete(cacheKey);
+      }
       if (next === undefined) {
         if (cacheKey) STALE_CACHE.delete(cacheKey);
         setEntry(undefined);

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, attachmentReference } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
@@ -46,7 +46,9 @@ export async function bindAttachmentReferencesIn(
       ownerId: attachment.ownerId,
     })
     .from(attachment)
-    .where(inArray(attachment.id, ids));
+    .where(inArray(attachment.id, ids))
+    .orderBy(asc(attachment.id))
+    .for("share");
   const byId = new Map(assets.map((a) => [a.id, a]));
   const needSharedCheck = ids.filter((id) => {
     const a = byId.get(id);

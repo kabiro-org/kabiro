@@ -39,7 +39,7 @@ function serviceFunctionsMap(): Record<string, Record<string, string>> {
     if (
       !file.endsWith(".ts") ||
       file.endsWith(".test.ts") ||
-      /(?:context|entry|endpoint|result|shared-reads|client-transport)\.ts$/.test(file)
+      /(?:context|entry|endpoint|result)\.ts$/.test(file)
     )
       continue;
     const source = readFileSync(resolve(serverFunctionsDir, file), "utf8");

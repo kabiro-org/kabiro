@@ -110,11 +110,7 @@ export function createBuildBrowserController(
     return native.operation(session, buildBrowserOperationPayload(session, action, exp, call));
   }
 
-  async function beginRecording(
-    session: BrowserSession,
-    ownerToken: string,
-    authorizedExpiresAt?: string,
-  ) {
+  async function beginRecording(session: BrowserSession, ownerToken: string) {
     let id: string | undefined;
     try {
       const [review] = await database.db
@@ -148,14 +144,7 @@ export function createBuildBrowserController(
       if (intent?.state !== "intended") return;
       id = intent.id;
       await notifyChangeById(database.db, intent.changeId);
-      const output = await dispatch(
-        session,
-        ownerToken,
-        "browser-recording-start",
-        undefined,
-        undefined,
-        authorizedExpiresAt,
-      );
+      const output = await dispatch(session, ownerToken, "browser-recording-start");
       const started = z
         .object({ startedAt: z.iso.datetime() })
         .parse(JSON.parse(output.data ?? ""));
@@ -396,8 +385,7 @@ export function createBuildBrowserController(
         .where(and(eq(browserSession.id, session.id), ne(browserSession.state, "closed")))
         .returning({ id: browserSession.id });
       if (updated) await notifyRuntimeAttemptById(database.db, session.attemptID);
-      if (call.name === "browser_open")
-        await beginRecording(session, ownerToken, authorizedExpiresAt);
+      if (call.name === "browser_open") await beginRecording(session, ownerToken);
       return { ...result, structuredContent: inspection };
     } catch (cause) {
       await closeSession(session.id, cause);

@@ -243,7 +243,7 @@ export function createMCPConnections(
   ) {
     signal.throwIfAborted();
     const callSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-    let remote: Awaited<ReturnType<typeof createRemoteConnection>> | undefined;
+    let remote: RemoteMCPClient | undefined;
     try {
       remote = await createRemoteConnection(ctx, assignment.connectionId, undefined, callSignal);
       await remote.connect();

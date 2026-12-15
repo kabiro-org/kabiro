@@ -166,7 +166,25 @@ const setTicketFollowIn = (
     .set({
       followerOverrides: sql`jsonb_set(${ticket.followerOverrides}, ARRAY[${userID}::text], to_jsonb(${following}::boolean), true)`,
     })
-    .where(eq(ticket.id, ticketID));
+    .where(and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)))
+    .returning({ id: ticket.id });
+
+function validateResponsibilityReplay(
+  current: Awaited<ReturnType<typeof readTicketAttentionIn>>,
+  userID: string,
+  input: z.output<typeof responsibilityInput>,
+) {
+  const receipt =
+    current.responsibilityEvent?.id === input.commandId ? current.responsibilityEvent : null;
+  if (!receipt) return null;
+  if (
+    receipt.actorId !== userID ||
+    (receipt.userId ?? null) !== input.responsibleId ||
+    receipt.expectedVersion !== input.expectedVersion
+  )
+    throw new CommandError("conflict", "Responsibility command identity changed");
+  return current.view;
+}
 
 export async function updateResponsibilityIn(
   transaction: DatabaseTransaction,
@@ -176,17 +194,8 @@ export async function updateResponsibilityIn(
 ) {
   const db = drizzleTransaction(transaction);
   const current = await readTicketAttentionIn(transaction, userID, ticketID);
-  const receipt =
-    current.responsibilityEvent?.id === input.commandId ? current.responsibilityEvent : null;
-  if (receipt) {
-    if (
-      receipt.actorId !== userID ||
-      (receipt.userId ?? null) !== input.responsibleId ||
-      receipt.expectedVersion !== input.expectedVersion
-    )
-      throw new CommandError("conflict", "Responsibility command identity changed");
-    return current.view;
-  }
+  const replayed = validateResponsibilityReplay(current, userID, input);
+  if (replayed) return replayed;
   if (current.view.version !== input.expectedVersion)
     throw new CommandError("conflict", "Responsibility changed. Reload before assigning.");
   if (input.responsibleId && !current.view.people.some((p) => p.id === input.responsibleId))
@@ -215,8 +224,12 @@ export async function updateResponsibilityIn(
       ),
     )
     .returning({ id: ticket.id });
-  if (!updated)
+  if (!updated) {
+    const latest = await readTicketAttentionIn(transaction, userID, ticketID);
+    const concurrentReplay = validateResponsibilityReplay(latest, userID, input);
+    if (concurrentReplay) return concurrentReplay;
     throw new CommandError("conflict", "Responsibility changed. Reload before assigning.");
+  }
   if (input.responsibleId && input.responsibleId !== current.view.responsibleId)
     await setTicketFollowIn(db, ticketID, input.responsibleId, true);
   await notifyInvalidation(
@@ -228,12 +241,7 @@ export async function updateResponsibilityIn(
       conversation: true,
     }),
   );
-  return {
-    ...current.view,
-    responsibleId: input.responsibleId,
-    version: current.view.version + 1,
-    following: input.responsibleId === userID ? true : current.view.following,
-  };
+  return (await readTicketAttentionIn(transaction, userID, ticketID)).view;
 }
 
 export async function updateFollowIn(
@@ -243,7 +251,13 @@ export async function updateFollowIn(
   following: boolean,
 ) {
   const current = await readTicketAttentionIn(transaction, userID, ticketID);
-  await setTicketFollowIn(drizzleTransaction(transaction), ticketID, userID, following);
+  const [updated] = await setTicketFollowIn(
+    drizzleTransaction(transaction),
+    ticketID,
+    userID,
+    following,
+  );
+  if (!updated) throw new CommandError("not-found", "Ticket not found");
   await notifyInvalidation(
     transaction,
     ticketInvalidationEvents({ projectId: current.projectID, ticketId: ticketID }),
