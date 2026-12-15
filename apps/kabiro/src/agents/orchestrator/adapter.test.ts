@@ -80,7 +80,7 @@ const chatJson = (
 
 const sseChat = (model: string, text: string) =>
   new Response(
-    [
+    `${[
       {
         id: `c-${model}`,
         object: "chat.completion.chunk",
@@ -98,7 +98,7 @@ const sseChat = (model: string, text: string) =>
       },
     ]
       .map((e) => `data: ${JSON.stringify(e)}\n\n`)
-      .join("") + "data: [DONE]\n\n",
+      .join("")}data: [DONE]\n\n`,
     { headers: { "content-type": "text/event-stream" } },
   );
 

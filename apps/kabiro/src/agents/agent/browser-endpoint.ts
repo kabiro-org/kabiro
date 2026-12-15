@@ -1,10 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  createMcpHandler,
-  McpServer,
-  ProtocolError,
-  ProtocolErrorCode,
-} from "@modelcontextprotocol/server";
+import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   type BuildBrowserResult,
@@ -21,6 +15,7 @@ import type { createVisualReviewController } from "../../coding/review/api";
 import type { createAttachmentTools } from "../../planning/attachments/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";
 import type { createVerificationTools } from "./verification-tools";
@@ -75,6 +70,7 @@ type BrowserEndpointController = Pick<
       ownerToken: string,
       call: DesktopCall,
       signal?: AbortSignal,
+      authorizedExpiresAt?: string,
     ) => Promise<BuildBrowserResult>;
   };
 
@@ -83,7 +79,6 @@ type ToolDescriptor = { name: string; description: string; inputSchema: Record<s
 type RequestScope = {
   tools: readonly ToolDescriptor[];
   authorized: BrowserEndpointAuth;
-  authorize: (purpose: "browser" | "facade") => Promise<BrowserEndpointAuth | null>;
   signal: AbortSignal;
 };
 
@@ -107,8 +102,6 @@ export function createBuildBrowserEndpoint(
   attachments?: ReturnType<typeof createAttachmentTools>,
   verification?: ReturnType<typeof createVerificationTools>,
 ) {
-  const scopeStore = new AsyncLocalStorage<RequestScope>();
-
   async function tryFacadeTool(
     input: { name: string; arguments: Record<string, unknown> },
     turnID: string,
@@ -140,15 +133,15 @@ export function createBuildBrowserEndpoint(
     rpcID: string | number,
     scope: RequestScope,
   ): Promise<BuildBrowserResult | undefined> {
-    const { turnID } = scope.authorized.session;
-    const { ownerToken } = scope.authorized;
+    const { session, ownerToken, expiresAt } = scope.authorized;
+    const { turnID } = session;
     if (controller.callDesktop) {
       const d = desktopCallInput.safeParse(input);
       if (d.success) {
-        const active = await scope.authorize("browser");
-        if (!active) throw new CommandError("forbidden", "No active Build browser authority");
+        if (session.state === "closed")
+          throw new CommandError("forbidden", "No active Build browser authority");
         return browserMcpResult(
-          await controller.callDesktop(active.session, active.ownerToken, d.data, scope.signal),
+          await controller.callDesktop(session, ownerToken, d.data, scope.signal, expiresAt),
         );
       }
     }
@@ -156,14 +149,15 @@ export function createBuildBrowserEndpoint(
     const facade = await tryFacadeTool(input, turnID, ownerToken, rpcID, b.success);
     if (facade !== undefined) return facade;
     if (!b.success) return undefined;
-    const active = await scope.authorize("browser");
-    if (!active) throw new CommandError("forbidden", "No active Build browser authority");
+    if (session.state === "closed")
+      throw new CommandError("forbidden", "No active Build browser authority");
     const result = await controller.call(
-      active.session,
-      active.ownerToken,
+      session,
+      ownerToken,
       b.data,
       rpcID,
       scope.signal,
+      expiresAt,
     );
     await review?.observeBrowser(turnID, ownerToken, b.data, rpcID, result);
     return browserMcpResult(result);
@@ -197,9 +191,8 @@ export function createBuildBrowserEndpoint(
     return result;
   }
 
-  const handler = createMcpHandler(
-    () => {
-      const scope = scopeStore.getStore();
+  const handleMcp = createScopedMcpHandler<RequestScope>(
+    (scope) => {
       const server = new McpServer(
         { name: "kabiro-build-browser", version: "1" },
         { instructions: INSTRUCTIONS },
@@ -236,7 +229,7 @@ export function createBuildBrowserEndpoint(
       });
       return server;
     },
-    { maxRequestBodySize: 16_384, responseMode: "json" },
+    { maxRequestBodySize: 16_384, unwrapSseToJson: true },
   );
 
   async function collectTools(turnID: string): Promise<ToolDescriptor[]> {
@@ -258,16 +251,10 @@ export function createBuildBrowserEndpoint(
   return async (request: Request, target: string | { attemptID: string; turnID: string }) => {
     if (request.headers.has("origin"))
       return json({ error: "Browser-origin MCP requests are not permitted" }, 403);
-    const authorize = (purpose: "browser" | "facade") =>
-      typeof target === "string"
-        ? controller.authorize(target, request.headers.get("authorization"), purpose)
-        : controller.authorizeRuntime(
-            target.attemptID,
-            target.turnID,
-            request.headers.get("authorization"),
-            purpose,
-          );
-    const authorized = await authorize("facade");
+    const authHeader = request.headers.get("authorization");
+    const authorized = await (typeof target === "string"
+      ? controller.authorize(target, authHeader, "facade")
+      : controller.authorizeRuntime(target.attemptID, target.turnID, authHeader, "facade"));
     if (!authorized) return json({ error: "No active Build browser authority" }, 403);
     if (request.method !== "POST")
       return new Response(null, { status: 405, headers: { allow: "POST" } });
@@ -275,30 +262,6 @@ export function createBuildBrowserEndpoint(
       return json({ error: "Browser MCP requires JSON" }, 415);
 
     const tools = await collectTools(authorized.session.turnID);
-    const headers = new Headers(request.headers);
-    const wantsSSE = headers.get("accept")?.includes("text/event-stream") ?? false;
-    if (!wantsSSE) headers.set("accept", "application/json, text/event-stream");
-    const mcpRequest = new Request(request.url, {
-      method: request.method,
-      headers,
-      body: request.body,
-      signal: request.signal,
-    });
-    const response = await scopeStore.run(
-      { tools, authorized, authorize, signal: request.signal },
-      () => handler.fetch(mcpRequest),
-    );
-    if (!wantsSSE && response.headers.get("content-type")?.startsWith("text/event-stream")) {
-      const dataLine = (await response.text())
-        .split("\n")
-        .find((line) => line.startsWith("data:"))
-        ?.slice(5)
-        .trim();
-      if (dataLine) return json(JSON.parse(dataLine), response.status);
-    }
-    return new Response(response.body ? await response.arrayBuffer() : null, {
-      status: response.status,
-      headers: response.headers,
-    });
+    return handleMcp(request, { tools, authorized, signal: request.signal });
   };
 }

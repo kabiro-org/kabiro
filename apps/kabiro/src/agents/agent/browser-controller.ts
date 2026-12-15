@@ -99,9 +99,10 @@ export function createBuildBrowserController(
     action: BrowserAction,
     call?: BrowserOperationCall,
     signal?: AbortSignal,
+    authorizedExpiresAt?: string,
   ) {
     signal?.throwIfAborted();
-    const exp = await authorizeBrowserLease(database, session, ownerToken);
+    const exp = authorizedExpiresAt ?? (await authorizeBrowserLease(database, session, ownerToken));
     if (!exp) throw new CommandError("conflict", "Browser Build authority changed before dispatch");
     if (action === "browser-call" && call?.name === "browser_open") {
       await native.prepare(session, signal);
@@ -109,7 +110,11 @@ export function createBuildBrowserController(
     return native.operation(session, buildBrowserOperationPayload(session, action, exp, call));
   }
 
-  async function beginRecording(session: BrowserSession, ownerToken: string) {
+  async function beginRecording(
+    session: BrowserSession,
+    ownerToken: string,
+    authorizedExpiresAt?: string,
+  ) {
     let id: string | undefined;
     try {
       const [review] = await database.db
@@ -143,7 +148,14 @@ export function createBuildBrowserController(
       if (intent?.state !== "intended") return;
       id = intent.id;
       await notifyChangeById(database.db, intent.changeId);
-      const output = await dispatch(session, ownerToken, "browser-recording-start");
+      const output = await dispatch(
+        session,
+        ownerToken,
+        "browser-recording-start",
+        undefined,
+        undefined,
+        authorizedExpiresAt,
+      );
       const started = z
         .object({ startedAt: z.iso.datetime() })
         .parse(JSON.parse(output.data ?? ""));
@@ -315,6 +327,7 @@ export function createBuildBrowserController(
     input: unknown,
     requestID: string | number,
     signal?: AbortSignal,
+    authorizedExpiresAt?: string,
   ): Promise<BuildBrowserResult> {
     const call = buildBrowserCallInput.parse(input);
     const [reported] = await database.db
@@ -333,7 +346,14 @@ export function createBuildBrowserController(
       );
     claimCallSlot(session, requestID);
     try {
-      const output = await dispatch(session, ownerToken, "browser-call", call, signal);
+      const output = await dispatch(
+        session,
+        ownerToken,
+        "browser-call",
+        call,
+        signal,
+        authorizedExpiresAt,
+      );
       signal?.throwIfAborted();
       if (!output.data) throw new CommandError("conflict", "Browser result unavailable");
       const parsed = buildBrowserResultInput.safeParse(JSON.parse(output.data));
@@ -376,7 +396,8 @@ export function createBuildBrowserController(
         .where(and(eq(browserSession.id, session.id), ne(browserSession.state, "closed")))
         .returning({ id: browserSession.id });
       if (updated) await notifyRuntimeAttemptById(database.db, session.attemptID);
-      if (call.name === "browser_open") await beginRecording(session, ownerToken);
+      if (call.name === "browser_open")
+        await beginRecording(session, ownerToken, authorizedExpiresAt);
       return { ...result, structuredContent: inspection };
     } catch (cause) {
       await closeSession(session.id, cause);
@@ -422,6 +443,7 @@ export function createBuildBrowserController(
       ownerToken: string,
       input: DesktopCall,
       signal?: AbortSignal,
+      authorizedExpiresAt?: string,
     ): Promise<BuildBrowserResult> {
       const output = await dispatch(
         session,
@@ -429,6 +451,7 @@ export function createBuildBrowserController(
         "desktop-call",
         desktopCallInput.parse(input),
         signal,
+        authorizedExpiresAt,
       );
       return { content: [{ type: "text", text: (output.data ?? "{}").slice(0, 32_768) }] };
     },

@@ -1,10 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  createMcpHandler,
-  McpServer,
-  ProtocolError,
-  ProtocolErrorCode,
-} from "@modelcontextprotocol/server";
+import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import {
   and,
   asc,
@@ -48,6 +42,7 @@ import { runtimeLearningMcpToken, substrateKabiroURL } from "#domain/runtime";
 import { json } from "../../platform/server/http";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
+import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import {
   connectOpenCodeRemoteMcp,
   createOpenCodeClient,
@@ -371,9 +366,8 @@ const mcpReply = (text: string, isError = false) => ({
 
 export function createLearningMcpEndpoint(secret: string) {
   const sessions = new Map<string, ActiveMcpSession>();
-  const scopeStore = new AsyncLocalStorage<ActiveMcpSession>();
-  const handler = createMcpHandler(
-    () => {
+  const handleMcp = createScopedMcpHandler<ActiveMcpSession>(
+    (session) => {
       const server = new McpServer(
         { name: "kabiro-learning", version: "1" },
         {
@@ -388,7 +382,6 @@ export function createLearningMcpEndpoint(secret: string) {
           async () => ({ content: [] }),
         );
       server.server.setRequestHandler("tools/call", async (req) => {
-        const session = scopeStore.getStore();
         if (!session)
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing learning scope");
         const parsed = learningReportCallInput.safeParse({
@@ -422,7 +415,7 @@ export function createLearningMcpEndpoint(secret: string) {
       });
       return server;
     },
-    { maxRequestBodySize: 131_072, responseMode: "json" },
+    { maxRequestBodySize: 131_072, unwrapSseToJson: true },
   );
 
   return {
@@ -450,31 +443,7 @@ export function createLearningMcpEndpoint(secret: string) {
       if (!request.headers.get("content-type")?.startsWith("application/json"))
         return json({ error: "Learning MCP requires JSON" }, 415);
 
-      const headers = new Headers(request.headers);
-      if (!headers.get("accept")?.includes("text/event-stream"))
-        headers.set("accept", "application/json, text/event-stream");
-      const res = await scopeStore.run(session, () =>
-        handler.fetch(
-          new Request(request.url, {
-            method: request.method,
-            headers,
-            body: request.body,
-            signal: request.signal,
-          }),
-        ),
-      );
-      if (res.headers.get("content-type")?.startsWith("text/event-stream")) {
-        const line = (await res.text())
-          .split("\n")
-          .find((l) => l.startsWith("data:"))
-          ?.slice(5)
-          .trim();
-        if (line) return json(JSON.parse(line), res.status);
-      }
-      return new Response(res.body ? await res.arrayBuffer() : null, {
-        status: res.status,
-        headers: res.headers,
-      });
+      return handleMcp(request, session);
     },
   };
 }

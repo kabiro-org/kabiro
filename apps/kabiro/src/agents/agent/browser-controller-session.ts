@@ -264,7 +264,7 @@ export async function authorizeBrowserTarget(
   target: { kind: "session"; id: string } | { kind: "runtime"; attemptID: string; turnID: string },
   authorization: string | null,
   allowClosed: boolean,
-) {
+): Promise<{ session: BrowserSession; ownerToken: string; expiresAt?: string } | null> {
   const liveTurn = and(
     isNotNull(agentTurn.ownerToken),
     query`${agentTurn.ownerExpiresAt}>clock_timestamp()`,
@@ -328,5 +328,5 @@ export async function authorizeBrowserTarget(
     matched.ownerToken,
     allowClosed,
   ).catch(() => null);
-  return exp ? matched : null;
+  return exp ? { ...matched, expiresAt: exp } : null;
 }

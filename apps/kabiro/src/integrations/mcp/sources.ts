@@ -1,5 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { attachmentURL } from "#domain/conversation";
@@ -9,6 +8,7 @@ import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import type { createMCPConnections } from "./connections";
 import { mcpDigest } from "./controller-library";
 
@@ -102,12 +102,10 @@ export function createMCPSourceEndpoint(
 ) {
   const turns = createAgentTurnAuthority(database);
   const attachments = createAttachmentTools(database, turns);
-  const toolsStore = new AsyncLocalStorage<readonly MCPSourceTool[]>();
-  const handler = createMcpHandler(
-    () => {
-      const tools = toolsStore.getStore() ?? [];
+  const handleMcp = createScopedMcpHandler<readonly MCPSourceTool[]>(
+    (tools) => {
       const server = new McpServer({ name: "kabiro-sources", version: "1.0.0" });
-      for (const tool of tools)
+      for (const tool of tools ?? [])
         server.registerTool(
           tool.name,
           {
@@ -122,7 +120,7 @@ export function createMCPSourceEndpoint(
         );
       return server;
     },
-    { maxRequestBodySize: 128000, responseMode: "json" },
+    { maxRequestBodySize: 128000 },
   );
   return async (request: Request, attemptId: string, turnId: string) => {
     if (request.headers.has("origin"))
@@ -161,10 +159,6 @@ export function createMCPSourceEndpoint(
         request.signal,
       )),
     ];
-    const response = await toolsStore.run(tools, () => handler.fetch(request));
-    return new Response(response.body ? await response.arrayBuffer() : null, {
-      status: response.status,
-      headers: response.headers,
-    });
+    return handleMcp(request, tools);
   };
 }

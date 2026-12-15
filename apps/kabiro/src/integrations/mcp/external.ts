@@ -1,5 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import type { implementationInput } from "#domain/change";
@@ -18,6 +17,7 @@ import type { createProjectService } from "../../planning/projects/service";
 import type { createIdentityConfiguration } from "../../platform/access/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import { registerFactoryTools } from "./external-factory";
 import { registerWorkspaceControlTools } from "./external-workspaces";
 
@@ -141,7 +141,6 @@ function formatToolError(cause: unknown): { code: string; message: string } {
 export function createExternalKabiroMCP(services: ExternalMCPServices) {
   const { database, kabiroAuth, kabiroOrigin, runtimeController } = services;
   const lifecycle = createWorkspaceLifecycle(database, runtimeController);
-  const callStore = new AsyncLocalStorage<ExternalCallContext>();
   const registeredTools: Array<{
     name: string;
     description: string;
@@ -162,9 +161,8 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
   registerFactoryTools(context);
   registerWorkspaceControlTools(context, lifecycle);
 
-  const handler = createMcpHandler(
-    () => {
-      const call = callStore.getStore();
+  const handleMcp = createScopedMcpHandler<ExternalCallContext>(
+    (call) => {
       if (!call) throw new Error("Missing external MCP call context");
       const server = new McpServer(
         { name: "kabiro", version: "2.0.0" },
@@ -200,7 +198,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       }
       return server;
     },
-    { responseMode: "json", maxRequestBodySize: 256 << 10 },
+    { maxRequestBodySize: 256 << 10 },
   );
 
   return async (request: Request): Promise<Response> => {
@@ -226,10 +224,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
           );
       },
     };
-    const response = await callStore.run(call, () => handler.fetch(request));
-    return new Response(response.body ? await response.arrayBuffer() : null, {
-      status: response.status,
-      headers: response.headers,
-    });
+    return handleMcp(request, call);
   };
 }
