@@ -87,7 +87,7 @@ export function createProjectSetupInteraction(userID: string) {
     },
     async retry(token?: string) {
       const value = draft();
-      if (!value || value.state !== "failed") return;
+      if (value?.state !== "failed") return;
       await runAction(() =>
         retrySetupProject({
           data: [{ id: value.id, ...(token ? { importToken: token } : {}) }],

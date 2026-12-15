@@ -357,7 +357,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         const choice = resolveMCPChoice(view.choices, entry.id, role, personal);
         if (!choice || choice.state === "disable") continue;
         const conn = entry.connection;
-        if (!conn || conn.state !== "ready") {
+        if (conn?.state !== "ready") {
           if (choice.state === "required")
             throw new CommandError(
               "conflict",

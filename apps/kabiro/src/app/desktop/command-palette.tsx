@@ -24,8 +24,13 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Icon, type IconName } from "../ui/icon";
-import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
-import { DESKTOP_SPACES, type DesktopContext, useDesktopWorkspace } from "./desktop-space-state";
+import { setThemePreference, themePreference } from "../ui/theme";
+import {
+  DESKTOP_SPACES,
+  DESKTOP_THEME_OPTIONS,
+  type DesktopContext,
+  useDesktopWorkspace,
+} from "./desktop-space-state";
 
 export type CommandPaletteEntry = {
   id: string;
@@ -53,12 +58,6 @@ const GROUP_LABELS: Record<CommandPaletteEntry["group"], TranslationKey> = {
   Projects: "common.projects",
 };
 
-const THEME_OPTIONS: readonly [ThemePreference, TranslationKey, TranslationKey][] = [
-  ["system", "desktop.paletteAppearanceSystem", "desktop.paletteKeywordsThemeSystem"],
-  ["light", "desktop.paletteAppearanceLight", "desktop.paletteKeywordsThemeLight"],
-  ["dark", "desktop.paletteAppearanceDark", "desktop.paletteKeywordsThemeDark"],
-];
-
 const LOCALE_OPTIONS: readonly [LocalePreference, TranslationKey, TranslationKey][] = [
   ["system", "desktop.paletteLanguageSystem", "desktop.paletteKeywordsLanguageSystem"],
   ["en", "desktop.paletteLanguageEn", "desktop.paletteKeywordsLanguageEn"],
@@ -67,14 +66,14 @@ const LOCALE_OPTIONS: readonly [LocalePreference, TranslationKey, TranslationKey
 
 function buildAppearanceAndLanguageEntries(): CommandPaletteEntry[] {
   return [
-    ...THEME_OPTIONS.map(([id, labelKey, kwKey]) => ({
-      id: `action:theme:${id}`,
+    ...DESKTOP_THEME_OPTIONS.map((option) => ({
+      id: `action:theme:${option.id}`,
       group: "Actions" as const,
-      label: t(labelKey),
-      meta: themePreference() === id ? t("common.active") : t("common.appearance"),
+      label: t(option.paletteLabel),
+      meta: themePreference() === option.id ? t("common.active") : t("common.appearance"),
       icon: "preview" as const,
-      keywords: t(kwKey),
-      run: () => setThemePreference(id),
+      keywords: t(option.keywords),
+      run: () => setThemePreference(option.id),
     })),
     ...LOCALE_OPTIONS.map(([id, labelKey, kwKey]) => ({
       id: `action:locale:${id}`,

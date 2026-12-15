@@ -560,8 +560,7 @@ function runCompactionPass(
     for (let p = 0; p < msg.content.length && bytes > maximumInputBytes; p++) {
       const part = msg.content[p];
       if (
-        !part ||
-        part.type !== "tool-result" ||
+        part?.type !== "tool-result" ||
         latestCalls.has(part.toolCallId) ||
         part.output.type !== "json"
       )

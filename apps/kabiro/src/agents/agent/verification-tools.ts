@@ -32,7 +32,7 @@ export function createVerificationTools(
       .from(agentTurn)
       .innerJoin(change, eq(change.id, agentTurn.changeId))
       .where(and(eq(agentTurn.id, turnID), eq(change.sessionActiveTurnId, turnID)));
-    if (!active || active.kind !== "change-repair" || !active.changeId)
+    if (active?.kind !== "change-repair" || !active.changeId)
       throw new CommandError("forbidden", "Verification evidence no longer owns this correction.");
     const [current] = await database.db
       .select({

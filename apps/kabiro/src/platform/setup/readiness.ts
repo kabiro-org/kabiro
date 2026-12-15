@@ -156,7 +156,7 @@ export function createSetupReadiness(input: {
     let commandID: string | null = null;
     await mutateReadiness(projectID, (current) => {
       const existing = current[name];
-      if (!existing || existing.state !== "pending") return null;
+      if (existing?.state !== "pending") return null;
       commandID =
         typeof existing.payload?.["commandId"] === "string"
           ? existing.payload["commandId"]
@@ -180,7 +180,7 @@ export function createSetupReadiness(input: {
       const now = new Date().toISOString();
       await mutateReadiness(projectID, (current) => {
         const entry = current[name];
-        if (!entry || entry.state !== "running") return null;
+        if (entry?.state !== "running") return null;
         return {
           ...current,
           [name]: {
@@ -203,7 +203,7 @@ export function createSetupReadiness(input: {
       const now = new Date().toISOString();
       await mutateReadiness(projectID, (current) => {
         const entry = current[name];
-        if (!entry || entry.state !== "running") return null;
+        if (entry?.state !== "running") return null;
         return {
           ...current,
           [name]: {

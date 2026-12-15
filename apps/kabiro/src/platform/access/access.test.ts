@@ -354,7 +354,7 @@ describe("access profile contracts", () => {
     let maintenanceSelects = 0;
     let identitySelects = 0;
     let currentMaintenance: "enabled" | "disabled" = "disabled";
-    let identityVersion = 0;
+    const identityVersion = 0;
     let selectToggle: "maintenance" | "identity" = "maintenance";
     const database = {
       client: {
@@ -598,7 +598,7 @@ describe("access profile contracts", () => {
   );
 
   test("developerIDEEdge caches verified grant for static assets and source bursts while honoring revocation and invalidation", async () => {
-    let nowMs = 100_000;
+    const nowMs = 100_000;
     let sessionChecks = 0;
     let editorGetCalls = 0;
     const userID = "11111111-1111-4111-8111-111111111111";

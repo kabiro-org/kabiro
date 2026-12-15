@@ -380,7 +380,10 @@ export async function substrateTestTransport(path: string, port: number) {
     const up = connect({ host: "127.0.0.1", port });
     for (const s of [inc, up]) {
       sockets.add(s);
-      s.on("error", () => (inc.destroy(), up.destroy()));
+      s.on("error", () => {
+        inc.destroy();
+        up.destroy();
+      });
       s.once("close", () => sockets.delete(s));
     }
     inc.on("close", () => up.destroy());
@@ -474,7 +477,7 @@ export async function recordRuntimeEnvironmentIntent(
       (CASE WHEN isolated_kind='staging' THEN 'main-preview' ELSE 'development' END) AS env
     FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (row?.p) return row.p;
-  if (!row || row.state !== "starting")
+  if (row?.state !== "starting")
     throw new Error("Runtime Environment selection requires active create intent");
   const [proj] = row.publication
     ? []

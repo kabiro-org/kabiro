@@ -96,7 +96,7 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionActiveTurnId))
         .where(eq(changeTable.id, changeID));
 
-      if (!current || current.sessionState !== "stopped") return;
+      if (current?.sessionState !== "stopped") return;
       await settleActiveTurns(database.client, changeID);
       if (
         current.sessionID &&

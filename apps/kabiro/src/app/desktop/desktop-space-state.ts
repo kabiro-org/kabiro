@@ -7,6 +7,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { type TranslationKey, t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
+import type { ThemePreference } from "../ui/theme";
 import type { DesktopContext } from "./kabiro";
 import type { ComposerRequest } from "./kabiro-workspace-commands";
 import type { DockDragPayload, OpenTicketPill } from "./top-dock";
@@ -660,5 +661,35 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
       Boolean(d.core.board.selectedProject()) &&
       Boolean(d.commands.spaceActions.mainPreviewTarget()),
     open: (d, beside) => void d.commands.spaceActions.openLiveApp(beside),
+  },
+];
+
+export const DESKTOP_THEME_OPTIONS: ReadonlyArray<{
+  readonly id: ThemePreference;
+  readonly icon: IconName;
+  readonly label: TranslationKey;
+  readonly paletteLabel: TranslationKey;
+  readonly keywords: TranslationKey;
+}> = [
+  {
+    id: "system",
+    icon: "monitor",
+    label: "common.system",
+    paletteLabel: "desktop.paletteAppearanceSystem",
+    keywords: "desktop.paletteKeywordsThemeSystem",
+  },
+  {
+    id: "light",
+    icon: "sun",
+    label: "common.light",
+    paletteLabel: "desktop.paletteAppearanceLight",
+    keywords: "desktop.paletteKeywordsThemeLight",
+  },
+  {
+    id: "dark",
+    icon: "moon",
+    label: "common.dark",
+    paletteLabel: "desktop.paletteAppearanceDark",
+    keywords: "desktop.paletteKeywordsThemeDark",
   },
 ];

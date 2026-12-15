@@ -300,15 +300,18 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
     });
     action.reset();
   };
-  const select = (role: ModelRole, id: string | null) =>
-    management()
-      ? updateProjectRole(role, (cur) => ({ ...cur, modelId: id }))
-      : (form.update((draft) => {
-          if (!draft.personal) return;
-          if (role === "planning") draft.personal.planningModelId = id;
-          else draft.personal.buildModelId = id;
-        }),
-        action.reset());
+  const select = (role: ModelRole, id: string | null) => {
+    if (management()) {
+      updateProjectRole(role, (cur) => ({ ...cur, modelId: id }));
+      return;
+    }
+    form.update((draft) => {
+      if (!draft.personal) return;
+      if (role === "planning") draft.personal.planningModelId = id;
+      else draft.personal.buildModelId = id;
+    });
+    action.reset();
+  };
   const selection = (role: ModelRole) =>
     management()
       ? form.draft.project?.[role].modelId

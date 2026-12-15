@@ -74,14 +74,23 @@ export function WorkspaceDocument(props: {
   onNavigate(href: string): boolean;
   onCreateTicketFromSelection?: ((selectedText: string, pageTitle?: string) => void) | undefined;
 }) {
-  const [compareOpen, setCompareOpen] = createSignal(() => (props.documentKey, false));
-  const [pageMenuOpen, setPageMenuOpen] = createSignal(() => (props.documentKey, false));
+  const [compareOpen, setCompareOpen] = createSignal(() => {
+    props.documentKey;
+    return false;
+  });
+  const [pageMenuOpen, setPageMenuOpen] = createSignal(() => {
+    props.documentKey;
+    return false;
+  });
   const sourcesScope = () => (props.canDevelop ? props.documentKey : "");
   const [sourcesState, setSourcesState] = createSignal<{
     items?: Array<{ path: string; commitSha: string }>;
     error: string;
     loading: boolean;
-  }>(() => (sourcesScope(), { error: "", loading: false }));
+  }>(() => {
+    sourcesScope();
+    return { error: "", loading: false };
+  });
   const sources = () => sourcesState().items;
   const sourcesError = () => sourcesState().error;
   const sourcesLoading = () => sourcesState().loading;

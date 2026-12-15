@@ -9,7 +9,7 @@ import { formatPlural, t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { createClipboardFeedback } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
-import { Icon, type IconName } from "../ui/icon";
+import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/tabs";
@@ -17,6 +17,7 @@ import { setThemePreference, type ThemePreference, themePreference } from "../ui
 import { desktopBackgrounds } from "./artworks";
 import {
   DESKTOP_SPACES,
+  DESKTOP_THEME_OPTIONS,
   type DesktopContext,
   type SplitPaneSlot,
   useDesktopWorkspace,
@@ -60,11 +61,6 @@ export function readDockDragPayload(event: DragEvent): DockDragPayload | undefin
 const PROJECT_OPTION_SELECTOR = "button[data-popover-option]:not(:disabled)";
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
-const THEME_OPTIONS: ReadonlyArray<{ id: ThemePreference; icon: IconName; label: () => string }> = [
-  { id: "system", icon: "monitor", label: () => t("common.system") },
-  { id: "light", icon: "sun", label: () => t("common.light") },
-  { id: "dark", icon: "moon", label: () => t("common.dark") },
-];
 
 function userInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -511,12 +507,12 @@ function DockProfileMenu(props: {
                 if (next && next !== themePreference()) setThemePreference(next);
               }}
             >
-              <For each={THEME_OPTIONS}>
+              <For each={DESKTOP_THEME_OPTIONS}>
                 {(option) => (
                   <Toggle
                     value={option.id}
-                    aria-label={option.label()}
-                    data-tip={option.label()}
+                    aria-label={t(option.label)}
+                    data-tip={t(option.label)}
                     data-tip-speed="quick"
                     class="dock-appearance-option inline-flex h-7 min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
                   >

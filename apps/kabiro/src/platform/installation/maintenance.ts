@@ -119,7 +119,7 @@ async function readMaintenanceState(database: Database): Promise<boolean> {
 
 export async function installationInMaintenance(database: Database) {
   const entry = maintenanceCaches.get(database);
-  if (!entry || !entry.isListening()) return readMaintenanceState(database);
+  if (!entry?.isListening()) return readMaintenanceState(database);
   if (entry.cachedEpoch === entry.epoch) return entry.value;
   const targetEpoch = entry.epoch;
   if (entry.inFlight && entry.inFlight.epoch === targetEpoch) return entry.inFlight.promise;
