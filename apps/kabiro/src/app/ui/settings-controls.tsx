@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createStore, For, Repeat, Show, snapshot, untrack } from "solid-js";
+import { createStore, For, Repeat, Show, snapshot, untrack } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { Toggle, ToggleGroup } from "./tabs";
@@ -44,8 +44,10 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
 ): SettingsDraftStore<Draft, Source, Scope> {
   const readScope = () => (options.scope ? options.scope() : (undefined as Scope));
   const initialSource = untrack(options.source);
+  let lastScope: Scope | undefined = untrack(readScope);
+  let lastScopeKey = scopeKey(lastScope);
   let hasSyncedScope = initialSource !== undefined;
-  let syncedScope: Scope | undefined = hasSyncedScope ? untrack(readScope) : undefined;
+  let syncedScope: Scope | undefined = hasSyncedScope ? lastScope : undefined;
 
   const [store, setStore] = createStore<{
     baseline: Source | undefined;
@@ -69,29 +71,29 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
     });
   }
 
-  if (options.scope) {
-    createChangeEffect(
-      options.scope,
-      (nextScope, previous) => {
+  createChangeEffect(
+    () => [readScope(), options.source()] as const,
+    ([currentScope, next]) => {
+      const nextScopeKey = scopeKey(currentScope);
+      if (options.scope && nextScopeKey !== lastScopeKey) {
+        const previous = lastScope;
+        lastScope = currentScope;
+        lastScopeKey = nextScopeKey;
         hasSyncedScope = false;
         syncedScope = undefined;
-        options.onScopeChange?.(nextScope, previous);
-        sync(untrack(options.source), nextScope);
-      },
-      { defer: true },
-    );
-  }
-
-  createEffect(options.source, (next) => {
-    const currentScope = untrack(readScope);
-    const sameActiveScope = hasSyncedScope && scopeKey(syncedScope) === scopeKey(currentScope);
-    if (next === undefined) {
-      if (!sameActiveScope) sync(undefined, currentScope);
-      return;
-    }
-    if (sameActiveScope && untrack(dirty)) return;
-    sync(next, currentScope);
-  });
+        options.onScopeChange?.(currentScope, previous);
+        sync(next, currentScope);
+        return;
+      }
+      const sameActiveScope = hasSyncedScope && scopeKey(syncedScope) === nextScopeKey;
+      if (next === undefined) {
+        if (!sameActiveScope) sync(undefined, currentScope);
+        return;
+      }
+      if (sameActiveScope && untrack(dirty)) return;
+      sync(next, currentScope);
+    },
+  );
 
   if (options.reopen) {
     const { active, key, onReopen } = options.reopen;

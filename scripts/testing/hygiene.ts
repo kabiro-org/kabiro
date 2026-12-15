@@ -38,14 +38,14 @@ const allowedAppRootFiles = new Set([
 
 const MAX_NATIVE_SQL_LINES = 23;
 const MAX_PG_TRIGGERS = 1;
-const MAX_TINY_PROD_FILES = 32;
-const MAX_FEATURE_DIR_FILES = 35;
+const MAX_TINY_PROD_FILES = 28;
+const MAX_FEATURE_DIR_FILES = 34;
 const MAX_TEST_FIXTURE_FILES = 24;
 const MAX_INTEGRATION_TEST_FILES = 76;
 const MAX_UNIT_TEST_FILES = 80;
-const MAX_CREATE_EFFECT = 20;
-const MAX_CREATE_CHANGE_EFFECT = 79;
-const MAX_FOR_UPDATE_LOCKS = 61;
+const MAX_CREATE_EFFECT = 16;
+const MAX_CREATE_CHANGE_EFFECT = 68;
+const MAX_FOR_UPDATE_LOCKS = 52;
 
 const REMOVED_SCHEMA_JSONB_COLUMNS = [
   "staging_promotions",
@@ -55,6 +55,7 @@ const REMOVED_SCHEMA_JSONB_COLUMNS = [
   "spending_cap",
   "replay_cursors",
   "active_event_ids",
+  "learning_review_requests",
 ];
 const REMOVED_RUNTIME_ATTEMPT_STATES = [
   "provisioning",
@@ -501,8 +502,8 @@ async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
     ...Object.keys(pkg.dependencies ?? {}),
     ...Object.keys(pkg.devDependencies ?? {}),
   ])
-    if (/^@mastra\/(?:ee|studio|enterprise)(?:$|\/)/.test(dep))
-      violations.push(`Mastra EE/Studio dependency forbidden (AGENTS.md): ${dep}`);
+    if (/^@mastra\//.test(dep))
+      violations.push(`@mastra/* dependency forbidden (use @ai-sdk/* directly): ${dep}`);
 
   const appRootFound = new Set<string>();
   for (const file of await loadGlob("*.{ts,tsx}", resolve(root, "apps/kabiro/src"))) {
