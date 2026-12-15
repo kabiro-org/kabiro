@@ -74,7 +74,6 @@ export function createRecordedOpenCodeUsage(database: Database) {
     drain,
     async prepare(turnID: string, _client: Client, _root: string) {
       const operationID = `turn:${turnID}`;
-      if (await operationExists(operationID)) return;
       const [turn] = await database.db
         .select({
           projectID: agentTurn.projectId,
@@ -135,7 +134,6 @@ export function createRecordedOpenCodeUsage(database: Database) {
       client: Client;
       root: string;
     }) {
-      if (await operationExists(input.operationID)) return;
       const [connRow] = input.modelConnection
         ? await database.db
             .select({

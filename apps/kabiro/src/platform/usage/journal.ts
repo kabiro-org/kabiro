@@ -1,7 +1,7 @@
 import type { SessionLogOutput } from "@opencode/client";
 import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { usageOperation } from "#db/schema";
 import { type UsageCounters, unknownCounters, usageCounters, usagePurpose } from "#domain/usage";
@@ -68,41 +68,18 @@ export function createUsageJournal(database: Database) {
       nonNegSafeInt.parse(sequence);
       cursors.set(cursorKey(value.id, sessionID), sequence);
     }
-    await database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const inserted = await db
-        .insert(usageOperation)
-        .values({
-          id: value.id,
-          projectId: value.projectID,
-          userId: value.userID,
-          purpose: value.purpose,
-          engine: value.engine,
-          provider: value.provider,
-          model: value.model,
-        })
-        .onConflictDoNothing()
-        .returning({ id: usageOperation.id });
-      if (inserted.length) return;
-      const [row] = await db
-        .select({
-          projectID: usageOperation.projectId,
-          userID: usageOperation.userId,
-          purpose: usageOperation.purpose,
-          engine: usageOperation.engine,
-          provider: usageOperation.provider,
-          model: usageOperation.model,
-        })
-        .from(usageOperation)
-        .where(eq(usageOperation.id, value.id));
-      if (
-        !row ||
-        (["projectID", "userID", "purpose", "engine", "provider", "model"] as const).some(
-          (k) => row[k] !== value[k],
-        )
-      )
-        throw new Error("Usage operation replay changed attribution");
-    });
+    await database.db
+      .insert(usageOperation)
+      .values({
+        id: value.id,
+        projectId: value.projectID,
+        userId: value.userID,
+        purpose: value.purpose,
+        engine: value.engine,
+        provider: value.provider,
+        model: value.model,
+      })
+      .onConflictDoNothing();
   }
 
   async function record(
@@ -123,21 +100,10 @@ export function createUsageJournal(database: Database) {
     if (seen.has(value.eventID)) return;
     seen.add(value.eventID);
 
+    const stepDelta = value.source === "unobserved" ? 0 : 1;
+    const isUnknown = value.counters.input === null || value.counters.output === null;
+    const requireUnsettled = value.source !== "unobserved" && !cursor;
     try {
-      const [existing] = await database.db
-        .select({ settledAt: usageOperation.settledAt })
-        .from(usageOperation)
-        .where(eq(usageOperation.id, operationID))
-        .limit(1);
-      if (!existing) throw new Error("Usage must be admitted before observation");
-      if (existing.settledAt !== null && value.source !== "unobserved" && !cursor) {
-        seen.delete(value.eventID);
-        return;
-      }
-
-      const stepDelta = value.source === "unobserved" ? 0 : 1;
-      const isUnknown = value.counters.input === null || value.counters.output === null;
-
       await database.db
         .update(usageOperation)
         .set({
@@ -148,7 +114,11 @@ export function createUsageJournal(database: Database) {
           cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${String(value.counters.cacheWrite ?? 0)}::bigint`,
           hasUnknown: expression`${usageOperation.hasUnknown} OR ${isUnknown}`,
         })
-        .where(eq(usageOperation.id, operationID));
+        .where(
+          requireUnsettled
+            ? and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt))
+            : eq(usageOperation.id, operationID),
+        );
     } catch (cause) {
       seen.delete(value.eventID);
       throw cause;
