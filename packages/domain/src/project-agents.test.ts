@@ -17,7 +17,7 @@ import {
   parseEvalList,
   patchEvalsJson,
 } from "./project-agents-evals";
-import { generateStarterAgentScaffold, validateMastraRoot } from "./project-agents-files";
+import { generateStarterAgentScaffold, validateAgentRoot } from "./project-agents-files";
 import { parseStudioRepoFiles } from "./project-agents-repo";
 
 const cmdManifest = (command: string[]) =>
@@ -27,16 +27,10 @@ const cmdManifest = (command: string[]) =>
   });
 
 describe("project agents domain contracts", () => {
-  test("slugify, repo path detection, target discovery, path safety, and mastra root validation", () => {
+  test("slugify, repo path detection, target discovery, path safety, and agent root validation", () => {
     expect(slugifyAgentName("Customer Support (DE)!")).toBe("customer-support-de");
     expect(projectAgentSuggestionBranch("Support Helper!")).toBe("kabiro/agent-support-helper");
-    expect(
-      [
-        ".kabiro/agents.json",
-        ".kabiro/system.json",
-        "apps/api/src/mastra/agents/helper/config.ts",
-      ].every(isAgentStudioRepoPath),
-    ).toBe(true);
+    expect([".kabiro/agents.json", ".kabiro/system.json"].every(isAgentStudioRepoPath)).toBe(true);
     expect(
       discoverRepoTargetFolders(["apps/api/package.json", "packages/ui/package.json"]),
     ).toEqual(["apps/api", "packages/ui"]);
@@ -51,12 +45,10 @@ describe("project agents domain contracts", () => {
       "apps/a\0b.md",
     ])
       expect(isSafeRepoRelativePath(p)).toBe(false);
-    expect(validateMastraRoot(undefined)).toBe("src/mastra");
-    expect(validateMastraRoot("apps/assistant-api/src/mastra")).toBe(
-      "apps/assistant-api/src/mastra",
-    );
-    for (const bad of [".kabiro/agents", "src/../mastra", "src\\mastra"])
-      expect(() => validateMastraRoot(bad)).toThrow();
+    expect(validateAgentRoot(undefined)).toBe("agents");
+    expect(validateAgentRoot("apps/assistant-api/agents")).toBe("apps/assistant-api/agents");
+    for (const bad of [".kabiro/agents", "src/../agents", "src\\agents"])
+      expect(() => validateAgentRoot(bad)).toThrow();
   });
 
   test("manifest parsing, upsert, unsafe command rejection, and safe script allowlist", () => {
@@ -151,47 +143,39 @@ describe("project agents domain contracts", () => {
       });
   });
 
-  test("discovers Mastra configs, sub-agents, workflow graphs, and surfaces manifest errors cleanly", () => {
+  test("parses .kabiro/agents.json agents, workflows, and surfaces manifest errors cleanly", () => {
     const parsed = parseStudioRepoFiles(
       [
         {
-          path: "apps/api/src/mastra/agents/anna/config.ts",
-          content:
-            'export default agentConfig({ id: "anna", name: "Anna", model: "google/gemini-3.5-flash-lite", defaultOptions: { providerOptions: { google: { thinkingConfig: { thinkingLevel: "minimal" } } } } });',
+          path: ".kabiro/agents.json",
+          content: JSON.stringify({
+            version: 1,
+            agents: [
+              {
+                id: "anna",
+                name: "Anna",
+                model: "google/gemini-3.5-flash-lite",
+                reasoningEffort: "minimal",
+                instructionsPath: "apps/api/agents/anna/instructions.md",
+                subAgents: ["sub"],
+                capabilities: { tools: ["search", "pricing"], guardrails: ["pii-guard"] },
+              },
+              {
+                id: "sub",
+                name: "Sub",
+                model: "google/gemini-3.5-flash-lite",
+                capabilities: { tools: ["search"] },
+              },
+            ],
+            workflows: [{ id: "router", name: "Router", path: "apps/api/workflows/router.ts" }],
+          }),
         },
-        { path: "apps/api/src/mastra/agents/anna/instructions.md", content: "You are Anna." },
-        {
-          path: "apps/api/src/mastra/agents/anna/capabilities.json",
-          content:
-            '{"memory":true,"tools":["search","pricing"],"guardrails":{"pii":["email"],"promptInjection":true,"customProcessors":["pii-guard"]},"scorers":["grounding"]}',
-        },
-        {
-          path: "apps/api/src/mastra/agents/sub/config.ts",
-          content:
-            'export default agentConfig({ id: "sub", name: "Sub", model: "google/gemini-3.5-flash-lite" });',
-        },
-        {
-          path: "apps/api/src/mastra/agents/sub/capabilities.json",
-          content: '{"tools":["search"]}',
-        },
-        {
-          path: "apps/api/src/mastra/index.ts",
-          content:
-            "export const annaAgent = new Agent({ ...annaConfig, agents: { sub: subAgent } });",
-        },
-        {
-          path: "apps/api/src/mastra/tools/search.ts",
-          content:
-            'export const searchTool = createTool({ id: "search", description: "Search docs" });',
-        },
-        {
-          path: "apps/api/src/mastra/workflows/router.ts",
-          content:
-            'const check = createStep({ id: "check" }); const route = createStep({ id: "route", execute: async ({ mastra }) => mastra.getAgent("anna") }); const fast = createStep({ id: "fast" }); export const routerWf = createWorkflow({ id: "router" }).then(check).then(route).branch([[async ({ inputData }) => inputData.fast, fast]]).commit();',
-        },
+        { path: "apps/api/agents/anna/instructions.md", content: "You are Anna." },
+        { path: "apps/api/workflows/router.ts", content: "export const router = () => {};" },
       ],
-      ["apps/api/src/mastra/agents/anna/instructions.md"],
+      ["apps/api/agents/anna/instructions.md"],
     );
+    expect(parsed.hasAgentsManifest).toBe(true);
     expect(parsed.repoAgents.find((a) => a.slug === "anna")).toMatchObject({
       model: "google/gemini-3.5-flash-lite",
       reasoningEffort: "minimal",
@@ -199,20 +183,16 @@ describe("project agents domain contracts", () => {
       hasWorkspaceChanges: true,
     });
     expect(parsed.repoAgents.find((a) => a.slug === "sub")?.capabilities.tools).toEqual(["search"]);
-    expect(parsed.repoWorkflows[0]?.nodes.some((n) => n.referencedAgentId === "anna")).toBe(true);
-    expect(parsed.repoWorkflows[0]?.nodes.some((n) => n.kind === "branch")).toBe(true);
+    expect(parsed.repoWorkflows[0]).toMatchObject({
+      id: "router",
+      path: "apps/api/workflows/router.ts",
+    });
     expect(parsed.manifestError).toBeNull();
 
-    const bad = parseStudioRepoFiles([
-      { path: ".kabiro/agents.json", content: "{bad" },
-      {
-        path: "src/mastra/agents/helper/config.ts",
-        content: 'export default agentConfig({ id: "helper", name: "Helper" });',
-      },
-    ]);
+    const bad = parseStudioRepoFiles([{ path: ".kabiro/agents.json", content: "{bad" }]);
     expect(bad.hasAgentsManifest).toBe(false);
     expect(bad.manifestError).toContain(".kabiro/agents.json");
-    expect(bad.repoAgents.map((a) => a.slug)).toEqual(["helper"]);
+    expect(bad.repoAgents).toEqual([]);
   });
 
   test("patchEvalsJson, isSafeRegexPattern, evaluateDeterministicChecks, and starter scaffold enforce contracts", () => {
@@ -347,12 +327,14 @@ describe("project agents domain contracts", () => {
       description: "Billing",
       instructions: "Help.",
       model: "google/gemini-3.5-flash-lite",
-      includeIndex: true,
-      includeTelemetry: true,
     });
     expect(slug).toBe("billing-helper");
-    expect(files.map((f) => f.path)).toContain(".kabiro/agents.json");
-    expect(files.find((f) => f.path.endsWith("config.ts"))?.content).toContain(
+    expect(files.map((f) => f.path)).toEqual([
+      "agents/billing-helper/instructions.md",
+      "agents/billing-helper/evals.json",
+      ".kabiro/agents.json",
+    ]);
+    expect(files.find((f) => f.path === ".kabiro/agents.json")?.content).toContain(
       '"google/gemini-3.5-flash-lite"',
     );
   });

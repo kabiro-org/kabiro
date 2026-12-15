@@ -21,7 +21,6 @@ import { formatDuration, visibleRunSteps } from "./agent-detail-helpers";
 import { useAgentDetailContext } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
 import { statusDotColor } from "./agent-studio-evals-pane";
-import { McpAppFrame } from "./mcp-app-frame";
 
 const DISMISS_BTN =
   "cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink";
@@ -67,13 +66,8 @@ function ComparisonPane(props: {
   );
 }
 
-function ToolStepInspectorCard(props: {
-  step: ProjectAgentRunStep;
-  onSendMessage: (text: string) => void;
-}) {
-  const hasUi = () => Boolean(props.step.uiHtml);
+function ToolStepInspectorCard(props: { step: ProjectAgentRunStep }) {
   const [expanded, setExpanded] = createSignal(false);
-  const [showJson, setShowJson] = createSignal(false);
   const formattedOutput = () => {
     if (!props.step.structuredContent) return props.step.outputPreview ?? "";
     try {
@@ -91,67 +85,34 @@ function ToolStepInspectorCard(props: {
     ).filter(([, body]) => Boolean(body));
 
   return (
-    <div class="grid gap-1.5">
-      <div class="overflow-hidden rounded-md border border-line-subtle bg-window/80">
-        <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
-          <button
-            type="button"
-            class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-semibold text-ink hover:text-river-deep"
-            onClick={() => setExpanded((v) => !v)}
-          >
-            <span class="text-[10px] text-ink-faint">{expanded() ? "▾" : "▸"}</span>
-            <span class={`size-1.5 flex-none rounded-full ${statusDotColor(props.step.status)}`} />
-            <span class="truncate">{props.step.name}</span>
-            <Show when={hasUi()}>
-              <span class="flex-none rounded-pill bg-accent px-1.5 py-0.5 text-[9.5px] font-medium text-river-deep">
-                MCP App
-              </span>
-            </Show>
-          </button>
-          <div class="flex flex-none items-center gap-2">
-            <Show when={hasUi()}>
-              <button
-                type="button"
-                class="cursor-pointer rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-muted hover:text-ink"
-                onClick={() => {
-                  setShowJson((v) => !v);
-                  if (!expanded()) setExpanded(true);
-                }}
-              >
-                {showJson() ? "UI" : "JSON"}
-              </button>
-            </Show>
-            <span class="text-ink-faint">{formatDuration(props.step.durationMs)}</span>
-          </div>
-        </div>
-        <Show when={expanded()}>
-          <div class="grid gap-2 border-t border-line-subtle bg-card/60 px-3 py-2 font-mono text-[11px]">
-            <For each={sections()}>
-              {([label, body, maxH]) => (
-                <div class="grid gap-0.5">
-                  <span class="text-[10px] font-semibold text-ink-faint uppercase">{label}</span>
-                  <pre
-                    class={`m-0 ${maxH} overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft`}
-                  >
-                    {body}
-                  </pre>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
+    <div class="overflow-hidden rounded-md border border-line-subtle bg-window/80">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-semibold text-ink hover:text-river-deep"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <span class="text-[10px] text-ink-faint">{expanded() ? "▾" : "▸"}</span>
+          <span class={`size-1.5 flex-none rounded-full ${statusDotColor(props.step.status)}`} />
+          <span class="truncate">{props.step.name}</span>
+        </button>
+        <span class="flex-none text-ink-faint">{formatDuration(props.step.durationMs)}</span>
       </div>
-      <Show when={!showJson() ? props.step.uiHtml : undefined}>
-        {(html) => (
-          <McpAppFrame
-            toolName={props.step.name}
-            resourceUri={props.step.uiResourceUri}
-            html={html()}
-            inputPreview={props.step.inputPreview}
-            structuredContent={props.step.structuredContent}
-            onSendMessage={props.onSendMessage}
-          />
-        )}
+      <Show when={expanded()}>
+        <div class="grid gap-2 border-t border-line-subtle bg-card/60 px-3 py-2 font-mono text-[11px]">
+          <For each={sections()}>
+            {([label, body, maxH]) => (
+              <div class="grid gap-0.5">
+                <span class="text-[10px] font-semibold text-ink-faint uppercase">{label}</span>
+                <pre
+                  class={`m-0 ${maxH} overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft`}
+                >
+                  {body}
+                </pre>
+              </div>
+            )}
+          </For>
+        </div>
       </Show>
     </div>
   );
@@ -313,7 +274,7 @@ export function AgentStudioChatPane() {
                   <Show when={visibleRunSteps(turn.steps).length > 0}>
                     <div class="grid w-full max-w-[92%] gap-1.5">
                       <For each={visibleRunSteps(turn.steps)}>
-                        {(step) => <ToolStepInspectorCard step={step} onSendMessage={sendPrompt} />}
+                        {(step) => <ToolStepInspectorCard step={step} />}
                       </For>
                     </div>
                   </Show>

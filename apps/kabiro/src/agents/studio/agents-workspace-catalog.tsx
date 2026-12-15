@@ -200,15 +200,6 @@ export function AgentsCatalogHome(props: {
                           );
                         }}
                       </Show>
-                      <Show
-                        when={
-                          !agent.runtime && agent.mastraRoot && agent.mastraRoot !== "src/mastra"
-                        }
-                      >
-                        <span class="hidden truncate font-mono text-[10.5px] text-ink-faint lg:inline">
-                          {agent.mastraRoot}
-                        </span>
-                      </Show>
                     </div>
                     <p class="m-0 line-clamp-1 text-xs text-ink-muted">
                       {agent.description || agent.instructions.slice(0, 120)}

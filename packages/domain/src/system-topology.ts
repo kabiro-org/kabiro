@@ -2,7 +2,7 @@ import { slugifyAgentName } from "./project-agents";
 import {
   createTopologyGraphBuilder,
   detectRepoDeliveryArtifacts,
-  discoverMastraAndStudioEntities,
+  discoverStudioEntities,
   discoverMcpNodes,
   discoverRepoServicesAndDatastores,
   type ObservedOtelEdge,
@@ -314,7 +314,7 @@ function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyI
 export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopologySnapshot {
   const builder = createTopologyGraphBuilder();
   discoverRepoServicesAndDatastores(builder, input);
-  discoverMastraAndStudioEntities(builder, input);
+  discoverStudioEntities(builder, input);
   discoverMcpNodes(builder, input);
 
   overlayProductionRuns(builder, input.productionRuns);

@@ -3,9 +3,6 @@ import type { StudioFocus } from "#domain/conversation";
 import type {
   AgentEvalView,
   ProjectAgentRunView,
-  RepoProcessorSummary,
-  RepoScorerSummary,
-  RepoToolSummary,
   RepoWorkflowSummary,
   StudioAgentSummary,
 } from "#domain/project-agents";
@@ -62,11 +59,7 @@ export interface AgentStudioDetailProps {
   evals: readonly AgentEvalView[];
   runs: readonly ProjectAgentRunView[];
   hasMonitoringHook: boolean;
-  repoTools: readonly RepoToolSummary[];
   repoWorkflows: readonly RepoWorkflowSummary[];
-  repoProcessors: readonly RepoProcessorSummary[];
-  repoScorers: readonly RepoScorerSummary[];
-  installedMastraPackages: readonly string[];
   workspaceAwake: boolean;
   activeAppChannels?: readonly string[] | undefined;
   defaultModelId: string | null;
@@ -405,14 +398,7 @@ function PlaygroundSandboxBar() {
         label: t("desktop.agentsPlaygroundCliBadge"),
       };
     }
-    if (ctx.detail.workspaceAwake && agent().mastraRoot) {
-      return {
-        pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
-        dot: "bg-[var(--color-success)]",
-        label: t("desktop.agentsPlaygroundLiveBadge"),
-      };
-    }
-    if (!ctx.detail.workspaceAwake && (rt || agent().mastraRoot)) {
+    if (!ctx.detail.workspaceAwake && rt) {
       return {
         pill: "border-line-subtle bg-card text-ink-muted",
         dot: "bg-ink-faint",
@@ -515,7 +501,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   // Explicit 1-click AI action (Q18A exception: autoSend: true is intentional here)
   function handoffGenerateEvals() {
     const a = props.agent;
-    const targetPath = a.evalsPath || `${a.mastraRoot || "src/mastra"}/agents/${a.slug}/evals.json`;
+    const targetPath = a.evalsPath || `agents/${a.slug}/evals.json`;
     props.onAskOrchestrator?.({
       focus: {
         studio: "agents",

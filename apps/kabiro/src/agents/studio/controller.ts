@@ -18,7 +18,7 @@ import {
   studioScaffoldAgentInput,
 } from "#domain/project-agents";
 import { patchEvalsJson } from "#domain/project-agents-evals";
-import { generateStarterAgentScaffold, validateMastraRoot } from "#domain/project-agents-files";
+import { generateStarterAgentScaffold, validateAgentRoot } from "#domain/project-agents-files";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
@@ -67,16 +67,11 @@ function emptyRepoInfo(): RepoInspectionResult {
   return {
     hasAgentsManifest: false,
     manifestError: null,
-    mastraRoots: [],
     repoTargetFolders: [],
-    installedMastraPackages: [],
     systemContract: null,
     fileMap: new Map(),
     repoAgents: [],
     repoWorkflows: [],
-    repoTools: [],
-    repoProcessors: [],
-    repoScorers: [],
   };
 }
 
@@ -267,14 +262,9 @@ async function buildSnapshotImpl(
     agents: repoInfo.repoAgents,
     evals,
     runs: hydratedRuns.map(toRunView),
-    mastraRoots: repoInfo.mastraRoots,
     repoTargetFolders: repoInfo.repoTargetFolders,
-    installedMastraPackages: repoInfo.installedMastraPackages,
     configuredEnvKeys,
     repoWorkflows: repoInfo.repoWorkflows,
-    repoTools: repoInfo.repoTools,
-    repoProcessors: repoInfo.repoProcessors,
-    repoScorers: repoInfo.repoScorers,
   };
 }
 
@@ -401,11 +391,11 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         requireFreshOverlay: true,
       });
       const rawRoot = input.targetFolder
-        ? `${input.targetFolder.replace(/\/+$/, "")}/src/mastra`
-        : repoInfo.mastraRoots[0] || "src/mastra";
+        ? `${input.targetFolder.replace(/\/+$/, "")}/agents`
+        : "agents";
       let cleanRoot: string;
       try {
-        cleanRoot = validateMastraRoot(rawRoot);
+        cleanRoot = validateAgentRoot(rawRoot);
       } catch (cause) {
         throw new CommandError(
           "invalid",
@@ -416,14 +406,12 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       let scaffolded: ReturnType<typeof generateStarterAgentScaffold>;
       try {
         scaffolded = generateStarterAgentScaffold({
-          mastraRoot: cleanRoot,
+          agentRoot: cleanRoot,
           name: input.name,
           description: input.description,
           instructions: input.instructions,
           model: input.model || defaultModelId || undefined,
           existingManifest: repoInfo.fileMap.get(".kabiro/agents.json"),
-          includeTelemetry: !repoInfo.fileMap.has(`${cleanRoot}/telemetry.ts`),
-          includeIndex: !repoInfo.fileMap.has(`${cleanRoot}/index.ts`),
         });
       } catch (cause) {
         if (cause instanceof AgentsContractError) {

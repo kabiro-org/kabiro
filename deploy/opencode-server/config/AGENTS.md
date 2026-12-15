@@ -26,9 +26,9 @@ These instructions apply to Kabiro-admitted OpenCode tasks in `/workspace/projec
   from Releases, wire OpenTelemetry OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`, `service.name`,
   `service.version`, `deployment.environment.name`) so live health and versions appear in System
   Studio, and validate IaC/CI definitions with the repository's checks before finishing.
-- For Agents Studio (`src/mastra/`): inspect existing repo files and installed `@mastra/*` packages
-  (and query any connected Mastra Docs MCP if present). When a real product choice is needed (such
-  as guardrails, storage, or channel), ask at most one concise `question` form with sensible
-  recommended defaults. Then implement directly, wire any needed datastore (such as Postgres in
-  `.kabiro/actor-template.json`), run typecheck and tests, and automatically fix any compile or
-  test errors before finishing.
+- For Agents Studio (`.kabiro/agents.json`): register agents and workflows in `.kabiro/agents.json`
+  with clean framework-agnostic HTTP or CLI runtime adapters, instructions, knowledge, and evals.
+  When a real product choice is needed (such as guardrails, storage, or channel), ask at most one
+  concise `question` form with sensible recommended defaults. Then implement directly, wire any
+  needed datastore (such as Postgres in `.kabiro/actor-template.json`), run typecheck and tests,
+  and automatically fix any compile or test errors before finishing.

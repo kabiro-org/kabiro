@@ -120,8 +120,6 @@ export type ProjectAgentRunStep = {
   inputPreview?: string | undefined;
   outputPreview?: string | undefined;
   structuredContent?: { [key: string]: SerializableJsonValue } | undefined;
-  uiResourceUri?: string | undefined;
-  uiHtml?: string | undefined;
   error?: string | undefined;
 };
 
@@ -149,49 +147,12 @@ export type ProjectAgentRunView = {
   createdAt: string;
 };
 
-type RepoWorkflowNodeKind =
-  | "start"
-  | "step"
-  | "agent"
-  | "tool"
-  | "branch"
-  | "parallel"
-  | "suspend"
-  | "end";
-
-export type RepoWorkflowNode = {
-  id: string;
-  label: string;
-  description?: string | undefined;
-  kind: RepoWorkflowNodeKind;
-  nextIds: string[];
-  edgeLabels?: Record<string, string> | undefined;
-  line?: number | undefined;
-  codeSnippet?: string | undefined;
-  referencedAgentId?: string | undefined;
-};
-
 export type RepoWorkflowSummary = {
   id: string;
   name: string;
   path: string;
-  mastraRoot: string;
-  nodes: RepoWorkflowNode[];
   sourceCode: string;
 };
-
-type RepoComponentSummary = {
-  id: string;
-  name: string;
-  description: string;
-  path: string;
-  mastraRoot: string;
-  sourceCode: string;
-};
-
-export type RepoToolSummary = RepoComponentSummary;
-export type RepoProcessorSummary = RepoComponentSummary;
-export type RepoScorerSummary = RepoComponentSummary;
 
 export type StudioAgentSummary = {
   slug: string;
@@ -199,8 +160,6 @@ export type StudioAgentSummary = {
   name: string;
   description: string;
   path: string;
-  source: "manifest" | "mastra";
-  mastraRoot?: string | undefined;
   model: string | null;
   reasoningEffort: AgentReasoningEffort | null;
   instructionsPath: string | null;
@@ -231,14 +190,9 @@ export type ProjectAgentsStudioSnapshot = {
   agents: StudioAgentSummary[];
   evals: AgentEvalView[];
   runs: ProjectAgentRunView[];
-  mastraRoots: string[];
   repoTargetFolders: string[];
-  installedMastraPackages: string[];
   configuredEnvKeys: string[];
   repoWorkflows: RepoWorkflowSummary[];
-  repoTools: RepoToolSummary[];
-  repoProcessors: RepoProcessorSummary[];
-  repoScorers: RepoScorerSummary[];
 };
 
 export type ContentWriteOutcome = {
@@ -333,19 +287,7 @@ export const projectAgentSuggestionBranch = (slugOrName: string): string =>
 export const isAgentsManifestPath = (path: string): boolean =>
   path === ".kabiro/agents.json" || path === ".kabiro/system.json";
 
-export const isMastraCandidatePath = (path: string): boolean =>
-  !IGNORED_REPO_PATH.test(path) &&
-  /(?:^|\/)(?:src\/)?mastra\/.+\.(?:ts|tsx|js|mjs|md|markdown|txt|csv|json)$/i.test(path);
-
-const isMastraPackageManifestPath = (path: string): boolean =>
-  !IGNORED_REPO_PATH.test(path) &&
-  (path === "package.json" || /^(?:apps|packages|services)\/[^/]+\/package\.json$/.test(path));
-
-export const isAgentStudioRepoPath = (path: string): boolean =>
-  isAgentsManifestPath(path) || isMastraCandidatePath(path) || isMastraPackageManifestPath(path);
-
-export const extractMastraRoot = (path: string): string =>
-  path.match(/^((?:.*\/)?(?:src\/)?mastra)\//i)?.[1] ?? "src/mastra";
+export const isAgentStudioRepoPath = (path: string): boolean => isAgentsManifestPath(path);
 
 export function discoverRepoTargetFolders(paths: readonly string[]): string[] {
   const folders = new Set<string>();

@@ -217,34 +217,17 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
   };
 }
 
-type ScorerResult = { id: string; score: number; reason?: string | undefined };
-
 function combineEvalVerdict(
   judgeVerdict: { pass: boolean; score: number; reason: string },
   deterministicFailures: readonly string[],
-  repoScorerResults: ScorerResult[] | undefined,
 ) {
-  const scorers = repoScorerResults ?? [];
-  const failedScorer = scorers.find((s) => s.score < 0.5);
-  const avgScorer =
-    scorers.length > 0 ? scorers.reduce((sum, s) => sum + s.score, 0) / scorers.length : null;
   const parts: string[] = [judgeVerdict.reason];
   if (deterministicFailures.length > 0) {
     parts.push(`[Checks: ${deterministicFailures.join(", ")}]`);
   }
-  if (failedScorer) {
-    parts.push(
-      `[Scorer ${failedScorer.id}: ${failedScorer.reason || `score ${failedScorer.score}`}]`,
-    );
-  } else if (scorers.length > 0) {
-    parts.push(`[${scorers.map((s) => `${s.id}: ${Math.round(s.score * 100)}%`).join(", ")}]`);
-  }
-  const pass = judgeVerdict.pass && deterministicFailures.length === 0 && !failedScorer;
-  const baseScore =
-    avgScorer !== null
-      ? Number(((judgeVerdict.score + avgScorer) / 2).toFixed(2))
-      : judgeVerdict.score;
-  const score = deterministicFailures.length > 0 ? Math.min(baseScore, 0.4) : baseScore;
+  const pass = judgeVerdict.pass && deterministicFailures.length === 0;
+  const score =
+    deterministicFailures.length > 0 ? Math.min(judgeVerdict.score, 0.4) : judgeVerdict.score;
   return { pass, score, reason: parts.join(" ").slice(0, 600) };
 }
 
@@ -264,7 +247,6 @@ async function executeMultiTurnEval(
   const history: ProjectAgentChatMessage[] = [];
   const allSteps: ProjectAgentRunStep[] = [];
   const assistantOutputs: string[] = [];
-  const allScorers: ScorerResult[] = [];
   let totalDurationMs = 0;
   let totalInputTokens: number | null = null;
   let totalOutputTokens: number | null = null;
@@ -296,7 +278,6 @@ async function executeMultiTurnEval(
       totalOutputTokens = (totalOutputTokens ?? 0) + turn.execution.outputTokens;
     }
     allSteps.push(...turn.execution.steps);
-    if (turn.scorerResults?.length) allScorers.push(...turn.scorerResults);
     if (typeof turn.sourcesCount === "number") {
       totalSourcesCount = (totalSourcesCount ?? 0) + turn.sourcesCount;
     }
@@ -317,7 +298,6 @@ async function executeMultiTurnEval(
 
   return {
     allSteps,
-    allScorers,
     totalDurationMs,
     totalInputTokens,
     totalOutputTokens,
@@ -376,11 +356,7 @@ async function runSingleEvalCase(
       modelId,
       connection,
     });
-    const verdict = combineEvalVerdict(
-      judgeVerdict,
-      deterministicFailures,
-      trace.allScorers.length > 0 ? trace.allScorers : undefined,
-    );
+    const verdict = combineEvalVerdict(judgeVerdict, deterministicFailures);
     const now = new Date();
     const savedResult = await upsertEvalResultRow(database.db, {
       projectId: projectID,

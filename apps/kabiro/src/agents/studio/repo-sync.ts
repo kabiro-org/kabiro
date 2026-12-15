@@ -280,16 +280,11 @@ export function createProjectAgentRepoSync(dependencies: {
       return {
         hasAgentsManifest: false,
         manifestError: null,
-        mastraRoots: [],
-        installedMastraPackages: [],
         repoTargetFolders,
         systemContract,
         fileMap: fileByPath,
         repoAgents: [],
         repoWorkflows: [],
-        repoTools: [],
-        repoProcessors: [],
-        repoScorers: [],
       };
     }
     const parsed = parseStudioRepoFiles(loadedFiles, dirtyPaths);

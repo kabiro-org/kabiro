@@ -11,15 +11,11 @@ import type { SystemContract } from "#domain/system-contract";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
 import { workspaceAuthorityIn } from "../../platform/access/api";
-import {
-  WORKSPACE_RESULT_MARKER as RESULT_MARKER,
-  WORKSPACE_MASTRA_HARNESS,
-} from "./agent-workspace-harness";
 
-export type WorkspaceAgentExecutionResult =
+type WorkspaceAgentExecutionResult =
   | {
       executed: true;
-      runtimeKind: "http" | "command" | "mastra";
+      runtimeKind: "http" | "command";
       outputText: string;
       modelId: string;
       durationMs: number;
@@ -28,7 +24,6 @@ export type WorkspaceAgentExecutionResult =
       steps: ProjectAgentRunStep[];
       sourcesCount?: number | undefined;
       blocked?: boolean | undefined;
-      scorerResults?: Array<{ id: string; score: number; reason?: string | undefined }> | undefined;
     }
   | {
       executed: false;
@@ -52,13 +47,11 @@ export type WorkspaceAgentExecutor = {
     userID: string;
     projectID: string;
     agentSlug: string;
-    mastraRoot?: string | undefined;
     runtime?: AgentRuntimeAdapter | undefined;
     systemContract?: SystemContract | null | undefined;
     sessionId?: string | undefined;
     message: string;
     history: readonly ProjectAgentChatMessage[];
-    scorerIds?: readonly string[] | undefined;
     signal?: AbortSignal | undefined;
     onDelta?: ((text: string) => void) | undefined;
     onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
@@ -132,19 +125,6 @@ export async function buildDevelopmentRuntimeAuthHeaders(
   };
 }
 
-function extractMarkedJson<T>(stdout: string, marker: string): T | null {
-  for (const line of stdout.split(/\r?\n/).reverse()) {
-    const idx = line.indexOf(marker);
-    if (idx < 0) continue;
-    try {
-      return JSON.parse(line.slice(idx + marker.length)) as T;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 function parseBoundedStructuredContent(
   raw: unknown,
 ): ProjectAgentRunStep["structuredContent"] | undefined {
@@ -165,9 +145,6 @@ function sanitizeOneStep(item: unknown): ProjectAgentRunStep | null {
   const str = (key: string, max: number) =>
     typeof s[key] === "string" ? (s[key] as string).slice(0, max) : undefined;
   const kindStr = String(s["kind"]);
-  const rawUri = str("uiResourceUri", 512);
-  const uiUri = rawUri?.startsWith("ui://") ? rawUri : undefined;
-  const uiHtml = str("uiHtml", 64_000);
   const inputPreview = str("inputPreview", 1_000);
   const outputPreview = str("outputPreview", 2_000);
   const error = str("error", 1_000);
@@ -181,8 +158,6 @@ function sanitizeOneStep(item: unknown): ProjectAgentRunStep | null {
     ...(inputPreview !== undefined ? { inputPreview } : {}),
     ...(outputPreview !== undefined ? { outputPreview } : {}),
     ...(structuredContent ? { structuredContent } : {}),
-    ...(uiUri ? { uiResourceUri: uiUri } : {}),
-    ...(uiHtml !== undefined ? { uiHtml } : {}),
     ...(error !== undefined ? { error } : {}),
   };
 }
@@ -193,67 +168,6 @@ function sanitizeWorkspaceSteps(rawSteps: unknown): ProjectAgentRunStep[] {
     .slice(0, 24)
     .map(sanitizeOneStep)
     .filter((s): s is ProjectAgentRunStep => s !== null);
-}
-
-export function parseWorkspaceAgentStdout(
-  stdout: string,
-  stderr = "",
-  runtimeKind: "command" | "mastra" = "mastra",
-): WorkspaceAgentExecutionResult {
-  const parsed = extractMarkedJson<{
-    found?: boolean;
-    ok?: boolean;
-    reason?: string;
-    error?: string;
-    outputText?: string;
-    text?: string;
-    modelId?: string;
-    durationMs?: number;
-    inputTokens?: number | null;
-    outputTokens?: number | null;
-    sourcesCount?: number;
-    blocked?: boolean;
-    steps?: ProjectAgentRunStep[];
-    scorerResults?: Array<{ id: string; score: number; reason?: string }>;
-  }>(stdout, RESULT_MARKER);
-  if (!parsed) {
-    const errText = stderr.trim();
-    return errText
-      ? { executed: false, reason: "compile-error", error: errText.slice(0, 1500) }
-      : { executed: false };
-  }
-  const outputText =
-    typeof parsed.outputText === "string"
-      ? parsed.outputText
-      : typeof parsed.text === "string"
-        ? parsed.text
-        : undefined;
-  if ((parsed.found === false && !outputText) || parsed.ok === false || outputText === undefined) {
-    const errText = typeof parsed.error === "string" ? parsed.error.trim() : "";
-    if (parsed.reason === "compile-error" || (errText && parsed.reason !== "not-found")) {
-      return {
-        executed: false,
-        reason: "compile-error",
-        error: (errText || "Failed to load or run workspace agent.").slice(0, 1500),
-      };
-    }
-    return { executed: false };
-  }
-  return {
-    executed: true,
-    runtimeKind,
-    outputText,
-    modelId: parsed.modelId || `workspace-${runtimeKind}`,
-    durationMs: Math.max(1, Number(parsed.durationMs) || 1),
-    inputTokens: typeof parsed.inputTokens === "number" ? parsed.inputTokens : null,
-    outputTokens: typeof parsed.outputTokens === "number" ? parsed.outputTokens : null,
-    steps: sanitizeWorkspaceSteps(parsed.steps),
-    ...(typeof parsed.sourcesCount === "number" ? { sourcesCount: parsed.sourcesCount } : {}),
-    ...(typeof parsed.blocked === "boolean" ? { blocked: parsed.blocked } : {}),
-    ...(Array.isArray(parsed.scorerResults) && parsed.scorerResults.length > 0
-      ? { scorerResults: parsed.scorerResults }
-      : {}),
-  };
 }
 
 export function resolveSystemAppChannel(
@@ -881,52 +795,30 @@ export function createWorkspaceAgentExecutor(dependencies: {
           return toAdapterExecutionResult(acc, "command", startedAt);
         }
       } catch {
-        /* fall through to marker parser */
+        /* invalid JSON */
       }
     }
-    return parseWorkspaceAgentStdout(outcome.stdout, outcome.stderr, "command");
+    const errText = outcome.stderr.trim();
+    return errText
+      ? { executed: false, reason: "adapter-error", error: errText.slice(0, 1500) }
+      : { executed: false };
   }
 
   return {
     async runTurn(input) {
+      if (!input.runtime) return { executed: false };
       const ws = await findAwakeWorkspace(database, runtimeHub, input.projectID, input.userID);
       if (!ws) return { executed: false };
 
-      if (input.runtime?.kind === "http") {
+      if (input.runtime.kind === "http") {
         return runHttpAdapter(ws.attemptID, input.projectID, input.runtime, input);
       }
 
-      if (input.runtime?.kind === "command") {
+      if (input.runtime.kind === "command") {
         return runCommandAdapter(ws, input.userID, input.runtime.command, input);
       }
 
-      if (!input.mastraRoot) return { executed: false };
-      let outcome: WorkspaceCommandOutcome;
-      try {
-        outcome = await runShellInWorkspace({
-          ws,
-          userID: input.userID,
-          command: 'bun -e "$KABIRO_AGENT_HARNESS"',
-          env: {
-            KABIRO_AGENT_HARNESS: WORKSPACE_MASTRA_HARNESS,
-            KABIRO_AGENT_MASTRA_ROOT: input.mastraRoot,
-            KABIRO_AGENT_SLUG: input.agentSlug,
-            KABIRO_AGENT_MESSAGE: input.message.slice(0, 16_000),
-            KABIRO_AGENT_HISTORY: JSON.stringify(compactEnvHistory(input.history, 12)),
-            KABIRO_AGENT_SCORERS: JSON.stringify(input.scorerIds ?? []),
-          },
-          timeoutMs: RUN_TIMEOUT_MS,
-          signal: input.signal,
-        });
-      } catch {
-        return { executed: false };
-      }
-      const res = parseWorkspaceAgentStdout(outcome.stdout, outcome.stderr, "mastra");
-      if (res.executed) {
-        for (const step of res.steps) input.onStep?.(step);
-        if (res.outputText) input.onDelta?.(res.outputText);
-      }
-      return res;
+      return { executed: false };
     },
 
     async runEvalCommand(input) {

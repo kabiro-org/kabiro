@@ -355,7 +355,7 @@ export function discoverRepoServicesAndDatastores(
   }
 }
 
-export function discoverMastraAndStudioEntities(
+export function discoverStudioEntities(
   builder: TopologyGraphBuilder,
   input: SystemTopologyInput,
 ): void {
@@ -394,13 +394,6 @@ export function discoverMastraAndStudioEntities(
       repoPath: wf.path,
       workflowId: wf.id,
     });
-    for (const step of wf.nodes) {
-      const target =
-        step.kind === "agent" && step.referencedAgentId
-          ? builder.agentNodeBySlug.get(slugifyAgentName(step.referencedAgentId))
-          : undefined;
-      if (target) builder.addEdge(nodeId, target, "calls", "agent", false);
-    }
   }
 }
 

@@ -225,27 +225,18 @@ export async function executeAgentTurn(
       userID: input.userID,
       projectID: input.projectID,
       agentSlug: input.agent.id || input.agent.slug,
-      mastraRoot: input.agent.mastraRoot,
       runtime: input.agent.runtime,
       systemContract: input.systemContract,
       sessionId: input.sessionId,
       message: input.message,
       history: input.agent.capabilities.memory ? input.history : [],
-      scorerIds: input.agent.capabilities.scorers,
       signal: input.stream?.signal,
       onDelta: input.stream?.onDelta,
       onStep: input.stream?.onStep,
     });
     if (wsRes.executed) {
-      const {
-        executed: _,
-        runtimeKind: __,
-        scorerResults,
-        sourcesCount,
-        blocked,
-        ...execution
-      } = wsRes;
-      return { execution, scorerResults, sourcesCount, blocked };
+      const { executed: _, runtimeKind: __, sourcesCount, blocked, ...execution } = wsRes;
+      return { execution, sourcesCount, blocked };
     }
     if (wsRes.reason === "compile-error" || wsRes.reason === "adapter-error") {
       throw new CommandError(
@@ -273,7 +264,7 @@ export async function executeAgentTurn(
     ...(input.stream?.onDelta ? { onDelta: input.stream.onDelta } : {}),
     ...(input.stream?.onStep ? { onStep: input.stream.onStep } : {}),
   });
-  return { execution, scorerResults: undefined, sourcesCount: undefined, blocked: undefined };
+  return { execution, sourcesCount: undefined, blocked: undefined };
 }
 
 export async function recordAgentRun(

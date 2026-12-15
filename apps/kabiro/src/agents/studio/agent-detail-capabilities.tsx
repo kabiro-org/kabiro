@@ -21,7 +21,7 @@ export function AgentCoreSection() {
     const rt = agent().runtime;
     if (rt?.kind === "http") return `HTTP · ${rt.app}${rt.chatPath}`;
     if (rt?.kind === "command") return `CLI · ${rt.command.slice(0, 2).join(" ")}`;
-    return agent().source === "manifest" ? ".kabiro/agents.json" : "Mastra";
+    return ".kabiro/agents.json";
   };
 
   return (
@@ -326,81 +326,24 @@ export function AgentRepoInventorySection() {
   });
   let docInputRef: HTMLInputElement | undefined;
 
-  const mapRepoPill = (
-    prefix: string,
-    item: { id: string; name: string; description?: string; path: string; sourceCode?: string },
-  ): CapabilityPill => ({
-    key: `${prefix}:${item.id}`,
-    label: item.name,
-    detail: item.description || item.path,
-    path: item.path,
-    sourceCode: item.sourceCode,
-  });
-
   // Strictly per-agent scoped capabilities (no leaking unrelated tools/processors to sub-agents!)
   const capabilityCards = createMemo<CapabilityCardModel[]>(() => {
     const a = agent();
     const c = caps();
-    const pkgs = dp().installedMastraPackages;
 
-    const toolByKey = new Map(
-      dp().repoTools.flatMap(
-        (t) =>
-          [
-            [t.id, t],
-            [t.name, t],
-          ] as const,
-      ),
-    );
-    const scopedTools: CapabilityPill[] =
-      c.tools.length > 0
-        ? c.tools.map((toolId) => {
-            const repoMatch = toolByKey.get(toolId);
-            return repoMatch
-              ? mapRepoPill("tool", repoMatch)
-              : { key: `cap-tool:${toolId}`, label: toolId };
-          })
-        : !c.toolsDeclared && a.source === "mastra" && a.mastraRoot
-          ? dp()
-              .repoTools.filter((t) => t.mastraRoot === a.mastraRoot)
-              .map((t) => mapRepoPill("tool", t))
-          : [];
+    const scopedTools: CapabilityPill[] = c.tools.map((toolId) => ({
+      key: `cap-tool:${toolId}`,
+      label: toolId,
+    }));
 
-    const procByKey = new Map(
-      dp().repoProcessors.flatMap(
-        (p) =>
-          [
-            [p.id, p],
-            [p.name, p],
-          ] as const,
-      ),
-    );
-    const scorerByKey = new Map(
-      dp().repoScorers.flatMap(
-        (s) =>
-          [
-            [s.id, s],
-            [s.name, s],
-          ] as const,
-      ),
-    );
     const scopedGuardrails: CapabilityPill[] = [
-      ...c.guardrails.map((g) => {
-        const match = procByKey.get(g);
-        return match ? mapRepoPill("proc", match) : { key: `guard:${g}`, label: g };
-      }),
-      ...c.scorers.map((s) => {
-        const match = scorerByKey.get(s);
-        return match ? mapRepoPill("scorer", match) : { key: `scorer:${s}`, label: s };
-      }),
+      ...c.guardrails.map((g) => ({ key: `guard:${g}`, label: g })),
+      ...c.scorers.map((s) => ({ key: `scorer:${s}`, label: s })),
     ];
 
     const declaredWfSet = new Set(c.workflows);
     const scopedWorkflows = dp().repoWorkflows.filter(
-      (wf) =>
-        declaredWfSet.has(wf.id) ||
-        declaredWfSet.has(wf.name) ||
-        wf.nodes.some((n) => n.referencedAgentId?.toLowerCase() === a.slug),
+      (wf) => declaredWfSet.has(wf.id) || declaredWfSet.has(wf.name),
     );
 
     const voiceItems: CapabilityPill[] = [];
@@ -463,14 +406,9 @@ export function AgentRepoInventorySection() {
         id: "memory",
         title: t("desktop.agentsCapCardMemoryTitle"),
         description: t("desktop.agentsCapCardMemoryDesc"),
-        items: [
-          ...pkgs
-            .filter((pkg) => /^@mastra\/(?:memory(?:$|[-])|pg$|libsql$)/.test(pkg))
-            .map((pkg) => ({ key: `mem-pkg:${pkg}`, label: pkg })),
-          ...(c.memory
-            ? [{ key: "mem:thread", label: t("desktop.agentsCapCardMemoryThreadPill") }]
-            : []),
-        ],
+        items: c.memory
+          ? [{ key: "mem:thread", label: t("desktop.agentsCapCardMemoryThreadPill") }]
+          : [],
       },
       {
         id: "channels",
@@ -485,7 +423,7 @@ export function AgentRepoInventorySection() {
         items: scopedWorkflows.map((wf) => ({
           key: `wf:${wf.id}`,
           label: wf.name,
-          detail: `${t("desktop.codingToolStepsOther", { count: wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length })} · ${wf.path}`,
+          detail: wf.path,
           path: wf.path,
           workflowId: wf.id,
         })),

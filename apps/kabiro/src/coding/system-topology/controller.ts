@@ -7,7 +7,7 @@ import {
   projectAgentRun,
   projectRelease,
 } from "#db/schema";
-import { isAgentsManifestPath, isMastraCandidatePath } from "#domain/project-agents";
+import { isAgentsManifestPath } from "#domain/project-agents";
 import { synthesizeSystemTopology } from "#domain/system-topology";
 import type {
   SystemTopologyReleaseSummary,
@@ -28,9 +28,7 @@ const repositoryNameFromURL = (rawUrl: string): string | null =>
   /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim())?.[1] ?? null;
 
 const isTopologyCandidatePath = (path: string): boolean =>
-  isMastraCandidatePath(path) ||
-  isAgentsManifestPath(path) ||
-  path === ".kabiro/actor-template.json";
+  isAgentsManifestPath(path) || path === ".kabiro/actor-template.json";
 
 type RepoScanResult = {
   repoPaths: string[];

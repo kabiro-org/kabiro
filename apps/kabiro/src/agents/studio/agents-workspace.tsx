@@ -281,9 +281,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     ),
   );
   const toolsAndFlowsCount = () =>
-    (snapshot()?.repoWorkflows.length ?? 0) +
-    (snapshot()?.repoTools.length ?? 0) +
-    agentMcpServers().length;
+    (snapshot()?.repoWorkflows.length ?? 0) + agentMcpServers().length;
   const failedActivityCount = () => {
     const snap = snapshot();
     if (!snap) return 0;
@@ -409,11 +407,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                             evals={snap().evals}
                             runs={snap().runs}
                             hasMonitoringHook={snap().hasMonitoringHook}
-                            repoTools={snap().repoTools}
                             repoWorkflows={snap().repoWorkflows}
-                            repoProcessors={snap().repoProcessors}
-                            repoScorers={snap().repoScorers}
-                            installedMastraPackages={snap().installedMastraPackages}
                             workspaceAwake={snap().workspaceAwake}
                             activeAppChannels={snap().activeAppChannels}
                             defaultModelId={snap().defaultModelId}
@@ -468,7 +462,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                 <Match when={ui.section === "tools"}>
                   <ToolsAndFlowsCatalogView
                     workflows={snap().repoWorkflows}
-                    tools={snap().repoTools}
                     agentMcpServers={agentMcpServers()}
                     initialWorkflowId={ui.selectedWorkflowId}
                     canDevelop={snap().canDevelop}
@@ -480,17 +473,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                           kind: "workflow",
                           id: wf?.id ?? "new-workflow",
                           label: wf?.name ?? t("desktop.agentsCapCardWorkflowsTitle"),
-                        },
-                        { mode: snap().canDevelop ? "build" : "plan", autoSend: false },
-                      )
-                    }
-                    onFocusToolWithAI={(tool) =>
-                      openOrchestrator(
-                        {
-                          studio: "agents",
-                          kind: "tool",
-                          id: tool?.id ?? "new-tool",
-                          label: tool?.name ?? t("desktop.agentsBuildCodeTool"),
                         },
                         { mode: snap().canDevelop ? "build" : "plan", autoSend: false },
                       )

@@ -6,14 +6,11 @@ import {
   createAgentVoiceLiveHandler,
   MAX_AGENT_VOICE_SESSIONS_PER_USER,
 } from "../../integrations/voice/live";
-import { SANDBOX_CSP_META, withSandboxCsp } from "./agent-detail-helpers";
 import {
   buildDevelopmentRuntimeAuthHeaders,
   createWorkspaceAgentExecutor,
-  parseWorkspaceAgentStdout,
   readDevelopmentRuntimeEnvValue,
   resolveSystemAppChannel,
-  type WorkspaceAgentExecutionResult,
 } from "./agent-workspace-exec";
 import { executeAgentTurn, type ProjectAgentsContext } from "./controller-views";
 import { createProjectAgentRepoSync } from "./repo-sync";
@@ -234,15 +231,7 @@ describe("Development runtime secret isolation & sandbox CSP", () => {
     expect(readKeys).not.toContain("preview-key");
   });
 
-  test("withSandboxCsp enforces strict network isolation and resolveSystemAppChannel maps primary/secondary apps", () => {
-    expect(SANDBOX_CSP_META).toContain("img-src data: blob:;");
-    expect(SANDBOX_CSP_META).not.toContain("https:");
-    expect(SANDBOX_CSP_META).toContain("connect-src 'none'");
-    expect(SANDBOX_CSP_META).toContain("form-action 'none'");
-    expect(SANDBOX_CSP_META).not.toContain("navigate-to");
-    const wrapped = withSandboxCsp("<!doctype html><html><head><title>Card</title></head></html>");
-    expect(wrapped.indexOf(SANDBOX_CSP_META)).toBeLessThan(wrapped.indexOf("<title>"));
-
+  test("resolveSystemAppChannel maps primary and secondary apps", () => {
     const sys = {
       version: 1 as const,
       primaryApp: "web",
@@ -259,46 +248,7 @@ describe("Development runtime secret isolation & sandbox CSP", () => {
   });
 });
 
-describe("Workspace execution parser, eval commands, and repoSync safety", () => {
-  test.each<{
-    label: string;
-    stdout: string;
-    stderr: string;
-    expected: WorkspaceAgentExecutionResult;
-  }>([
-    {
-      label: "valid Mastra harness payload",
-      stdout:
-        'log\n__KABIRO_AGENT_RUN_RESULT__:{"found":true,"ok":true,"outputText":"Hi","modelId":"google/gemini-3.5-flash-lite","durationMs":42,"inputTokens":10,"outputTokens":5,"steps":[]}',
-      stderr: "",
-      expected: {
-        executed: true,
-        runtimeKind: "mastra",
-        outputText: "Hi",
-        modelId: "google/gemini-3.5-flash-lite",
-        durationMs: 42,
-        inputTokens: 10,
-        outputTokens: 5,
-        steps: [],
-      },
-    },
-    {
-      label: "compile error surfaces cleanly",
-      stdout:
-        '__KABIRO_AGENT_RUN_RESULT__:{"found":false,"reason":"compile-error","error":"SyntaxError"}',
-      stderr: "",
-      expected: { executed: false, reason: "compile-error", error: "SyntaxError" },
-    },
-    {
-      label: "missing marker with stderr",
-      stdout: "",
-      stderr: "Cannot find module",
-      expected: { executed: false, reason: "compile-error", error: "Cannot find module" },
-    },
-  ])("parseWorkspaceAgentStdout: $label", ({ stdout, stderr, expected }) => {
-    expect(parseWorkspaceAgentStdout(stdout, stderr)).toEqual(expected);
-  });
-
+describe("Workspace execution, eval commands, and repoSync safety", () => {
   test("executeAgentTurn and runEvalCommand surface errors instead of silently succeeding", async () => {
     const agent: StudioAgentSummary = {
       slug: "support",
@@ -306,7 +256,6 @@ describe("Workspace execution parser, eval commands, and repoSync safety", () =>
       name: "Support",
       description: "",
       path: ".kabiro/agents.json",
-      source: "manifest",
       model: "openai/gpt-6.1-sol",
       reasoningEffort: null,
       instructionsPath: "instructions.md",

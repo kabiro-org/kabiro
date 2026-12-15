@@ -56,21 +56,28 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
     durationMs: 910,
     error: "503 Stripe timeout",
   });
-  const agCfg =
-    'import { agentConfig } from "@mastra/core/agent"; export default agentConfig({ id: "refund-agent", name: "Refund Agent", model: "openai/gpt-6.1-sol" });';
-  const wfCfg =
-    'import { createStep, createWorkflow } from "@mastra/core/workflows"; const ask = createStep({ id: "ask", execute: async ({ mastra }) => mastra.getAgent("refund-agent") }); export const refundFlow = createWorkflow({ id: "refund-flow", name: "Refund Flow" }).then(ask).commit();';
+  const agentsJson = JSON.stringify({
+    version: 1,
+    agents: [
+      {
+        id: "refund-agent",
+        name: "Refund Agent",
+        model: "openai/gpt-6.1-sol",
+        instructionsPath: "agents/refund-agent/instructions.md",
+      },
+    ],
+    workflows: [{ id: "refund-flow", name: "Refund Flow", path: "workflows/refund-flow.ts" }],
+  });
   const snap = topo({
     projectName: "Billing",
     hasMonitoringHook: true,
     repoPaths:
-      "apps/web/package.json services/billing-api/main.ts .kabiro/actor-template.json src/mastra/agents/refund-agent/config.ts src/mastra/workflows/refund-flow.ts terraform/main.tf .github/workflows/deploy.yml Dockerfile".split(
+      "apps/web/package.json services/billing-api/main.ts .kabiro/actor-template.json .kabiro/agents.json agents/refund-agent/instructions.md workflows/refund-flow.ts terraform/main.tf .github/workflows/deploy.yml Dockerfile".split(
         " ",
       ),
     repoFiles: [
       rf(".kabiro/actor-template.json", JSON.stringify({ containers: [{ name: "postgres" }] })),
-      rf("src/mastra/agents/refund-agent/config.ts", agCfg),
-      rf("src/mastra/workflows/refund-flow.ts", wfCfg),
+      rf(".kabiro/agents.json", agentsJson),
     ],
     productionRuns: [
       {
@@ -178,23 +185,41 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
   const dbe = live.edges.find((e) => e.from === "service:web-api" && e.to === "datastore:postgres");
   expect([dbe?.inferred, dbe?.label]).toEqual([undefined, "postgresql · 4 ms"]);
 
-  const anna =
-    'import { agentConfig } from "@mastra/core/agent"; export default agentConfig({ id: "anna", name: "Anna" });';
-  const swf =
-    'import { createStep, createWorkflow } from "@mastra/core/workflows"; const s = createStep({ id: "fetch", execute: async () => ({}) }); export const wf = createWorkflow({ id: "search-overview" }).then(s).commit();';
+  const nestedManifest = JSON.stringify({
+    version: 1,
+    agents: [
+      {
+        id: "anna",
+        name: "Anna",
+        instructionsPath: "apps/assistant-api/agents/anna/instructions.md",
+      },
+    ],
+    workflows: [
+      {
+        id: "search-overview",
+        name: "Search Overview",
+        path: "apps/assistant-api/workflows/search-overview.ts",
+      },
+    ],
+  });
   const nPaths =
-    "apps/forms-admin/package.json apps/assistant-api/package.json apps/assistant-api/src/mastra/agents/anna/config.ts apps/assistant-api/src/mastra/workflows/search-overview.ts";
+    "apps/forms-admin/package.json apps/assistant-api/package.json .kabiro/agents.json apps/assistant-api/agents/anna/instructions.md apps/assistant-api/workflows/search-overview.ts";
   const nEdge = topo({
     repoPaths: nPaths.split(" "),
-    repoFiles: [
-      rf("apps/assistant-api/src/mastra/agents/anna/config.ts", anna),
-      rf("apps/assistant-api/src/mastra/workflows/search-overview.ts", swf),
-    ],
+    repoFiles: [rf(".kabiro/agents.json", nestedManifest)],
   }).edges.find((e) => e.to === "agent:anna");
   expect([nEdge?.from, nEdge?.inferred]).toEqual(["service:assistant-api", undefined]);
+  const rootManifest = JSON.stringify({
+    version: 1,
+    agents: [{ id: "anna", name: "Anna", instructionsPath: "agents/anna/instructions.md" }],
+  });
   const rEdge = topo({
-    repoPaths: ["apps/forms-admin/package.json", "src/mastra/agents/anna/config.ts"],
-    repoFiles: [rf("src/mastra/agents/anna/config.ts", anna)],
+    repoPaths: [
+      "apps/forms-admin/package.json",
+      ".kabiro/agents.json",
+      "agents/anna/instructions.md",
+    ],
+    repoFiles: [rf(".kabiro/agents.json", rootManifest)],
   }).edges.find((e) => e.to === "agent:anna");
   expect([rEdge?.from, rEdge?.inferred]).toEqual(["service:forms-admin", true]);
 });

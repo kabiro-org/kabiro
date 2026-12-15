@@ -106,7 +106,7 @@ Need loopback port-forwards for a `development=true` Helm release without the bu
 </details>
 
 <details>
-<summary><strong>5. Agents Studio &amp; Horizontal Workflow Canvas</strong> — author Mastra agents, run branching workflows with interactive Suspend / Resume, and replay production OTel traces</summary>
+<summary><strong>5. Agents Studio</strong> — author framework-agnostic agents via <code>.kabiro/agents.json</code>, run eval suites, and replay production OTel traces</summary>
 <br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-workflow-dark.jpg">
@@ -142,7 +142,7 @@ Kabiro owns product authority, approvals, and execution intent; pinned official 
 
 | Path | Responsibility |
 | --- | --- |
-| `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, SSE planning sync, Mastra orchestration, OpenCode V2 client, and feature controllers (`tickets`, `change`, `workspace`, `agent`, `delivery`, `knowledge`, `learning`, `environments`, `skills`, `mcp`, `releases`, `monitoring`, `inbox`). |
+| `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, SSE planning sync, AI SDK orchestration, OpenCode V2 client, and feature controllers (`tickets`, `change`, `workspace`, `agent`, `delivery`, `knowledge`, `learning`, `environments`, `skills`, `mcp`, `releases`, `monitoring`, `inbox`). |
 | `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Better Auth (`auth`), Forgejo adapter (`forge`), and Kubernetes/Substrate profile (`runtime-kubernetes`). |
 | `services/` | Go runtime services: `runtime-connector` (in-Actor connector) and `substrate-control` (Substrate API/router bridge). |
 | `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md) (with built-in Traefik v3 edge + public ACME DNS-01 TLS + TCP SSH), [Substrate operator profile](deploy/substrate/README.md), and container images (`kabiro`, `theia-ide`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
@@ -211,5 +211,5 @@ The chart ships as one self-contained, provider-agnostic appliance (PostgreSQL, 
 
 ---
 
-Built with Solid 2, TanStack Start, Bun, PostgreSQL, Mastra, OpenCode V2, Forgejo, and OpenBao.
+Built with Solid 2, TanStack Start, Bun, PostgreSQL, Vercel AI SDK, OpenCode V2, Forgejo, and OpenBao.
 Contributor policy: [AGENTS.md](AGENTS.md) · Bugs: GitHub Issues · Security: [SECURITY.md](SECURITY.md) · License: [Apache-2.0](LICENSE)
