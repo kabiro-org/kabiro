@@ -105,6 +105,8 @@ func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (prot
 	switch c.Method {
 	case "CreateAtespace":
 		return invokeRPC(ctx, c.Request, client.CreateAtespace)
+	case "GetAtespace":
+		return invokeRPC(ctx, c.Request, client.GetAtespace)
 	case "CreateAtespaceAccessPolicy":
 		return invokeRPC(ctx, c.Request, client.CreateAtespaceAccessPolicy)
 	case "CreateActorTemplate":

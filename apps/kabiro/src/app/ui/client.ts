@@ -77,7 +77,7 @@ export function createClipboardFeedback(scope: () => unknown) {
       } catch {
         if (active()) setState("error");
       } finally {
-        if (active()) busy = false;
+        if (request === current) busy = false;
       }
     },
   };

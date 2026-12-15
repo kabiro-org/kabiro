@@ -208,10 +208,22 @@ async function executeFeedbackToolInTx(
   if (feedback.kind !== "thread" || feedback.state === "resolved")
     throw new CommandError("conflict", "Thread changed or is resolved. Ask the human to recheck.");
   if (!alreadyImplemented) {
-    await db
+    const [updated] = await db
       .update(reviewFeedback)
       .set({ state: "implemented", version: query`${reviewFeedback.version}+1` })
-      .where(eq(reviewFeedback.id, selected.id));
+      .where(
+        and(
+          eq(reviewFeedback.id, selected.id),
+          eq(reviewFeedback.version, selected.version),
+          eq(reviewFeedback.kind, "thread"),
+        ),
+      )
+      .returning({ id: reviewFeedback.id });
+    if (!updated)
+      throw new CommandError(
+        "conflict",
+        "Thread changed. Ask the human to request a new revision.",
+      );
     await notifyChangeById(db, bundle.changeID);
   }
   return {

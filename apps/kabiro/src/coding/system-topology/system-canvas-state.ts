@@ -258,9 +258,10 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
   const snapshot = createMemo(() => props.sharedTopology);
   const loading = createMemo(() => Boolean(props.sharedLoading));
+  const topologyNodeCount = createMemo(() => snapshot()?.nodes.length ?? 0);
   const [pendingComponents, setPendingComponents] = createSignal<SystemComponentCatalogItem[]>(
     () => {
-      void (snapshot()?.nodes.length ?? 0);
+      void topologyNodeCount();
       return [];
     },
   );

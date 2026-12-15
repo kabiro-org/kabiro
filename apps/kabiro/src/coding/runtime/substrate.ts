@@ -358,24 +358,35 @@ export function createSubstrateExecution(
       ...(environmentIntent ? { environmentIntent } : {}),
       ...(fields.sourceOnlyStart ? { sourceOnlyStart: true } : {}),
     };
-    await drizzleTransaction(tx)
-      .insert(runtimeAttempt)
-      .values({
-        id: attemptID,
-        projectId: fields.projectId,
-        ...ownerRowFields(),
-        ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
-        declaredApps,
-        generation: config.generation,
-        revision: fields.revision,
-        state: "starting",
-        createdBy: fields.userID,
-        atespace,
-        meta,
-        ...(fields.provisionIntent !== undefined
-          ? { provisionIntent: fields.provisionIntent }
-          : {}),
-      });
+    const provisionJson =
+      fields.provisionIntent !== undefined ? JSON.stringify(fields.provisionIntent) : null;
+    const [promoted] = await tx<{ id: string }[]>`
+      UPDATE kabiro.runtime_attempt
+      SET state='starting', atespace=${atespace}, declared_apps=${JSON.stringify(declaredApps)}::jsonb,
+          revision=${fields.revision}, created_by=${fields.userID}, meta=${JSON.stringify(meta)}::jsonb,
+          provision_intent=COALESCE(provision_intent, ${provisionJson}::jsonb), updated_at=now()
+      WHERE id=${attemptID} AND project_id=${fields.projectId} AND generation=${config.generation} AND atespace IS NULL
+      RETURNING id`;
+    if (!promoted) {
+      await drizzleTransaction(tx)
+        .insert(runtimeAttempt)
+        .values({
+          id: attemptID,
+          projectId: fields.projectId,
+          ...ownerRowFields(),
+          ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
+          declaredApps,
+          generation: config.generation,
+          revision: fields.revision,
+          state: "starting",
+          createdBy: fields.userID,
+          atespace,
+          meta,
+          ...(fields.provisionIntent !== undefined
+            ? { provisionIntent: fields.provisionIntent }
+            : {}),
+        });
+    }
     await notifyRuntimeAttemptById(tx, attemptID);
   }
 

@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   type LibraryItemFailure,
@@ -249,7 +249,7 @@ export function createMCPLibrary(database: MCPDatabase) {
           .map((item) => ({ name: item.name, digest: available.get(item.name) ?? item.digest }));
         if (!allowedTools.length)
           throw new CommandError("conflict", "Select at least one available MCP tool");
-        await updateMCPItemIn(
+        const updated = await updateMCPItemIn(
           drizzleTransaction(sql),
           id,
           {
@@ -258,8 +258,13 @@ export function createMCPLibrary(database: MCPDatabase) {
             connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
             connectionUpdatedAt: expression<Date>`now()`,
           },
-          isNotNull(libraryItem.connectionState),
+          and(
+            eq(libraryItem.connectionState, "ready"),
+            eq(libraryItem.connectionVersion, connection.version),
+          ),
         );
+        if (!updated)
+          throw new CommandError("conflict", "MCP connection changed. Reload before updating.");
       });
       return { saved: true };
     },
@@ -297,7 +302,15 @@ export function createMCPLibrary(database: MCPDatabase) {
           grantedBy: userId,
           grantedAt: new Date().toISOString(),
         };
-        await updateMCPItemIn(
+        const grantGuard = enabled
+          ? and(
+              eq(libraryItem.connectionState, "ready"),
+              conn.credentialEpoch !== null
+                ? eq(libraryItem.credentialEpoch, conn.credentialEpoch)
+                : isNull(libraryItem.credentialEpoch),
+            )
+          : isNotNull(libraryItem.connectionState);
+        const updated = await updateMCPItemIn(
           db,
           id,
           {
@@ -305,9 +318,11 @@ export function createMCPLibrary(database: MCPDatabase) {
               ? expression`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(payload)}::jsonb, true)`
               : expression`${libraryItem.projectGrants} - ${projectId}::text`,
           },
-          undefined,
+          grantGuard,
           [projectId],
         );
+        if (!updated)
+          throw new CommandError("conflict", "MCP connection changed. Reload before updating.");
       });
       return { saved: true };
     },
