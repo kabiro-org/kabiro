@@ -221,7 +221,7 @@ export class RuntimeHub {
       try {
         l(id, ev);
       } catch {
-        /* Advisory listeners must never interrupt WebSocket callbacks. */
+        /* Advisory listeners never interrupt WebSocket callbacks. */
       }
     }
   }
@@ -244,9 +244,9 @@ export class RuntimeHub {
     if (terminal) r.terminalObs[role] = r.authority;
     void Promise.resolve()
       .then(() => this.#onStatus(id, phase, error))
-      .catch(() => {
-        console.error("Runtime status observation is unavailable; recorded intent was retained");
-      })
+      .catch(() =>
+        console.error("Runtime status observation is unavailable; recorded intent was retained"),
+      )
       .finally(() => {
         this.#notifyWaiters(id);
         this.#prune(id);
@@ -255,12 +255,7 @@ export class RuntimeHub {
 
   allow(id: string, generation: number, parentHash: string, childHash: string, actorUID?: string) {
     const r = this.#attempt(id);
-    r.authority = {
-      parentHash,
-      childHash,
-      generation,
-      ...(actorUID ? { actorUID } : {}),
-    };
+    r.authority = { parentHash, childHash, generation, ...(actorUID ? { actorUID } : {}) };
     this.#streams.checkBrowserApps(id);
   }
 
@@ -306,7 +301,7 @@ export class RuntimeHub {
       try {
         existing.close(1000, "Connector superseded");
       } catch {
-        /* Half-open socket may already be closed at the transport layer. */
+        /* Socket may already be closed. */
       }
     }
     this.#touch(id);
@@ -413,7 +408,26 @@ export class RuntimeHub {
     this.#emitReadyIfReady(socket, id);
   }
 
-  #handleChildMessage(socket: WS, id: string, msg: ConnectorMessage): boolean {
+  #handleProcessState(id: string, role: Role, name: string, msg: ConnectorMessage) {
+    const proc = this.#process(id, name);
+    if (!proc) return;
+    const next = msg.processState as RuntimeProcessSnapshot["state"];
+    const wasRunning = proc.state === "running";
+    proc.state = next;
+    if (role === "child" && next === "running" && !wasRunning)
+      for (const l of this.#appRunning) l(id, name);
+    if (name === "setup") proc.label = "Project setup";
+    else if (msg.processLabel?.trim() && msg.processLabel.length <= 64)
+      proc.label = msg.processLabel;
+    if (msg.startedAt && !Number.isNaN(Date.parse(msg.startedAt))) proc.startedAt = msg.startedAt;
+    else delete proc.startedAt;
+    if (typeof msg.exitCode === "number" && Number.isSafeInteger(msg.exitCode))
+      proc.exitCode = msg.exitCode;
+    else delete proc.exitCode;
+    this.processEvents.changed(id);
+  }
+
+  #handleChildMsg(socket: WS, id: string, msg: ConnectorMessage): boolean {
     if (msg.type === "hello" && msg.role === "child") {
       this.#handleChildHello(socket, id, msg);
       return true;
@@ -436,7 +450,7 @@ export class RuntimeHub {
     return false;
   }
 
-  #handleParentMessage(socket: WS, id: string, msg: ConnectorMessage): boolean {
+  #handleParentMsg(socket: WS, id: string, msg: ConnectorMessage): boolean {
     if (msg.type === "status" && msg.phase) {
       this.#clearDisconnect(id, "parent");
       this.#observeStatus(socket, msg.phase, msg.error);
@@ -454,25 +468,6 @@ export class RuntimeHub {
     return true;
   }
 
-  #handleProcessState(id: string, role: Role, name: string, msg: ConnectorMessage) {
-    const proc = this.#process(id, name);
-    if (!proc) return;
-    const next = msg.processState as RuntimeProcessSnapshot["state"];
-    const wasRunning = proc.state === "running";
-    proc.state = next;
-    if (role === "child" && next === "running" && !wasRunning)
-      for (const l of this.#appRunning) l(id, name);
-    if (name === "setup") proc.label = "Project setup";
-    else if (msg.processLabel?.trim() && msg.processLabel.length <= 64)
-      proc.label = msg.processLabel;
-    if (msg.startedAt && !Number.isNaN(Date.parse(msg.startedAt))) proc.startedAt = msg.startedAt;
-    else delete proc.startedAt;
-    if (typeof msg.exitCode === "number" && Number.isSafeInteger(msg.exitCode))
-      proc.exitCode = msg.exitCode;
-    else delete proc.exitCode;
-    this.processEvents.changed(id);
-  }
-
   #handleLifecycle(socket: WS, msg: ConnectorMessage): boolean {
     if (socket.data.kind !== "connector") return false;
     const { attemptID: id, role } = socket.data;
@@ -484,7 +479,7 @@ export class RuntimeHub {
         this.#failedSource.add(socket);
       else this.#failedSource.delete(socket);
     }
-    if (role === "child" && this.#handleChildMessage(socket, id, msg)) return true;
+    if (role === "child" && this.#handleChildMsg(socket, id, msg)) return true;
     const procName = (role === "parent" ? msg.process === "setup" : isAppProcessName(msg.process))
       ? msg.process
       : undefined;
@@ -510,7 +505,7 @@ export class RuntimeHub {
       }
       return true;
     }
-    return role === "parent" && this.#handleParentMessage(socket, id, msg);
+    return role === "parent" && this.#handleParentMsg(socket, id, msg);
   }
 
   #handleOpResponse(socket: WS, msg: ConnectorMessage): boolean {
@@ -690,9 +685,8 @@ export class RuntimeHub {
     const r = this.#attempts.get(id);
     if (r) {
       this.#attempts.delete(id);
-      for (const role of ["parent", "child"] as const) {
+      for (const role of ["parent", "child"] as const)
         if (r.disconnectTimers[role]) clearTimeout(r.disconnectTimers[role]);
-      }
       const wasConnected = Boolean(r.parent && r.child);
       for (const wake of [...r.updateWaiters]) wake();
       r.updateWaiters.clear();
@@ -781,10 +775,12 @@ export class RuntimeHub {
   }
 
   #hasActiveWork(id: string) {
-    if (this.#streams.hasAwakeHTTP(id)) return true;
-    for (const map of [this.#pendingParent, this.#pendingChild] as const)
-      for (const op of map.values()) if (op.meta.attemptID === id) return true;
-    return false;
+    return (
+      this.#streams.hasAwakeHTTP(id) ||
+      [this.#pendingParent, this.#pendingChild].some((m) =>
+        [...m.values()].some((op) => op.meta.attemptID === id),
+      )
+    );
   }
 
   #failAttempt(attemptID: string, message: string, connector?: WS) {

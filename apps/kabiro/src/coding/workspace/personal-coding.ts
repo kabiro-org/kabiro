@@ -94,15 +94,6 @@ export type PersonalCodingDeps = Partial<{
   ) => Promise<void>;
 }>;
 
-function selectWorkspaceState(
-  connected: boolean,
-  attemptState: string | null,
-): "ready" | "waking" | "stopped" | "failed" {
-  if (connected) return "ready";
-  if (isRuntimePreparingState(attemptState) || attemptState === "ready") return "waking";
-  return attemptState === "failed" ? "failed" : "stopped";
-}
-
 const mapSessionSummaries = (
   rows: ReadonlyArray<{
     id: string;
@@ -222,12 +213,17 @@ export function createPersonalCoding(
       sessions: mapSessionSummaries(sessions),
       lastError: activeRow?.lastError ?? null,
     };
-
     if (!isReady(target, true)) {
+      const workspaceState =
+        isRuntimePreparingState(target.attemptState) || target.attemptState === "ready"
+          ? "waking"
+          : target.attemptState === "failed"
+            ? "failed"
+            : "stopped";
       return {
         ...base,
         available: false,
-        workspaceState: selectWorkspaceState(false, target.attemptState),
+        workspaceState,
         state: activeRow?.state ?? "idle",
         messages: activeRow ? await loadSessionCachedMessages(database, activeRow) : [],
         pendingForm: null,
@@ -236,7 +232,6 @@ export function createPersonalCoding(
         canUndoLast: Boolean(activeRow?.lastCheckpointTree),
       };
     }
-
     const [{ state, messages, checkpoint }, gitStatus, pendingForm] = await Promise.all([
       resolveConnectedSession(target.attemptID, activeRow, forceSync),
       readGitStatus(git, workspaceID, userID),
@@ -333,7 +328,6 @@ export function createPersonalCoding(
       true,
     );
     if (!session) throw new CommandError("not-found", "Coding session not found.");
-
     const formClient = clientFor(target.attemptID).session.form;
     const signal = AbortSignal.timeout(10_000);
     if (action.kind === "reply")
@@ -354,7 +348,6 @@ export function createPersonalCoding(
         },
         { signal },
       );
-
     const prevCached = await loadSessionCachedMessages(database, session);
     await database.db
       .update(workspaceCodingSession)
@@ -366,6 +359,43 @@ export function createPersonalCoding(
       userID,
     });
     return notifyAndRead(userID, workspaceID, target.projectID, space, session.id);
+  }
+
+  async function steerWorkingSession(
+    client: OpenCodeClient,
+    params: {
+      userID: string;
+      workspaceID: string;
+      space: PersonalCodingSpace;
+      rowID: string;
+      sessionID: string;
+      promptID: string;
+      promptText: string;
+    },
+  ) {
+    try {
+      await client.session.prompt(
+        {
+          sessionID: params.sessionID,
+          id: params.promptID,
+          text: params.promptText,
+          delivery: "steer",
+          resume: true,
+        },
+        { signal: AbortSignal.timeout(10_000) },
+      );
+    } catch (cause) {
+      throw new CommandError(
+        "unavailable",
+        cause instanceof Error ? cause.message : "Could not steer coding session",
+      );
+    }
+    return readView(
+      params.userID,
+      params.workspaceID,
+      { space: params.space, sessionId: params.rowID },
+      true,
+    );
   }
 
   async function dispatchPrompt(
@@ -400,50 +430,16 @@ export function createPersonalCoding(
       );
       await database.db
         .update(workspaceCodingSession)
-        .set({ state: "failed", activePromptId: null, lastError: message, updatedAt: query`now()` })
+        .set({
+          state: "failed",
+          activePromptId: null,
+          lastError: message,
+          updatedAt: query`now()`,
+        })
         .where(eq(workspaceCodingSession.id, params.rowID));
       await notifyPersonalCoding(database, params.projectID, params.workspaceID, params.userID);
       throw new CommandError("unavailable", message);
     }
-  }
-
-  function buildPromptedView(params: {
-    workspaceID: string;
-    space: PersonalCodingSpace;
-    rowID: string;
-    title: string;
-    nowMS: number;
-    sessions: readonly SessionRow[];
-    messages: PersonalCodingView["messages"];
-    gitStatus: Awaited<ReturnType<typeof readPersonalGitStatus>>;
-    canUndoLast: boolean;
-  }): PersonalCodingView {
-    const updatedSummary: PersonalCodingSessionSummary = {
-      id: params.rowID,
-      space: params.space,
-      title: params.title || "New session",
-      state: "working",
-      updatedAt: new Date(params.nowMS).toISOString(),
-    };
-    return {
-      workspaceID: params.workspaceID,
-      space: params.space,
-      sessionId: params.rowID,
-      sessionTitle: params.title,
-      sessions: [
-        updatedSummary,
-        ...mapSessionSummaries(params.sessions).filter((s) => s.id !== params.rowID),
-      ],
-      lastError: null,
-      available: true,
-      workspaceState: "ready",
-      state: "working",
-      messages: params.messages,
-      pendingForm: null,
-      dirtyFiles: params.gitStatus ? parseDirtyFiles(params.gitStatus.files) : [],
-      branch: params.gitStatus?.branch ?? null,
-      canUndoLast: params.canUndoLast,
-    };
   }
 
   return {
@@ -471,7 +467,6 @@ export function createPersonalCoding(
       const target = await resolveWorkspace(database, workspaceID, userID, true);
       if (!isReady(target, true))
         throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
-
       const [resolvedModel, sessions] = await Promise.all([
         resolveModel(database, modelSettings, target.projectID, userID),
         loadSessions(database, workspaceID, space),
@@ -484,18 +479,15 @@ export function createPersonalCoding(
       const promptText = `${buildFocusPrefix(input.studioFocus)}${input.text}`;
 
       if (existing?.state === "working" && input.delivery === "steer") {
-        try {
-          await client.session.prompt(
-            { sessionID, id: promptID, text: promptText, delivery: "steer", resume: true },
-            { signal: AbortSignal.timeout(10_000) },
-          );
-        } catch (cause) {
-          throw new CommandError(
-            "unavailable",
-            cause instanceof Error ? cause.message : "Could not steer coding session",
-          );
-        }
-        return readView(userID, workspaceID, { space, sessionId: rowID }, true);
+        return steerWorkingSession(client, {
+          userID,
+          workspaceID,
+          space,
+          rowID,
+          sessionID,
+          promptID,
+          promptText,
+        });
       }
 
       const [, prevCached] = await Promise.all([
@@ -575,17 +567,31 @@ export function createPersonalCoding(
         usageOperationID,
       });
       const gitStatus = await gitStatusPromise;
-      return buildPromptedView({
+      return {
         workspaceID,
         space,
-        rowID,
-        title,
-        nowMS,
-        sessions,
+        sessionId: rowID,
+        sessionTitle: title,
+        sessions: [
+          {
+            id: rowID,
+            space,
+            title: title || "New session",
+            state: "working",
+            updatedAt: new Date(nowMS).toISOString(),
+          },
+          ...mapSessionSummaries(sessions).filter((s) => s.id !== rowID),
+        ],
+        lastError: null,
+        available: true,
+        workspaceState: "ready",
+        state: "working",
         messages: nextCached,
-        gitStatus,
+        pendingForm: null,
+        dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
+        branch: gitStatus?.branch ?? null,
         canUndoLast: true,
-      });
+      };
     },
 
     replyForm: (
@@ -733,9 +739,9 @@ export function createPersonalCoding(
           ? matched
           : [{ path, status: " M" }]
         : (status?.files ?? []);
-      const isStaged = (item: { status: string }) =>
-        Boolean(item.status[0] && item.status[0] !== " " && item.status[0] !== "?");
-      const stagedPaths = items.filter(isStaged).map((i) => i.path);
+      const stagedPaths = items
+        .filter((i) => Boolean(i.status[0] && i.status[0] !== " " && i.status[0] !== "?"))
+        .map((i) => i.path);
       if (stagedPaths.length > 0) {
         await git.mutate(workspaceID, userID, "unstage", {
           commandID: crypto.randomUUID(),

@@ -1,10 +1,20 @@
 import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { change, developmentWorkspace, project, runtimeAttempt, ticket } from "#db/schema";
+import {
+  accountAccess,
+  authUser,
+  change,
+  developmentWorkspace,
+  project,
+  projectMembership,
+  runtimeAttempt,
+  ticket,
+} from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
+import { projectCapabilities } from "#domain/project";
 import type { WorkspaceSourceState } from "#domain/workspace";
-import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/api";
+import { workspaceAuthorityIn } from "../../platform/access/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -91,19 +101,6 @@ async function ensureWorkspaceRecord(
     return { existing: false as const, projectID, repository, approved };
   };
 
-  const [existingWorkspace] = await database.db
-    .select({ id: developmentWorkspace.id })
-    .from(developmentWorkspace)
-    .where(eq(developmentWorkspace.id, workspaceID));
-  if (existingWorkspace) {
-    await workspaceAuthorityIn(
-      database.client as unknown as DatabaseTransaction,
-      workspaceID,
-      userID,
-    );
-    return workspaceID;
-  }
-
   const current = await database.client.begin(readIn);
   if (current.existing) return workspaceID;
 
@@ -127,8 +124,7 @@ async function ensureWorkspaceRecord(
       ));
     const branch = current.approved?.branch ?? current.repository.branch;
     await database.client.begin(async (tx) => {
-      const rechecked = await readIn(tx);
-      if (rechecked.existing) return;
+      if ((await readIn(tx)).existing) return;
       await drizzleTransaction(tx)
         .insert(developmentWorkspace)
         .values({
@@ -154,21 +150,59 @@ async function ensureWorkspaceRecord(
   return workspaceID;
 }
 
-async function readNativeSourceRow(workspaceID: string, sql: SourceSQL) {
-  const [current] = await drizzleTransaction(sql)
+type NativeSourceRow = {
+  workspaceID: string;
+  projectName: string;
+  kind: string;
+  ticketTitle: string | null;
+  attemptID: string | null;
+  runtimeState: string | null;
+  generation: string | null;
+  ready: boolean;
+  readable: boolean;
+};
+
+async function readAuthorizedNativeSourceRow(
+  workspaceID: string,
+  userID: string,
+  mutation: boolean,
+  sql: SourceSQL,
+): Promise<{ projectID: string; current: NativeSourceRow }> {
+  const activeCodingTurnExpr = mutation
+    ? expression<boolean>`(${developmentWorkspace.changeId} IS NOT NULL AND (
+        EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id = ${developmentWorkspace.changeId} AND t.state IN ('pending','dispatching','running'))
+        OR EXISTS(SELECT 1 FROM kabiro.change c WHERE c.id = ${developmentWorkspace.changeId} AND c.session_stop_pending = true)
+      ))`
+    : expression<boolean>`false`;
+  const [row] = await drizzleTransaction(sql)
     .select({
       workspaceID: developmentWorkspace.id,
+      projectID: developmentWorkspace.projectId,
       projectName: project.name,
       kind: developmentWorkspace.kind,
+      ownerID: developmentWorkspace.ownerUserId,
       ticketTitle: ticket.title,
       attemptID: runtimeAttempt.id,
       runtimeState: runtimeAttempt.state,
       generation: expression<string | null>`${runtimeAttempt.generation}::text`,
       ready: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorWhere(runtimeAttempt)})`,
       readable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorWhere(runtimeAttempt)})`,
+      accountUserID: accountAccess.userId,
+      disabledAt: accountAccess.disabledAt,
+      directoryDisabledAt: accountAccess.directoryDisabledAt,
+      administratorSince: accountAccess.administratorSince,
+      role: projectMembership.role,
+      manageProject: projectMembership.manageProject,
+      hasActiveCodingTurn: activeCodingTurnExpr,
     })
     .from(developmentWorkspace)
     .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
+    .leftJoin(authUser, eq(authUser.id, userID))
+    .leftJoin(accountAccess, eq(accountAccess.userId, authUser.id))
+    .leftJoin(
+      projectMembership,
+      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
+    )
     .leftJoin(ticket, eq(ticket.id, developmentWorkspace.ticketId))
     .leftJoin(
       runtimeAttempt,
@@ -178,38 +212,42 @@ async function readNativeSourceRow(workspaceID: string, sql: SourceSQL) {
       ),
     )
     .where(eq(developmentWorkspace.id, workspaceID));
-  return current ?? null;
-}
-
-type NativeSourceRow = NonNullable<Awaited<ReturnType<typeof readNativeSourceRow>>>;
-
-function projectSourceWorkspaceView(
-  current: NativeSourceRow,
-  sourceConnected: boolean,
-): SourceWorkspaceView {
-  const ready = Boolean(current.readable && current.attemptID && sourceConnected);
-  const preparing = isRuntimePreparingState(current.runtimeState);
-  const paused =
-    !current.attemptID || current.runtimeState === "paused" || current.runtimeState === "stopped";
+  if (!row) throw new CommandError("not-found", "Workspace not found");
+  if (!row.accountUserID || row.disabledAt || row.directoryDisabledAt)
+    throw new CommandError("forbidden", "Account access is disabled");
+  const systemManager = Boolean(row.administratorSince);
+  if (!row.role && !systemManager) throw new CommandError("not-found", "Project not found");
+  if (
+    !projectCapabilities(
+      systemManager ? "system-manager" : (row.role ?? undefined),
+      row.manageProject ?? undefined,
+    ).develop
+  )
+    throw new CommandError("forbidden", "Developer access required");
+  if (row.kind === "personal" && row.ownerID !== userID)
+    throw new CommandError("not-found", "Workspace not found");
+  if (mutation && row.hasActiveCodingTurn)
+    throw new CommandError(
+      "conflict",
+      "Coding agent is working on this Ticket. Stop Coding before editing.",
+    );
   return {
-    workspaceID: current.workspaceID,
-    label:
-      current.kind === "personal"
-        ? `Personal · ${current.projectName}`
-        : `Ticket · ${current.ticketTitle ?? current.projectName}`,
-    state: ready ? "ready" : paused ? "paused" : "preparing",
-    serviceID: `source-${current.workspaceID.replaceAll("-", "")}`,
-    epoch: Number(current.generation ?? 1),
-    failure:
-      ready || preparing || paused
-        ? null
-        : "The current Source owner is frozen or unavailable. Compute was not started; keep your editor buffer.",
+    projectID: row.projectID,
+    current: {
+      workspaceID: row.workspaceID,
+      projectName: row.projectName,
+      kind: row.kind,
+      ticketTitle: row.ticketTitle,
+      attemptID: row.attemptID,
+      runtimeState: row.runtimeState,
+      generation: row.generation,
+      ready: row.ready,
+      readable: row.readable,
+    },
   };
 }
 
 // Native Substrate Actors are the sole owners of workspace files.
-// Passive observation never wakes or starts compute; explicit file access
-// wakes a paused Actor or starts an Actor on demand without starting AI inference.
 export function createWorkspaceSourceController(
   database: SourceDatabase,
   hub: Pick<RuntimeHub, "sourceConnected" | "parentConnected" | "ready" | "request"> &
@@ -230,98 +268,42 @@ export function createWorkspaceSourceController(
   const pendingWakes = new Set<AbortController>();
   let closed = false;
 
-  const authority = (workspaceID: string, userID: string, sql: SourceSQL = database.client) =>
-    workspaceAuthorityIn(sql as DatabaseTransaction, workspaceID, userID);
-
-  async function ensure(workspaceID: string, userID: string) {
+  const assertOpen = (controller?: AbortController) => {
+    controller?.signal.throwIfAborted();
     if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
-    const [, current] = await Promise.all([
-      authority(workspaceID, userID),
-      readNativeSourceRow(workspaceID, database.client),
-    ]);
-    if (!current) throw new CommandError("not-found", "Native Workspace not found");
-    return projectSourceWorkspaceView(
-      current,
-      Boolean(current.attemptID && hub.sourceConnected(current.attemptID)),
+  };
+
+  async function ensure(workspaceID: string, userID: string): Promise<SourceWorkspaceView> {
+    assertOpen();
+    const { current } = await readAuthorizedNativeSourceRow(
+      workspaceID,
+      userID,
+      false,
+      database.client,
     );
+    const ready = Boolean(
+      current.readable && current.attemptID && hub.sourceConnected(current.attemptID),
+    );
+    const preparing = isRuntimePreparingState(current.runtimeState);
+    const paused =
+      !current.attemptID || current.runtimeState === "paused" || current.runtimeState === "stopped";
+    return {
+      workspaceID: current.workspaceID,
+      label:
+        current.kind === "personal"
+          ? `Personal · ${current.projectName}`
+          : `Ticket · ${current.ticketTitle ?? current.projectName}`,
+      state: ready ? "ready" : paused ? "paused" : "preparing",
+      serviceID: `source-${current.workspaceID.replaceAll("-", "")}`,
+      epoch: Number(current.generation ?? 1),
+      failure:
+        ready || preparing || paused
+          ? null
+          : "The current Source owner is frozen or unavailable. Compute was not started; keep your editor buffer.",
+    };
   }
 
-  async function readAuthorizedRow(workspaceID: string, userID: string, mutation: boolean) {
-    const [workspace, current] = await Promise.all([
-      mutation
-        ? workspaceWriteAuthorityIn(
-            database.client as unknown as DatabaseTransaction,
-            workspaceID,
-            userID,
-          )
-        : authority(workspaceID, userID),
-      readNativeSourceRow(workspaceID, database.client),
-    ]);
-    return { projectID: workspace.projectID, current };
-  }
-
-  function classifyWakeKind(
-    current: NativeSourceRow | null,
-  ): "paused" | "stopped" | "starting" | "ready" {
-    const state = current?.runtimeState;
-    if (state === "paused") return "paused";
-    if (!current?.attemptID || state === "stopped") return "stopped";
-    if (state === "starting" && (!current.readable || !hub.sourceConnected(current.attemptID)))
-      return "starting";
-    return "ready";
-  }
-
-  function assertSourceOpen(controller: AbortController) {
-    controller.signal.throwIfAborted();
-    if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
-  }
-
-  async function maybeWakeSourceAttempt(
-    input: {
-      workspaceID: string;
-      userID: string;
-      operation: string;
-      mutation: boolean;
-      wakeCompute: boolean;
-      controller: AbortController;
-    },
-    before: NativeSourceRow | null,
-  ): Promise<{ woke: boolean; resumedAttemptID?: string | undefined }> {
-    if (input.operation === "events") return { woke: false };
-    const wakeKind = classifyWakeKind(before);
-    if (
-      wakeKind === "ready" ||
-      (wakeKind === "starting" && (!input.wakeCompute || !options?.wakeForAccess))
-    )
-      return { woke: false };
-    if (!input.wakeCompute)
-      throw new CommandError(
-        "unavailable",
-        wakeKind === "paused"
-          ? "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained."
-          : "Workspace compute is stopped. Start compute to access its files.",
-      );
-    if (!options?.wakeForAccess)
-      throw new CommandError(
-        "unavailable",
-        "Resume this Workspace to access its current files. Your editor buffer is retained.",
-      );
-    assertSourceOpen(input.controller);
-    pendingWakes.add(input.controller);
-    try {
-      const woken = await options.wakeForAccess(
-        input.workspaceID,
-        input.userID,
-        input.controller.signal,
-        input.mutation,
-      );
-      return { woke: true, resumedAttemptID: woken ?? before?.attemptID ?? undefined };
-    } finally {
-      pendingWakes.delete(input.controller);
-    }
-  }
-
-  function assertForwardTargetReady(
+  function assertTargetReady(
     current: NativeSourceRow | null,
     resumedAttemptID: string | undefined,
     mutation: boolean,
@@ -336,8 +318,9 @@ export function createWorkspaceSourceController(
         "conflict",
         "Workspace compute changed during file access. Your editor buffer was retained.",
       );
+    const connected = current.readable && hub.sourceConnected(current.attemptID);
     if (!mutation) {
-      if (!current.readable || !hub.sourceConnected(current.attemptID))
+      if (!connected)
         throw new CommandError("unavailable", "Actor Source is not ready; compute was not started");
       return current.attemptID;
     }
@@ -351,12 +334,23 @@ export function createWorkspaceSourceController(
         "conflict",
         "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer.",
       );
-    if (!current.readable || !hub.sourceConnected(current.attemptID))
+    if (!connected)
       throw new CommandError(
         "unavailable",
         "Current files are still connecting. Your editor buffer and writing authority are retained.",
       );
     return current.attemptID;
+  }
+
+  function classifyWakeKind(current: NativeSourceRow): "paused" | "stopped" | "starting" | "ready" {
+    if (current.runtimeState === "paused") return "paused";
+    if (!current.attemptID || current.runtimeState === "stopped") return "stopped";
+    if (
+      current.runtimeState === "starting" &&
+      (!current.readable || !hub.sourceConnected(current.attemptID))
+    )
+      return "starting";
+    return "ready";
   }
 
   async function resolveForwardTarget(input: {
@@ -366,31 +360,62 @@ export function createWorkspaceSourceController(
     mutation: boolean;
     wakeCompute: boolean;
     controller: AbortController;
-  }): Promise<{ projectID: string; attemptID: string }> {
-    const { workspaceID, userID, mutation, controller } = input;
+  }) {
+    const { workspaceID, userID, operation, mutation, wakeCompute, controller } = input;
     controller.signal.throwIfAborted();
-    let resolved = await readAuthorizedRow(workspaceID, userID, mutation);
-    const { woke, resumedAttemptID } = await maybeWakeSourceAttempt(input, resolved.current);
-    if (woke) {
-      assertSourceOpen(controller);
-      resolved = await readAuthorizedRow(workspaceID, userID, mutation);
+    let resolved = await readAuthorizedNativeSourceRow(
+      workspaceID,
+      userID,
+      mutation,
+      database.client,
+    );
+    const wakeKind = classifyWakeKind(resolved.current);
+    let resumedAttemptID: string | undefined;
+    if (
+      operation !== "events" &&
+      wakeKind !== "ready" &&
+      !(wakeKind === "starting" && (!wakeCompute || !options?.wakeForAccess))
+    ) {
+      if (!wakeCompute)
+        throw new CommandError(
+          "unavailable",
+          wakeKind === "paused"
+            ? "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained."
+            : "Workspace compute is stopped. Start compute to access its files.",
+        );
+      if (!options?.wakeForAccess)
+        throw new CommandError(
+          "unavailable",
+          "Resume this Workspace to access its current files. Your editor buffer is retained.",
+        );
+      assertOpen(controller);
+      pendingWakes.add(controller);
+      try {
+        const woken = await options.wakeForAccess(workspaceID, userID, controller.signal, mutation);
+        resumedAttemptID = woken ?? resolved.current.attemptID ?? undefined;
+      } finally {
+        pendingWakes.delete(controller);
+      }
+      assertOpen(controller);
+      resolved = await readAuthorizedNativeSourceRow(
+        workspaceID,
+        userID,
+        mutation,
+        database.client,
+      );
     }
-    const attemptID = assertForwardTargetReady(resolved.current, resumedAttemptID, mutation);
-    assertSourceOpen(controller);
+    const attemptID = assertTargetReady(resolved.current, resumedAttemptID, mutation);
+    assertOpen(controller);
     return { projectID: resolved.projectID, attemptID };
   }
 
   return {
     ensure,
     get: ensure,
-    async ensurePersonal(projectID: string, userID: string) {
-      const workspaceID = await ensureWorkspaceRecord(database, userID, { projectID });
-      return ensure(workspaceID, userID);
-    },
-    async ensureChange(changeID: string, userID: string) {
-      const workspaceID = await ensureWorkspaceRecord(database, userID, { changeID });
-      return ensure(workspaceID, userID);
-    },
+    ensurePersonal: async (projectID: string, userID: string) =>
+      ensure(await ensureWorkspaceRecord(database, userID, { projectID }), userID),
+    ensureChange: async (changeID: string, userID: string) =>
+      ensure(await ensureWorkspaceRecord(database, userID, { changeID }), userID),
     async forward(
       workspaceID: string,
       userID: string,
@@ -398,7 +423,7 @@ export function createWorkspaceSourceController(
       request: Request,
       wakeCompute = true,
     ) {
-      if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
+      assertOpen();
       const rejected = rejectInvalidSourceForward(operation, request);
       if (rejected) return rejected;
       const { controller, unlink } = linkAbortSignal(request.signal);
@@ -463,7 +488,11 @@ export function createWorkspaceSourceController(
         if (stream.userID !== userID) continue;
         if (!allowed.has(stream.workspaceID)) {
           try {
-            await authority(stream.workspaceID, userID);
+            await workspaceAuthorityIn(
+              database.client as unknown as DatabaseTransaction,
+              stream.workspaceID,
+              userID,
+            );
             allowed.set(stream.workspaceID, true);
           } catch (cause) {
             if (
@@ -479,8 +508,8 @@ export function createWorkspaceSourceController(
     },
     async close() {
       closed = true;
-      for (const controller of pendingWakes) controller.abort();
-      for (const controller of streams.keys()) controller.abort();
+      for (const c of pendingWakes) c.abort();
+      for (const c of streams.keys()) c.abort();
     },
   };
 }

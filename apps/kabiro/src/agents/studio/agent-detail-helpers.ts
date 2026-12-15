@@ -1,10 +1,10 @@
 import {
   type AgentEvalChecks,
+  agentEvalChecksSchema,
   type ProjectAgentChatMessage,
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
   type StudioEvalUpsert,
-  agentEvalChecksSchema,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -396,7 +396,7 @@ export function parseEvalImportText(raw: string): EvalImportParseResult {
 }
 
 export const SANDBOX_CSP_META =
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; connect-src 'none'; form-action 'none'; navigate-to 'none';\">";
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';\">";
 
 function findTagOpenEnd(html: string, start: number, pattern: RegExp): number {
   if (!pattern.test(html.slice(start, start + 6))) return -1;

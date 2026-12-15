@@ -392,10 +392,6 @@ export type UsageSettingsView = {
   summary: UsageSummaryRow[];
   detailScope: "kabiro" | "project" | "own";
   allocation: { sandboxes: number; cpuMilli: number; memoryMiB: number };
-  // TODO(stage2-remove): Optional legacy fields kept for external test fixtures until Stage 2.
-  canExport?: boolean | undefined;
-  projects?: never[] | undefined;
-  developers?: never[] | undefined;
 };
 
 type SpendingScopeSummary = {
@@ -414,7 +410,4 @@ export type SpendingStatusView = {
   project: SpendingScopeSummary | null;
   installationBlocked: boolean;
   installationWarning: boolean;
-  // TODO(stage2-remove): Optional legacy per-member fields kept for external test fixtures.
-  personal?: SpendingScopeSummary | null;
-  projectMember?: SpendingScopeSummary | null;
 };

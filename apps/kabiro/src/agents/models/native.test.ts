@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Agent } from "@mastra/core/agent";
 import { ModelRouterLanguageModel } from "@mastra/core/llm";
 import { createTool } from "@mastra/core/tools";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import ts from "typescript";
 import { z } from "zod";
 import { type ModelConnectionView, modelProvider } from "#domain/models";
@@ -17,6 +19,7 @@ import {
   isFreshAuthRequiredError,
   upsertCatalogueConnection,
 } from "./connection-state";
+import { createModelConnections } from "./connections";
 import { modelEnvironment } from "./controller";
 import {
   type AiSdkLanguageModel,
@@ -37,6 +40,7 @@ import {
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 import { createModelRelay } from "./relay";
 import { installationPlanningConnection } from "./resolver";
+import type { ModelSecrets, StoredModelConnection } from "./secrets";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(async () => {
@@ -1015,6 +1019,204 @@ describe("connection state & save error formatting", () => {
     expect([isFreshAuthRequiredError(cause), formatConnectionSaveError(cause)]).toEqual([
       freshRequired,
       expected,
+    ]);
+  });
+
+  test("model connection resolve() isolates cache by version, rejects version mismatch, and invalidates all versions on save()", async () => {
+    type ConnectionRow = {
+      connectionId: string;
+      version: number;
+      provider: "openai" | "anthropic";
+      endpoint: string;
+      secretKey: string;
+    };
+    const dialect = new PgDialect();
+    const connA = crypto.randomUUID();
+    const connB = crypto.randomUUID();
+    const managerID = crypto.randomUUID();
+    const rows: ConnectionRow[] = [
+      {
+        connectionId: connA,
+        version: 1,
+        provider: "openai",
+        endpoint: "https://api.openai.com/v1",
+        secretKey: `models/${connA}/v1`,
+      },
+      {
+        connectionId: connA,
+        version: 2,
+        provider: "openai",
+        endpoint: "https://api.openai.com/v1",
+        secretKey: `models/${connA}/v2`,
+      },
+      {
+        connectionId: connB,
+        version: 1,
+        provider: "anthropic",
+        endpoint: "https://api.anthropic.com/v1",
+        secretKey: `models/${connB}/v1`,
+      },
+    ];
+    const stored = new Map<string, StoredModelConnection>([
+      [
+        `models/${connA}/v1`,
+        {
+          commandID: crypto.randomUUID(),
+          connectionID: connA,
+          provider: "openai",
+          endpoint: "https://api.openai.com/v1",
+          apiKey: "secret-a-v1",
+        },
+      ],
+      [
+        `models/${connA}/v2`,
+        {
+          commandID: crypto.randomUUID(),
+          connectionID: connA,
+          provider: "openai",
+          endpoint: "https://api.openai.com/v1",
+          apiKey: "secret-a-v2",
+        },
+      ],
+      [
+        `models/${connB}/v1`,
+        {
+          commandID: crypto.randomUUID(),
+          connectionID: connB,
+          provider: "anthropic",
+          endpoint: "https://api.anthropic.com/v1",
+          apiKey: "secret-b-v1",
+        },
+      ],
+    ]);
+
+    let dbReads = 0;
+    let secretReads = 0;
+    let forceMismatchedRow = false;
+
+    const fakeDb = {
+      select: () => ({
+        from: () => ({
+          innerJoin: () => ({
+            where: () => {
+              const accountRows = [
+                {
+                  id: managerID,
+                  disabledAt: null,
+                  directoryDisabledAt: null,
+                  administratorSince: new Date(),
+                },
+              ];
+              return Object.assign(Promise.resolve(accountRows), {
+                for: () => Promise.resolve(accountRows),
+              });
+            },
+          }),
+          where: (condition: SQL) => ({
+            orderBy: () => ({
+              limit: async () => {
+                dbReads += 1;
+                const { params } = dialect.sqlToQuery(condition);
+                const id = String(params[1] ?? "");
+                const requestedVersion = typeof params[2] === "number" ? params[2] : undefined;
+                if (forceMismatchedRow) {
+                  const anyRow = rows.find((r) => r.connectionId === id);
+                  return anyRow ? [{ ...anyRow, version: anyRow.version + 100 }] : [];
+                }
+                const matching = rows
+                  .filter(
+                    (r) =>
+                      r.connectionId === id &&
+                      (requestedVersion === undefined || r.version === requestedVersion),
+                  )
+                  .sort((a, b) => b.version - a.version);
+                return matching.slice(0, 1);
+              },
+            }),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: async (val: {
+          connectionId: string;
+          connectionVersion: number;
+          settings: { provider: "openai" | "anthropic"; endpoint: string; secretKey: string };
+        }) => {
+          rows.push({
+            connectionId: val.connectionId,
+            version: val.connectionVersion,
+            provider: val.settings.provider,
+            endpoint: val.settings.endpoint,
+            secretKey: val.settings.secretKey,
+          });
+        },
+      }),
+    };
+
+    const fakeClient = Object.assign(fakeDb, {
+      begin: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
+    });
+
+    const secrets: ModelSecrets = {
+      configured: true,
+      read: async (key) => {
+        secretReads += 1;
+        return stored.get(key);
+      },
+      create: async (key, value) => {
+        stored.set(key, value);
+      },
+    };
+
+    const connections = createModelConnections(
+      { db: fakeDb, client: fakeClient } as never,
+      secrets,
+      "test-signing-key",
+    );
+
+    // Version-isolated cache reads
+    expect((await connections.resolve(connA, 1)).apiKey).toBe("secret-a-v1");
+    expect((await connections.resolve(connA, 1)).apiKey).toBe("secret-a-v1");
+    expect([dbReads, secretReads]).toEqual([1, 1]);
+
+    expect((await connections.resolve(connA, 2)).apiKey).toBe("secret-a-v2");
+    expect((await connections.resolve(connA)).apiKey).toBe("secret-a-v2");
+    expect((await connections.resolve(connB, 1)).apiKey).toBe("secret-b-v1");
+    expect([dbReads, secretReads]).toEqual([4, 4]);
+
+    // Unknown version rejects instead of falling back to cached version
+    await expect(connections.resolve(connA, 99)).rejects.toThrow(
+      "The admitted model connection is unavailable",
+    );
+
+    // Defensive version mismatch guard rejects rows whose version does not match requested version
+    forceMismatchedRow = true;
+    await expect(connections.resolve(connA, 3)).rejects.toThrow(
+      "The admitted model connection is unavailable",
+    );
+    forceMismatchedRow = false;
+
+    // save() clears all cached versions for connA while leaving connB cached
+    const saved = await connections.save(managerID, {
+      commandID: crypto.randomUUID(),
+      connectionID: connA,
+      version: 2,
+      provider: "openai",
+      endpoint: null,
+      apiKey: "secret-a-v3",
+    });
+    expect(saved.version).toBe(3);
+
+    const dbReadsBeforePostSave = dbReads;
+    const secretReadsBeforePostSave = secretReads;
+    expect((await connections.resolve(connB, 1)).apiKey).toBe("secret-b-v1");
+    expect([dbReads, secretReads]).toEqual([dbReadsBeforePostSave, secretReadsBeforePostSave]);
+
+    expect((await connections.resolve(connA)).apiKey).toBe("secret-a-v3");
+    expect((await connections.resolve(connA, 1)).apiKey).toBe("secret-a-v1");
+    expect([dbReads, secretReads]).toEqual([
+      dbReadsBeforePostSave + 2,
+      secretReadsBeforePostSave + 2,
     ]);
   });
 });

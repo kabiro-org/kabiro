@@ -10,10 +10,8 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import {
-  createDeliveryPromotion,
-  retryPromotion,
-} from "../../apps/kabiro/src/coding/delivery/promotion";
+import { createDeliveryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion";
+import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/retry";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import {
   readRepositoryFileAtRevision,
@@ -241,7 +239,7 @@ async function seedStagingPromotion(
   await sql`UPDATE kabiro.change SET
     delivery_approval = ${JSON.stringify({ id: approvalID, verificationId: verificationID, commitSha: opts.commitSha, approvedBy: f.userID, approvedAt: now, candidateReviewId: reviewState === "missing" ? null : reviewID })}::jsonb,
     meta = meta || jsonb_build_object('merge',jsonb_build_object('id',${uid()}::text,'state','succeeded','approvalId',${approvalID}::text,'commitSha',${opts.commitSha}::text,'baseSha',${opts.baseSha}::text,'pullRequestNumber',${pr}::int,'mergeSha',${opts.commitSha}::text,'error',NULL::text,'createdBy',${f.userID}::text,'createdAt',now()::text,'updatedAt',now()::text,'completedAt',now()::text)),
-    staging_promotion = ${JSON.stringify({ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, supersedesId: null, retryCommandId: null, state: "pending", lastError: null, activeKey: `delivery.promotion:${f.projectID}`, idempotencyKey: `delivery.promotion:${f.changeID}:1`, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null })}::jsonb
+    staging_promotion = ${JSON.stringify({ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, state: "pending", lastError: null, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null })}::jsonb
     WHERE id=${f.changeID}`;
   return promotionID;
 }
@@ -495,14 +493,11 @@ test.each(["unmerged", "passed", "capacity-refused"] as const)(
         expect(await previewAttemptID(owned)).toBe(original.id);
         const cmdID = uid();
         const retry = () =>
-          retryPromotion(
-            f.database,
-            f.changeID,
-            f.userID,
-            cmdID,
+          retryDeliveryStep(f.database, f.changeID, f.userID, cmdID, {
+            kind: "promotion",
             promotionID,
-            async () => owned.revision,
-          );
+            defaultHead: async () => owned.revision,
+          });
         await expect(retry()).rejects.toThrow("cleanup are confirmed");
         expect((await runtime.stop(replacementID))?.state).toBe("stopped");
         owned.allowResume();

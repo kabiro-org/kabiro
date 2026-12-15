@@ -6,7 +6,6 @@ import {
   decodeResponse as decodeNativeResponse,
   serializeString,
 } from "@solidjs/web/server-functions/client";
-import { streamConversation } from "../../apps/kabiro/src/agents/conversations/client";
 import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
 import type {
   KabiroFunctionContext,
@@ -269,23 +268,6 @@ export async function mockKabiroFunctions(
     await page.unroute("**/_server/**", handler);
     await network?.stop(true);
   };
-}
-
-export function conversationCommand(
-  base: string,
-  projectID: string,
-  input: NonNullable<Parameters<Functions["sendConversationMessage"]>[0]>["data"][1],
-  headers: HeadersInit = {},
-  signal?: AbortSignal,
-) {
-  return streamConversation(
-    (wire) =>
-      serverCall(
-        callKabiroFunction(base, "sendConversationMessage", [projectID, input], headers, wire),
-      ),
-    { signal },
-    () => {},
-  );
 }
 
 export function mockUsageFunctions(

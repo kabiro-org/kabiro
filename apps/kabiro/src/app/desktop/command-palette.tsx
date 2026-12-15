@@ -25,7 +25,7 @@ import {
 } from "../ui/dialog";
 import { Icon, type IconName } from "../ui/icon";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
-import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
+import { type DesktopContext, useDesktopWorkspace } from "./desktop-space-state";
 
 export type CommandPaletteEntry = {
   id: string;

@@ -1,4 +1,4 @@
-import type { Accessor, SourceAccessor } from "solid-js";
+import type { Accessor } from "solid-js";
 import { createMemo } from "solid-js";
 import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
 import { type PrerequisiteView, prerequisiteIsDelivered } from "#domain/ticket";
@@ -33,8 +33,8 @@ interface BoardProjectionDependencies {
   dependencies: ReturnType<typeof createProjectPlanning>["dependencies"];
   attempts: Accessor<RuntimeAttempt[]>;
   projects: ReturnType<typeof createProjectPlanning>["projects"];
-  selectedProjectID: SourceAccessor<string | undefined>;
-  projectSearchQuery: SourceAccessor<string>;
+  selectedProjectID: Accessor<string | undefined>;
+  projectSearchQuery: Accessor<string>;
   tickets: ReturnType<typeof createProjectPlanning>["tickets"];
   ticketLimit: ReturnType<typeof createProjectPlanning>["ticketLimit"];
   history: ReturnType<typeof createProjectPlanning>["history"];
@@ -43,7 +43,7 @@ interface BoardProjectionDependencies {
   trashTickets: ReturnType<typeof createProjectPlanning>["tickets"];
   detail: Accessor<TicketDetail | undefined>;
   epics: ReturnType<typeof createProjectPlanning>["epics"];
-  boardHistoryOpen: SourceAccessor<boolean>;
+  boardHistoryOpen: Accessor<boolean>;
 }
 
 export function createBoardProjection(dependencies: BoardProjectionDependencies) {

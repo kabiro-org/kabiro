@@ -13,7 +13,7 @@ func TestTerminalActivityDistinguishesAnIdlePromptFromItsForegroundJob(t *testin
 	t.Setenv("SHELL", "/bin/sh")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	manager := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil })
+	manager := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil }, nil)
 	session, err := manager.start("activity")
 	if err != nil {
 		t.Fatal(err)

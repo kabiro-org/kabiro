@@ -240,11 +240,18 @@ export async function preemptIdleAttemptForCapacity(
 
   for (const candidate of candidates) {
     try {
+      const [idleMS, quietMS] = windows[candidate.kind];
       const paused = await claimAndPauseAttempt(database, {
         attemptID: candidate.id,
         ownerID: candidate.workspaceID ?? candidate.isolatedOwnerID ?? null,
         singleflight: "try",
         hub: options?.hub,
+        precheck: () => {
+          const hub = options?.hub;
+          if (!hub) return true;
+          if (hub.connected?.(candidate.id) === false) return false;
+          return !hub.isIdleCandidate || hub.isIdleCandidate(candidate.id, idleMS, quietMS);
+        },
         claimInTx: async (tx) => {
           const [locked] = await tx<{ id: string }[]>`
             SELECT id FROM kabiro.runtime_attempt
@@ -259,7 +266,6 @@ export async function preemptIdleAttemptForCapacity(
           const hub = options?.hub;
           if (!hub) return { allowed: true, claimed: false };
           if (hub.connected?.(candidate.id) === false) return { allowed: false, claimed: false };
-          const [idleMS, quietMS] = windows[candidate.kind];
           const claimed = hub.claimIdle(candidate.id, idleMS, quietMS);
           return { allowed: claimed, claimed };
         },

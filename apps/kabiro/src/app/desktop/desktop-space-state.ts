@@ -1,7 +1,16 @@
-import { createSignal } from "solid-js";
-import type { PersonalTicketDraft } from "../../coding/change/contracts";
+import { createContext, createSignal, useContext } from "solid-js";
+import type { InterviewQuestion } from "#domain/conversation";
+import type { Change, PersonalTicketDraft, Ticket } from "../../coding/change/contracts";
+import type { RuntimeAttempt } from "../../coding/runtime/contracts";
+import { deriveWorkspaceID } from "../../coding/workspace/client";
+import { ticketReference } from "../../planning/projects/contracts";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
+import type { DesktopContext } from "./kabiro";
+import type { ComposerRequest } from "./kabiro-workspace-commands";
+import type { OpenTicketPill } from "./top-dock";
+
+export type { ComposerRequest, DesktopContext };
 
 export type DesktopSpaceKind =
   | "board"
@@ -16,15 +25,16 @@ export type DesktopSpaceKind =
   | "epic-proposal"
   | "trash"
   | "inbox";
-
-type CodingChatSpace = "ide" | "system" | "agents";
 export type ChatTarget =
   | { readonly kind: "orchestrator" }
   | { readonly kind: "ticket"; readonly ticketID: string }
-  | { readonly kind: "coding"; readonly space: CodingChatSpace };
-
+  | { readonly kind: "coding"; readonly space: "ide" | "system" | "agents" };
 export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
 export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
+export type SplitDropSide = "left" | "right";
+export type TicketNarrativeStage = "Planning" | "Implementation" | "Review & revisions";
+export type RuntimeContextGroup = "project" | "ticket" | "other";
+export type RuntimeContextStatusTone = "success" | "warning" | "danger";
 
 export interface DesktopLayoutState {
   readonly workspaceVisible: boolean;
@@ -33,7 +43,6 @@ export interface DesktopLayoutState {
   readonly narrowPane: "primary" | "secondary";
   readonly returnSlot?: StagePaneSlot | undefined;
 }
-
 export interface SplitLayout {
   readonly split: boolean;
   readonly primary: SplitPaneSlot;
@@ -42,6 +51,41 @@ export interface SplitLayout {
   readonly secondaryLabel: string;
   readonly defaultRatio: number;
 }
+export interface SplitDropPlan {
+  readonly companion: SplitPaneSlot | null;
+  readonly desiredLeft: SplitPaneSlot;
+  readonly desiredRight: SplitPaneSlot | null;
+}
+export interface RuntimeContextSubOption {
+  id: string;
+  label: string;
+  badge?: string | undefined;
+  detail?: string | undefined;
+  statusTone?: RuntimeContextStatusTone | undefined;
+}
+export interface RuntimeContextOption {
+  id: string;
+  label: string;
+  triggerLabel?: string | undefined;
+  badge?: string | undefined;
+  detail?: string | undefined;
+  group: RuntimeContextGroup;
+  statusTone?: RuntimeContextStatusTone | undefined;
+  children?: readonly RuntimeContextSubOption[] | undefined;
+}
+export interface ResolvedRuntimeContext {
+  option: RuntimeContextOption;
+  child?: RuntimeContextSubOption | undefined;
+}
+export interface InterviewReplyTarget {
+  readonly entryID: string;
+  readonly question: InterviewQuestion;
+  readonly selectedOptionIds: string[];
+  readonly label: string;
+}
+
+export const DesktopWorkspaceContext = createContext<DesktopContext>();
+export const useDesktopWorkspace = (): DesktopContext => useContext(DesktopWorkspaceContext);
 
 const STATIC_SPACE_LABELS = {
   board: "desktop.home",
@@ -113,7 +157,7 @@ export const createInitialDesktopLayout = (): DesktopLayoutState => ({
   narrowPane: "primary",
 });
 
-type LayoutOptions = {
+export type LayoutOptions = {
   workspaceVisible?: boolean | undefined;
   narrowPane?: "primary" | "secondary" | undefined;
 };
@@ -155,8 +199,8 @@ export function openBeside(
     : { workspaceVisible, primary: left, secondary: right, narrowPane };
 }
 
-export function swapPanes(state: DesktopLayoutState): DesktopLayoutState {
-  return isSplitSwappable(state) && state.secondary
+export const swapPanes = (state: DesktopLayoutState): DesktopLayoutState =>
+  isSplitSwappable(state) && state.secondary
     ? {
         workspaceVisible: state.workspaceVisible,
         primary: state.secondary,
@@ -164,7 +208,6 @@ export function swapPanes(state: DesktopLayoutState): DesktopLayoutState {
         narrowPane: state.narrowPane,
       }
     : state;
-}
 
 export function dockChat(
   state: DesktopLayoutState,
@@ -191,15 +234,14 @@ export function dockChat(
   };
 }
 
-export function openStageSpace(
+export const openStageSpace = (
   state: DesktopLayoutState,
   stageSlot: StagePaneSlot,
   workspaceVisible: boolean,
-): DesktopLayoutState {
-  return state.primary === "chat"
+): DesktopLayoutState =>
+  state.primary === "chat"
     ? { workspaceVisible, primary: "chat", secondary: stageSlot, narrowPane: "primary" }
     : { workspaceVisible, primary: stageSlot, secondary: null, narrowPane: "primary" };
-}
 
 export function closePane(
   state: DesktopLayoutState,
@@ -327,12 +369,6 @@ export function resolvePersonalDraftOpen(input: {
 
 export const MIN_SPLIT_PANE_PX = 320;
 export const SPLIT_DIVIDER_PX = 10;
-export type SplitDropSide = "left" | "right";
-export interface SplitDropPlan {
-  readonly companion: SplitPaneSlot | null;
-  readonly desiredLeft: SplitPaneSlot;
-  readonly desiredRight: SplitPaneSlot | null;
-}
 
 const selectKeepSlot = (
   preferred: SplitPaneSlot | null,
@@ -356,20 +392,17 @@ export function planSplitDrop(
   }
   if (!layout.split) {
     const existing = layout.primary;
-    if (!existing || existing === droppedSlot) {
+    if (!existing || existing === droppedSlot)
       return { companion: null, desiredLeft: droppedSlot, desiredRight: null };
-    }
-    if (existing === "chat") {
+    if (existing === "chat")
       return { companion: "chat", desiredLeft: "chat", desiredRight: droppedSlot };
-    }
     return side === "left"
       ? { companion: existing, desiredLeft: droppedSlot, desiredRight: existing }
       : { companion: existing, desiredLeft: existing, desiredRight: droppedSlot };
   }
   const { primary: left, secondary: right } = layout;
-  if (left === "chat" && droppedSlot === right) {
+  if (left === "chat" && droppedSlot === right)
     return { companion: "chat", desiredLeft: "chat", desiredRight: right };
-  }
   const keep =
     side === "left"
       ? selectKeepSlot(right, left, droppedSlot)
@@ -395,8 +428,6 @@ export function clampSplitRatio(
   return Math.max(minPercent, Math.min(100 - minPercent, Math.round(requestedPercent * 10) / 10));
 }
 
-export type TicketNarrativeStage = "Planning" | "Implementation" | "Review & revisions";
-
 export function resolveTimelineItemChapter(
   item: {
     kind: "conversation" | "change-agent" | "activity-group";
@@ -408,67 +439,9 @@ export function resolveTimelineItemChapter(
   return item.entry && seenImplementation ? "Review & revisions" : "Planning";
 }
 
-const [activeIDEFile, setActiveIDEFile] = createSignal<
+export const [activeIDEFile, setActiveIDEFile] = createSignal<
   { readonly workspaceID: string; readonly path: string } | undefined
 >(undefined);
-
-export { activeIDEFile, setActiveIDEFile };
-
-// Stage 2 compatibility export (referenced by coding/workspace/workspace-and-ide.test.ts).
-export interface WarmupEnvironment {
-  constrained(): boolean;
-  afterLoad(run: () => void): () => void;
-  whenIdle(run: () => void): () => void;
-}
-
-export function scheduleWarmup(options: {
-  prefetch(): void;
-  warm(): void;
-  environment: WarmupEnvironment;
-}) {
-  let stopped = false;
-  let cancelIdle: (() => void) | undefined;
-  const cancelLoad = options.environment.afterLoad(() => {
-    if (stopped) return;
-    cancelIdle = options.environment.whenIdle(() => {
-      if (stopped) return;
-      options.prefetch();
-      if (!options.environment.constrained()) options.warm();
-    });
-  });
-  return () => {
-    stopped = true;
-    cancelLoad();
-    cancelIdle?.();
-  };
-}
-
-export type RuntimeContextGroup = "project" | "ticket" | "other";
-export type RuntimeContextStatusTone = "success" | "warning" | "danger";
-
-export interface RuntimeContextSubOption {
-  id: string;
-  label: string;
-  badge?: string | undefined;
-  detail?: string | undefined;
-  statusTone?: RuntimeContextStatusTone | undefined;
-}
-
-export interface RuntimeContextOption {
-  id: string;
-  label: string;
-  triggerLabel?: string | undefined;
-  badge?: string | undefined;
-  detail?: string | undefined;
-  group: RuntimeContextGroup;
-  statusTone?: RuntimeContextStatusTone | undefined;
-  children?: readonly RuntimeContextSubOption[] | undefined;
-}
-
-export interface ResolvedRuntimeContext {
-  option: RuntimeContextOption;
-  child?: RuntimeContextSubOption | undefined;
-}
 
 export function resolveSelectedRuntimeContext(
   options: readonly RuntimeContextOption[],
@@ -490,3 +463,88 @@ export function resolveSelectedRuntimeContext(
 
 export const countRuntimeContextChoices = (options: readonly RuntimeContextOption[]): number =>
   options.reduce((total, option) => total + Math.max(1, option.children?.length ?? 0), 0);
+
+const TERMINAL_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
+
+export async function resolveLocalConnectContext(input: {
+  projectID: string | undefined;
+  userID: string;
+  canDevelop: boolean;
+  ticket?: Pick<Ticket, "id" | "title"> | undefined;
+  change?: Pick<Change, "id" | "state"> | undefined;
+  attempts: readonly Pick<RuntimeAttempt, "changeId" | "workspaceId">[];
+}) {
+  const hasLiveChange = Boolean(
+    input.change && input.canDevelop && !TERMINAL_CHANGE_STATES.has(input.change.state),
+  );
+  const attemptWorkspaceID = input.change
+    ? input.attempts.find((attempt) => attempt.changeId === input.change?.id)?.workspaceId
+    : undefined;
+  const workspaceID =
+    hasLiveChange && input.change
+      ? (attemptWorkspaceID ?? (await deriveWorkspaceID("ticket", input.change.id)))
+      : input.canDevelop && input.projectID
+        ? await deriveWorkspaceID("personal", `${input.projectID}:${input.userID}`)
+        : undefined;
+  return {
+    projectID: input.projectID,
+    ticketID: input.ticket?.id,
+    ticketTitle: input.ticket?.title,
+    changeID: hasLiveChange ? input.change?.id : undefined,
+    workspaceID,
+  };
+}
+
+export const isRunningProjectChange = (change: Change, projectID: string | undefined): boolean =>
+  Boolean(
+    projectID &&
+      change.projectId === projectID &&
+      (change.buildTurnState === "running" ||
+        change.buildTurnState === "queued" ||
+        change.state === "working" ||
+        change.state === "verifying" ||
+        change.state === "delivering"),
+  );
+
+export function selectOpenTicketPills(params: {
+  tabs: readonly WorkspaceTab[];
+  desktopSpace: DesktopSpaceKind;
+  activeTab: WorkspaceTab | undefined;
+  selectedTicketID: string | undefined;
+}): OpenTicketPill[] {
+  const activeTicketID =
+    params.desktopSpace === "ticket"
+      ? (params.activeTab?.ticketID ?? params.selectedTicketID)
+      : undefined;
+  const activeDraftTabID =
+    params.desktopSpace === "ticket-draft" ? params.activeTab?.id : undefined;
+  const allowedIDs = new Set([
+    ...params.tabs.filter((tab) => tab.view === "ticket-draft").map((tab) => tab.id),
+    ...params.tabs
+      .filter((tab) => tab.view === "ticket" && Boolean(tab.ticketID))
+      .slice(-3)
+      .map((tab) => tab.id),
+  ]);
+  return params.tabs
+    .filter((tab) => allowedIDs.has(tab.id))
+    .map(
+      (tab): OpenTicketPill =>
+        tab.view === "ticket-draft"
+          ? {
+              id: tab.id,
+              kind: "draft",
+              ticketID: tab.id,
+              ref: t("common.draft"),
+              title: tab.label || t("common.newTicket"),
+              active: tab.id === activeDraftTabID,
+            }
+          : {
+              id: tab.id,
+              kind: "ticket",
+              ticketID: tab.ticketID ?? "",
+              ref: ticketReference(tab.ticketID ?? ""),
+              title: tab.label,
+              active: (tab.ticketID ?? "") === activeTicketID,
+            },
+    );
+}

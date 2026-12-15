@@ -26,7 +26,7 @@ import {
   type VisualReview,
 } from "#domain/review";
 import { mentionedPeople } from "#domain/ticket";
-import { createAgentTurnAuthority, offloadTurnMetaBlobs } from "../../agents/turn-authority/api";
+import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import {
   assertMessageAttachmentsIn,
   freezeFeedbackAttachmentsIn,
@@ -682,7 +682,6 @@ export function createVisualReviewController(
           .where(eq(agentTurn.id, turnId));
         return { turnId };
       });
-      if (dispatched.turnId) await offloadTurnMetaBlobs(database, dispatched.turnId);
       return dispatched;
     },
   };

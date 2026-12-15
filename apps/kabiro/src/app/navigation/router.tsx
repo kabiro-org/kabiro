@@ -1,4 +1,4 @@
-import { useMatches, useRouter, useRouterState } from "@tanstack/solid-router";
+import { useLocation, useMatches, useNavigate, useRouter } from "@tanstack/solid-router";
 import { createMemo, createSignal } from "solid-js";
 import { t } from "../i18n/client";
 import {
@@ -29,9 +29,8 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
   if (!router) return undefined;
 
   const activeRouter = router;
-  const pathname = useRouterState({
-    select: (state) => (state.resolvedLocation ?? state.location).pathname,
-  });
+  const navigate = useNavigate();
+  const pathname = useLocation({ select: (loc) => loc.pathname });
   const matches = useMatches();
   const location = createMemo(() => kabiroLocationFromMatches(matches(), pathname()), {
     equals: sameKabiroLocation,
@@ -47,14 +46,13 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
 
   function open(destination: KabiroDestination, replace = false) {
     const target = kabiroRouteTarget(destination);
-    const nextPath = activeRouter.buildLocation(target).pathname;
     setHasFailure(false);
-    if (nextPath === activeRouter.state.location.pathname) {
+    if (pathFor(destination) === pathname()) {
       attempted = undefined;
       return;
     }
     attempted = { destination, replace };
-    void activeRouter.navigate({ ...target, replace }).catch(() => {
+    void navigate({ ...target, replace }).catch(() => {
       if (attempted?.destination === destination) setHasFailure(true);
     });
   }

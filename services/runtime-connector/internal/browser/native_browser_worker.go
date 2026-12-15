@@ -27,44 +27,6 @@ const (
 
 var errBrowserPagePending = errors.New("declared App navigation has not committed a page yet")
 
-type desktopDriver interface {
-	Name() string
-	Available() bool
-	Execute(ctx context.Context, tool string, args json.RawMessage) ([]byte, error)
-}
-
-type agentDesktopDriver struct {
-	binary, statePath string
-	state             desktopSessionState
-}
-
-func newAgentDesktopDriver(session string) *agentDesktopDriver {
-	return &agentDesktopDriver{
-		binary: "/usr/local/bin/agent-desktop",
-		state:  desktopSessionState{Display: desktopDisplay, AgentSessionID: session, RFBAddress: defaultVNCAddress},
-	}
-}
-
-func newAgentDesktopDriverFromState(state desktopSessionState) *agentDesktopDriver {
-	return &agentDesktopDriver{binary: "/usr/local/bin/agent-desktop", statePath: desktopReadyPath, state: state}
-}
-
-func (d *agentDesktopDriver) effectiveState() desktopSessionState {
-	if d.statePath != "" {
-		if latest, ok := readDesktopSessionState(d.statePath); ok {
-			return latest
-		}
-	}
-	return d.state
-}
-
-func (d *agentDesktopDriver) Name() string { return "agent-desktop" }
-
-func (d *agentDesktopDriver) Available() bool {
-	info, err := os.Stat(d.binary)
-	return err == nil && !info.IsDir() && info.Mode()&0111 != 0
-}
-
 func (d *agentDesktopDriver) Execute(ctx context.Context, tool string, raw json.RawMessage) ([]byte, error) {
 	if !d.Available() {
 		return nil, errors.New("agent-desktop binary is unavailable in this environment")
@@ -100,45 +62,45 @@ type nativeBrowserWorker struct {
 	directory         string
 	ctx               context.Context
 	cancel            context.CancelFunc
-	mu, stateMu       sync.Mutex
-	recordingFinish   *browserRecordingFinalization
-	input             io.WriteCloser
-	responses         chan browserMCPReply
-	process           *exec.Cmd
-	wait              chan error
-	sequence, pageID  int
-	app, pendingApp   string
-	pagePath          string
-	closed            bool
-	recordingStarted  time.Time
-	recordingEnded    time.Time
-	recordingBytes    int64
-	recordingPosMS    *int64
-	recordingCues     []RecordingCue
-	recordingDiffCues []RecordingCue
-	snapshotLabels    map[string]string
-	recordingIndexed  bool
-	recordingDir      string
-	recordingFile     *os.File
-	lastObs           *InspectionContext
-	lastObsApp        string
-	lastObsAt         time.Time
-	desktopRecorder   desktopRecorder
-	newRecorder       func(display, outputPath string) (desktopRecorder, error)
-	desktopDriver     desktopDriver
-	desktopSandboxDir string
-	observe           func(context.Context, RuntimeRequest, string) (*InspectionContext, error)
-	httpRead          func(context.Context, string, uint64) (json.RawMessage, error)
-	startProxy        func(context.Context) (func(), error)
-	proxyStop         func()
-	command           browserRecordingCommand
+	mu, stateMu         sync.Mutex
+	recordingMu         sync.RWMutex
+	recordingFinish     *browserRecordingFinalization
+	recordingFinishWait time.Duration
+	input               io.WriteCloser
+	responses           chan browserMCPReply
+	process             *exec.Cmd
+	wait                chan error
+	sequence, pageID    int
+	app, pendingApp     string
+	pagePath            string
+	closed              bool
+	recordingStarted    time.Time
+	recordingEnded      time.Time
+	recordingBytes      int64
+	recordingPosMS      *int64
+	recordingCues       []RecordingCue
+	recordingDiffCues   []RecordingCue
+	snapshotLabels      map[string]string
+	recordingDir        string
+	recordingFile       *os.File
+	lastObs             *InspectionContext
+	lastObsApp          string
+	lastObsAt           time.Time
+	desktopRecorder     desktopRecorder
+	newRecorder         func(display, outputPath string) (desktopRecorder, error)
+	desktopDriver       desktopDriver
+	desktopSandboxDir   string
+	observe             func(context.Context, RuntimeRequest, string) (*InspectionContext, error)
+	httpRead            func(context.Context, string, uint64) (json.RawMessage, error)
+	startProxy          func(context.Context) (func(), error)
+	proxyStop           func()
 }
 
 func newNativeBrowserWorker(ctx context.Context, assignment protocol.Assignment, scope RuntimeRequest) *nativeBrowserWorker {
 	live, cancel := context.WithCancel(ctx)
 	return &nativeBrowserWorker{
 		assignment: assignment, scope: scope, directory: nativeBrowserDirectory,
-		ctx: live, cancel: cancel, command: runNativeBrowserCommand, newRecorder: defaultDesktopRecorder,
+		ctx: live, cancel: cancel, newRecorder: defaultDesktopRecorder,
 	}
 }
 
@@ -149,19 +111,6 @@ func newWorkerCmd(ctx context.Context, executable string, args ...string) (*exec
 	}
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "CI=1"}, "/tmp"
 	return cmd, nil
-}
-
-func runNativeBrowserCommand(ctx context.Context, executable string, arguments ...string) ([]byte, error) {
-	command, err := newWorkerCmd(ctx, executable, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	output := NewBoundedOutput()
-	command.Stdout, command.Stderr = output, io.Discard
-	if command.Run() != nil {
-		return nil, errors.New("native Browser file operation was not confirmed")
-	}
-	return output.Bytes(), nil
 }
 
 func (worker *nativeBrowserWorker) startAppsAndProxy() error {
@@ -276,7 +225,9 @@ func (worker *nativeBrowserWorker) handleScoped(ctx context.Context, message pro
 			err = worker.close()
 		case "browser-recording-finish":
 			response.Data, err = worker.recordBrowser(scope, message.Action)
-		case "browser-recording-start", "browser-recording-chunk":
+		case "browser-recording-chunk":
+			response.Data, err = worker.readRecordingChunk(scope)
+		case "browser-recording-start":
 			worker.mu.Lock()
 			started := worker.process != nil
 			worker.mu.Unlock()
@@ -359,19 +310,18 @@ func (worker *nativeBrowserWorker) start() error {
 	return nil
 }
 
-func (worker *nativeBrowserWorker) observationFor(ctx context.Context, scope RuntimeRequest) (*InspectionContext, error) {
-	if scope.Call.Name != "browser_open" &&
-		worker.lastObs != nil &&
-		worker.lastObsApp == worker.app &&
-		worker.lastObs.SessionID == scope.SessionID &&
-		worker.lastObs.TurnID == scope.TurnID &&
-		time.Since(worker.lastObsAt) < browserObservationCacheTTL {
-		cloned := *worker.lastObs
-		cloned.RecordingTimeMS = nil
-		cloned.Page = ""
-		return &cloned, nil
+func (worker *nativeBrowserWorker) cachedObservation(scope RuntimeRequest, app string) *InspectionContext {
+	if scope.Call.Name == "browser_open" || worker.lastObs == nil || worker.lastObsApp != app ||
+		worker.lastObs.SessionID != scope.SessionID || worker.lastObs.TurnID != scope.TurnID ||
+		time.Since(worker.lastObsAt) >= browserObservationCacheTTL {
+		return nil
 	}
-	obs, err := worker.observe(ctx, scope, worker.app)
+	cloned := *worker.lastObs
+	cloned.RecordingTimeMS, cloned.Page = nil, ""
+	return &cloned
+}
+
+func (worker *nativeBrowserWorker) validateAndCacheObservation(scope RuntimeRequest, obs *InspectionContext, err error) (*InspectionContext, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -381,12 +331,17 @@ func (worker *nativeBrowserWorker) observationFor(ctx context.Context, scope Run
 		return nil, errors.New("Browser observation does not match this execution scope")
 	}
 	cached := *obs
-	cached.RecordingTimeMS = nil
-	cached.Page = ""
-	worker.lastObs = &cached
-	worker.lastObsApp = worker.app
-	worker.lastObsAt = time.Now()
+	cached.RecordingTimeMS, cached.Page = nil, ""
+	worker.lastObs, worker.lastObsApp, worker.lastObsAt = &cached, worker.app, time.Now()
 	return obs, nil
+}
+
+func (worker *nativeBrowserWorker) observationFor(ctx context.Context, scope RuntimeRequest) (*InspectionContext, error) {
+	if cached := worker.cachedObservation(scope, worker.app); cached != nil {
+		return cached, nil
+	}
+	obs, err := worker.observe(ctx, scope, worker.app)
+	return worker.validateAndCacheObservation(scope, obs, err)
 }
 
 func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
@@ -440,9 +395,25 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var position *int64
+	var startPos *int64
 	if scope.Call.Name != "browser_http_observations" {
-		position = worker.activeRecordingPosMS()
+		startPos = worker.activeRecordingPosMS()
+	}
+	type obsOutcome struct {
+		obs *InspectionContext
+		err error
+	}
+	var obsCh chan obsOutcome
+	obsTargetApp := worker.app
+	if scope.Call.Name == "browser_open" {
+		obsTargetApp = dispatch.App
+	}
+	if dispatch.Name != "kabiro_http_observations" && obsTargetApp != "" && worker.observe != nil && worker.cachedObservation(scope, obsTargetApp) == nil {
+		obsCtx, obsCancel := context.WithCancel(bounded)
+		defer obsCancel()
+		obsCh = make(chan obsOutcome, 1)
+		observeFn := worker.observe
+		go func() { o, e := observeFn(obsCtx, scope, obsTargetApp); obsCh <- obsOutcome{o, e} }()
 	}
 	var raw json.RawMessage
 	if dispatch.Name == "kabiro_http_observations" {
@@ -455,6 +426,10 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if err != nil {
 		worker.abort()
 		return "", err
+	}
+	var completedPos *int64
+	if scope.Call.Name != "browser_http_observations" {
+		completedPos = worker.activeRecordingPosMS()
 	}
 	result, err := boundBrowserResult(scope.Call.Name, raw)
 	if err != nil {
@@ -483,13 +458,27 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if page := browserObservedPage(raw, worker.app, worker.pageID); page != "" {
 		worker.pagePath = page
 	}
-	worker.recordBrowserObservationCues(scope.Call.Name, dispatch, raw, position)
-	obs, err := worker.observationFor(bounded, scope)
+	cuePos := completedPos
+	if cuePos == nil {
+		cuePos = startPos
+	}
+	worker.recordBrowserObservationCues(scope.Call.Name, dispatch, raw, cuePos)
+	var obs *InspectionContext
+	if obsCh != nil {
+		outcome := <-obsCh
+		obs, err = worker.validateAndCacheObservation(scope, outcome.obs, outcome.err)
+	} else {
+		obs, err = worker.observationFor(bounded, scope)
+	}
 	if err != nil {
 		worker.abort()
 		return "", err
 	}
-	obs.RecordingTimeMS, obs.Page = position, worker.pagePath
+	obsPos := startPos
+	if obsPos == nil {
+		obsPos = completedPos
+	}
+	obs.RecordingTimeMS, obs.Page = obsPos, worker.pagePath
 	result.StructuredContent = obs
 	encoded, err := json.Marshal(result)
 	return string(encoded), err
@@ -515,10 +504,16 @@ func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope Runtim
 	} else if worker.desktopDriver == nil {
 		worker.desktopDriver = newAgentDesktopDriver("")
 	}
-	desktopPos := worker.activeRecordingPosMS()
+	startPos := worker.activeRecordingPosMS()
 	output, err := worker.desktopDriver.Execute(ctx, scope.Call.Name, scope.Call.Arguments)
-	if err == nil && desktopPos != nil {
-		worker.recordDesktopActionCue(scope.Call.Name, scope.Call.Arguments, *desktopPos)
+	if err == nil {
+		desktopPos := worker.activeRecordingPosMS()
+		if desktopPos == nil {
+			desktopPos = startPos
+		}
+		if desktopPos != nil {
+			worker.recordDesktopActionCue(scope.Call.Name, scope.Call.Arguments, *desktopPos)
+		}
 	}
 	return string(output), err
 }
@@ -560,10 +555,12 @@ func (worker *nativeBrowserWorker) close() error {
 	if worker.closed {
 		return nil
 	}
+	worker.recordingMu.Lock()
 	if worker.recordingFile != nil {
 		_ = worker.recordingFile.Close()
 		worker.recordingFile = nil
 	}
+	worker.recordingMu.Unlock()
 	if worker.desktopRecorder != nil {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = worker.desktopRecorder.Stop(stopCtx)
@@ -590,6 +587,8 @@ func (worker *nativeBrowserWorker) close() error {
 		_ = os.RemoveAll(worker.desktopSandboxDir)
 		worker.desktopSandboxDir = ""
 	}
+	worker.recordingMu.Lock()
 	worker.closed = true
+	worker.recordingMu.Unlock()
 	return nil
 }

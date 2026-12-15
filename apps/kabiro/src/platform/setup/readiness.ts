@@ -22,14 +22,13 @@ const TASK_ORDER: readonly SetupTask[] = [
 type ReadinessMap = Record<string, ProjectSetupReadinessEntry>;
 type GenerationSummary = { id?: string; state?: string };
 
-const extractGenerations = (state: Record<string, unknown> | undefined): GenerationSummary[] => {
-  const result: GenerationSummary[] = [];
+const readGeneration = (
+  state: Record<string, unknown> | undefined,
+): GenerationSummary | undefined => {
   const current = state?.["generation"];
-  if (current && typeof current === "object" && !Array.isArray(current))
-    result.push(current as GenerationSummary);
-  if (Array.isArray(state?.["generations"]))
-    result.push(...(state["generations"] as GenerationSummary[]));
-  return result;
+  return current && typeof current === "object" && !Array.isArray(current)
+    ? (current as GenerationSummary)
+    : undefined;
 };
 
 const opIdOf = (entry: ProjectSetupReadinessEntry | undefined) =>
@@ -56,13 +55,13 @@ const makeEntry = (
 function observeEntry(
   taskName: SetupTask,
   entry: ProjectSetupReadinessEntry,
-  generations: readonly GenerationSummary[],
+  generation: GenerationSummary | undefined,
   previewState: string | undefined,
 ) {
   const operationID = opIdOf(entry);
   let { state, error: failure = null } = entry;
   if (taskName === "wiki" && entry.state === "running" && operationID) {
-    const gen = generations.find((g) => g.id === operationID);
+    const gen = generation?.id === operationID ? generation : undefined;
     if (gen?.state === "succeeded") [state, failure] = ["ready", null];
     else if (gen?.state === "failed") [state, failure] = ["failed", "Wiki generation needs retry."];
   } else if (taskName === "main-preview" && entry.state === "running" && previewState) {
@@ -140,10 +139,10 @@ export function createSetupReadiness(input: {
             ),
           )
       : [];
-    const generations = extractGenerations(row?.knowledgeState);
+    const generation = readGeneration(row?.knowledgeState);
     return TASK_ORDER.flatMap((taskName) => {
       const entry = readiness[taskName];
-      return entry ? [observeEntry(taskName, entry, generations, attempt?.state)] : [];
+      return entry ? [observeEntry(taskName, entry, generation, attempt?.state)] : [];
     });
   }
 
@@ -270,7 +269,6 @@ export function createSetupReadiness(input: {
     projectID: string,
     userID: string,
     starter: boolean,
-    _recovering = false,
     retryWiki = false,
   ): Promise<void> {
     if (stopping) throw new Error("Project preparation is shutting down");
@@ -389,7 +387,7 @@ export function createSetupReadiness(input: {
         },
       };
     });
-    await ensureProjectReady(projectID, userID, starter, false, name === "wiki");
+    await ensureProjectReady(projectID, userID, starter, name === "wiki");
   }
 
   async function markConfigurationReady(projectID: string, userID: string) {
@@ -419,7 +417,8 @@ export function createSetupReadiness(input: {
         .where(eq(project.id, projectID))
         .for("no key update");
       const wikiEntry = row?.setupReadiness?.["wiki"];
-      const gen = extractGenerations(row?.knowledgeState).find((g) => g.id === generationID);
+      const currentGen = readGeneration(row?.knowledgeState);
+      const gen = currentGen?.id === generationID ? currentGen : undefined;
       if (!wikiEntry || !gen?.id || wikiEntry.state === "ready") return;
       const now = new Date().toISOString();
       const state =

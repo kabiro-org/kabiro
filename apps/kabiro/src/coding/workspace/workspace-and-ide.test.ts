@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { brotliCompressSync } from "node:zlib";
+import type { createDatabase } from "#db/client";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import { openKabiroPreview } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
 import {
   kabiroDarkTheme,
@@ -11,7 +14,6 @@ import {
   treeTouchGesture,
 } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-tree-touch";
 import { luminance } from "../../../../../test/support/visual-contrast";
-import { scheduleWarmup, type WarmupEnvironment } from "../../app/desktop/desktop-space-state";
 import {
   isThemePreference,
   readStoredThemePreference,
@@ -19,6 +21,7 @@ import {
   THEME_STORAGE_KEY,
   writeStoredThemePreference,
 } from "../../app/ui/theme";
+import { CommandError } from "../../shared/command-error";
 import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
   closeWorkspaceTabState,
@@ -31,6 +34,7 @@ import {
 import { appResponseNotice, boundedCause, previewStatus } from "../runtime/runtime-workspace-state";
 import { pruneMap } from "./compute-access";
 import { CHUNK_BYTES, createWorkspaceContainerFiles } from "./container-files";
+import { createDeveloperIDEEdge, isEditorApplicationFile } from "./developer-ide-edge";
 import { developmentPreviewMessage, selectedSourcePreparation } from "./ide-messages";
 
 const ATTEMPT_ID = "01994a7d-0000-7000-8000-000000000001";
@@ -260,79 +264,6 @@ describe("workspace-tabs", () => {
   });
 });
 
-describe("workspace-warmup", () => {
-  function fakeEnvironment(constrainedFn = () => false) {
-    const waiting = new Map<string, () => void>();
-    const hook = (name: string) => (run: () => void) => {
-      waiting.set(name, run);
-      return () => {
-        if (waiting.get(name) === run) waiting.delete(name);
-      };
-    };
-    const environment: WarmupEnvironment = {
-      constrained: constrainedFn,
-      afterLoad: hook("load"),
-      whenIdle: hook("idle"),
-    };
-    const fire = (name: string) => {
-      const run = waiting.get(name);
-      waiting.delete(name);
-      run?.();
-    };
-    return { environment, fire, waiting };
-  }
-
-  test("schedules prefetch/warm on idle, skips warm when constrained, and cancels on stop", () => {
-    const desktop = fakeEnvironment();
-    const calls1: string[] = [];
-    scheduleWarmup({
-      prefetch: () => calls1.push("prefetch"),
-      warm: () => calls1.push("warm"),
-      environment: desktop.environment,
-    });
-    expect(calls1).toEqual([]);
-    desktop.fire("load");
-    expect(calls1).toEqual([]);
-    desktop.fire("idle");
-    desktop.fire("idle");
-    expect(calls1).toEqual(["prefetch", "warm"]);
-    expect(desktop.waiting.size).toBe(0);
-
-    let constrained = false;
-    for (const [initial, flipAfterLoad] of [
-      [true, false],
-      [false, true],
-    ] as const) {
-      constrained = initial;
-      const fake = fakeEnvironment(() => constrained);
-      const calls: string[] = [];
-      scheduleWarmup({
-        prefetch: () => calls.push("prefetch"),
-        warm: () => calls.push("warm"),
-        environment: fake.environment,
-      });
-      fake.fire("load");
-      if (flipAfterLoad) constrained = true;
-      fake.fire("idle");
-      expect(calls).toEqual(["prefetch"]);
-      expect(fake.waiting.size).toBe(0);
-    }
-
-    const stopped = fakeEnvironment();
-    const calls3: string[] = [];
-    const stop = scheduleWarmup({
-      prefetch: () => calls3.push("prefetch"),
-      warm: () => calls3.push("warm"),
-      environment: stopped.environment,
-    });
-    stopped.fire("load");
-    stop();
-    stopped.fire("idle");
-    expect(calls3).toEqual([]);
-    expect(stopped.waiting.size).toBe(0);
-  });
-});
-
 describe("selected-source-preparation", () => {
   const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
 
@@ -390,6 +321,177 @@ describe("selected-source-preparation", () => {
     failing.close();
     await tick();
     expect(failCalls).toHaveLength(2);
+
+    // Deduplicates already-prepared and in-flight projects across selection toggles
+    const inFlightGate = Promise.withResolvers<void>();
+    const dedupCalls: string[] = [];
+    const dedup = selectedSourcePreparation(async (id) => {
+      dedupCalls.push(id);
+      if (id === "p1") await inFlightGate.promise;
+    }, 0);
+    dedup.select("p1");
+    await tick();
+    dedup.select(undefined);
+    dedup.select("p1");
+    inFlightGate.resolve();
+    await tick();
+    dedup.select(undefined);
+    dedup.select("p1");
+    await tick();
+    dedup.markPrepared("p2");
+    dedup.select("p2");
+    await tick();
+    expect(dedupCalls).toEqual(["p1"]);
+    dedup.close();
+  });
+});
+
+describe("developer-ide-edge optimizations", () => {
+  test.each([
+    ["/bundle.js", true],
+    ["/chunks/editor.mjs", true],
+    ["/styles/main.css", true],
+    ["/manifest.json", true],
+    ["/bundle.js.map", true],
+    ["/tree-sitter.wasm", true],
+    ["/fonts/codicon.woff2", true],
+    ["/fonts/codicon.woff", true],
+    ["/fonts/codicon.ttf", true],
+    ["/fonts/codicon.eot", true],
+    ["/icons/logo.svg", true],
+    ["/index.html", false],
+    ["/__kabiro/context.json", false],
+    ["/../secret.js", false],
+  ])("isEditorApplicationFile(%s) === %s", (path, expected) => {
+    expect(isEditorApplicationFile(path)).toBe(expected);
+  });
+
+  test("injects kabiro-origin meta into index.html, forwards accent/surface & personal workspace, and passes through br static assets", async () => {
+    const userID = "11111111-1111-4111-8111-111111111111";
+    const projectID = "22222222-2222-4222-8222-222222222222";
+    const missingProjectID = "33333333-3333-4333-8333-333333333333";
+    const expectedWsID = personalWorkspaceIdentity(projectID, userID).workspaceID;
+    const seenAcceptEncodings: Record<string, string | null> = {};
+    const brChunk = brotliCompressSync("export const ok = 1;");
+
+    const sessionChain = {
+      from: () => sessionChain,
+      innerJoin: () => sessionChain,
+      where: () => sessionChain,
+      limit: async () => [{ id: "sess-1" }],
+    };
+    const database = {
+      db: { select: () => sessionChain },
+    } as unknown as ReturnType<typeof createDatabase>;
+
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        seenAcceptEncodings[pathname] = req.headers.get("accept-encoding");
+        if (pathname === "/") {
+          return new Response(
+            '<!doctype html><html><head><meta name="kabiro-origin" content="https://spoof.test"><title>IDE</title></head><body></body></html>',
+            { headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+        if (pathname === "/chunks/app.mjs") {
+          return new Response(brChunk, {
+            headers: {
+              "content-type": "text/javascript; charset=utf-8",
+              "content-encoding": "br",
+            },
+          });
+        }
+        return new Response("ok");
+      },
+    });
+    try {
+      const origin = `http://127.0.0.1:${upstream.port}`;
+      const edge = createDeveloperIDEEdge(
+        database,
+        {
+          get: async () => ({
+            serviceID: "shared",
+            state: "ready" as const,
+            endpoint: origin,
+            failure: null,
+          }),
+          connection: async () => origin,
+        } as never,
+        {
+          get: async (workspaceID: string) => {
+            if (workspaceID !== expectedWsID)
+              throw new CommandError("not-found", "Workspace not found");
+            return {
+              workspaceID,
+              label: "Personal",
+              state: "ready" as const,
+              serviceID: "s",
+              epoch: 1,
+              failure: null,
+            };
+          },
+          forward: async () => Response.json({ ok: true }),
+        } as never,
+        "https://kabiro.example",
+        {
+          route: async () => null,
+          socketData: async () => null,
+          revokeEditor: () => {},
+          sweep: () => {},
+        } as never,
+      );
+
+      const issued = new URL(
+        await edge.issue(userID, "sess-1", true, undefined, "dark", {
+          accent: "#3f5e63",
+          surface: "20 27 25",
+          projectID,
+        }),
+      );
+      expect(issued.searchParams.get("workspace")).toBe(expectedWsID);
+      expect(issued.searchParams.get("theme")).toBe("dark");
+      expect(issued.searchParams.get("accent")).toBe("#3f5e63");
+      expect(issued.searchParams.get("surface")).toBe("20 27 25");
+
+      // Missing personal workspace falls back cleanly without throwing
+      const fallbackIssued = new URL(
+        await edge.issue(userID, "sess-1", true, undefined, "light", {
+          projectID: missingProjectID,
+        }),
+      );
+      expect(fallbackIssued.searchParams.get("workspace")).toBeNull();
+
+      const redeemed = await edge.route(new Request(issued));
+      expect(redeemed.status).toBe(302);
+      const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const editorURL = new URL(redeemed.headers.get("location") ?? "");
+      expect(editorURL.searchParams.get("accent")).toBe("#3f5e63");
+      expect(editorURL.searchParams.get("surface")).toBe("20 27 25");
+
+      const docRes = await edge.route(
+        new Request(editorURL, { headers: { cookie, accept: "text/html" } }),
+      );
+      expect(docRes.status).toBe(200);
+      const html = await docRes.text();
+      expect(html).toContain('<meta name="kabiro-origin" content="https://kabiro.example">');
+      expect(html).not.toContain("https://spoof.test");
+
+      const chunkRes = await edge.route(
+        new Request(new URL("chunks/app.mjs", editorURL), {
+          headers: { cookie, "accept-encoding": "gzip, br" },
+        }),
+      );
+      expect(chunkRes.status).toBe(200);
+      expect(seenAcceptEncodings["/chunks/app.mjs"]).toBe("gzip, br");
+      expect(chunkRes.headers.get("content-encoding")).toBe("br");
+      expect(chunkRes.headers.get("cache-control")).toBe("private, max-age=86400, immutable");
+      expect(new Uint8Array(await chunkRes.arrayBuffer())).toEqual(new Uint8Array(brChunk));
+    } finally {
+      await upstream.stop(true);
+    }
   });
 });
 

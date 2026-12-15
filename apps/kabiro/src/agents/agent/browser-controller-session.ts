@@ -262,7 +262,6 @@ export async function prepareBrowserSession(
 export async function authorizeBrowserTarget(
   database: BrowserControllerDatabase,
   secret: string,
-  _turns: BrowserTurnStore,
   target: { kind: "session"; id: string } | { kind: "runtime"; attemptID: string; turnID: string },
   authorization: string | null,
   allowClosed: boolean,

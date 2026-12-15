@@ -117,7 +117,7 @@ ticketTest(
           nonGoals: [],
         }),
       },
-      document: { id: uid(), inputDigest: "a".repeat(64), authorKind: "ai" as const },
+      document: { id: uid(), authorKind: "ai" as const },
     };
 
     await expect(

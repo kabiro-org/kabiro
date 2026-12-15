@@ -7,7 +7,11 @@ import type { RuntimeAttemptView } from "../../coding/runtime/types";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import { observedNativeSkillIds } from "../skills/api";
-import { appendLoadedSkillRevisionIdsIn, type createAgentTurnStore } from "../turn-authority/api";
+import {
+  appendLoadedSkillRevisionIdsIn,
+  type createAgentTurnStore,
+  startLeaseRenewal,
+} from "../turn-authority/api";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
@@ -80,6 +84,59 @@ export type MonitorTurn = (
   known?: { promptID: string; sessionID: string },
 ) => Promise<void>;
 export type ExecuteTurn = (turnID: string) => Promise<void>;
+
+export function startExecutionRenewal(
+  activity: Pick<AgentActivity, "isClosed">,
+  renewExecution: RenewExecution,
+  turnID: string,
+  ownerToken: string,
+  onRefused?: (cause?: unknown) => void,
+  intervalMS = 10_000,
+): () => Promise<void> {
+  return startLeaseRenewal({
+    intervalMS,
+    unref: true,
+    shouldSkip: () => activity.isClosed(),
+    renew: async () => {
+      if (!(await renewExecution(turnID, ownerToken))) {
+        onRefused?.(new CommandError("conflict", "Build authority changed"));
+      }
+    },
+    onError: (cause) => onRefused?.(cause),
+  });
+}
+
+export async function withExecutionRenewal(
+  activity: Pick<AgentActivity, "isClosed" | "signal">,
+  renewExecution: RenewExecution,
+  turnID: string,
+  ownerToken: string,
+  run: (turnSignal: AbortSignal) => Promise<void>,
+) {
+  const turnAbort = new AbortController();
+  const stopLeaseRenewal = startExecutionRenewal(
+    activity,
+    renewExecution,
+    turnID,
+    ownerToken,
+    (cause) => turnAbort.abort(cause),
+  );
+  try {
+    await run(AbortSignal.any([activity.signal, turnAbort.signal]));
+  } finally {
+    await stopLeaseRenewal();
+  }
+}
+
+export function createStopReconciler(deps: {
+  database: Database;
+  stop: AgentStop;
+  activity: AgentActivity;
+}): ReconcileStop {
+  return async (changeID: string) => {
+    if (!deps.activity.isClosed()) await deps.stop.confirm(changeID).catch(() => {});
+  };
+}
 
 export function opencode(hub: RuntimeHub, attemptID: string) {
   return createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
@@ -269,9 +326,9 @@ export async function markSessionFailedIn(
 
 export async function recordNativeSkillLoads(
   database: Database,
-  turns: AgentTurnStore,
+  _turns: AgentTurnStore,
   turnID: string,
-  ownerToken: string,
+  _ownerToken: string,
   promptID: string | null,
   messages: readonly unknown[],
 ) {
@@ -286,8 +343,6 @@ export async function recordNativeSkillLoads(
     .where(eq(agentTurn.id, turnID));
   const loaded = [...new Set(observedNativeSkillIds(messages, promptID, turn?.ids ?? []))];
   if (loaded.length) {
-    await turns.validateExecution(turnID, ownerToken, (sql) =>
-      appendLoadedSkillRevisionIdsIn(sql, turnID, loaded),
-    );
+    await database.client.begin((sql) => appendLoadedSkillRevisionIdsIn(sql, turnID, loaded));
   }
 }

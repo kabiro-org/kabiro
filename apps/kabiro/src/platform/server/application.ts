@@ -1,20 +1,10 @@
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
-import { createChangeController } from "../../coding/change/controller";
-import { createTicketDocumentController } from "../../coding/change/document";
-import { createTicketTrashController } from "../../coding/change/trash";
-import { createDeliveryController } from "../../coding/delivery/controller";
-import { createChangeIntegration } from "../../coding/delivery/integration";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-workspaces";
-import { CommandError } from "../../shared/command-error";
 import { readServerConfig } from "./config";
 import { createReadInvalidationHub } from "./invalidation-hub";
-import { wireCodingAgent, wireOrchestratorTriggers, wireProjectAgent } from "./wiring-agents";
-import { createWiringHooks } from "./wiring-hooks";
-import { wireMonitoring } from "./wiring-integrations";
-import { wireKnowledge, wireProjectLifecycle } from "./wiring-planning";
-import { wirePlatform, wireRuntime } from "./wiring-runtime";
-import { wireServerServices } from "./wiring-services";
+import { createWiringRefs, wirePlatform, wireRuntime } from "./wiring-runtime";
+import { wireProductAndServices } from "./wiring-services";
 
 export async function createKabiroApplication() {
   const config = readServerConfig();
@@ -24,131 +14,29 @@ export async function createKabiroApplication() {
   const database = createDatabase();
   const readInvalidationHub = createReadInvalidationHub(database);
   const runtimeSecret = kabiroSigningSecret();
-  const hooks = createWiringHooks();
+  const refs = createWiringRefs();
 
-  const platform = await wirePlatform({ config, database, runtimeSecret, hooks });
+  const platform = await wirePlatform({ config, database, runtimeSecret, refs });
   const runtime = await wireRuntime({
     config,
     database,
     runtimeSecret,
     nativeSetup,
     platform,
-    hooks,
+    refs,
   });
-
-  const protectChange = async (
-    changeID: string,
-    writers: readonly string[],
-    unavailableMessage: string,
-  ) => {
-    if (!platform.forgeAccess) throw new CommandError("unavailable", unavailableMessage);
-    await platform.forgeAccess.protectChange(changeID, writers);
-  };
-
-  const ticketDocuments = createTicketDocumentController(database, (tx, input) =>
-    hooks.admitTechnical(tx, input),
-  );
-  const changeController = createChangeController(
-    database,
-    runtime.runtimeController,
-    (changeID) => hooks.dispatchPendingCoding(changeID),
-    // Native branch creation itself is a protected write. Only the existing
-    // Kabiro control identity may create it; developers remain excluded.
-    (changeID) =>
-      protectChange(changeID, [config.forge.owner], "Forge protection is not configured"),
-    platform.forgeClient,
-  );
-  await Promise.all([changeController.recover(), runtime.buildBrowserController.recover()]);
-
-  const agentController = await wireCodingAgent({
-    config,
-    database,
-    platform,
-    runtime,
-    hooks,
-  });
-
-  const deliveryController = createDeliveryController(
-    database,
-    runtime.runtimeController,
-    agentController,
-    (changeID) => protectChange(changeID, [], "Forge branch retirement is not configured"),
-    { client: platform.forgeClient, owner: config.forge.owner },
-    createChangeIntegration(
-      database,
-      runtime.runtimeHub,
-      agentController,
-      runtime.runtimeController,
-    ),
-    { access: platform.accessController },
-  );
-  const ticketTrash = createTicketTrashController(
-    database,
-    runtime.runtimeController,
-    agentController,
-    deliveryController,
-  );
-  const knowledgeController = wireKnowledge({ config, database, platform });
-  await Promise.all([ticketTrash.recover(), knowledgeController.recover()]);
-
-  const projectAgentController = await wireProjectAgent({
-    config,
-    database,
-    platform,
-    hooks,
-    knowledgeController,
-    agentController,
-  });
-  const monitoring = await wireMonitoring({
+  const services = await wireProductAndServices({
     config,
     database,
     runtimeSecret,
     platform,
     runtime,
-    hooks,
-    knowledgeController,
-  });
-  const { orchestratorTriggers, hookEvents } = wireOrchestratorTriggers({
-    config,
-    database,
-    agentController,
-  });
-  const lifecycle = await wireProjectLifecycle({
-    config,
-    database,
-    runtimeSecret,
-    platform,
-    runtime,
-    hooks,
-    knowledgeController,
-    hookEvents,
-    onRepositoryEvent: (event) => orchestratorTriggers.handleForgeEvent(event),
-  });
-
-  const product = {
-    ticketDocuments,
-    changeController,
-    agentController,
-    deliveryController,
-    ticketTrash,
-    knowledgeController,
-    projectAgentController,
-    ...monitoring,
-    ...lifecycle,
-  };
-  const services = await wireServerServices({
-    config,
-    database,
-    platform,
-    runtime,
-    product,
-    hooks,
+    refs,
   });
 
   return {
     ...platform,
     ...runtime,
-    ...product,
     ...services,
     database,
     readInvalidationHub,

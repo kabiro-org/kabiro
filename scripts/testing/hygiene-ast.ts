@@ -9,6 +9,13 @@ export const stripComments = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
 
 type SyntaxInput = ts.SourceFile | (() => ts.SourceFile);
+type AstCtx = {
+  file: string;
+  source: string;
+  syntax: ts.SourceFile;
+  push: (m: string, n?: ts.Node) => void;
+};
+type AstCheck = (file: string, source: string, syntaxInput?: SyntaxInput) => string[];
 
 export const parseTypeScriptSource = (file: string, source: string): ts.SourceFile =>
   ts.createSourceFile(
@@ -19,49 +26,36 @@ export const parseTypeScriptSource = (file: string, source: string): ts.SourceFi
     file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
 
-const resolveSyntax = (file: string, source: string, syntax?: SyntaxInput): ts.SourceFile =>
-  !syntax ? parseTypeScriptSource(file, source) : typeof syntax === "function" ? syntax() : syntax;
-
-const lineOf = (syntax: ts.SourceFile, node: ts.Node): number =>
-  syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
-
-const calleeName = (node: ts.CallExpression): string =>
-  ts.isIdentifier(node.expression)
-    ? node.expression.text
-    : ts.isPropertyAccessExpression(node.expression)
-      ? node.expression.name.text
+const lineOf = (s: ts.SourceFile, n: ts.Node) =>
+  s.getLineAndCharacterOfPosition(n.getStart(s)).line + 1;
+const isId = (n: ts.Node | undefined, text?: string): n is ts.Identifier =>
+  Boolean(n && ts.isIdentifier(n) && (text === undefined || n.text === text));
+const isProp = (n: ts.Node | undefined, name?: string): n is ts.PropertyAccessExpression =>
+  Boolean(n && ts.isPropertyAccessExpression(n) && (name === undefined || n.name.text === name));
+const isCall = (n: ts.Node | undefined, name?: string): n is ts.CallExpression =>
+  Boolean(n && ts.isCallExpression(n) && (name === undefined || isId(n.expression, name)));
+const isPropCall = (n: ts.Node | undefined, name: string): n is ts.CallExpression =>
+  Boolean(n && ts.isCallExpression(n) && isProp(n.expression, name));
+const calleeName = (n: ts.CallExpression) =>
+  ts.isIdentifier(n.expression)
+    ? n.expression.text
+    : ts.isPropertyAccessExpression(n.expression)
+      ? n.expression.name.text
       : "";
-
-const isId = (node: ts.Node | undefined, text?: string): node is ts.Identifier =>
-  Boolean(node && ts.isIdentifier(node) && (text === undefined || node.text === text));
-
-const isProp = (node: ts.Node | undefined, name?: string): node is ts.PropertyAccessExpression =>
-  Boolean(
-    node && ts.isPropertyAccessExpression(node) && (name === undefined || node.name.text === name),
-  );
-
-const isCall = (node: ts.Node | undefined, name?: string): node is ts.CallExpression =>
-  Boolean(node && ts.isCallExpression(node) && (name === undefined || isId(node.expression, name)));
-
-const isPropCall = (node: ts.Node | undefined, name: string): node is ts.CallExpression =>
-  Boolean(node && ts.isCallExpression(node) && isProp(node.expression, name));
-
-const isFunctionLike = (node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression =>
-  ts.isArrowFunction(node) || ts.isFunctionExpression(node);
-
-const isFunctionBoundary = (
+const isFn = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
+  ts.isArrowFunction(n) || ts.isFunctionExpression(n);
+const isFnBoundary = (
   n: ts.Node,
 ): n is ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | ts.MethodDeclaration =>
-  isFunctionLike(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n);
-
+  isFn(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n);
+const isClassOrFn = (n: ts.Node) =>
+  isFnBoundary(n) || ts.isClassExpression(n) || ts.isClassDeclaration(n);
 const isScopeBoundary = (n: ts.Node) =>
-  isFunctionBoundary(n) ||
-  ts.isGetAccessorDeclaration(n) ||
-  ts.isSetAccessorDeclaration(n) ||
-  ts.isClassExpression(n) ||
-  ts.isClassDeclaration(n);
-const propertyNameText = (n: ts.PropertyName | undefined) =>
+  isClassOrFn(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n);
+const propName = (n: ts.PropertyName | undefined) =>
   n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
+const hasMod = (n: ts.HasModifiers, k: ts.SyntaxKind) =>
+  Boolean(ts.getModifiers(n)?.some((m) => m.kind === k));
 const isJsxTag = (
   n: ts.Node,
   tag?: string,
@@ -77,19 +71,15 @@ function visitAst(root: ts.Node, onNode: (node: ts.Node) => boolean | undefined)
   walk(root);
 }
 
-type AstCtx = {
-  file: string;
-  source: string;
-  syntax: ts.SourceFile;
-  push: (msg: string, node?: ts.Node) => void;
-};
-type AstCheck = (file: string, source: string, syntaxInput?: SyntaxInput) => string[];
-
 const astRule =
   (guard: (file: string, source: string) => boolean, run: (ctx: AstCtx) => void): AstCheck =>
   (file, source, syntaxInput) => {
     if (!guard(file, source)) return [];
-    const syntax = resolveSyntax(file, source, syntaxInput);
+    const syntax = !syntaxInput
+      ? parseTypeScriptSource(file, source)
+      : typeof syntaxInput === "function"
+        ? syntaxInput()
+        : syntaxInput;
     const found: string[] = [];
     run({
       file,
@@ -101,46 +91,44 @@ const astRule =
   };
 
 const astNodeRule = (
-  guard: (file: string, source: string) => boolean,
-  onNode: (node: ts.Node, ctx: AstCtx) => boolean | undefined,
-): AstCheck => astRule(guard, (ctx) => visitAst(ctx.syntax, (node) => onNode(node, ctx)));
+  guard: (f: string, s: string) => boolean,
+  onNode: (n: ts.Node, ctx: AstCtx) => boolean | undefined,
+): AstCheck => astRule(guard, (ctx) => visitAst(ctx.syntax, (n) => onNode(n, ctx)));
 
 function hasDescendant(
   root: ts.Node,
-  predicate: (node: ts.Node) => boolean,
-  stop?: (node: ts.Node) => boolean,
-): boolean {
+  pred: (n: ts.Node) => boolean,
+  stop?: (n: ts.Node) => boolean,
+) {
   let hit = false;
-  visitAst(root, (node) => {
-    if (hit || predicate(node)) {
+  visitAst(root, (n) => {
+    if (hit || pred(n)) {
       hit = true;
       return false;
     }
-    if (stop?.(node)) return false;
+    if (stop?.(n)) return false;
   });
   return hit;
 }
 
-function unwrapExpression(expr: ts.Expression): ts.Expression {
+function unwrap(expr: ts.Expression): ts.Expression {
   let cur = expr;
   while (
     ts.isParenthesizedExpression(cur) ||
     ts.isAsExpression(cur) ||
     ts.isSatisfiesExpression(cur) ||
     ts.isNonNullExpression(cur)
-  ) {
+  )
     cur = cur.expression;
-  }
   return cur;
 }
 
-function collectImportedAliases(
+function collectImports(
   syntax: ts.SourceFile,
-  moduleMatcher: string | RegExp,
-  nameFilter?: (original: string) => boolean,
+  mod: string | RegExp,
+  filter?: (orig: string) => boolean,
 ) {
-  const named = new Set<string>();
-  const namespaces = new Set<string>();
+  const [named, namespaces] = [new Set<string>(), new Set<string>()];
   for (const s of syntax.statements) {
     if (
       !ts.isImportDeclaration(s) ||
@@ -149,25 +137,30 @@ function collectImportedAliases(
     )
       continue;
     const spec = s.moduleSpecifier.text;
-    const ok =
-      typeof moduleMatcher === "string" ? spec === moduleMatcher : moduleMatcher.test(spec);
-    const b = ok ? s.importClause?.namedBindings : undefined;
+    const b = (typeof mod === "string" ? spec === mod : mod.test(spec))
+      ? s.importClause?.namedBindings
+      : undefined;
     if (!b) continue;
     if (ts.isNamespaceImport(b)) namespaces.add(b.name.text);
-    else if (ts.isNamedImports(b)) {
-      for (const el of b.elements) {
-        if (!el.isTypeOnly && (!nameFilter || nameFilter((el.propertyName ?? el.name).text)))
+    else if (ts.isNamedImports(b))
+      for (const el of b.elements)
+        if (!el.isTypeOnly && (!filter || filter((el.propertyName ?? el.name).text)))
           named.add(el.name.text);
-      }
-    }
   }
   return { named, namespaces };
 }
 
-type CleanRegexRule = readonly [pattern: RegExp, message: string];
+function* topLevelDecls(syntax: ts.SourceFile, exportedOnly = false) {
+  for (const s of syntax.statements) {
+    if (!ts.isVariableStatement(s) || (exportedOnly && !hasMod(s, ts.SyntaxKind.ExportKeyword)))
+      continue;
+    for (const d of s.declarationList.declarations)
+      if (ts.isIdentifier(d.name)) yield d as ts.VariableDeclaration & { name: ts.Identifier };
+  }
+}
 
 const regexRule =
-  (rules: readonly CleanRegexRule[], skip?: (file: string) => boolean) =>
+  (rules: readonly (readonly [RegExp, string])[], skip?: (file: string) => boolean) =>
   (file: string, source: string): string[] => {
     if (skip?.(file)) return [];
     const clean = stripComments(source);
@@ -197,40 +190,26 @@ export const hasRawSelectElement = (s: string) => /<select\b/.test(stripComments
 export const hasRawTextareaElement = (s: string) => /<textarea\b/.test(stripComments(s));
 export const hasControlledInputOnInput = (s: string) =>
   [...stripComments(s).matchAll(/<(?:Input|Textarea)\b[\s\S]*?\/>/g)].some(
-    ([tag = ""]) => /\bonInput\s*=/.test(tag) && !/\bonValueChange\s*=/.test(tag),
+    ([t = ""]) => /\bonInput\s*=/.test(t) && !/\bonValueChange\s*=/.test(t),
   );
 
-const FRESH_AUTH_SERVER_FUNCTIONS = new Set(
+const FRESH_AUTH_FNS = new Set(
   "saveModelConnection addSSHKey removeSSHKey saveIdentityConfiguration saveProjectMember createAccount createReleaseAccess rotateReleaseAccess".split(
     " ",
   ),
 );
 
-function* topLevelDecls(syntax: ts.SourceFile, exportedOnly = false) {
-  for (const stmt of syntax.statements) {
-    if (
-      !ts.isVariableStatement(stmt) ||
-      (exportedOnly && !ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword))
-    )
-      continue;
-    for (const d of stmt.declarationList.declarations)
-      if (ts.isIdentifier(d.name)) yield d as ts.VariableDeclaration & { name: ts.Identifier };
-  }
-}
-
 export const findFreshWriteAuthViolations = astRule(
-  (_, source) => [...FRESH_AUTH_SERVER_FUNCTIONS].some((name) => source.includes(name)),
+  (_, s) => [...FRESH_AUTH_FNS].some((n) => s.includes(n)),
   ({ file, syntax, push }) => {
-    for (const decl of topLevelDecls(syntax)) {
+    for (const d of topLevelDecls(syntax))
       if (
-        FRESH_AUTH_SERVER_FUNCTIONS.has(decl.name.text) &&
-        !/\bfreshWriteMiddleware\b/.test(decl.initializer?.getText(syntax) ?? "")
-      ) {
+        FRESH_AUTH_FNS.has(d.name.text) &&
+        !/\bfreshWriteMiddleware\b/.test(d.initializer?.getText(syntax) ?? "")
+      )
         push(
-          `sensitive server function ${decl.name.text} must use freshWriteMiddleware instead of writeMiddleware: ${file}`,
+          `sensitive server function ${d.name.text} must use freshWriteMiddleware instead of writeMiddleware: ${file}`,
         );
-      }
-    }
   },
 );
 
@@ -239,9 +218,7 @@ export function findBrowserGatewayRootExecViolations(file: string, source: strin
   const found: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (!/^func\s/.test(lines[i] ?? "")) continue;
-    let depth = 0;
-    let started = false;
-    let end = i;
+    let [depth, started, end] = [0, false, i];
     for (let j = i; j < lines.length; j++) {
       for (const ch of (lines[j] ?? "").replace(/"(?:\\.|[^"\\])*"|`[^`]*`|\/\/.*$/g, "")) {
         if (ch === "{") [depth, started] = [depth + 1, true];
@@ -252,10 +229,10 @@ export function findBrowserGatewayRootExecViolations(file: string, source: strin
         break;
       }
     }
-    const fnBody = lines.slice(i, end + 1).join("\n");
-    const execs = fnBody.match(/\bexec\.Command(?:Context)?\s*\(/g)?.length ?? 0;
+    const body = lines.slice(i, end + 1).join("\n");
+    const execs = body.match(/\bexec\.Command(?:Context)?\s*\(/g)?.length ?? 0;
     const drops =
-      fnBody.match(/\b(?:prepareNativeBrowserProcess|prepareDesktopProcess)\s*\(/g)?.length ?? 0;
+      body.match(/\b(?:prepareNativeBrowserProcess|prepareDesktopProcess)\s*\(/g)?.length ?? 0;
     if (execs > 0 && drops < execs)
       found.push(
         `browser gateway exec.Command without privilege drop (${drops}/${execs} prepared via prepareNativeBrowserProcess/prepareDesktopProcess): ${file}:${i + 1}`,
@@ -277,152 +254,136 @@ export function findGoPrivilegeHardeningViolations(file: string, source: string)
     found.push(
       `unix.Prctl(PR_SET_NO_NEW_PRIVS) only applies to one OS thread (use syscall.AllThreadsSyscall6): ${file}`,
     );
-  for (const m of clean.matchAll(/&syscall\.Credential\s*\{([^}]*)\}/g)) {
+  for (const m of clean.matchAll(/&syscall\.Credential\s*\{([^}]*)\}/g))
     if (!/\bGroups\s*:/.test(m[1] ?? ""))
       found.push(
         `syscall.Credential must explicitly set Groups (e.g. Groups: []uint32{}) to drop root supplementary groups: ${file}`,
       );
-  }
   return found;
 }
 
-const SOLID_ACCESSOR_CONSUMERS = new Set(["createEffect", "createChangeEffect", "createMemo"]);
+const ACCESSOR_CONSUMERS = new Set(["createEffect", "createChangeEffect", "createMemo"]);
 
-function collectBindingIdentifiers(name: ts.BindingName, out = new Set<string>()): Set<string> {
+function collectBindings(name: ts.BindingName, out = new Set<string>()): Set<string> {
   if (ts.isIdentifier(name)) out.add(name.text);
-  else {
-    for (const el of name.elements) {
-      if (ts.isBindingElement(el)) collectBindingIdentifiers(el.name, out);
-    }
-  }
+  else for (const el of name.elements) if (ts.isBindingElement(el)) collectBindings(el.name, out);
   return out;
 }
 
-function isAccessorTypeNode(typeNode: ts.TypeNode | undefined, syntax: ts.SourceFile): boolean {
-  if (!typeNode) return false;
-  if (ts.isFunctionTypeNode(typeNode)) return typeNode.parameters.length === 0;
-  if (ts.isParenthesizedTypeNode(typeNode)) return isAccessorTypeNode(typeNode.type, syntax);
-  if (ts.isUnionTypeNode(typeNode))
-    return typeNode.types.some((m) => isAccessorTypeNode(m, syntax));
-  return /\b(?:Source)?Accessor\s*</.test(typeNode.getText(syntax));
+function isAccessorType(t: ts.TypeNode | undefined, s: ts.SourceFile): boolean {
+  if (!t) return false;
+  if (ts.isFunctionTypeNode(t)) return t.parameters.length === 0;
+  if (ts.isParenthesizedTypeNode(t)) return isAccessorType(t.type, s);
+  if (ts.isUnionTypeNode(t)) return t.types.some((m) => isAccessorType(m, s));
+  return /\b(?:Source)?Accessor\s*</.test(t.getText(s));
 }
 
-function componentPropAcceptsAccessor(
-  syntax: ts.SourceFile,
-  componentName: string,
-  propName: string,
-): boolean {
-  const check = (params: ts.NodeArray<ts.ParameterDeclaration>) =>
+function propAcceptsAccessor(syntax: ts.SourceFile, comp: string, prop: string): boolean {
+  const has = (params: ts.NodeArray<ts.ParameterDeclaration>) =>
     Boolean(
       params[0]?.type &&
         ts.isTypeLiteralNode(params[0].type) &&
         params[0].type.members.some(
           (m) =>
             ts.isPropertySignature(m) &&
-            propertyNameText(m.name) === propName &&
-            isAccessorTypeNode(m.type, syntax),
+            propName(m.name) === prop &&
+            isAccessorType(m.type, syntax),
         ),
     );
-  for (const stmt of syntax.statements) {
-    if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === componentName)
-      return check(stmt.parameters);
-  }
-  for (const decl of topLevelDecls(syntax)) {
-    if (decl.name.text === componentName && decl.initializer) {
-      const init = unwrapExpression(decl.initializer);
-      if (isFunctionLike(init)) return check(init.parameters);
+  for (const s of syntax.statements)
+    if (ts.isFunctionDeclaration(s) && s.name?.text === comp) return has(s.parameters);
+  for (const d of topLevelDecls(syntax))
+    if (d.name.text === comp && d.initializer) {
+      const init = unwrap(d.initializer);
+      if (isFn(init)) return has(init.parameters);
     }
-  }
   return false;
 }
 
-const isNonReferenceIdentifier = (node: ts.Identifier): boolean => {
-  const p = node.parent;
-  return Boolean(
+const isNonRefId = (n: ts.Identifier) => {
+  const p = n.parent;
+  const namedParent =
     p &&
-      (((ts.isPropertyAccessExpression(p) ||
-        ts.isPropertyAssignment(p) ||
-        ts.isJsxAttribute(p) ||
-        ts.isMethodDeclaration(p) ||
-        ts.isParameter(p) ||
-        ts.isVariableDeclaration(p)) &&
-        p.name === node) ||
-        (ts.isBindingElement(p) && p.propertyName === node) ||
-        (ts.isLabeledStatement(p) && p.label === node)),
+    (ts.isPropertyAccessExpression(p) ||
+      ts.isPropertyAssignment(p) ||
+      ts.isJsxAttribute(p) ||
+      ts.isMethodDeclaration(p) ||
+      ts.isParameter(p) ||
+      ts.isVariableDeclaration(p));
+  return Boolean(
+    (namedParent && p.name === n) ||
+      (p && ts.isBindingElement(p) && p.propertyName === n) ||
+      (p && ts.isLabeledStatement(p) && p.label === n),
   );
 };
 
+function isAllowedErroredUse(node: ts.Identifier, syntax: ts.SourceFile): boolean {
+  let t: ts.Node = node;
+  while (t.parent && ts.isParenthesizedExpression(t.parent)) t = t.parent;
+  const p = t.parent;
+  if (p && ts.isCallExpression(p)) {
+    if (p.expression === t) return true;
+    if (
+      p.arguments[0] === t &&
+      ts.isIdentifier(p.expression) &&
+      ACCESSOR_CONSUMERS.has(p.expression.text)
+    )
+      return true;
+  }
+  return Boolean(
+    p &&
+      ts.isJsxExpression(p) &&
+      p.expression === t &&
+      ts.isJsxAttribute(p.parent) &&
+      ts.isIdentifier(p.parent.name) &&
+      p.parent.parent?.parent &&
+      isJsxTag(p.parent.parent.parent) &&
+      propAcceptsAccessor(syntax, p.parent.parent.parent.tagName.text, p.parent.name.text),
+  );
+}
+
 export const findSolidErroredAccessorViolations = astRule(
-  (file, source) => file.endsWith(".tsx") && source.includes("<Errored"),
+  (f, s) => f.endsWith(".tsx") && s.includes("<Errored"),
   ({ syntax, push }) => {
     const inspect = (node: ts.Node, errParam: string) => {
       if (ts.isTypeNode(node)) return;
-      if (isFunctionBoundary(node) && collectParamNames(node.parameters).has(errParam)) return;
+      if (isFnBoundary(node) && node.parameters.some((p) => collectBindings(p.name).has(errParam)))
+        return;
       if (
         ts.isCatchClause(node) &&
         node.variableDeclaration &&
-        collectBindingIdentifiers(node.variableDeclaration.name).has(errParam)
+        collectBindings(node.variableDeclaration.name).has(errParam)
       )
         return;
       if (ts.isBlock(node)) {
         for (const stmt of node.statements) {
           if (
             ts.isVariableStatement(stmt) &&
-            stmt.declarationList.declarations.some((d) =>
-              collectBindingIdentifiers(d.name).has(errParam),
-            )
+            stmt.declarationList.declarations.some((d) => collectBindings(d.name).has(errParam))
           ) {
-            for (const d of stmt.declarationList.declarations) {
+            for (const d of stmt.declarationList.declarations)
               if (d.initializer) inspect(d.initializer, errParam);
-            }
             return;
           }
           inspect(stmt, errParam);
         }
         return;
       }
-      if (isId(node, errParam) && !isNonReferenceIdentifier(node)) {
-        let t: ts.Node = node;
-        while (t.parent && ts.isParenthesizedExpression(t.parent)) t = t.parent;
-        const p = t.parent;
-        const ok =
-          (p && ts.isCallExpression(p) && p.expression === t) ||
-          (p &&
-            ts.isCallExpression(p) &&
-            p.arguments[0] === t &&
-            ts.isIdentifier(p.expression) &&
-            SOLID_ACCESSOR_CONSUMERS.has(p.expression.text)) ||
-          (p &&
-            ts.isJsxExpression(p) &&
-            p.expression === t &&
-            ts.isJsxAttribute(p.parent) &&
-            ts.isIdentifier(p.parent.name) &&
-            p.parent.parent?.parent &&
-            isJsxTag(p.parent.parent.parent) &&
-            componentPropAcceptsAccessor(
-              syntax,
-              p.parent.parent.parent.tagName.text,
-              p.parent.name.text,
-            ));
-        if (!ok) {
+      if (isId(node, errParam) && !isNonRefId(node)) {
+        if (!isAllowedErroredUse(node, syntax))
           push(
             `Solid 2 <Errored> fallback receives an ErrorAccessor; call ${errParam}() instead of using ${errParam} without calling it`,
             node,
           );
-        }
         return;
       }
       ts.forEachChild(node, (c) => inspect(c, errParam));
     };
-
-    visitAst(syntax, (node) => {
-      if (!ts.isJsxOpeningElement(node) || !isId(node.tagName, "Errored")) return;
-      for (const attr of node.attributes.properties) {
-        const expr =
-          ts.isJsxAttribute(attr) && isId(attr.name, "fallback") ? jsxAttrExpr(attr) : undefined;
-        if (expr && isFunctionLike(expr) && isId(expr.parameters[0]?.name)) {
-          inspect(expr.body, expr.parameters[0].name.text);
-        }
+    visitAst(syntax, (n) => {
+      if (!ts.isJsxOpeningElement(n) || !isId(n.tagName, "Errored")) return;
+      for (const a of n.attributes.properties) {
+        const e = ts.isJsxAttribute(a) && isId(a.name, "fallback") ? jsxAttrExpr(a) : undefined;
+        if (e && isFn(e) && isId(e.parameters[0]?.name)) inspect(e.body, e.parameters[0].name.text);
       }
     });
   },
@@ -456,7 +417,7 @@ export const findAdvisoryLock32BitViolations = regexRule(
       "32-bit hashtext() advisory lock forbidden (use 64-bit hashtextextended(key, 0))",
     ],
   ],
-  (file) => file === "packages/db/src/client.ts",
+  (f) => f === "packages/db/src/client.ts",
 );
 
 export const findLifecycleTimerSprawlViolations = (file: string, source: string): string[] => {
@@ -487,24 +448,63 @@ export function findSuppressionViolations(file: string, source: string): string[
   return found;
 }
 
-const BLOB_STORE_FUNCTIONS = new Set(["storeTextBlob", "storeJsonBlob"]);
+const STAGE2_RE = /(?:\/\/|\/\*|^\s*\*)\s*[^\n]*\b(?:stage[\s-]?2|stage2-remove)\b/i;
+const COMPAT_RE =
+  /(?:\/\/|\/\*|^\s*\*)\s*[^\n]*(?:\bno-?op\s+compatibility\b|\bcompatibility\s+(?:shim|no-?ops?|export)\b)/i;
+const EXPORTED_NOOP_RE =
+  /^\s*export\s+(?:(?:async\s+)?function\s+(\w+)\s*\([^)]*\)(?:\s*:\s*[^{]+)?\s*\{\s*\}|const\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)(?:\s*:\s*[^=]+)?\s*=>\s*\{\s*\})/gm;
+
+export function findStage2CompatibilityShimViolations(file: string, source: string): string[] {
+  const found: string[] = [];
+  source.split("\n").forEach((line, i) => {
+    if (STAGE2_RE.test(line))
+      found.push(
+        `Stage-2 deferral comment forbidden (complete cleanup inline instead of deferring): ${file}:${i + 1}`,
+      );
+    else if (COMPAT_RE.test(line))
+      found.push(
+        `compatibility shim comment forbidden (remove dead callers instead of keeping shims): ${file}:${i + 1}`,
+      );
+  });
+  for (const m of stripComments(source).matchAll(EXPORTED_NOOP_RE))
+    found.push(
+      `exported no-op compatibility shim ${m[1] ?? m[2] ?? "anonymous"}() forbidden (delete dead export and update callers): ${file}`,
+    );
+  return found;
+}
+
+export const findDeadGovernanceArtifactViolations = regexRule(
+  [
+    "codingModelRequestEpoch",
+    "cleanupIntendedAt",
+    "browser_session_cleanup_intended_idx",
+    "learning_proposal_decision_id_idx",
+  ].map(
+    (name) =>
+      [
+        new RegExp(`\\b${name}\\b`),
+        `deleted fake-governance/dead artifact "${name}" is forbidden`,
+      ] as const,
+  ),
+);
+
+const BLOB_STORE_FNS = new Set(["storeTextBlob", "storeJsonBlob"]);
 
 export const findBlobStoreInTransactionViolations = astRule(
-  (_, source) => /store(?:Text|Json)Blob/.test(source) && /\.begin\s*\(/.test(source),
+  (_, s) => /store(?:Text|Json)Blob/.test(s) && /\.begin\s*\(/.test(s),
   ({ syntax, push }) => {
-    const visit = (node: ts.Node, inTx: boolean) => {
-      if (isPropCall(node, "begin")) {
-        visit(node.expression, inTx);
-        for (const arg of node.arguments) visit(arg, inTx || isFunctionLike(arg));
+    const visit = (n: ts.Node, inTx: boolean) => {
+      if (isPropCall(n, "begin")) {
+        visit(n.expression, inTx);
+        for (const a of n.arguments) visit(a, inTx || isFn(a));
         return;
       }
-      if (inTx && ts.isCallExpression(node) && BLOB_STORE_FUNCTIONS.has(calleeName(node))) {
+      if (inTx && ts.isCallExpression(n) && BLOB_STORE_FNS.has(calleeName(n)))
         push(
-          `${calleeName(node)}() called inside a database .begin() transaction (upload blobs before opening the transaction to avoid holding PG connections/locks during S3 I/O)`,
-          node,
+          `${calleeName(n)}() called inside a database .begin() transaction (upload blobs before opening the transaction to avoid holding PG connections/locks during S3 I/O)`,
+          n,
         );
-      }
-      ts.forEachChild(node, (child) => visit(child, inTx));
+      ts.forEachChild(n, (c) => visit(c, inTx));
     };
     visit(syntax, false);
   },
@@ -517,7 +517,7 @@ export const findDuplicateBoundedCommandViolations = regexRule(
       "duplicate JSON command byte-size guard forbidden (use parseBoundedCommand from shared/command-error)",
     ],
   ],
-  (file) => file === "apps/kabiro/src/shared/command-error.ts",
+  (f) => f === "apps/kabiro/src/shared/command-error.ts",
 );
 
 export function findUnpinnedDockerfileFromViolations(file: string, source: string): string[] {
@@ -528,192 +528,195 @@ export function findUnpinnedDockerfileFromViolations(file: string, source: strin
     if (!/^FROM\s+/i.test(raw)) return;
     const tokens = raw.split(/\s+/).slice(1);
     const idx = tokens.findIndex((t) => !t.startsWith("--"));
-    const image = idx >= 0 ? tokens[idx] : undefined;
-    if (!image) return;
-    const asIndex = tokens.findIndex((t, pos) => pos > idx && t.toUpperCase() === "AS");
-    if (
-      !stages.has(image.toLowerCase()) &&
-      !image.includes("$") &&
-      !/@sha256:[a-f0-9]{64}$/.test(image)
-    )
+    const img = idx >= 0 ? tokens[idx] : undefined;
+    if (!img) return;
+    const asIdx = tokens.findIndex((t, pos) => pos > idx && t.toUpperCase() === "AS");
+    if (!stages.has(img.toLowerCase()) && !img.includes("$") && !/@sha256:[a-f0-9]{64}$/.test(img))
       found.push(
-        `Dockerfile FROM image must pin an exact @sha256:<64-hex> digest: ${file}:${i + 1} (${image})`,
+        `Dockerfile FROM image must pin an exact @sha256:<64-hex> digest: ${file}:${i + 1} (${img})`,
       );
-    const stageAlias = asIndex >= 0 ? tokens[asIndex + 1] : undefined;
-    if (stageAlias) stages.add(stageAlias.toLowerCase());
+    const alias = asIdx >= 0 ? tokens[asIdx + 1] : undefined;
+    if (alias) stages.add(alias.toLowerCase());
   });
   return found;
 }
 
-function collectDirectReturnExpressions(fn: ts.ArrowFunction | ts.FunctionExpression) {
+function directReturns(fn: ts.ArrowFunction | ts.FunctionExpression) {
   if (!ts.isBlock(fn.body)) {
-    const expr = unwrapExpression(fn.body);
-    return { expressions: [expr], singleExpression: expr };
+    const e = unwrap(fn.body);
+    return { expressions: [e], single: e };
   }
   const expressions: ts.Expression[] = [];
-  for (const stmt of fn.body.statements) {
-    visitAst(stmt, (node) => {
-      if (isScopeBoundary(node)) return false;
-      if (ts.isReturnStatement(node) && node.expression) {
-        expressions.push(unwrapExpression(node.expression));
+  for (const s of fn.body.statements)
+    visitAst(s, (n) => {
+      if (isScopeBoundary(n)) return false;
+      if (ts.isReturnStatement(n) && n.expression) {
+        expressions.push(unwrap(n.expression));
         return false;
       }
     });
-  }
   const first = fn.body.statements[0];
-  const singleExpression =
-    fn.body.statements.length === 1 &&
-    expressions.length === 1 &&
-    first &&
-    ts.isReturnStatement(first)
-      ? expressions[0]
-      : undefined;
-  return { expressions, singleExpression };
+  return {
+    expressions,
+    single:
+      fn.body.statements.length === 1 &&
+      expressions.length === 1 &&
+      first &&
+      ts.isReturnStatement(first)
+        ? expressions[0]
+        : undefined,
+  };
 }
 
-function isPropsPropertyChain(expr: ts.Expression): boolean {
+function isPropsChain(expr: ts.Expression): boolean {
   if (!ts.isPropertyAccessExpression(expr)) return false;
   let cur: ts.Expression = expr;
-  while (ts.isPropertyAccessExpression(cur)) cur = unwrapExpression(cur.expression);
+  while (ts.isPropertyAccessExpression(cur)) cur = unwrap(cur.expression);
   return isId(cur, "props");
 }
 
 const createEffectRule = (
   inspect: (
-    node: ts.CallExpression,
+    n: ts.CallExpression,
     compute: ts.ArrowFunction | ts.FunctionExpression,
     effect: ts.Expression | undefined,
     ctx: AstCtx,
   ) => void,
 ) =>
   astNodeRule(
-    (_, source) => source.includes("createEffect"),
-    (node, ctx) => {
-      if (
-        !ts.isCallExpression(node) ||
-        !isId(node.expression, "createEffect") ||
-        node.arguments.length < 2
-      )
-        return;
-      const [compute, effect] = node.arguments;
-      if (compute && isFunctionLike(compute)) inspect(node, compute, effect, ctx);
+    (_, s) => s.includes("createEffect"),
+    (n, ctx) => {
+      if (!isCall(n, "createEffect") || n.arguments.length < 2) return;
+      const [compute, effect] = n.arguments;
+      if (compute && isFn(compute)) inspect(n, compute, effect, ctx);
     },
   );
 
 export const findUnmemoizedSolidEffectViolations = createEffectRule(
-  (node, compute, effect, { syntax, push }) => {
-    const { expressions, singleExpression } = collectDirectReturnExpressions(compute);
-    if (
-      expressions.some((e) => ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e))
-    ) {
+  (n, compute, effect, { syntax, push }) => {
+    const { expressions, single } = directReturns(compute);
+    if (expressions.some((e) => ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e)))
       push(
         "use createChangeEffect from apps/kabiro/src/app/realtime/reads or a memoized createMemo with custom equals instead of inline array/object tuple in createEffect",
-        node,
+        n,
       );
-    } else if (
-      singleExpression &&
-      isPropsPropertyChain(singleExpression) &&
-      !(effect && isFunctionLike(effect) && effect.parameters.length >= 2)
-    ) {
+    else if (
+      single &&
+      isPropsChain(single) &&
+      !(effect && isFn(effect) && effect.parameters.length >= 2)
+    )
       push(
-        `use createChangeEffect(() => ${singleExpression.getText(syntax)}, ...) from apps/kabiro/src/app/realtime/reads instead of unmemoized props.* property access in createEffect`,
-        node,
+        `use createChangeEffect(() => ${single.getText(syntax)}, ...) from apps/kabiro/src/app/realtime/reads instead of unmemoized props.* property access in createEffect`,
+        n,
       );
-    }
   },
 );
 
-const hasObjectPropertyNamed = (obj: ts.ObjectLiteralExpression, name: string) =>
-  obj.properties.some(
-    (p) =>
-      ts.isSpreadAssignment(p) ||
-      (propertyNameText("name" in p ? p.name : undefined) === name &&
-        (ts.isPropertyAssignment(p) ||
-          ts.isShorthandPropertyAssignment(p) ||
-          ts.isMethodDeclaration(p) ||
-          ts.isGetAccessorDeclaration(p))),
+const isConstOneShot = (expr: ts.Expression) => {
+  const u = unwrap(expr);
+  return (
+    isId(u, "undefined") ||
+    [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(
+      u.kind,
+    ) ||
+    ts.isNumericLiteral(u) ||
+    ts.isStringLiteralLike(u) ||
+    ts.isVoidExpression(u)
   );
+};
+
+export const findOneShotSolidEffectViolations = createEffectRule(
+  (n, compute, _, { syntax, push }) => {
+    const { single } = directReturns(compute);
+    if (
+      (ts.isBlock(compute.body) && !compute.body.statements.length) ||
+      (single && isConstOneShot(single))
+    )
+      push(
+        `one-shot createEffect(() => ${single ? single.getText(syntax) : "{}"}, ...) forbidden (use onSettled(() => { ...; return () => ... }) from solid-js)`,
+        n,
+      );
+  },
+);
 
 export const findMissingStaleCacheKeyViolations = astNodeRule(
-  (_, source) => source.includes("createLiveQuery"),
-  (node, { push }) => {
-    if (!ts.isCallExpression(node) || calleeName(node) !== "createLiveQuery" || !node.arguments[0])
-      return;
-    const opt = unwrapExpression(node.arguments[0]);
-    if (ts.isObjectLiteralExpression(opt) && !hasObjectPropertyNamed(opt, "staleCacheKey")) {
+  (_, s) => s.includes("createLiveQuery"),
+  (n, { push }) => {
+    if (!ts.isCallExpression(n) || calleeName(n) !== "createLiveQuery" || !n.arguments[0]) return;
+    const opt = unwrap(n.arguments[0]);
+    const hasKey =
+      ts.isObjectLiteralExpression(opt) &&
+      opt.properties.some(
+        (p) =>
+          ts.isSpreadAssignment(p) ||
+          (propName("name" in p ? p.name : undefined) === "staleCacheKey" &&
+            !ts.isSetAccessorDeclaration(p)),
+      );
+    if (ts.isObjectLiteralExpression(opt) && !hasKey)
       push(
         "createLiveQuery() options must specify staleCacheKey (use staleCacheKey: (scope) => ... or explicitly opt out with staleCacheKey: () => undefined)",
-        node,
+        n,
       );
-    }
   },
 );
 
-const OBJECT_KEYED_SHOW_EXACT_CALLS = new Set(
+const OBJECT_SHOW_EXACT = new Set(
   "draft entry item proposal detail view snapshot selected".split(" "),
 );
-const OBJECT_KEYED_SHOW_SUFFIX_RE = /[a-z](?:Draft|Entry|Item|Proposal|Detail|Snapshot)$/;
-const SCALAR_KEY_SUFFIX_RE =
-  /(?:ID|Id|Key|Slug|Name|Kind|Mode|Type|Status|Count|Index|Path|Url|URL)$/;
-
-function isSuspiciousKeyedShowExpression(expr: ts.Expression): boolean {
-  const u = unwrapExpression(expr);
-  if (ts.isElementAccessExpression(u)) return true;
-  if (!ts.isCallExpression(u)) return false;
-  const callee = calleeName(u);
-  return Boolean(
-    callee &&
-      !SCALAR_KEY_SUFFIX_RE.test(callee) &&
-      (OBJECT_KEYED_SHOW_EXACT_CALLS.has(callee) || OBJECT_KEYED_SHOW_SUFFIX_RE.test(callee)),
-  );
-}
+const OBJECT_SHOW_SUFFIX = /[a-z](?:Draft|Entry|Item|Proposal|Detail|Snapshot)$/;
+const SCALAR_KEY_SUFFIX = /(?:ID|Id|Key|Slug|Name|Kind|Mode|Type|Status|Count|Index|Path|Url|URL)$/;
 
 export const findObjectKeyedShowViolations = astNodeRule(
-  (file, source) => file.endsWith(".tsx") && source.includes("<Show") && source.includes("keyed"),
-  (node, { syntax, push }) => {
-    if (!isJsxTag(node, "Show")) return;
+  (f, s) => f.endsWith(".tsx") && s.includes("<Show") && s.includes("keyed"),
+  (n, { syntax, push }) => {
+    if (!isJsxTag(n, "Show")) return;
     let hasKeyed = false;
     let whenExpr: ts.Expression | undefined;
-    for (const a of node.attributes.properties) {
+    for (const a of n.attributes.properties) {
       if (!ts.isJsxAttribute(a) || !ts.isIdentifier(a.name)) continue;
       if (a.name.text === "keyed") {
         const v = jsxAttrExpr(a);
-        hasKeyed ||=
-          !a.initializer || Boolean(v && unwrapExpression(v).kind !== ts.SyntaxKind.FalseKeyword);
+        hasKeyed ||= !a.initializer || Boolean(v && unwrap(v).kind !== ts.SyntaxKind.FalseKeyword);
       } else if (a.name.text === "when") whenExpr = jsxAttrExpr(a);
     }
-    if (hasKeyed && whenExpr && isSuspiciousKeyedShowExpression(whenExpr))
+    if (!hasKeyed || !whenExpr) return;
+    const u = unwrap(whenExpr);
+    const callee = ts.isCallExpression(u) ? calleeName(u) : "";
+    if (
+      ts.isElementAccessExpression(u) ||
+      (callee &&
+        !SCALAR_KEY_SUFFIX.test(callee) &&
+        (OBJECT_SHOW_EXACT.has(callee) || OBJECT_SHOW_SUFFIX.test(callee)))
+    )
       push(
         `avoid object-keyed <Show when={${whenExpr.getText(syntax)}} keyed> (key on a scalar ID/key accessor instead so object reference updates do not remount the subtree)`,
-        node,
+        n,
       );
   },
 );
 
 export const findRawServerCallReadInEffectViolations = astRule(
-  (file, source) =>
-    file.endsWith(".tsx") &&
-    (source.includes("createEffect") || source.includes("createChangeEffect")) &&
-    (source.includes("serverCall") || source.includes("server-functions/")),
+  (f, s) =>
+    f.endsWith(".tsx") &&
+    (s.includes("createEffect") || s.includes("createChangeEffect")) &&
+    (s.includes("serverCall") || s.includes("server-functions/")),
   ({ syntax, push }) => {
-    const { named: reads, namespaces: ns } = collectImportedAliases(
+    const { named: reads, namespaces: ns } = collectImports(
       syntax,
       /(?:^|\/)server-functions\/[^/]+$/,
       (name) => /^(?:get|list)[A-Z]/.test(name),
     );
     const readRef = (expr: ts.Expression): string | null => {
-      const u = unwrapExpression(expr);
+      const u = unwrap(expr);
       if (ts.isIdentifier(u) && reads.has(u.text)) return u.text;
-      if (
-        isProp(u) &&
+      return isProp(u) &&
         isId(u.expression) &&
         ns.has(u.expression.text) &&
         /^(?:get|list)[A-Z]/.test(u.name.text)
-      )
-        return `${u.expression.text}.${u.name.text}`;
-      return null;
+        ? `${u.expression.text}.${u.name.text}`
+        : null;
     };
-    if (reads.size || ns.size) {
+    if (reads.size || ns.size)
       visitAst(syntax, (n) => {
         if (
           ts.isVariableDeclaration(n) &&
@@ -724,169 +727,126 @@ export const findRawServerCallReadInEffectViolations = astRule(
         )
           reads.add(n.name.text);
       });
-    }
-    const visit = (node: ts.Node, inEffect: boolean) => {
-      if (ts.isCallExpression(node)) {
-        const effectEnter =
-          isId(node.expression, "createEffect") || isId(node.expression, "createChangeEffect");
-        if (effectEnter || isId(node.expression, "createLiveQuery")) {
-          visit(node.expression, inEffect);
-          for (const arg of node.arguments) visit(arg, effectEnter);
+    const visit = (n: ts.Node, inEffect: boolean) => {
+      if (ts.isCallExpression(n)) {
+        const enter =
+          isId(n.expression, "createEffect") || isId(n.expression, "createChangeEffect");
+        if (enter || isId(n.expression, "createLiveQuery")) {
+          visit(n.expression, inEffect);
+          for (const a of n.arguments) visit(a, enter);
           return;
         }
         if (inEffect) {
           const inner =
-            isId(node.expression, "serverCall") && node.arguments[0]
-              ? unwrapExpression(node.arguments[0])
-              : undefined;
+            isId(n.expression, "serverCall") && n.arguments[0] ? unwrap(n.arguments[0]) : undefined;
           const callee = inner && ts.isCallExpression(inner) ? calleeName(inner) : "";
           if (/^(?:get|list)[A-Z]/.test(callee)) {
             push(
               `raw serverCall(${callee}(...)) read inside createEffect() forbidden (use createLiveQuery with staleCacheKey from apps/kabiro/src/app/realtime/reads instead)`,
-              node,
+              n,
             );
             return;
           }
-          const directRead = readRef(node.expression);
-          if (directRead) {
+          const direct = readRef(n.expression);
+          if (direct) {
             push(
-              `direct server-function read ${directRead}(...) inside createEffect() forbidden (use createLiveQuery with staleCacheKey or a route loader/async createMemo instead)`,
-              node,
+              `direct server-function read ${direct}(...) inside createEffect() forbidden (use createLiveQuery with staleCacheKey or a route loader/async createMemo instead)`,
+              n,
             );
             return;
           }
         }
       }
-      ts.forEachChild(node, (child) => visit(child, inEffect));
+      ts.forEachChild(n, (c) => visit(c, inEffect));
     };
     visit(syntax, false);
   },
 );
 
-const isConstantOneShotExpression = (expr: ts.Expression): boolean => {
-  const u = unwrapExpression(expr);
-  return (
-    isId(u, "undefined") ||
-    u.kind === ts.SyntaxKind.NullKeyword ||
-    u.kind === ts.SyntaxKind.TrueKeyword ||
-    u.kind === ts.SyntaxKind.FalseKeyword ||
-    ts.isNumericLiteral(u) ||
-    ts.isStringLiteralLike(u) ||
-    ts.isVoidExpression(u)
-  );
-};
-
-export const findOneShotSolidEffectViolations = createEffectRule(
-  (node, compute, _effect, { syntax, push }) => {
-    const isEmptyBlock = ts.isBlock(compute.body) && compute.body.statements.length === 0;
-    const { singleExpression } = collectDirectReturnExpressions(compute);
-    if (isEmptyBlock || (singleExpression && isConstantOneShotExpression(singleExpression))) {
-      push(
-        `one-shot createEffect(() => ${singleExpression ? singleExpression.getText(syntax) : "{}"}, ...) forbidden (use onSettled(() => { ...; return () => ... }) from solid-js)`,
-        node,
-      );
-    }
-  },
-);
-
-const SOLID_1X_JSX_NAMESPACES = new Set(["use", "on", "attr", "bool"]);
+const SOLID_1X_NS = new Set(["use", "on", "attr", "bool"]);
 
 export const findSolidLegacyApiViolations = astNodeRule(
-  (file, source) => file.endsWith(".tsx") && (source.includes("classList") || source.includes(":")),
-  (node, { push }) => {
-    if (!isJsxTag(node) || !/^[a-z]/.test(node.tagName.text)) return;
-    for (const a of node.attributes.properties) {
+  (f, s) => f.endsWith(".tsx") && (s.includes("classList") || s.includes(":")),
+  (n, { push }) => {
+    if (!isJsxTag(n) || !/^[a-z]/.test(n.tagName.text)) return;
+    for (const a of n.attributes.properties) {
       if (!ts.isJsxAttribute(a)) continue;
       if (isId(a.name, "classList"))
         push(
-          `Solid 1.x JSX attribute classList= on <${node.tagName.text}> forbidden (use class= instead)`,
+          `Solid 1.x JSX attribute classList= on <${n.tagName.text}> forbidden (use class= instead)`,
           a,
         );
-      else if (ts.isJsxNamespacedName(a.name) && SOLID_1X_JSX_NAMESPACES.has(a.name.namespace.text))
+      else if (ts.isJsxNamespacedName(a.name) && SOLID_1X_NS.has(a.name.namespace.text))
         push(
-          `Solid 1.x JSX directive ${a.name.namespace.text}:${a.name.name.text} on <${node.tagName.text}> forbidden in Solid 2.0`,
+          `Solid 1.x JSX directive ${a.name.namespace.text}:${a.name.name.text} on <${n.tagName.text}> forbidden in Solid 2.0`,
           a,
         );
     }
   },
 );
 
-const ROUTE_COMPONENT_PROPS = new Set(
+const ROUTE_PROPS = new Set(
   "component errorComponent pendingComponent notFoundComponent shellComponent".split(" "),
 );
-
-const isFnOrClass = (n: ts.Node) =>
-  isFunctionBoundary(n) || ts.isClassExpression(n) || ts.isClassDeclaration(n);
-
-const exprContainsJsx = (root: ts.Node): boolean =>
+const exprHasJsx = (root: ts.Node) =>
   hasDescendant(
     root,
     (n) => ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n),
-    isFnOrClass,
+    isClassOrFn,
   );
-
-const hasDirectJsxReturn = (
-  fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression,
-): boolean =>
+const hasDirectJsx = (fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression) =>
   !fn.body
     ? false
     : !ts.isBlock(fn.body)
-      ? exprContainsJsx(fn.body)
+      ? exprHasJsx(fn.body)
       : fn.body.statements.some((s) =>
           hasDescendant(
             s,
-            (n) =>
-              ts.isReturnStatement(n) && Boolean(n.expression && exprContainsJsx(n.expression)),
-            isFnOrClass,
+            (n) => ts.isReturnStatement(n) && Boolean(n.expression && exprHasJsx(n.expression)),
+            isClassOrFn,
           ),
         );
 
 export const findSolidPropsDestructuringViolations = astNodeRule(
-  (file, source) => file.endsWith(".tsx") && source.includes("{"),
-  (node, { push }) => {
+  (f, s) => f.endsWith(".tsx") && s.includes("{"),
+  (n, { push }) => {
     const check = (
       fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression,
       label: string,
     ) => {
       const p0 = fn.parameters[0];
-      if (p0 && ts.isObjectBindingPattern(p0.name) && hasDirectJsxReturn(fn)) {
+      if (p0 && ts.isObjectBindingPattern(p0.name) && hasDirectJsx(fn))
         push(
           `props destructuring in Solid JSX component ${label} forbidden (accept props and read props.* to preserve Solid 2.0 reactivity)`,
           p0,
         );
-      }
     };
-    if (ts.isFunctionDeclaration(node)) {
-      const isDefault = ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
-      if ((node.name && /^[A-Z]/.test(node.name.text)) || isDefault)
-        check(node, node.name?.text ?? "default");
+    if (ts.isFunctionDeclaration(n)) {
+      if ((n.name && /^[A-Z]/.test(n.name.text)) || hasMod(n, ts.SyntaxKind.DefaultKeyword))
+        check(n, n.name?.text ?? "default");
     } else if (
-      ((ts.isVariableDeclaration(node) && isId(node.name) && /^[A-Z]/.test(node.name.text)) ||
-        (ts.isPropertyAssignment(node) &&
-          isId(node.name) &&
-          ROUTE_COMPONENT_PROPS.has(node.name.text))) &&
-      node.initializer
+      ((ts.isVariableDeclaration(n) && isId(n.name) && /^[A-Z]/.test(n.name.text)) ||
+        (ts.isPropertyAssignment(n) && isId(n.name) && ROUTE_PROPS.has(n.name.text))) &&
+      n.initializer
     ) {
-      const init = unwrapExpression(node.initializer);
-      if (isFunctionLike(init)) check(init, node.name.text);
+      const init = unwrap(n.initializer);
+      if (isFn(init)) check(init, n.name.text);
     }
   },
 );
 
 export const findServerFunctionValidatorViolations = astRule(
-  (_, source) => source.includes("createServerFn"),
+  (_, s) => s.includes("createServerFn"),
   ({ syntax, push }) => {
-    const factories = new Set<string>([
+    const factories = new Set([
       "createServerFn",
-      ...collectImportedAliases(syntax, "@tanstack/solid-start", (n) => n === "createServerFn")
-        .named,
+      ...collectImports(syntax, "@tanstack/solid-start", (n) => n === "createServerFn").named,
     ]);
-    for (const decl of topLevelDecls(syntax, true)) {
-      if (!decl.initializer) continue;
-      let cur: ts.Expression = unwrapExpression(decl.initializer);
-      let isServerFn = false;
-      let hasValidator = false;
-      const validatorArgs: ts.Expression[] = [];
+    for (const d of topLevelDecls(syntax, true)) {
+      if (!d.initializer) continue;
+      let cur = unwrap(d.initializer);
+      let [isServerFn, hasVal] = [false, false];
+      const vArgs: ts.Expression[] = [];
       while (ts.isCallExpression(cur)) {
         if (isId(cur.expression) && factories.has(cur.expression.text)) {
           isServerFn = true;
@@ -897,98 +857,79 @@ export const findServerFunctionValidatorViolations = astRule(
           cur.expression.name.text === "validator" ||
           cur.expression.name.text === "inputValidator"
         ) {
-          hasValidator = true;
-          if (cur.arguments[0]) validatorArgs.push(unwrapExpression(cur.arguments[0]));
+          hasVal = true;
+          if (cur.arguments[0]) vArgs.push(unwrap(cur.arguments[0]));
         }
-        cur = unwrapExpression(cur.expression.expression);
+        cur = unwrap(cur.expression.expression);
       }
       if (!isServerFn) continue;
-      if (!hasValidator) {
+      if (!hasVal) {
         push(
-          `exported server function ${decl.name.text} must declare .validator(...) to validate boundary input`,
-          decl,
+          `exported server function ${d.name.text} must declare .validator(...) to validate boundary input`,
+          d,
         );
         continue;
       }
-      for (const vArg of validatorArgs) {
-        if (
-          isFunctionLike(vArg) &&
-          vArg.parameters.length === 1 &&
-          isId(vArg.parameters[0]?.name)
-        ) {
-          const p = vArg.parameters[0].name.text;
-          if (isId(collectDirectReturnExpressions(vArg).singleExpression, p)) {
+      for (const a of vArgs) {
+        if (isFn(a) && a.parameters.length === 1 && isId(a.parameters[0]?.name)) {
+          const p = a.parameters[0].name.text;
+          if (isId(directReturns(a).single, p))
             push(
-              `exported server function ${decl.name.text} must not use a pass-through identity .validator((${p}) => ${p}) (validate input with Zod)`,
-              decl,
+              `exported server function ${d.name.text} must not use a pass-through identity .validator((${p}) => ${p}) (validate input with Zod)`,
+              d,
             );
-          }
         }
       }
     }
   },
 );
 
-const exprContainsServerEndpoint = (root: ts.Node): boolean =>
-  hasDescendant(
-    root,
-    (n) =>
-      (ts.isStringLiteralLike(n) ||
-        ts.isTemplateHead(n) ||
-        ts.isTemplateMiddle(n) ||
-        ts.isTemplateTail(n)) &&
-      (n.text.includes("/_server/") || n.text === "/_server"),
-    isFunctionBoundary,
-  );
-
-export const findRawServerEndpointFetchViolations = astNodeRule(
-  (_, source) => source.includes("fetch") && source.includes("/_server"),
-  (node, { push }) => {
-    if (
-      ts.isCallExpression(node) &&
-      isClientNetworkCall(node) === "fetch" &&
-      node.arguments[0] &&
-      exprContainsServerEndpoint(node.arguments[0])
-    ) {
-      push(
-        'raw fetch("/_server/...") forbidden in product code (call exported createServerFn functions or useServerFn instead)',
-        node,
-      );
-    }
-  },
-);
-
-const collectParamNames = (params: ts.NodeArray<ts.ParameterDeclaration>) => {
-  const names = new Set<string>();
-  for (const p of params) collectBindingIdentifiers(p.name, names);
-  return names;
-};
-
-const isClientNetworkCall = (node: ts.CallExpression): string | null =>
-  isId(node.expression, "serverCall") || isId(node.expression, "fetch")
-    ? node.expression.text
-    : isProp(node.expression, "fetch") &&
-        (isId(node.expression.expression, "window") ||
-          isId(node.expression.expression, "globalThis"))
+const isClientNetCall = (n: ts.CallExpression): string | null =>
+  isId(n.expression, "serverCall") || isId(n.expression, "fetch")
+    ? n.expression.text
+    : isProp(n.expression, "fetch") &&
+        (isId(n.expression.expression, "window") || isId(n.expression.expression, "globalThis"))
       ? "fetch"
       : null;
 
+export const findRawServerEndpointFetchViolations = astNodeRule(
+  (_, s) => s.includes("fetch") && s.includes("/_server"),
+  (n, { push }) => {
+    const isLit = (c: ts.Node) =>
+      (ts.isStringLiteralLike(c) ||
+        ts.isTemplateHead(c) ||
+        ts.isTemplateMiddle(c) ||
+        ts.isTemplateTail(c)) &&
+      (c.text.includes("/_server/") || c.text === "/_server");
+    if (
+      ts.isCallExpression(n) &&
+      isClientNetCall(n) === "fetch" &&
+      n.arguments[0] &&
+      hasDescendant(n.arguments[0], isLit, isFnBoundary)
+    )
+      push(
+        'raw fetch("/_server/...") forbidden in product code (call exported createServerFn functions or useServerFn instead)',
+        n,
+      );
+  },
+);
+
 export const findClientPollingLoopViolations = astNodeRule(
   (_, s) => s.includes("while") && (s.includes("serverCall") || s.includes("fetch")),
-  (node, { push }) => {
-    if (!ts.isWhileStatement(node) && !ts.isDoStatement(node)) return;
+  (n, { push }) => {
+    if (!ts.isWhileStatement(n) && !ts.isDoStatement(n)) return;
     let hasAwait = false;
-    let firstCall: { callee: string; node: ts.CallExpression } | null = null;
-    visitAst(node.statement, (inner) => {
-      if (isFunctionBoundary(inner)) return false;
+    let first: { callee: string; node: ts.CallExpression } | null = null;
+    visitAst(n.statement, (inner) => {
+      if (isFnBoundary(inner)) return false;
       if (ts.isAwaitExpression(inner)) hasAwait = true;
-      if (ts.isCallExpression(inner) && !firstCall) {
-        const callee = isClientNetworkCall(inner);
-        if (callee) firstCall = { callee, node: inner };
+      if (ts.isCallExpression(inner) && !first) {
+        const callee = isClientNetCall(inner);
+        if (callee) first = { callee, node: inner };
       }
     });
-    if (hasAwait && firstCall !== null) {
-      const hit: { callee: string; node: ts.CallExpression } = firstCall;
+    if (hasAwait && first) {
+      const hit: { callee: string; node: ts.CallExpression } = first;
       push(
         `client while-loop polling via ${hit.callee}() forbidden (use createLiveQuery + SSE from apps/kabiro/src/app/realtime/reads)`,
         hit.node,
@@ -997,16 +938,86 @@ export const findClientPollingLoopViolations = astNodeRule(
   },
 );
 
-function isKabiroProcessCall(expr: ts.Expression): boolean {
-  let cur = unwrapExpression(expr);
-  while (ts.isAwaitExpression(cur)) cur = unwrapExpression(cur.expression);
-  return isCall(cur, "kabiroProcess");
+export const findStudioMainPreviewSecretViolations = regexRule(
+  [
+    [
+      /["'`]main-preview["'`]/,
+      'reading "main-preview" staging environment secrets inside agents/studio is forbidden (use development environment only)',
+    ],
+  ],
+  (f) => !f.startsWith("apps/kabiro/src/agents/studio/"),
+);
+
+export function findSandboxedCspImgBeaconViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  if (!/\bconnect-src\s+'none'/i.test(clean)) return [];
+  for (const m of clean.matchAll(/\bimg-src\s+([^;"'`\n>]+)/gi)) {
+    const dir = m[1] ?? "";
+    if (/(?:^|\s)(?:https?:|\*)/i.test(dir))
+      return [
+        `sandboxed CSP with connect-src 'none' must not allow external img-src (${dir.trim()}) (prevents image-beacon exfiltration): ${file}`,
+      ];
+  }
+  return [];
 }
 
-export const findUnusedProcStartViolations = astRule(
-  (_, source) => source.includes("kabiroProcess") && source.includes(".start("),
+const MUTATORS = new Set(["add", "set", "delete", "clear"]);
+const CONTROLLER_FILE_RE = /^apps\/kabiro\/src\/.*\/controller[^/]*\.ts$/;
+
+export const findControllerModuleMutableCollectionViolations = astRule(
+  (f, s) => CONTROLLER_FILE_RE.test(f) && (s.includes("new Set") || s.includes("new Map")),
   ({ syntax, push }) => {
-    const procVars = new Set<string>();
+    const cands = new Map<
+      string,
+      { kind: "Set" | "Map"; isEmpty: boolean; isConst: boolean; node: ts.VariableDeclaration }
+    >();
+    for (const stmt of syntax.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const);
+      for (const d of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(d.name) || !d.initializer) continue;
+        const init = unwrap(d.initializer);
+        if (!ts.isNewExpression(init)) continue;
+        const kind = isId(init.expression, "Set")
+          ? "Set"
+          : isId(init.expression, "Map")
+            ? "Map"
+            : null;
+        if (kind)
+          cands.set(d.name.text, { kind, isEmpty: !init.arguments?.length, isConst, node: d });
+      }
+    }
+    if (!cands.size) return;
+    const mutated = new Set<string>();
+    visitAst(syntax, (n) => {
+      if (
+        ts.isCallExpression(n) &&
+        isProp(n.expression) &&
+        MUTATORS.has(n.expression.name.text) &&
+        isId(n.expression.expression) &&
+        cands.has(n.expression.expression.text)
+      )
+        mutated.add(n.expression.expression.text);
+    });
+    for (const [name, { kind, isEmpty, isConst, node }] of cands)
+      if (isEmpty || !isConst || mutated.has(name))
+        push(
+          `module-level mutable ${kind} "${name}" forbidden in controller (scope mutable state inside create*Controller() so instances stay isolated)`,
+          node,
+        );
+  },
+);
+
+const isKabiroProc = (expr: ts.Expression) => {
+  let cur = unwrap(expr);
+  while (ts.isAwaitExpression(cur)) cur = unwrap(cur.expression);
+  return isCall(cur, "kabiroProcess");
+};
+
+export const findUnusedProcStartViolations = astRule(
+  (_, s) => s.includes("kabiroProcess") && s.includes(".start("),
+  ({ syntax, push }) => {
+    const vars = new Set<string>();
     const started: Array<{ name: string; node: ts.CallExpression }> = [];
     let readsBase = false;
     visitAst(syntax, (n) => {
@@ -1014,39 +1025,39 @@ export const findUnusedProcStartViolations = astRule(
         ts.isVariableDeclaration(n) &&
         isId(n.name) &&
         n.initializer &&
-        isKabiroProcessCall(n.initializer)
+        isKabiroProc(n.initializer)
       )
-        procVars.add(n.name.text);
+        vars.add(n.name.text);
       else if (
         ts.isBinaryExpression(n) &&
         n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
         isId(n.left) &&
-        isKabiroProcessCall(n.right)
+        isKabiroProc(n.right)
       )
-        procVars.add(n.left.text);
+        vars.add(n.left.text);
       else if (isCall(n, "withOwnedResource")) {
         const [f, c] = n.arguments;
         if (
           f?.getText(syntax).includes("kabiroProcess") &&
           c &&
-          isFunctionLike(c) &&
+          isFn(c) &&
           isId(c.parameters[0]?.name)
         )
-          procVars.add(c.parameters[0].name.text);
+          vars.add(c.parameters[0].name.text);
       } else if (
         ts.isParameter(n) &&
         isId(n.name) &&
         n.type?.getText(syntax).includes("kabiroProcess")
       )
-        procVars.add(n.name.text);
+        vars.add(n.name.text);
     });
-    if (!procVars.size) return;
+    if (!vars.size) return;
     visitAst(syntax, (n) => {
       if (
         isPropCall(n, "start") &&
         isProp(n.expression) &&
         isId(n.expression.expression) &&
-        procVars.has(n.expression.expression.text)
+        vars.has(n.expression.expression.text)
       )
         started.push({ name: n.expression.expression.text, node: n });
       else if (

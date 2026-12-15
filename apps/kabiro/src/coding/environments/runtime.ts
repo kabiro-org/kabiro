@@ -112,6 +112,55 @@ function mapEnvironmentError(cause: unknown): Response {
   return unavailableResponse();
 }
 
+async function resolveEntryEnvironment(
+  secrets: EnvironmentSecrets,
+  entry: {
+    attemptID: string;
+    projectID: string;
+    verification: boolean;
+    environmentPayload: Record<string, unknown>;
+    assignment: unknown;
+    childToken?: string;
+  },
+  requireSource: boolean,
+  signal: AbortSignal,
+  sourceTransport?: SourceTransport,
+): Promise<Response> {
+  const sourceAlreadyConnected = Boolean(sourceTransport?.sourceConnected(entry.attemptID));
+  if (requireSource && !sourceAlreadyConnected && !sourceTransport?.waitForUpdate)
+    return pendingSourceResponse();
+
+  const [sourceReady, resolved] = await Promise.all([
+    requireSource && !sourceAlreadyConnected
+      ? waitForWorkSource(entry.attemptID, signal, sourceTransport)
+      : Promise.resolve(true),
+    withTimeout(
+      loadSelectedEnvironmentBundle({
+        secrets,
+        projectID: entry.projectID,
+        verification: entry.verification,
+        ...parseEnvironmentPayload(entry.environmentPayload),
+      }),
+      SECRET_READ_TIMEOUT_MS,
+    ),
+  ]);
+  if (!sourceReady) return pendingSourceResponse();
+  if (!resolved) return unavailableResponse();
+  if (hasForbiddenEnvVariable(resolved.selected)) return textResp("Forbidden", 403);
+  if (requireSource && !sourceTransport?.sourceConnected(entry.attemptID))
+    return pendingSourceResponse();
+
+  return json(
+    {
+      environment: { version: resolved.version, bundle: resolved.selected },
+      assignment: entry.assignment,
+      ...(entry.childToken ? { childToken: entry.childToken } : {}),
+    },
+    200,
+    noStore,
+  );
+}
+
 export function createRuntimeEnvironmentByActorEndpoint(
   database: Database,
   secrets: EnvironmentSecrets,
@@ -133,36 +182,12 @@ export function createRuntimeEnvironmentByActorEndpoint(
       );
       if (!entry.ok)
         return textResp(entry.status === 404 ? "Not found" : "Forbidden", entry.status);
-
-      const requireSource = container === "work";
-      if (
-        requireSource &&
-        !(await waitForWorkSource(entry.attemptID, request.signal, sourceTransport))
-      )
-        return pendingSourceResponse();
-
-      const resolved = await withTimeout(
-        loadSelectedEnvironmentBundle({
-          secrets,
-          projectID: entry.projectID,
-          verification: entry.verification,
-          ...parseEnvironmentPayload(entry.environmentPayload),
-        }),
-        SECRET_READ_TIMEOUT_MS,
-      );
-      if (!resolved) return unavailableResponse();
-      if (hasForbiddenEnvVariable(resolved.selected)) return textResp("Forbidden", 403);
-      if (requireSource && !sourceTransport?.sourceConnected(entry.attemptID))
-        return pendingSourceResponse();
-
-      return json(
-        {
-          environment: { version: resolved.version, bundle: resolved.selected },
-          assignment: entry.assignment,
-          ...(entry.childToken ? { childToken: entry.childToken } : {}),
-        },
-        200,
-        noStore,
+      return await resolveEntryEnvironment(
+        secrets,
+        entry,
+        container === "work",
+        request.signal,
+        sourceTransport,
       );
     } catch (cause) {
       return mapEnvironmentError(cause);

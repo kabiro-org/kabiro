@@ -460,8 +460,6 @@ export const setupInspectionView = z.strictObject({
   failure: z.string().nullable(),
 });
 
-export type SetupInspectionOutput = z.output<typeof setupInspectionOutput>;
-
 export type SetupInspectionView = z.output<typeof setupInspectionView>;
 
 export const setupInspectionCommand = z.strictObject({

@@ -1,12 +1,12 @@
 import {
   type AgentsContract,
+  AgentsContractError,
   type ManifestAgentEntry,
   parseAgentsContract,
 } from "./agents-contract";
 import {
   AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES,
   type AgentCapabilitiesSummary,
-  type AgentMcpServerSummary,
   type AgentReasoningEffort,
   type AgentVoiceSummary,
   EMPTY_AGENT_CAPABILITIES,
@@ -24,233 +24,214 @@ import {
 import { parseEvalList } from "./project-agents-evals";
 
 type RepoFile = { path: string; content: string };
-type StepDef = {
-  id: string;
-  label: string;
-  description?: string | undefined;
-  kind: RepoWorkflowNode["kind"];
+type Rec = Record<string, unknown>;
+type StepDef = Omit<RepoWorkflowNode, "nextIds" | "edgeLabels"> & {
   line: number;
-  snippet: string;
-  referencedAgentId?: string | undefined;
+  codeSnippet: string;
+};
+type RepoAcc = {
+  repoAgents: StudioAgentSummary[];
+  repoWorkflows: RepoWorkflowSummary[];
+  repoTools: RepoToolSummary[];
+  repoProcessors: RepoProcessorSummary[];
+  repoScorers: RepoScorerSummary[];
+};
+type Ctx = {
+  files: readonly RepoFile[];
+  fileMap: ReadonlyMap<string, string>;
+  dirty: ReadonlySet<string>;
 };
 
-const CODE_FILE_RE = /\.(?:ts|tsx|js|mjs)$/;
-const KNOWLEDGE_DOC_RE = /\.(?:md|markdown|txt|csv|json)$/i;
-const fileStem = (path: string, fallback: string) =>
-  path
+const CODE_RE = /\.(?:ts|tsx|js|mjs)$/;
+const DOC_RE = /\.(?:md|markdown|txt|csv|json)$/i;
+const WORKFLOW_RE = /(?<!function\s+)\bcreateWorkflow\s*\(\s*\{/;
+const asRec = (v: unknown): Rec | null => (v && typeof v === "object" ? (v as Rec) : null);
+const str = (r: Rec, k: string) => (typeof r[k] === "string" ? (r[k] as string) : undefined);
+const field = (s: string, k: string) =>
+  s.match(new RegExp(`\\b${k}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`))?.[1];
+const lineAt = (s: string, i: number) => s.slice(0, i).split("\n").length;
+const stem = (p: string, fb: string) =>
+  p
     .split("/")
     .pop()
-    ?.replace(/\.\w+$/, "") ?? fallback;
-const strField = (source: string, key: string) =>
-  source.match(new RegExp(`\\b${key}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`))?.[1];
-const lineNumberAt = (source: string, index: number) => source.slice(0, index).split("\n").length;
-
-function safeParseJson(raw: string): unknown {
+    ?.replace(/\.\w+$/, "") ?? fb;
+const strings = (v: unknown) =>
+  Array.isArray(v)
+    ? v.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+    : [];
+const uniq = (xs: readonly string[]) => [...new Set(xs)];
+const parseJson = (raw: string): unknown => {
   try {
     return JSON.parse(raw);
   } catch {
     return undefined;
   }
-}
+};
+const opt = <T extends Rec>(obj: T): Partial<T> =>
+  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
 
-function extractBalancedBlock(source: string, startIndex: number, maxChars = 1400): string {
-  const openBrace = source.indexOf("{", startIndex);
-  if (openBrace === -1) return source.slice(startIndex, startIndex + 240);
-  let depth = 0;
-  let end = openBrace;
-  for (let i = openBrace; i < source.length && i - openBrace < maxChars; i += 1) {
-    if (source[i] === "{") depth += 1;
-    else if (source[i] === "}" && --depth === 0) {
+function blockAt(src: string, start: number, max = 1400): string {
+  const open = src.indexOf("{", start);
+  if (open === -1) return src.slice(start, start + 240);
+  let [depth, end] = [0, open];
+  for (let i = open; i < src.length && i - open < max; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) {
       end = i + 1;
       break;
     }
   }
-  return source
-    .slice(startIndex, end > openBrace ? end : Math.min(source.length, openBrace + maxChars))
-    .trim();
+  return src.slice(start, end > open ? end : Math.min(src.length, open + max)).trim();
 }
 
-function classifyStepKind(snippet: string): RepoWorkflowNode["kind"] {
-  if (/\bsuspend\s*\(/.test(snippet)) return "suspend";
-  if (/\.generate\s*\(|\.stream\s*\(|getAgent\s*\(/.test(snippet)) return "agent";
-  return /\bexecute\s*:/.test(snippet) && /fetch\s*\(|tool/i.test(snippet) ? "tool" : "step";
-}
+const link = (nodes: RepoWorkflowNode[], from: string[], to: string) => {
+  for (const fid of from) {
+    const n = nodes.find((x) => x.id === fid);
+    if (n && !n.nextIds.includes(to)) n.nextIds.push(to);
+  }
+};
+const linkStep = (nodes: RepoWorkflowNode[], prev: string[], item: StepDef) => {
+  if (!nodes.some((n) => n.id === item.id)) nodes.push({ ...item, nextIds: [] });
+  link(nodes, prev, item.id);
+  return item.id;
+};
+const refVars = (arg: string, defs: Map<string, StepDef>) =>
+  [...arg.matchAll(/\b([A-Za-z_]\w*)\b/g)].map((m) => m[1] ?? "").filter((v) => defs.has(v));
 
-function collectWorkflowStepDefs(content: string): Map<string, StepDef> {
-  const stepDefs = new Map<string, StepDef>();
-  for (const match of content.matchAll(/(?:const|export\s+const)\s+(\w+)\s*=\s*createStep\s*\(/g)) {
-    const idx = match.index ?? 0;
-    const varName = match[1] ?? "step";
-    const snippet = extractBalancedBlock(content, idx);
-    const id = strField(snippet, "id") ?? varName;
-    const description = strField(snippet, "description");
-    const referencedAgentId = snippet.match(/\bgetAgent\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/)?.[1];
-    stepDefs.set(varName, {
+function collectStepDefs(content: string): Map<string, StepDef> {
+  const defs = new Map<string, StepDef>();
+  for (const m of content.matchAll(/(?:const|export\s+const)\s+(\w+)\s*=\s*createStep\s*\(/g)) {
+    const [idx, varName] = [m.index ?? 0, m[1] ?? "step"];
+    const s = blockAt(content, idx);
+    const id = field(s, "id") ?? varName;
+    const kind: RepoWorkflowNode["kind"] = /\bsuspend\s*\(/.test(s)
+      ? "suspend"
+      : /\.generate\s*\(|\.stream\s*\(|getAgent\s*\(/.test(s)
+        ? "agent"
+        : /\bexecute\s*:/.test(s) && /fetch\s*\(|tool/i.test(s)
+          ? "tool"
+          : "step";
+    defs.set(varName, {
       id,
       label: id,
-      ...(description ? { description } : {}),
-      kind: classifyStepKind(snippet),
-      line: lineNumberAt(content, idx),
-      snippet,
-      ...(referencedAgentId ? { referencedAgentId } : {}),
+      kind,
+      line: lineAt(content, idx),
+      codeSnippet: s,
+      ...opt({
+        description: field(s, "description"),
+        referencedAgentId: s.match(/\bgetAgent\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/)?.[1],
+      }),
     });
   }
-  return stepDefs;
+  return defs;
 }
 
-function linkNodes(nodes: RepoWorkflowNode[], fromIds: string[], toId: string): void {
-  for (const fid of fromIds) {
-    const node = nodes.find((n) => n.id === fid);
-    if (node && !node.nextIds.includes(toId)) node.nextIds.push(toId);
-  }
-}
+const fbStep = (
+  id: string,
+  kind: RepoWorkflowNode["kind"],
+  line: number,
+  codeSnippet: string,
+): StepDef => ({
+  id,
+  label: id,
+  kind,
+  line,
+  codeSnippet,
+});
 
-function ensureLinkedStep(
+function applyOp(
   nodes: RepoWorkflowNode[],
-  prevIds: string[],
-  nodeId: string,
-  def: StepDef | undefined,
-  fallbackKind: RepoWorkflowNode["kind"],
-  opLine: number,
-  fallbackSnippet: string,
-): void {
-  if (!nodes.some((n) => n.id === nodeId)) {
-    nodes.push({
-      id: nodeId,
-      label: def?.label ?? nodeId,
-      ...(def?.description ? { description: def.description } : {}),
-      kind: def?.kind ?? fallbackKind,
-      nextIds: [],
-      line: def?.line ?? opLine,
-      codeSnippet: def?.snippet ?? fallbackSnippet,
-      ...(def?.referencedAgentId ? { referencedAgentId: def.referencedAgentId } : {}),
-    });
+  prev: string[],
+  op: { method: string; arg: string; i: number; line: number },
+  defs: Map<string, StepDef>,
+) {
+  const { method, arg, i, line } = op;
+  if (method === "parallel") {
+    const refs = refVars(arg, defs);
+    return (refs.length ? refs : [`parallel-${i + 1}`]).map((v) =>
+      linkStep(nodes, prev, defs.get(v) ?? fbStep(v, "parallel", line, `.parallel(${arg})`)),
+    );
   }
-  linkNodes(nodes, prevIds, nodeId);
-}
-
-const referencedStepVars = (arg: string, stepDefs: Map<string, StepDef>) =>
-  [...arg.matchAll(/\b([A-Za-z_]\w*)\b/g)]
-    .map((m) => m[1] ?? "")
-    .filter((v) => v.length > 0 && stepDefs.has(v));
-
-function applyBranchOp(
-  nodes: RepoWorkflowNode[],
-  prevIds: string[],
-  arg: string,
-  index: number,
-  opLine: number,
-  stepDefs: Map<string, StepDef>,
-): string[] {
-  const branchId = `branch-${index + 1}`;
-  const edgeLabels: Record<string, string> = {};
-  const branchNode: RepoWorkflowNode = {
-    id: branchId,
+  if (method !== "branch") {
+    const v = arg.match(/^([A-Za-z_]\w*)/)?.[1];
+    const id = v ?? `${method === "then" ? "step" : "loop"}-${i + 1}`;
+    return [
+      linkStep(
+        nodes,
+        prev,
+        (v ? defs.get(v) : undefined) ?? fbStep(id, "step", line, `.${method}(${arg})`),
+      ),
+    ];
+  }
+  const [bid, edgeLabels] = [`branch-${i + 1}`, {} as Record<string, string>];
+  const bNode: RepoWorkflowNode = {
+    ...fbStep(bid, "branch", line, `.branch(${arg.slice(0, 600)})`),
     label: "Condition / Branch",
-    kind: "branch",
     nextIds: [],
-    line: opLine,
-    codeSnippet: `.branch(${arg.slice(0, 600)})`,
   };
-  nodes.push(branchNode);
-  linkNodes(nodes, prevIds, branchId);
-  const refs = referencedStepVars(arg, stepDefs);
-  if (!refs.length) return [branchId];
-  const branchTargets: string[] = [];
-  for (const varName of new Set(refs)) {
-    const def = stepDefs.get(varName);
-    if (!def) continue;
-    const rawCond = arg
-      .match(new RegExp(`=>\\s*([^,\\]]{1,60}),\\s*${varName}\\b`))?.[1]
+  nodes.push(bNode);
+  link(nodes, prev, bid);
+  const targets = uniq(refVars(arg, defs)).flatMap((v) => {
+    const def = defs.get(v);
+    if (!def) return [];
+    const raw = arg
+      .match(new RegExp(`=>\\s*([^,\\]]{1,60}),\\s*${v}\\b`))?.[1]
       ?.replace(/\s+/g, " ")
       .trim();
-    const cleanCond =
-      rawCond === "true"
+    const cond =
+      raw === "true"
         ? "Default"
-        : rawCond?.replace(/\b(?:inputData|getInitData\(\))\./g, "").slice(0, 28) || undefined;
-    if (cleanCond) edgeLabels[def.id] = cleanCond;
-    ensureLinkedStep(nodes, [branchId], def.id, def, def.kind, def.line, def.snippet);
-    branchTargets.push(def.id);
-  }
-  if (Object.keys(edgeLabels).length > 0) branchNode.edgeLabels = edgeLabels;
-  return branchTargets;
+        : raw?.replace(/\b(?:inputData|getInitData\(\))\./g, "").slice(0, 28);
+    if (cond) edgeLabels[def.id] = cond;
+    return [linkStep(nodes, [bid], def)];
+  });
+  if (Object.keys(edgeLabels).length) bNode.edgeLabels = edgeLabels;
+  return targets.length ? targets : [bid];
 }
 
-function applyWorkflowChainOp(
-  nodes: RepoWorkflowNode[],
-  prevIds: string[],
-  op: RegExpMatchArray,
-  index: number,
-  opLine: number,
-  stepDefs: Map<string, StepDef>,
-): string[] {
-  const method = op[1];
-  const arg = (op[2] ?? "").trim();
-  if (method === "then" || method === "dowhile" || method === "dountil") {
-    const varName = arg.match(/^([A-Za-z_]\w*)/)?.[1];
-    const def = varName ? stepDefs.get(varName) : undefined;
-    const nodeId = def?.id ?? varName ?? `${method === "then" ? "step" : "loop"}-${index + 1}`;
-    ensureLinkedStep(nodes, prevIds, nodeId, def, "step", opLine, `.${method}(${arg})`);
-    return [nodeId];
-  }
-  if (method === "parallel") {
-    const refs = referencedStepVars(arg, stepDefs);
-    return (refs.length ? refs : [`parallel-${index + 1}`]).map((varName) => {
-      const def = stepDefs.get(varName);
-      const nodeId = def?.id ?? varName;
-      ensureLinkedStep(nodes, prevIds, nodeId, def, "parallel", opLine, `.parallel(${arg})`);
-      return nodeId;
-    });
-  }
-  if (method === "branch") return applyBranchOp(nodes, prevIds, arg, index, opLine, stepDefs);
-  return prevIds;
-}
-
-function parseSingleWorkflow(
+function parseWorkflow(
   file: RepoFile,
   mastraRoot: string,
   wfIdx: number,
-  stepDefs: Map<string, StepDef>,
+  defs: Map<string, StepDef>,
 ): RepoWorkflowSummary {
-  const wfTail = file.content.slice(wfIdx, wfIdx + 4000);
-  const wfId = strField(wfTail, "id") ?? fileStem(file.path, "workflow");
+  const tail = file.content.slice(wfIdx, wfIdx + 4000);
+  const id = field(tail, "id") ?? stem(file.path, "workflow");
   const nodes: RepoWorkflowNode[] = [
     {
       id: "__start__",
       label: "Trigger / Input",
       kind: "start",
       nextIds: [],
-      line: lineNumberAt(file.content, wfIdx),
-      codeSnippet: extractBalancedBlock(file.content, wfIdx, 500),
+      line: lineAt(file.content, wfIdx),
+      codeSnippet: blockAt(file.content, wfIdx, 500),
     },
   ];
-  const commitIdx = wfTail.indexOf(".commit()");
-  const chainSource = commitIdx === -1 ? wfTail : wfTail.slice(0, commitIdx + 9);
-  const chainOps = [
-    ...chainSource.matchAll(
-      /\.(then|parallel|branch|dowhile|dountil)\s*\(([\s\S]*?)\)(?=\s*\.|\s*;|\s*$)/g,
-    ),
-  ];
-
-  let prevIds = ["__start__"];
-  for (let i = 0; i < chainOps.length; i += 1) {
-    const op = chainOps[i];
-    if (!op) continue;
-    const opLine = lineNumberAt(file.content, wfIdx + (op.index ?? 0));
-    prevIds = applyWorkflowChainOp(nodes, prevIds, op, i, opLine, stepDefs);
+  const commit = tail.indexOf(".commit()");
+  let [prev, i] = [["__start__"], 0];
+  for (const op of (commit === -1 ? tail : tail.slice(0, commit + 9)).matchAll(
+    /\.(then|parallel|branch|dowhile|dountil)\s*\(([\s\S]*?)\)(?=\s*\.|\s*;|\s*$)/g,
+  )) {
+    if (op[1])
+      prev = applyOp(
+        nodes,
+        prev,
+        {
+          method: op[1],
+          arg: (op[2] ?? "").trim(),
+          i,
+          line: lineAt(file.content, wfIdx + (op.index ?? 0)),
+        },
+        defs,
+      );
+    i++;
   }
-
-  if (nodes.length === 1 && stepDefs.size > 0) {
-    for (const def of stepDefs.values()) {
-      ensureLinkedStep(nodes, prevIds, def.id, def, def.kind, def.line, def.snippet);
-      prevIds = [def.id];
-    }
-  }
+  if (nodes.length === 1) for (const def of defs.values()) prev = [linkStep(nodes, prev, def)];
   nodes.push({ id: "__end__", label: "Output", kind: "end", nextIds: [] });
-  linkNodes(nodes, prevIds, "__end__");
+  link(nodes, prev, "__end__");
   return {
-    id: wfId,
-    name: strField(wfTail, "description") || wfId,
+    id,
+    name: field(tail, "description") || id,
     path: file.path,
     mastraRoot,
     nodes,
@@ -258,537 +239,438 @@ function parseSingleWorkflow(
   };
 }
 
-function scanInstalledMastraPackages(files: readonly RepoFile[]): Set<string> {
-  const installed = new Set<string>();
-  for (const file of files) {
-    if (!/(?:^|\/)package\.json$/i.test(file.path)) continue;
-    const parsed = safeParseJson(file.content) as
-      | { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
-      | undefined;
-    if (!parsed || typeof parsed !== "object") continue;
-    for (const deps of [parsed.dependencies, parsed.devDependencies]) {
-      if (!deps || typeof deps !== "object") continue;
-      for (const pkg of Object.keys(deps)) {
-        if (pkg.startsWith("@mastra/") || pkg.startsWith("@chat-adapter/")) installed.add(pkg);
-      }
-    }
-  }
-  return installed;
+function parseEffort(src: string): AgentReasoningEffort | null {
+  const r = (field(src, "reasoningEffort") ?? field(src, "thinkingLevel"))?.trim().toLowerCase();
+  return r === "minimal" || r === "low" || r === "medium" || r === "high" ? r : null;
 }
 
-/** Preserves `"minimal"`, `"low"`, `"medium"`, and `"high"` without silently remapping. */
-function parseAgentReasoningEffort(source: string): AgentReasoningEffort | null {
-  const raw = (strField(source, "reasoningEffort") ?? strField(source, "thinkingLevel"))
-    ?.trim()
-    .toLowerCase();
-  return raw === "minimal" || raw === "low" || raw === "medium" || raw === "high" ? raw : null;
-}
-
-const nonEmptyStrings = (value: unknown): string[] =>
-  Array.isArray(value)
-    ? value.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
-    : [];
-
-function parseLegacyGuardrails(raw: unknown): string[] {
-  if (Array.isArray(raw)) return nonEmptyStrings(raw).map((g) => g.trim());
-  if (!raw || typeof raw !== "object") return [];
-  const gr = raw as Record<string, unknown>;
-  return [
-    ...nonEmptyStrings(gr["pii"]).map((p) => `PII: ${p}`),
-    ...(gr["promptInjection"] === true ? ["Prompt injection"] : []),
-    ...nonEmptyStrings(gr["customProcessors"]),
-  ];
-}
-
-function parseLegacyVoice(raw: unknown): AgentVoiceSummary | null {
-  if (!raw || typeof raw !== "object") return null;
-  const vr = raw as Record<string, unknown>;
-  const mode =
-    vr["mode"] === "realtime" || vr["mode"] === "composite" || vr["mode"] === "off"
-      ? vr["mode"]
-      : undefined;
-  if (vr["enabled"] !== true && (!mode || mode === "off")) return null;
+function parseLegacyCapabilities(raw: unknown): AgentCapabilitiesSummary {
+  const rec = asRec(raw);
+  if (!rec) return { ...EMPTY_AGENT_CAPABILITIES };
+  const arr = (k: string) => (Array.isArray(rec[k]) ? (rec[k] as unknown[]) : []);
+  const mcpServers = arr("mcpServers").flatMap((item) => {
+    const s = asRec(item);
+    const [id, url] = [String(s?.["id"] ?? ""), String(s?.["url"] ?? "")];
+    return s && id && url
+      ? [
+          {
+            id,
+            name: String(s["name"] ?? id),
+            url,
+            enabled: s["enabled"] !== false,
+            ...opt({ authEnvVar: str(s, "authEnvVar")?.trim() || undefined }),
+          },
+        ]
+      : [];
+  });
+  const [gr, grRec] = [rec["guardrails"], asRec(rec["guardrails"])];
+  const guardrails = Array.isArray(gr)
+    ? strings(gr).map((g) => g.trim())
+    : grRec
+      ? [
+          ...strings(grRec["pii"]).map((p) => `PII: ${p}`),
+          ...(grRec["promptInjection"] === true ? ["Prompt injection"] : []),
+          ...strings(grRec["customProcessors"]),
+        ]
+      : [];
+  const channels = arr("channels").flatMap((ch) => {
+    if (typeof ch === "string" && ch.trim()) return [ch.trim()];
+    const c = asRec(ch);
+    const kind = c ? str(c, "kind") : undefined;
+    return c && c["enabled"] !== false && kind ? [kind] : [];
+  });
+  const vr = asRec(rec["voice"]);
+  const m = vr?.["mode"];
+  const mode = m === "realtime" || m === "composite" || m === "off" ? m : undefined;
+  const voice: AgentVoiceSummary | null =
+    vr && (vr["enabled"] === true || (mode && mode !== "off"))
+      ? {
+          enabled: true,
+          ...opt({
+            mode,
+            provider: str(vr, "provider"),
+            speaker: str(vr, "speaker"),
+            language: str(vr, "language"),
+          }),
+        }
+      : null;
   return {
-    enabled: true,
-    ...(mode ? { mode } : {}),
-    ...(typeof vr["provider"] === "string" ? { provider: vr["provider"] } : {}),
-    ...(typeof vr["speaker"] === "string" ? { speaker: vr["speaker"] } : {}),
-    ...(typeof vr["language"] === "string" ? { language: vr["language"] } : {}),
-  };
-}
-
-function parseLegacyChannels(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  for (const ch of raw) {
-    if (typeof ch === "string" && ch.trim()) out.push(ch.trim());
-    else if (ch && typeof ch === "object") {
-      const cr = ch as Record<string, unknown>;
-      if (cr["enabled"] !== false && typeof cr["kind"] === "string") out.push(cr["kind"]);
-    }
-  }
-  return out;
-}
-
-function parseLegacyCapabilitiesJson(raw: unknown): AgentCapabilitiesSummary {
-  if (!raw || typeof raw !== "object") return { ...EMPTY_AGENT_CAPABILITIES };
-  const rec = raw as Record<string, unknown>;
-  const mcpServers: AgentMcpServerSummary[] = Array.isArray(rec["mcpServers"])
-    ? rec["mcpServers"]
-        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
-        .map((s) => ({
-          id: String(s["id"] ?? ""),
-          name: String(s["name"] ?? s["id"] ?? ""),
-          url: String(s["url"] ?? ""),
-          ...(typeof s["authEnvVar"] === "string" && s["authEnvVar"].trim()
-            ? { authEnvVar: s["authEnvVar"].trim() }
-            : {}),
-          enabled: s["enabled"] !== false,
-        }))
-        .filter((s) => Boolean(s.id && s.url))
-    : [];
-  return {
-    tools: [...new Set(nonEmptyStrings(rec["tools"]))],
+    tools: uniq(strings(rec["tools"])),
     toolsDeclared: Array.isArray(rec["tools"]),
     mcpServers,
     memory: rec["memory"] !== false,
-    guardrails: [...new Set(parseLegacyGuardrails(rec["guardrails"]))],
-    scorers: [...new Set(nonEmptyStrings(rec["scorers"]))],
-    voice: parseLegacyVoice(rec["voice"]),
-    channels: [...new Set(parseLegacyChannels(rec["channels"]))],
-    workflows: [...new Set(nonEmptyStrings(rec["workflows"]))],
+    guardrails: uniq(guardrails),
+    scorers: uniq(strings(rec["scorers"])),
+    voice,
+    channels: uniq(channels),
+    workflows: uniq(strings(rec["workflows"])),
   };
 }
 
-/** Extracts `agents: { key: varName }` sub-agent wiring from `<mastraRoot>/index.ts` for a given agent. */
-function extractMastraSubAgentsByConfig(
-  indexContent: string | undefined,
-  agentId: string,
-): string[] {
+function extractSubAgents(indexContent: string | undefined, agentId: string): string[] {
   if (!indexContent) return [];
-  const normalizedTarget = slugifyAgentName(agentId);
-  const results = new Set<string>();
-  for (const match of indexContent.matchAll(/new\s+Agent\s*\(\s*\{/g)) {
-    const block = extractBalancedBlock(indexContent, match.index ?? 0, 1200);
-    const idInBlock = strField(block, "id");
-    const cfgSpread = block.match(/\{\s*\.\.\.(\w+)Config\b/)?.[1];
-    const matchesThis =
-      (idInBlock && slugifyAgentName(idInBlock) === normalizedTarget) ||
-      (cfgSpread && slugifyAgentName(cfgSpread) === normalizedTarget);
-    if (!matchesThis) continue;
-    const subBlock = block.match(/\bagents\s*:\s*\{([^}]*)\}/)?.[1];
-    if (!subBlock) continue;
-    for (const part of subBlock.split(",")) {
-      const trimmed = part.trim();
-      if (!trimmed) continue;
-      const key = trimmed
+  const target = slugifyAgentName(agentId);
+  const out = new Set<string>();
+  for (const m of indexContent.matchAll(/new\s+Agent\s*\(\s*\{/g)) {
+    const block = blockAt(indexContent, m.index ?? 0, 1200);
+    const [id, spread] = [field(block, "id"), block.match(/\{\s*\.\.\.(\w+)Config\b/)?.[1]];
+    if (
+      !((id && slugifyAgentName(id) === target) || (spread && slugifyAgentName(spread) === target))
+    )
+      continue;
+    for (const part of (block.match(/\bagents\s*:\s*\{([^}]*)\}/)?.[1] ?? "").split(",")) {
+      const k = part
         .split(":")[0]
         ?.trim()
         .replace(/^["']|["']$/g, "");
-      if (key && /^[a-zA-Z0-9_-]+$/.test(key) && key !== "Agent")
-        results.add(slugifyAgentName(key));
+      if (k && /^[a-zA-Z0-9_-]+$/.test(k) && k !== "Agent") out.add(slugifyAgentName(k));
     }
   }
-  return [...results];
+  return [...out];
 }
 
-function collectKnowledgeDocsFromDir(
-  dirPath: string,
-  files: readonly RepoFile[],
-): RepoKnowledgeDoc[] {
+function collectDocs(dirPath: string, files: readonly RepoFile[]): RepoKnowledgeDoc[] {
   const prefix = `${dirPath.replace(/\/+$/, "")}/`;
-  const docs: RepoKnowledgeDoc[] = [];
-  for (const candidate of files) {
-    if (!candidate.path.startsWith(prefix)) continue;
-    const rel = candidate.path.slice(prefix.length);
-    if (rel.includes("/") || !KNOWLEDGE_DOC_RE.test(rel)) continue;
-    const content = candidate.content.trim();
-    docs.push({
-      name: rel,
-      path: candidate.path,
-      content: content.slice(0, AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES),
-      bytes: content.length,
-    });
-  }
-  return docs.sort((a, b) => a.name.localeCompare(b.name));
+  return files
+    .flatMap((f) => {
+      const rel = f.path.startsWith(prefix) ? f.path.slice(prefix.length) : "";
+      if (!rel || rel.includes("/") || !DOC_RE.test(rel)) return [];
+      const content = f.content.trim();
+      return [
+        {
+          name: rel,
+          path: f.path,
+          content: content.slice(0, AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES),
+          bytes: content.length,
+        },
+      ];
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function parseFileBasedMastraAgent(
-  file: RepoFile,
-  folder: string,
-  mastraRoot: string,
-  files: readonly RepoFile[],
-  fileMap: ReadonlyMap<string, string>,
-  dirtyPathSet: ReadonlySet<string>,
-): StudioAgentSummary {
-  const folderPrefix = file.path.replace(/config\.(?:ts|js|mjs)$/, "");
-  const instructionsPath = `${folderPrefix}instructions.md`;
-  const knowledgeDir = `${folderPrefix}knowledge`;
-  const evalsPath = `${folderPrefix}evals.json`;
-  const rawEvals = fileMap.get(evalsPath);
-  const rawCaps = fileMap.get(`${folderPrefix}capabilities.json`);
-  const capabilities = rawCaps
-    ? parseLegacyCapabilitiesJson(safeParseJson(rawCaps))
-    : { ...EMPTY_AGENT_CAPABILITIES };
-  const id = strField(file.content, "id") ?? folder;
-  const name = strField(file.content, "name") ?? folder;
-  const slug = slugifyAgentName(id || name);
-  const indexContent =
-    fileMap.get(`${mastraRoot}/index.ts`) ??
-    fileMap.get(`${mastraRoot}/index.js`) ??
-    fileMap.get(`${mastraRoot}/index.mjs`);
-  const subAgents = extractMastraSubAgentsByConfig(indexContent, id);
-  const hasWorkspaceChanges = [...dirtyPathSet].some((p) => p.startsWith(folderPrefix));
-
-  return {
-    slug,
-    id,
-    name,
-    description: strField(file.content, "description") ?? "",
-    path: file.path,
-    source: "mastra",
-    mastraRoot,
-    model: strField(file.content, "model") ?? null,
-    reasoningEffort: parseAgentReasoningEffort(file.content),
-    instructionsPath,
-    instructions: (fileMap.get(instructionsPath) ?? "").trim(),
-    knowledgeDir,
-    knowledgeDocs: collectKnowledgeDocsFromDir(knowledgeDir, files),
-    evalsPath,
-    evals: rawEvals ? parseEvalList(rawEvals) : [],
-    subAgents,
-    capabilities,
-    hasWorkspaceChanges,
-    sourceCode: file.content,
-  };
-}
-
-function buildManifestAgentSummary(
-  entry: ManifestAgentEntry,
-  files: readonly RepoFile[],
-  fileMap: ReadonlyMap<string, string>,
-  dirtyPathSet: ReadonlySet<string>,
-): StudioAgentSummary {
-  const instructions = entry.instructionsPath
-    ? (fileMap.get(entry.instructionsPath) ?? "").trim()
-    : "";
-  const knowledgeDocs = entry.knowledgeDir
-    ? collectKnowledgeDocsFromDir(entry.knowledgeDir, files)
-    : [];
-  const rawEvals = entry.evalsPath ? fileMap.get(entry.evalsPath) : undefined;
-  const cap = entry.capabilities;
-  const watchedPaths = [
-    ".kabiro/agents.json",
-    entry.instructionsPath,
-    entry.evalsPath,
-    ...knowledgeDocs.map((d) => d.path),
-  ].filter((p): p is string => Boolean(p));
-  const hasWorkspaceChanges =
-    watchedPaths.some((p) => dirtyPathSet.has(p)) ||
-    Boolean(
-      entry.knowledgeDir &&
-        [...dirtyPathSet].some((p) => p.startsWith(`${entry.knowledgeDir?.replace(/\/+$/, "")}/`)),
-    );
-
-  return {
-    slug: slugifyAgentName(entry.id),
-    id: entry.id,
-    name: entry.name,
-    description: entry.description,
-    path: entry.instructionsPath ?? ".kabiro/agents.json",
-    source: "manifest",
-    ...(entry.instructionsPath && isMastraCandidatePath(entry.instructionsPath)
-      ? { mastraRoot: extractMastraRoot(entry.instructionsPath) }
-      : {}),
-    model: entry.model ?? null,
-    reasoningEffort: entry.reasoningEffort ?? null,
-    instructionsPath: entry.instructionsPath ?? null,
-    instructions,
-    knowledgeDir: entry.knowledgeDir ?? null,
-    knowledgeDocs,
-    evalsPath: entry.evalsPath ?? null,
-    evals: rawEvals ? parseEvalList(rawEvals) : [],
-    subAgents: entry.subAgents,
-    capabilities: {
-      tools: cap.tools,
-      toolsDeclared: true,
-      mcpServers: cap.mcpServers,
-      memory: cap.memory,
-      guardrails: cap.guardrails,
-      scorers: cap.scorers,
-      voice:
-        cap.voice?.enabled || (entry.runtime?.kind === "http" && Boolean(entry.runtime.voiceWsPath))
-          ? {
-              enabled: true,
-              mode: "realtime",
-              ...(cap.voice?.speaker ? { speaker: cap.voice.speaker } : {}),
-              ...(cap.voice?.language ? { language: cap.voice.language } : {}),
-            }
-          : null,
-      channels: cap.channels,
-      workflows: cap.workflows,
-    },
-    ...(entry.runtime ? { runtime: entry.runtime } : {}),
-    ...(entry.evalCommand ? { evalCommand: entry.evalCommand } : {}),
-    hasWorkspaceChanges,
-    sourceCode: JSON.stringify(entry, null, 2),
-  };
-}
-
-function parseNamedComponents(
+function scanComponents(
   file: RepoFile,
   mastraRoot: string,
-  options: {
-    regex: RegExp;
-    fallbackId: (match: RegExpMatchArray) => string;
+  regex: RegExp,
+  fallbackId: (m: RegExpMatchArray) => string,
+  opts: {
     existing?: readonly { id: string; mastraRoot: string }[];
-    filter?: (snippet: string) => boolean;
-    useNameField?: boolean;
-  },
+    filter?: (s: string) => boolean;
+    useName?: boolean;
+  } = {},
 ): RepoProcessorSummary[] {
   const found: RepoProcessorSummary[] = [];
-  for (const match of file.content.matchAll(options.regex)) {
-    const snippet = extractBalancedBlock(file.content, match.index ?? 0);
-    if (options.filter && !options.filter(snippet)) continue;
-    const id = strField(snippet, "id") ?? options.fallbackId(match);
+  for (const m of file.content.matchAll(regex)) {
+    const sourceCode = blockAt(file.content, m.index ?? 0);
+    if (opts.filter && !opts.filter(sourceCode)) continue;
+    const id = field(sourceCode, "id") ?? fallbackId(m);
     if (
-      options.existing &&
-      (options.existing.some((item) => item.id === id && item.mastraRoot === mastraRoot) ||
-        found.some((item) => item.id === id && item.mastraRoot === mastraRoot))
+      [...(opts.existing ?? []), ...found].some((i) => i.id === id && i.mastraRoot === mastraRoot)
     )
       continue;
     found.push({
       id,
-      name: (options.useNameField !== false ? strField(snippet, "name") : undefined) ?? id,
-      description: strField(snippet, "description") ?? "",
+      name: (opts.useName !== false ? field(sourceCode, "name") : undefined) ?? id,
+      description: field(sourceCode, "description") ?? "",
       path: file.path,
       mastraRoot,
-      sourceCode: snippet,
+      sourceCode,
     });
   }
   return found;
 }
 
-function parseInlineMastraAgents(
-  file: RepoFile,
-  mastraRoot: string,
-  dirtyPathSet: ReadonlySet<string>,
-): StudioAgentSummary[] {
-  if (!/new\s+Agent\s*\(/.test(file.content)) return [];
-  const agents: StudioAgentSummary[] = [];
-  for (const match of file.content.matchAll(/new\s+Agent\s*\(\s*\{/g)) {
-    const snippet = extractBalancedBlock(file.content, match.index ?? 0);
-    if (/\{\s*\.\.\.\w+Config\b/.test(snippet)) continue;
-    const idField = strField(snippet, "id");
-    const name = strField(snippet, "name") ?? idField ?? file.path.split("/").pop() ?? "Agent";
-    const id = idField ?? slugifyAgentName(name);
-    const instructions =
-      snippet.match(/\binstructions\s*:\s*["'`]([\s\S]{1,1200}?)["'`]/)?.[1]?.trim() ?? "";
-    agents.push({
-      slug: slugifyAgentName(id),
-      id,
-      name,
-      description: strField(snippet, "description") ?? "",
-      path: file.path,
-      source: "mastra",
-      mastraRoot,
-      model: strField(snippet, "model") ?? null,
-      reasoningEffort: parseAgentReasoningEffort(snippet),
-      instructionsPath: null,
-      instructions,
-      knowledgeDir: null,
-      knowledgeDocs: [],
-      evalsPath: null,
-      evals: [],
-      subAgents: [],
-      capabilities: { ...EMPTY_AGENT_CAPABILITIES },
-      hasWorkspaceChanges: dirtyPathSet.has(file.path),
-      sourceCode: snippet,
-    });
-  }
-  return agents;
+const makeAgent = (
+  base: Pick<
+    StudioAgentSummary,
+    "id" | "name" | "path" | "source" | "hasWorkspaceChanges" | "sourceCode"
+  > &
+    Partial<StudioAgentSummary>,
+): StudioAgentSummary => ({
+  slug: slugifyAgentName(base.id || base.name),
+  description: "",
+  model: null,
+  reasoningEffort: null,
+  instructionsPath: null,
+  instructions: "",
+  knowledgeDir: null,
+  knowledgeDocs: [],
+  evalsPath: null,
+  evals: [],
+  subAgents: [],
+  capabilities: { ...EMPTY_AGENT_CAPABILITIES },
+  ...base,
+});
+
+const loadAssets = (
+  ctx: Ctx,
+  p: {
+    instructionsPath?: string | undefined;
+    knowledgeDir?: string | undefined;
+    evalsPath?: string | undefined;
+  },
+) => ({
+  instructionsPath: p.instructionsPath ?? null,
+  instructions: p.instructionsPath ? (ctx.fileMap.get(p.instructionsPath) ?? "").trim() : "",
+  knowledgeDir: p.knowledgeDir ?? null,
+  knowledgeDocs: p.knowledgeDir ? collectDocs(p.knowledgeDir, ctx.files) : [],
+  evalsPath: p.evalsPath ?? null,
+  evals:
+    p.evalsPath && ctx.fileMap.has(p.evalsPath)
+      ? parseEvalList(ctx.fileMap.get(p.evalsPath) ?? "")
+      : [],
+});
+
+function buildManifestAgent(entry: ManifestAgentEntry, ctx: Ctx): StudioAgentSummary {
+  const assets = loadAssets(ctx, entry);
+  const kPrefix = entry.knowledgeDir ? `${entry.knowledgeDir.replace(/\/+$/, "")}/` : "";
+  const watched = [
+    ".kabiro/agents.json",
+    entry.instructionsPath,
+    entry.evalsPath,
+    ...assets.knowledgeDocs.map((d) => d.path),
+  ].filter(Boolean) as string[];
+  const v = entry.capabilities.voice;
+  const voice: AgentVoiceSummary | null =
+    v?.enabled || (entry.runtime?.kind === "http" && Boolean(entry.runtime.voiceWsPath))
+      ? { enabled: true, mode: "realtime", ...opt({ speaker: v?.speaker, language: v?.language }) }
+      : null;
+  return makeAgent({
+    id: entry.id,
+    name: entry.name,
+    description: entry.description,
+    path: entry.instructionsPath ?? ".kabiro/agents.json",
+    source: "manifest",
+    ...opt({
+      mastraRoot:
+        entry.instructionsPath && isMastraCandidatePath(entry.instructionsPath)
+          ? extractMastraRoot(entry.instructionsPath)
+          : undefined,
+      runtime: entry.runtime,
+      evalCommand: entry.evalCommand,
+    }),
+    model: entry.model ?? null,
+    reasoningEffort: entry.reasoningEffort ?? null,
+    ...assets,
+    subAgents: entry.subAgents,
+    capabilities: { ...entry.capabilities, toolsDeclared: true, voice },
+    hasWorkspaceChanges:
+      watched.some((p) => ctx.dirty.has(p)) ||
+      (Boolean(kPrefix) && [...ctx.dirty].some((p) => p.startsWith(kPrefix))),
+    sourceCode: JSON.stringify(entry, null, 2),
+  });
 }
 
-function parseRepoCodeComponents(
+function buildConfigAgent(
   file: RepoFile,
-  mastraRoot: string,
-  dirtyPathSet: ReadonlySet<string>,
-  acc: {
-    repoAgents: StudioAgentSummary[];
-    repoWorkflows: RepoWorkflowSummary[];
-    repoTools: RepoToolSummary[];
-    repoProcessors: RepoProcessorSummary[];
-    repoScorers: RepoScorerSummary[];
-  },
-): void {
-  if (!CODE_FILE_RE.test(file.path)) return;
-  acc.repoAgents.push(...parseInlineMastraAgents(file, mastraRoot, dirtyPathSet));
+  folder: string,
+  root: string,
+  ctx: Ctx,
+): StudioAgentSummary {
+  const prefix = file.path.replace(/config\.(?:ts|js|mjs)$/, "");
+  const id = field(file.content, "id") ?? folder;
+  const rawCaps = ctx.fileMap.get(`${prefix}capabilities.json`);
+  const idx = ["ts", "js", "mjs"]
+    .map((ext) => ctx.fileMap.get(`${root}/index.${ext}`))
+    .find(Boolean);
+  return makeAgent({
+    id,
+    name: field(file.content, "name") ?? folder,
+    description: field(file.content, "description") ?? "",
+    path: file.path,
+    source: "mastra",
+    mastraRoot: root,
+    model: field(file.content, "model") ?? null,
+    reasoningEffort: parseEffort(file.content),
+    ...loadAssets(ctx, {
+      instructionsPath: `${prefix}instructions.md`,
+      knowledgeDir: `${prefix}knowledge`,
+      evalsPath: `${prefix}evals.json`,
+    }),
+    subAgents: extractSubAgents(idx, id),
+    capabilities: rawCaps
+      ? parseLegacyCapabilities(parseJson(rawCaps))
+      : { ...EMPTY_AGENT_CAPABILITIES },
+    hasWorkspaceChanges: [...ctx.dirty].some((p) => p.startsWith(prefix)),
+    sourceCode: file.content,
+  });
+}
+
+function parseRepoCodeFile(file: RepoFile, root: string, dirty: ReadonlySet<string>, acc: RepoAcc) {
+  if (!CODE_RE.test(file.path)) return;
+  for (const m of file.content.matchAll(/new\s+Agent\s*\(\s*\{/g)) {
+    const s = blockAt(file.content, m.index ?? 0);
+    if (/\{\s*\.\.\.\w+Config\b/.test(s)) continue;
+    const idField = field(s, "id");
+    const name = field(s, "name") ?? idField ?? file.path.split("/").pop() ?? "Agent";
+    acc.repoAgents.push(
+      makeAgent({
+        id: idField ?? slugifyAgentName(name),
+        name,
+        description: field(s, "description") ?? "",
+        path: file.path,
+        source: "mastra",
+        mastraRoot: root,
+        model: field(s, "model") ?? null,
+        reasoningEffort: parseEffort(s),
+        instructions:
+          s.match(/\binstructions\s*:\s*["'`]([\s\S]{1,1200}?)["'`]/)?.[1]?.trim() ?? "",
+        hasWorkspaceChanges: dirty.has(file.path),
+        sourceCode: s,
+      }),
+    );
+  }
+  const push = (
+    target: RepoProcessorSummary[],
+    re: RegExp,
+    fb: (m: RegExpMatchArray) => string,
+    opts?: {
+      existing?: readonly { id: string; mastraRoot: string }[];
+      filter?: (s: string) => boolean;
+      useName?: boolean;
+    },
+  ) => target.push(...scanComponents(file, root, re, fb, opts));
+
   if (
     /(?:^|\/)processors\//i.test(file.path) ||
     /\bsatisfies\s+Processor\b|\bprocessInput\s*\(|\bprocessOutputResult\s*\(/.test(file.content)
-  ) {
-    acc.repoProcessors.push(
-      ...parseNamedComponents(file, mastraRoot, {
-        regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*\{/g,
-        fallbackId: (match) => slugifyAgentName(match[1] ?? "processor"),
+  )
+    push(
+      acc.repoProcessors,
+      /(?:const|export\s+const)\s+(\w+)\s*=\s*\{/g,
+      (m) => slugifyAgentName(m[1] ?? "processor"),
+      {
         existing: acc.repoProcessors,
-        filter: (snippet) =>
-          /\b(?:processInput|processOutputResult|processOutputStream)\b/.test(snippet),
-      }),
+        filter: (s) => /\b(?:processInput|processOutputResult|processOutputStream)\b/.test(s),
+      },
     );
-  }
-  if (/createScorer\s*\(/.test(file.content)) {
-    acc.repoScorers.push(
-      ...parseNamedComponents(file, mastraRoot, {
-        regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createScorer\s*\(/g,
-        fallbackId: (match) => slugifyAgentName(match[1] ?? "scorer"),
-        existing: acc.repoScorers,
-      }),
+  if (/createScorer\s*\(/.test(file.content))
+    push(
+      acc.repoScorers,
+      /(?:const|export\s+const)\s+(\w+)\s*=\s*createScorer\s*\(/g,
+      (m) => slugifyAgentName(m[1] ?? "scorer"),
+      { existing: acc.repoScorers },
     );
-  }
   if (/createTool\s*\(/.test(file.content)) {
-    const named = parseNamedComponents(file, mastraRoot, {
-      regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createTool\s*\(/g,
-      fallbackId: (match) => match[1] ?? "tool",
-      useNameField: false,
-    });
-    acc.repoTools.push(
-      ...(named.length
-        ? named
-        : parseNamedComponents(file, mastraRoot, {
-            regex: /createTool\s*\(/g,
-            fallbackId: () => fileStem(file.path, "tool"),
-            useNameField: false,
-          })),
+    const before = acc.repoTools.length;
+    push(
+      acc.repoTools,
+      /(?:const|export\s+const)\s+(\w+)\s*=\s*createTool\s*\(/g,
+      (m) => m[1] ?? "tool",
+      { useName: false },
     );
+    if (acc.repoTools.length === before)
+      push(acc.repoTools, /createTool\s*\(/g, () => stem(file.path, "tool"), { useName: false });
   }
   if (/createWorkflow\s*\(/.test(file.content)) {
-    const stepDefs = collectWorkflowStepDefs(file.content);
-    for (const m of file.content.matchAll(/(?<!function\s+)\bcreateWorkflow\s*\(\s*\{/g)) {
-      acc.repoWorkflows.push(parseSingleWorkflow(file, mastraRoot, m.index ?? 0, stepDefs));
-    }
+    const defs = collectStepDefs(file.content);
+    for (const m of file.content.matchAll(new RegExp(WORKFLOW_RE.source, "g")))
+      acc.repoWorkflows.push(parseWorkflow(file, root, m.index ?? 0, defs));
   }
 }
 
-/**
- * Discovers project agents, workflows, tools, processors, and scorers from repository files
- * in 0 seconds without booting a workspace:
- * 1. Primary source: `.kabiro/agents.json` (framework-agnostic contract).
- * 2. Zero-config fallback: Mastra files (`src/mastra/**`).
- */
+function mergeManifestWorkflows(
+  manifest: AgentsContract,
+  fileMap: ReadonlyMap<string, string>,
+  repoWorkflows: RepoWorkflowSummary[],
+) {
+  for (const wf of manifest.workflows) {
+    if (repoWorkflows.some((e) => e.id === wf.id || e.path === wf.path)) continue;
+    const content = fileMap.get(wf.path) ?? "";
+    const match = content.match(WORKFLOW_RE);
+    const mastraRoot = extractMastraRoot(wf.path);
+    repoWorkflows.push(
+      match?.index !== undefined
+        ? {
+            ...parseWorkflow(
+              { path: wf.path, content },
+              mastraRoot,
+              match.index,
+              collectStepDefs(content),
+            ),
+            id: wf.id,
+            name: wf.name,
+          }
+        : {
+            id: wf.id,
+            name: wf.name,
+            path: wf.path,
+            mastraRoot,
+            nodes: [
+              { id: "__start__", label: "Trigger / Input", kind: "start", nextIds: [wf.id] },
+              { id: wf.id, label: wf.name, kind: "step", nextIds: ["__end__"], line: 1 },
+              { id: "__end__", label: "Output", kind: "end", nextIds: [] },
+            ],
+            sourceCode: content,
+          },
+    );
+  }
+}
+
+function collectMastraPkgs(content: string, pkgs: Set<string>) {
+  const p = asRec(parseJson(content));
+  for (const deps of [asRec(p?.["dependencies"]), asRec(p?.["devDependencies"])])
+    for (const k of Object.keys(deps ?? {}))
+      if (k.startsWith("@mastra/") || k.startsWith("@chat-adapter/")) pkgs.add(k);
+}
+
 export function parseStudioRepoFiles(
   files: readonly RepoFile[],
   dirtyPaths: readonly string[] = [],
-): {
-  hasAgentsManifest: boolean;
-  mastraRoots: string[];
-  installedMastraPackages: string[];
-  repoAgents: StudioAgentSummary[];
-  repoWorkflows: RepoWorkflowSummary[];
-  repoTools: RepoToolSummary[];
-  repoProcessors: RepoProcessorSummary[];
-  repoScorers: RepoScorerSummary[];
-} {
-  const dirtyPathSet = new Set(dirtyPaths);
-  const mastraRootSet = new Set<string>();
-  const installedPkgSet = scanInstalledMastraPackages(files);
-  const fileMap = new Map(files.map((f) => [f.path, f.content]));
-
-  const acc = {
-    repoAgents: [] as StudioAgentSummary[],
-    repoWorkflows: [] as RepoWorkflowSummary[],
-    repoTools: [] as RepoToolSummary[],
-    repoProcessors: [] as RepoProcessorSummary[],
-    repoScorers: [] as RepoScorerSummary[],
+) {
+  const ctx: Ctx = {
+    files,
+    fileMap: new Map(files.map((f) => [f.path, f.content])),
+    dirty: new Set(dirtyPaths),
   };
-
-  let manifest: AgentsContract | null = null;
-  const manifestRaw = fileMap.get(".kabiro/agents.json");
-  if (manifestRaw) {
+  const [mastraRootSet, pkgs] = [new Set<string>(), new Set<string>()];
+  let [manifest, manifestError]: [AgentsContract | null, string | null] = [null, null];
+  const manifestRaw = ctx.fileMap.get(".kabiro/agents.json");
+  if (manifestRaw !== undefined) {
     try {
       manifest = parseAgentsContract(manifestRaw);
-    } catch {
-      manifest = null;
+    } catch (cause) {
+      manifestError =
+        cause instanceof AgentsContractError || cause instanceof Error
+          ? cause.message
+          : "Failed to parse .kabiro/agents.json";
     }
   }
-
+  const acc: RepoAcc = {
+    repoAgents: [],
+    repoWorkflows: [],
+    repoTools: [],
+    repoProcessors: [],
+    repoScorers: [],
+  };
   for (const file of files) {
+    if (/(?:^|\/)package\.json$/i.test(file.path)) collectMastraPkgs(file.content, pkgs);
     if (!isMastraCandidatePath(file.path)) continue;
-    const mastraRoot = extractMastraRoot(file.path);
-    mastraRootSet.add(mastraRoot);
-    const configMatch = file.path.match(
+    const root = extractMastraRoot(file.path);
+    mastraRootSet.add(root);
+    const cfg = file.path.match(
       /(?:^|\/)(?:src\/)?mastra\/agents\/([^/]+)\/config\.(?:ts|js|mjs)$/,
     );
-    if (configMatch) {
-      acc.repoAgents.push(
-        parseFileBasedMastraAgent(
-          file,
-          configMatch[1] ?? "agent",
-          mastraRoot,
-          files,
-          fileMap,
-          dirtyPathSet,
-        ),
-      );
-      continue;
-    }
-    parseRepoCodeComponents(file, mastraRoot, dirtyPathSet, acc);
+    if (cfg) acc.repoAgents.push(buildConfigAgent(file, cfg[1] ?? "agent", root, ctx));
+    else parseRepoCodeFile(file, root, ctx.dirty, acc);
   }
-
   if (manifest) {
-    const mastraBySlug = new Map(acc.repoAgents.map((a) => [a.slug, a]));
+    const bySlug = new Map(acc.repoAgents.map((a) => [a.slug, a]));
     const manifestAgents = manifest.agents.map((entry) => {
-      const summary = buildManifestAgentSummary(entry, files, fileMap, dirtyPathSet);
-      const mastraMatch = mastraBySlug.get(summary.slug);
-      if (mastraMatch && !summary.mastraRoot && mastraMatch.mastraRoot) {
-        summary.mastraRoot = mastraMatch.mastraRoot;
-      }
-      return summary;
+      const s = buildManifestAgent(entry, ctx);
+      const match = bySlug.get(s.slug);
+      if (match?.mastraRoot && !s.mastraRoot) s.mastraRoot = match.mastraRoot;
+      return s;
     });
-    const manifestSlugs = new Set(manifestAgents.map((a) => a.slug));
-    const extraMastraAgents = acc.repoAgents.filter((a) => !manifestSlugs.has(a.slug));
-    acc.repoAgents = [...manifestAgents, ...extraMastraAgents];
-
-    for (const wf of manifest.workflows) {
-      if (
-        acc.repoWorkflows.some((existing) => existing.id === wf.id || existing.path === wf.path)
-      ) {
-        continue;
-      }
-      const wfContent = fileMap.get(wf.path) ?? "";
-      if (wfContent && /createWorkflow\s*\(/.test(wfContent)) {
-        const stepDefs = collectWorkflowStepDefs(wfContent);
-        const match = wfContent.match(/(?<!function\s+)\bcreateWorkflow\s*\(\s*\{/);
-        if (match?.index !== undefined) {
-          const parsed = parseSingleWorkflow(
-            { path: wf.path, content: wfContent },
-            extractMastraRoot(wf.path),
-            match.index,
-            stepDefs,
-          );
-          acc.repoWorkflows.push({ ...parsed, id: wf.id, name: wf.name });
-          continue;
-        }
-      }
-      acc.repoWorkflows.push({
-        id: wf.id,
-        name: wf.name,
-        path: wf.path,
-        mastraRoot: extractMastraRoot(wf.path),
-        nodes: [
-          { id: "__start__", label: "Trigger / Input", kind: "start", nextIds: [wf.id] },
-          { id: wf.id, label: wf.name, kind: "step", nextIds: ["__end__"], line: 1 },
-          { id: "__end__", label: "Output", kind: "end", nextIds: [] },
-        ],
-        sourceCode: wfContent,
-      });
-    }
+    const slugs = new Set(manifestAgents.map((a) => a.slug));
+    acc.repoAgents = [...manifestAgents, ...acc.repoAgents.filter((a) => !slugs.has(a.slug))];
+    mergeManifestWorkflows(manifest, ctx.fileMap, acc.repoWorkflows);
   }
-
   return {
     hasAgentsManifest: manifest !== null,
+    manifestError,
     mastraRoots: [...mastraRootSet].sort(),
-    installedMastraPackages: [...installedPkgSet].sort(),
+    installedMastraPackages: [...pkgs].sort(),
     ...acc,
   };
 }

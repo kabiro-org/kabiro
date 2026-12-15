@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/creack/pty"
@@ -21,8 +19,9 @@ import (
 )
 
 const (
-	maxTerminalSessions   = 8
-	maxTerminalScrollback = 64 << 10
+	maxTerminalSessions    = 8
+	maxTerminalScrollback  = 64 << 10
+	terminalWriteQueueSize = 64
 )
 
 var terminalIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -40,6 +39,11 @@ type CommandInput struct {
 	Rows    uint16 `json:"rows,omitempty"`
 }
 
+type terminalWrite struct {
+	data   []byte
+	resize *pty.Winsize
+}
+
 type terminalSession struct {
 	id         string
 	file       *os.File
@@ -52,13 +56,40 @@ type terminalSession struct {
 	digest     string
 	startedAt  string
 	cancelled  bool
+	writes     chan terminalWrite
+	writeDone  chan struct{}
+	stopOnce   sync.Once
+}
+
+func (session *terminalSession) closeWrites() {
+	session.stopOnce.Do(func() {
+		if session.writeDone != nil {
+			close(session.writeDone)
+		}
+	})
+}
+
+func (session *terminalSession) enqueueWrite(item terminalWrite) error {
+	select {
+	case <-session.writeDone:
+		return errors.New("terminal session is closed")
+	default:
+	}
+	select {
+	case <-session.writeDone:
+		return errors.New("terminal session is closed")
+	case session.writes <- item:
+		return nil
+	default:
+		return errors.New("terminal input queue is full")
+	}
 }
 
 type Manager struct {
 	ctx        context.Context
 	assignment protocol.Assignment
 	send       func(protocol.Message) error
-	sendBinary atomic.Pointer[func(opcode, flags byte, streamID string, payload []byte) error]
+	sendBinary protocol.BinarySender
 	mutex      sync.Mutex
 	sessions   map[string]*terminalSession
 	starting   map[string]chan struct{}
@@ -69,27 +100,14 @@ type Manager struct {
 	closedIDs  []string
 }
 
-func (manager *Manager) SetBinarySender(fn func(opcode, flags byte, streamID string, payload []byte) error) {
-	if fn == nil {
-		manager.sendBinary.Store(nil)
-		return
-	}
-	manager.sendBinary.Store(&fn)
-}
-
 func (manager *Manager) sendWebSocket(streamID string, payload []byte) error {
 	if manager.ctx.Err() != nil {
 		return manager.ctx.Err()
 	}
-	if fn := manager.sendBinary.Load(); fn != nil && *fn != nil {
-		return (*fn)(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, payload)
+	if manager.sendBinary == nil {
+		return errors.New("binary sender is unavailable")
 	}
-	return manager.send(protocol.Message{
-		Type:        "websocket-message",
-		StreamID:    streamID,
-		MessageType: websocket.BinaryMessage,
-		Data:        base64.StdEncoding.EncodeToString(payload),
-	})
+	return manager.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, payload)
 }
 
 func (manager *Manager) Observation() protocol.Message {
@@ -114,9 +132,9 @@ func (manager *Manager) Publish() {
 	_ = manager.send(manager.Observation())
 }
 
-func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) *Manager {
+func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error, sendBinary protocol.BinarySender) *Manager {
 	return &Manager{
-		ctx: ctx, assignment: assignment, send: send,
+		ctx: ctx, assignment: assignment, send: send, sendBinary: sendBinary,
 		sessions:  make(map[string]*terminalSession),
 		starting:  make(map[string]chan struct{}),
 		streams:   make(map[string]string),
@@ -125,6 +143,7 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 }
 
 func stopTerminalSession(session *terminalSession) {
+	session.closeWrites()
 	_ = session.file.Close()
 	if session.command.Process != nil {
 		_ = session.command.Process.Kill()
@@ -155,6 +174,7 @@ func (manager *Manager) startSession(id string, managed bool, digest string) (*t
 	created.digest = digest
 	manager.sessions[id] = created
 	manager.revision++
+	go manager.writeLoop(created)
 	return created, nil
 }
 
@@ -230,10 +250,41 @@ func (manager *Manager) start(id string) (*terminalSession, error) {
 		return nil, err
 	}
 	executable, _ := os.Stat(command.Path)
-	return &terminalSession{id: id, file: file, command: command, executable: executable, startedAt: time.Now().UTC().Format(time.RFC3339Nano)}, nil
+	return &terminalSession{
+		id:         id,
+		file:       file,
+		command:    command,
+		executable: executable,
+		startedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		writes:     make(chan terminalWrite, terminalWriteQueueSize),
+		writeDone:  make(chan struct{}),
+	}, nil
+}
+
+func (manager *Manager) writeLoop(session *terminalSession) {
+	for {
+		select {
+		case <-session.writeDone:
+			return
+		case item := <-session.writes:
+			select {
+			case <-session.writeDone:
+				return
+			default:
+			}
+			if item.resize != nil {
+				_ = pty.Setsize(session.file, item.resize)
+				continue
+			}
+			if _, err := session.file.Write(item.data); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (manager *Manager) read(session *terminalSession) {
+	defer session.closeWrites()
 	buffer := make([]byte, 32<<10)
 	for {
 		count, err := session.file.Read(buffer)
@@ -323,13 +374,12 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 		if json.Unmarshal(data, &control) != nil || control.Type != "resize" || control.Columns < 2 || control.Rows < 1 {
 			return true, errors.New("invalid terminal control")
 		}
-		return true, pty.Setsize(session.file, &pty.Winsize{Cols: control.Columns, Rows: control.Rows})
+		return true, session.enqueueWrite(terminalWrite{resize: &pty.Winsize{Cols: control.Columns, Rows: control.Rows}})
 	}
 	if message.MessageType != websocket.BinaryMessage {
 		return true, errors.New("invalid terminal message type")
 	}
-	_, err = session.file.Write(data)
-	return true, err
+	return true, session.enqueueWrite(terminalWrite{data: append([]byte(nil), data...)})
 }
 
 func (manager *Manager) Detach(streamID string) bool {
@@ -375,6 +425,7 @@ func (manager *Manager) Close(id string) error {
 	}
 	manager.mutex.Unlock()
 	manager.Publish()
+	session.closeWrites()
 	_ = session.file.Close()
 	if session.command.Process != nil {
 		_ = session.command.Process.Kill()

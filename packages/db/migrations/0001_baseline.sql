@@ -344,7 +344,6 @@ CREATE TABLE "kabiro"."learning_proposal" (
 	"ordinal" integer NOT NULL,
 	"content" jsonb NOT NULL,
 	"state" text DEFAULT 'proposed' NOT NULL,
-	"decision_id" uuid,
 	"decided_by" uuid,
 	"decided_at" timestamp with time zone,
 	"ticket_id" uuid,
@@ -1211,7 +1210,6 @@ CREATE UNIQUE INDEX "browser_session_one_open_per_turn_owner_uidx" ON "kabiro"."
 CREATE INDEX "browser_session_attempt_state_idx" ON "kabiro"."browser_session" USING btree ("runtime_attempt_id","state");
 CREATE INDEX "browser_session_change_open_idx" ON "kabiro"."browser_session" USING btree ("change_id") WHERE "kabiro"."browser_session"."state" <> 'closed'::text;
 CREATE INDEX "browser_session_open_native_idx" ON "kabiro"."browser_session" USING btree ("project_id") WHERE "kabiro"."browser_session"."native" IS NOT NULL AND ("kabiro"."browser_session"."native"->>'actorDeletedAt') IS NULL;
-CREATE INDEX "browser_session_cleanup_intended_idx" ON "kabiro"."browser_session" USING btree ("updated_at") WHERE "kabiro"."browser_session"."state" <> 'closed'::text AND ("kabiro"."browser_session"."meta"->>'cleanupIntendedAt') IS NOT NULL;
 CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" USING btree ("change_id");
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" USING btree ("project_id","created_at");
 CREATE INDEX "change_project_state_idx" ON "kabiro"."change" USING btree ("project_id","state");
@@ -1237,7 +1235,6 @@ CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" USING bt
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
 CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","settled_at") WHERE "kabiro"."learning_case"."selected";
-CREATE INDEX "learning_proposal_decision_id_idx" ON "kabiro"."learning_proposal" USING btree ("decision_id");
 CREATE INDEX "learning_review_project_created_idx" ON "kabiro"."learning_review" USING btree ("project_id","created_at");
 CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" USING btree ("kind","project_id");
 CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" USING btree ("kind","owner_id");
@@ -1340,5 +1337,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'07e0c72e0f8b9d50781afb2bb19ae81fb945b807a254cb567add3a0fa7f8859a');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'b6d87c53472ebc18eec91c9ef77337a450789bed2b589237f7e6ad7a0ea8c83e');
 COMMIT;

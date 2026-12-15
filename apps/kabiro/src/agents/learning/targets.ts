@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { and, eq, inArray, isNotNull, sql as typedSQL } from "drizzle-orm";
-import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, knowledgePage, libraryItem, monitoringHook } from "#db/schema";
 import {
@@ -18,7 +17,7 @@ import { CommandError, type CommandErrorCode } from "../../shared/command-error"
 import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
 
 type Database = ReturnType<typeof createDatabase>;
-type Scope = { scope: "personal" | "project" | "system"; label: string };
+type Scope = { scope: "project" | "system"; label: string };
 export type TargetAuthorizationResult =
   | ({ ok: true } & Scope)
   | { ok: false; reason: string; code?: CommandErrorCode };
@@ -33,10 +32,7 @@ export const learningEditDigest = (value: LearningEdit) =>
 
 type RoleFailure = { reason: string; code: CommandErrorCode } | null;
 type BatchTargetLookup = {
-  skillsById: Map<
-    string,
-    { id: string; scope: string; ownerId: string | null; projectId: string | null; label: string }
-  >;
+  skillsById: Map<string, { id: string; scope: string; projectId: string | null; label: string }>;
   knowledgeById: Map<string, { id: string; title: string }>;
   hooksById: Map<string, { id: string; name: string }>;
 };
@@ -80,7 +76,6 @@ async function loadBatchTargetsIn(
           .select({
             id: libraryItem.id,
             scope: libraryItem.scope,
-            ownerId: libraryItem.ownerId,
             projectId: libraryItem.projectId,
             label: typedSQL<string>`${libraryItem.currentContent}->>'name'`,
           })
@@ -127,7 +122,6 @@ async function evaluateTarget(
     projectManager(): Promise<RoleFailure>;
     monitoring(): Promise<RoleFailure>;
   },
-  userId: string,
   projectId: string,
 ): Promise<TargetAuthorizationResult> {
   if (target.kind === "knowledge") {
@@ -143,20 +137,16 @@ async function evaluateTarget(
   const entry = lookup.skillsById.get(target.id);
   if (
     !entry ||
-    (entry.scope === "personal" && entry.ownerId !== userId) ||
+    (entry.scope !== "project" && entry.scope !== "system") ||
     (entry.scope === "project" && entry.projectId !== projectId)
   )
     return notFoundResult;
   const failure =
-    entry.scope === "system"
-      ? await roles.systemSkill()
-      : entry.scope === "project"
-        ? await roles.projectManager()
-        : null;
+    entry.scope === "system" ? await roles.systemSkill() : await roles.projectManager();
   if (failure) return { ok: false, ...failure };
   return {
     ok: true,
-    scope: z.enum(["personal", "project", "system"]).parse(entry.scope),
+    scope: entry.scope,
     label: entry.label,
   };
 }
@@ -209,7 +199,7 @@ export function createLearningTargets(database: Database) {
     };
 
     for (const [key, target] of unique) {
-      results.set(key, await evaluateTarget(target, lookup, roles, userId, projectId));
+      results.set(key, await evaluateTarget(target, lookup, roles, projectId));
     }
     return results;
   }

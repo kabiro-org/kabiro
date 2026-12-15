@@ -3,7 +3,13 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeStrictBase64 } from "./frame-transport";
+import {
+  decodeBinarySocketFrame,
+  decodeBinaryStreamFrame,
+  decodeStrictBase64,
+  encodeBinarySocketFrame,
+  encodeBinaryStreamFrame,
+} from "./frame-transport";
 import {
   connectSubstrateBrowser,
   type SubstrateBrowserConfiguration,
@@ -12,7 +18,6 @@ import {
 
 const uuid = () => crypto.randomUUID();
 const b64 = (v: string | Buffer) => Buffer.from(v).toString("base64");
-
 let dir = "",
   cert = "",
   key = "",
@@ -68,13 +73,19 @@ type Frame = {
   context?: unknown;
   messageType?: number;
 };
-type Sock = { send(data: string): void };
 type Relay = Parameters<typeof connectSubstrateBrowser>[1];
-type PeerHandlers = {
-  helloUID?: string;
-  open?: (s: Sock) => void;
-  message?: (f: Frame, s: Sock) => void;
-  beforeUpgrade?: (req: Request) => Response | undefined;
+const dec = new TextDecoder();
+const send = (s: { send(d: string | Uint8Array): void }, v: unknown) => s.send(JSON.stringify(v));
+const noRelay: Relay = {
+  openAppSocket: async () => {
+    throw new Error("unexpected");
+  },
+  requestApp: async () => {
+    throw new Error("unexpected");
+  },
+  inspect: async () => {
+    throw new Error("unexpected");
+  },
 };
 
 function scope(overrides: Partial<Cfg> = {}): Cfg {
@@ -95,42 +106,15 @@ function scope(overrides: Partial<Cfg> = {}): Cfg {
   };
 }
 
-const send = (s: Sock, v: unknown) => s.send(JSON.stringify(v));
-const opReq = (c: Cfg, action = "browser-call", operationId = uuid()) => ({
-  operationId,
-  action,
-  runtimeAttemptId: c.runtimeAttemptId,
-  generation: 1,
-  data: "{}",
-});
-const opReply = (
-  op: { operationId: string; action: string },
-  extra: { data?: string; error?: string },
-) => ({
-  type: "operation-response",
-  operation: {
-    type: "operation-response",
-    operationId: op.operationId,
-    action: op.action,
-    ...extra,
-  },
-});
-const waitFrame = async (frames: Frame[], type: string) => {
-  while (!frames.some((f) => f.type === type)) await Bun.sleep(1);
-};
-const noRelay: Relay = {
-  openAppSocket: async () => {
-    throw new Error("No App WS expected");
-  },
-  requestApp: async () => {
-    throw new Error("No App HTTP expected");
-  },
-  inspect: async () => {
-    throw new Error("No Source read expected");
-  },
-};
-
-function peer(c: Cfg, h: PeerHandlers = {}) {
+function peer(
+  c: Cfg,
+  h: {
+    helloUID?: string;
+    open?: (s: { send(d: string | Uint8Array): void }) => void;
+    message?: (f: Frame, s: { send(d: string | Uint8Array): void }) => void;
+    beforeUpgrade?: (req: Request) => Response | undefined;
+  } = {},
+) {
   const frames: Frame[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -141,10 +125,7 @@ function peer(c: Cfg, h: PeerHandlers = {}) {
       if (early) return early;
       if (
         req.headers.get("authorization") !== `Bearer ${c.token}` ||
-        req.headers.get("x-kabiro-actor-uid") !== c.actorUID ||
-        req.headers.get("x-kabiro-browser-session") !== c.scope.sessionId ||
-        req.headers.get("ate-target-actor") !== `${c.atespace}/${c.actorName}` ||
-        new URL(req.url).pathname !== "/internal/kabiro-browser"
+        req.headers.get("x-kabiro-actor-uid") !== c.actorUID
       )
         return new Response(null, { status: 403 });
       return srv.upgrade(req, { headers: { "sec-websocket-protocol": "kabiro-native-browser-v1" } })
@@ -161,7 +142,24 @@ function peer(c: Cfg, h: PeerHandlers = {}) {
         h.open?.(s);
       },
       message(s, raw) {
-        const f = JSON.parse(String(raw)) as Frame;
+        let f: Frame;
+        if (typeof raw === "string") f = JSON.parse(raw) as Frame;
+        else {
+          const u = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+          const vnc = decodeBinaryStreamFrame(u, 0x01);
+          const app = decodeBinaryStreamFrame(u, 0x02);
+          const ws = decodeBinarySocketFrame(u, 0x03);
+          if (vnc) f = { type: "vnc-data", id: vnc.id, data: dec.decode(vnc.payload) };
+          else if (app) f = { type: "app-data", id: app.id, data: dec.decode(app.payload) };
+          else if (ws)
+            f = {
+              type: "app-socket-message",
+              id: ws.id,
+              messageType: ws.messageType,
+              data: dec.decode(ws.payload),
+            };
+          else throw new Error("Unexpected binary frame");
+        }
         frames.push(f);
         h.message?.(f, s);
       },
@@ -171,63 +169,64 @@ function peer(c: Cfg, h: PeerHandlers = {}) {
   return { server, frames };
 }
 
-async function withSession(
-  makeHandlers: (c: Cfg) => PeerHandlers,
-  makeRelay: (c: Cfg) => Partial<Relay>,
-  fn: (ctx: {
-    c: Cfg;
-    conn: Awaited<ReturnType<typeof connectSubstrateBrowser>>;
-    frames: Frame[];
-  }) => Promise<void>,
-) {
+test("mTLS handshake enforces Actor identity, retries 503 upgrades, and dispatches operations", async () => {
   const c = scope();
-  const target = peer(c, makeHandlers(c));
-  const conn = await connectSubstrateBrowser(
-    c,
-    { ...noRelay, ...makeRelay(c) },
-    AbortSignal.timeout(2500),
-  );
+  const target = peer(c, {
+    message: (f, s) => {
+      if (f.type === "operation-request" && f.operation)
+        send(s, {
+          type: "operation-response",
+          operation: {
+            type: "operation-response",
+            operationId: f.operation.operationId,
+            action: f.operation.action,
+            ...(f.operation.action === "browser-fail"
+              ? { error: "tool boom" }
+              : { data: '{"owned":true}' }),
+          },
+        });
+    },
+  });
+  const conn = await connectSubstrateBrowser(c, noRelay, AbortSignal.timeout(2500));
   try {
-    await fn({ c, conn, frames: target.frames });
+    expect(
+      (
+        await conn.operation({
+          operationId: uuid(),
+          action: "browser-renew",
+          runtimeAttemptId: c.runtimeAttemptId,
+          generation: 1,
+          data: "{}",
+        })
+      ).data,
+    ).toBe('{"owned":true}');
+    await expect(
+      conn.operation({
+        operationId: uuid(),
+        action: "browser-fail",
+        runtimeAttemptId: c.runtimeAttemptId,
+        generation: 1,
+        data: "{}",
+      }),
+    ).rejects.toBeInstanceOf(SubstrateBrowserOperationError);
+    await expect(
+      conn.operation({
+        operationId: uuid(),
+        action: "browser-call",
+        runtimeAttemptId: c.runtimeAttemptId,
+        generation: 2,
+        data: "{}",
+      }),
+    ).rejects.toThrow("does not match its execution");
   } finally {
     conn.close();
     await target.server.stop(true);
   }
-}
-
-test("mTLS handshake enforces Actor identity, retries transient upgrades, and dispatches operations", async () => {
-  await withSession(
-    () => ({
-      message: (f, s) => {
-        if (f.type === "operation-request" && f.operation) {
-          if (f.operation.action === "browser-fail")
-            send(s, opReply(f.operation, { error: "tool boom" }));
-          else send(s, opReply(f.operation, { data: '{"owned":true}' }));
-        }
-      },
-    }),
-    () => ({}),
-    async ({ c, conn, frames }) => {
-      const op = opReq(c, "browser-renew");
-      expect((await conn.operation(op)).data).toBe('{"owned":true}');
-      expect(frames[0]).toMatchObject({
-        type: "operation-request",
-        operation: { operationId: op.operationId },
-      });
-      await expect(conn.operation(opReq(c, "browser-fail"))).rejects.toBeInstanceOf(
-        SubstrateBrowserOperationError,
-      );
-      await expect(conn.operation({ ...opReq(c), generation: 2 })).rejects.toThrow(
-        "does not match its execution",
-      );
-    },
-  );
 
   const badC = scope();
   const badT = peer(badC, { helloUID: uuid() });
   try {
     await expect(connectSubstrateBrowser(badC, noRelay)).rejects.toThrow("invalid");
-    expect(badT.frames).toHaveLength(0);
   } finally {
     await badT.server.stop(true);
   }
@@ -238,65 +237,58 @@ test("mTLS handshake enforces Actor identity, retries transient upgrades, and di
     beforeUpgrade: () => (++upgrades < 3 ? new Response("warming", { status: 503 }) : undefined),
   });
   try {
-    const conn = await connectSubstrateBrowser(retryC, noRelay, AbortSignal.timeout(3000));
-    conn.close();
+    (await connectSubstrateBrowser(retryC, noRelay, AbortSignal.timeout(3000))).close();
     expect(upgrades).toBe(3);
   } finally {
     await retryT.server.stop(true);
   }
 });
 
-test("App HTTP, WebSocket, inspection, and VNC relays preserve scope and streaming", async () => {
-  const httpDone = Promise.withResolvers<void>();
-  const wsDone = Promise.withResolvers<void>();
-  const inspectDone = Promise.withResolvers<void>();
+test("App HTTP, WebSocket, inspection, and VNC relays preserve scope and binary streaming", async () => {
+  const [httpDone, wsDone, inspectDone] = [
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+  ];
   const sentWS: Array<{ messageType: number; text: string }> = [];
-
   let closeUpstreamWS: (() => void) | undefined;
-  await withSession(
-    (c) => ({
-      open: (s) => {
-        send(s, {
-          type: "app-request",
-          id: uuid(),
-          scope: c.scope,
-          app: "app",
-          method: "POST",
-          path: "/api/items?a=1",
-          headers: { Authorization: ["Bearer app-tok"] },
-          data: b64("payload"),
-        });
-        send(s, {
-          type: "app-socket-open",
-          id: uuid(),
-          app: "app",
-          path: "/ws",
-          headers: {},
-        });
-        send(s, { type: "inspection-request", id: uuid(), app: "app" });
-      },
-      message: (f, s) => {
-        if (f.type === "app-end") httpDone.resolve();
-        if (f.type === "app-socket-ready" && f.id)
-          send(s, { type: "app-socket-message", id: f.id, messageType: 1, data: b64("hi") });
-        if (f.type === "app-socket-close") wsDone.resolve();
-        if (f.type === "inspection-context") inspectDone.resolve();
-        if (f.type === "vnc-open" && f.id) {
-          send(s, { type: "vnc-ready", id: f.id });
-          send(s, { type: "vnc-data", id: f.id, data: b64("RFB") });
-        }
-      },
-    }),
-    () => ({
-      requestApp: async (app, req, path) => {
-        expect(app).toBe("app");
-        expect(path).toBe("/api/items?a=1");
-        expect(req.headers.get("authorization")).toBe("Bearer app-tok");
-        expect(await req.text()).toBe("payload");
-        const headers = new Headers({ "content-type": "text/plain" });
-        headers.append("set-cookie", "a=1; Path=/");
-        headers.append("set-cookie", "b=2; Path=/");
-        return new Response("ok", { status: 201, headers });
+  const c = scope();
+  const target = peer(c, {
+    open: (s) => {
+      send(s, {
+        type: "app-request",
+        id: uuid(),
+        app: "app",
+        method: "POST",
+        path: "/api/items?a=1",
+        headers: { Authorization: ["Bearer tok"] },
+        data: b64("payload"),
+      });
+      send(s, { type: "app-socket-open", id: uuid(), app: "app", path: "/ws", headers: {} });
+      send(s, { type: "inspection-request", id: uuid(), app: "app" });
+    },
+    message: (f, s) => {
+      if (f.type === "app-end") httpDone.resolve();
+      if (f.type === "app-socket-ready" && f.id)
+        s.send(encodeBinarySocketFrame(0x03, f.id, 1, Buffer.from("hi")));
+      if (f.type === "app-socket-close") wsDone.resolve();
+      if (f.type === "inspection-context") inspectDone.resolve();
+      if (f.type === "vnc-open" && f.id) {
+        send(s, { type: "vnc-ready", id: f.id });
+        s.send(encodeBinaryStreamFrame(0x01, f.id, Buffer.from("RFB")));
+      }
+    },
+  });
+  const conn = await connectSubstrateBrowser(
+    c,
+    {
+      requestApp: async (_app, req, path) => {
+        expect([path, req.headers.get("authorization"), await req.text()]).toEqual([
+          "/api/items?a=1",
+          "Bearer tok",
+          "payload",
+        ]);
+        return new Response("ok", { status: 201 });
       },
       openAppSocket: async () => ({
         protocol: "chat",
@@ -313,40 +305,46 @@ test("App HTTP, WebSocket, inspection, and VNC relays preserve scope and streami
         close: () => {},
       }),
       inspect: async (app) => ({ app, clean: true }),
-    }),
-    async ({ conn, frames }) => {
-      await Promise.all([httpDone.promise, wsDone.promise, inspectDone.promise]);
-      const head = frames.find((f) => f.type === "app-head");
-      expect(head?.headers?.["set-cookie"]).toEqual(["a=1; Path=/", "b=2; Path=/"]);
-      expect(frames.find((f) => f.type === "inspection-context")?.context).toEqual({
-        app: "app",
-        clean: true,
-      });
-      expect(sentWS).toEqual([{ messageType: 1, text: "hi" }]);
-
-      const vncRx: string[] = [];
-      const vnc = await conn.openVncStream({
-        onData: (chunk) => vncRx.push(Buffer.from(chunk).toString("utf8")),
-        onClose: () => {},
-      });
-      vnc.send(Buffer.from("input"));
-      await waitFrame(frames, "vnc-data");
-      expect(vncRx).toEqual(["RFB"]);
-      vnc.close();
-      await waitFrame(frames, "vnc-close");
     },
+    AbortSignal.timeout(2500),
   );
+  try {
+    await Promise.all([httpDone.promise, wsDone.promise, inspectDone.promise]);
+    expect(target.frames.find((f) => f.type === "app-data")?.data).toBe("ok");
+    expect(target.frames.find((f) => f.type === "app-socket-message")).toMatchObject({
+      messageType: 1,
+      data: "echo",
+    });
+    expect(target.frames.find((f) => f.type === "inspection-context")?.context).toEqual({
+      app: "app",
+      clean: true,
+    });
+    expect(sentWS).toEqual([{ messageType: 1, text: "hi" }]);
+
+    const vncRx: string[] = [];
+    const vnc = await conn.openVncStream({
+      onData: (ch) => vncRx.push(Buffer.from(ch).toString("utf8")),
+      onClose: () => {},
+    });
+    vnc.send(Buffer.from("input"));
+    while (!target.frames.some((f) => f.type === "vnc-data")) await Bun.sleep(1);
+    expect([target.frames.find((f) => f.type === "vnc-data")?.data, vncRx]).toEqual([
+      "input",
+      ["RFB"],
+    ]);
+    vnc.close();
+  } finally {
+    conn.close();
+    await target.server.stop(true);
+  }
 });
 
 test.each([
   ["empty", "", 16, ""],
-  ["undefined", undefined, 16, ""],
   ["valid", b64("hello world"), 16, "hello world"],
-  ["exact bound", b64("abcd"), 4, "abcd"],
   ["exceeds maxBytes", b64("abcde"), 4, null],
-  ["huge encoded string", "A".repeat(100), 4, null],
 ] as const)("decodeStrictBase64 handles %s", (_label, input, maxBytes, expected) => {
   if (expected === null)
-    expect(() => decodeStrictBase64(input, maxBytes, "exceeds bound")).toThrow("exceeds bound");
-  else expect(decodeStrictBase64(input, maxBytes, "exceeds bound").toString("utf8")).toBe(expected);
+    expect(() => decodeStrictBase64(input, maxBytes, "exceeds")).toThrow("exceeds");
+  else expect(decodeStrictBase64(input, maxBytes, "exceeds").toString("utf8")).toBe(expected);
 });

@@ -98,13 +98,11 @@ export function createPrimaryDesktopQueries(input: {
       }),
       fetch: async ({ projectId, ticketId }, signal) => {
         const body = await getTicketDetail(withSignal(signal, [ticketId]));
-        if (body.ticket.id !== ticketId || body.ticket.projectId !== projectId) {
+        if (body.ticket.id !== ticketId || body.ticket.projectId !== projectId)
           throw new Error(unavailableLink);
-        }
         const existing = ticketDetailQuery.data();
-        if (existing?.ticket.id === ticketId && body.ticket.version < existing.ticket.version) {
+        if (existing?.ticket.id === ticketId && body.ticket.version < existing.ticket.version)
           return existing;
-        }
         input.setSyncError("");
         return body;
       },
@@ -123,21 +121,45 @@ export function createPrimaryDesktopQueries(input: {
       onError: report("desktop.errTicketUpdatesUnavailable"),
     });
 
-  return { lifecycleQuery, ticketDetailQuery };
+  const selectedChangeId = () => {
+    const ticketId = input.selectedTicketID();
+    const changes = lifecycleQuery.data()?.changes;
+    if (!ticketId || !changes) return undefined;
+    for (let i = changes.length - 1; i >= 0; i--) {
+      if (changes[i]?.ticketId === ticketId) return changes[i]?.id;
+    }
+    return undefined;
+  };
+
+  const deliveryQuery = createLiveQuery<
+    DeliveryView | undefined,
+    { projectId: string; changeId: string }
+  >({
+    scope: () => {
+      const projectId = input.selectedProjectID();
+      const changeId = selectedChangeId();
+      return projectId && changeId ? { projectId, changeId } : undefined;
+    },
+    staleCacheKey: ({ projectId, changeId }) => `delivery:${projectId}:${changeId}`,
+    readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    fetch: async ({ changeId }, signal) => {
+      const result = await getDelivery(withSignal(signal, [changeId]));
+      input.setSyncError("");
+      return result;
+    },
+    fallbackError: t("desktop.errSharedUpdatesCouldNotLoad"),
+    onError: report("desktop.errSharedUpdatesCouldNotLoad"),
+  });
+
+  return { lifecycleQuery, ticketDetailQuery, deliveryQuery };
 }
 
-interface DesktopReadsDependencies {
+export function createDesktopReads(dependencies: {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
   refreshKnowledge: ReturnType<typeof createKnowledgeState>["refresh"];
-  bindDelivery: (
-    read: () => DeliveryView | undefined,
-    write: (next: DeliveryView | undefined) => void,
-  ) => void;
-}
-
-export function createDesktopReads(dependencies: DesktopReadsDependencies) {
+}) {
   const {
     signals,
     windowState,
@@ -147,6 +169,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     lifecycle,
     lifecycleQuery,
     ticketDetailQuery,
+    deliveryQuery,
     setError,
   } = dependencies.core;
   const { agentState, presentation } = dependencies;
@@ -208,10 +231,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
   ) {
     const selection = conversationSelection.selected();
     const space = conversationSpace(ticketID);
-    if (!projectID) {
-      conversationState.replace(undefined);
-      return;
-    }
+    if (!projectID) return conversationState.replace(undefined);
     if (ownedByPersonalCodingPanel(ticketID, space)) return;
     if (
       inFlightConversation &&
@@ -253,21 +273,6 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     return promise;
   }
 
-  const deliveryQuery = liveQuery<
-    DeliveryView | undefined,
-    { projectId: string; changeId: string }
-  >("desktop.errSharedUpdatesCouldNotLoad", {
-    scope: () => {
-      const projectId = signals.selectedProjectID();
-      const changeId = presentation.selectedChange()?.id;
-      return projectId && changeId ? { projectId, changeId } : undefined;
-    },
-    staleCacheKey: ({ projectId, changeId }) => `delivery:${projectId}:${changeId}`,
-    readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    fetch: ({ changeId }, signal) => getDelivery(withSignal(signal, [changeId])),
-  });
-  dependencies.bindDelivery(deliveryQuery.data, deliveryQuery.mutate);
-
   const agentSummaryQuery = liveQuery<void, { projectId: string; agentId: string }>(
     "desktop.errSharedUpdatesCouldNotLoad",
     {
@@ -276,6 +281,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         const agentId = !windowState.agentOpen() ? observedLifecycleChangeID() : undefined;
         return projectId && agentId ? { projectId, agentId } : undefined;
       },
+      staleCacheKey: () => undefined,
       readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
       fetch: async ({ projectId, agentId }, signal) => {
         const read = agentState.agentReadFence.beginRead();
@@ -304,11 +310,11 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       const projectId = signals.selectedProjectID();
       const ticketId = signals.assistantTicketID();
       const space = conversationSpace(ticketId);
-      if (!projectId || !windowState.agentOpen() || ownedByPersonalCodingPanel(ticketId, space)) {
+      if (!projectId || !windowState.agentOpen() || ownedByPersonalCodingPanel(ticketId, space))
         return undefined;
-      }
       return { projectId, ticketId, space, selection: conversationSelection.selected() };
     },
+    staleCacheKey: () => undefined,
     readSource: ({ projectId, ticketId }) => ({
       projectId,
       scope: "conversation",
@@ -326,6 +332,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         ? projectId
         : undefined;
     },
+    staleCacheKey: () => undefined,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
     fetch: (_projectId, signal) => dependencies.refreshKnowledge(signal),
   });
@@ -346,14 +353,12 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
           {
             signal,
             snapshot: (view) => {
-              if (activeAgentChangeID() === changeID && windowState.agentOpen()) {
+              if (activeAgentChangeID() === changeID && windowState.agentOpen())
                 agentState.publishAgentView(changeID, view, read);
-              }
             },
             disconnected: () => {
-              if (activeAgentChangeID() === changeID && agentState.agentReadFence.current(read)) {
+              if (activeAgentChangeID() === changeID && agentState.agentReadFence.current(read))
                 agentState.setAgent((view) => ({ ...view, messagesAvailable: false }));
-              }
             },
           },
           (s) => getAgentActivity(withSignal(s, [changeID])),
@@ -375,9 +380,8 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         !turn ||
         !isActiveTurnState(turn.state) ||
         conversationState.isStreamingTurn(turn.id)
-      ) {
+      )
         return undefined;
-      }
       return {
         projectID,
         turnID: turn.id,
@@ -415,12 +419,11 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
               try {
                 agentState.acknowledgeConversation(view);
               } catch {
-                /* Publish the confirmed view regardless of local command-id state. */
+                /* Publish confirmed view regardless of local command-id state. */
               }
               conversationState.publish(view);
-              if (view.ticketId && view.ticketId === signals.selectedTicketID()) {
+              if (view.ticketId && view.ticketId === signals.selectedTicketID())
                 void refreshTicketDetail(view.ticketId).catch(() => undefined);
-              }
             },
           },
           (s) =>

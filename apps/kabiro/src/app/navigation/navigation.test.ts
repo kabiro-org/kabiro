@@ -139,7 +139,6 @@ test("TanStack Router routes round-trip, reject malformed paths, and browser nav
         apply(destination, current) {
           calls.push(destination);
           currents.push(current);
-          coordinator.publish({ view: "home" });
           if (access() !== "allowed") throw new Error("forbidden");
           if (destination.view === "unavailable") throw new Error("missing");
           return gates.get(pathFor(destination))?.promise;
@@ -166,16 +165,19 @@ test("TanStack Router routes round-trip, reject malformed paths, and browser nav
 
     stop.coordinator.publish({ view: "inbox" });
     await tick();
-    assert.equal(stop.calls.length, 1, "an already-applied internal selection is not replayed");
+    assert.equal(stop.calls.length, 2, "publish drives one-way navigation through the router");
+    assert.deepEqual(stop.calls.at(-1), { view: "inbox" });
     stop.setPath(ticketPath);
     await tick();
-    assert.equal(stop.calls.length, 2, "Back restores the Ticket");
+    assert.equal(stop.calls.length, 3, "Back restores the Ticket");
     stop.coordinator.publish(ticket);
+    await tick();
+    assert.equal(stop.calls.length, 3, "same-path publish is a no-op");
     stop.setPath("/inbox");
     await tick();
     stop.setPath(ticketPath);
     await tick();
-    assert.equal(stop.calls.length, 4, "same-path publication cannot swallow a later Back");
+    assert.equal(stop.calls.length, 5, "same-path publication cannot swallow a later Back");
 
     stop.setAccess("revoked");
     await tick();
@@ -227,14 +229,15 @@ test("TanStack Router routes round-trip, reject malformed paths, and browser nav
       return { dispose, setPath, setReady, restored, coordinator };
     });
     await tick();
-    initial.coordinator.publish({ view: "project", projectID: "00000000-0000-4000-8000-000000000003" });
+    const projectB = "00000000-0000-4000-8000-000000000003";
+    initial.coordinator.publish({ view: "project", projectID: projectB });
     await tick();
     initial.setReady(true);
     await tick();
-    assert.equal(initial.restored.length, 0, "initial query completion cannot replay restoration over a newer explicit Project selection");
+    assert.deepEqual(initial.restored, [{ view: "project", projectID: projectB }], "ready applies the current router destination rather than the stale initial project");
     initial.setPath(pathFor({ view: "project", projectID }));
     await tick();
-    assert.deepEqual(initial.restored, [{ view: "project", projectID }], "Back still restores the earlier Project after an explicit initial selection");
+    assert.deepEqual(initial.restored.at(-1), { view: "project", projectID }, "Back still restores the earlier Project");
     initial.dispose();
 
     createRoot((dispose) => {

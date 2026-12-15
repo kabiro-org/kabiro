@@ -2,50 +2,9 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { OAuthClientProvider, StoredOAuthTokens } from "@modelcontextprotocol/client";
 import { kabiroMCPResource } from "#auth/mcp-registration";
 
 const mcpCallback = "http://127.0.0.1:39999/owned-mcp-callback";
-
-// The SDK owns discovery, refresh and its authenticated retry. Keep only the
-// already approved fixture registration/tokens here; never silently re-consent.
-export function ownedMCPAuthProvider(grant: {
-  clientID: string;
-  accessToken: string;
-  refreshToken: string;
-  issuer: string;
-}): OAuthClientProvider {
-  let tokens: StoredOAuthTokens = {
-    access_token: grant.accessToken,
-    refresh_token: grant.refreshToken,
-    token_type: "Bearer",
-    issuer: grant.issuer,
-  };
-  const explicitAuthorization = () => {
-    throw new Error("Owned MCP authorization needs a new explicit consent");
-  };
-  return {
-    redirectUrl: mcpCallback,
-    clientMetadata: {
-      client_name: "Owned MCP proof",
-      redirect_uris: [mcpCallback],
-      token_endpoint_auth_method: "none",
-      grant_types: ["authorization_code", "refresh_token"],
-    },
-    clientInformation: () => ({
-      client_id: grant.clientID,
-      token_endpoint_auth_method: "none",
-      issuer: grant.issuer,
-    }),
-    tokens: () => tokens,
-    saveTokens: (next) => {
-      tokens = next;
-    },
-    redirectToAuthorization: explicitAuthorization,
-    saveCodeVerifier: explicitAuthorization,
-    codeVerifier: explicitAuthorization,
-  };
-}
 
 /** An explicit OAuth grant in a separately owned installation, never a copied personal login. */
 export async function ownedMCPAuthorization(base: string, cookie: string, work = true) {

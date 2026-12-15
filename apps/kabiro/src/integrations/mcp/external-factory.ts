@@ -6,10 +6,6 @@ import {
   conversationEntry,
   developmentWorkspace,
   knowledgePage,
-  monitoringIncident,
-  project,
-  projectAgentRun,
-  projectRelease,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -95,25 +91,14 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     limit: number,
     state?: TicketToolInput["state"],
   ) => {
-    await requireMember(userID, projectID);
-    return db()
-      .select({
-        id: ticket.id,
-        title: ticket.title,
-        state: ticket.state,
-        version: ticket.version,
-        updatedAt: ticket.updatedAt,
-      })
-      .from(ticket)
-      .where(
-        and(
-          eq(ticket.projectId, projectID),
-          isNull(ticket.trashedAt),
-          state ? eq(ticket.state, state) : undefined,
-        ),
-      )
-      .orderBy(desc(ticket.updatedAt))
-      .limit(limit);
+    const board = await planning.getProjectBoard(userID, projectID, {
+      activeLimit: limit,
+      historyLimit: limit,
+    });
+    return [...board.activeTickets, ...board.historyTickets]
+      .filter((row) => !state || row.state === state)
+      .toSorted((a, b) => Number(b.updatedAt) - Number(a.updatedAt))
+      .slice(0, limit);
   };
 
   const listWikiOutline = async (userID: string, projectID: string, limit: number) =>
@@ -121,42 +106,60 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       .toSorted((a, b) => a.title.localeCompare(b.title))
       .slice(0, limit);
 
-  const listIncidents = async (projectID: string, limit: number) =>
-    (
-      await db()
-        .select({
-          id: monitoringIncident.id,
-          title: monitoringIncident.title,
-          state: monitoringIncident.state,
-          ticketId: monitoringIncident.ticketId,
-          lastSeenAt: monitoringIncident.lastSeenAt,
-        })
-        .from(monitoringIncident)
-        .where(eq(monitoringIncident.projectId, projectID))
-        .orderBy(desc(monitoringIncident.lastSeenAt))
-        .limit(limit)
-    ).map((row) => ({ ...row, lastSeenAt: iso(row.lastSeenAt) }));
+  const listIncidents = async (userID: string, projectID: string, limit: number) => {
+    if (!services.monitoring) return [];
+    const view = await services.monitoring.get(userID, projectID);
+    return view.incidents.slice(0, limit).map(({ id, title, state, ticketId, lastSeenAt }) => ({
+      id,
+      title,
+      state,
+      ticketId,
+      lastSeenAt: iso(lastSeenAt),
+    }));
+  };
+
+  const summarizeStudioAgents = async (userID: string, projectID: string) => {
+    if (!services.studio) return [];
+    const snap = await services.studio
+      .snapshot(userID, projectID, { includeRepo: false, includeRuns: true })
+      .catch(() => null);
+    const seen = new Map<string, { slug: string; name: string; modelId: string | null }>();
+    for (const run of snap?.runs ?? []) {
+      if (run.kind === "workflow" || seen.has(run.agentSlug)) continue;
+      seen.set(run.agentSlug, {
+        slug: run.agentSlug,
+        name:
+          run.kind === "eval"
+            ? run.entityName.split(" · ")[0]?.trim() || run.agentSlug
+            : run.entityName,
+        modelId: run.modelId,
+      });
+      if (seen.size >= 20) break;
+    }
+    return [...seen.values()];
+  };
+
+  const summarizeReleases = async (userID: string, projectID: string) => {
+    if (!services.releases) return [];
+    const view = await services.releases.view(userID, projectID).catch(() => null);
+    return (view?.releases ?? []).slice(0, 5).map((r) => ({
+      id: r.id,
+      version: r.version,
+      commitSha: r.commitSHA,
+      state: r.state,
+      publishedAt: iso(r.publishedAt),
+    }));
+  };
 
   const getProjectOverview = async (userID: string, projectID: string) => {
     const authority = await requireMember(userID, projectID);
-    const conn = db();
-    const [[proj], tickets, wikiPages, workspaces, agents, releases, openIncidents] =
+    const [listed, tickets, wikiPages, workspaces, agents, releases, openIncidents] =
       await Promise.all([
-        conn
-          .select({
-            id: project.id,
-            slug: project.slug,
-            name: project.name,
-            defaultBranch: project.defaultBranch,
-            repositoryUrl: project.repositoryUrl,
-          })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .limit(1),
+        planning.listProjects(userID),
         listProjectTickets(userID, projectID, 20),
         listWikiOutline(userID, projectID, 30),
         authority.develop
-          ? conn
+          ? db()
               .select({
                 workspaceID: developmentWorkspace.id,
                 kind: developmentWorkspace.kind,
@@ -174,33 +177,20 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
               )
               .limit(20)
           : [],
-        conn
-          .selectDistinctOn([projectAgentRun.agentSlug], {
-            slug: projectAgentRun.agentSlug,
-            name: projectAgentRun.entityName,
-            modelId: projectAgentRun.modelId,
-          })
-          .from(projectAgentRun)
-          .where(eq(projectAgentRun.projectId, projectID))
-          .orderBy(projectAgentRun.agentSlug, desc(projectAgentRun.createdAt))
-          .limit(20),
-        conn
-          .select({
-            id: projectRelease.id,
-            version: projectRelease.version,
-            commitSha: projectRelease.commitSha,
-            state: projectRelease.state,
-            publishedAt: projectRelease.publishedAt,
-          })
-          .from(projectRelease)
-          .where(eq(projectRelease.projectId, projectID))
-          .orderBy(desc(projectRelease.publishedAt))
-          .limit(5),
-        listIncidents(projectID, 10),
+        summarizeStudioAgents(userID, projectID),
+        summarizeReleases(userID, projectID),
+        listIncidents(userID, projectID, 10),
       ]);
+    const proj = listed.projects.find((p) => p.id === projectID);
     if (!proj) throw new CommandError("not-found", "Project not found");
     return {
-      project: proj,
+      project: {
+        id: proj.id,
+        slug: proj.slug,
+        name: proj.name,
+        defaultBranch: proj.defaultBranch,
+        repositoryUrl: proj.repositoryUrl,
+      },
       role: { developer: authority.develop, manager: authority.manage },
       tickets: tickets.map((r) => ({
         ticketID: r.id,
@@ -211,7 +201,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       wikiPages: wikiPages.map((r) => ({ pageID: r.id, slug: r.slug, title: r.title })),
       workspaces,
       agents,
-      releases: releases.map((r) => ({ ...r, publishedAt: iso(r.publishedAt) })),
+      releases,
       openIncidents,
     };
   };
@@ -257,37 +247,33 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           })),
         };
       }
-      await requireMember(call.userID, input.projectID);
-      const conn = db();
       if (input.action === "read") {
         if (!input.pageID && !input.slug)
           throw new CommandError("invalid", "Provide pageID or slug to read a Wiki page");
-        const [page] = await conn
-          .select({
-            pageID: knowledgePage.id,
-            slug: knowledgePage.slug,
-            title: knowledgePage.title,
-            body: knowledgePage.currentBody,
-            version: knowledgePage.version,
-            updatedAt: knowledgePage.updatedAt,
-          })
-          .from(knowledgePage)
-          .where(
-            and(
-              eq(knowledgePage.projectId, input.projectID),
-              eq(knowledgePage.state, "active"),
-              input.pageID
-                ? eq(knowledgePage.id, input.pageID)
-                : eq(knowledgePage.slug, input.slug ?? ""),
-            ),
-          )
-          .limit(1);
+        const targetId =
+          input.pageID ??
+          (await planning.listKnowledgeOutline(call.userID, input.projectID)).pages.find(
+            (p) => p.slug === input.slug,
+          )?.id;
+        const page = targetId
+          ? await planning.getKnowledgePage(call.userID, input.projectID, targetId)
+          : null;
         if (!page) throw new CommandError("not-found", "Wiki page not found");
-        return { page: { ...page, updatedAt: iso(page.updatedAt) } };
+        return {
+          page: {
+            pageID: page.id,
+            slug: page.slug,
+            title: page.title,
+            body: page.currentRevision?.body ?? "",
+            version: page.version,
+            updatedAt: iso(page.updatedAt),
+          },
+        };
       }
+      await requireMember(call.userID, input.projectID);
       const queryText = requireArg(input.query, "query is required for wiki search");
       const pattern = `%${queryText.replace(/[\\%_]/g, "\\$&")}%`;
-      const rows = await conn
+      const rows = await db()
         .select({
           pageID: knowledgePage.id,
           slug: knowledgePage.slug,
@@ -428,7 +414,6 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     if (input.action === "create") {
       if (!input.projectID || !input.title)
         throw new CommandError("invalid", "projectID and title are required to create a Ticket");
-      await requireMember(call.userID, input.projectID);
       const created = await planning.createTicket(call.userID, {
         id: crypto.randomUUID(),
         projectId: input.projectID,
@@ -509,23 +494,21 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       const studio = requireService(services.studio, "Agents Studio");
       if (input.action === "list") return studio.snapshot(call.userID, input.projectID);
       call.requireWorkScope();
-      if (input.action === "scaffoldAgent") {
+      if (input.action === "scaffoldAgent")
         return studio.scaffoldAgent(
           call.userID,
           input.projectID,
           requireArg(input.scaffold, "scaffold payload is required"),
         );
-      }
       const slug = requireArg(input.agentSlug, `agentSlug is required for ${input.action}`);
-      if (input.action === "saveInstructions") {
-        return studio.saveInstructions(
-          call.userID,
-          input.projectID,
-          slug,
-          requireArg(input.instructions, "instructions payload is required").instructions,
-        );
-      }
-      return studio.runEvals(call.userID, input.projectID, slug, input.evalKey);
+      return input.action === "saveInstructions"
+        ? studio.saveInstructions(
+            call.userID,
+            input.projectID,
+            slug,
+            requireArg(input.instructions, "instructions payload is required").instructions,
+          )
+        : studio.runEvals(call.userID, input.projectID, slug, input.evalKey);
     },
   );
 
@@ -544,7 +527,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
             call.userID,
             input.projectID,
           )
-        : { incidents: await listIncidents(input.projectID, 25) };
+        : { incidents: await listIncidents(call.userID, input.projectID, 25) };
     },
   );
 

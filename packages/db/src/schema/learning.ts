@@ -81,7 +81,6 @@ export const learningProposal = kabiroSchema.table(
       .$type<"proposed" | "dismissed" | "ticket-created" | "applied">()
       .default("proposed")
       .notNull(),
-    decisionId: uuid("decision_id"),
     decidedBy: uuid("decided_by"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     ticketId: uuid("ticket_id"),
@@ -104,7 +103,6 @@ export const learningProposal = kabiroSchema.table(
       name: "learning_proposal_ticket_id_fkey",
     }),
     unique("learning_proposal_review_id_ordinal_key").on(table.reviewId, table.ordinal),
-    index("learning_proposal_decision_id_idx").on(table.decisionId),
   ],
 );
 

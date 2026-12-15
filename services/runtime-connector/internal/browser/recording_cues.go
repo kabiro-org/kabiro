@@ -15,7 +15,7 @@ const (
 	recordingMaxLabelMap   = 512
 	recordingDiffStride    = 4
 	recordingDiffThreshold = 18
-	recordingMinDiffRatio  = 0.0008
+	recordingMinDiffRatio  = 0.0025
 	recordingDiffMergeMS   = 180
 )
 
@@ -211,6 +211,18 @@ func sanitizeCueLabel(raw string) string {
 	return cleaned
 }
 
+func unescapeQuotedLabel(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 // extractSnapshotLabels indexes uid -> accessible name from chrome-devtools-mcp
 // take_snapshot text output (e.g. `uid=1_12 button "Save"`), reading only the
 // first quoted accessible name right after the role — never `value="..."`.
@@ -255,15 +267,21 @@ func extractSnapshotLabels(raw json.RawMessage) map[string]string {
 			}
 			endQuote := 1
 			for endQuote < len(afterRole) {
-				if afterRole[endQuote] == '"' && afterRole[endQuote-1] != '\\' {
-					break
+				if afterRole[endQuote] == '"' {
+					backslashes := 0
+					for i := endQuote - 1; i >= 1 && afterRole[i] == '\\'; i-- {
+						backslashes++
+					}
+					if backslashes%2 == 0 {
+						break
+					}
 				}
 				endQuote++
 			}
 			if endQuote >= len(afterRole) {
 				continue
 			}
-			if label := sanitizeCueLabel(strings.ReplaceAll(afterRole[1:endQuote], `\"`, `"`)); label != "" {
+			if label := sanitizeCueLabel(unescapeQuotedLabel(afterRole[1:endQuote])); label != "" {
 				labels[uid] = label
 			}
 		}
@@ -354,6 +372,35 @@ func (worker *nativeBrowserWorker) recordDesktopActionCue(callName string, raw j
 	}
 }
 
+func sampleRecordingCues(src []RecordingCue, budget int, clamp func(int64) int64) []RecordingCue {
+	if budget <= 0 || len(src) == 0 {
+		return nil
+	}
+	if len(src) <= budget {
+		out := make([]RecordingCue, len(src))
+		for i, cue := range src {
+			cue.TimeMS = clamp(cue.TimeMS)
+			out[i] = cue
+		}
+		return out
+	}
+	out := make([]RecordingCue, budget)
+	if budget == 1 {
+		cue := src[0]
+		cue.TimeMS = clamp(cue.TimeMS)
+		out[0] = cue
+		return out
+	}
+	lastIdx := len(src) - 1
+	for i := range budget {
+		idx := (i * lastIdx) / (budget - 1)
+		cue := src[idx]
+		cue.TimeMS = clamp(cue.TimeMS)
+		out[i] = cue
+	}
+	return out
+}
+
 func mergeRecordingCues(actionCues, diffCues []RecordingCue, durationMs int64) []RecordingCue {
 	if len(actionCues) == 0 && len(diffCues) == 0 {
 		return nil
@@ -367,26 +414,22 @@ func mergeRecordingCues(actionCues, diffCues []RecordingCue, durationMs int64) [
 		}
 		return t
 	}
-	merged := make([]RecordingCue, 0, min(recordingMaxCues, len(actionCues)+len(diffCues)))
-	for _, cue := range actionCues {
-		if len(merged) >= recordingMaxCues {
-			break
-		}
-		cue.TimeMS = clamp(cue.TimeMS)
-		merged = append(merged, cue)
-	}
-	remaining := recordingMaxCues - len(merged)
-	if remaining > 0 && len(diffCues) > 0 {
-		step := 1
-		if len(diffCues) > remaining {
-			step = (len(diffCues) + remaining - 1) / remaining
-		}
-		for i := 0; i < len(diffCues) && len(merged) < recordingMaxCues; i += step {
-			cue := diffCues[i]
-			cue.TimeMS = clamp(cue.TimeMS)
-			merged = append(merged, cue)
+	actionBudget := len(actionCues)
+	diffBudget := len(diffCues)
+	if actionBudget+diffBudget > recordingMaxCues {
+		half := recordingMaxCues / 2
+		if actionBudget <= half {
+			diffBudget = recordingMaxCues - actionBudget
+		} else if diffBudget <= half {
+			actionBudget = recordingMaxCues - diffBudget
+		} else {
+			actionBudget = half
+			diffBudget = recordingMaxCues - half
 		}
 	}
+	merged := make([]RecordingCue, 0, actionBudget+diffBudget)
+	merged = append(merged, sampleRecordingCues(actionCues, actionBudget, clamp)...)
+	merged = append(merged, sampleRecordingCues(diffCues, diffBudget, clamp)...)
 	sort.SliceStable(merged, func(i, j int) bool {
 		if merged[i].TimeMS != merged[j].TimeMS {
 			return merged[i].TimeMS < merged[j].TimeMS

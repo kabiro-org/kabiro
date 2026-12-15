@@ -3,7 +3,6 @@ package language
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,15 +33,18 @@ type languageSession struct {
 	stopOnce    sync.Once
 	documentsMu sync.Mutex
 	documents   map[string]string
+	docReads    atomic.Int32
 	attemptID   string
 	initialized bool
 }
+
+const maxConcurrentLanguageDocReads = 8
 
 type Manager struct {
 	ctx        context.Context
 	assignment protocol.Assignment
 	send       func(protocol.Message) error
-	sendBinary atomic.Pointer[func(opcode, flags byte, streamID string, payload []byte) error]
+	sendBinary protocol.BinarySender
 	mutex      sync.Mutex
 	sessions   map[string]*languageSession
 	starting   map[string]struct{}
@@ -50,31 +52,18 @@ type Manager struct {
 	stopping   bool
 }
 
-func (manager *Manager) SetBinarySender(fn func(opcode, flags byte, streamID string, payload []byte) error) {
-	if fn == nil {
-		manager.sendBinary.Store(nil)
-		return
-	}
-	manager.sendBinary.Store(&fn)
-}
-
 func (manager *Manager) sendWebSocket(streamID string, payload []byte) error {
 	if manager.ctx.Err() != nil {
 		return manager.ctx.Err()
 	}
-	if fn := manager.sendBinary.Load(); fn != nil && *fn != nil {
-		return (*fn)(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, streamID, payload)
+	if manager.sendBinary == nil {
+		return errors.New("binary sender is unavailable")
 	}
-	return manager.send(protocol.Message{
-		Type:        "websocket-message",
-		StreamID:    streamID,
-		MessageType: websocket.TextMessage,
-		Data:        base64.StdEncoding.EncodeToString(payload),
-	})
+	return manager.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, streamID, payload)
 }
 
-func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) *Manager {
-	return &Manager{ctx: ctx, assignment: assignment, send: send, sessions: make(map[string]*languageSession), starting: make(map[string]struct{})}
+func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error, sendBinary protocol.BinarySender) *Manager {
+	return &Manager{ctx: ctx, assignment: assignment, send: send, sendBinary: sendBinary, sessions: make(map[string]*languageSession), starting: make(map[string]struct{})}
 }
 
 // RegisterSession installs a pre-wired language input stream and starts its write loop.
@@ -250,7 +239,7 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 	}
 	method, _ := value["method"].(string)
 	if method == "kabiro/readDocument" {
-		return true, manager.readDocument(message.StreamID, session, value)
+		return true, manager.startReadDocument(message.StreamID, session, value)
 	}
 	if !allowedLanguageMethod(method) {
 		return true, errors.New("language operation is not supported")
@@ -270,7 +259,7 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 		params["rootPath"] = session.scope.root
 		params["rootUri"] = (&url.URL{Scheme: "kabiro-workspace", Host: session.scope.workspaceID, Path: "/"}).String()
 		params["workspaceFolders"] = []any{map[string]any{"uri": params["rootUri"], "name": "Workspace"}}
-		params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "never"}}
+		params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "auto"}}
 	}
 	mapped, err := mapLanguageURIs(value, session.scope.toRuntime, false)
 	if err != nil {
@@ -353,14 +342,84 @@ func (session *languageSession) toEditor(value string) (string, error) {
 	return virtual, nil
 }
 
-func (manager *Manager) readDocument(streamID string, session *languageSession, request map[string]any) error {
+func (manager *Manager) startReadDocument(streamID string, session *languageSession, request map[string]any) error {
+	path, id, err := lookupReadDocument(session, request)
+	if err != nil {
+		return err
+	}
+	if manager.ctx.Err() != nil {
+		return manager.ctx.Err()
+	}
+	if session.done != nil {
+		select {
+		case <-session.done:
+			return errors.New("language connection is closed")
+		default:
+		}
+	}
+	if session.docReads.Add(1) > maxConcurrentLanguageDocReads {
+		session.docReads.Add(-1)
+		return errors.New("too many concurrent dependency document reads")
+	}
+	manager.mutex.Lock()
+	if manager.stopping || manager.sessions[streamID] != session {
+		manager.mutex.Unlock()
+		session.docReads.Add(-1)
+		return errors.New("language connection is closed")
+	}
+	manager.readers.Add(1)
+	manager.mutex.Unlock()
+	go func() {
+		defer manager.readers.Done()
+		defer session.docReads.Add(-1)
+		if err := manager.readDocumentAtPath(streamID, session, path, id); err != nil {
+			if manager.ctx.Err() != nil {
+				return
+			}
+			if session.done != nil {
+				select {
+				case <-session.done:
+					return
+				default:
+				}
+			}
+			manager.fail(streamID, err.Error())
+			manager.Close(streamID)
+		}
+	}()
+	return nil
+}
+
+func lookupReadDocument(session *languageSession, request map[string]any) (string, any, error) {
 	params, _ := request["params"].(map[string]any)
 	uri, _ := params["uri"].(string)
 	session.documentsMu.Lock()
 	path := session.documents[uri]
 	session.documentsMu.Unlock()
 	if path == "" || request["id"] == nil {
-		return errors.New("only reported dependency documents can be read")
+		return "", nil, errors.New("only reported dependency documents can be read")
+	}
+	return path, request["id"], nil
+}
+
+func (manager *Manager) readDocument(streamID string, session *languageSession, request map[string]any) error {
+	path, id, err := lookupReadDocument(session, request)
+	if err != nil {
+		return err
+	}
+	return manager.readDocumentAtPath(streamID, session, path, id)
+}
+
+func (manager *Manager) readDocumentAtPath(streamID string, session *languageSession, path string, id any) error {
+	if manager.ctx.Err() != nil {
+		return manager.ctx.Err()
+	}
+	if session.done != nil {
+		select {
+		case <-session.done:
+			return errors.New("language connection is closed")
+		default:
+		}
 	}
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -375,7 +434,17 @@ func (manager *Manager) readDocument(streamID string, session *languageSession, 
 	if err != nil || len(text) > maxLanguageBytes {
 		return errors.New("dependency document is unavailable or too large")
 	}
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": request["id"], "result": map[string]any{"text": string(text)}})
+	if manager.ctx.Err() != nil {
+		return manager.ctx.Err()
+	}
+	if session.done != nil {
+		select {
+		case <-session.done:
+			return errors.New("language connection is closed")
+		default:
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"text": string(text)}})
 	if len(body) > maxLanguageBytes {
 		return errors.New("dependency document is too large")
 	}

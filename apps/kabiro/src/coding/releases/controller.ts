@@ -594,7 +594,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             secretKey,
             createdBy: row.createdBy,
             releaseId: row.id,
-            replacesId: null,
             tokenId,
             ...(existing?.createdAt ? { createdAt: existing.createdAt } : {}),
           });

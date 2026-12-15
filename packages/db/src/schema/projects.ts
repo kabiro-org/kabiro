@@ -13,7 +13,6 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import type { SetupInspectionOutput } from "#domain/project";
 import type { ExecutionPolicy } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -32,14 +31,6 @@ export type SetupInspectionRecord = {
     | "superseded";
   output: unknown;
   failure: string | null;
-  modelId: string | null;
-  connectionId: string | null;
-  connectionVersion: number | null;
-  parentId: string | null;
-  answers: Record<string, string>;
-  context?: { question: string; answer: string }[];
-  previousProposal?: SetupInspectionOutput | null;
-  configurationFeedback?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -116,7 +107,6 @@ export type ReleaseAccessGrantRecord = {
   secretKey: string;
   createdBy: string | null;
   releaseId: string | null;
-  replacesId: string | null;
   tokenId: number | null;
   createdAt: string;
   updatedAt: string;

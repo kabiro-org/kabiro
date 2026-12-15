@@ -11,11 +11,7 @@ import {
   type SubstrateBrowserOperation,
   SubstrateBrowserOperationError,
 } from "#runtime-kubernetes/substrate-browser-client";
-import {
-  createPersistentSubstrateControl,
-  type SubstrateCall,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
+import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/api";
@@ -26,6 +22,8 @@ import { type IdlePreemptHandler, resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import {
   applyOomStepUp,
+  cachedPersistentControl,
+  createOrGetNativeResource,
   deleteNativeResource,
   type SubstrateInstallationConfiguration,
   substrateDigestImageSchema,
@@ -116,7 +114,6 @@ const configuredBrowser = (e = process.env) =>
     credentialFile:
       e["KABIRO_SUBSTRATE_ROUTER_CREDENTIAL_FILE"] ?? `${DEFAULT_SC}/credential-bundle.pem`,
   });
-
 const str = (o: Record<string, unknown>, k: string) =>
   typeof o[k] === "string" ? (o[k] as string) : undefined;
 const wireScope = ({ id, turnID, agentSessionID, ownerID }: BrowserExecutionScope) => ({
@@ -192,20 +189,19 @@ async function resolveComputeSize(
   return applyOomStepUp(base, stepped);
 }
 
-type ReadyParentRow = {
-  id: string;
-  workspaceId: string | null;
-  generation: number;
-  atespace: string | null;
-  projectID: string;
-  uid: string | null;
-  intent: ParentIntent | null;
-  previewDesktop: Record<string, unknown> | null;
-};
-
 async function loadReadyParent(sql: BrowserSQL, hub: RuntimeHub, attemptID: string) {
-  const [a] = await sql<ReadyParentRow[]>`
-    SELECT id, workspace_id AS "workspaceId", generation::int AS generation, atespace, project_id AS "projectID",
+  const [a] = await sql<
+    {
+      id: string;
+      workspaceId: string | null;
+      generation: number;
+      atespace: string | null;
+      projectID: string;
+      uid: string | null;
+      intent: ParentIntent | null;
+      previewDesktop: Record<string, unknown> | null;
+    }[]
+  >`SELECT id, workspace_id AS "workspaceId", generation::int AS generation, atespace, project_id AS "projectID",
       actor_uid AS uid, NULLIF(meta->'bindingIntent','null'::jsonb) AS intent, preview_desktop AS "previewDesktop"
     FROM kabiro.runtime_attempt WHERE id=${attemptID} AND state='ready' AND atespace IS NOT NULL AND deleted_at IS NULL`;
   if (!a?.uid || !a.atespace || !a.intent?.actorSelector)
@@ -250,10 +246,10 @@ function createRelay(
   allowInspect: boolean,
 ) {
   const fixed = { ...scope };
-  const label = allowInspect ? "Native Browser" : "Preview Desktop";
   const assertApp = (app: string) => {
     const found = apps.find((v) => v.name === app);
-    if (!found) throw new Error(`${label} App is not declared`);
+    if (!found)
+      throw new Error(`${allowInspect ? "Native Browser" : "Preview Desktop"} App is not declared`);
     return found;
   };
   return {
@@ -275,17 +271,16 @@ function createRelay(
       if (!allowInspect) return {};
       assertApp(app);
       signal.throwIfAborted();
-      const data = JSON.stringify({
-        ...wireScope(fixed),
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        call: { name: "browser-inspection", arguments: { app } },
-      });
       const res = await hub.parentOperation(fixed.attemptID, {
         operationId: crypto.randomUUID(),
         action: "browser-inspection",
         runtimeAttemptId: fixed.attemptID,
         generation: fixed.generation,
-        data,
+        data: JSON.stringify({
+          ...wireScope(fixed),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          call: { name: "browser-inspection", arguments: { app } },
+        }),
       });
       signal.throwIfAborted();
       const ctx = buildBrowserResultInput.shape.structuredContent
@@ -325,36 +320,12 @@ export function createSubstrateBrowsers(
     string,
     { attemptID: string; promise: Promise<string | undefined> }
   >();
-  const versions = new Map<string, string>();
-  const call = options.call ?? createPersistentSubstrateControl(installation.connection);
+  const call = options.call ?? cachedPersistentControl(installation.connection);
   const connect = options.connect ?? connectSubstrateBrowser;
   const token = (id: string) =>
     createHmac("sha256", secret).update(`kabiro-native-browser-v1:${id}`).digest("hex");
   const locked = <T>(id: string, work: () => Promise<T>) =>
     trackNativeOperation(withRuntimeSingleflight(`native-browser:${id}`, work));
-
-  async function deleteResource(kind: "actor" | "template", ref: Ref, uid?: string) {
-    const key = `${kind}:${ref.atespace}/${ref.name}`;
-    const version = versions.get(key);
-    if (uid && version) {
-      try {
-        await call(kind === "actor" ? "DeleteActor" : "DeleteActorTemplate", {
-          ...(kind === "actor" ? { actor: ref } : { actorTemplate: ref }),
-          options: { uid, version },
-        });
-        versions.delete(key);
-        return true;
-      } catch (cause) {
-        if (cause instanceof SubstrateRPCError && cause.code === "NotFound") {
-          versions.delete(key);
-          return true;
-        }
-      }
-    }
-    const gone = await deleteNativeResource(call, kind, ref, uid);
-    if (gone) versions.delete(key);
-    return gone;
-  }
 
   async function deleteActorAndTemplate(opts: DeleteTarget) {
     const { atespace, actorName, actorDone = false, templateDone = false } = opts;
@@ -363,12 +334,13 @@ export function createSubstrateBrowsers(
       actorDone ||
       !atespace ||
       !actorName ||
-      (await deleteResource("actor", { atespace, name: actorName }, opts.actorUid));
+      (await deleteNativeResource(call, "actor", { atespace, name: actorName }, opts.actorUid));
     const templateGone =
       templateDone ||
       !atespace ||
       !tpl ||
-      (actorGone && (await deleteResource("template", { atespace, name: tpl }, opts.templateUid)));
+      (actorGone &&
+        (await deleteNativeResource(call, "template", { atespace, name: tpl }, opts.templateUid)));
     const now = new Date().toISOString();
     return {
       patch: {
@@ -390,24 +362,9 @@ export function createSubstrateBrowsers(
   ) {
     if (existing) return existing;
     session.signal?.throwIfAborted();
-    let res: NativeMeta;
-    try {
-      res = (await call(`Create${kind}`, createReq)) as NativeMeta;
-    } catch (cause) {
-      if (cause instanceof SubstrateRPCError && cause.code === "AlreadyExists")
-        res = (await call(
-          `Get${kind}`,
-          kind === "Actor" ? { actor: ref } : { actorTemplate: ref },
-        )) as NativeMeta;
-      else throw cause;
-    }
+    const res = (await createOrGetNativeResource(call, kind, ref, createReq)) as NativeMeta;
     const uid = res.metadata?.uid ?? "";
     if (!uid) throw new Error(`Native Browser ${kind} UID is missing`);
-    if (res.metadata?.version)
-      versions.set(
-        `${kind === "Actor" ? "actor" : "template"}:${ref.atespace}/${ref.name}`,
-        res.metadata.version,
-      );
     await session.onPatch?.({ [uidField]: uid });
     return uid;
   }
@@ -429,12 +386,9 @@ export function createSubstrateBrowsers(
       if (isOomOrMemoryCrash(cause)) await session.onOom?.();
       throw cause;
     }
-    const observed = resumed?.actor ?? resumed;
-    if (observed?.metadata?.version)
-      versions.set(`actor:${ref.atespace}/${ref.name}`, observed.metadata.version);
     if (session.verifyRunning) {
       const state =
-        observed?.status?.state ??
+        (resumed?.actor ?? resumed)?.status?.state ??
         ((await call("GetActor", { actor: ref })) as NativeMeta).status?.state;
       if (state !== "ACTOR_STATE_RUNNING") {
         if (isOomOrMemoryCrash(null, state)) await session.onOom?.();
@@ -508,31 +462,21 @@ export function createSubstrateBrowsers(
     }
   }
 
-  async function patchBrowserNative(
-    scope: Pick<BrowserExecutionScope, "id" | "attemptID">,
-    patch: Partial<BuildBrowserNativeState>,
-  ) {
-    const [updated] = await database.client<{ id: string }[]>`
-      UPDATE kabiro.browser_session SET native = native || ${JSON.stringify(patch)}::jsonb, updated_at = clock_timestamp()
-      WHERE id=${scope.id} AND runtime_attempt_id=${scope.attemptID} AND native IS NOT NULL RETURNING id`;
-    if (updated) await notifyRuntimeAttemptById(database.db, scope.attemptID);
-  }
-
-  async function updatePreview(
+  async function patchState(
+    kind: "browser" | "preview",
     attemptID: string,
     sessionId: string,
     patch: Record<string, unknown>,
   ) {
-    try {
-      const [updated] = await database.client<{ id: string }[]>`
-        UPDATE kabiro.runtime_attempt
-        SET preview_desktop = preview_desktop || ${JSON.stringify(patch)}::jsonb, updated_at = clock_timestamp()
-        WHERE id=${attemptID} AND preview_desktop->>'sessionId'=${sessionId} RETURNING id`;
-      if (updated) await notifyRuntimeAttemptById(database.db, attemptID);
-    } catch (cause) {
-      reportFailure("Preview Desktop state update failed", { attemptId: attemptID })(cause);
-      throw cause;
-    }
+    const [updated] =
+      kind === "browser"
+        ? await database.client<{ id: string }[]>`
+            UPDATE kabiro.browser_session SET native = native || ${JSON.stringify(patch)}::jsonb, updated_at = clock_timestamp()
+            WHERE id=${sessionId} AND runtime_attempt_id=${attemptID} AND native IS NOT NULL RETURNING id`
+        : await database.client<{ id: string }[]>`
+            UPDATE kabiro.runtime_attempt SET preview_desktop = preview_desktop || ${JSON.stringify(patch)}::jsonb, updated_at = clock_timestamp()
+            WHERE id=${attemptID} AND preview_desktop->>'sessionId'=${sessionId} RETURNING id`;
+    if (updated) await notifyRuntimeAttemptById(database.db, attemptID);
   }
 
   async function cleanupPreview(
@@ -549,13 +493,15 @@ export function createSubstrateBrowsers(
     const { patch, completed, now } = await deleteActorAndTemplate(deleteOpts);
     if (!opts?.alwaysUpdate && !opts?.forceState && !Object.keys(patch).length && !completed)
       return;
-    const update = updatePreview(attemptID, sessionId, {
+    await patchState("preview", attemptID, sessionId, {
       state: opts?.forceState ?? (completed ? "completed" : "intended"),
       completedAt: completed ? now : null,
       ...patch,
       ...opts?.extraPatch,
+    }).catch((cause) => {
+      reportFailure("Preview Desktop state update failed", { attemptId: attemptID })(cause);
+      if (!opts?.swallowUpdateError) throw cause;
     });
-    await (opts?.swallowUpdateError ? update.catch(() => {}) : update);
   }
 
   async function bindBrowserSession(scope: BrowserExecutionScope) {
@@ -623,7 +569,7 @@ export function createSubstrateBrowsers(
       actorDone: Boolean(n.actorDeletedAt),
       templateDone: Boolean(n.templateDeletedAt),
     });
-    await patchBrowserNative(scope, {
+    await patchState("browser", scope.attemptID, scope.id, {
       ...patch,
       ...(completed ? { state: "closed", completedAt: now } : {}),
     });
@@ -661,19 +607,15 @@ export function createSubstrateBrowsers(
       };
       let staleCleanup: DeleteTarget | undefined;
       await database.client.begin(async (sql) => {
-        const [existing] = await sql<{ p: Record<string, unknown> | null }[]>`
-          SELECT preview_desktop AS p FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+        const [existing] = await sql<
+          { p: Record<string, unknown> | null }[]
+        >`SELECT preview_desktop AS p FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
         const prev = existing?.p ?? null;
         lastOom = maxSize([lastOom, lastOomSizeOf(prev)]);
         if (prev) {
-          const prevTarget = previewTarget(prev);
-          if (
-            prevTarget.atespace &&
-            prevTarget.actorName &&
-            (!prevTarget.actorDone || !prevTarget.templateDone)
-          )
-            staleCleanup = prevTarget;
-          if (!prevTarget.actorDone)
+          const pt = previewTarget(prev);
+          if (pt.atespace && pt.actorName && (!pt.actorDone || !pt.templateDone)) staleCleanup = pt;
+          if (!pt.actorDone)
             await sql`UPDATE kabiro.runtime_attempt SET preview_desktop = NULL WHERE id=${attemptID}`;
         }
         const reserved = await admitComputeIn(sql, parent.projectID, size, { burstable: true });
@@ -715,12 +657,12 @@ export function createSubstrateBrowsers(
             if (typeof patch["templateUid"] === "string") target.templateUid = patch["templateUid"];
             if (typeof patch["actorUid"] === "string") target.actorUid = patch["actorUid"];
             return patch["templateUid"] || patch["actorUid"]
-              ? updatePreview(attemptID, sessionId, patch)
+              ? patchState("preview", attemptID, sessionId, patch)
               : Promise.resolve();
           },
         });
         client = started.client;
-        await updatePreview(attemptID, sessionId, { state: "active" });
+        await patchState("preview", attemptID, sessionId, { state: "active" });
         connections.set(sessionId, { scope, actorUID: started.actorUid, client });
         previewSessions.set(attemptID, { sessionId, target });
         return { ok: true as const, sessionId };
@@ -779,10 +721,10 @@ export function createSubstrateBrowsers(
             },
             onPatch: (patch) => {
               if (patch["state"] === "active") connectStarted = true;
-              return patchBrowserNative(scope, patch as Partial<BuildBrowserNativeState>);
+              return patchState("browser", scope.attemptID, scope.id, patch);
             },
             onOom: () =>
-              patchBrowserNative(scope, { oomCrashed: true }).catch(
+              patchState("browser", scope.attemptID, scope.id, { oomCrashed: true }).catch(
                 reportFailure("Native Browser OOM flag update failed", {
                   attemptId: scope.attemptID,
                   sessionId: scope.id,
@@ -840,8 +782,9 @@ export function createSubstrateBrowsers(
     async ensurePreviewDesktop(attemptID: string, userID: string) {
       const existing = this.findLiveSessionForAttempt(attemptID);
       if (existing) return existing;
-      const [row] = await database.client<{ workspaceId: string | null }[]>`
-        SELECT workspace_id AS "workspaceId" FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+      const [row] = await database.client<
+        { workspaceId: string | null }[]
+      >`SELECT workspace_id AS "workspaceId" FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
       const key = row?.workspaceId ?? attemptID;
       for (;;) {
         const current = this.findLiveSessionForAttempt(attemptID);
@@ -870,7 +813,8 @@ export function createSubstrateBrowsers(
     async reconcilePreviewDesktops() {
       const rows = await database.client<
         { id: string; workspaceId: string | null; previewDesktop: Record<string, unknown> | null }[]
-      >`SELECT id, workspace_id AS "workspaceId", preview_desktop AS "previewDesktop" FROM kabiro.runtime_attempt
+      >`
+        SELECT id, workspace_id AS "workspaceId", preview_desktop AS "previewDesktop" FROM kabiro.runtime_attempt
         WHERE preview_desktop IS NOT NULL AND ((preview_desktop->>'actorDeletedAt') IS NULL OR (preview_desktop->>'templateDeletedAt') IS NULL)`;
       await runBounded(rows, 8, async (row) => {
         if (previewInFlight.has(row.workspaceId ?? row.id) || !row.previewDesktop) return;

@@ -2,11 +2,19 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, project, runtimeAttempt } from "#db/schema";
 import type { AgentRuntimeAdapter } from "#domain/agents-contract";
-import type { ProjectAgentChatMessage, ProjectAgentRunStep } from "#domain/project-agents";
+import {
+  type ProjectAgentChatMessage,
+  type ProjectAgentRunStep,
+  slugifyAgentName,
+} from "#domain/project-agents";
 import type { SystemContract } from "#domain/system-contract";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
 import { workspaceAuthorityIn } from "../../platform/access/api";
+import {
+  WORKSPACE_MASTRA_HARNESS,
+  WORKSPACE_RESULT_MARKER as RESULT_MARKER,
+} from "./agent-workspace-harness";
 
 export type WorkspaceAgentExecutionResult =
   | {
@@ -62,147 +70,68 @@ export type WorkspaceAgentExecutor = {
   }): Promise<WorkspaceEvalCaseOutcome[]>;
 };
 
-const RESULT_MARKER = "__KABIRO_AGENT_RUN_RESULT__:";
 const RUN_TIMEOUT_MS = 45_000;
 const EVAL_CMD_TIMEOUT_MS = 180_000;
+const MAX_CAPTURED_STDOUT_BYTES = 2 * 1024 * 1024;
+const MAX_CAPTURED_STDERR_BYTES = 256 * 1024;
 const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted"]);
 const VALID_STEP_KINDS = new Set(["model", "tool", "sub-agent", "workflow-step"]);
 
+export type DevelopmentRuntimeSecrets = {
+  readonly configured: boolean;
+  read(
+    key: string,
+  ): Promise<
+    | { bundle: { variables: ReadonlyArray<{ name: string; value: string; runtime: boolean }> } }
+    | undefined
+  >;
+};
+
 /**
- * Zero-config Mastra fallback runner executed inside an awake Workspace.
- * Supports both Mastra v1.87+ (`listAgents`/`listScorers`) and legacy (`getAgents`/`getScorers`),
- * measures real tool latencies, and passes structured output objects to scorers.
+ * Reads a single runtime-enabled secret from the project's `development` environment only.
+ * Never reads `main-preview` (staging) or non-runtime (`runtime: false`) secrets.
  */
-const WORKSPACE_MASTRA_HARNESS = `
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
-const marker = "${RESULT_MARKER}";
-const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-const emit = (payload) => console.log(marker + JSON.stringify(payload));
-const mastraRoot = process.env.KABIRO_AGENT_MASTRA_ROOT || "src/mastra";
-const slug = (process.env.KABIRO_AGENT_SLUG || "").toLowerCase();
-const message = process.env.KABIRO_AGENT_MESSAGE || "";
-const history = JSON.parse(process.env.KABIRO_AGENT_HISTORY || "[]");
-const scorerIds = JSON.parse(process.env.KABIRO_AGENT_SCORERS || "[]");
-const startedAt = Date.now();
-try {
-  let mod = null, importError = null;
-  for (const f of ["index.ts", "index.js", "index.mjs"]) {
-    const p = resolve(process.cwd(), mastraRoot, f);
-    if (!existsSync(p)) continue;
-    try { mod = await import(p); importError = null; break; }
-    catch (err) { importError = err instanceof Error ? err.message : String(err); }
-  }
-  if (!mod) {
-    emit(importError ? { found: false, reason: "compile-error", error: String(importError).slice(0, 1500) } : { found: false, reason: "not-found" });
-    process.exit(0);
-  }
-  const host = mod.mastra ?? mod.default;
-  const target = norm(slug);
-  let agent = null;
-  if (host?.getAgent) {
-    try { agent = host.getAgent(slug); } catch {}
-    const listAgentsFn = host.listAgents ?? host.getAgents;
-    if (!agent && typeof listAgentsFn === "function") {
-      for (const [k, v] of Object.entries(listAgentsFn.call(host) || {})) {
-        if (norm(k) === target || norm(v?.id) === target || norm(v?.name) === target) { agent = v; break; }
-      }
-    }
-  }
-  if (!agent) {
-    for (const [k, v] of Object.entries(mod)) {
-      if (v && typeof v === "object" && typeof v.generate === "function" && (norm(k).includes(target) || norm(v.id) === target || norm(v.name) === target)) {
-        agent = v; break;
-      }
-    }
-  }
-  if (!agent || typeof agent.generate !== "function") { emit({ found: false, reason: "not-found" }); process.exit(0); }
-  const genStart = Date.now();
-  const res = await agent.generate([...history.slice(-12), { role: "user", content: message }]);
-  const totalGenMs = Math.max(1, Date.now() - genStart);
-  const text = String(res?.text ?? "").trim();
-  const usage = res?.usage || {};
-  const appResources = mod.appResources || mod.mcpAppResources || {};
-  const agentToolsMap = typeof agent.listTools === "function" ? (await agent.listTools().catch(() => ({}))) : (agent.tools || {});
-  let mastraRootReal = "";
-  try { mastraRootReal = realpathSync(resolve(process.cwd(), mastraRoot)); } catch {}
-  const readSafeHtml = (candidate) => {
-    if (!mastraRootReal || typeof candidate !== "string" || !candidate.toLowerCase().endsWith(".html")) return undefined;
-    try {
-      const resolved = realpathSync(resolve(mastraRootReal, candidate));
-      return resolved.startsWith(mastraRootReal + sep) ? readFileSync(resolved, "utf8").slice(0, 64_000) : undefined;
-    } catch { return undefined; }
-  };
-  const resolveUiHtml = (uri) => {
-    if (typeof uri !== "string" || !uri.startsWith("ui://")) return undefined;
-    const entry = appResources[uri];
-    if (typeof entry?.html === "string") return entry.html.slice(0, 64_000);
-    if (typeof entry?.htmlPath === "string") { const s = readSafeHtml(entry.htmlPath); if (s) return s; }
-    const uiSlug = uri.replace(/^ui:\\/\\//, "").split("/").pop()?.replace(/[^a-zA-Z0-9_-]/g, "");
-    return uiSlug ? readSafeHtml("ui/" + uiSlug + ".html") : undefined;
-  };
-  const stepToolResults = Array.isArray(res?.steps)
-    ? res.steps.flatMap((s) => (Array.isArray(s?.toolResults) ? s.toolResults : []))
-    : [];
-  const rawToolResults = stepToolResults.length > 0 ? stepToolResults : (Array.isArray(res?.toolResults) ? res.toolResults : []);
-  const toolResults = rawToolResults.slice(0, 16);
-  const collectedSources = [];
-  const steps = toolResults.map((tr) => {
-    const toolName = String(tr?.toolName || tr?.name || "tool");
-    const toolDef = Object.values(agentToolsMap || {}).find((t) => t && (t.id === toolName || t.name === toolName));
-    const rawResult = tr?.result;
-    if (rawResult && typeof rawResult === "object" && Array.isArray(rawResult.sources)) {
-      for (const src of rawResult.sources) if (src && typeof src.url === "string") collectedSources.push(src);
-    }
-    const uiResourceUri = rawResult?._meta?.ui?.resourceUri || toolDef?.mcp?._meta?.ui?.resourceUri || undefined;
-    const uiHtml = resolveUiHtml(uiResourceUri);
-    const rawStructured = rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
-      ? (rawResult.structuredContent && typeof rawResult.structuredContent === "object" ? rawResult.structuredContent : rawResult)
-      : undefined;
-    let structuredContent;
-    if (rawStructured) {
-      try {
-        const s = JSON.stringify(rawStructured);
-        if (s && s.length <= 32_768) structuredContent = JSON.parse(s);
-      } catch {}
-    }
-    const measuredMs = typeof tr?.durationMs === "number" && tr.durationMs > 0
-      ? Math.round(tr.durationMs)
-      : Math.max(1, Math.round(totalGenMs / Math.max(1, toolResults.length + 1)));
-    return {
-      id: crypto.randomUUID(), kind: "tool", name: toolName, status: "ok", durationMs: measuredMs,
-      inputPreview: JSON.stringify(tr?.args ?? "").slice(0, 300),
-      outputPreview: JSON.stringify(rawResult ?? "").slice(0, 400),
-      ...(structuredContent ? { structuredContent } : {}),
-      ...(uiResourceUri ? { uiResourceUri } : {}),
-      ...(uiHtml ? { uiHtml } : {}),
-    };
-  });
-  const scorerResults = [];
-  const listScorersFn = host?.listScorers ?? host?.getScorers;
-  if (Array.isArray(scorerIds) && scorerIds.length > 0 && typeof listScorersFn === "function") {
-    const scorerOutput = collectedSources.length > 0 ? { text, sources: collectedSources } : text;
-    for (const [sk, sv] of Object.entries(listScorersFn.call(host) || {})) {
-      const sid = String(sv?.id || sk);
-      if (!scorerIds.some((w) => norm(w) === norm(sid) || norm(w) === norm(sk)) || typeof sv?.run !== "function") continue;
-      try {
-        const out = await sv.run({ input: message, output: scorerOutput });
-        if (typeof out?.score === "number") scorerResults.push({ id: sid, score: out.score, reason: typeof out?.reason === "string" ? out.reason : undefined });
-      } catch {}
-    }
-  }
-  emit({
-    found: true, ok: true, outputText: text, sourcesCount: collectedSources.length,
-    modelId: String(res?.response?.modelId || agent?.model || "workspace-mastra"),
-    durationMs: Math.max(1, Date.now() - startedAt),
-    inputTokens: typeof usage.inputTokens === "number" ? usage.inputTokens : (typeof usage.promptTokens === "number" ? usage.promptTokens : null),
-    outputTokens: typeof usage.outputTokens === "number" ? usage.outputTokens : (typeof usage.completionTokens === "number" ? usage.completionTokens : null),
-    steps, scorerResults,
-  });
-} catch (err) {
-  emit({ found: false, error: err instanceof Error ? err.message : String(err) });
+export async function readDevelopmentRuntimeEnvValue(
+  database: ReturnType<typeof createDatabase>,
+  environmentSecrets: DevelopmentRuntimeSecrets | undefined,
+  projectID: string,
+  envName: string,
+): Promise<string | undefined> {
+  if (!environmentSecrets?.configured) return undefined;
+  const [row] = await database.db
+    .select({ environments: project.environments })
+    .from(project)
+    .where(eq(project.id, projectID))
+    .limit(1);
+  const devEntry = row?.environments?.development;
+  if (!devEntry?.secretKey) return undefined;
+  const stored = await environmentSecrets.read(devEntry.secretKey).catch(() => undefined);
+  const found = stored?.bundle.variables.find((v) => v.name === envName && v.runtime === true);
+  const trimmed = found?.value?.trim();
+  return trimmed || undefined;
 }
-`.trim();
+
+/** Builds optional HTTP/WebSocket auth header from a `development` runtime-enabled secret. */
+export async function buildDevelopmentRuntimeAuthHeaders(
+  database: ReturnType<typeof createDatabase>,
+  environmentSecrets: DevelopmentRuntimeSecrets | undefined,
+  projectID: string,
+  authHeaderEnv: string | undefined,
+  authHeaderName: string | undefined,
+): Promise<Record<string, string>> {
+  if (!authHeaderEnv) return {};
+  const secret = await readDevelopmentRuntimeEnvValue(
+    database,
+    environmentSecrets,
+    projectID,
+    authHeaderEnv,
+  );
+  if (!secret) return {};
+  const headerName = authHeaderName?.trim() || "authorization";
+  return {
+    [headerName]: headerName.toLowerCase() === "authorization" ? `Bearer ${secret}` : secret,
+  };
+}
 
 function extractMarkedJson<T>(stdout: string, marker: string): T | null {
   const lines = stdout.split(/\r?\n/);
@@ -403,6 +332,33 @@ function flushLines(buf: string, onLine?: (line: string) => void): string {
   return rest;
 }
 
+function appendBoundedTail(current: string, chunk: string, maxChars: number): string {
+  const combined = current + chunk;
+  return combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined;
+}
+
+async function readCommandOutputPage(
+  workspaceCommands: ReturnType<typeof createWorkspaceCommands>,
+  userID: string,
+  commandID: string,
+  stdoutOffset: number,
+  stderrOffset: number,
+) {
+  try {
+    const page = await workspaceCommands.read(userID, {
+      commandID,
+      stdout: stdoutOffset,
+      stderr: stderrOffset,
+    });
+    return { page, error: null as string | null };
+  } catch (cause) {
+    return {
+      page: null,
+      error: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
+}
+
 async function pollRawWorkspaceCommand(
   workspaceCommands: ReturnType<typeof createWorkspaceCommands>,
   userID: string,
@@ -410,27 +366,50 @@ async function pollRawWorkspaceCommand(
   timeoutMs: number,
   onStdoutLine?: ((line: string) => void) | undefined,
   signal?: AbortSignal | undefined,
-): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
+): Promise<{
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  failureReason?: "aborted" | "read-error" | "timeout" | undefined;
+}> {
   const deadline = Date.now() + timeoutMs;
   let stdout = "";
   let stderr = "";
   let lineBuf = "";
   let stdoutOffset = 0;
   let stderrOffset = 0;
+  const fail = async (failureReason: "aborted" | "read-error" | "timeout", suffix: string) => {
+    await workspaceCommands.cancel(userID, commandID, "shell").catch(() => undefined);
+    return {
+      stdout,
+      stderr: appendBoundedTail(stderr, suffix, MAX_CAPTURED_STDERR_BYTES),
+      exitCode: null,
+      failureReason,
+    };
+  };
+
   while (Date.now() < deadline) {
-    if (signal?.aborted) {
-      await workspaceCommands.cancel(userID, commandID, "shell").catch(() => undefined);
-      return { stdout, stderr: `${stderr}\nCommand aborted.`, exitCode: null };
+    if (signal?.aborted) return fail("aborted", "\nCommand aborted.");
+    const { page, error } = await readCommandOutputPage(
+      workspaceCommands,
+      userID,
+      commandID,
+      stdoutOffset,
+      stderrOffset,
+    );
+    if (!page) {
+      return fail(
+        "read-error",
+        error
+          ? `\nFailed to read workspace command output: ${error}`
+          : "\nFailed to read workspace command output.",
+      );
     }
-    const page = await workspaceCommands
-      .read(userID, { commandID, stdout: stdoutOffset, stderr: stderrOffset })
-      .catch(() => null);
-    if (!page) break;
     if (page.stdout) {
-      stdout += page.stdout;
-      lineBuf = flushLines(lineBuf + page.stdout, onStdoutLine);
+      stdout = appendBoundedTail(stdout, page.stdout, MAX_CAPTURED_STDOUT_BYTES);
+      lineBuf = flushLines(lineBuf + page.stdout, onStdoutLine).slice(-64_000);
     }
-    if (page.stderr) stderr += page.stderr;
+    if (page.stderr) stderr = appendBoundedTail(stderr, page.stderr, MAX_CAPTURED_STDERR_BYTES);
     if ("stdoutNext" in page && typeof page.stdoutNext === "number") stdoutOffset = page.stdoutNext;
     if ("stderrNext" in page && typeof page.stderrNext === "number") stderrOffset = page.stderrNext;
     if (TERMINAL_STATES.has(page.state)) {
@@ -439,8 +418,7 @@ async function pollRawWorkspaceCommand(
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  await workspaceCommands.cancel(userID, commandID, "shell").catch(() => undefined);
-  return { stdout, stderr: `${stderr}\nCommand timed out.`, exitCode: null };
+  return fail("timeout", "\nCommand timed out.");
 }
 
 function findJsonPayload(stdout: string): unknown {
@@ -479,7 +457,7 @@ function mapRawEvalOutcome(item: unknown, index: number): WorkspaceEvalCaseOutco
   const evalKey =
     (typeof r["id"] === "string" && r["id"].trim()) ||
     (typeof r["evalKey"] === "string" && r["evalKey"].trim()) ||
-    (name ? name.toLowerCase().replace(/[^a-z0-9]+/g, "-") : `eval-${index + 1}`);
+    (name ? slugifyAgentName(name) : `eval-${index + 1}`);
   const passed =
     typeof r["passed"] === "boolean"
       ? r["passed"]
@@ -637,47 +615,26 @@ export function createWorkspaceAgentExecutor(dependencies: {
   database: ReturnType<typeof createDatabase>;
   workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
   runtimeHub: Pick<RuntimeHub, "connected" | "requestBrowserApp" | "hasAppChannel">;
-  environmentSecrets?: {
-    readonly configured: boolean;
-    read(
-      key: string,
-    ): Promise<{ bundle: { variables: Array<{ name: string; value: string }> } } | undefined>;
-  };
+  environmentSecrets?: DevelopmentRuntimeSecrets | undefined;
 }): WorkspaceAgentExecutor {
   const { database, workspaceCommands, runtimeHub, environmentSecrets } = dependencies;
-
-  async function readEnvValue(projectID: string, envName: string): Promise<string | undefined> {
-    if (!environmentSecrets?.configured) return undefined;
-    const [row] = await database.db
-      .select({ environments: project.environments })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1);
-    const envs = row?.environments ?? {};
-    for (const entry of [envs.development, envs["main-preview"]]) {
-      if (!entry?.secretKey) continue;
-      const stored = await environmentSecrets.read(entry.secretKey).catch(() => undefined);
-      const found = stored?.bundle.variables.find((v) => v.name === envName);
-      if (found?.value?.trim()) return found.value.trim();
-    }
-    return undefined;
-  }
 
   async function buildHttpHeaders(
     projectID: string,
     runtime: Extract<AgentRuntimeAdapter, { kind: "http" }>,
   ): Promise<Record<string, string>> {
-    const headers: Record<string, string> = {
+    const authHeaders = await buildDevelopmentRuntimeAuthHeaders(
+      database,
+      environmentSecrets,
+      projectID,
+      runtime.authHeaderEnv,
+      runtime.authHeaderName,
+    );
+    return {
       "content-type": "application/json",
       accept: "text/event-stream, application/json",
+      ...authHeaders,
     };
-    if (!runtime.authHeaderEnv) return headers;
-    const secret = await readEnvValue(projectID, runtime.authHeaderEnv);
-    if (!secret) return headers;
-    const headerName = runtime.authHeaderName?.trim() || "authorization";
-    headers[headerName] =
-      headerName.toLowerCase() === "authorization" ? `Bearer ${secret}` : secret;
-    return headers;
   }
 
   async function parseHttpAdapterResponse(
@@ -916,12 +873,22 @@ export function createWorkspaceAgentExecutor(dependencies: {
         command: input.command.map(shellQuote).join(" "),
         env: {},
       });
-      const { stdout, stderr } = await pollRawWorkspaceCommand(
+      const { stdout, stderr, exitCode, failureReason } = await pollRawWorkspaceCommand(
         workspaceCommands,
         input.userID,
         commandID,
         EVAL_CMD_TIMEOUT_MS,
       );
+      if (failureReason) {
+        throw new Error(
+          `Repository eval command did not complete (${failureReason}). ${stderr.trim().slice(0, 400)}`.trim(),
+        );
+      }
+      if (exitCode !== 0) {
+        throw new Error(
+          `Repository eval command exited with code ${exitCode ?? "unknown"}. ${stderr.trim().slice(0, 400)}`.trim(),
+        );
+      }
       const parsed = parseEvalCommandJson(stdout);
       if (parsed.length === 0) {
         throw new Error(

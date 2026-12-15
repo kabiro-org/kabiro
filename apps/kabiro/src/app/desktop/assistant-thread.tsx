@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { z } from "zod";
 import { requirementContentInput } from "#domain/requirement";
 import type { SpecProposalSnapshot } from "../../agents/conversations/client";
@@ -23,17 +23,18 @@ import { repositoryLink } from "../../planning/knowledge/source-link";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
-import { ChatEmptyState, ChatScrollViewport, ChatWorkingBubble } from "./assistant-composer-shared";
 import { resolveWorkerBroadcastState, type WorkerBroadcastGate } from "./assistant-presentation";
 import { buildTicketIndex, type TicketIndex } from "./board-projection";
-import { resolveTimelineItemChapter, type TicketNarrativeStage } from "./desktop-space-state";
-import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
+import { ChatEmptyState, ChatScrollViewport, ChatWorkingBubble } from "./chat-primitives";
 import {
   type DesktopContext,
   type InterviewReplyTarget,
   isRunningProjectChange,
+  resolveTimelineItemChapter,
+  type TicketNarrativeStage,
   useDesktopWorkspace,
-} from "./kabiro-view-models";
+} from "./desktop-space-state";
+import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
 import {
   resolveOrchestratorTicketStage,
   STAGE_DOT_CLASS,
@@ -42,6 +43,31 @@ import {
 import { writeDockDragPayload } from "./top-dock";
 
 const TICKET_REF_PATTERN = /\bTCK-([A-Z0-9]{4,10})\b/gi;
+const ticketProposalSchema = z.object({
+  title: z.string().max(200),
+  description: z.string().max(10_000),
+});
+const STREAM_PILL_CLASS =
+  "chat-stream-pill self-center my-2 py-0.5 px-2.5 rounded-pill bg-[color-mix(in_srgb,var(--material-chrome)_70%,transparent)] text-ink-faint font-sans text-[11px] font-medium leading-[1.25] select-none";
+const BROADCAST_DOT_CLASSES: Record<string, string> = {
+  "is-amber": "bg-warning",
+  "is-ready": "bg-success",
+};
+const CHAPTER_LABEL_KEYS: Record<
+  TicketNarrativeStage,
+  "common.planning" | "common.build" | "desktop.chapterReviewRevisions"
+> = {
+  Planning: "common.planning",
+  Implementation: "common.build",
+  "Review & revisions": "desktop.chapterReviewRevisions",
+};
+const PROGRESS_LABELS = {
+  guidance: "desktop.progressGuidance",
+  thinking: "desktop.progressPreparing",
+  searching: "desktop.progressSearching",
+  reading: "desktop.progressReading",
+  validating: "desktop.progressValidating",
+} as const;
 
 function extractReferencedTickets(
   entry: ConversationView["entries"][number],
@@ -49,7 +75,7 @@ function extractReferencedTickets(
   excludeTicketID?: string,
   index?: TicketIndex,
 ): Ticket[] {
-  if (entry.actor === "user" || (!index && tickets.length === 0)) return [];
+  if (entry.actor === "user" || (!index && !tickets.length)) return [];
   const resolved = index ?? buildTicketIndex(tickets);
   if (resolved.byID.size === 0) return [];
   const found: Ticket[] = [];
@@ -73,78 +99,7 @@ function extractReferencedTickets(
   return found;
 }
 
-function OrchestratorTicketCardRow(props: {
-  tickets: readonly Ticket[];
-  reviewTicketID?: string | undefined;
-  selectedTicketID?: string | undefined;
-  onOpen: (ticketID: string, splitHint?: boolean) => void;
-}) {
-  return (
-    <Show when={props.tickets.length > 0}>
-      <section
-        class="orchestrator-ticket-row flex flex-wrap items-center gap-1 w-full max-w-[92%] self-start mt-1"
-        aria-label={t("desktop.referencedTicketsAria")}
-      >
-        <For each={props.tickets} keyed={(ticket) => ticket.id}>
-          {(ticket) => {
-            const stage = () => resolveOrchestratorTicketStage(ticket(), props.reviewTicketID);
-            const refCode = () => ticketReference(ticket().id);
-            return (
-              <button
-                type="button"
-                class={`orchestrator-ticket-card orchestrator-ticket-chip is-compact relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 motion-reduce:hover:translate-none ${
-                  props.selectedTicketID === ticket().id
-                    ? "is-selected border-line-accent bg-chrome-hover"
-                    : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]"
-                }`}
-                data-stage={stage().stage}
-                draggable="true"
-                title={t("desktop.ticketCardTitleTip", { ref: refCode(), title: ticket().title })}
-                onDragStart={(e) =>
-                  writeDockDragPayload(e, { kind: "ticket", ticketID: ticket().id })
-                }
-                onClick={(e) => props.onOpen(ticket().id, e.altKey)}
-              >
-                <span class={STAGE_DOT_CLASS} data-stage={stage().stage} aria-hidden="true" />
-                <span class={TICKET_REF_CLASS}>{refCode()}</span>
-                <span class="orchestrator-ticket-title flex-auto min-w-0 max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-ink font-sans text-xs font-medium leading-[1.3]">
-                  {ticket().title}
-                </span>
-                <span class="orchestrator-ticket-stage flex-none text-ink-faint font-sans text-[10.5px] font-medium leading-[1.2]">
-                  {stage().label}
-                </span>
-                <span
-                  class="orchestrator-ticket-arrow flex-none text-ink-faint text-[11px] leading-none"
-                  aria-hidden="true"
-                >
-                  ↗
-                </span>
-              </button>
-            );
-          }}
-        </For>
-      </section>
-    </Show>
-  );
-}
-
-const ticketProposalSchema = z.object({
-  title: z.string().max(200),
-  description: z.string().max(10_000),
-});
-
-const CHAPTER_LABEL_KEYS: Record<
-  TicketNarrativeStage,
-  "common.planning" | "common.build" | "desktop.chapterReviewRevisions"
-> = {
-  Planning: "common.planning",
-  Implementation: "common.build",
-  "Review & revisions": "desktop.chapterReviewRevisions",
-};
-
-function autoTransitionMilestoneLabel(
-  entry: ConversationView["entries"][number],
-): string | undefined {
+function autoTransitionMilestoneLabel(entry: ConversationView["entries"][number]) {
   if (entry.kind !== "user-message" || entry.actor !== "user") return undefined;
   const text = entry.body.trim();
   if (text.startsWith("Plan this Ticket:")) return t("desktop.milestonePlanningStarted");
@@ -194,13 +149,11 @@ function buildProposalDraftMarkdown(
 
 function resolveProposalCreatedTicketID(
   entry: Pick<ConversationView["entries"][number], "id" | "payload">,
-  ticketList: readonly { id: string }[] | ReadonlyMap<string, { id: string }>,
+  ticketMap: ReadonlyMap<string, { id: string }>,
 ): string | undefined {
   const payloadTicketId = entry.payload["ticketId"];
   if (typeof payloadTicketId === "string" && payloadTicketId.trim()) return payloadTicketId;
-  return ticketList instanceof Map
-    ? ticketList.get(entry.id)?.id
-    : (ticketList as readonly { id: string }[]).find((item) => item.id === entry.id)?.id;
+  return ticketMap.get(entry.id)?.id;
 }
 
 function reviewRequirements(desktop: DesktopContext, entry: ConversationView["entries"][number]) {
@@ -249,13 +202,12 @@ function openCitation(
     workspaceActions.openBoard();
     return desktop.core.planning.setSelectedEpicID(citation.id);
   }
-  if (citation.source === "attachment") {
+  if (citation.source === "attachment")
     return window.open(
       `/api/attachments/${encodeURIComponent(citation.id)}`,
       "_blank",
       "noopener,noreferrer",
     );
-  }
   if (citation.source === "code") {
     const repo = desktop.browserRepository();
     const link =
@@ -267,24 +219,6 @@ function openCitation(
   }
   urlSync.selectKnowledgePage(citation.id);
   void knowledge.open(false);
-}
-
-const PROGRESS_LABELS = {
-  guidance: "desktop.progressGuidance",
-  thinking: "desktop.progressPreparing",
-  searching: "desktop.progressSearching",
-  reading: "desktop.progressReading",
-  validating: "desktop.progressValidating",
-} as const;
-
-function replyProgressLabel(desktop: DesktopContext) {
-  const { conversationState } = desktop.core;
-  const progress = conversationState.liveProgress() ?? conversationState.current()?.turn?.progress;
-  if (!progress) return t("desktop.progressPreparing");
-  const label = t(PROGRESS_LABELS[progress.phase]);
-  return progress.completedLookups
-    ? t("desktop.progressWithLookups", { label, count: progress.completedLookups })
-    : label;
 }
 
 interface WorkerBroadcastPayload {
@@ -307,20 +241,15 @@ function parseWorkerBroadcast(
   };
 }
 
-const BROADCAST_DOT_CLASSES: Record<string, string> = {
-  "is-amber": "bg-warning",
-  "is-ready": "bg-success",
-};
-
 function WorkerBroadcastBubble(props: {
-  desktop: DesktopContext;
   entry: ConversationView["entries"][number];
   payload: WorkerBroadcastPayload;
 }) {
+  const desktop = useDesktopWorkspace();
   const clock = () => formatChatClock(props.entry.createdAt);
   const status = createMemo(() => {
-    const ticket = props.desktop.core.board.ticketIndex().byID.get(props.payload.ticketId);
-    const needsYou = props.desktop.derived.needsYouItems();
+    const ticket = desktop.core.board.ticketIndex().byID.get(props.payload.ticketId);
+    const needsYou = desktop.derived.needsYouItems();
     const state = resolveWorkerBroadcastState(props.payload, ticket?.state, needsYou);
     const reviewInbox = needsYou.find(
       (i) => i.ticketId === props.payload.ticketId && i.target === "review",
@@ -332,17 +261,15 @@ function WorkerBroadcastBubble(props: {
       cta: state.showCta && state.ctaKey ? t(state.ctaKey) : undefined,
       resolved: state.resolved,
       onClick: () => {
-        if (props.payload.gate === "ready-for-review" && reviewInbox) {
-          void props.desktop.derived.openInboxFromHome(reviewInbox, false);
-        } else if (
+        if (props.payload.gate === "ready-for-review" && reviewInbox)
+          void desktop.derived.openInboxFromHome(reviewInbox, false);
+        else if (
           props.payload.gate === "ready-for-review" ||
           props.payload.gate === "delivered" ||
           ticket?.state === "done"
-        ) {
-          props.desktop.controllers.workspaceActions.selectTicket(props.payload.ticketId);
-        } else {
-          void props.desktop.commands.spaceActions.openTicketThread(props.payload.ticketId);
-        }
+        )
+          desktop.controllers.workspaceActions.selectTicket(props.payload.ticketId);
+        else void desktop.commands.spaceActions.openTicketThread(props.payload.ticketId);
       },
     };
   });
@@ -405,9 +332,6 @@ function WorkerBroadcastBubble(props: {
   );
 }
 
-const STREAM_PILL_CLASS =
-  "chat-stream-pill self-center my-2 py-0.5 px-2.5 rounded-pill bg-[color-mix(in_srgb,var(--material-chrome)_70%,transparent)] text-ink-faint font-sans text-[11px] font-medium leading-[1.25] select-none";
-
 function buildChapteredTimelineItems(
   items: ReturnType<DesktopContext["presentation"]["visibleConversation"]>,
   isTicket: boolean,
@@ -457,13 +381,6 @@ export function AssistantThread(props: {
   const { workspaceActions, inboxState } = controllers;
   const { runtimeNavigation, conversationCommands } = commands;
 
-  const [showColdLoading, setShowColdLoading] = createSignal(false);
-  createEffect(core.assistantContextLoading, (loading) => {
-    if (!loading) return void setShowColdLoading(false);
-    const timer = setTimeout(() => setShowColdLoading(true), 150);
-    return () => clearTimeout(timer);
-  });
-
   const navigateActivity = () =>
     permissions.canDevelopProject()
       ? (
@@ -471,19 +388,16 @@ export function AssistantThread(props: {
           kind: "file" | "diff",
         ) => void runtimeNavigation.openChatActivity(message, kind)
       : undefined;
-
   const reviewTicketID = () => {
     const next = inboxState.nextInboxItem();
     return next?.target === "review" && next.ticketId ? next.ticketId : undefined;
   };
-
   const chapteredItems = createMemo(() =>
     buildChapteredTimelineItems(
       presentation.visibleConversation(),
       Boolean(signals.assistantTicketID()),
     ),
   );
-
   const provisionalUsers = () => conversationState.provisionalUserMessages();
   const provisionalHTML = createMemo(() =>
     streamingMarkdownHTML(conversationState.provisional()?.text ?? ""),
@@ -518,9 +432,16 @@ export function AssistantThread(props: {
     const change = signals.assistantTicketID() ? presentation.threadChange() : undefined;
     return Boolean(change && isRunningProjectChange(change, change.projectId));
   };
-
   const workingLabel = () => {
-    if (core.assistantPending()) return replyProgressLabel(desktop);
+    if (core.assistantPending()) {
+      const progress =
+        conversationState.liveProgress() ?? conversationState.current()?.turn?.progress;
+      if (!progress) return t("desktop.progressPreparing");
+      const label = t(PROGRESS_LABELS[progress.phase]);
+      return progress.completedLookups
+        ? t("desktop.progressWithLookups", { label, count: progress.completedLookups })
+        : label;
+    }
     const state = presentation.threadChange()?.state;
     return t(
       state === "verifying"
@@ -530,7 +451,6 @@ export function AssistantThread(props: {
           : "desktop.codingAgentWorking",
     );
   };
-
   const emptyMessage = () => {
     if (core.assistantContextLoading()) return t("desktop.loadingConversation");
     if (presentation.conversationMode() === "build") {
@@ -703,23 +623,65 @@ export function AssistantThread(props: {
                               onCitation={(citation) => openCitation(desktop, citation)}
                             />
                             <Show when={referencedTickets().length > 0}>
-                              <OrchestratorTicketCardRow
-                                tickets={referencedTickets()}
-                                reviewTicketID={reviewTicketID()}
-                                selectedTicketID={signals.selectedTicketID()}
-                                onOpen={(ticketID) => workspaceActions.selectTicket(ticketID)}
-                              />
+                              <section
+                                class="orchestrator-ticket-row flex flex-wrap items-center gap-1 w-full max-w-[92%] self-start mt-1"
+                                aria-label={t("desktop.referencedTicketsAria")}
+                              >
+                                <For each={referencedTickets()} keyed={(ticket) => ticket.id}>
+                                  {(ticket) => {
+                                    const stage = () =>
+                                      resolveOrchestratorTicketStage(ticket(), reviewTicketID());
+                                    const refCode = () => ticketReference(ticket().id);
+                                    return (
+                                      <button
+                                        type="button"
+                                        class={`orchestrator-ticket-card orchestrator-ticket-chip is-compact relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 motion-reduce:hover:translate-none ${
+                                          signals.selectedTicketID() === ticket().id
+                                            ? "is-selected border-line-accent bg-chrome-hover"
+                                            : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]"
+                                        }`}
+                                        data-stage={stage().stage}
+                                        draggable="true"
+                                        title={t("desktop.ticketCardTitleTip", {
+                                          ref: refCode(),
+                                          title: ticket().title,
+                                        })}
+                                        onDragStart={(e) =>
+                                          writeDockDragPayload(e, {
+                                            kind: "ticket",
+                                            ticketID: ticket().id,
+                                          })
+                                        }
+                                        onClick={() => workspaceActions.selectTicket(ticket().id)}
+                                      >
+                                        <span
+                                          class={STAGE_DOT_CLASS}
+                                          data-stage={stage().stage}
+                                          aria-hidden="true"
+                                        />
+                                        <span class={TICKET_REF_CLASS}>{refCode()}</span>
+                                        <span class="orchestrator-ticket-title flex-auto min-w-0 max-w-[180px] truncate text-ink font-sans text-xs font-medium leading-[1.3]">
+                                          {ticket().title}
+                                        </span>
+                                        <span class="orchestrator-ticket-stage flex-none text-ink-faint font-sans text-[10.5px] font-medium leading-[1.2]">
+                                          {stage().label}
+                                        </span>
+                                        <span
+                                          class="orchestrator-ticket-arrow flex-none text-ink-faint text-[11px] leading-none"
+                                          aria-hidden="true"
+                                        >
+                                          ↗
+                                        </span>
+                                      </button>
+                                    );
+                                  }}
+                                </For>
+                              </section>
                             </Show>
                           </>
                         }
                       >
-                        {(payload) => (
-                          <WorkerBroadcastBubble
-                            desktop={desktop}
-                            entry={entry()}
-                            payload={payload()}
-                          />
-                        )}
+                        {(payload) => <WorkerBroadcastBubble entry={entry()} payload={payload()} />}
                       </Show>
                     </Show>
                   );
@@ -782,13 +744,9 @@ export function AssistantThread(props: {
         <Show
           when={!core.assistantContextLoading()}
           fallback={
-            <Show when={showColdLoading()}>
-              <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-2 py-5 px-4 text-center">
-                <p class="text-shimmer m-0 text-xs font-medium">
-                  {t("desktop.loadingConversation")}
-                </p>
-              </div>
-            </Show>
+            <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-2 py-5 px-4 text-center opacity-0 animate-[window-in_120ms_150ms_forwards]">
+              <p class="text-shimmer m-0 text-xs font-medium">{t("desktop.loadingConversation")}</p>
+            </div>
           }
         >
           <ChatEmptyState icon="agent" body={emptyMessage()} />

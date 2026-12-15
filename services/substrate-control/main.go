@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -74,13 +73,9 @@ func callWithCache(ctx context.Context, c command, cache *connCache) (proto.Mess
 	if c.Endpoint == "" || c.ServerName != "api.ate-system.svc" || c.CAFile == "" || c.TokenFile == "" {
 		return nil, invalidArg("explicit endpoint, serving name api.ate-system.svc and projected CA/token files required")
 	}
-	token, err := os.ReadFile(c.TokenFile)
+	trimmedToken, err := cache.readToken(c.TokenFile)
 	if err != nil {
-		return nil, fmt.Errorf("read projected token: %w", err)
-	}
-	trimmedToken := strings.TrimSpace(string(token))
-	if trimmedToken == "" {
-		return nil, invalidArg("empty projected token")
+		return nil, err
 	}
 	conn, release, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
 	if err != nil {

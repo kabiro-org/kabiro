@@ -261,15 +261,131 @@ describe("invalidated-read & SSE hub", () => {
 });
 
 const readsPath = new URL("./reads.tsx", import.meta.url).pathname;
-const planningPath = new URL("./planning-state.tsx", import.meta.url).pathname;
+const planningQueriesPath = new URL("./planning-queries.ts", import.meta.url).pathname;
 const commandErrorPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
 
-describe("createLiveQuery & PlanningProvider reactive lifecycle", () => {
-  test("createLiveQuery aborts on scope change, warms staleCacheKey, mutates, reloads, and formats errors", async () => {
+describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
+  test("optimistic helpers apply immediately, roll back on error, and block dependency cycles", async () => {
     await runBrowserCondition(`
       import assert from "node:assert/strict";
-      import { createRoot, createSignal, flush, untrack } from "solid-js";
-      import { createLiveQuery, seedLiveQueryCache, clearLiveQueryCache } from ${JSON.stringify(readsPath)};
+      import { createSignal, flush } from "solid-js";
+      import { CommandError } from ${JSON.stringify(commandErrorPath)};
+      import {
+        mutateBoardDependency,
+        optimisticMoveKnowledgePage,
+        optimisticMoveTicket,
+        optimisticSetProjectBackground,
+      } from ${JSON.stringify(planningQueriesPath)};
+
+      const makeCell = (initial) => {
+        const [data, setData] = createSignal(initial);
+        return { data, mutate: (next) => { setData(() => next); flush(); } };
+      };
+      const USER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      const PROJ_A = "11111111-1111-4111-8111-111111111111";
+      const T1 = "33333333-3333-4333-8333-333333333333";
+      const T2 = "44444444-4444-4444-8444-444444444444";
+      const P1 = "55555555-5555-4555-8555-555555555555";
+      const P2 = "66666666-6666-4666-8666-666666666666";
+
+      const makeProject = (bg) => ({
+        id: PROJ_A, slug: "coastal", name: "Coastal", repositoryUrl: "https://forge.test/o/c.git",
+        defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json",
+        createdAt: 1000, updatedAt: 1000, desktopBackgroundKey: bg,
+      });
+      const makeTicket = (id, state = "inbox", version = 1) => ({
+        id, projectId: PROJ_A, title: "T", description: "", state, version,
+        createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null, trashedAt: null,
+        trashStopPending: false, trashError: null, convertedToEpicId: null,
+        responsibleUserId: null, approvedRequirementRevisionId: null,
+        approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
+        requirementApprovedAt: null,
+      });
+
+      const projectsCell = makeCell({ projects: [makeProject("seaport-at-sunrise")], memberships: [] });
+      await assert.rejects(
+        optimisticSetProjectBackground(
+          projectsCell,
+          { projectId: PROJ_A, desktopBackgroundKey: "the-harvesters" },
+          async () => {
+            assert.equal(projectsCell.data()?.projects[0]?.desktopBackgroundKey, "the-harvesters");
+            throw new CommandError("conflict", "Save rejected");
+          },
+        ),
+        /Save rejected/,
+      );
+      assert.equal(projectsCell.data()?.projects[0]?.desktopBackgroundKey, "seaport-at-sunrise");
+
+      const boardCell = makeCell({
+        activeTickets: [makeTicket(T1, "inbox", 1), makeTicket(T2, "ready", 1)],
+        historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [],
+      });
+      await assert.rejects(
+        optimisticMoveTicket(
+          boardCell,
+          { projectId: PROJ_A, ticketId: T1, expectedVersion: 1, state: "ready" },
+          async () => {
+            assert.equal(boardCell.data()?.activeTickets.find((t) => t.id === T1)?.state, "ready");
+            throw new CommandError("conflict", "Version conflict");
+          },
+        ),
+        /Version conflict/,
+      );
+      assert.equal(boardCell.data()?.activeTickets.find((t) => t.id === T1)?.state, "inbox");
+
+      await mutateBoardDependency(
+        boardCell,
+        "add",
+        { projectId: PROJ_A, ticketId: T1, prerequisiteId: T2, expectedVersion: 1 },
+        {
+          add: async (i) => ({
+            dependency: {
+              projectId: PROJ_A, ticketId: i.ticketId, prerequisiteId: i.prerequisiteId,
+              createdBy: USER, createdAt: 2000,
+            },
+            version: i.expectedVersion + 1,
+          }),
+        },
+      );
+      await assert.rejects(
+        mutateBoardDependency(boardCell, "add", {
+          projectId: PROJ_A, ticketId: T2, prerequisiteId: T1, expectedVersion: 1,
+        }),
+        /cycle/,
+      );
+
+      const outlineCell = makeCell({
+        pages: [
+          { id: P1, projectId: PROJ_A, parentId: null, title: "One", icon: null, sortOrder: 0, version: 1 },
+          { id: P2, projectId: PROJ_A, parentId: null, title: "Two", icon: null, sortOrder: 1, version: 1 },
+        ],
+      });
+      const pageCell = makeCell(null);
+      await assert.rejects(
+        optimisticMoveKnowledgePage(
+          outlineCell,
+          pageCell,
+          { projectId: PROJ_A, pageId: P2, parentId: null, beforeId: P1, expectedVersion: 1 },
+          async () => {
+            assert.equal(outlineCell.data()?.pages.find((p) => p.id === P2)?.sortOrder, 0);
+            throw new Error("Move failed");
+          },
+        ),
+        /Move failed/,
+      );
+      assert.equal(outlineCell.data()?.pages.find((p) => p.id === P2)?.sortOrder, 1);
+    `);
+  });
+
+  test("createLiveQuery aborts on scope change, warms staleCacheKey, mutates, reloads, formats errors, and clears on 401", async () => {
+    await runBrowserCondition(`
+      import assert from "node:assert/strict";
+      import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
+      import { KabiroReadProvider, createLiveQuery, seedLiveQueryCache, clearLiveQueryCache } from ${JSON.stringify(readsPath)};
+      import { CommandError } from ${JSON.stringify(commandErrorPath)};
+
+      globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+      globalThis.window = { addEventListener() {}, removeEventListener() {} };
 
       clearLiveQueryCache();
       seedLiveQueryCache("k:a", { id: "a", cached: true });
@@ -280,21 +396,30 @@ describe("createLiveQuery & PlanningProvider reactive lifecycle", () => {
       const dispose = createRoot((end) => {
         const [scope, updateScope] = createSignal("a");
         setScope = updateScope;
-        query = createLiveQuery({
-          scope,
-          staleCacheKey: (id) => "k:" + id,
-          readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
-          fetch: async (id, signal) => {
-            const n = ++calls;
-            signals.push({ id, signal });
-            if (mode === "error") throw new Error("Boom");
-            if (mode === "direct") return { id, n };
-            const gate = Promise.withResolvers();
-            gates.set(id + ":" + n, gate);
-            return await gate.promise;
+        const provided = KabiroReadProvider({
+          userId: "u1",
+          get children() {
+            query = createLiveQuery({
+              scope,
+              staleCacheKey: (id) => "k:" + id,
+              readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
+              fetch: async (id, signal) => {
+                const n = ++calls;
+                signals.push({ id, signal });
+                if (mode === "error") throw new Error("Boom");
+                if (mode === "401") throw new CommandError("unauthenticated", "Expired");
+                if (mode === "direct") return { id, n };
+                const gate = Promise.withResolvers();
+                signal?.addEventListener("abort", () => gate.reject(new DOMException("Aborted", "AbortError")), { once: true });
+                gates.set(id + ":" + n, gate);
+                return await gate.promise;
+              },
+              fallbackError: "Fallback.",
+            });
+            return null;
           },
-          fallbackError: "Fallback.",
         });
+        createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
         return end;
       });
       flush();
@@ -305,6 +430,7 @@ describe("createLiveQuery & PlanningProvider reactive lifecycle", () => {
 
         setScope("b"); flush();
         assert.equal(signals[0].signal.aborted, true);
+        await Bun.sleep(5); flush();
         assert.equal(untrack(query.loading), true);
 
         gates.get("b:2").resolve({ id: "b", n: 2 });
@@ -324,112 +450,15 @@ describe("createLiveQuery & PlanningProvider reactive lifecycle", () => {
         query.mutate({ id: "b", n: 99 }); flush();
         assert.deepEqual(untrack(query.data), { id: "b", n: 99 });
 
+        mode = "401";
+        await query.reload(); flush();
+        assert.equal(untrack(query.data), undefined);
+
         setScope(undefined); flush();
         assert.equal(untrack(query.data), undefined);
       } finally {
         dispose();
         clearLiveQueryCache();
-      }
-    `);
-  });
-
-  test("PlanningProvider handles optimistic mutations with rollback, cycle checks, and 401 state clearing", async () => {
-    await runBrowserCondition(`
-      import assert from "node:assert/strict";
-      import { createRoot, flush, untrack } from "solid-js";
-      import { PlanningProvider, usePlanning } from ${JSON.stringify(planningPath)};
-      import { CommandError } from ${JSON.stringify(commandErrorPath)};
-
-      const USER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-      const PROJ_A = "11111111-1111-4111-8111-111111111111";
-      const T1 = "33333333-3333-4333-8333-333333333333";
-      const T2 = "44444444-4444-4444-8444-444444444444";
-
-      const makeProject = (bg) => ({
-        id: PROJ_A, slug: "coastal", name: "Coastal", repositoryUrl: "https://forge.test/o/c.git",
-        defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json",
-        createdAt: 1000, updatedAt: 1000, desktopBackgroundKey: bg,
-      });
-      const makeTicket = (id, state = "inbox", version = 1) => ({
-        id, projectId: PROJ_A, title: "T", description: "", state, version,
-        createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null, trashedAt: null,
-        trashStopPending: false, trashError: null, convertedToEpicId: null,
-        responsibleUserId: null, approvedRequirementRevisionId: null,
-        approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
-        requirementApprovedAt: null,
-      });
-
-      let failMove = false, force401 = false;
-      const transport = {
-        listProjects: async () => {
-          if (force401) throw new CommandError("unauthenticated", "Expired");
-          return { projects: [makeProject("seaport-at-sunrise")], memberships: [] };
-        },
-        getProjectBoard: async () => ({
-          activeTickets: [makeTicket(T1, "inbox", 1), makeTicket(T2, "ready", 1)],
-          historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [],
-        }),
-        listTrashTickets: async () => ({ tickets: [] }),
-        listKnowledgeOutline: async () => ({ pages: [] }),
-        getKnowledgePage: async () => null,
-        setProjectBackground: async (i) => makeProject(i.desktopBackgroundKey),
-        createTicket: async (i) => makeTicket(i.id, i.state ?? "inbox", 1),
-        moveTicket: async (i) => {
-          if (failMove) throw new CommandError("conflict", "Version conflict");
-          return makeTicket(i.ticketId, i.state, i.expectedVersion + 1);
-        },
-        assignTicketEpic: async (i) => ({ ...makeTicket(i.ticketId, "inbox", i.expectedVersion + 1), epicId: i.epicId }),
-        createEpic: async (i) => ({ id: i.id, projectId: PROJ_A, parentId: null, title: i.title, description: "", version: 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
-        updateEpic: async (i) => ({ id: i.epicId, projectId: PROJ_A, parentId: null, title: "Updated", description: "", version: i.expectedVersion + 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
-        addTicketDependency: async (i) => ({ dependency: { projectId: PROJ_A, ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, createdBy: USER, createdAt: 2000 }, version: i.expectedVersion + 1 }),
-        removeTicketDependency: async (i) => ({ ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, version: i.expectedVersion + 1 }),
-        moveKnowledgePage: async (i) => ({ pageId: i.pageId, parentId: i.parentId, version: i.expectedVersion + 1 }),
-        setKnowledgePageIcon: async (i) => ({ pageId: i.pageId, icon: i.icon, version: i.expectedVersion + 1 }),
-      };
-
-      let ctx;
-      const dispose = createRoot((end) => {
-        const provided = PlanningProvider({
-          userId: USER,
-          transport,
-          get children() {
-            const client = usePlanning();
-            const { projects } = client.useProjects();
-            const board = client.useBoard(() => ({ projectId: PROJ_A, activeLimit: 201, historyLimit: 51 }));
-            ctx = { client, projects, board };
-            return null;
-          },
-        });
-        if (typeof provided === "function") provided();
-        return end;
-      });
-      flush();
-
-      try {
-        await Bun.sleep(15); flush();
-        assert.equal(untrack(ctx.projects.data)?.[0]?.id, PROJ_A);
-
-        failMove = true;
-        const badMove = ctx.client.mutate.tickets.move({ projectId: PROJ_A, ticketId: T1, expectedVersion: 1, state: "ready" });
-        flush();
-        assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.state, "ready");
-        await assert.rejects(badMove, /Version conflict/); flush();
-        assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.state, "inbox");
-        failMove = false;
-
-        await ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T1, prerequisiteId: T2, expectedVersion: 1 });
-        await assert.rejects(
-          ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T2, prerequisiteId: T1, expectedVersion: 1 }),
-          /cycle/,
-        );
-
-        force401 = true;
-        ctx.projects.retry();
-        await Bun.sleep(15); flush();
-        assert.equal(untrack(ctx.projects.data), undefined);
-        assert.equal(untrack(ctx.board.tickets.data), undefined);
-      } finally {
-        dispose();
       }
     `);
   });

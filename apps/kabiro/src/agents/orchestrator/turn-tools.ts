@@ -143,6 +143,7 @@ function projectStudioTools(
                 input.agentSlug
                   ? and(
                       eq(projectAgentRun.projectId, scope.projectID),
+                      eq(projectAgentRun.source, "production"),
                       eq(projectAgentRun.agentSlug, input.agentSlug),
                     )
                   : and(
@@ -281,11 +282,7 @@ export async function assembleTurnTools(
             owner.id,
             command.projectId,
             command.createdBy,
-            async () => {
-              if (!(await turns.validateExecution(owner.id, token))) {
-                throw new CommandError("forbidden", "MCP lookup no longer owns this conversation");
-              }
-            },
+            authorizeExecution,
             signal,
           )
         : Promise.resolve([]),
@@ -313,14 +310,11 @@ export async function assembleTurnTools(
       mcpTools,
       skillsLoaded: async (revisionIDs: string[]) => {
         const uniqueIDs = [...new Set(revisionIDs)];
-        const ok = await turns.validateExecution(
-          owner.id,
-          token,
-          uniqueIDs.length
-            ? (tx) => appendLoadedSkillRevisionIdsIn(tx, owner.id, uniqueIDs)
-            : undefined,
-        );
-        if (!ok) throw new CommandError("conflict", "The Agent no longer owns this Skill load");
+        if (uniqueIDs.length) {
+          await database.client.begin((tx) =>
+            appendLoadedSkillRevisionIdsIn(tx, owner.id, uniqueIDs),
+          );
+        }
       },
       research: {
         authorize: authorizeExecution,

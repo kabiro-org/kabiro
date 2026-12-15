@@ -8,66 +8,52 @@ import type {
 import type { SourceTransport } from "./kabiro-source-client";
 import { workspaceResource } from "./kabiro-workspace-files";
 
-const isPosInt = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+const isPosInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+const asRec = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === "object" ? (v as Record<string, unknown>) : null;
 
-function searchResults(value: unknown): {
-  readonly files: ReadonlyArray<{ readonly path: string; readonly matches: SearchMatch[] }>;
-  readonly truncated: boolean;
-} {
+function searchResults(value: unknown) {
+  const r = asRec(value);
   if (
-    typeof value !== "object" ||
-    value === null ||
-    !("results" in value) ||
-    !Array.isArray(value.results) ||
-    value.results.length > 500 ||
-    !("truncated" in value) ||
-    typeof value.truncated !== "boolean"
+    !r ||
+    !Array.isArray(r["results"]) ||
+    r["results"].length > 500 ||
+    typeof r["truncated"] !== "boolean"
   )
     throw new Error("Invalid source search result");
   let count = 0;
-  const files = value.results.map((item: unknown) => {
-    if (
-      typeof item !== "object" ||
-      item === null ||
-      !("path" in item) ||
-      typeof item.path !== "string" ||
-      !("matches" in item) ||
-      !Array.isArray(item.matches)
-    )
+  const files = r["results"].map((item: unknown) => {
+    const f = asRec(item);
+    if (!f || typeof f["path"] !== "string" || !Array.isArray(f["matches"]))
       throw new Error("Invalid source search file");
-    const matches = item.matches.map((match: unknown): SearchMatch => {
+    const matches = f["matches"].map((m: unknown): SearchMatch => {
+      const mr = asRec(m);
       if (
         ++count > 500 ||
-        typeof match !== "object" ||
-        match === null ||
-        !("line" in match) ||
-        !isPosInt(match.line) ||
-        !("character" in match) ||
-        !isPosInt(match.character) ||
-        !("length" in match) ||
-        !isPosInt(match.length) ||
-        !("lineText" in match) ||
-        typeof match.lineText !== "string" ||
-        match.lineText.length > 8192
+        !mr ||
+        !isPosInt(mr["line"]) ||
+        !isPosInt(mr["character"]) ||
+        !isPosInt(mr["length"]) ||
+        typeof mr["lineText"] !== "string" ||
+        mr["lineText"].length > 8192
       )
         throw new Error("Invalid source search match");
       return {
-        line: match.line,
-        character: match.character,
-        length: match.length,
-        lineText: match.lineText,
+        line: mr["line"],
+        character: mr["character"],
+        length: mr["length"],
+        lineText: mr["lineText"],
       };
     });
-    return { path: item.path, matches };
+    return { path: f["path"], matches };
   });
-  return { files, truncated: value.truncated };
+  return { files, truncated: r["truncated"] };
 }
 
 export class KabiroWorkspaceSearch implements SearchInWorkspaceServer {
   private nextID = 0;
   private readonly pending = new Map<number, AbortController>();
-
   constructor(
     private readonly transport: SourceTransport,
     private client: SearchInWorkspaceClient | undefined,
@@ -88,12 +74,9 @@ export class KabiroWorkspaceSearch implements SearchInWorkspaceServer {
     if (options.multiline || options.followSymlinks)
       throw new Error("Multiline and symlink search are not supported");
     const id = ++this.nextID;
-    const controller = new AbortController();
-    this.pending.set(id, controller);
-    // Deliver after Theia has stored the returned ID and installed its callbacks.
-    setTimeout(() => {
-      void this.execute(id, root, what, options, controller);
-    }, 0);
+    const ctrl = new AbortController();
+    this.pending.set(id, ctrl);
+    setTimeout(() => void this.execute(id, root, what, options, ctrl), 0);
     return id;
   }
 
@@ -101,13 +84,13 @@ export class KabiroWorkspaceSearch implements SearchInWorkspaceServer {
     id: number,
     root: URI,
     query: string,
-    options: SearchInWorkspaceOptions,
-    controller: AbortController,
-  ): Promise<void> {
-    if (controller.signal.aborted) return;
+    opts: SearchInWorkspaceOptions,
+    ctrl: AbortController,
+  ) {
+    if (ctrl.signal.aborted) return;
     try {
       const { workspaceID } = workspaceResource(root);
-      const result = searchResults(
+      const res = searchResults(
         await this.transport.request(
           workspaceID,
           "search",
@@ -115,19 +98,19 @@ export class KabiroWorkspaceSearch implements SearchInWorkspaceServer {
             path: "",
             search: {
               query,
-              regex: options.useRegExp,
-              matchCase: options.matchCase,
-              wholeWord: options.matchWholeWord,
-              include: options.include,
-              exclude: options.exclude,
-              maxResults: options.maxResults,
+              regex: opts.useRegExp,
+              matchCase: opts.matchCase,
+              wholeWord: opts.matchWholeWord,
+              include: opts.include,
+              exclude: opts.exclude,
+              maxResults: opts.maxResults,
             },
           },
-          controller.signal,
+          ctrl.signal,
         ),
       );
-      if (controller.signal.aborted) return;
-      for (const file of result.files) {
+      if (ctrl.signal.aborted) return;
+      for (const file of res.files) {
         const resource = root.resolve(file.path);
         workspaceResource(resource);
         this.client?.onResult(id, {
@@ -138,13 +121,12 @@ export class KabiroWorkspaceSearch implements SearchInWorkspaceServer {
       }
       this.client?.onDone(
         id,
-        result.truncated
+        res.truncated
           ? "Search reached its source limit. Narrow the query or included files."
           : undefined,
       );
     } catch {
-      if (!controller.signal.aborted)
-        this.client?.onDone(id, "Workspace source search is unavailable.");
+      if (!ctrl.signal.aborted) this.client?.onDone(id, "Workspace source search is unavailable.");
     } finally {
       this.pending.delete(id);
     }
@@ -156,7 +138,7 @@ export class KabiroWorkspaceSearch implements SearchInWorkspaceServer {
   }
 
   dispose(): void {
-    for (const pending of this.pending.values()) pending.abort();
+    for (const p of this.pending.values()) p.abort();
     this.pending.clear();
     this.client = undefined;
   }

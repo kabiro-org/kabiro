@@ -24,29 +24,33 @@ const TICKET_CARD_SELECTED_CLASS =
 const DEFAULT_HIDDEN_STATUSES = new Set(["Idea", "Requirements", "Implementation"]);
 const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
-export function TicketBoardCard(props: {
-  ticket: Ticket;
-  showStatus?: boolean;
+type SharedCardProps = {
   pending: boolean;
-  selected: boolean;
-  dragging: boolean;
-  impacted: boolean;
-  exiting: boolean;
-  attentionItem: InboxItem | undefined;
   reference: (ticketID: string) => string;
   status: (ticket: Ticket) => string;
   blockers: (ticketID: string) => readonly PrerequisiteView[];
-  onCloseEpic: () => void;
-  onSelect: (ticketID: string) => void;
   onOpenInboxItem?: ((item: InboxItem, beside?: boolean) => void) | undefined;
   onCardDragStart?: ((event: DragEvent, ticket: Ticket) => void) | undefined;
   onDragStartState: (ticketID: string) => void;
   onDragEndState: () => void;
   onCardContextMenu?: ((event: MouseEvent, ticket: Ticket) => void) | undefined;
-}) {
+};
+
+export function TicketBoardCard(
+  props: SharedCardProps & {
+    ticket: Ticket;
+    showStatus?: boolean;
+    selected: boolean;
+    dragging: boolean;
+    impacted: boolean;
+    exiting: boolean;
+    attentionItem: InboxItem | undefined;
+    onCloseEpic: () => void;
+    onSelect: (ticketID: string) => void;
+  },
+) {
   const status = createMemo(() => props.status(props.ticket));
   const blockers = createMemo(() => props.blockers(props.ticket.id));
-
   return (
     <article
       class={`${TICKET_CARD_BASE_CLASS}${props.selected ? TICKET_CARD_SELECTED_CLASS : ""}`}
@@ -137,7 +141,6 @@ export function EpicFolderCard(props: {
     props.ticketsIncomplete
       ? t("tickets.boardLoadedCount", { count: props.tickets.length })
       : String(props.tickets.length);
-
   return (
     <article class="epic-stack relative m-0 mb-2 rounded-md border border-[color-mix(in_srgb,var(--line-subtle)_90%,rgb(255_255_255/40%))] bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:0_4px_16px_rgb(20_26_22/10%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/72%)] focus-within:border-line-accent focus-within:bg-[var(--material-board-card-hover)] focus-within:shadow-card-hover has-[.epic-stack-open:hover]:border-line-accent has-[.epic-stack-open:hover]:bg-[var(--material-board-card-hover)] has-[.epic-stack-open:hover]:[box-shadow:0_8px_22px_rgb(25_32_27/9%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/74%)]">
       <button
@@ -169,51 +172,42 @@ export function EpicFolderCard(props: {
   );
 }
 
-export function EpicFolderDialog(props: {
-  selected: Epic | undefined;
-  epics: readonly Epic[];
-  members: readonly Ticket[];
-  pending: boolean;
-  selectedTicketID: string | undefined;
-  draggingTicketID: string | undefined;
-  impactedTicketIDs: ReadonlySet<string>;
-  exitingTicketIDs?: ReadonlySet<string> | undefined;
-  needsYouByTicketID: ReadonlyMap<string, InboxItem>;
-  ticketsIncomplete?: boolean | undefined;
-  loadingMore?: boolean | undefined;
-  stage: (ticket: Ticket) => BoardStage | "history";
-  status: (ticket: Ticket) => string;
-  blockers: (ticketID: string) => readonly PrerequisiteView[];
-  reference: (ticketID: string) => string;
-  onSelectTicket: (ticketID: string) => void;
-  onOpenInboxItem?: ((item: InboxItem, beside?: boolean) => void) | undefined;
-  onCardContextMenu?: ((event: MouseEvent, ticket: Ticket) => void) | undefined;
-  onCardDragStart?: ((event: DragEvent, ticket: Ticket) => void) | undefined;
-  onDragStartState: (ticketID: string) => void;
-  onDragEndState: () => void;
-  onOpenEpic: (id: string, element: HTMLElement) => void;
-  onSelectEpic: (id: string) => void;
-  onClose: () => void;
-  onEditEpic: () => void;
-  onSelectedEpicChanged: () => void;
-  onSaveEpic: (input: EpicEdit, current?: Epic) => Promise<boolean>;
-  onLoadMore?: (() => void) | undefined;
-  boardElement: () => HTMLDivElement | undefined;
-  consumeOpener: () => { element: HTMLElement | undefined; epicID: string };
-  ensureOpener: (id: string) => void;
-}) {
+export function EpicFolderDialog(
+  props: SharedCardProps & {
+    selected: Epic | undefined;
+    epics: readonly Epic[];
+    members: readonly Ticket[];
+    selectedTicketID: string | undefined;
+    draggingTicketID: string | undefined;
+    impactedTicketIDs: ReadonlySet<string>;
+    exitingTicketIDs?: ReadonlySet<string> | undefined;
+    needsYouByTicketID: ReadonlyMap<string, InboxItem>;
+    ticketsIncomplete?: boolean | undefined;
+    loadingMore?: boolean | undefined;
+    stage: (ticket: Ticket) => BoardStage | "history";
+    onSelectTicket: (ticketID: string) => void;
+    onOpenEpic: (id: string, element: HTMLElement) => void;
+    onSelectEpic: (id: string) => void;
+    onClose: () => void;
+    onEditEpic: () => void;
+    onSelectedEpicChanged: () => void;
+    onSaveEpic: (input: EpicEdit, current?: Epic) => Promise<boolean>;
+    onLoadMore?: (() => void) | undefined;
+    boardElement: () => HTMLDivElement | undefined;
+    consumeOpener: () => { element: HTMLElement | undefined; epicID: string };
+    ensureOpener: (id: string) => void;
+  },
+) {
   const [editingTitle, setEditingTitle] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal("");
   let dialogContent: HTMLDivElement | undefined;
   let titleInput: HTMLInputElement | undefined;
-  let savingTitle = false;
-  let cancellingTitle = false;
+  let [savingTitle, cancellingTitle] = [false, false];
 
   const cancelTitleEdit = () => {
     cancellingTitle = true;
     setEditingTitle(false);
   };
-
   const commitTitleEdit = async (current: Epic) => {
     if (cancellingTitle || savingTitle || !editingTitle()) return;
     const nextTitle = titleDraft().trim();
@@ -221,10 +215,7 @@ export function EpicFolderDialog(props: {
     if (!nextTitle || nextTitle === current.title) return;
     savingTitle = true;
     try {
-      await props.onSaveEpic(
-        { title: nextTitle, description: current.description, parentId: current.parentId },
-        current,
-      );
+      await props.onSaveEpic({ ...current, title: nextTitle }, current);
     } finally {
       savingTitle = false;
     }
@@ -257,8 +248,7 @@ export function EpicFolderDialog(props: {
     },
   );
 
-  const doneCount = () => props.members.filter((tk) => tk.state === "done").length;
-  const cancelledCount = () => props.members.filter((tk) => tk.state === "cancelled").length;
+  const countByState = (state: string) => props.members.filter((tk) => tk.state === state).length;
 
   return (
     <Dialog
@@ -298,13 +288,13 @@ export function EpicFolderDialog(props: {
                 </Show>
                 <div class="epic-folder-title-row flex w-full flex-wrap items-start gap-2.5">
                   <div class="epic-folder-title min-w-0 max-w-full flex-[0_1_auto] text-left">
-                    <Show
-                      when={editingTitle()}
-                      fallback={
-                        <h2
-                          id="epic-folder-title"
-                          class="m-0 mb-0.5 text-xl font-semibold leading-[1.25] [overflow-wrap:anywhere]"
-                        >
+                    <h2
+                      id="epic-folder-title"
+                      class={`m-0 mb-0.5 text-xl font-semibold leading-[1.25] [overflow-wrap:anywhere]${editingTitle() ? " epic-folder-title-editing min-w-[min(360px,100%)]" : ""}`}
+                    >
+                      <Show
+                        when={editingTitle()}
+                        fallback={
                           <button
                             type="button"
                             class="epic-folder-title-button -mx-1.5 -my-1 inline-block min-h-0 max-w-full cursor-text rounded-xs border border-transparent bg-transparent px-1.5 py-1 text-left [font:inherit] leading-[inherit] text-inherit [overflow-wrap:anywhere] transition-[background,border-color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-subtle hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]"
@@ -312,8 +302,7 @@ export function EpicFolderDialog(props: {
                             disabled={props.pending}
                             onClick={() => {
                               if (props.pending) return;
-                              cancellingTitle = false;
-                              savingTitle = false;
+                              [cancellingTitle, savingTitle] = [false, false];
                               setTitleDraft(epic().title);
                               setEditingTitle(true);
                               queueMicrotask(() => {
@@ -324,12 +313,7 @@ export function EpicFolderDialog(props: {
                           >
                             {epic().title}
                           </button>
-                        </h2>
-                      }
-                    >
-                      <h2
-                        id="epic-folder-title"
-                        class="epic-folder-title-editing m-0 mb-0.5 min-w-[min(360px,100%)] text-xl font-semibold leading-[1.25] [overflow-wrap:anywhere]"
+                        }
                       >
                         <span class="sr-only">{epic().title}</span>
                         <Input
@@ -351,18 +335,18 @@ export function EpicFolderDialog(props: {
                             }
                           }}
                         />
-                      </h2>
-                    </Show>
+                      </Show>
+                    </h2>
                     <span class="epic-progress text-xs text-ink-muted">
                       {t(
                         props.ticketsIncomplete
                           ? "tickets.epicProgressDoneLoaded"
                           : "tickets.epicProgressDone",
-                        { done: doneCount(), total: props.members.length },
+                        { done: countByState("done"), total: props.members.length },
                       )}
-                      <Show when={cancelledCount() > 0}>
+                      <Show when={countByState("cancelled") > 0}>
                         {" · "}
-                        {t("tickets.epicProgressCancelled", { count: cancelledCount() })}
+                        {t("tickets.epicProgressCancelled", { count: countByState("cancelled") })}
                       </Show>
                     </span>
                   </div>
@@ -374,9 +358,11 @@ export function EpicFolderDialog(props: {
                         disabled={props.pending || props.loadingMore}
                         onClick={() => props.onLoadMore?.()}
                       >
-                        {props.loadingMore
-                          ? t("tickets.boardLoadingTickets")
-                          : t("tickets.boardShowMoreTickets")}
+                        {t(
+                          props.loadingMore
+                            ? "tickets.boardLoadingTickets"
+                            : "tickets.boardShowMoreTickets",
+                        )}
                       </button>
                     </Show>
                     <button
@@ -407,20 +393,16 @@ export function EpicFolderDialog(props: {
               </Show>
               <div class="epic-folder-content epic-folder-grid mt-4 flex flex-wrap justify-center gap-3 [&>.epic-stack]:m-0 [&>.epic-stack]:min-w-0 [&>.epic-stack]:flex-[0_1_17rem] [&>.epic-stack]:content-start [&>.ticket-card]:m-0 [&>.ticket-card]:min-w-0 [&>.ticket-card]:flex-[0_1_17rem] [&>.ticket-card]:content-start [&_.epic-stack-open]:[overflow-wrap:anywhere] [&_.ticket-card-body]:[overflow-wrap:anywhere]">
                 <For each={props.epics.filter((c) => c.parentId === epic().id)} keyed={(c) => c.id}>
-                  {(child) => {
-                    const childTickets = createMemo(() => {
-                      const ids = epicFamilyIds(props.epics, child().id);
-                      return props.members.filter((tk) => tk.epicId && ids.has(tk.epicId));
-                    });
-                    return (
-                      <EpicFolderCard
-                        epic={child()}
-                        tickets={childTickets()}
-                        ticketsIncomplete={props.ticketsIncomplete}
-                        onOpen={props.onOpenEpic}
-                      />
-                    );
-                  }}
+                  {(child) => (
+                    <EpicFolderCard
+                      epic={child()}
+                      tickets={props.members.filter(
+                        (tk) => tk.epicId && epicFamilyIds(props.epics, child().id).has(tk.epicId),
+                      )}
+                      ticketsIncomplete={props.ticketsIncomplete}
+                      onOpen={props.onOpenEpic}
+                    />
+                  )}
                 </For>
                 <For
                   each={[...boardStages.map((s) => s.id), "history"].flatMap((stage) =>
@@ -527,27 +509,23 @@ export function indexNeedsYouByTicketID(
   const map = new Map<string, InboxItem>();
   for (const item of items ?? []) {
     if (!item.ticketId) continue;
-    const existing = map.get(item.ticketId);
-    if (!existing || (existing.target !== "review" && item.target === "review"))
+    const prev = map.get(item.ticketId);
+    if (!prev || (prev.target !== "review" && item.target === "review"))
       map.set(item.ticketId, item);
   }
   return map;
 }
 
 export function emptyRootEpics(epics: readonly Epic[], tickets: readonly Ticket[]): Epic[] {
-  const parentById = new Map<string, string | null>();
-  for (const epic of epics) parentById.set(epic.id, epic.parentId);
+  const parentById = new Map(epics.map((e) => [e.id, e.parentId]));
   const nonEmpty = new Set<string>();
-  for (const ticket of tickets) {
-    let current = ticket.epicId;
-    while (current && !nonEmpty.has(current) && parentById.has(current)) {
-      nonEmpty.add(current);
-      current = parentById.get(current) ?? null;
+  for (const tk of tickets) {
+    for (let cur = tk.epicId; cur && !nonEmpty.has(cur) && parentById.has(cur); ) {
+      nonEmpty.add(cur);
+      cur = parentById.get(cur) ?? null;
     }
   }
-  return epics.filter(
-    (epic) => !(epic.parentId && parentById.has(epic.parentId)) && !nonEmpty.has(epic.id),
-  );
+  return epics.filter((e) => !(e.parentId && parentById.has(e.parentId)) && !nonEmpty.has(e.id));
 }
 
 export function groupStageTickets(
@@ -565,11 +543,9 @@ export function groupStageTickets(
     const stage = stageOf(tk);
     if (stage !== "history") buckets[stage].push(tk);
   }
-  if (attention.size > 0) {
-    for (const stage of boardStages) {
-      buckets[stage.id].sort((a, b) => Number(attention.has(b.id)) - Number(attention.has(a.id)));
-    }
-  }
+  if (attention.size > 0)
+    for (const s of boardStages)
+      buckets[s.id].sort((a, b) => Number(attention.has(b.id)) - Number(attention.has(a.id)));
   return buckets;
 }
 
@@ -578,76 +554,59 @@ export function createStageImpactTracker(options: {
   stage: (ticket: Ticket) => BoardStage | "history";
   incomplete: () => boolean;
 }) {
-  const [impactedTicketIDs, setImpactedTicketIDs] = createSignal<ReadonlySet<string>>(new Set());
+  const [impacted, setImpacted] = createSignal<ReadonlySet<string>>(new Set());
   let hydrated = false;
   const known = new Map<string, BoardStage | "history">();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  onCleanup(() => {
-    for (const timer of timers.values()) clearTimeout(timer);
-    timers.clear();
-  });
-
-  const seed = (entries: readonly (readonly [string, BoardStage | "history"])[]) => {
-    known.clear();
-    for (const [id, stage] of entries) known.set(id, stage);
+  const clearTimer = (id: string) => {
+    clearTimeout(timers.get(id));
+    timers.delete(id);
   };
-
-  function triggerImpact(id: string) {
-    const prev = timers.get(id);
-    if (prev) clearTimeout(prev);
-    setImpactedTicketIDs((s) => (s.has(id) ? s : new Set([...s, id])));
+  onCleanup(() => [...timers.keys()].forEach(clearTimer));
+  const mark = (id: string) => {
+    clearTimer(id);
+    setImpacted((s) => (s.has(id) ? s : new Set([...s, id])));
     timers.set(
       id,
       setTimeout(() => {
         timers.delete(id);
-        setImpactedTicketIDs((s) => {
-          if (!s.has(id)) return s;
+        setImpacted((s) => {
           const next = new Set(s);
-          next.delete(id);
-          return next;
+          return next.delete(id) ? next : s;
         });
       }, 450),
     );
-  }
-
+  };
   createChangeEffect(
-    () => {
-      const incomplete = options.incomplete() ? "1" : "0";
-      const parts = options.tickets().map((tk) => `${tk.id}\0${options.stage(tk)}`);
-      return `${incomplete}\n${parts.join("\n")}`;
-    },
-    (signature) => {
-      const nl = signature.indexOf("\n");
-      const incomplete = signature.slice(0, nl) === "1";
-      const rest = signature.slice(nl + 1);
-      const entries: Array<readonly [string, BoardStage | "history"]> = rest
-        ? rest.split("\n").map((line) => {
-            const sep = line.indexOf("\0");
-            return [line.slice(0, sep), line.slice(sep + 1) as BoardStage | "history"] as const;
-          })
-        : [];
-      if (!hydrated) {
-        if (entries.length === 0 && incomplete) return;
-        seed(entries);
+    () =>
+      `${+options.incomplete()}\n${options
+        .tickets()
+        .map((tk) => `${tk.id}\0${options.stage(tk)}`)
+        .join("\n")}`,
+    (sig) => {
+      const [head, ...lines] = sig.split("\n");
+      const entries = lines
+        .filter(Boolean)
+        .map((l) => l.split("\0") as [string, BoardStage | "history"]);
+      if (!hydrated && !entries.length && head === "1") return;
+      if (
+        !hydrated ||
+        (known.size > 0 && entries.length > 1 && entries.every(([id]) => !known.has(id)))
+      ) {
+        known.clear();
+        for (const [id, s] of entries) known.set(id, s);
         hydrated = true;
         return;
       }
-      if (known.size > 0 && entries.length > 1 && entries.every(([id]) => !known.has(id))) {
-        seed(entries);
-        return;
-      }
-      const nextIDs = new Set<string>();
-      for (const [id, stage] of entries) {
-        nextIDs.add(id);
-        if (known.get(id) !== stage) triggerImpact(id);
-        known.set(id, stage);
+      const nextIDs = new Set(entries.map(([id]) => id));
+      for (const [id, s] of entries) {
+        if (known.get(id) !== s) mark(id);
+        known.set(id, s);
       }
       for (const id of [...known.keys()]) if (!nextIDs.has(id)) known.delete(id);
     },
   );
-
-  return impactedTicketIDs;
+  return impacted;
 }
 
 export function createBoardKeyboardTriage(options: {
@@ -683,9 +642,9 @@ export function createBoardKeyboardTriage(options: {
         return;
       }
       event.preventDefault();
-      const nextCard = cards[stepTriageIndex(index, delta, cards.length, { wrap: true })];
-      nextCard?.focus({ preventScroll: false });
-      nextCard?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const next = cards[stepTriageIndex(index, delta, cards.length, { wrap: true })];
+      next?.focus({ preventScroll: false });
+      next?.scrollIntoView({ block: "nearest", inline: "nearest" });
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

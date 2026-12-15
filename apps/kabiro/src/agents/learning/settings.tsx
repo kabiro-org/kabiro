@@ -1,7 +1,7 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createStore, For, Show } from "solid-js";
 import { type LearningDay, type LearningView, learningBatchSize } from "#domain/learning";
 import { formatCurrency, formatDateTime, formatNumber, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import {
   SettingsAuthorityBadge,
   SettingsCard,
@@ -32,9 +32,9 @@ import {
   waitingDate,
 } from "./learning-proposals";
 
-type InsightsScope = "project" | "system";
-type LearningTarget = { readonly scope: InsightsScope; readonly projectId: string | null };
-type MetricTile = { label: string; value: string; note?: string; class?: string };
+type Scope = "project" | "system";
+type Target = { readonly scope: Scope; readonly projectId: string | null };
+type Tile = { label: string; value: string; note?: string; class?: string };
 type DayKey =
   | "operations"
   | "reviewed"
@@ -46,17 +46,19 @@ type DayKey =
   | "observed";
 
 const FEW_CASES = 10;
-const WORK_SUMMARY_GRID_CLASS =
+const GRID_CLS =
   "work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal";
+const DASH_CLS =
+  "learning-dashboard min-w-0 text-sm text-ink [&_code]:text-xs [&_code]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:[overflow-wrap:anywhere] [&_summary]:hover:text-river-deep pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-11 pointer-coarse:[&_summary]:py-3";
 
-const sum = (days: LearningDay[], key: DayKey) => days.reduce((total, day) => total + day[key], 0);
+const sum = (days: LearningDay[], key: DayKey) => days.reduce((total, d) => total + d[key], 0);
 const money = (nano: string | number) =>
   formatCurrency(Number(nano) / 1e9, "USD", { maximumFractionDigits: Number(nano) < 1e9 ? 4 : 2 });
 
-function SummaryMetricGrid(props: { class: string; items: readonly MetricTile[] }) {
+function MetricGrid(p: { class: string; items: readonly Tile[] }) {
   return (
-    <dl class={`${WORK_SUMMARY_GRID_CLASS} ${props.class}`}>
-      <For each={props.items}>
+    <dl class={`${GRID_CLS} ${p.class}`}>
+      <For each={p.items}>
         {(item) => (
           <div class={item.class}>
             <dt>{item.label}</dt>
@@ -71,6 +73,219 @@ function SummaryMetricGrid(props: { class: string; items: readonly MetricTile[] 
   );
 }
 
+function summaryTilesFor(c: LearningView, proposedCount: number): Tile[] {
+  const active = c.applications.filter((i) => i.state === "applied").length;
+  const queue = !c.enabled
+    ? t("knowledge.learningFlowPaused")
+    : c.reviewRunning || c.auditRunning
+      ? t("knowledge.learningFlowReviewRunning")
+      : t("knowledge.learningFlowQueuedOf", {
+          count: formatNumber(c.waiting),
+          total: formatNumber(learningBatchSize),
+        });
+  return [
+    {
+      class: "learning-flow-anchor",
+      label: t("knowledge.learningFlowObservedWork"),
+      value: formatNumber(sum(c.days, "observed")),
+      note: `· ${t("knowledge.learningFlowReviewedCount", { count: formatNumber(sum(c.days, "reviewed")) })}`,
+    },
+    { class: "learning-flow-anchor", label: t("knowledge.learningFlowNextBatch"), value: queue },
+    {
+      label: t("knowledge.learningFlowPendingLabel"),
+      value: formatCountPlural(
+        proposedCount,
+        "knowledge.learningFlowProposalCountOne",
+        "knowledge.learningFlowProposalCountOther",
+      ),
+    },
+    {
+      label: t("knowledge.learningFlowAdoptedChanges"),
+      value:
+        active > 0
+          ? t("common.chatActivityGroupActive", { count: formatNumber(active) })
+          : t("knowledge.learningFlowNoneActive"),
+    },
+  ];
+}
+
+function qualityTilesFor(c: LearningView): Tile[] {
+  const rk = sum(c.days, "reworkKnown");
+  const cost = c.days.reduce((a, d) => a + BigInt(d.knownNanoUSD), 0n).toString();
+  return [
+    {
+      label: t("knowledge.learningSettledOperations"),
+      value: formatNumber(sum(c.days, "operations")),
+    },
+    {
+      label: t("knowledge.learningEvidenceReviewed"),
+      value: formatNumber(sum(c.days, "reviewed")),
+      note: t("knowledge.learningOfSelected", { count: formatNumber(sum(c.days, "selected")) }),
+    },
+    {
+      label: t("knowledge.learningAvoidableRework"),
+      value: rk
+        ? `${formatNumber(sum(c.days, "avoidable"))} / ${formatNumber(rk)}`
+        : t("common.unknown"),
+      note: t(
+        !rk
+          ? "knowledge.learningUntilReviewed"
+          : rk < FEW_CASES
+            ? "knowledge.learningTooFewForRate"
+            : "knowledge.learningKnownCases",
+      ),
+    },
+    {
+      label: t("knowledge.learningKnownModelCost"),
+      value: money(cost),
+      note: t(
+        c.days.some((d) => d.incomplete)
+          ? "knowledge.learningPlusUnknown"
+          : "knowledge.learningEstimated",
+      ),
+    },
+  ];
+}
+
+function resolveInspectTargetId(
+  cur: LearningView,
+  reviewId: string,
+  ref: string,
+  kind: "case" | "evidence",
+) {
+  const review = cur.reviews.find((r) => r.id === reviewId);
+  if (!review) return undefined;
+  if (review.kind === "repo-audit") {
+    const fi = (review.result?.findings ?? []).findIndex((f) => f.evidenceIds.includes(ref));
+    return fi >= 0 ? `work-finding-${reviewId}-${fi}` : `work-review-${reviewId}`;
+  }
+  for (const [ci, item] of review.cases.entries()) {
+    if (kind === "case" && item.id === ref) return `work-case-${reviewId}-${ci}`;
+    const ei = item.evidence.findIndex((s) => s.id === ref);
+    if (kind === "evidence" && ei >= 0) return `work-evidence-${reviewId}-${ci}-${ei}`;
+  }
+  return undefined;
+}
+
+function RepoAuditCard(p: { view: LearningView; busy: boolean; onAuditNow: () => void }) {
+  const lastLabel = () =>
+    p.view.lastAuditAt && p.view.lastAuditCommitSha
+      ? t("knowledge.learningRepoAuditLast", {
+          date: formatDateTime(p.view.lastAuditAt),
+          commit: p.view.lastAuditCommitSha.slice(0, 8),
+        })
+      : t("knowledge.learningRepoAuditNever");
+  return (
+    <SettingsCard
+      title={t("knowledge.learningRepoAuditTitle")}
+      description={t("knowledge.learningRepoAuditDesc")}
+      footerHint={<span>{t("knowledge.learningRepoAuditCadence")}</span>}
+    >
+      <div class="settings-rows">
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <strong>
+              {t("knowledge.learningRepoAuditStatus", {
+                count: formatNumber(p.view.mergedSinceLastAudit),
+              })}
+            </strong>
+            <small>{lastLabel()}</small>
+            <Show when={p.view.auditRunning || p.view.auditRequestedAt}>
+              <small role="status" data-repo-audit-state>
+                {p.view.auditRunning
+                  ? t("knowledge.learningRepoAuditRunning")
+                  : t("knowledge.learningRepoAuditRequestedStatus", {
+                      clock: waitingDate(p.view.auditRequestedAt ?? ""),
+                    })}
+              </small>
+            </Show>
+          </div>
+          <Show
+            when={
+              p.view.canManage && p.view.enabled && !p.view.auditRunning && !p.view.auditRequestedAt
+            }
+          >
+            <div class="settings-row-control">
+              <button
+                type="button"
+                class="quiet-button"
+                data-repo-audit-now
+                disabled={p.busy || !p.view.runtimeReady}
+                onClick={p.onAuditNow}
+              >
+                {t("knowledge.learningRepoAuditNow")}
+              </button>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </SettingsCard>
+  );
+}
+
+function PolicyCard(p: {
+  view: LearningView;
+  busy: boolean;
+  onToggle: () => void;
+  onMethod: () => void;
+  onHistory: () => void;
+}) {
+  const counts = () =>
+    t("knowledge.learningPolicyCounts", {
+      observed: formatNumber(sum(p.view.days, "observed")),
+      selected: formatNumber(sum(p.view.days, "selected")),
+      reviewed: formatNumber(sum(p.view.days, "reviewed")),
+    });
+  return (
+    <SettingsCard
+      title={t("knowledge.learningPolicyTitle")}
+      titleId="work-learning-title"
+      description={t("knowledge.learningPolicyDesc")}
+      footerHint={<span>{counts()}</span>}
+      footer={
+        <>
+          <button type="button" class="quiet-button" onClick={p.onMethod}>
+            {t("knowledge.learningHowReviewsWork")}
+          </button>
+          <button type="button" class="quiet-button" onClick={p.onHistory}>
+            {t("knowledge.learningHistoryEvidenceCount", {
+              count: formatNumber(p.view.reviews.length),
+            })}
+          </button>
+        </>
+      }
+    >
+      <div class="settings-rows">
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <span class="work-learning-inline inline-flex items-center gap-2">
+              <span
+                class="work-state-dot size-[7px] rounded-pill bg-ink-faint data-[enabled=true]:bg-success"
+                data-enabled={p.view.enabled ? "true" : "false"}
+              />
+              <strong>
+                {t(p.view.enabled ? "knowledge.learningAutoReviewOn" : "knowledge.learningPaused")}
+              </strong>
+            </span>
+            <small>{t("knowledge.learningBatchCadenceHint")}</small>
+          </div>
+          <Show when={p.view.canManage}>
+            <div class="settings-row-control">
+              <button type="button" class="quiet-button" disabled={p.busy} onClick={p.onToggle}>
+                {t(
+                  p.view.enabled
+                    ? "knowledge.learningPauseAction"
+                    : "knowledge.learningResumeAction",
+                )}
+              </button>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </SettingsCard>
+  );
+}
+
 export function LearningSettings(props: {
   projectID?: string | undefined;
   project?: { id: string; name: string } | undefined;
@@ -78,7 +293,7 @@ export function LearningSettings(props: {
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
 }) {
   const effectiveProjectID = createMemo(() => props.project?.id ?? props.projectID);
-  const scopes = createMemo((): SettingsScopeOption<InsightsScope>[] => [
+  const scopes = createMemo((): SettingsScopeOption<Scope>[] => [
     ...(effectiveProjectID()
       ? [{ id: "project" as const, label: t("knowledge.learningScopeTabProject") }]
       : []),
@@ -86,49 +301,51 @@ export function LearningSettings(props: {
       ? [{ id: "system" as const, label: t("knowledge.learningScopeTabSystem") }]
       : []),
   ]);
-
-  const [preferredScope, setPreferredScope] = createSignal<InsightsScope | undefined>();
-  const selectedScope = createMemo<InsightsScope>(() => {
-    const available = scopes();
-    const preferred = preferredScope();
-    return preferred && available.some((item) => item.id === preferred)
-      ? preferred
-      : (available[0]?.id ?? "system");
+  const [ui, setUi] = createStore({
+    preferredScope: undefined as Scope | undefined,
+    dismissedErrorKey: "",
+    dismissedQueryError: "",
+    actionToken: undefined as symbol | undefined,
+    historyOpen: false,
+    methodOpen: false,
+    evidenceProposalId: undefined as string | undefined,
+    focusedReviewId: undefined as string | undefined,
   });
+  const setField = <K extends keyof typeof ui>(key: K, value: (typeof ui)[K]) =>
+    setUi((s) => {
+      s[key] = value;
+    });
 
+  const selectedScope = createMemo<Scope>(() => {
+    const avail = scopes();
+    return ui.preferredScope && avail.some((i) => i.id === ui.preferredScope)
+      ? ui.preferredScope
+      : (avail[0]?.id ?? "system");
+  });
   const activeProjectID = () => (selectedScope() === "system" ? undefined : effectiveProjectID());
   const scopeKey = createMemo(() => `${activeProjectID() ?? "kabiro"}:${selectedScope()}`);
-  const queryTarget = createMemo<LearningTarget>(() => ({
+  const queryTarget = createMemo<Target>(() => ({
     scope: selectedScope(),
     projectId: activeProjectID() ?? null,
   }));
-
-  const action = createSettingsAction({
-    fallbackError: t("knowledge.learningCommandUnconfirmed"),
-  });
-  const [dismissedQueryError, setDismissedQueryError] = createSignal(() => {
-    scopeKey();
-    return "";
-  });
   const scopeToken = createMemo(() => {
     scopeKey();
     return Symbol();
   });
-  const [actionToken, setActionToken] = createSignal<symbol | undefined>();
-  const [historyOpen, setHistoryOpen] = createSignal(false);
-  const [methodOpen, setMethodOpen] = createSignal(false);
-  const [evidenceProposalId, setEvidenceProposalId] = createSignal<string | undefined>();
-  const [focusedReviewId, setFocusedReviewId] = createSignal<string | undefined>();
 
-  const query = createLiveQuery<LearningView, LearningTarget>({
+  const action = createSettingsAction({ fallbackError: t("knowledge.learningCommandUnconfirmed") });
+  const query = createLiveQuery<LearningView, Target>({
     scope: queryTarget,
-    readSource: () => null,
-    staleCacheKey: (current) => `learning:${current.scope}:${current.projectId ?? "global"}`,
-    fetch: (current, signal) =>
-      getLearning({
-        data: [current.projectId],
-        ...(signal ? { signal } : {}),
-      }),
+    readSource: (cur) =>
+      cur.projectId
+        ? { projectId: cur.projectId, scope: "agents" as const, resourceId: cur.projectId }
+        : {
+            projectId: SYSTEM_SCOPE_PROJECT_ID,
+            scope: "usage" as const,
+            resourceId: SYSTEM_SCOPE_PROJECT_ID,
+          },
+    staleCacheKey: (cur) => `learning:${cur.scope}:${cur.projectId ?? "global"}`,
+    fetch: (cur, signal) => getLearning({ data: [cur.projectId], ...(signal ? { signal } : {}) }),
     fallbackError: t("knowledge.learningLoadFailed"),
     formatError: (cause) =>
       cause instanceof APIRequestError
@@ -136,31 +353,35 @@ export function LearningSettings(props: {
         : t("knowledge.learningLoadFailed"),
     onSuccess: () => {
       action.clearError();
-      setDismissedQueryError("");
+      setField("dismissedQueryError", "");
     },
   });
+
   const view = query.data;
-  const actionError = () => (actionToken() === scopeToken() ? action.error() : "");
-  const actionNotice = () => (actionToken() === scopeToken() ? action.notice() : "");
+  const actionError = () => (ui.actionToken === scopeToken() ? action.error() : "");
+  const actionNotice = () => (ui.actionToken === scopeToken() ? action.notice() : "");
   const error = () =>
     actionError() ||
-    (query.error() && query.error() !== dismissedQueryError() ? query.error() : "");
+    (query.error() &&
+    !(ui.dismissedErrorKey === scopeKey() && query.error() === ui.dismissedQueryError)
+      ? query.error()
+      : "");
 
-  const authorityBadge = () => {
-    const current = view();
+  const badge = () => {
+    const cur = view();
     if (selectedScope() === "system")
       return {
         label: t("knowledge.learningScopeTabSystem"),
         tone: "system" as const,
         detail: t("knowledge.learningAuthoritySystemDetail"),
       };
-    if (!current)
+    if (!cur)
       return {
         label: t("common.loading"),
         tone: "readonly" as const,
         detail: t("knowledge.learningAuthorityLoadingDetail"),
       };
-    return current.canManage
+    return cur.canManage
       ? {
           label: t("knowledge.learningAuthorityManagingProject"),
           tone: "project" as const,
@@ -173,66 +394,64 @@ export function LearningSettings(props: {
         };
   };
 
-  function reload() {
+  const reload = () => {
     action.clearError();
-    setDismissedQueryError("");
+    setField("dismissedQueryError", "");
     void query.reload();
-  }
+  };
 
   async function command(
     run: (commandId: string) => Promise<unknown>,
-    options?: { focus?: (result: unknown) => string | undefined; saved?: string },
+    opts?: { focus?: (res: unknown) => string | undefined; saved?: string },
   ) {
     const token = scopeToken();
-    setActionToken(token);
-    setDismissedQueryError("");
-    const result = await action.run(
+    setUi((s) => {
+      s.actionToken = token;
+      s.dismissedQueryError = "";
+    });
+    const res = await action.run(
       async () => {
         const value = await run(crypto.randomUUID());
         if (scopeToken() === token) await query.reload();
         return value;
       },
-      { notice: options?.saved ?? t("common.saved"), isCurrent: () => scopeToken() === token },
+      { notice: opts?.saved ?? t("common.saved"), isCurrent: () => scopeToken() === token },
     );
-    if (result.ok && scopeToken() === token && !action.disposed()) {
-      const focusId = options?.focus?.(result.value);
-      if (focusId) focusElementById(focusId, "nearest");
+    if (res.ok && scopeToken() === token && !action.disposed()) {
+      const id = opts?.focus?.(res.value);
+      if (id) focusElementById(id, "nearest");
     }
   }
 
-  function projectCommand(
+  const projectCmd = (
     run: (base: { commandId: string; projectId: string }) => Promise<unknown>,
     saved?: string,
-  ) {
+  ) => {
     const projectId = activeProjectID();
-    if (!projectId) return;
-    void command((commandId) => run({ commandId, projectId }), saved ? { saved } : undefined);
-  }
+    if (projectId)
+      void command((commandId) => run({ commandId, projectId }), saved ? { saved } : undefined);
+  };
 
-  function onDecide(decision: LearningDecision) {
+  const onDecide = (d: LearningDecision) =>
     void command(
       (commandId) =>
         decideLearning({
           data: [
-            decision.decision === "create-ticket"
+            d.decision === "create-ticket"
               ? {
                   commandId,
                   decision: "create-ticket",
-                  proposalIds: decision.proposalIds,
-                  editDigest: decision.editDigest ?? null,
+                  proposalIds: d.proposalIds,
+                  editDigest: d.editDigest ?? null,
                 }
-              : decision.decision === "apply"
+              : d.decision === "apply"
                 ? {
                     commandId,
                     decision: "apply",
-                    proposalId: decision.proposalId,
-                    editDigest: decision.editDigest,
+                    proposalId: d.proposalId,
+                    editDigest: d.editDigest,
                   }
-                : {
-                    commandId,
-                    decision: "dismiss",
-                    proposalId: decision.proposalId,
-                  },
+                : { commandId, decision: "dismiss", proposalId: d.proposalId },
           ],
         }),
       {
@@ -245,45 +464,21 @@ export function LearningSettings(props: {
             : undefined,
       },
     );
-  }
 
-  const onRollback = (id: string, revisionId: string) =>
+  const onRollback = (applicationId: string, expectedRevisionId: string) =>
     void command(
-      (commandId) =>
-        rollbackLearning({
-          data: [{ commandId, applicationId: id, expectedRevisionId: revisionId }],
-        }),
-      { focus: () => `work-application-${id}` },
+      (commandId) => rollbackLearning({ data: [{ commandId, applicationId, expectedRevisionId }] }),
+      { focus: () => `work-application-${applicationId}` },
     );
 
-  const total = (current: LearningView, key: DayKey) => sum(current.days, key);
-
-  function openHistory(reviewId?: string) {
-    setFocusedReviewId(reviewId);
-    setHistoryOpen(true);
-  }
-
-  function inspectSource(
-    current: LearningView,
-    reviewId: string,
-    reference: string,
-    kind: "case" | "evidence",
-  ) {
-    setEvidenceProposalId(undefined);
-    openHistory(reviewId);
-    const review = current.reviews.find((item) => item.id === reviewId);
-    if (!review) return;
-    let targetId: string | undefined;
-    for (const [ci, item] of review.cases.entries()) {
-      if (kind === "case" && item.id === reference) targetId = `work-case-${reviewId}-${ci}`;
-      const ei = item.evidence.findIndex((source) => source.id === reference);
-      if (kind === "evidence" && ei >= 0) targetId = `work-evidence-${reviewId}-${ci}-${ei}`;
-    }
-    if (targetId) {
-      const id = targetId;
-      requestAnimationFrame(() => focusElementById(id, "center"));
-    }
-  }
+  const dismissError = () => {
+    if (actionError()) action.clearError();
+    else
+      setUi((s) => {
+        s.dismissedErrorKey = scopeKey();
+        s.dismissedQueryError = query.error();
+      });
+  };
 
   return (
     <div class="work-settings grid min-w-0 gap-4">
@@ -294,20 +489,22 @@ export function LearningSettings(props: {
             options={scopes()}
             value={selectedScope()}
             onChange={(next) => {
-              setPreferredScope(next);
-              setHistoryOpen(false);
-              setMethodOpen(false);
-              setEvidenceProposalId(undefined);
-              setFocusedReviewId(undefined);
+              setUi((s) => {
+                s.preferredScope = next;
+                s.historyOpen = false;
+                s.methodOpen = false;
+                s.evidenceProposalId = undefined;
+                s.focusedReviewId = undefined;
+              });
               action.reset();
             }}
           />
         </Show>
         <div class="settings-scope-bar-controls">
           <SettingsAuthorityBadge
-            label={authorityBadge().label}
-            tone={authorityBadge().tone}
-            detail={authorityBadge().detail}
+            label={badge().label}
+            tone={badge().tone}
+            detail={badge().detail}
           />
         </div>
       </div>
@@ -322,13 +519,7 @@ export function LearningSettings(props: {
               {t("knowledge.learningRefreshObservations")}
             </button>
             <Show when={Boolean(actionError()) || Boolean(view())}>
-              <button
-                type="button"
-                class="text-button"
-                onClick={() =>
-                  actionError() ? action.clearError() : setDismissedQueryError(query.error())
-                }
-              >
+              <button type="button" class="text-button" onClick={dismissError}>
                 {t("common.dismiss")}
               </button>
             </Show>
@@ -356,94 +547,18 @@ export function LearningSettings(props: {
             current().proposals.filter((p) => p.state === "proposed"),
           );
           const evidenceProposal = createMemo(() =>
-            evidenceProposalId()
-              ? current().proposals.find((p) => p.id === evidenceProposalId())
+            ui.evidenceProposalId
+              ? current().proposals.find((p) => p.id === ui.evidenceProposalId)
               : undefined,
           );
-          const summaryTiles = createMemo<MetricTile[]>(() => {
-            const c = current();
-            const activeCount = c.applications.filter((i) => i.state === "applied").length;
-            const queueStatus = !c.enabled
-              ? t("knowledge.learningFlowPaused")
-              : c.reviewRunning || c.auditRunning
-                ? t("knowledge.learningFlowReviewRunning")
-                : t("knowledge.learningFlowQueuedOf", {
-                    count: formatNumber(c.waiting),
-                    total: formatNumber(learningBatchSize),
-                  });
-            return [
-              {
-                class: "learning-flow-anchor",
-                label: t("knowledge.learningFlowObservedWork"),
-                value: formatNumber(total(c, "observed")),
-                note: `· ${t("knowledge.learningFlowReviewedCount", { count: formatNumber(total(c, "reviewed")) })}`,
-              },
-              {
-                class: "learning-flow-anchor",
-                label: t("knowledge.learningFlowNextBatch"),
-                value: queueStatus,
-              },
-              {
-                label: t("knowledge.learningFlowPendingLabel"),
-                value: formatCountPlural(
-                  proposed().length,
-                  "knowledge.learningFlowProposalCountOne",
-                  "knowledge.learningFlowProposalCountOther",
-                ),
-              },
-              {
-                label: t("knowledge.learningFlowAdoptedChanges"),
-                value:
-                  activeCount > 0
-                    ? t("common.chatActivityGroupActive", { count: formatNumber(activeCount) })
-                    : t("knowledge.learningFlowNoneActive"),
-              },
-            ];
+          const evidenceReview = createMemo(() => {
+            const p = evidenceProposal();
+            return p ? current().reviews.find((r) => r.id === p.reviewId) : undefined;
           });
-          const qualityTiles = createMemo<MetricTile[]>(() => {
-            const c = current();
-            const reworkKnown = total(c, "reworkKnown");
-            const knownCost = c.days.reduce((a, d) => a + BigInt(d.knownNanoUSD), 0n).toString();
-            return [
-              {
-                label: t("knowledge.learningSettledOperations"),
-                value: formatNumber(total(c, "operations")),
-              },
-              {
-                label: t("knowledge.learningEvidenceReviewed"),
-                value: formatNumber(total(c, "reviewed")),
-                note: t("knowledge.learningOfSelected", {
-                  count: formatNumber(total(c, "selected")),
-                }),
-              },
-              {
-                label: t("knowledge.learningAvoidableRework"),
-                value: reworkKnown
-                  ? `${formatNumber(total(c, "avoidable"))} / ${formatNumber(reworkKnown)}`
-                  : t("common.unknown"),
-                note: !reworkKnown
-                  ? t("knowledge.learningUntilReviewed")
-                  : reworkKnown < FEW_CASES
-                    ? t("knowledge.learningTooFewForRate")
-                    : t("knowledge.learningKnownCases"),
-              },
-              {
-                label: t("knowledge.learningKnownModelCost"),
-                value: money(knownCost),
-                note: t(
-                  c.days.some((d) => d.incomplete)
-                    ? "knowledge.learningPlusUnknown"
-                    : "knowledge.learningEstimated",
-                ),
-              },
-            ];
-          });
+          const reviewed = () => sum(current().days, "reviewed");
 
           return (
-            <section
-              class="learning-dashboard min-w-0 text-sm text-ink [&_code]:text-xs [&_code]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:[overflow-wrap:anywhere] [&_summary]:hover:text-river-deep pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-11 pointer-coarse:[&_summary]:py-3"
-              aria-label={t("knowledge.learningDashboardAria")}
-            >
+            <section class={DASH_CLS} aria-label={t("knowledge.learningDashboardAria")}>
               <Show when={current().projectId && !current().runtimeReady}>
                 <p
                   class="work-runtime-warning rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)] px-3 py-2 text-xs text-ink-muted"
@@ -453,178 +568,66 @@ export function LearningSettings(props: {
                   {t("knowledge.learningRuntimeNotReady")}
                 </p>
               </Show>
-
               <Show when={current().projectId}>
                 <SettingsCard class="work-hero-card">
                   <section
                     class="learning-summary grid gap-3"
                     aria-label={t("knowledge.learningFlowAria")}
                   >
-                    <SummaryMetricGrid class="[&_dd]:text-base" items={summaryTiles()} />
+                    <MetricGrid
+                      class="[&_dd]:text-base"
+                      items={summaryTilesFor(current(), proposed().length)}
+                    />
                   </section>
                 </SettingsCard>
               </Show>
-
               <PendingProposalsCard
                 view={current()}
                 proposed={proposed()}
                 busy={action.busy()}
                 onReviewNow={({ kind, cases }) =>
-                  projectCommand(
+                  projectCmd(
                     (base) => reviewLearningNow({ data: [{ ...base, kind, cases }] }),
-                    kind === "repo-audit"
-                      ? t("knowledge.learningRepoAuditRequestedNotice")
-                      : t("knowledge.learningReviewRequestedNotice"),
+                    t(
+                      kind === "repo-audit"
+                        ? "knowledge.learningRepoAuditRequestedNotice"
+                        : "knowledge.learningReviewRequestedNotice",
+                    ),
                   )
                 }
                 onDecide={onDecide}
-                onShowEvidence={setEvidenceProposalId}
+                onShowEvidence={(id) => setField("evidenceProposalId", id)}
               />
-
               <Show when={current().projectId}>
-                <SettingsCard
-                  title={t("knowledge.learningRepoAuditTitle")}
-                  description={t("knowledge.learningRepoAuditDesc")}
-                  footerHint={<span>{t("knowledge.learningRepoAuditCadence")}</span>}
-                >
-                  <div class="settings-rows">
-                    <div class="settings-row">
-                      <div class="settings-row-copy">
-                        <strong>
-                          {t("knowledge.learningRepoAuditStatus", {
-                            count: formatNumber(current().mergedSinceLastAudit),
-                          })}
-                        </strong>
-                        <small>
-                          {current().lastAuditAt && current().lastAuditCommitSha
-                            ? t("knowledge.learningRepoAuditLast", {
-                                date: formatDateTime(current().lastAuditAt ?? ""),
-                                commit: (current().lastAuditCommitSha ?? "").slice(0, 8),
-                              })
-                            : t("knowledge.learningRepoAuditNever")}
-                        </small>
-                        <Show when={current().auditRunning || current().auditRequestedAt}>
-                          <small role="status" data-repo-audit-state>
-                            {current().auditRunning
-                              ? t("knowledge.learningRepoAuditRunning")
-                              : t("knowledge.learningRepoAuditRequestedStatus", {
-                                  clock: waitingDate(current().auditRequestedAt ?? ""),
-                                })}
-                          </small>
-                        </Show>
-                      </div>
-                      <Show
-                        when={
-                          current().canManage &&
-                          current().enabled &&
-                          !current().auditRunning &&
-                          !current().auditRequestedAt
-                        }
-                      >
-                        <div class="settings-row-control">
-                          <button
-                            type="button"
-                            class="quiet-button"
-                            data-repo-audit-now
-                            disabled={action.busy() || !current().runtimeReady}
-                            onClick={() =>
-                              projectCommand(
-                                (base) =>
-                                  reviewLearningNow({
-                                    data: [{ ...base, kind: "repo-audit" }],
-                                  }),
-                                t("knowledge.learningRepoAuditRequestedNotice"),
-                              )
-                            }
-                          >
-                            {t("knowledge.learningRepoAuditNow")}
-                          </button>
-                        </div>
-                      </Show>
-                    </div>
-                  </div>
-                </SettingsCard>
-
-                <SettingsCard
-                  title={t("knowledge.learningPolicyTitle")}
-                  titleId="work-learning-title"
-                  description={t("knowledge.learningPolicyDesc")}
-                  footerHint={
-                    <span>
-                      {t("knowledge.learningPolicyCounts", {
-                        observed: formatNumber(total(current(), "observed")),
-                        selected: formatNumber(total(current(), "selected")),
-                        reviewed: formatNumber(total(current(), "reviewed")),
-                      })}
-                    </span>
+                <RepoAuditCard
+                  view={current()}
+                  busy={action.busy()}
+                  onAuditNow={() =>
+                    projectCmd(
+                      (base) => reviewLearningNow({ data: [{ ...base, kind: "repo-audit" }] }),
+                      t("knowledge.learningRepoAuditRequestedNotice"),
+                    )
                   }
-                  footer={
-                    <>
-                      <button
-                        type="button"
-                        class="quiet-button"
-                        onClick={() => setMethodOpen(true)}
-                      >
-                        {t("knowledge.learningHowReviewsWork")}
-                      </button>
-                      <button type="button" class="quiet-button" onClick={() => openHistory()}>
-                        {t("knowledge.learningHistoryEvidenceCount", {
-                          count: formatNumber(current().reviews.length),
-                        })}
-                      </button>
-                    </>
+                />
+                <PolicyCard
+                  view={current()}
+                  busy={action.busy()}
+                  onToggle={() => {
+                    const v = current();
+                    projectCmd((base) =>
+                      saveLearning({
+                        data: [{ ...base, expectedVersion: v.version, enabled: !v.enabled }],
+                      }),
+                    );
+                  }}
+                  onMethod={() => setField("methodOpen", true)}
+                  onHistory={() =>
+                    setUi((s) => {
+                      s.focusedReviewId = undefined;
+                      s.historyOpen = true;
+                    })
                   }
-                >
-                  <div class="settings-rows">
-                    <div class="settings-row">
-                      <div class="settings-row-copy">
-                        <span class="work-learning-inline inline-flex items-center gap-2">
-                          <span
-                            class="work-state-dot size-[7px] rounded-pill bg-ink-faint data-[enabled=true]:bg-success"
-                            data-enabled={current().enabled ? "true" : "false"}
-                          />
-                          <strong>
-                            {t(
-                              current().enabled
-                                ? "knowledge.learningAutoReviewOn"
-                                : "knowledge.learningPaused",
-                            )}
-                          </strong>
-                        </span>
-                        <small>{t("knowledge.learningBatchCadenceHint")}</small>
-                      </div>
-                      <Show when={current().canManage}>
-                        <div class="settings-row-control">
-                          <button
-                            type="button"
-                            class="quiet-button"
-                            disabled={action.busy()}
-                            onClick={() => {
-                              const value = current();
-                              projectCommand((base) =>
-                                saveLearning({
-                                  data: [
-                                    {
-                                      ...base,
-                                      expectedVersion: value.version,
-                                      enabled: !value.enabled,
-                                    },
-                                  ],
-                                }),
-                              );
-                            }}
-                          >
-                            {t(
-                              current().enabled
-                                ? "knowledge.learningPauseAction"
-                                : "knowledge.learningResumeAction",
-                            )}
-                          </button>
-                        </div>
-                      </Show>
-                    </div>
-                  </div>
-                </SettingsCard>
+                />
                 <LearningHistory
                   view={current()}
                   busy={action.busy()}
@@ -632,7 +635,6 @@ export function LearningSettings(props: {
                   onOpenTicket={props.onOpenTicket}
                 />
               </Show>
-
               <SettingsCard
                 title={t("knowledge.learningWorkQualityCost")}
                 description={t("knowledge.learningWorkSummaryShared")}
@@ -648,15 +650,11 @@ export function LearningSettings(props: {
                 }
               >
                 <div class="grid gap-3">
-                  <SummaryMetricGrid class="[&_dd]:text-lg" items={qualityTiles()} />
-                  <Show
-                    when={
-                      total(current(), "reviewed") > 0 && total(current(), "reviewed") < FEW_CASES
-                    }
-                  >
+                  <MetricGrid class="[&_dd]:text-lg" items={qualityTilesFor(current())} />
+                  <Show when={reviewed() > 0 && reviewed() < FEW_CASES}>
                     <p class={WORK_NOTE_CLASS} data-few-cases>
                       {formatCountPlural(
-                        total(current(), "reviewed"),
+                        reviewed(),
                         "knowledge.learningFewCasesOne",
                         "knowledge.learningFewCasesOther",
                       )}
@@ -664,7 +662,8 @@ export function LearningSettings(props: {
                   </Show>
                   <Show
                     when={
-                      total(current(), "operations") === 0 && total(current(), "observed") === 0
+                      sum(current().days, "operations") === 0 &&
+                      sum(current().days, "observed") === 0
                     }
                   >
                     <p class={WORK_NOTE_CLASS} data-no-work>
@@ -673,34 +672,38 @@ export function LearningSettings(props: {
                   </Show>
                 </div>
               </SettingsCard>
-
               <Show when={current().projectId}>
                 <LearningInfoDialog
-                  open={methodOpen()}
+                  open={ui.methodOpen}
                   title={t("knowledge.learningHowReviewsWork")}
                   subtitle={t("knowledge.learningMethodSubtitle")}
-                  onClose={() => setMethodOpen(false)}
+                  onClose={() => setField("methodOpen", false)}
                 >
                   <p class={WORK_NOTE_CLASS}>{t("knowledge.learningMethodCadence")}</p>
                   <p class={WORK_NOTE_CLASS}>{t("knowledge.learningMethodAuthorityProject")}</p>
                 </LearningInfoDialog>
-
                 <ProposalEvidenceDialog
                   proposal={evidenceProposal()}
-                  onClose={() => setEvidenceProposalId(undefined)}
-                  onInspectSource={(reviewId, ref, kind) =>
-                    inspectSource(current(), reviewId, ref, kind)
-                  }
+                  review={evidenceReview()}
+                  onClose={() => setField("evidenceProposalId", undefined)}
+                  onInspectSource={(reviewId, ref, kind) => {
+                    setUi((s) => {
+                      s.evidenceProposalId = undefined;
+                      s.focusedReviewId = reviewId;
+                      s.historyOpen = true;
+                    });
+                    const targetId = resolveInspectTargetId(current(), reviewId, ref, kind);
+                    if (targetId) requestAnimationFrame(() => focusElementById(targetId, "center"));
+                  }}
                 />
-
                 <LearningInfoDialog
-                  open={historyOpen()}
+                  open={ui.historyOpen}
                   title={t("knowledge.learningReviewHistoryTitle")}
                   subtitle={t("knowledge.learningReviewHistorySubtitle")}
                   wide
-                  onClose={() => setHistoryOpen(false)}
+                  onClose={() => setField("historyOpen", false)}
                 >
-                  <LearningEvidenceDetails view={current()} selectedReviewId={focusedReviewId()} />
+                  <LearningEvidenceDetails view={current()} selectedReviewId={ui.focusedReviewId} />
                 </LearningInfoDialog>
               </Show>
             </section>

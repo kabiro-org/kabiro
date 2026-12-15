@@ -20,7 +20,6 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import { createIsolatedWorkerRunner } from "../isolated-worker";
 import type { ConvertedAttachment } from "./conversion";
 import {
   ATTACHMENT_STORAGE_SETTING_KEY,
@@ -51,28 +50,51 @@ export {
 const USER_VISIBLE_CONVERSION_ERROR =
   /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|Use a regular DOCX|File processing)/;
 
-const attachmentWorker = createIsolatedWorkerRunner({
-  scriptURL: new URL("./conversion-worker.ts", import.meta.url).href,
-  maxConcurrent: 2,
-  maxQueued: 8,
-  timeoutMs: 60_000,
-  busyError: () =>
-    new Error("File processing is busy. Retry the upload explicitly after another file finishes."),
-  timeoutError: () => new Error("File processing timed out. Attach a smaller document."),
-  workerError: () => new Error("File processing failed. Check the document and try again."),
-});
+const CONVERSION_WORKER_URL = new URL("./conversion-worker.ts", import.meta.url).href;
+let activeConversions = 0;
+const queuedConversions: Array<() => void> = [];
 
-export const processAttachment = (
+export async function processAttachment(
   data: Uint8Array,
   mediaType: string,
-): Promise<ConvertedAttachment> =>
-  attachmentWorker.run<{ result?: ConvertedAttachment; error?: string }, ConvertedAttachment>(
-    { data, mediaType },
-    (res) => {
-      if (res.result) return res.result;
-      throw new Error(res.error ?? "File processing failed.");
-    },
-  );
+): Promise<ConvertedAttachment> {
+  if (activeConversions >= 2) {
+    if (queuedConversions.length >= 8)
+      throw new Error(
+        "File processing is busy. Retry the upload explicitly after another file finishes.",
+      );
+    await new Promise<void>((resolve) => queuedConversions.push(resolve));
+  } else {
+    activeConversions++;
+  }
+  let worker: Worker | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    worker = new globalThis.Worker(CONVERSION_WORKER_URL, { env: {}, preload: [] });
+    const running = worker;
+    return await new Promise<ConvertedAttachment>((resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("File processing timed out. Attach a smaller document.")),
+        60_000,
+      );
+      running.onmessage = (
+        event: MessageEvent<{ result?: ConvertedAttachment; error?: string }>,
+      ) => {
+        if (event.data.result) resolve(event.data.result);
+        else reject(new Error(event.data.error ?? "File processing failed."));
+      };
+      running.onerror = () =>
+        reject(new Error("File processing failed. Check the document and try again."));
+      running.postMessage({ data, mediaType });
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    worker?.terminate();
+    const next = queuedConversions.shift();
+    if (next) next();
+    else activeConversions--;
+  }
+}
 
 const activeUploadWhere = (id: string, token: string, checkExpiry = true) =>
   and(

@@ -310,9 +310,6 @@ async function validateReceiptItem(
   }
 }
 
-/** Stage 2: no-op compatibility export while wiring still imports invalidateInboxCache. */
-export function invalidateInboxCache(_client: object | undefined, _userID?: string): void {}
-
 export function createInboxService(database: InboxDatabase) {
   const inFlight = new Map<string, Promise<InboxView>>();
 

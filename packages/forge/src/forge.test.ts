@@ -529,3 +529,94 @@ test("releases.revokeMachine parallelizes DELETEs and manifest resolves OCI dige
   expect(maxConcurrentDeletes).toBe(2);
   expect(events.slice(-1)[0]).toBe("PATCH /api/v1/admin/users/bot");
 });
+
+test.each([
+  {
+    name: "default TTL reuses cached branch within window",
+    ttlMs: undefined,
+    expectRefetch: false,
+  },
+  { name: "explicit ttlMs=0 bypasses cache", ttlMs: 0, expectRefetch: true },
+])(
+  "getDefaultBranchCached TTL, singleflight, and write invalidation: $name",
+  async ({ ttlMs, expectRefetch }) => {
+    let head = sha;
+    let repoGets = 0;
+    let branchGets = 0;
+    const cli = mk(async (u, i) => {
+      const method = i?.method ?? "GET";
+      const p = new URL(String(u)).pathname;
+      if (p === "/api/v1/repos/kabiro/fixture" && method === "GET") {
+        repoGets += 1;
+        await Bun.sleep(5);
+        return J({ default_branch: "main" });
+      }
+      if (p === "/api/v1/repos/kabiro/fixture/branches/main" && method === "GET") {
+        branchGets += 1;
+        return J(br("main", head));
+      }
+      if (p.includes("/git/trees/")) {
+        return J({ tree: [], total_count: 0, truncated: false });
+      }
+      if (p.endsWith("/contents") && method === "POST") {
+        head = shaB;
+        return J({ commit: { sha: shaB } });
+      }
+      return S(404);
+    });
+
+    // Concurrent calls coalesce into a single upstream roundtrip (singleflight).
+    const [first, second] = await Promise.all([
+      cli.getDefaultBranchCached(repo, ttlMs),
+      cli.getDefaultBranchCached(repo, ttlMs),
+    ]);
+    expect(first).toEqual({ name: "main", headSha: sha });
+    expect(second).toEqual({ name: "main", headSha: sha });
+    expect([repoGets, branchGets]).toEqual([1, 1]);
+
+    // Subsequent call hits cache unless ttlMs=0.
+    await cli.getDefaultBranchCached(repo, ttlMs);
+    expect([repoGets, branchGets]).toEqual(expectRefetch ? [2, 2] : [1, 1]);
+
+    // Writing files via upsertFiles invalidates the cached default branch immediately.
+    if (!expectRefetch) {
+      await cli.upsertFiles({
+        repository: repo,
+        branch: "main",
+        message: "update",
+        files: [{ path: ".kabiro/system.json", content: "{}" }],
+      });
+      expect(await cli.getDefaultBranchCached(repo)).toEqual({ name: "main", headSha: shaB });
+      expect([repoGets, branchGets]).toEqual([2, 2]);
+    }
+  },
+);
+
+test.each([
+  {
+    name: "commit SHA caches small file and coalesces concurrent reads",
+    ref: sha,
+    size: 32,
+    expectedCalls: 1,
+  },
+  { name: "branch ref bypasses commit file cache", ref: "main", size: 32, expectedCalls: 3 },
+  { name: "commit SHA skips caching files above 64 KiB", ref: sha, size: 70_000, expectedCalls: 2 },
+])("getFileInfo commit-pinned LRU cache: $name", async ({ ref, size, expectedCalls }) => {
+  let fetches = 0;
+  const payload = "x".repeat(size);
+  const cli = mk(async () => {
+    fetches += 1;
+    await Bun.sleep(5);
+    return J({ content: Buffer.from(payload).toString("base64"), encoding: "base64", sha: shaB });
+  });
+
+  const [a, b] = await Promise.all([
+    cli.getFileInfo(repo, ".kabiro/system.json", ref),
+    cli.getFileInfo(repo, ".kabiro/system.json", ref),
+  ]);
+  const c = await cli.getFileInfo(repo, ".kabiro/system.json", ref);
+  expect(a.content.length).toBe(size);
+  expect(b.content).toBe(a.content);
+  expect(c.content).toBe(a.content);
+  expect(fetches).toBe(expectedCalls);
+});

@@ -7,6 +7,7 @@ import {
 } from "#domain/learning";
 import {
   collectRepoAuditContext,
+  loadRepoAuditSummary,
   queryDueRepoAuditProjects,
 } from "../../apps/kabiro/src/agents/learning/runner";
 import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
@@ -280,6 +281,56 @@ describe("OpenCode learning & polyglot guardrails", () => {
         "Ban raw setInterval polling in frontend lint",
       );
       expect(await queryDueRepoAuditProjects(db.db)).toEqual([]);
+
+      // Backdate completed audit's createdAt by 10m while keeping completedAt at now():
+      // changes & signals arriving between createdAt and completedAt must be counted/included,
+      // while historical signals older than createdAt must be filtered out.
+      const auditStart = new Date(Date.now() - 10 * 60_000);
+      const beforeAudit = new Date(Date.now() - 20 * 60_000);
+      const duringAudit = new Date(Date.now() - 5 * 60_000);
+      await db.client`UPDATE kabiro.learning_review
+        SET created_at = ${auditStart.toISOString()}::timestamptz, completed_at = now()
+        WHERE project_id = ${o.projectID} AND kind = 'repo-audit'`;
+      // Backdate previously seeded 10 delivered changes to beforeAudit
+      await db.client`UPDATE kabiro.change
+        SET session_updated_at = ${beforeAudit.toISOString()}::timestamptz, created_at = ${beforeAudit.toISOString()}::timestamptz
+        WHERE project_id = ${o.projectID} AND state = 'delivered'`;
+      // Add 1 change delivered DURING the audit window (between createdAt and completedAt)
+      await seedDeliveredChanges(db, o, 1);
+      await db.client`UPDATE kabiro.change
+        SET session_updated_at = ${duringAudit.toISOString()}::timestamptz
+        WHERE project_id = ${o.projectID} AND state = 'delivered' AND session_updated_at > ${auditStart.toISOString()}::timestamptz`;
+
+      const summary = await loadRepoAuditSummary(db.db, o.projectID);
+      expect(summary.mergedSinceLastAudit).toBe(1);
+
+      // Seed one stale candidate review & feedback (before auditStart) and one fresh pair (during audit)
+      const staleSha = "2222222222222222222222222222222222222222";
+      const freshSha = "3333333333333333333333333333333333333333";
+      const staleVerificationId = uid();
+      const freshVerificationId = uid();
+      const staleReviewId = uid();
+      const freshReviewId = uid();
+      const staleFeedbackId = uid();
+      const freshFeedbackId = uid();
+      await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,state,summary,created_by,completed_at)
+        VALUES
+          (${staleVerificationId},${o.changeID},${staleSha},1,'succeeded','OK',${o.userID},${beforeAudit.toISOString()}::timestamptz),
+          (${freshVerificationId},${o.changeID},${freshSha},2,'succeeded','OK',${o.userID},${duringAudit.toISOString()}::timestamptz)`;
+      await db.client`INSERT INTO kabiro.candidate_review(id,verification_id,ordinal,change_id,commit_sha,base_sha,state,result,evidence,created_by,completed_at)
+        VALUES
+          (${staleReviewId},${staleVerificationId},1,${o.changeID},${staleSha},${HEAD_SHA},'changes-requested','{"summary":"Stale blocker"}'::jsonb,'[]'::jsonb,${o.userID},${beforeAudit.toISOString()}::timestamptz),
+          (${freshReviewId},${freshVerificationId},2,${o.changeID},${freshSha},${HEAD_SHA},'changes-requested','{"summary":"Fresh blocker"}'::jsonb,'[]'::jsonb,${o.userID},${duringAudit.toISOString()}::timestamptz)`;
+      await db.client`INSERT INTO kabiro.review_feedback(id,change_id,commit_sha,kind,state,author_id,messages,created_at)
+        VALUES
+          (${staleFeedbackId},${o.changeID},${staleSha},'thread','open',${o.userID},${JSON.stringify([{ id: "stale-msg", authorId: o.userID, author: "Dev", body: "Old feedback", createdAt: beforeAudit.toISOString() }])}::jsonb,${beforeAudit.toISOString()}::timestamptz),
+          (${freshFeedbackId},${o.changeID},${freshSha},'thread','open',${o.userID},${JSON.stringify([{ id: "fresh-msg", authorId: o.userID, author: "Dev", body: "New feedback", createdAt: duringAudit.toISOString() }])}::jsonb,${duringAudit.toISOString()}::timestamptz)`;
+
+      const filteredCtx = await collectRepoAuditContext(db.db, o.projectID);
+      expect(filteredCtx.mergedSinceLastAudit).toBe(1);
+      expect(filteredCtx.signals.map((s) => s.id).sort()).toEqual(
+        [`feedback:fresh-msg`, `review:${freshReviewId}`].sort(),
+      );
     }));
 
   test("friction triggers capture candidate-review changes-requested and human review feedback regardless of 5% sampling", () =>

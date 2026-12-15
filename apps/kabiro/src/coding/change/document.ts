@@ -204,7 +204,6 @@ async function writeDocumentSaveIn(
       id: input.commandId,
       ordinal: Math.max(current?.ordinal ?? 0, latest?.ordinal ?? 0) + 1,
       requirementRevisionId: revisionID,
-      inputDigest: "", // Stage 2: remove inputDigest from DocumentAuthor in packages/db/src/ticket-authoring.ts
       authorKind: input.proposalEntryId ? "ai" : "human",
       ...(input.proposalEntryId ? { proposalEntryId: input.proposalEntryId } : {}),
     },

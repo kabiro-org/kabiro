@@ -98,8 +98,13 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 	if token == "" {
 		return errors.New("Kabiro connector token is required")
 	}
+	procs := processes.NewManager(ctx, assignment)
+	defer procs.StopAll()
+	startErrCh := make(chan error, 1)
+	go func() { startErrCh <- procs.StartAll() }()
 	var backoff control.Backoff
 	ctrl := dialInitialControl(ctx, assignment, token, &backoff)
+	processErr := <-startErrCh
 	if ctrl == nil {
 		return nil
 	}
@@ -110,8 +115,6 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		}
 		return err
 	}
-	procs := processes.NewManager(ctx, assignment)
-	defer procs.StopAll()
 	if !procs.Development() {
 		// Development announces its independent Terminal immediately below.
 		// Non-development Apps can take time to become healthy; publish their
@@ -119,7 +122,7 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		procs.Connect(ctrl)
 		defer procs.Connect(nil)
 	}
-	if processErr := procs.StartAll(); processErr != nil {
+	if processErr != nil {
 		return fail(processErr)
 	}
 	if readinessErr := waitForChannels(ctx, assignment, procs); readinessErr != nil {
@@ -365,9 +368,15 @@ func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assign
 		}
 		return runtime.send(message)
 	}
+	epochSendBinary := func(opcode, flags byte, streamID string, payload []byte) error {
+		if epochCtx.Err() != nil {
+			return epochCtx.Err()
+		}
+		return runtime.sendBinary(opcode, flags, streamID, payload)
+	}
 	cmds := commands.NewManager(epochCtx, assignment, epochSend)
-	terminals := terminal.NewManager(epochCtx, assignment, epochSend)
-	languages := language.NewManager(epochCtx, assignment, epochSend)
+	terminals := terminal.NewManager(epochCtx, assignment, epochSend, epochSendBinary)
+	languages := language.NewManager(epochCtx, assignment, epochSend, epochSendBinary)
 	_, _, cur := runtime.snapshot()
 	var ssh *sshserver.Manager
 	files := cur.files
@@ -385,7 +394,7 @@ func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assign
 			}
 		}
 		var err error
-		ssh, err = sshserver.NewManager(epochCtx, assignment, epochSend)
+		ssh, err = sshserver.NewManager(epochCtx, assignment, epochSend, epochSendBinary)
 		if err != nil {
 			epochCancel()
 			return errors.New("workspace SSH access could not initialize")

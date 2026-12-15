@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/processes"
@@ -13,32 +14,66 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
+func readinessPollInterval(attempt int) time.Duration {
+	switch attempt {
+	case 0:
+		return 20 * time.Millisecond
+	case 1:
+		return 50 * time.Millisecond
+	default:
+		return procutil.ChannelReadinessPollInterval
+	}
+}
+
 func waitForChannels(ctx context.Context, assignment protocol.Assignment, procs *processes.Manager) error {
 	return waitForChannelsWithClient(ctx, assignment, procs, &http.Client{Timeout: 2 * time.Second})
 }
 
 func waitForChannelsWithClient(ctx context.Context, assignment protocol.Assignment, procs *processes.Manager, client *http.Client) error {
+	required := make([]protocol.Channel, 0, len(assignment.Channels))
 	for _, channel := range assignment.Channels {
 		if channel.Kind == "ide" {
 			// This child owns real PTYs. No editor lives in execution, and App
 			// or Agent health must not gate its authenticated connection.
 			return nil
 		}
+		if proc, ok := assignment.Process(channel.Name); ok && !proc.ShouldAutoStart() {
+			continue
+		}
+		required = append(required, channel)
+	}
+	if len(required) == 0 {
+		return nil
 	}
 	// A refused TCP connection is fast, not evidence that an App exhausted its
 	// startup window. Share one elapsed lifecycle window across all required
 	// channels; caller cancellation and real process failures still end it early.
 	ctx, cancel := context.WithTimeout(ctx, procutil.ChannelReadinessTimeout)
 	defer cancel()
-	for _, channel := range assignment.Channels {
-		if proc, ok := assignment.Process(channel.Name); ok && !proc.ShouldAutoStart() {
-			continue
-		}
-		if err := waitForSingleChannelWithClient(ctx, assignment, channel, procs, client, true); err != nil {
-			return err
-		}
+	if len(required) == 1 {
+		return waitForSingleChannelWithClient(ctx, assignment, required[0], procs, client, true)
 	}
-	return nil
+	probeCtx, cancelProbes := context.WithCancel(ctx)
+	defer cancelProbes()
+	var (
+		wg           sync.WaitGroup
+		firstErrOnce sync.Once
+		firstErr     error
+	)
+	for _, channel := range required {
+		wg.Add(1)
+		go func(ch protocol.Channel) {
+			defer wg.Done()
+			if err := waitForSingleChannelWithClient(probeCtx, assignment, ch, procs, client, true); err != nil {
+				firstErrOnce.Do(func() {
+					firstErr = err
+					cancelProbes()
+				})
+			}
+		}(channel)
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func waitForSingleChannel(ctx context.Context, assignment protocol.Assignment, channel protocol.Channel, procs *processes.Manager) error {
@@ -70,7 +105,7 @@ func waitForSingleChannelWithClient(ctx context.Context, assignment protocol.Ass
 	if !checkAllChannels {
 		failureAssignment.Channels = []protocol.Channel{channel}
 	}
-	for {
+	for attempt := 0; ; attempt++ {
 		if procs != nil {
 			if err := procs.StartupFailure(failureAssignment); err != nil {
 				return err
@@ -98,7 +133,7 @@ func waitForSingleChannelWithClient(ctx context.Context, assignment protocol.Ass
 		select {
 		case <-ctx.Done():
 			return readinessFailure(ctx.Err())
-		case <-time.After(procutil.ChannelReadinessPollInterval):
+		case <-time.After(readinessPollInterval(attempt)):
 		}
 	}
 }

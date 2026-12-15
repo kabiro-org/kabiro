@@ -3,7 +3,7 @@ import type {
   PlanningProjectBoardSnapshot,
   PlanningProjectsSnapshot,
 } from "../../planning/board/contracts";
-import { createBootstrapService } from "./service";
+import { createBootstrapService, createInitialPlanningReader } from "./service";
 
 const baseOptions = {
   policy: () => ({ companySignIn: false, sessionDays: 7 }),
@@ -11,10 +11,14 @@ const baseOptions = {
   modelAvailability: async () => false,
 };
 
+const PROJECT_A = "11111111-1111-4111-8111-111111111111";
+const PROJECT_B = "22222222-2222-4222-8222-222222222222";
+const PROJECT_UNAUTHORIZED = "99999999-9999-4999-8999-999999999999";
+
 const sampleProjects: PlanningProjectsSnapshot = {
   projects: [
     {
-      id: "11111111-1111-4111-8111-111111111111",
+      id: PROJECT_A,
       slug: "coastal-studio",
       name: "Coastal Studio",
       repositoryUrl: "https://forge.test/o/coastal-studio.git",
@@ -22,6 +26,17 @@ const sampleProjects: PlanningProjectsSnapshot = {
       actorTemplatePath: ".kabiro/actor-template.json",
       createdAt: 1000,
       updatedAt: 1000,
+      desktopBackgroundKey: "seaport-at-sunrise",
+    },
+    {
+      id: PROJECT_B,
+      slug: "harbor-app",
+      name: "Harbor App",
+      repositoryUrl: "https://forge.test/o/harbor-app.git",
+      defaultBranch: "main",
+      actorTemplatePath: ".kabiro/actor-template.json",
+      createdAt: 2000,
+      updatedAt: 2000,
       desktopBackgroundKey: "seaport-at-sunrise",
     },
   ],
@@ -119,8 +134,8 @@ test.each([
   }
 });
 
-test("PlanningProvider hydrates initialProjects and initialBoard synchronously without mount double-fetch", async () => {
-  const planningStorePath = new URL("../realtime/planning-state.tsx", import.meta.url).pathname;
+test("seedBootstrapPlanningCache hydrates planning queries synchronously without mount double-fetch", async () => {
+  const planningQueriesPath = new URL("../realtime/planning-queries.ts", import.meta.url).pathname;
   const readsPath = new URL("../realtime/reads.tsx", import.meta.url).pathname;
   const child = Bun.spawn(
     [
@@ -131,8 +146,8 @@ test("PlanningProvider hydrates initialProjects and initialBoard synchronously w
       `
         import assert from "node:assert/strict";
         import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
-        import { PlanningProvider, usePlanning } from ${JSON.stringify(planningStorePath)};
-        import { KabiroReadProvider } from ${JSON.stringify(readsPath)};
+        import { seedBootstrapPlanningCache } from ${JSON.stringify(planningQueriesPath)};
+        import { createLiveQuery, KabiroReadProvider, SYSTEM_SCOPE_PROJECT_ID, toPlanningResult } from ${JSON.stringify(readsPath)};
 
         globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
         globalThis.window = { addEventListener() {}, removeEventListener() {} };
@@ -171,13 +186,7 @@ test("PlanningProvider hydrates initialProjects and initialBoard synchronously w
 
         let projectFetches = 0;
         let boardFetches = 0;
-        const transport = {
-          listProjects: async () => { projectFetches++; return initialProjects; },
-          getProjectBoard: async () => { boardFetches++; return initialBoard.board; },
-          listTrashTickets: async () => ({ tickets: [] }),
-          listKnowledgeOutline: async () => ({ pages: [] }),
-          getKnowledgePage: async () => null,
-        };
+        seedBootstrapPlanningCache(USER, initialProjects, initialBoard);
 
         let ctx;
         const dispose = createRoot((end) => {
@@ -185,21 +194,26 @@ test("PlanningProvider hydrates initialProjects and initialBoard synchronously w
           const provided = KabiroReadProvider({
             userId: USER,
             get children() {
-              return PlanningProvider({
-                userId: USER,
-                transport,
-                initialProjects,
-                initialBoard,
-                get children() {
-                  const client = usePlanning();
-                  const { projects } = client.useProjects();
-                  const board = client.useBoard(() =>
-                    projectId() ? { projectId: projectId(), activeLimit: 201, historyLimit: 51 } : null
-                  );
-                  ctx = { projects, board, setProjectId };
-                  return null;
-                },
+              const pq = createLiveQuery({
+                scope: () => SYSTEM_SCOPE_PROJECT_ID,
+                readSource: () => ({ projectId: SYSTEM_SCOPE_PROJECT_ID, scope: "projects", resourceId: SYSTEM_SCOPE_PROJECT_ID }),
+                staleCacheKey: () => "planning:projects:" + USER,
+                fetch: async () => { projectFetches++; return initialProjects; },
+                fallbackError: "err",
               });
+              const bq = createLiveQuery({
+                scope: () => (projectId() ? { projectId: projectId(), activeLimit: 201, historyLimit: 51 } : undefined),
+                readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
+                staleCacheKey: (t) => "planning:board:" + USER + ":" + t.projectId,
+                fetch: async () => { boardFetches++; return initialBoard.board; },
+                fallbackError: "err",
+              });
+              ctx = {
+                projects: toPlanningResult(pq, () => true, (s) => s.projects),
+                board: { tickets: toPlanningResult(bq, () => Boolean(projectId()), (s) => s.activeTickets) },
+                setProjectId,
+              };
+              return null;
             },
           });
           createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
@@ -208,11 +222,9 @@ test("PlanningProvider hydrates initialProjects and initialBoard synchronously w
         flush();
 
         try {
-          // Projects are synchronously hydrated at t=0 with zero network fetch.
           assert.deepEqual(untrack(ctx.projects.data)?.map((p) => p.id), [PROJ_A]);
           assert.equal(untrack(ctx.projects.loading), false);
 
-          // Selecting the seeded primary project hydrates board synchronously with zero network fetch.
           ctx.setProjectId(PROJ_A);
           flush();
           await Bun.sleep(15);
@@ -223,7 +235,6 @@ test("PlanningProvider hydrates initialProjects and initialBoard synchronously w
           assert.equal(projectFetches, 0);
           assert.equal(boardFetches, 0);
 
-          // Explicit retry bypasses the consumed fresh seed and hits transport.
           ctx.projects.retry();
           ctx.board.tickets.retry();
           await Bun.sleep(15);
@@ -241,3 +252,107 @@ test("PlanningProvider hydrates initialProjects and initialBoard synchronously w
   expect(stderr).toBe("");
   expect(status).toBe(0);
 });
+
+test.each([
+  {
+    name: "/settings skips getProjectBoard",
+    pathname: "/settings",
+    expectedBoardProjectId: undefined,
+    expectedBoardCalls: [] as string[],
+    expectParallel: false,
+  },
+  {
+    name: "/inbox skips getProjectBoard",
+    pathname: "/inbox",
+    expectedBoardProjectId: undefined,
+    expectedBoardCalls: [] as string[],
+    expectParallel: false,
+  },
+  {
+    name: "/projects/<B> loads projects, target board, and modelAvailability in parallel",
+    pathname: `/projects/${PROJECT_B}`,
+    expectedBoardProjectId: PROJECT_B,
+    expectedBoardCalls: [PROJECT_B],
+    expectParallel: true,
+  },
+  {
+    name: "/projects/<B>/tickets/<id> loads target board in parallel",
+    pathname: `/projects/${PROJECT_B}/tickets/33333333-3333-4333-8333-333333333333`,
+    expectedBoardProjectId: PROJECT_B,
+    expectedBoardCalls: [PROJECT_B],
+    expectParallel: true,
+  },
+  {
+    name: "/ falls back to first project board",
+    pathname: "/",
+    expectedBoardProjectId: PROJECT_A,
+    expectedBoardCalls: [PROJECT_A],
+    expectParallel: false,
+  },
+  {
+    name: "omitted route falls back to first project board",
+    pathname: undefined,
+    expectedBoardProjectId: PROJECT_A,
+    expectedBoardCalls: [PROJECT_A],
+    expectParallel: false,
+  },
+  {
+    name: "/projects/<unauthorized> omits initialBoard cleanly",
+    pathname: `/projects/${PROJECT_UNAUTHORIZED}`,
+    expectedBoardProjectId: undefined,
+    expectedBoardCalls: [PROJECT_UNAUTHORIZED],
+    expectParallel: true,
+  },
+  {
+    name: "/projects/<non-uuid> falls back without passing invalid id",
+    pathname: "/projects/not-a-uuid",
+    expectedBoardProjectId: PROJECT_A,
+    expectedBoardCalls: [PROJECT_A],
+    expectParallel: false,
+  },
+])(
+  "Bootstrap route-aware planning preload: $name",
+  async ({ pathname, expectedBoardProjectId, expectedBoardCalls, expectParallel }) => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const boardCalls: string[] = [];
+    const track = async <T>(work: () => Promise<T>): Promise<T> => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Bun.sleep(10);
+      try {
+        return await work();
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    const planning = {
+      listProjects: () => track(async () => sampleProjects),
+      getProjectBoard: (_userID: string, projectID: string) =>
+        track(async () => {
+          boardCalls.push(projectID);
+          if (projectID === PROJECT_UNAUTHORIZED) throw new Error("forbidden");
+          return sampleBoard;
+        }),
+    };
+    const service = createBootstrapService({
+      ...baseOptions,
+      modelAvailability: () => track(async () => true),
+      readInitialPlanning: createInitialPlanningReader(planning),
+    });
+    const session = {
+      user: { id: "request-user", name: "Owned", email: "owned@fixture.test" },
+      systemManager: true,
+    };
+
+    const result =
+      pathname !== undefined
+        ? await service.withRoute({ pathname }, () => service.get(session))
+        : await service.get(session);
+
+    expect(result.initialProjects).toEqual(sampleProjects);
+    expect(boardCalls).toEqual([...expectedBoardCalls]);
+    expect(result.initialBoard?.projectId).toBe(expectedBoardProjectId);
+    if (expectParallel) expect(maxInFlight).toBe(3);
+  },
+);

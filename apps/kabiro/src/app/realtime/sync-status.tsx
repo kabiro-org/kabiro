@@ -2,10 +2,10 @@ import { createSignal, onSettled } from "solid-js";
 import { t } from "../i18n/client";
 import { notify } from "../ui/toast";
 import { createWaitElapsed } from "../ui/wait-elapsed";
-import type { PlanningQueryError } from "./planning-state";
 import {
   browserOnline,
   createChangeEffect,
+  type PlanningQueryError,
   useKabiroReadConnection,
   useKabiroReadStatus,
 } from "./reads";

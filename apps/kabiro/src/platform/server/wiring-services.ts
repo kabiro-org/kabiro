@@ -1,136 +1,374 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { and, eq } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
-import { modelSettings } from "#db/schema";
+import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+import { modelSettings, project as projectTable } from "#db/schema";
+import { forgeRepositoryFromURL } from "#forge/repository";
+import { createAgentController } from "../../agents/agent/controller";
 import { createAgentService } from "../../agents/agent/service";
-import { createConversationService } from "../../agents/orchestrator/service";
-import { createBootstrapService } from "../../app/bootstrap/service";
-import type { createChangeController } from "../../coding/change/controller";
-import type { createTicketDocumentController } from "../../coding/change/document";
-import { createTicketService } from "../../coding/change/service";
-import type { createTicketTrashController } from "../../coding/change/trash";
 import {
-  type createDeliveryController,
-  createDeliveryService,
-} from "../../coding/delivery/controller";
+  createOrchestratorTriggerRouter,
+  ORCHESTRATOR_FORGE_EVENTS,
+} from "../../agents/agent/triggers";
+import { configureDefaultTurnMcpBinding, type TurnMcpBinding } from "../../agents/agent/turn-store";
+import { clarifyProjectInput } from "../../agents/orchestrator/api";
+import { createProjectAgentController } from "../../agents/orchestrator/controller";
+import { createConversationService } from "../../agents/orchestrator/service";
+import { createProjectAgentsController } from "../../agents/studio/controller";
+import { createProjectAgentRoutes } from "../../agents/studio/routes";
+import { createBootstrapService, createInitialPlanningReader } from "../../app/bootstrap/service";
+import { createChangeController } from "../../coding/change/controller";
+import { createTicketDocumentController } from "../../coding/change/document";
+import { createTicketService } from "../../coding/change/service";
+import { createTicketTrashController } from "../../coding/change/trash";
+import { createDeliveryController, createDeliveryService } from "../../coding/delivery/controller";
+import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createReviewService } from "../../coding/review/controller";
 import { createRuntimeService } from "../../coding/runtime/api";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createWorkspaceService } from "../../coding/workspace/api";
 import { createMCPService } from "../../integrations/mcp/connections";
-import { createMonitoringService } from "../../integrations/monitoring/controller";
+import { createExternalKabiroMCP } from "../../integrations/mcp/external";
+import { createMCPLibrary } from "../../integrations/mcp/library-service";
+import { inputTicketAssignmentsIn } from "../../integrations/monitoring/authority";
+import {
+  createMonitoringController,
+  createMonitoringService,
+} from "../../integrations/monitoring/controller";
+import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
+import { createMonitoringWorker } from "../../integrations/monitoring/worker";
+import { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
+import { createAgentVoiceLiveHandler } from "../../integrations/voice/api";
+import { createVoiceRoutes } from "../../integrations/voice/routes";
+import { createVoiceStreamHandler } from "../../integrations/voice/stream";
+import { convertAttachment } from "../../planning/attachments/conversion";
 import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
-import { createKnowledgeService } from "../../planning/knowledge/controller";
+import {
+  createKnowledgeController,
+  createKnowledgeService,
+} from "../../planning/knowledge/controller";
+import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
+import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
+import { createProjectIn } from "../../planning/projects/creation";
+import { createProjectService } from "../../planning/projects/service";
+import { CommandError } from "../../shared/command-error";
 import { installationInMaintenance } from "../installation/maintenance";
 import {
   createKabiroContextBuilder,
   createServerFunctionEndpoint,
 } from "../server-functions/endpoint";
+import { validateRepositoryActorTemplate } from "../setup/configuration";
+import { createProjectSetupController } from "../setup/controller";
+import { createSetupInspection } from "../setup/inspection";
+import { createSetupReadiness } from "../setup/readiness";
 import { createSetupService } from "../setup/service";
 import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
+import { reportFailure } from "./failure-log";
 import { compressResponse } from "./http";
 import { createPageHint, createStaticAssets } from "./static-assets";
-import {
-  type wireCodingAgent,
-  type wireProjectAgent,
-  wireProjectAgentStudio,
-} from "./wiring-agents";
-import type { WiringHooks } from "./wiring-hooks";
-import { wireIntegrationSurfaces, type wireMonitoring } from "./wiring-integrations";
-import type { wireKnowledge, wireProjectLifecycle } from "./wiring-planning";
-import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
+import type { Database, PlatformSubsystem, RuntimeSubsystem, WiringRefs } from "./wiring-runtime";
 
-export type ProductServices = {
-  ticketDocuments: ReturnType<typeof createTicketDocumentController>;
-  changeController: ReturnType<typeof createChangeController>;
-  deliveryController: ReturnType<typeof createDeliveryController>;
-  ticketTrash: ReturnType<typeof createTicketTrashController>;
-  agentController: Awaited<ReturnType<typeof wireCodingAgent>>;
-  projectAgentController: Awaited<ReturnType<typeof wireProjectAgent>>;
-  knowledgeController: ReturnType<typeof wireKnowledge>;
-} & Pick<Awaited<ReturnType<typeof wireMonitoring>>, "monitoringController"> &
-  Pick<
-    Awaited<ReturnType<typeof wireProjectLifecycle>>,
-    "projectService" | "setupReadiness" | "projectSetup" | "setupInspection"
-  >;
-
-type RevocableAgentVoiceLiveHandler = {
-  revokeUser?: (userID: string) => void;
-  sweep?: (
-    isAuthorized: (data: {
-      userID: string;
-      sessionID?: string;
-      projectID?: string;
-      agentID?: string;
-    }) => Promise<boolean>,
-  ) => Promise<void>;
+const turnMcpBinding: TurnMcpBinding = {
+  admitMcpIn: (database, transaction, turnId, projectId, userId, role, personal) =>
+    createMCPLibrary(database).admitIn(transaction, turnId, projectId, userId, role, personal),
+  inputTicketAssignmentsIn,
 };
 
-export async function wireServerServices({
+export async function wireProductAndServices({
   config,
   database,
+  runtimeSecret,
   platform,
   runtime,
-  product,
-  hooks,
+  refs,
 }: {
   config: ServerConfig;
-  database: ReturnType<typeof createDatabase>;
+  database: Database;
+  runtimeSecret: string;
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
-  product: ProductServices;
-  hooks?: WiringHooks;
+  refs: WiringRefs;
 }) {
   const { kabiroOrigin } = config;
-  const { projectAgentsController, projectAgentRoutes, agentVoiceLiveHandler } =
-    wireProjectAgentStudio({
-      config,
+  const { apiURL, owner, transportOrigin, publicOrigin } = config.forge;
+  const { accessController, forgeClient, forgeAccess, mcpConnections } = platform;
+
+  const protectChange = async (changeID: string, writers: readonly string[], msg: string) => {
+    if (!forgeAccess) throw new CommandError("unavailable", msg);
+    await forgeAccess.protectChange(changeID, writers);
+  };
+
+  configureDefaultTurnMcpBinding(turnMcpBinding);
+  const agentController = createAgentController(
+    database,
+    runtime.runtimeHub,
+    runtime.runtimeController,
+    runtime.buildBrowserController,
+    {
+      settings: platform.modelSettingsController,
+      connections: platform.modelConnections,
+      allowedOrigins: config.modelAllowedOrigins,
+    },
+    turnMcpBinding,
+  );
+  refs.bindAgent({
+    stopCoding: (changeID) => agentController.stop(changeID),
+    onRuntimeActivity: () => agentController.runtimeActivityChanged(),
+    onRuntimeReady: async (attemptID) => {
+      await agentController.recoverRuntimeWork(attemptID);
+      await agentController.dispatchRuntimePending(attemptID);
+    },
+  });
+
+  const changeController = createChangeController(
+    database,
+    runtime.runtimeController,
+    (changeID) => agentController.dispatchPending(changeID),
+    (changeID) => protectChange(changeID, [owner], "Forge protection is not configured"),
+    forgeClient,
+  );
+  await Promise.all([
+    changeController.recover(),
+    runtime.buildBrowserController.recover(),
+    agentController.recover(),
+  ]);
+
+  const deliveryController = createDeliveryController(
+    database,
+    runtime.runtimeController,
+    agentController,
+    (changeID) => protectChange(changeID, [], "Forge branch retirement is not configured"),
+    { client: forgeClient, owner },
+    createChangeIntegration(
       database,
-      platform,
-      runtime,
-    });
+      runtime.runtimeHub,
+      agentController,
+      runtime.runtimeController,
+    ),
+    { access: accessController },
+  );
+  const ticketTrash = createTicketTrashController(
+    database,
+    runtime.runtimeController,
+    agentController,
+    deliveryController,
+  );
+  const knowledgeController = createKnowledgeController(database, forgeClient, undefined, {
+    access: accessController,
+    forgeOrigin: { apiURL, publicURL: publicOrigin, owner },
+  });
+  await Promise.all([ticketTrash.recover(), knowledgeController.recover()]);
+
+  const projectAgentController = createProjectAgentController(
+    database,
+    knowledgeController,
+    mcpConnections,
+    (cid, ctx) => agentController.retainedMessages(cid, ctx),
+    {
+      access: accessController,
+      modelSettings: platform.modelSettingsController,
+      modelConnections: platform.modelConnections,
+      modelAllowedOrigins: config.modelAllowedOrigins,
+      forge: forgeClient,
+      forgeOrigin: { apiURL, owner, ...(publicOrigin ? { publicURL: publicOrigin } : {}) },
+      coordinator: {
+        promptWorker: (cid, text, uid, cmd) => agentController.prompt(cid, text, uid, cmd),
+        stopWorker: (cid) => agentController.stop(cid),
+      },
+    },
+  );
+  await projectAgentController.recover();
+  const ticketDocuments = createTicketDocumentController(database, (tx, input) =>
+    projectAgentController.admitTechnicalIn(tx, input),
+  );
+
+  let monitoringWorker: ReturnType<typeof createMonitoringWorker> | undefined;
+  const monitoringController = createMonitoringController(
+    database,
+    runtimeSecret,
+    kabiroOrigin,
+    (projectID) =>
+      void monitoringWorker?.project(projectID).catch(reportFailure("Monitoring project run")),
+  );
+  monitoringWorker = createMonitoringWorker(database, {
+    mcp: mcpConnections,
+    code: knowledgeController,
+    signingKey: runtimeSecret,
+    modelSettings: platform.modelSettingsController,
+    modelConnections: platform.modelConnections,
+    modelAllowedOrigins: config.modelAllowedOrigins,
+    prepare: clarifyProjectInput,
+  });
+  const monitoringRoutes = createMonitoringRoutes(monitoringController);
+  await Promise.all([monitoringWorker.recover(), runtime.accessRevocation.start()]);
+
+  const orchestratorTriggers = createOrchestratorTriggerRouter({
+    database,
+    forgeOwner: owner,
+    promptWorker: (cid, text, uid, cmd) => agentController.prompt(cid, text, uid, cmd),
+  });
+  const wikiSourceUpdates = createWikiSourceUpdates({
+    database,
+    forge: forgeClient,
+    apiURL,
+    publicURL: publicOrigin,
+    owner,
+    receiverURL: config.wiki.receiverURL,
+    signingKey: config.wiki.webhookSecret ?? runtimeSecret,
+    reconcile: (id) => knowledgeController.reconcile(id),
+    hookEvents: ORCHESTRATOR_FORGE_EVENTS,
+    onRepositoryEvent: (event) => orchestratorTriggers.handleForgeEvent(event),
+  });
+
+  const loadProject = async (projectID: string) => {
+    const [row] = await database.db
+      .select({
+        slug: projectTable.slug,
+        configuration: projectTable.actorTemplatePath,
+        branch: projectTable.defaultBranch,
+        knowledgeState: projectTable.knowledgeState,
+      })
+      .from(projectTable)
+      .where(eq(projectTable.id, projectID));
+    if (!row) throw new Error("Project not found");
+    return row;
+  };
+  const setupReadiness = createSetupReadiness({
+    database,
+    environments: platform.environmentController,
+    signingKey: runtimeSecret,
+    access: accessController,
+    validateActorTemplate: async (projectID) => {
+      const p = await loadProject(projectID);
+      const repo = { owner, name: p.slug };
+      const head = await forgeClient.getDefaultBranch(repo);
+      await validateRepositoryActorTemplate(p.configuration, (path) =>
+        forgeClient.getFile(repo, path, head.headSha),
+      );
+    },
+    protection: async (projectID) => {
+      const p = await loadProject(projectID);
+      const repo = { owner, name: p.slug };
+      await forgeClient.ensureDefaultBranchProtection(repo, p.branch);
+      await forgeClient.protectSetupWorkflow(repo, p.branch);
+    },
+    hook: async (projectID) => {
+      await wikiSourceUpdates.ensure(projectID);
+      const row = await loadProject(projectID);
+      const cur = row.knowledgeState?.["sourceUpdate"];
+      const latest =
+        cur && typeof cur === "object" && !Array.isArray(cur)
+          ? (cur as { state?: string })
+          : Array.isArray(row.knowledgeState?.["sourceUpdates"])
+            ? (row.knowledgeState["sourceUpdates"] as Array<{ state?: string }>).at(-1)
+            : undefined;
+      if (latest?.state !== "ready") throw new Error("Repository hook needs retry");
+    },
+    wiki: async (projectID, userID, automatic) => {
+      const gen = await knowledgeController.generate(projectID, userID, automatic);
+      if (!gen) throw new Error("Wiki generation was not admitted");
+      return z.uuid().parse(gen["id"]);
+    },
+    preview: async (projectID, userID) => {
+      const attempt = await runtime.runtimeController.ensureStaging(projectID, userID);
+      if (!attempt) throw new Error("Main-Preview was not admitted");
+      return attempt.id;
+    },
+  });
+  const setupInspection = createSetupInspection({
+    database,
+    forge: forgeClient,
+    forgeURL: apiURL,
+    forgePublicURL: publicOrigin,
+    forgeOwner: owner,
+    resolveForgeSource: kabiroForgeSource,
+    access: accessController,
+    ready: (pid, uid) => setupReadiness.markConfigurationReady(pid, uid),
+  });
+  const projectSetup = createProjectSetupController({
+    database,
+    forge: forgeClient,
+    forgeOwner: owner,
+    forgeOrigin: transportOrigin,
+    importOrigins: config.gitImportOrigins,
+    access: accessController,
+    createProjectIn,
+    onCreated: async (projectID, userID) => {
+      const [intent] = await database.db
+        .select({
+          kind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
+        })
+        .from(projectTable)
+        .where(eq(projectTable.id, projectID));
+      void setupReadiness
+        .start(projectID, userID, intent?.kind === "starter")
+        .catch(reportFailure("Project preparation needs attention"));
+      if (intent?.kind === "import")
+        void setupInspection
+          .start(projectID, userID, projectID)
+          .catch(reportFailure("Project configuration inspection needs attention"));
+    },
+  });
+  const projectService = createProjectService({
+    database,
+    localRepositoryOrigin: transportOrigin,
+    publicRepositoryOrigin: publicOrigin,
+    readDefaultBranch: async (repo) => (await forgeClient.getDefaultBranch(repo)).name,
+    onRegistered: async (projectID, userID) => {
+      await setupReadiness.start(projectID, userID, false);
+      await setupInspection.start(projectID, userID, projectID);
+    },
+    forgeOwner: owner,
+  });
+  await projectService.recover().catch(reportFailure("Registered Project recovery is unavailable"));
+
+  const projectAgentsController = createProjectAgentsController({
+    database,
+    forge: forgeClient,
+    forgeOwner: owner,
+    modelSettings: platform.modelSettingsController,
+    modelConnections: platform.modelConnections,
+    convertDocument: convertAttachment,
+    workspaceCommands: runtime.workspaceCommands,
+    runtimeHub: runtime.runtimeHub,
+    environmentSecrets: platform.environmentSecrets,
+  });
+  const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
+  const agentVoiceLiveHandler = createAgentVoiceLiveHandler({
+    runtimeHub: runtime.runtimeHub,
+    resolveVoiceTarget: (userID, projectID, slug) =>
+      projectAgentsController.resolveVoiceTarget(userID, projectID, slug),
+  });
   const systemTopologyController = createSystemTopologyController({
     database,
-    forge: platform.forgeClient,
-    forgeOwner: config.forge.owner,
-    mcpConnections: platform.mcpConnections,
+    forge: forgeClient,
+    forgeOwner: owner,
+    mcpConnections,
     runtimeHub: runtime.runtimeHub,
   });
   const ticketService = createTicketService({
     database,
-    access: platform.accessController,
-    documents: product.ticketDocuments,
-    trash: product.ticketTrash,
-    changes: product.changeController,
-    agent: product.agentController,
-    planning: product.projectAgentController,
+    access: accessController,
+    documents: ticketDocuments,
+    trash: ticketTrash,
+    changes: changeController,
+    agent: agentController,
+    planning: projectAgentController,
   });
   const setupService = createSetupService({
     database,
-    drafts: product.projectSetup,
-    inspection: product.setupInspection,
-    readiness: product.setupReadiness,
-    access: platform.accessController,
+    drafts: projectSetup,
+    inspection: setupInspection,
+    readiness: setupReadiness,
+    access: accessController,
   });
-  const { voiceRoutes, voiceStreamHandler, externalMCP, repositoryMirrors } =
-    wireIntegrationSurfaces({
-      config,
-      database,
-      platform,
-      runtime,
-      projectService: product.projectService,
-      studio: projectAgentsController,
-      topology: systemTopologyController,
-      releases: runtime.releaseController,
-      tickets: ticketService,
-      setup: setupService,
-    });
+  const planningService = createPlanningService(database, accessController);
+  const monitoringService = createMonitoringService(monitoringController);
 
-  const revocableVoice = agentVoiceLiveHandler as typeof agentVoiceLiveHandler &
-    RevocableAgentVoiceLiveHandler;
+  const voiceRoutes = createVoiceRoutes({ config: config.voiceTranscription });
+  const voiceStreamHandler = createVoiceStreamHandler({ config: config.voiceTranscription });
   const sweepVoiceStreams = async (): Promise<boolean> => {
     let checked = 0;
     await Promise.allSettled([
@@ -138,7 +376,7 @@ export async function wireServerServices({
         checked++;
         return runtime.isActiveSessionAuthorized(d.userID, d.sessionID);
       }),
-      revocableVoice?.sweep?.(async (d) => {
+      agentVoiceLiveHandler.sweep(async (d) => {
         checked++;
         if (!(await runtime.isActiveSessionAuthorized(d.userID, d.sessionID))) return false;
         return d.projectID && d.agentID
@@ -148,19 +386,57 @@ export async function wireServerServices({
     ]);
     return checked > 0;
   };
-  hooks?.registerVoiceRevocation((uid) => {
+  refs.bindVoiceRevocation((uid) => {
     voiceStreamHandler.revokeUser(uid);
-    revocableVoice?.revokeUser?.(uid);
+    agentVoiceLiveHandler.revokeUser(uid);
   });
-  hooks?.registerSessionInvalidation(async () => {
-    await sweepVoiceStreams();
+  refs.onSessionInvalidation(async () => void (await sweepVoiceStreams()));
+
+  const externalMCP = createExternalKabiroMCP({
+    database,
+    kabiroAuth: platform.kabiroAuth,
+    kabiroOrigin,
+    workspaceSources: runtime.workspaceSources,
+    workspaceCommands: runtime.workspaceCommands,
+    runtimeController: runtime.runtimeController,
+    workspaceSubmission: runtime.workspaceSubmission,
+    runtimeHub: runtime.runtimeHub,
+    projects: projectService,
+    planning: planningService,
+    studio: projectAgentsController,
+    topology: systemTopologyController,
+    monitoring: monitoringService,
+    releases: runtime.releaseController,
+    tickets: ticketService,
+    setup: {
+      ...setupService,
+      async listRepoPaths(_userID: string, projectID: string): Promise<string[]> {
+        const [row] = await database.db
+          .select({ repositoryUrl: projectTable.repositoryUrl })
+          .from(projectTable)
+          .where(eq(projectTable.id, projectID))
+          .limit(1);
+        const repository = row?.repositoryUrl ? forgeRepositoryFromURL(row.repositoryUrl) : null;
+        if (!repository) return [];
+        const branch = await forgeClient.getDefaultBranch(repository);
+        return (await forgeClient.listFiles(repository, branch.headSha)).map((e) => e.path);
+      },
+    },
+  });
+  const repositoryMirrors = createRepositoryMirrorController({
+    database,
+    forge: forgeClient,
+    apiURL,
+    publicURL: publicOrigin,
+    owner,
+    allowedOrigins: config.gitImportOrigins,
+    access: accessController,
   });
 
   const buildDir = kabiroBuildDirectory();
-  const planningService = createPlanningService(database, platform.accessController);
   const bootstrapService = createBootstrapService({
     policy: () => platform.kabiroAuth.policy,
-    forgeOrigins: { browser: config.forge.publicOrigin, transport: config.forge.transportOrigin },
+    forgeOrigins: { browser: publicOrigin, transport: transportOrigin },
     modelAvailability: async () => {
       if (config.fallbackModelConfigured) return true;
       const [row] = await database.db
@@ -175,19 +451,7 @@ export async function wireServerServices({
         .limit(1);
       return Boolean(row?.connectionID && row.version !== null);
     },
-    readInitialPlanning: async (userID) => {
-      const initialProjects = await planningService.listProjects(userID);
-      const primaryProject = initialProjects.projects[0];
-      const board = primaryProject
-        ? await planningService.getProjectBoard(userID, primaryProject.id).catch(() => undefined)
-        : undefined;
-      return {
-        initialProjects,
-        ...(primaryProject && board
-          ? { initialBoard: { projectId: primaryProject.id, board } }
-          : {}),
-      };
-    },
+    readInitialPlanning: createInitialPlanningReader(planningService),
   });
   const serverFunctions: typeof import("../../start-server") = await import(
     pathToFileURL(resolve(buildDir, "server/entry.js")).href
@@ -200,29 +464,23 @@ export async function wireServerServices({
       inbox: createInboxService(database),
       planning: planningService,
       releases: runtime.releaseController,
-      projects: product.projectService,
-      delivery: createDeliveryService({
-        access: platform.accessController,
-        controller: product.deliveryController,
-      }),
+      projects: projectService,
+      delivery: createDeliveryService({ access: accessController, controller: deliveryController }),
       runtime: createRuntimeService({
         database,
-        access: platform.accessController,
-        changes: product.changeController,
+        access: accessController,
+        changes: changeController,
         runtime: runtime.runtimeController,
         previews: runtime.projectAppPreviews,
         closeBrowser: (id) => runtime.buildBrowserController.closeChange(id),
-        cancelDelivery: (id) => product.deliveryController.cancel(id),
+        cancelDelivery: (id) => deliveryController.cancel(id),
         revokeAttempt: (id) => runtime.runtimeAccess.revokeAttempt(id),
         suspendAttempt: (id) => runtime.runtimeHub.suspend(id),
       }),
-      agent: createAgentService({
-        access: platform.accessController,
-        controller: product.agentController,
-      }),
+      agent: createAgentService({ access: accessController, controller: agentController }),
       conversations: createConversationService({
-        access: platform.accessController,
-        controller: product.projectAgentController,
+        access: accessController,
+        controller: projectAgentController,
       }),
       projectAgents: projectAgentsController,
       systemTopology: systemTopologyController,
@@ -236,13 +494,12 @@ export async function wireServerServices({
       bootstrap: bootstrapService,
       setup: setupService,
       skills: platform.skillService,
-      mcp: createMCPService(platform.mcpConnections),
-      monitoring: createMonitoringService(product.monitoringController),
+      mcp: createMCPService(mcpConnections),
+      monitoring: monitoringService,
       review: createReviewService({
         controller: runtime.visualReview,
-        admit: (cid, uid, tx, text, cmd) =>
-          product.agentController.admitPromptIn(tx, cid, uid, text, cmd),
-        dispatchPending: (cid) => product.agentController.dispatchPending(cid),
+        admit: (cid, uid, tx, text, cmd) => agentController.admitPromptIn(tx, cid, uid, text, cmd),
+        dispatchPending: (cid) => agentController.dispatchPending(cid),
       }),
       attachments: runtime.attachmentStore,
       workspaces: createWorkspaceService({
@@ -251,9 +508,9 @@ export async function wireServerServices({
         personalCoding: runtime.personalCoding,
       }),
       knowledge: createKnowledgeService({
-        controller: product.knowledgeController,
-        access: platform.accessController,
-        observeRetry: (pid, uid, gid) => product.setupReadiness.observeWikiRetry(pid, uid, gid),
+        controller: knowledgeController,
+        access: accessController,
+        observeRetry: (pid, uid, gid) => setupReadiness.observeWikiRetry(pid, uid, gid),
       }),
     },
     maintenance: () =>
@@ -269,7 +526,6 @@ export async function wireServerServices({
     functionIDs: serverFunctions.functionIDs,
   });
   const clientDir = resolve(buildDir, "client");
-  const pageHint = createPageHint(clientDir);
   const staticAssets = createStaticAssets(
     clientDir,
     async (req) =>
@@ -279,10 +535,25 @@ export async function wireServerServices({
           context: { kabiro: await buildKabiroContext(req) },
         }),
       ),
-    { kabiroOrigin, pageHint },
+    { kabiroOrigin, pageHint: createPageHint(clientDir) },
   );
 
   return {
+    ticketDocuments,
+    changeController,
+    agentController,
+    deliveryController,
+    ticketTrash,
+    knowledgeController,
+    projectAgentController,
+    monitoringController,
+    monitoringWorker,
+    monitoringRoutes,
+    wikiSourceUpdates,
+    setupReadiness,
+    setupInspection,
+    projectSetup,
+    projectService,
     externalMCP,
     projectAgentRoutes,
     agentVoiceLiveHandler,

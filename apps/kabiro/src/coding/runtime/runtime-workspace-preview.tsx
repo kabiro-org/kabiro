@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, lazy, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Loading, lazy, onSettled, Show, untrack } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { createSettledMount } from "../../app/ui/client";
@@ -7,8 +7,6 @@ import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
-import { ReviewPanel } from "../review/panel";
-import { PreviewReview } from "../review/preview";
 import type { VncConnectionState } from "../review/vnc-stage";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import {
@@ -21,6 +19,10 @@ import {
   previewStatus,
 } from "./runtime-workspace-state";
 
+const ReviewPanel = lazy(() => import("../review/panel").then((m) => ({ default: m.ReviewPanel })));
+const PreviewReview = lazy(() =>
+  import("../review/preview").then((m) => ({ default: m.PreviewReview })),
+);
 const VncStage = lazy(() => import("../review/vnc-stage").then((m) => ({ default: m.VncStage })));
 
 export interface RuntimeReviewContext {
@@ -89,6 +91,45 @@ export function shouldInstantReloadOnAppReady(input: {
     return false;
   if (input.frameKind === "loaded" && input.hasLoadedOnce) return false;
   return !input.hasLoadedOnce || input.retryable || input.frameKind === "failed";
+}
+
+function isolatedPreviewURL(accessURL: string, previewOrigin: string, routePath: string): string {
+  const safeRoute = routePath.startsWith("/") && !routePath.startsWith("//") ? routePath : "/";
+  if (safeRoute !== "/") return `${previewOrigin}${safeRoute}`;
+  try {
+    const parsed = new URL(accessURL, "http://kabiro.local");
+    const rawPath = parsed.searchParams.get("path") ?? "";
+    const stripped = rawPath.replace(
+      /^\/runtime\/[0-9a-f-]+\/(?:app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)/,
+      "",
+    );
+    if (stripped.startsWith("/") && !stripped.startsWith("//")) {
+      return `${previewOrigin}${stripped}`;
+    }
+  } catch {
+    // Fall back to the isolated preview origin root.
+  }
+  return `${previewOrigin}/`;
+}
+
+export function resolvePreviewReloadTarget(input: {
+  accessURL: string;
+  previewOrigin: string;
+  routePath: string;
+  attached: boolean;
+  originRedeemed: boolean;
+  forceReauth?: boolean;
+}): { kind: "post-reload" } | { kind: "navigate"; url: string } {
+  if (!input.forceReauth && input.previewOrigin) {
+    if (input.attached) return { kind: "post-reload" };
+    if (input.originRedeemed) {
+      return {
+        kind: "navigate",
+        url: isolatedPreviewURL(input.accessURL, input.previewOrigin, input.routePath),
+      };
+    }
+  }
+  return { kind: "navigate", url: input.accessURL };
 }
 
 const VIEWPORT_FRAME_CLASS: Record<PreviewViewport, string> = {
@@ -292,6 +333,7 @@ export function AttachedRuntimeFrame(props: {
   });
 
   let attached = false;
+  let originRedeemed = false;
   const frameRetries = createAutoRetry([1_000, 2_000, 4_000, 8_000, 10_000]);
   let frame: HTMLIFrameElement | undefined;
   let captureVncFrame: (() => Promise<void>) | undefined;
@@ -380,15 +422,32 @@ export function AttachedRuntimeFrame(props: {
   function reload(resetBackoff = true) {
     frameRetries.cancel();
     if (!frame) return;
+    const forceReauth = resetBackoff && untrack(frameState).kind === "failed";
+    const target = resolvePreviewReloadTarget({
+      accessURL: props.url,
+      previewOrigin: untrack(previewOrigin),
+      routePath: untrack(routePath),
+      attached,
+      originRedeemed,
+      forceReauth,
+    });
     if (resetBackoff) {
-      attached = false;
       frameRetries.reset();
     }
     setFrameState((prev) => ({
       kind: "loading",
       reloadGeneration: resetBackoff ? prev.reloadGeneration + 1 : prev.reloadGeneration,
     }));
-    frame.src = props.url;
+    if (target.kind === "post-reload") {
+      postToFrame({ type: "kabiro-preview-navigate", action: "reload" });
+      if (resetBackoff) attached = false;
+      return;
+    }
+    if (resetBackoff) {
+      attached = false;
+      if (forceReauth) originRedeemed = false;
+    }
+    frame.src = target.url;
   }
 
   function submitRoute(event: SubmitEvent) {
@@ -409,6 +468,7 @@ export function AttachedRuntimeFrame(props: {
   function handleFrameLoad() {
     if (!props.url || props.url === "about:blank") return;
     if (isFailedRuntimeAccessFrame(frame)) {
+      originRedeemed = false;
       markDocumentFailed(!attached);
       return;
     }
@@ -440,6 +500,7 @@ export function AttachedRuntimeFrame(props: {
     (current, previous) => {
       if (previous && previous.url !== current.url) {
         attached = false;
+        originRedeemed = false;
         frameRetries.reset();
       }
       if (!previous || previous.activeID !== current.activeID) notifyUse(current.activeID);
@@ -489,15 +550,18 @@ export function AttachedRuntimeFrame(props: {
       const parsed = parsePreviewBridgeMessage(event, origin, frame?.contentWindow);
       if (!parsed) return;
       if (parsed.kind === "location") {
+        originRedeemed = true;
         setRoutePath(parsed.path);
         if (!untrack(editingRoute)) setDraftPath(parsed.path);
         return;
       }
       if (parsed.kind === "failed") {
+        originRedeemed = parsed.retryable;
         markDocumentFailed(!attached && parsed.retryable);
         return;
       }
       attached = true;
+      originRedeemed = true;
       setHasLoadedOnce(true);
       setFrameState((prev) => ({
         kind: "loaded",
@@ -735,18 +799,20 @@ export function AttachedRuntimeFrame(props: {
                   class="preview-comment-popover absolute end-4 bottom-4 z-20 w-80 max-w-[calc(100%-var(--space-6))] max-h-[calc(100%-5rem)] overflow-auto rounded-md bg-popover shadow-float"
                   aria-label={t("workspace.previewFeedbackAria")}
                 >
-                  <ReviewPanel
-                    projectID={props.review?.projectID}
-                    changeID={props.review?.changeID ?? ""}
-                    userID={props.review?.userID ?? ""}
-                    canDevelop={props.review?.canDevelop ?? false}
-                    capture={vncCapture()}
-                    active={props.active !== false}
-                    compact
-                    viewID={`${attemptID}:desktop-vnc`}
-                    onCaptureCleared={() => setVncCapture(undefined)}
-                    onClose={() => setVncCapture(undefined)}
-                  />
+                  <Loading fallback={null}>
+                    <ReviewPanel
+                      projectID={props.review?.projectID}
+                      changeID={props.review?.changeID ?? ""}
+                      userID={props.review?.userID ?? ""}
+                      canDevelop={props.review?.canDevelop ?? false}
+                      capture={vncCapture()}
+                      active={props.active !== false}
+                      compact
+                      viewID={`${attemptID}:desktop-vnc`}
+                      onCaptureCleared={() => setVncCapture(undefined)}
+                      onClose={() => setVncCapture(undefined)}
+                    />
+                  </Loading>
                 </section>
               </Show>
             </div>
@@ -764,14 +830,15 @@ export function AttachedRuntimeFrame(props: {
           inert={frameInert()}
           aria-hidden={frameInert() ? "true" : undefined}
           onLoad={handleFrameLoad}
-          onError={() =>
+          onError={() => {
+            originRedeemed = false;
             setFrameState((prev) => ({
               kind: "failed",
               retryable: false,
               documentFailed: false,
               reloadGeneration: prev.reloadGeneration,
-            }))
-          }
+            }));
+          }}
         />
         <Show
           when={
@@ -779,17 +846,19 @@ export function AttachedRuntimeFrame(props: {
             Boolean(props.review && props.attemptID && frameState().kind === "loaded")
           }
         >
-          <PreviewReview
-            projectID={props.review?.projectID}
-            changeID={props.review?.changeID ?? ""}
-            attemptID={props.attemptID ?? ""}
-            userID={props.review?.userID ?? ""}
-            canDevelop={props.review?.canDevelop ?? false}
-            active={props.active !== false}
-            onOpenTicket={props.review?.onOpenTicket}
-            frame={() => frame}
-            runtimeOrigin={previewOrigin()}
-          />
+          <Loading fallback={null}>
+            <PreviewReview
+              projectID={props.review?.projectID}
+              changeID={props.review?.changeID ?? ""}
+              attemptID={props.attemptID ?? ""}
+              userID={props.review?.userID ?? ""}
+              canDevelop={props.review?.canDevelop ?? false}
+              active={props.active !== false}
+              onOpenTicket={props.review?.onOpenTicket}
+              frame={() => frame}
+              runtimeOrigin={previewOrigin()}
+            />
+          </Loading>
         </Show>
         <RuntimeFrameStatusOverlay
           frameState={frameState()}

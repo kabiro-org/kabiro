@@ -22,6 +22,7 @@ import {
 } from "../../coding/workspace/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
+import { findAwakeWorkspace } from "./agent-workspace-exec";
 
 export type RepoInspectionResult = ReturnType<typeof parseStudioRepoFiles> & {
   repoTargetFolders: string[];
@@ -89,18 +90,43 @@ function collectManifestReferencedPaths(
   return [...wanted];
 }
 
+const OVERLAY_TIMEOUT = Symbol("overlay-timeout");
+const DEFAULT_READ_OVERLAY_TIMEOUT_MS = 1_200;
+const DEFAULT_WRITE_OVERLAY_TIMEOUT_MS = 5_000;
+const MAX_SEQUENTIAL_SUGGESTION_BRANCHES = 20;
+
+type OptionalPullRequestLister = {
+  listPullRequests?: (
+    repository: { owner: string; name: string },
+    options?: { state?: "open" | "closed" | "all"; base?: string },
+  ) => Promise<
+    readonly {
+      number: number;
+      url: string;
+      state: string;
+      merged: boolean;
+      baseBranch: string;
+      baseSha: string;
+      headBranch: string;
+      headSha: string;
+    }[]
+  >;
+};
+
 export function createProjectAgentRepoSync(dependencies: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
   runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
+  overlayTimeoutMs?: number | undefined;
 }) {
-  const { database, forge, forgeOwner, runtimeHub } = dependencies;
+  const { database, forge, forgeOwner, runtimeHub, overlayTimeoutMs } = dependencies;
 
   const forgeFileCache = new Map<
     string,
     { headSha: string; paths: string[]; files: Map<string, string> }
   >();
+  const activeSuggestionBranches = new Map<string, string>();
   const FORGE_CACHE_MAX = 32;
 
   function invalidateRepoCache(projectID: string) {
@@ -173,9 +199,18 @@ export function createProjectAgentRepoSync(dependencies: {
     projectID: string,
     userID: string | undefined,
     extraPaths: ReadonlySet<string>,
+    requireFresh = false,
   ) {
     if (!userID || !runtimeHub) return null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (requireFresh) {
+      const awake = await findAwakeWorkspace(database, runtimeHub, projectID, userID);
+      if (!awake) return null;
+    }
+    const timeoutMs =
+      overlayTimeoutMs ??
+      (requireFresh ? DEFAULT_WRITE_OVERLAY_TIMEOUT_MS : DEFAULT_READ_OVERLAY_TIMEOUT_MS);
+    const abortController = new AbortController();
+    const timer = setTimeout(() => abortController.abort(), timeoutMs);
     const matchesTarget = (path: string, targets: ReadonlySet<string>) =>
       targets.has(path) || [...targets].some((dir) => dir.endsWith("/") && path.startsWith(dir));
     const shouldInclude = (path: string) =>
@@ -186,29 +221,53 @@ export function createProjectAgentRepoSync(dependencies: {
       const nextTargets = extractManifestOverlayTargets(updatedManifest);
       return liveDirty.filter((p) => matchesTarget(p, nextTargets));
     };
+
+    const overlayPromise = readPersonalWorkspaceOverlay(
+      database,
+      runtimeHub,
+      userID,
+      projectID,
+      shouldInclude,
+      expandPaths,
+    );
+    // Attach rejection sink so late rejections after timeout/abort never go unhandled.
+    void overlayPromise.catch(() => null);
+
+    let onAbort: (() => void) | undefined;
     try {
-      return await Promise.race([
-        readPersonalWorkspaceOverlay(
-          database,
-          runtimeHub,
-          userID,
-          projectID,
-          shouldInclude,
-          expandPaths,
-        ),
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), 1_200);
+      const result = await Promise.race([
+        overlayPromise,
+        new Promise<typeof OVERLAY_TIMEOUT>((resolve) => {
+          onAbort = () => resolve(OVERLAY_TIMEOUT);
+          abortController.signal.addEventListener("abort", onAbort, { once: true });
         }),
       ]);
+      if (result === OVERLAY_TIMEOUT) {
+        if (requireFresh) {
+          throw new CommandError(
+            "unavailable",
+            "Timed out reading uncommitted files from your active Workspace. Retry once the Workspace is responsive so local edits are not overwritten.",
+          );
+        }
+        return null;
+      }
+      if (result === null && requireFresh) {
+        throw new CommandError(
+          "unavailable",
+          "Could not read uncommitted files from your active Workspace. Retry once the Workspace is responsive so local edits are not overwritten.",
+        );
+      }
+      return result;
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+      if (onAbort) abortController.signal.removeEventListener("abort", onAbort);
     }
   }
 
   async function inspectProjectRepository(
     projectID: string,
     userID?: string,
-    options?: { fresh?: boolean; includeOverlay?: boolean },
+    options?: { fresh?: boolean; includeOverlay?: boolean; requireFreshOverlay?: boolean },
   ): Promise<RepoInspectionResult> {
     const forgeResult = await loadForgeFiles(projectID, options?.fresh ?? false);
     const extraOverlayTargets = extractManifestOverlayTargets(
@@ -217,7 +276,12 @@ export function createProjectAgentRepoSync(dependencies: {
     const overlay =
       options?.includeOverlay === false
         ? null
-        : await readBoundedOverlay(projectID, userID, extraOverlayTargets);
+        : await readBoundedOverlay(
+            projectID,
+            userID,
+            extraOverlayTargets,
+            options?.requireFreshOverlay ?? false,
+          );
 
     const dirtyPaths = overlay?.dirtyPaths ?? [];
     const mainAgentSlugs =
@@ -244,6 +308,7 @@ export function createProjectAgentRepoSync(dependencies: {
     if (loadedFiles.length === 0) {
       return {
         hasAgentsManifest: false,
+        manifestError: null,
         mastraRoots: [],
         installedMastraPackages: [],
         repoTargetFolders,
@@ -269,6 +334,89 @@ export function createProjectAgentRepoSync(dependencies: {
     };
   }
 
+  async function findListedOpenPr(
+    repository: { owner: string; name: string },
+    baseBranch: string,
+    baseBranchName: string,
+  ) {
+    const maybeList = (forge as unknown as OptionalPullRequestLister | undefined)?.listPullRequests;
+    if (typeof maybeList !== "function") return null;
+    try {
+      const listed = await maybeList(repository, { state: "open", base: baseBranch });
+      return (
+        listed.find(
+          (pr) =>
+            pr.state === "open" &&
+            pr.baseBranch === baseBranch &&
+            (pr.headBranch === baseBranchName || pr.headBranch.startsWith(`${baseBranchName}-`)),
+        ) ?? null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async function probeSequentialSuggestionBranches(
+    repository: { owner: string; name: string },
+    baseBranch: string,
+    baseBranchName: string,
+    cacheKey: string,
+  ) {
+    if (!forge) return { openPr: null, nextAvailableBranch: baseBranchName };
+    for (let suffix = 2; suffix <= MAX_SEQUENTIAL_SUGGESTION_BRANCHES; suffix += 1) {
+      const candidate = `${baseBranchName}-${suffix}`;
+      const candidatePr = await forge.getPullRequest(repository, baseBranch, candidate);
+      if (candidatePr?.state === "open") {
+        activeSuggestionBranches.set(cacheKey, candidate);
+        return { openPr: candidatePr, nextAvailableBranch: candidate };
+      }
+      if (!(await forge.getBranch(repository, candidate))) {
+        return { openPr: null, nextAvailableBranch: candidate };
+      }
+    }
+    return {
+      openPr: null,
+      nextAvailableBranch: `${baseBranchName}-${crypto.randomUUID().slice(0, 6)}`,
+    };
+  }
+
+  async function findOpenSuggestionPullRequest(
+    repository: { owner: string; name: string },
+    baseBranch: string,
+    baseBranchName: string,
+    cacheKey: string,
+  ): Promise<{
+    openPr: Awaited<ReturnType<NonNullable<typeof forge>["getPullRequest"]>>;
+    nextAvailableBranch: string;
+  }> {
+    if (!forge) return { openPr: null, nextAvailableBranch: baseBranchName };
+    const listedMatch = await findListedOpenPr(repository, baseBranch, baseBranchName);
+    if (listedMatch) {
+      activeSuggestionBranches.set(cacheKey, listedMatch.headBranch);
+      return { openPr: listedMatch, nextAvailableBranch: listedMatch.headBranch };
+    }
+    const cachedBranch = activeSuggestionBranches.get(cacheKey);
+    if (
+      cachedBranch &&
+      (cachedBranch === baseBranchName || cachedBranch.startsWith(`${baseBranchName}-`))
+    ) {
+      const cachedPr = await forge.getPullRequest(repository, baseBranch, cachedBranch);
+      if (cachedPr?.state === "open") {
+        return { openPr: cachedPr, nextAvailableBranch: cachedBranch };
+      }
+      activeSuggestionBranches.delete(cacheKey);
+    }
+    const basePr = await forge.getPullRequest(repository, baseBranch, baseBranchName);
+    if (basePr?.state === "open") {
+      activeSuggestionBranches.set(cacheKey, baseBranchName);
+      return { openPr: basePr, nextAvailableBranch: baseBranchName };
+    }
+    if (!(await forge.getBranch(repository, baseBranchName))) {
+      return { openPr: null, nextAvailableBranch: baseBranchName };
+    }
+    return probeSequentialSuggestionBranches(repository, baseBranch, baseBranchName, cacheKey);
+  }
+
   async function readSuggestionFile(
     projectID: string,
     agentSlug: string,
@@ -280,10 +428,16 @@ export function createProjectAgentRepoSync(dependencies: {
     try {
       const repository = { owner: forgeOwner, name: repoName };
       const defaultBranch = await forge.getDefaultBranchCached(repository);
-      const branchName = projectAgentSuggestionBranch(agentSlug);
-      const existingPr = await forge.getPullRequest(repository, defaultBranch.name, branchName);
-      if (existingPr?.state !== "open") return undefined;
-      return (await forge.getOptionalFile(repository, filePath, existingPr.headSha)) ?? undefined;
+      const baseBranchName = projectAgentSuggestionBranch(agentSlug);
+      const cacheKey = `${projectID}::${slugifyAgentName(agentSlug)}`;
+      const { openPr } = await findOpenSuggestionPullRequest(
+        repository,
+        defaultBranch.name,
+        baseBranchName,
+        cacheKey,
+      );
+      if (openPr?.state !== "open") return undefined;
+      return (await forge.getOptionalFile(repository, filePath, openPr.headSha)) ?? undefined;
     } catch {
       return undefined;
     }
@@ -314,16 +468,18 @@ export function createProjectAgentRepoSync(dependencies: {
     const repository = { owner: forgeOwner, name: repoName };
     const defaultBranch = await forge.getDefaultBranch(repository);
     const baseBranchName = projectAgentSuggestionBranch(input.agentSlug);
-    const existingPr = await forge.getPullRequest(repository, defaultBranch.name, baseBranchName);
-    let branchName = baseBranchName;
-    if (existingPr?.state === "open") {
-      branchName = baseBranchName;
-    } else if (await forge.getBranch(repository, baseBranchName)) {
-      branchName = `${baseBranchName}-${crypto.randomUUID().slice(0, 6)}`;
-      await forge.ensureBranch(repository, branchName, defaultBranch.headSha);
-    } else {
+    const cacheKey = `${input.projectID}::${slugifyAgentName(input.agentSlug)}`;
+    const { openPr, nextAvailableBranch } = await findOpenSuggestionPullRequest(
+      repository,
+      defaultBranch.name,
+      baseBranchName,
+      cacheKey,
+    );
+    const branchName = openPr?.state === "open" ? openPr.headBranch : nextAvailableBranch;
+    if (openPr?.state !== "open") {
       await forge.ensureBranch(repository, branchName, defaultBranch.headSha);
     }
+    activeSuggestionBranches.set(cacheKey, branchName);
     const commit = await forge.upsertFiles({
       repository,
       branch: branchName,

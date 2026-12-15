@@ -17,9 +17,12 @@ import {
 } from "./camera";
 import {
   buildWebVttCaptions,
+  CHAPTER_CARD_MS,
   createObjectURL,
-  getRetainedReviewView,
+  findPlaybackHoldAt,
   type PanelReviewCapture,
+  type PlaybackHold,
+  PROOF_HOLD_MS,
   type RecordingMediaState,
   resolveRecordingNotice,
   scenarioAt,
@@ -35,50 +38,6 @@ import {
   scenarioStatusMark,
 } from "./player-controls";
 
-type ReviewScenario = VisualReview["scenarios"][number];
-type PlaybackHold =
-  | {
-      readonly kind: "chapter";
-      readonly index: number;
-      readonly total: number;
-      readonly scenario: ReviewScenario;
-    }
-  | { readonly kind: "proof"; readonly scenarioId: string };
-
-const CHAPTER_CARD_MS = 800;
-const PROOF_HOLD_MS = 600;
-
-function findPlaybackHoldAt(
-  chapters: readonly ReviewScenario[],
-  currentMs: number,
-  durationMs: number,
-  seenChapters: ReadonlySet<string>,
-  seenProofs: ReadonlySet<string>,
-): PlaybackHold | undefined {
-  for (let i = 0; i < chapters.length; i++) {
-    const chapter = chapters[i];
-    if (
-      chapter &&
-      !seenChapters.has(chapter.id) &&
-      currentMs >= chapter.startedMs &&
-      currentMs <= chapter.startedMs + 280
-    ) {
-      return { kind: "chapter", index: i + 1, total: chapters.length, scenario: chapter };
-    }
-  }
-  for (let i = 0; i < chapters.length; i++) {
-    const chapter = chapters[i];
-    if (!chapter || seenProofs.has(chapter.id)) continue;
-    const endMs = chapter.endedMs ?? durationMs;
-    const nextChapter = chapters[i + 1];
-    if (nextChapter && nextChapter.startedMs - endMs <= 300) continue;
-    if (endMs - chapter.startedMs >= 600 && currentMs >= endMs - 160 && currentMs <= endMs + 120) {
-      return { kind: "proof", scenarioId: chapter.id };
-    }
-  }
-  return undefined;
-}
-
 function readVideoMetrics(
   video: HTMLVideoElement | undefined,
   recording: VisualReview["recording"] | undefined,
@@ -90,26 +49,6 @@ function readVideoMetrics(
         ? video.duration
         : (recording?.durationMs ?? 0) / 1000,
   };
-}
-
-function restoreRetainedPlayhead(
-  video: HTMLVideoElement | undefined,
-  viewKey: string,
-  recordingID: string | undefined,
-): boolean {
-  const retained = getRetainedReviewView(viewKey);
-  if (
-    video &&
-    retained &&
-    retained.recordingID === recordingID &&
-    Number.isFinite(video.duration)
-  ) {
-    if (Math.abs(video.currentTime - retained.time) > 0.05) {
-      video.currentTime = Math.min(retained.time, video.duration);
-    }
-    return true;
-  }
-  return false;
 }
 
 async function captureRecordingFrame(options: {
@@ -347,7 +286,6 @@ function RecordingSurfaceOverlays(props: {
 
 export function RecordingStage(props: {
   view: VisualReview;
-  viewKey: string;
   mediaURL(id: string): string;
   readOnly: boolean;
   locked: boolean;
@@ -409,6 +347,7 @@ export function RecordingStage(props: {
   let restoredRecording: string | undefined;
   let rafId = 0;
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastTimeMs = 0;
   const seenChapters = new Set<string>();
   const seenProofs = new Set<string>();
 
@@ -446,6 +385,7 @@ export function RecordingStage(props: {
       stopRaf();
       seenChapters.clear();
       seenProofs.clear();
+      lastTimeMs = 0;
       restoredRecording = undefined;
     };
   });
@@ -460,8 +400,10 @@ export function RecordingStage(props: {
   const duration = () => media().duration;
   const cues = () => props.view.cues ?? [];
   const hasCues = () => cues().length > 0;
-  const hasFocusFeatures = () => hasCues() || timedScenarios(props.view.scenarios).length > 0;
+  const timedChapters = createMemo(() => timedScenarios(props.view.scenarios));
+  const hasFocusFeatures = () => hasCues() || timedChapters().length > 0;
   const effectiveFocus = () => prefs().focusMode && hasCues();
+  const shouldRunRaf = () => effectiveFocus();
   const cameraShots = createMemo(() => planCameraShots(cues(), Math.round(duration() * 1000)));
   const camera = createMemo(() =>
     evaluateCameraAt(cameraShots(), cues(), smoothTimeMs(), {
@@ -476,11 +418,29 @@ export function RecordingStage(props: {
   const captionsBlob = createMemo(() => new Blob([captionsVtt()], { type: "text/vtt" }));
   const captionsURL = createObjectURL(captionsBlob);
 
+  const pruneSeenHolds = (targetMs: number) => {
+    if (targetMs <= 0) {
+      seenChapters.clear();
+      seenProofs.clear();
+      return;
+    }
+    const totalMs = Math.round(duration() * 1000);
+    for (const chapter of timedChapters()) {
+      if (chapter.startedMs >= targetMs) {
+        seenChapters.delete(chapter.id);
+      }
+      const endMs = chapter.endedMs ?? totalMs;
+      if (endMs >= targetMs - 160) {
+        seenProofs.delete(chapter.id);
+      }
+    }
+  };
+
   const scheduleHoldResume = (delayMs: number) => {
     holdTimer = setTimeout(() => {
       holdTimer = undefined;
       setActiveHold(undefined);
-      if (video && !props.markingVideo && document.visibilityState !== "hidden") {
+      if (video && !props.markingVideo && document.visibilityState === "visible") {
         void video.play().catch(() => setPaused(true));
       } else {
         setPaused(true);
@@ -499,7 +459,7 @@ export function RecordingStage(props: {
     ) {
       return false;
     }
-    const chapters = timedScenarios(props.view.scenarios);
+    const chapters = timedChapters();
     if (chapters.length === 0) return false;
     const hold = findPlaybackHoldAt(
       chapters,
@@ -527,12 +487,17 @@ export function RecordingStage(props: {
 
   const startRaf = () => {
     stopRaf();
+    if (!shouldRunRaf()) return;
     const step = () => {
-      if (!video || video.paused || video.ended) {
+      if (!shouldRunRaf() || !video || video.paused || video.ended) {
         rafId = 0;
         return;
       }
       const currentMs = video.currentTime * 1000;
+      if (currentMs < lastTimeMs - 500) {
+        pruneSeenHolds(currentMs);
+      }
+      lastTimeMs = currentMs;
       setSmoothTimeMs(currentMs);
       if (maybeTriggerPlaybackHold(currentMs)) {
         rafId = 0;
@@ -569,7 +534,12 @@ export function RecordingStage(props: {
   const syncPlayhead = () => {
     if (!video) return;
     const currentSec = video.currentTime ?? 0;
-    setSmoothTimeMs(currentSec * 1000);
+    const currentMs = currentSec * 1000;
+    if (currentMs < lastTimeMs - 500) {
+      pruneSeenHolds(currentMs);
+    }
+    lastTimeMs = currentMs;
+    setSmoothTimeMs(currentMs);
     setMedia((prev) => ({ ...prev, playhead: currentSec }));
     const selected = props.view.scenarios.find((item) => item.id === props.selectedScenario);
     if (video.paused && shouldPreservePausedScenario(selected, currentSec)) return;
@@ -581,19 +551,28 @@ export function RecordingStage(props: {
     const wasHolding = Boolean(activeHold());
     clearHold();
     const targetSec = Math.max(0, Math.min(duration(), seconds));
+    const targetMs = targetSec * 1000;
+    if (targetMs < lastTimeMs || targetMs <= 0) {
+      pruneSeenHolds(targetMs);
+    }
+    lastTimeMs = targetMs;
     video.currentTime = targetSec;
-    setSmoothTimeMs(targetSec * 1000);
+    setSmoothTimeMs(targetMs);
     setMedia((prev) => ({ ...prev, playhead: targetSec }));
-    // Never stall with a chapter transition card on an explicit seek or chapter-pill click.
     const landed = scenarioID
       ? props.view.scenarios.find((item) => item.id === scenarioID)
       : scenarioAt(props.view.scenarios, targetSec);
-    if (landed) seenChapters.add(landed.id);
+    // Never stall with a chapter transition card on an explicit chapter-pill click.
+    if (scenarioID && landed) seenChapters.add(landed.id);
     // Apply the seek intent directly. A state reread in this same event can
     // still see the preceding selection; later media events sync playback.
     props.onSelectedScenario(scenarioID ?? landed?.id ?? "");
     if (wasHolding) {
-      void video.play().catch(() => setPaused(true));
+      if (!props.markingVideo && document.visibilityState === "visible") {
+        void video.play().catch(() => setPaused(true));
+      } else {
+        setPaused(true);
+      }
     }
   };
 
@@ -645,11 +624,21 @@ export function RecordingStage(props: {
 
   const toggleFocusMode = () => {
     const next = { ...prefs(), focusMode: !prefs().focusMode };
-    if (!next.focusMode && activeHold()) {
-      clearHold();
-      void video?.play().catch(() => setPaused(true));
-    }
+    const hadHold = Boolean(activeHold());
     updatePrefs(next);
+    if (!next.focusMode) {
+      stopRaf();
+      if (hadHold) {
+        clearHold();
+        if (video && !props.markingVideo && document.visibilityState === "visible") {
+          void video.play().catch(() => setPaused(true));
+        } else {
+          setPaused(true);
+        }
+      }
+    } else if (video && !video.paused && !video.ended) {
+      startRaf();
+    }
   };
 
   const toggleCaptions = () => {
@@ -762,8 +751,7 @@ export function RecordingStage(props: {
                     restoredRecording = id;
                     seenChapters.clear();
                     seenProofs.clear();
-                    const restored = restoreRetainedPlayhead(video, props.viewKey, id);
-                    if (!restored && video) {
+                    if (video) {
                       const initialSec = resolveInitialPlayheadSeconds(
                         props.view.scenarios,
                         prefs().focusMode,
@@ -779,7 +767,8 @@ export function RecordingStage(props: {
                     }
                   }
                   const initialPlayhead = video?.currentTime ?? 0;
-                  setSmoothTimeMs(initialPlayhead * 1000);
+                  lastTimeMs = initialPlayhead * 1000;
+                  setSmoothTimeMs(lastTimeMs);
                   setMedia((prev) => ({
                     kind: "ready",
                     paused: prev.kind === "ready" ? prev.paused : true,
@@ -788,7 +777,14 @@ export function RecordingStage(props: {
                     ratio: ratio ?? prev.ratio,
                   }));
                 }}
-                onSeeked={syncPlayhead}
+                onSeeked={() => {
+                  const currentMs = (video?.currentTime ?? 0) * 1000;
+                  if (currentMs < lastTimeMs || currentMs <= 0) {
+                    pruneSeenHolds(currentMs);
+                  }
+                  lastTimeMs = currentMs;
+                  syncPlayhead();
+                }}
                 onError={() => {
                   clearHold();
                   stopRaf();
@@ -799,7 +795,12 @@ export function RecordingStage(props: {
                     ratio: prev.ratio,
                   }));
                 }}
-                onTimeUpdate={syncPlayhead}
+                onTimeUpdate={() => {
+                  syncPlayhead();
+                  if (!rafId && video && !video.paused && !video.ended) {
+                    maybeTriggerPlaybackHold(video.currentTime * 1000);
+                  }
+                }}
               >
                 <track
                   kind="captions"

@@ -33,6 +33,45 @@ type Grant = {
   mode: "embedded" | "top-level";
 };
 
+type StoredGrant = Grant & {
+  verifiedAt: number;
+};
+
+const SUBRESOURCE_VERIFY_TTL_MS = 10_000;
+const STATIC_SUBRESOURCE_EXT_RE =
+  /\.(?:js|mjs|cjs|ts|tsx|jsx|css|scss|less|wasm|map|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm)$/i;
+const STATIC_SUBRESOURCE_PATH_RE =
+  /(?:^|\/)(?:@vite\/|@fs\/|@id\/|@react-refresh|node_modules\/|assets\/|__kabiro\/review-bridge\.js$)/;
+const SUBRESOURCE_FETCH_DESTS = new Set([
+  "script",
+  "style",
+  "image",
+  "font",
+  "worker",
+  "sharedworker",
+  "serviceworker",
+  "manifest",
+  "audio",
+  "video",
+  "track",
+]);
+
+function isStaticSubresourceRequest(request: Request): boolean {
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return false;
+  const fetchDest = request.headers.get("sec-fetch-dest")?.toLowerCase();
+  if (fetchDest) {
+    if (SUBRESOURCE_FETCH_DESTS.has(fetchDest)) return true;
+    if (fetchDest === "document" || fetchDest === "iframe" || fetchDest === "empty") return false;
+  }
+  try {
+    const { pathname } = new URL(request.url);
+    return STATIC_SUBRESOURCE_EXT_RE.test(pathname) || STATIC_SUBRESOURCE_PATH_RE.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function readGrantCookies(request: Request, cookieName: string): string[] {
   const header = request.headers.get("cookie");
   if (!header) return [];
@@ -72,12 +111,12 @@ export function buildGrantRedeemResponse(options: {
   return new Response(null, { status: 302, headers });
 }
 
-function matchesGrantScope(
-  grant: Grant | undefined,
+function matchesGrantScope<T extends Grant>(
+  grant: T | undefined,
   attemptID: string,
   channel: "app" | "ide",
   appChannel: string,
-): grant is Grant {
+): grant is T {
   if (!grant || grant.attemptID !== attemptID || grant.channel !== channel) return false;
   return channel !== "app" || (grant.appChannel ?? "app") === appChannel;
 }
@@ -116,7 +155,7 @@ export function createRuntimeAccess(
   onRevoke: (token: string) => void,
   options?: RuntimeAccessOptions,
 ) {
-  const grants = new Map<string, Grant>();
+  const grants = new Map<string, StoredGrant>();
   const now = options?.now ?? Date.now;
   const MAX_GRANTS = 4_096;
 
@@ -221,7 +260,7 @@ export function createRuntimeAccess(
         throw new CommandError("forbidden", "Runtime access required");
       prune();
       const token = crypto.randomUUID();
-      grants.set(token, grant);
+      grants.set(token, { ...grant, verifiedAt: now() });
       return token;
     },
     async authorize(
@@ -230,13 +269,27 @@ export function createRuntimeAccess(
       channel: "app" | "ide",
       appChannel = "app",
     ) {
+      const subresource = isStaticSubresourceRequest(request);
+      const currentNow = now();
       for (const token of readGrantCookies(request, "kabiro_runtime_access")) {
         const grant = grants.get(token);
         if (!matchesGrantScope(grant, attemptID, channel, appChannel)) continue;
+        if (grant.expires <= currentNow) {
+          revoke(token);
+          continue;
+        }
+        if (
+          subresource &&
+          grant.verifiedAt > 0 &&
+          currentNow - grant.verifiedAt < SUBRESOURCE_VERIFY_TTL_MS
+        ) {
+          return token;
+        }
         if (!(await isGrantValid(grant)) || grants.get(token) !== grant) {
           revoke(token);
           continue;
         }
+        grant.verifiedAt = now();
         return token;
       }
       return undefined;
@@ -257,7 +310,7 @@ export function createRuntimeAccess(
       }
       grants.delete(token);
       const accessToken = crypto.randomUUID();
-      grants.set(accessToken, grant);
+      grants.set(accessToken, { ...grant, verifiedAt: now() });
       url.searchParams.delete("kabiro-grant");
       if (channel === "app" && cookiePath === "/")
         stripInternalAppPrefix(url, attemptID, appChannel);
@@ -282,9 +335,13 @@ export function createRuntimeAccess(
       const grant = grants.get(token);
       if (!grant || !(await isGrantValid(grant)) || grants.get(token) !== grant)
         throw new CommandError("forbidden", "Runtime access revoked");
+      grant.verifiedAt = now();
       return grant.userID;
     },
     revoke,
+    invalidateVerification() {
+      for (const grant of grants.values()) grant.verifiedAt = 0;
+    },
     revokeAttempt(attemptID: string) {
       for (const [token, grant] of [...grants]) {
         if (grant.attemptID === attemptID) revoke(token);
@@ -306,10 +363,14 @@ export function createRuntimeAccess(
       let revoked = false;
       await runBounded([...grants], 8, async ([token, grant]) => {
         if (grants.get(token) !== grant) return;
-        if (!(await isGrantValid(grant, currentPolicy)) && grants.get(token) === grant) {
-          revoke(token);
-          revoked = true;
+        if (!(await isGrantValid(grant, currentPolicy))) {
+          if (grants.get(token) === grant) {
+            revoke(token);
+            revoked = true;
+          }
+          return;
         }
+        grant.verifiedAt = now();
       });
       return revoked;
     },
@@ -319,6 +380,9 @@ export function createRuntimeAccess(
 export type PreviewProcess = { state: string; exitCode?: number };
 
 const declaredApps = z.array(z.string().regex(/^app(?:-[a-z][a-z0-9-]{0,26})?$/)).max(64);
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const MAX_CONTRACT_APP_CACHE = 500;
+type ContractApp = { channel: string; label: string; port: number };
 
 export function createProjectAppPreviews(
   database: ReturnType<typeof createDatabase>,
@@ -327,6 +391,8 @@ export function createProjectAppPreviews(
   options?: { forge?: ReturnType<typeof createForgejoClient> },
 ) {
   const access = createAccessController(database);
+  const commitContractCache = new Map<string, readonly ContractApp[]>();
+  const commitContractInFlight = new Map<string, Promise<readonly ContractApp[]>>();
 
   function source(repositoryURL: string) {
     const apiURL = process.env["KABIRO_FORGEJO_API_URL"];
@@ -347,7 +413,10 @@ export function createProjectAppPreviews(
     };
   }
 
-  async function contractApps(repositoryURL: string, revision: string) {
+  async function fetchContractApps(
+    repositoryURL: string,
+    revision: string,
+  ): Promise<readonly ContractApp[]> {
     const { repository, forge } = source(repositoryURL);
     const contract = parseSystemContract(
       await forge.getFile(repository, ".kabiro/system.json", revision),
@@ -357,6 +426,33 @@ export function createProjectAppPreviews(
       label: app.label,
       port: app.port,
     }));
+  }
+
+  function contractApps(repositoryURL: string, revision: string): Promise<readonly ContractApp[]> {
+    if (!COMMIT_SHA_RE.test(revision)) return fetchContractApps(repositoryURL, revision);
+    const key = `${repositoryURL}\0${revision.toLowerCase()}`;
+    const cached = commitContractCache.get(key);
+    if (cached) {
+      commitContractCache.delete(key);
+      commitContractCache.set(key, cached);
+      return Promise.resolve(cached);
+    }
+    const pending = commitContractInFlight.get(key);
+    if (pending) return pending;
+    const promise = fetchContractApps(repositoryURL, revision)
+      .then((apps) => {
+        if (commitContractCache.size >= MAX_CONTRACT_APP_CACHE) {
+          const oldest = commitContractCache.keys().next().value;
+          if (oldest !== undefined) commitContractCache.delete(oldest);
+        }
+        commitContractCache.set(key, apps);
+        return apps;
+      })
+      .finally(() => {
+        if (commitContractInFlight.get(key) === promise) commitContractInFlight.delete(key);
+      });
+    commitContractInFlight.set(key, promise);
+    return promise;
   }
 
   return async (projectID: string, userID: string) => {

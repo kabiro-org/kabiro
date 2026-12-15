@@ -9,8 +9,7 @@ import {
   createChangeIntegration,
   createDeliveryCoordination,
 } from "../../apps/kabiro/src/coding/delivery/integration";
-import { retryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion";
-import { retryVerificationBootstrap } from "../../apps/kabiro/src/coding/delivery/verification";
+import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/retry";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { candidateReviewFixture as sharedCandidateReviewFixture } from "../fixtures/candidate-review";
 import {
@@ -320,14 +319,11 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
             WHERE id=${verificationID}`;
 
           expect(
-            await retryVerificationBootstrap(
-              f.database,
-              f.changeID,
-              f.userID,
-              uid(),
+            await retryDeliveryStep(f.database, f.changeID, f.userID, uid(), {
+              kind: "bootstrap",
               verificationID,
-              attemptID,
-            ),
+              runtimeAttemptID: attemptID,
+            }),
           ).toBe(true);
           const [reset] = await sql<{ state: string; runtimeAttemptId: string | null }[]>`
             SELECT state, runtime_attempt_id AS "runtimeAttemptId" FROM kabiro.verification WHERE id=${verificationID}`;
@@ -360,24 +356,18 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
 
           const retryCmd = uid();
           expect(
-            await retryPromotion(
-              f.database,
-              f.changeID,
-              f.userID,
-              retryCmd,
-              promoID,
-              async () => commitSha,
-            ),
+            await retryDeliveryStep(f.database, f.changeID, f.userID, retryCmd, {
+              kind: "promotion",
+              promotionID: promoID,
+              defaultHead: async () => commitSha,
+            }),
           ).toBe(true);
           expect(
-            await retryPromotion(
-              f.database,
-              f.changeID,
-              f.userID,
-              retryCmd,
-              promoID,
-              async () => commitSha,
-            ),
+            await retryDeliveryStep(f.database, f.changeID, f.userID, retryCmd, {
+              kind: "promotion",
+              promotionID: promoID,
+              defaultHead: async () => commitSha,
+            }),
           ).toBe(false);
           const [retried] = await sql<{ id: string; ordinal: number; state: string }[]>`
             SELECT staging_promotion->>'id' AS id, (staging_promotion->>'ordinal')::int AS ordinal, staging_promotion->>'state' AS state

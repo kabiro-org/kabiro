@@ -19,6 +19,12 @@ export interface BootstrapInitialBoard {
   readonly board: PlanningProjectBoardSnapshot;
 }
 
+export interface BootstrapRouteContext {
+  readonly pathname?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly skipBoard?: boolean | undefined;
+}
+
 export const bootstrapSchema = z.object({
   session: sessionSchema.nullable(),
   forgeOrigins: z.object({ browser: z.url(), transport: z.url() }).optional(),

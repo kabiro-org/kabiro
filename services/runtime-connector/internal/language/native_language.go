@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
@@ -28,13 +29,26 @@ const (
 
 type cachedNativeBun struct {
 	mu   sync.Mutex
-	path string
+	path atomic.Pointer[string]
 }
 
 var (
 	nativeBunCacheMu sync.Mutex
 	nativeBunCache   = map[string]*cachedNativeBun{}
+	libcOrderOnce    sync.Once
+	libcOrder        []string
 )
+
+func nativeLibcOrder() []string {
+	libcOrderOnce.Do(func() {
+		if matches, err := filepath.Glob("/lib/ld-musl-*"); err == nil && len(matches) > 0 {
+			libcOrder = []string{"musl", "glibc"}
+			return
+		}
+		libcOrder = []string{"glibc", "musl"}
+	})
+	return libcOrder
+}
 
 func nativeBunEntry(bunRoot string) *cachedNativeBun {
 	nativeBunCacheMu.Lock()
@@ -49,15 +63,18 @@ func nativeBunEntry(bunRoot string) *cachedNativeBun {
 
 func resolveNativeBun(ctx context.Context, assignment protocol.Assignment, bunRoot string, environment []string) (string, error) {
 	entry := nativeBunEntry(bunRoot)
+	if cached := entry.path.Load(); cached != nil {
+		return *cached, nil
+	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if entry.path != "" {
-		return entry.path, nil
+	if cached := entry.path.Load(); cached != nil {
+		return *cached, nil
 	}
 	probeContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var diagnostics []string
-	for _, libc := range []string{"glibc", "musl"} {
+	for _, libc := range nativeLibcOrder() {
 		bun := filepath.Join(bunRoot, libc, "bun")
 		// Execute the shipped binary against the Project's own loader/libc.
 		// Merely finding a loader or running Project-selected ldd does not prove
@@ -83,7 +100,8 @@ func resolveNativeBun(ctx context.Context, assignment protocol.Assignment, bunRo
 			}
 			continue
 		}
-		entry.path = bun
+		resolved := bun
+		entry.path.Store(&resolved)
 		return bun, nil
 	}
 	if len(diagnostics) > 0 {

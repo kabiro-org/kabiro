@@ -1,7 +1,7 @@
 import { CommandError } from "../../shared/command-error";
 import { createManagedEventStream, waitAbortable } from "../../shared/event-stream";
 import type { ActivityEvent } from "./contracts";
-import { createActivityWake } from "./opencode-events";
+import { createActivityWake } from "./opencode-adapter";
 
 // The browser observes an admitted Build. Detaching never interrupts or repeats
 // it. Full replacement snapshots also reconcile gaps in OpenCode's live-only SSE.

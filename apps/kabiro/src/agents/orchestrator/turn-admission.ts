@@ -13,7 +13,7 @@ import { technicalPlanningBaseInput } from "#domain/requirement";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import type { createAccessController } from "../../platform/access/api";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { createAgentTurnStore, createUsageObservations } from "../agent/api";
@@ -25,7 +25,7 @@ import {
 } from "../conversations/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import type { createSkillController } from "../skills/api";
-import { admitWithOffload, replayAdmittedCommandIn } from "../turn-authority/api";
+import { assertSameCommandScope } from "../turn-authority/api";
 import type { ProjectStreamRuntime } from "./stream-runtime";
 import { admittedProjectContext, admittedTicketContext } from "./ticket-context";
 
@@ -374,12 +374,22 @@ async function admitProjectTurnInTransaction(
   tx: DatabaseTransaction,
 ) {
   const { turns, modelSettings, modelConnections, skills } = deps;
-  const replayed = await replayAdmittedCommandIn(tx, turns, request.commandId, request.createdBy, {
-    authorizeBeforeMatch: true,
-    matches: (prev) => prev.command.kind === request.kind && prev.authority.mode !== "build",
-    buildCommand: (prev) => ({ ...request, conversationId: prev.command.conversationId }),
-  });
-  if (replayed) return replayed;
+  const previous = await turns.getByCommand(request.commandId, tx);
+  if (previous) {
+    await projectAuthorityIn(tx, request.createdBy, request.projectId);
+    assertSameCommandScope(previous.command, {
+      kind: request.kind,
+      projectId: request.projectId,
+      createdBy: request.createdBy,
+      ticketId: request.ticketId,
+      space: request.space,
+      contextId: request.contextId ?? null,
+      ...(request.kind === "project-answer"
+        ? { questionEntryId: request.questionEntryId }
+        : { text: request.text }),
+    });
+    return { turn: previous, replayed: true };
+  }
 
   const root = await ensureConversationIn(
     tx,
@@ -453,9 +463,7 @@ export function admitProjectTurn(
   request: ProjectTurnRequest,
   transaction?: DatabaseTransaction,
 ) {
-  return admitWithOffload(
-    deps.database,
-    (tx) => admitProjectTurnInTransaction(deps, request, tx),
-    transaction,
-  );
+  return transaction
+    ? admitProjectTurnInTransaction(deps, request, transaction)
+    : deps.database.client.begin((tx) => admitProjectTurnInTransaction(deps, request, tx));
 }

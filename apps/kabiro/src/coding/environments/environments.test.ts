@@ -165,4 +165,76 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     for (const v of [false, true])
       expect(await resolveSelected(null, v)).toEqual({ variables: [] });
   });
+
+  test("createRuntimeEnvironmentByActorEndpoint overlaps OpenBao read with waitForWorkSource", async () => {
+    const projectID = crypto.randomUUID();
+    const actorUID = crypto.randomUUID();
+    const attemptID = crypto.randomUUID();
+    const commandID = crypto.randomUUID();
+    const secret = "s".repeat(40);
+    const secretKey = `projects/${projectID}/development/${commandID}`;
+    const events: string[] = [];
+    let connected = false;
+    const sourceGate = Promise.withResolvers<void>();
+    const secretStarted = Promise.withResolvers<void>();
+    const endpoint = createRuntimeEnvironmentByActorEndpoint(
+      {
+        client: {
+          begin: async () => ({
+            ok: true as const,
+            attemptID,
+            projectID,
+            generation: 1,
+            verification: false,
+            environmentPayload: { version: 1, environment: "development", secretKey },
+            assignment: {},
+          }),
+        },
+      } as never,
+      {
+        configured: true,
+        read: async () => {
+          events.push("secret-read");
+          secretStarted.resolve();
+          return {
+            commandID,
+            bundle: {
+              variables: [{ name: "API_KEY", value: "val", runtime: true, verification: false }],
+            },
+            updatedAt: new Date().toISOString(),
+          };
+        },
+        create: async () => {},
+        renew: async () => {},
+      },
+      secret,
+      {
+        sourceConnected: () => connected,
+        waitForUpdate: async () => {
+          events.push("wait-source");
+          await sourceGate.promise;
+        },
+      },
+    );
+    const req = new Request("https://kabiro.test/internal/runtime/environment", {
+      headers: {
+        authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, projectID, "work")}`,
+        "X-Kabiro-Project-ID": projectID,
+        "X-Kabiro-Runtime-Actor-UID": actorUID,
+        "X-Kabiro-Runtime-Container": "work",
+      },
+    });
+    const pending = endpoint(req);
+    await secretStarted.promise;
+    expect(events).toContain("secret-read");
+    expect(events).toContain("wait-source");
+    connected = true;
+    sourceGate.resolve();
+    const res = await pending;
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      environment: { bundle: { variables: Array<{ name: string }> } };
+    };
+    expect(body.environment.bundle.variables.map((v) => v.name)).toEqual(["API_KEY"]);
+  });
 });

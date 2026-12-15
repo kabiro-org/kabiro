@@ -3,7 +3,6 @@ package sshserver
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -44,19 +43,19 @@ func dialTestSSH(t *testing.T, ctx context.Context, workspace string) (*Manager,
 		switch msg.Type {
 		case "websocket-ready":
 			readyOnce.Do(func() { close(ready) })
-		case "websocket-message":
-			raw, err := base64.StdEncoding.DecodeString(msg.Data)
-			if err != nil {
-				return err
-			}
-			_, err = bridgeSide.Write(raw)
-			return err
 		case "stream-close", "stream-error":
 			_ = bridgeSide.Close()
 		}
 		return nil
 	}
-	mgr, err := NewManager(ctx, protocol.Assignment{WorkspaceFolder: workspace}, send)
+	sendBin := func(opcode, flags byte, id string, payload []byte) error {
+		if opcode != protocol.BinaryOpWebSocketMessage || flags != protocol.BinaryFlagWSBinary || id != streamID {
+			t.Errorf("unexpected binary frame: op=0x%02x flags=0x%02x id=%q", opcode, flags, id)
+		}
+		_, err := bridgeSide.Write(payload)
+		return err
+	}
+	mgr, err := NewManager(ctx, protocol.Assignment{WorkspaceFolder: workspace}, send, sendBin)
 	must(t, err)
 	mgr.Attach(protocol.Message{Type: "websocket-open", StreamID: streamID, Channel: "ssh"})
 	select {
@@ -68,7 +67,7 @@ func dialTestSSH(t *testing.T, ctx context.Context, workspace string) (*Manager,
 		for buf := make([]byte, 32<<10); ; {
 			n, rErr := bridgeSide.Read(buf)
 			if n > 0 {
-				_, _ = mgr.Write(protocol.Message{Type: "websocket-message", StreamID: streamID, MessageType: websocket.BinaryMessage, Data: base64.StdEncoding.EncodeToString(buf[:n])})
+				_, _ = mgr.Write(protocol.Message{Type: "websocket-message", StreamID: streamID, MessageType: websocket.BinaryMessage, RawData: append([]byte(nil), buf[:n]...)})
 			}
 			if rErr != nil {
 				mgr.Detach(streamID)
@@ -242,74 +241,6 @@ func TestSSHLivePTYWindowResizeAndMultiplexing(t *testing.T) {
 	must(t, shell.Wait())
 	if !strings.Contains(out.String(), "42 132") {
 		t.Fatalf("expected live resized PTY dimensions '42 132', got: %q", out.String())
-	}
-}
-
-func TestSSHBinaryFrameRoundTrip(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	clientSide, bridgeSide := net.Pipe()
-	streamID := "ssh-bin-1"
-	ready := make(chan struct{})
-	var readyOnce sync.Once
-	var binaryFrames int
-	var binMu sync.Mutex
-	send := func(msg protocol.Message) error {
-		switch msg.Type {
-		case "websocket-ready":
-			readyOnce.Do(func() { close(ready) })
-		case "websocket-message":
-			t.Error("unexpected JSON fallback websocket-message when binary sender is set")
-		case "stream-close", "stream-error":
-			_ = bridgeSide.Close()
-		}
-		return nil
-	}
-	mgr, err := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, send)
-	must(t, err)
-	mgr.SetBinarySender(func(opcode, flags byte, id string, payload []byte) error {
-		if opcode != protocol.BinaryOpWebSocketMessage || flags != protocol.BinaryFlagWSBinary || id != streamID {
-			t.Errorf("unexpected binary frame: op=0x%02x flags=0x%02x id=%q", opcode, flags, id)
-		}
-		binMu.Lock()
-		binaryFrames++
-		binMu.Unlock()
-		_, err := bridgeSide.Write(payload)
-		return err
-	})
-	mgr.Attach(protocol.Message{Type: "websocket-open", StreamID: streamID, Channel: "ssh"})
-	select {
-	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for SSH websocket-ready")
-	}
-	go func() {
-		for buf := make([]byte, 32<<10); ; {
-			n, rErr := bridgeSide.Read(buf)
-			if n > 0 {
-				_, _ = mgr.Write(protocol.Message{Type: "websocket-message", StreamID: streamID, MessageType: websocket.BinaryMessage, RawData: append([]byte(nil), buf[:n]...)})
-			}
-			if rErr != nil {
-				mgr.Detach(streamID)
-				return
-			}
-		}
-	}()
-	client := newInternalSSHClient(t, clientSide)
-	defer func() { _ = client.Close(); _ = bridgeSide.Close(); mgr.CloseAll() }()
-	sess, err := client.NewSession()
-	must(t, err)
-	defer sess.Close()
-	out, err := sess.CombinedOutput("printf binary-ssh-ok")
-	must(t, err)
-	if string(out) != "binary-ssh-ok" {
-		t.Fatalf("unexpected binary SSH output: %q", string(out))
-	}
-	binMu.Lock()
-	count := binaryFrames
-	binMu.Unlock()
-	if count == 0 {
-		t.Fatal("expected outbound binary SSH frames")
 	}
 }
 

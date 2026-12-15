@@ -1,51 +1,60 @@
-import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
-import { WebLinksAddon } from "@xterm/addon-web-links";
-import { Terminal } from "@xterm/xterm";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { SearchAddon } from "@xterm/addon-search";
+import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { el } from "./kabiro-dom";
-import {
-  createReconnectTimer,
-  type KabiroRuntimeReference,
-  kabiroRuntimeContext,
-  kabiroTerminalClosePath,
-  kabiroTerminalPath,
-} from "./kabiro-runtime-context";
+import * as rtCtx from "./kabiro-runtime-context";
 import { type KabiroThemeMode, kabiroTerminalThemeForMode } from "./kabiro-theme";
 
+type Ref = rtCtx.KabiroRuntimeReference;
+type ThemeOpts = { accent?: string; transparent?: boolean };
 export type StoredTerminal = { readonly id: string; readonly name: string };
 
-const storageKey = (rt: KabiroRuntimeReference) => `kabiro:terminals:${rt.attemptID}`;
+const fetchXterm = () =>
+  Promise.all([
+    import("@xterm/xterm"),
+    import("@xterm/addon-fit"),
+    import("@xterm/addon-search"),
+    import("@xterm/addon-web-links"),
+  ]);
+let xtermPromise: ReturnType<typeof fetchXterm> | undefined;
+const loadXterm = () =>
+  (xtermPromise ??= fetchXterm().catch((err) => {
+    xtermPromise = undefined;
+    throw err;
+  }));
 
-export function readStoredTerminals(rt: KabiroRuntimeReference): StoredTerminal[] {
+const keyOf = (rt: Ref) => `kabiro:terminals:${rt.attemptID}`;
+
+export function readStoredTerminals(rt: Ref): StoredTerminal[] {
   try {
-    const val = JSON.parse(localStorage.getItem(storageKey(rt)) ?? "[]") as unknown;
-    if (!Array.isArray(val)) return [];
-    return val
-      .filter(
-        (i): i is StoredTerminal =>
-          typeof i === "object" &&
-          i !== null &&
-          typeof (i as StoredTerminal).id === "string" &&
-          /^[a-zA-Z0-9_-]{1,64}$/.test((i as StoredTerminal).id) &&
-          typeof (i as StoredTerminal).name === "string",
-      )
-      .slice(0, 8);
+    const val = JSON.parse(localStorage.getItem(keyOf(rt)) ?? "[]") as unknown;
+    return Array.isArray(val)
+      ? val
+          .filter(
+            (i): i is StoredTerminal =>
+              Boolean(i && typeof i === "object") &&
+              typeof (i as StoredTerminal).id === "string" &&
+              /^[a-zA-Z0-9_-]{1,64}$/.test((i as StoredTerminal).id) &&
+              typeof (i as StoredTerminal).name === "string",
+          )
+          .slice(0, 8)
+      : [];
   } catch {
     return [];
   }
 }
 
 export function writeStoredTerminals(
-  rt: KabiroRuntimeReference,
+  rt: Ref,
   terminals: readonly StoredTerminal[],
   activeID?: string,
 ) {
   try {
-    const key = storageKey(rt);
-    localStorage.setItem(key, JSON.stringify(terminals));
-    if (activeID) localStorage.setItem(`${key}:active`, activeID);
-    else localStorage.removeItem(`${key}:active`);
+    const k = keyOf(rt);
+    localStorage.setItem(k, JSON.stringify(terminals));
+    if (activeID) localStorage.setItem(`${k}:active`, activeID);
+    else localStorage.removeItem(`${k}:active`);
   } catch {}
 }
 
@@ -55,7 +64,7 @@ export function nextStoredTerminal(existing: readonly StoredTerminal[]): StoredT
   return { id: crypto.randomUUID().replaceAll("-", ""), name: `Terminal ${i}` };
 }
 
-export const resolveTerminalThemeOptions = () => ({
+export const resolveTerminalThemeOptions = (): ThemeOpts => ({
   accent:
     getComputedStyle(document.documentElement).getPropertyValue("--kabiro-accent").trim() ||
     undefined,
@@ -64,22 +73,18 @@ export const resolveTerminalThemeOptions = () => ({
     !window.matchMedia?.("(prefers-reduced-transparency: reduce)").matches,
 });
 
-export async function closeKabiroTerminalSession(
-  rt: KabiroRuntimeReference,
-  id: string,
-): Promise<void> {
-  const path = kabiroTerminalClosePath(rt, id);
+export async function closeKabiroTerminalSession(rt: Ref, id: string) {
+  const path = rtCtx.kabiroTerminalClosePath(rt, id);
   if (!path) throw new Error("Terminal context is unavailable");
-  const res = await fetch(path, { method: "DELETE", credentials: "same-origin" });
-  if (!res.ok) throw new Error("Terminal could not be closed");
+  if (!(await fetch(path, { method: "DELETE", credentials: "same-origin" })).ok)
+    throw new Error("Terminal could not be closed");
 }
 
-function isShortcut(e: KeyboardEvent, key: string) {
-  if (e.altKey || e.key.toLowerCase() !== key) return false;
-  return (e.metaKey && !e.ctrlKey && !e.shiftKey) || (e.ctrlKey && e.shiftKey && !e.metaKey);
-}
-
-const searchBtn = (glyph: string, title: string, label: string, click: () => void) =>
+const isShortcut = (e: KeyboardEvent, key: string) =>
+  !e.altKey &&
+  e.key.toLowerCase() === key &&
+  ((e.metaKey && !e.ctrlKey && !e.shiftKey) || (e.ctrlKey && e.shiftKey && !e.metaKey));
+const sBtn = (g: string, title: string, label: string, click: () => void) =>
   el(
     "button",
     {
@@ -89,77 +94,93 @@ const searchBtn = (glyph: string, title: string, label: string, click: () => voi
       "aria-label": label,
       on: { click },
     },
-    glyph,
+    g,
   );
+const resizePayload = (columns: number, rows: number) =>
+  JSON.stringify({ type: "resize", columns: Math.max(2, columns), rows: Math.max(1, rows) });
 
 export class TerminalView {
-  readonly terminal: Terminal;
-  readonly fit = new FitAddon();
-  readonly search = new SearchAddon();
+  #term?: Terminal;
+  #fit?: FitAddon;
+  #search?: SearchAddon;
+  #socket?: WebSocket;
+  #ro?: ResizeObserver;
+  #subs: Array<{ dispose(): void }> = [];
+  #pendingFocus = false;
+  #disposed = false;
+  #closing = false;
+  readonly #queued: string[] = [];
+  readonly #reconnect = rtCtx.createReconnectTimer({
+    baseMs: 1_000,
+    maxMs: 15_000,
+    maxAttempts: 20,
+  });
   readonly #screen = el("div", "kabiro-terminal-screen");
-  readonly #searchInput = el("input", {
+  readonly #input = el("input", {
     type: "search",
     class: "kabiro-terminal-search-input",
     placeholder: "Find in terminal…",
     "aria-label": "Find in terminal",
     on: {
       input: () =>
-        this.#searchInput.value
-          ? this.search.findNext(this.#searchInput.value, { incremental: true })
-          : this.search.clearDecorations(),
+        this.#input.value
+          ? this.#search?.findNext(this.#input.value, { incremental: true })
+          : this.#search?.clearDecorations(),
       keydown: (e) => {
-        if (isShortcut(e, "f")) {
-          e.preventDefault();
-          e.stopPropagation();
-          this.#searchInput.select();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          this.closeSearch();
-        } else if (e.key === "Enter") {
-          e.preventDefault();
-          e.stopPropagation();
-          this.#find(e.shiftKey ? "prev" : "next");
-        }
+        if (!isShortcut(e, "f") && e.key !== "Escape" && e.key !== "Enter") return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") this.closeSearch();
+        else if (e.key === "Enter")
+          this.#search?.[e.shiftKey ? "findPrevious" : "findNext"](this.#input.value);
+        else this.#input.select();
       },
     },
   });
-  readonly #searchBar = el(
-    "div",
-    {
-      class: "kabiro-terminal-search",
-      hidden: true,
-      role: "search",
-      "aria-label": "Find in terminal",
-    },
-    this.#searchInput,
-    searchBtn("↑", "Previous match (Shift+Enter)", "Previous match", () => this.#find("prev")),
-    searchBtn("↓", "Next match (Enter)", "Next match", () => this.#find("next")),
-    searchBtn("×", "Close search (Esc)", "Close search", () => this.closeSearch()),
-  );
-  readonly host = el(
-    "div",
-    { class: "kabiro-terminal-host", hidden: true },
-    this.#searchBar,
-    this.#screen,
-  );
-  #socket: WebSocket | undefined;
-  #resizeObserver: ResizeObserver;
-  #inputDisposable: { dispose(): void };
-  #resizeDisposable: { dispose(): void };
-  readonly #reconnect = createReconnectTimer({ baseMs: 1_000, maxMs: 15_000, maxAttempts: 20 });
-  #disposed = false;
-  #closing = false;
+  readonly #searchBar: HTMLElement;
+  readonly host: HTMLElement;
 
   constructor(
     readonly id: string,
-    readonly runtime: KabiroRuntimeReference,
+    readonly runtime: Ref,
     styles: CSSStyleDeclaration,
-    themeMode: KabiroThemeMode,
-    themeOptions?: { accent?: string; transparent?: boolean },
+    private mode: KabiroThemeMode,
+    private opts?: ThemeOpts,
   ) {
-    this.terminal = new Terminal({
-      allowTransparency: Boolean(themeOptions?.transparent),
+    this.#searchBar = el(
+      "div",
+      {
+        class: "kabiro-terminal-search",
+        hidden: true,
+        role: "search",
+        "aria-label": "Find in terminal",
+      },
+      this.#input,
+      sBtn("↑", "Previous match (Shift+Enter)", "Previous match", () =>
+        this.#search?.findPrevious(this.#input.value),
+      ),
+      sBtn("↓", "Next match (Enter)", "Next match", () =>
+        this.#search?.findNext(this.#input.value),
+      ),
+      sBtn("×", "Close search (Esc)", "Close search", () => this.closeSearch()),
+    );
+    this.host = el(
+      "div",
+      { class: "kabiro-terminal-host", hidden: true },
+      this.#searchBar,
+      this.#screen,
+    );
+    const font =
+      styles.getPropertyValue("--theia-code-font-family").trim() ||
+      "IBM Plex Mono, ui-monospace, monospace";
+    void this.#init(font);
+  }
+
+  async #init(fontFamily: string) {
+    const [{ Terminal }, { FitAddon }, { SearchAddon }, { WebLinksAddon }] = await loadXterm();
+    if (this.#disposed) return;
+    const term = new Terminal({
+      allowTransparency: Boolean(this.opts?.transparent),
       disableStdin: true,
       convertEol: false,
       cursorBlink: true,
@@ -168,54 +189,49 @@ export class TerminalView {
       macOptionIsMeta: true,
       scrollOnUserInput: true,
       smoothScrollDuration: 120,
-      fontFamily:
-        styles.getPropertyValue("--theia-code-font-family").trim() ||
-        "IBM Plex Mono, ui-monospace, monospace",
+      fontFamily,
       fontSize: 13,
       lineHeight: 1.35,
       scrollback: 10_000,
-      theme: kabiroTerminalThemeForMode(themeMode, themeOptions),
+      theme: kabiroTerminalThemeForMode(this.mode, this.opts),
     });
-    this.terminal.loadAddon(this.fit);
-    this.terminal.loadAddon(this.search);
-    this.terminal.loadAddon(
+    const [fit, search] = [new FitAddon(), new SearchAddon()];
+    term.loadAddon(fit);
+    term.loadAddon(search);
+    term.loadAddon(
       new WebLinksAddon((_ev, uri) => {
         try {
-          const parsed = new URL(uri);
-          if (parsed.protocol === "http:" || parsed.protocol === "https:")
-            window.open(parsed.href, "_blank", "noopener,noreferrer");
+          const u = new URL(uri);
+          if (u.protocol === "http:" || u.protocol === "https:")
+            window.open(u.href, "_blank", "noopener,noreferrer");
         } catch {}
       }),
     );
-    this.terminal.attachCustomKeyEventHandler((e) => {
+    term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown" || e.altKey) return true;
-      if (isShortcut(e, "f")) {
+      if (isShortcut(e, "f") || isShortcut(e, "k")) {
         e.preventDefault();
-        this.openSearch();
-        return false;
-      }
-      if (isShortcut(e, "k")) {
-        e.preventDefault();
-        this.clear();
+        if (isShortcut(e, "f")) this.openSearch();
+        else this.clear();
         return false;
       }
       const key = e.key.toLowerCase();
       if (e.ctrlKey && e.shiftKey && !e.metaKey && key === "c") {
         e.preventDefault();
-        const sel = this.terminal.hasSelection() ? this.terminal.getSelection() : "";
+        const sel = term.hasSelection() ? term.getSelection() : "";
         if (sel) void navigator.clipboard?.writeText(sel).catch(() => {});
         return false;
       }
-      return !(
-        e.metaKey &&
-        !e.ctrlKey &&
-        !e.shiftKey &&
-        key === "c" &&
-        this.terminal.hasSelection()
-      );
+      return !(e.metaKey && !e.ctrlKey && !e.shiftKey && key === "c" && term.hasSelection());
     });
-    this.terminal.open(this.#screen);
-    this.terminal.write("Connecting to the workspace terminal...\r\n");
+    this.#term = term;
+    this.#fit = fit;
+    this.#search = search;
+    term.open(this.#screen);
+    term.write("Connecting to the workspace terminal...\r\n");
+    for (const chunk of this.#queued) term.write(chunk);
+    this.#queued.length = 0;
+
     const enc = new TextEncoder();
     const send = (payload: string | BufferSource) => {
       if (
@@ -224,143 +240,144 @@ export class TerminalView {
       )
         this.#socket.send(payload);
     };
-    this.#inputDisposable = this.terminal.onData((data) => send(enc.encode(data)));
-    this.#resizeDisposable = this.terminal.onResize(({ cols, rows }) =>
-      send(JSON.stringify({ type: "resize", columns: cols, rows })),
-    );
-    this.#resizeObserver = new ResizeObserver(() => {
+    this.#subs = [
+      term.onData((d) => send(enc.encode(d))),
+      term.onResize(({ cols, rows }) => send(resizePayload(cols, rows))),
+    ];
+    this.#ro = new ResizeObserver(() => {
       if (!this.host.hidden && this.#screen.clientWidth > 0 && this.#screen.clientHeight > 0)
-        this.fit.fit();
+        fit.fit();
     });
-    this.#resizeObserver.observe(this.#screen);
+    this.#ro.observe(this.#screen);
+    if (!this.host.hidden) queueMicrotask(() => fit.fit());
+    if (this.#pendingFocus) {
+      this.#pendingFocus = false;
+      term.focus();
+    }
     this.#connect();
   }
 
-  #find(dir: "prev" | "next") {
-    const term = this.#searchInput.value;
-    if (!term) return;
-    if (dir === "prev") this.search.findPrevious(term);
-    else this.search.findNext(term);
-  }
   openSearch() {
-    if (this.#disposed) return;
+    if (this.#disposed || !this.#term || !this.#search) return;
     this.#searchBar.hidden = false;
-    const sel = this.terminal.getSelection().trim();
-    if (sel && !sel.includes("\n")) this.#searchInput.value = sel;
-    this.#searchInput.focus();
-    this.#searchInput.select();
-    if (this.#searchInput.value) this.search.findNext(this.#searchInput.value);
+    const sel = this.#term.getSelection().trim();
+    if (sel && !sel.includes("\n")) this.#input.value = sel;
+    this.#input.focus();
+    this.#input.select();
+    if (this.#input.value) this.#search.findNext(this.#input.value);
   }
   closeSearch() {
     if (this.#disposed) return;
     this.#searchBar.hidden = true;
-    this.search.clearDecorations();
-    this.terminal.focus();
+    this.#search?.clearDecorations();
+    this.#term?.focus();
   }
-  setTheme(mode: KabiroThemeMode, opts?: { accent?: string; transparent?: boolean }) {
-    this.terminal.options.theme = kabiroTerminalThemeForMode(mode, opts);
+  setTheme(mode: KabiroThemeMode, opts?: ThemeOpts) {
+    this.mode = mode;
+    this.opts = opts;
+    if (this.#term) this.#term.options.theme = kabiroTerminalThemeForMode(mode, opts);
   }
-  clear() {
-    this.terminal.clear();
+  write(data: string) {
+    if (!this.#disposed) this.#term ? this.#term.write(data) : this.#queued.push(data);
+  }
+  clear = () => this.#term?.clear();
+  cancelClose = () => {
+    this.#closing = false;
+  };
+  beginClose() {
+    if (this.#disposed || this.#closing) return false;
+    this.#closing = true;
+    return true;
   }
   show(visible: boolean) {
     if (this.host.hidden === !visible) return;
     this.host.hidden = !visible;
     if (!visible && !this.#searchBar.hidden) {
       this.#searchBar.hidden = true;
-      this.search.clearDecorations();
+      this.#search?.clearDecorations();
     }
-    if (visible) queueMicrotask(() => this.fit.fit());
+    if (visible) queueMicrotask(() => this.#fit?.fit());
   }
   focus() {
-    this.terminal.focus();
-  }
-  beginClose() {
-    if (this.#disposed || this.#closing) return false;
-    this.#closing = true;
-    return true;
-  }
-  cancelClose() {
-    this.#closing = false;
+    if (this.#term) this.#term.focus();
+    else this.#pendingFocus = true;
   }
   dispose() {
     this.#disposed = true;
+    this.#pendingFocus = false;
+    this.#queued.length = 0;
     this.#reconnect.cancel();
-    this.#inputDisposable.dispose();
-    this.#resizeDisposable.dispose();
-    this.#resizeObserver.disconnect();
+    for (const d of this.#subs) d.dispose();
+    this.#subs = [];
+    this.#ro?.disconnect();
     if (this.#socket && this.#socket.readyState < WebSocket.CLOSING)
       this.#socket.close(1000, "Terminal detached");
-    this.#socket = undefined;
-    this.terminal.dispose();
+    this.#term?.dispose();
+    this.#socket = this.#term = this.#fit = this.#search = undefined;
     this.host.remove();
   }
   reconnect() {
-    if (this.#disposed || this.#closing || this.host.dataset.connectionState !== "disconnected")
+    if (
+      this.#disposed ||
+      this.#closing ||
+      !this.#term ||
+      this.host.dataset.connectionState !== "disconnected"
+    )
       return;
     this.#reconnect.reset();
-    this.terminal.write("\r\nReconnecting to terminal...\r\n");
+    this.#term.write("\r\nReconnecting to terminal...\r\n");
     this.#connect();
   }
+
+  #setState(state: string, busy: boolean, disableStdin: boolean) {
+    this.host.dataset.connectionState = state;
+    this.host.setAttribute("aria-busy", String(busy));
+    if (this.#term) this.#term.options.disableStdin = disableStdin;
+  }
+
   #connect() {
-    const path = kabiroTerminalPath(this.runtime, this.id);
-    if (!path || this.#disposed) return;
+    const term = this.#term;
+    const path = rtCtx.kabiroTerminalPath(this.runtime, this.id);
+    if (!path || this.#disposed || !term) return;
     this.#reconnect.cancel();
-    this.host.dataset.connectionState = "connecting";
-    this.host.setAttribute("aria-busy", "true");
-    this.terminal.options.disableStdin = true;
-    const socket = new WebSocket(
-      `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${path}`,
-    );
+    this.#setState("connecting", true, true);
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${proto}//${window.location.host}${path}`);
     socket.binaryType = "arraybuffer";
-    socket.addEventListener("open", () => {
-      if (this.#socket !== socket || this.#disposed) return;
+    const active = () => this.#socket === socket && !this.#disposed;
+    socket.onopen = () => {
+      if (!active()) return;
       this.#reconnect.reset();
-      this.terminal.reset();
-      if (!this.host.hidden) this.fit.fit();
-      socket.send(
-        JSON.stringify({
-          type: "resize",
-          columns: Math.max(2, this.terminal.cols),
-          rows: Math.max(1, this.terminal.rows),
-        }),
-      );
-    });
-    socket.addEventListener("message", (event) => {
-      if (this.#socket !== socket || this.#disposed) return;
-      if (event.data === '{"type":"terminal-ready"}') {
+      term.reset();
+      if (!this.host.hidden) this.#fit?.fit();
+      socket.send(resizePayload(term.cols, term.rows));
+    };
+    socket.onmessage = (ev) => {
+      if (!active()) return;
+      if (ev.data === '{"type":"terminal-ready"}') {
         if (this.host.dataset.connectionState === "connected") return;
-        this.host.dataset.connectionState = "connected";
-        this.host.setAttribute("aria-busy", "false");
-        this.terminal.options.disableStdin = false;
-        if (!this.host.hidden) this.fit.fit();
-      } else if (typeof event.data === "string") this.terminal.write(event.data);
-      else this.terminal.write(new Uint8Array(event.data as ArrayBuffer));
-    });
-    socket.addEventListener("close", (event) => {
-      if (this.#socket !== socket || this.#disposed) return;
-      this.host.dataset.connectionState = "disconnected";
-      this.host.setAttribute("aria-busy", "true");
-      this.terminal.options.disableStdin = true;
+        this.#setState("connected", false, false);
+        if (!this.host.hidden) this.#fit?.fit();
+      } else
+        term.write(typeof ev.data === "string" ? ev.data : new Uint8Array(ev.data as ArrayBuffer));
+    };
+    socket.onclose = (ev) => {
+      if (!active()) return;
+      this.#setState("disconnected", true, true);
       if (this.#closing) return;
-      if ([1000, 1008, 1012].includes(event.code)) {
-        this.terminal.write(
-          "\r\nThis workspace session disconnected. Select Terminal to reconnect.\r\n",
-        );
-        kabiroRuntimeContext.refresh(this.runtime);
-        return;
+      if ([1000, 1008, 1012].includes(ev.code)) {
+        term.write("\r\nThis workspace session disconnected. Select Terminal to reconnect.\r\n");
+        return void rtCtx.kabiroRuntimeContext.refresh(this.runtime);
       }
-      if (this.#disposed || event.code === 1000) return;
       const delayMs = this.#reconnect.schedule(() => this.#connect());
       if (delayMs === null) {
         this.host.setAttribute("aria-busy", "false");
-        this.terminal.write(
+        return term.write(
           "\r\nDisconnected from workspace terminal after repeated reconnect attempts. Select Terminal to reconnect.\r\n",
         );
-        return;
       }
-      this.terminal.write(`\r\nReconnecting to terminal in ${Math.round(delayMs / 1_000)}s...\r\n`);
-    });
+      term.write(`\r\nReconnecting to terminal in ${Math.round(delayMs / 1_000)}s...\r\n`);
+    };
     this.#socket = socket;
   }
 }

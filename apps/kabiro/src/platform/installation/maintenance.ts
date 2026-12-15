@@ -82,13 +82,76 @@ export async function quarantineExpiredProjectTurn(
   return rows.length === 1;
 }
 
-export async function installationInMaintenance(database: Database) {
+type MaintenanceCache = {
+  isListening: () => boolean;
+  epoch: number;
+  cachedEpoch: number;
+  value: boolean;
+  inFlight?: { epoch: number; promise: Promise<boolean> } | undefined;
+};
+
+const maintenanceCaches = new WeakMap<Database, MaintenanceCache>();
+
+function invalidateMaintenanceCache(database: Database): void {
+  const entry = maintenanceCaches.get(database);
+  if (entry) entry.epoch++;
+}
+
+export function wireMaintenanceInvalidation(
+  database: Database,
+  hub: {
+    isListening(): boolean;
+    onSettingChange(key: string, listener: () => void): () => void;
+    onListenReconnect(listener: () => void): () => void;
+  },
+): () => void {
+  const entry: MaintenanceCache = {
+    isListening: () => hub.isListening(),
+    epoch: 0,
+    cachedEpoch: -1,
+    value: false,
+  };
+  maintenanceCaches.set(database, entry);
+  const bump = () => {
+    entry.epoch++;
+  };
+  const offSetting = hub.onSettingChange(INSTALLATION_MAINTENANCE_KEY, bump);
+  const offReconnect = hub.onListenReconnect(bump);
+  return () => {
+    offSetting();
+    offReconnect();
+    if (maintenanceCaches.get(database) === entry) maintenanceCaches.delete(database);
+  };
+}
+
+async function readMaintenanceState(database: Database): Promise<boolean> {
   const [state] = await database.db
     .select({ state: installationSetting.state })
     .from(installationSetting)
     .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
   if (!state) throw new Error("Installation maintenance state is unavailable");
   return state.state === "enabled";
+}
+
+export async function installationInMaintenance(database: Database) {
+  const entry = maintenanceCaches.get(database);
+  if (!entry || !entry.isListening()) return readMaintenanceState(database);
+  if (entry.cachedEpoch === entry.epoch) return entry.value;
+  const targetEpoch = entry.epoch;
+  if (entry.inFlight && entry.inFlight.epoch === targetEpoch) return entry.inFlight.promise;
+  const promise = readMaintenanceState(database)
+    .then((value) => {
+      if (entry.isListening() && entry.epoch === targetEpoch) {
+        entry.value = value;
+        entry.cachedEpoch = targetEpoch;
+      }
+      return value;
+    })
+    .finally(() => {
+      if (entry.inFlight?.promise === promise) entry.inFlight = undefined;
+    });
+  entry.inFlight = { epoch: targetEpoch, promise };
+  return promise;
 }
 
 export async function beginInstallationMaintenance(
@@ -211,6 +274,7 @@ export async function beginInstallationMaintenance(
         );
       await notifyInvalidation(drizzleTransaction(sql), { kind: "setting", key: "maintenance" });
     });
+    invalidateMaintenanceCache(database);
   } finally {
     for (const release of singleflightReleases.values()) release();
   }
@@ -225,6 +289,7 @@ export async function finishInstallationMaintenance(database: Database) {
       updatedAt: expression`now()`,
     })
     .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
+  invalidateMaintenanceCache(database);
   if (typeof database.db.execute === "function") {
     await notifyInvalidation(database.db, { kind: "setting", key: "maintenance" });
   }

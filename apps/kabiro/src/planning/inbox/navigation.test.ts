@@ -7,7 +7,7 @@ import {
   inboxSectionItems,
   nextInboxQueueItem,
 } from "./contracts";
-import { createInboxService, invalidateInboxCache } from "./service";
+import { createInboxService } from "./service";
 
 const item = (id: string, values: Partial<InboxItem> = {}): InboxItem => ({
   id,
@@ -158,7 +158,6 @@ test("createInboxService deduplicates concurrent list calls per user", async () 
     { items: [], count: 0 },
   ]);
 
-  invalidateInboxCache(client, USER_A);
   await svc.list(USER_A);
   expect(scopeQueries).toBe(3);
 });

@@ -60,12 +60,8 @@ export type StagingPromotionRecord = {
   commitSha: string;
   previousRuntimeAttemptId: string | null;
   replacementRuntimeAttemptId: string | null;
-  supersedesId: string | null;
-  retryCommandId: string | null;
   state: "pending" | "starting" | "succeeded" | "failed";
   lastError: string | null;
-  activeKey: string | null;
-  idempotencyKey: string | null;
   createdBy: string | null;
   requestedAt: string;
   updatedAt: string;

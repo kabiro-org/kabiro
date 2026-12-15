@@ -15,7 +15,11 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-var must = testutil.Must
+var (
+	must   = testutil.Must
+	check  = testutil.Check
+	checkf = testutil.Checkf
+)
 
 func ownedContainerFiles(t *testing.T) (*ContainerManager, string) {
 	t.Helper()
@@ -31,28 +35,9 @@ func writeRootFile(t *testing.T, root, name string, data []byte) {
 	must(t, os.WriteFile(filepath.Join(root, name), data, 0600))
 }
 
-func fileSHA(content []byte) string {
-	h := sha256.Sum256(content)
+func fileSHA(b []byte) string {
+	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
-}
-
-func readAllText(t *testing.T, mgr *ContainerManager, path, version string, limit, totalBytes int64) string {
-	t.Helper()
-	var off int64
-	var actual strings.Builder
-	for {
-		page, err := mgr.Read(ContainerRequest{Path: path, Offset: off, Limit: limit, Version: version})
-		must(t, err)
-		if !utf8.Valid(page.Content) || int64(len(page.Content)) > limit || page.Offset != off ||
-			page.NextOffset != off+int64(len(page.Content)) || page.Version != version || page.Bytes != totalBytes {
-			t.Fatalf("incorrect bounded text page: %#v", page)
-		}
-		actual.Write(page.Content)
-		if page.Complete {
-			return actual.String()
-		}
-		off = page.NextOffset
-	}
 }
 
 func uploadChunks(t *testing.T, mgr *ContainerManager, id string, data []byte, startOff, step int) {
@@ -63,156 +48,134 @@ func uploadChunks(t *testing.T, mgr *ContainerManager, id string, data []byte, s
 	}
 }
 
-func TestContainerFilesHaveVersionedReadsAndConfinedPaths(t *testing.T) {
+func TestContainerFilesConfinementUTF8AndDownloads(t *testing.T) {
 	mgr, root := ownedContainerFiles(t)
 	writeRootFile(t, root, "file", []byte("owned-content"))
-	if view, err := mgr.Read(ContainerRequest{Path: "/file", Offset: 2, Limit: 5}); err != nil || string(view.Content) != "ned-c" || view.Version != fileSHA([]byte("owned-content")) || view.NextOffset != 7 {
-		t.Fatal("incorrect scoped file read", err)
-	}
+	v, err := mgr.Read(ContainerRequest{Path: "/file", Offset: 2, Limit: 5})
+	check(t, err == nil && string(v.Content) == "ned-c" && v.Version == fileSHA([]byte("owned-content")) && v.NextOffset == 7, err)
 	must(t, os.Symlink("../outside", filepath.Join(root, "escape")))
 	for _, req := range []ContainerRequest{
 		{Path: "relative"}, {Path: "/../file"}, {Path: "/proc/self/environ"},
-		{Path: "/sys/kernel"}, {Path: "/dev/null"}, {Path: "/escape"},
-		{Path: "/file", Version: strings.Repeat("a", 64)},
+		{Path: "/sys/kernel"}, {Path: "/dev/null"}, {Path: "/escape"}, {Path: "/file", Version: strings.Repeat("a", 64)},
 	} {
-		if _, err := mgr.Read(req); err == nil {
-			t.Fatal("unsafe or stale read accepted", req)
-		}
+		_, err := mgr.Read(req)
+		check(t, err != nil, req)
 	}
-}
 
-func TestContainerTextPagesReconstructUTF8AndRejectInvalidInput(t *testing.T) {
-	mgr, root := ownedContainerFiles(t)
+	// UTF-8 reconstruction without splitting runes, deferral, version conflict, boundary/encoding errors, large/EOF/empty pages.
 	for _, text := range []string{"A€B", "\ufeffA¢€😀B\ufeff", "\ufffd\x00é界🦊"} {
 		writeRootFile(t, root, "text", []byte(text))
 		ver := fileSHA([]byte(text))
 		for _, limit := range []int64{4, 5, 6, 7} {
-			if got := readAllText(t, mgr, "/text", ver, limit, int64(len(text))); got != text {
-				t.Fatalf("reconstructed %q instead of %q", got, text)
+			var off int64
+			var out strings.Builder
+			for {
+				p, e := mgr.Read(ContainerRequest{Path: "/text", Offset: off, Limit: limit, Version: ver})
+				must(t, e)
+				check(t, utf8.Valid(p.Content) && int64(len(p.Content)) <= limit && p.Offset == off && p.NextOffset == off+int64(len(p.Content)) && p.Version == ver && p.Bytes == int64(len(text)), p)
+				out.Write(p.Content)
+				if p.Complete {
+					break
+				}
+				off = p.NextOffset
 			}
+			check(t, out.String() == text, text)
 		}
 	}
-
 	writeRootFile(t, root, "text", []byte("A€B"))
-	first, err := mgr.Read(ContainerRequest{Path: "/text", Limit: 2})
-	if err != nil || string(first.Content) != "A" || first.NextOffset != 1 {
-		t.Fatalf("split a trailing character: %#v, %v", first, err)
-	}
-	second, err := mgr.Read(ContainerRequest{Path: "/text", Offset: first.NextOffset, Limit: 3, Version: first.Version})
-	if err != nil || string(second.Content) != "€" || second.NextOffset != 4 {
-		t.Fatalf("did not resume at deferred character: %#v, %v", second, err)
-	}
+	p1, e1 := mgr.Read(ContainerRequest{Path: "/text", Limit: 2})
+	p2, e2 := mgr.Read(ContainerRequest{Path: "/text", Offset: p1.NextOffset, Limit: 3, Version: p1.Version})
 	writeRootFile(t, root, "text", []byte("A€C"))
-	if _, err := mgr.Read(ContainerRequest{Path: "/text", Offset: second.NextOffset, Limit: 1, Version: first.Version}); err == nil || !strings.Contains(err.Error(), "version changed") {
-		t.Fatal("changed file accepted between text pages", err)
-	}
+	_, e3 := mgr.Read(ContainerRequest{Path: "/text", Offset: p2.NextOffset, Limit: 1, Version: p1.Version})
+	check(t, e1 == nil && string(p1.Content) == "A" && p1.NextOffset == 1 && e2 == nil && string(p2.Content) == "€" && p2.NextOffset == 4 && e3 != nil && strings.Contains(e3.Error(), "version changed"), "defer/conflict")
 
 	writeRootFile(t, root, "text", []byte("A¢€😀B"))
 	for _, tc := range []struct {
-		req  ContainerRequest
-		want string
-	}{
-		{ContainerRequest{Path: "/text", Offset: 2, Limit: 4}, "character boundary"},
-		{ContainerRequest{Path: "/text", Offset: 4, Limit: 4}, "character boundary"},
-		{ContainerRequest{Path: "/text", Offset: 7, Limit: 4}, "character boundary"},
-		{ContainerRequest{Path: "/text", Offset: 1, Limit: 1}, "increase limit"},
-		{ContainerRequest{Path: "/text", Offset: 3, Limit: 2}, "increase limit"},
-		{ContainerRequest{Path: "/text", Offset: 6, Limit: 3}, "increase limit"},
-	} {
-		if _, err := mgr.Read(tc.req); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Fatalf("expected %q for %+v, got %v", tc.want, tc.req, err)
-		}
+		off, lim int64
+		want     string
+	}{{2, 4, "character boundary"}, {4, 4, "character boundary"}, {7, 4, "character boundary"}, {1, 1, "increase limit"}, {3, 2, "increase limit"}, {6, 3, "increase limit"}} {
+		_, e := mgr.Read(ContainerRequest{Path: "/text", Offset: tc.off, Limit: tc.lim})
+		check(t, e != nil && strings.Contains(e.Error(), tc.want), tc)
 	}
-	for _, bad := range [][]byte{
-		{0x80}, {0xc0, 0xaf}, {0xed, 0xa0, 0x80}, {0xff}, {'A', 0xe2, 0x82}, {'A', 0xe2, 0x82, 'B'},
-	} {
+	for _, bad := range [][]byte{{0x80}, {0xc0, 0xaf}, {0xed, 0xa0, 0x80}, {0xff}, {'A', 0xe2, 0x82}, {'A', 0xe2, 0x82, 'B'}} {
 		writeRootFile(t, root, "text", bad)
-		if _, err := mgr.Read(ContainerRequest{Path: "/text", Limit: 2}); err == nil || !strings.Contains(err.Error(), "invalid encoding") {
-			t.Fatal("invalid UTF-8 was accepted", bad, err)
-		}
+		_, e := mgr.Read(ContainerRequest{Path: "/text", Limit: 2})
+		check(t, e != nil && strings.Contains(e.Error(), "invalid encoding"), bad)
 	}
-
 	large := []byte("A" + strings.Repeat("😀", maxContainerChunk/4+1))
 	writeRootFile(t, root, "text", large)
-	if page, err := mgr.Read(ContainerRequest{Path: "/text", Limit: maxContainerChunk}); err != nil || !utf8.Valid(page.Content) || page.NextOffset != maxContainerChunk-3 || page.Complete {
-		t.Fatalf("large text page exceeded window: %#v, %v", page, err)
-	}
-	for _, req := range []ContainerRequest{{Path: "/text", Offset: -1, Limit: 4}, {Path: "/text", Offset: int64(len(large)) + 1, Limit: 4}, {Path: "/text", Limit: maxContainerChunk + 1}} {
-		if _, err := mgr.Read(req); err == nil {
-			t.Fatal("out-of-range byte window accepted", req)
-		}
-	}
-	if eof, err := mgr.Read(ContainerRequest{Path: "/text", Offset: int64(len(large)), Limit: 1}); err != nil || len(eof.Content) != 0 || !eof.Complete || eof.NextOffset != int64(len(large)) {
-		t.Fatalf("incorrect EOF page: %#v, %v", eof, err)
-	}
+	lp, lErr := mgr.Read(ContainerRequest{Path: "/text", Limit: maxContainerChunk})
+	eof, eofErr := mgr.Read(ContainerRequest{Path: "/text", Offset: int64(len(large)), Limit: 1})
 	writeRootFile(t, root, "empty", nil)
-	if empty, err := mgr.Read(ContainerRequest{Path: "/empty", Limit: 1}); err != nil || len(empty.Content) != 0 || !empty.Complete || empty.Version != fileSHA(nil) {
-		t.Fatalf("incorrect empty text page: %#v, %v", empty, err)
+	emp, empErr := mgr.Read(ContainerRequest{Path: "/empty", Limit: 1})
+	check(t, lErr == nil && utf8.Valid(lp.Content) && lp.NextOffset == maxContainerChunk-3 && !lp.Complete && eofErr == nil && len(eof.Content) == 0 && eof.Complete && empErr == nil && len(emp.Content) == 0 && emp.Complete && emp.Version == fileSHA(nil), "large/eof/empty")
+	for _, req := range []ContainerRequest{{Path: "/text", Offset: -1, Limit: 4}, {Path: "/text", Offset: int64(len(large)) + 1, Limit: 4}, {Path: "/text", Limit: maxContainerChunk + 1}} {
+		_, e := mgr.Read(req)
+		check(t, e != nil, req)
 	}
-}
 
-func TestContainerBinaryDownloadAndChangeDetection(t *testing.T) {
-	mgr, root := ownedContainerFiles(t)
-	content := append([]byte("A€😀B"), 0xff, 0x00, 0xe2, 0x82)
-	writeRootFile(t, root, "binary", content)
-	id := "30000000-0000-4000-8000-000000000006"
-	if prep, err := mgr.BeginDownload(ContainerRequest{ID: id, Path: "/binary"}); err != nil || prep.Version != fileSHA(content) {
-		t.Fatal("binary transfer did not retain its version", err)
-	}
-	for _, limit := range []int64{1, 2, 3, 4} {
+	// Binary download + change detection + listing pagination + rename no-clobber + exclusive publish.
+	bin := append([]byte("A€😀B"), 0xff, 0x00, 0xe2, 0x82)
+	writeRootFile(t, root, "binary", bin)
+	dlID := "30000000-0000-4000-8000-000000000006"
+	prep, err := mgr.BeginDownload(ContainerRequest{ID: dlID, Path: "/binary"})
+	check(t, err == nil && prep.Version == fileSHA(bin), err)
+	for _, lim := range []int64{1, 2, 3, 4} {
 		var actual []byte
 		for off := int64(0); ; {
-			page, err := mgr.Download(ContainerRequest{ID: id, Offset: off, Limit: limit})
-			if err != nil || page.Offset != off || page.NextOffset != min(int64(len(content)), off+limit) {
-				t.Fatal("binary chunk changed its byte window", err)
-			}
-			actual = append(actual, page.Content...)
-			if page.Complete {
+			p, e := mgr.Download(ContainerRequest{ID: dlID, Offset: off, Limit: lim})
+			check(t, e == nil && p.Offset == off && p.NextOffset == min(int64(len(bin)), off+lim), e)
+			actual = append(actual, p.Content...)
+			if p.Complete {
 				break
 			}
-			off = page.NextOffset
+			off = p.NextOffset
 		}
-		if string(actual) != string(content) {
-			t.Fatal("binary download changed bytes")
-		}
+		check(t, string(actual) == string(bin), lim)
 	}
 	writeRootFile(t, root, "binary", []byte("changed"))
-	if _, err := mgr.Download(ContainerRequest{ID: id}); err == nil {
-		t.Fatal("changed download was presented as immutable")
+	_, err = mgr.Download(ContainerRequest{ID: dlID})
+	check(t, err != nil, "changed download")
+
+	mgr2, root2 := ownedContainerFiles(t)
+	for _, n := range []string{"a", "b", "c"} {
+		writeRootFile(t, root2, n, []byte(n))
 	}
+	f1, e1 := mgr2.List(ContainerRequest{Path: "/", Limit: 2})
+	f2, e2 := mgr2.List(ContainerRequest{Path: "/", Offset: *f1.NextOffset, Limit: 2})
+	_, rClob := mgr2.Mutate("file-rename", ContainerRequest{Path: "/a", Destination: "/b"})
+	_, rOK := mgr2.Mutate("file-rename", ContainerRequest{Path: "/a", Destination: "/moved"})
+	idNew := "30000000-0000-4000-8000-000000000005"
+	_, err = mgr2.BeginUpload(ContainerRequest{ID: idNew, Path: "/new", Bytes: 0, SHA256: fileSHA(nil)})
+	must(t, err)
+	writeRootFile(t, root2, "new", []byte("concurrent"))
+	_, exErr := mgr2.CommitUpload(ContainerRequest{ID: idNew})
+	actualNew, _ := os.ReadFile(filepath.Join(root2, "new"))
+	check(t, e1 == nil && len(f1.Entries) == 2 && *f1.NextOffset == 2 && e2 == nil && len(f2.Entries) == 1 && f2.Entries[0].Path == "/c" && f2.NextOffset == nil && rClob != nil && rOK == nil && exErr != nil && string(actualNew) == "concurrent", "list/rename/exclusive")
 }
 
-func TestContainerUploadLifecycleGuardsAndCleanup(t *testing.T) {
+func TestContainerUploadLifecycleGuardsOneMiBAndConcurrency(t *testing.T) {
 	mgr, root := ownedContainerFiles(t)
 	content := []byte(strings.Repeat("verified-transfer", 40000))
 	id := "30000000-0000-4000-8000-000000000001"
 	in := ContainerRequest{ID: id, Path: "/artifact.bin", Bytes: int64(len(content)), SHA256: fileSHA(content)}
 	_, err := mgr.BeginUpload(in)
 	must(t, err)
-	if _, err := os.Stat(filepath.Join(root, "artifact.bin")); !os.IsNotExist(err) {
-		t.Fatal("partial upload became visible")
-	}
-	first := content[:maxContainerChunk]
+	_, stErr := os.Stat(filepath.Join(root, "artifact.bin"))
+	check(t, os.IsNotExist(stErr), "partial visible")
 	for range 2 {
-		_, err = mgr.Upload(ContainerRequest{ID: id, Content: first})
+		_, err = mgr.Upload(ContainerRequest{ID: id, Content: content[:maxContainerChunk]})
 		must(t, err)
 	}
-	if _, err := mgr.Upload(ContainerRequest{ID: id, Content: []byte("changed")}); err == nil {
-		t.Fatal("changed retry bytes were accepted")
-	}
-	if _, err := mgr.CommitUpload(ContainerRequest{ID: id}); err == nil {
-		t.Fatal("incomplete upload was committed")
-	}
+	_, chgErr := mgr.Upload(ContainerRequest{ID: id, Content: []byte("changed")})
+	_, incErr := mgr.CommitUpload(ContainerRequest{ID: id})
 	uploadChunks(t, mgr, id, content, maxContainerChunk, maxContainerChunk)
-	if completed, err := mgr.CommitUpload(ContainerRequest{ID: id}); err != nil || !completed.Complete || completed.Version != in.SHA256 {
-		t.Fatal("complete upload did not verify", err)
-	}
-	_, err = mgr.CommitUpload(ContainerRequest{ID: id})
-	must(t, err)
-	if actual, err := os.ReadFile(filepath.Join(root, "artifact.bin")); err != nil || string(actual) != string(content) {
-		t.Fatal("published upload has different bytes", err)
-	}
+	done, cErr := mgr.CommitUpload(ContainerRequest{ID: id})
+	_, c2Err := mgr.CommitUpload(ContainerRequest{ID: id})
+	actual, _ := os.ReadFile(filepath.Join(root, "artifact.bin"))
+	check(t, chgErr != nil && incErr != nil && cErr == nil && c2Err == nil && done.Complete && done.Version == in.SHA256 && string(actual) == string(content), "upload lifecycle")
 
+	// Target conflict + foreign temp preservation + checksum mismatch + expiry sweep.
 	writeRootFile(t, root, "target", []byte("before"))
 	id2 := "30000000-0000-4000-8000-000000000002"
 	_, err = mgr.BeginUpload(ContainerRequest{ID: id2, Path: "/target", Version: fileSHA([]byte("before")), Bytes: 5, SHA256: fileSHA([]byte("after"))})
@@ -220,120 +183,99 @@ func TestContainerUploadLifecycleGuardsAndCleanup(t *testing.T) {
 	_, err = mgr.Upload(ContainerRequest{ID: id2, Content: []byte("after")})
 	must(t, err)
 	writeRootFile(t, root, "target", []byte("another-writer"))
-	if _, err := mgr.CommitUpload(ContainerRequest{ID: id2}); err == nil {
-		t.Fatal("concurrent destination was overwritten")
-	}
+	_, ovErr := mgr.CommitUpload(ContainerRequest{ID: id2})
 	tmp := filepath.Join(root, ".kabiro-upload-"+id2)
 	must(t, os.Rename(tmp, tmp+"-retained"))
 	must(t, os.WriteFile(tmp, []byte("foreign"), 0600))
 	must(t, mgr.Release(ContainerRequest{ID: id2}))
-	if actual, err := os.ReadFile(tmp); err != nil || string(actual) != "foreign" {
-		t.Fatal("cleanup removed a different temporary", err)
-	}
+	tmpData, _ := os.ReadFile(tmp)
+	check(t, ovErr != nil && string(tmpData) == "foreign", "conflict/foreign temp")
 
 	id4 := "30000000-0000-4000-8000-000000000004"
 	_, err = mgr.BeginUpload(ContainerRequest{ID: id4, Path: "/badsum", Bytes: 5, SHA256: fileSHA([]byte("right"))})
 	must(t, err)
 	_, err = mgr.Upload(ContainerRequest{ID: id4, Content: []byte("wrong")})
 	must(t, err)
-	if _, err := mgr.CommitUpload(ContainerRequest{ID: id4}); err == nil {
-		t.Fatal("incorrect checksum was published")
-	}
-	if _, err := os.Stat(filepath.Join(root, "badsum")); !os.IsNotExist(err) {
-		t.Fatal("failed upload was visible")
-	}
+	_, badErr := mgr.CommitUpload(ContainerRequest{ID: id4})
+	_, s1 := os.Stat(filepath.Join(root, "badsum"))
 	mgr.transfers[id4].expires = time.Now().Add(-time.Second)
 	mgr.Sweep()
-	if _, err := mgr.Status(ContainerRequest{ID: id4}); err == nil {
-		t.Fatal("expired native handle stayed available")
-	}
-	if _, err := os.Stat(filepath.Join(root, ".kabiro-upload-"+id4)); !os.IsNotExist(err) {
-		t.Fatal("expired upload left its owned temporary")
-	}
-}
+	_, st4Err := mgr.Status(ContainerRequest{ID: id4})
+	_, s2 := os.Stat(filepath.Join(root, ".kabiro-upload-"+id4))
+	check(t, badErr != nil && os.IsNotExist(s1) && st4Err != nil && os.IsNotExist(s2), "badsum/sweep")
 
-func TestContainerListingRenameAndExclusivePublish(t *testing.T) {
-	mgr, root := ownedContainerFiles(t)
-	for _, name := range []string{"a", "b", "c"} {
-		writeRootFile(t, root, name, []byte(name))
-	}
-	first, err := mgr.List(ContainerRequest{Path: "/", Limit: 2})
-	if err != nil || len(first.Entries) != 2 || first.NextOffset == nil || *first.NextOffset != 2 {
-		t.Fatal("listing did not report continuation", err)
-	}
-	if last, err := mgr.List(ContainerRequest{Path: "/", Offset: *first.NextOffset, Limit: 2}); err != nil || len(last.Entries) != 1 || last.Entries[0].Path != "/c" || last.NextOffset != nil {
-		t.Fatal("listing did not finish at final page", err)
-	}
-	if _, err := mgr.Mutate("file-rename", ContainerRequest{Path: "/a", Destination: "/b"}); err == nil {
-		t.Fatal("rename replaced an existing destination")
-	}
-	_, err = mgr.Mutate("file-rename", ContainerRequest{Path: "/a", Destination: "/moved"})
-	must(t, err)
-	id := "30000000-0000-4000-8000-000000000005"
-	_, err = mgr.BeginUpload(ContainerRequest{ID: id, Path: "/new", Bytes: 0, SHA256: fileSHA(nil)})
-	must(t, err)
-	writeRootFile(t, root, "new", []byte("concurrent"))
-	if _, err := mgr.CommitUpload(ContainerRequest{ID: id}); err == nil {
-		t.Fatal("new upload replaced a concurrent file")
-	}
-	if actual, err := os.ReadFile(filepath.Join(root, "new")); err != nil || string(actual) != "concurrent" {
-		t.Fatal("concurrent file was lost", err)
-	}
-}
-
-func TestContainerUploadIncrementalHashAndFallback(t *testing.T) {
-	mgr, root := ownedContainerFiles(t)
-	content := []byte(strings.Repeat("chunked-upload-", 40000))
+	// Incremental hash, fallback hash & external temp tamper detection.
 	for _, tc := range []struct {
-		name, id         string
-		invalidateHasher bool
-		tamperTempFile   bool
+		name, id           string
+		invalidate, tamper bool
 	}{
-		{name: "incremental", id: "30000000-0000-4000-8000-000000000010"},
-		{name: "fallback", id: "30000000-0000-4000-8000-000000000011", invalidateHasher: true},
-		{name: "external-temp-tamper-rehashes", id: "30000000-0000-4000-8000-000000000012", tamperTempFile: true},
+		{"incremental", "30000000-0000-4000-8000-000000000010", false, false},
+		{"fallback", "30000000-0000-4000-8000-000000000011", true, false},
+		{"tamper", "30000000-0000-4000-8000-000000000012", false, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := mgr.BeginUpload(ContainerRequest{ID: tc.id, Path: "/" + tc.name + ".bin", Bytes: int64(len(content)), SHA256: fileSHA(content)})
-			must(t, err)
-			uploadChunks(t, mgr, tc.id, content, 0, maxContainerChunk)
-			_, err = mgr.Upload(ContainerRequest{ID: tc.id, Offset: 0, Content: content[:maxContainerChunk]})
-			must(t, err)
-			if tc.invalidateHasher {
-				mgr.mutex.Lock()
-				tr := mgr.transfers[tc.id]
-				mgr.mutex.Unlock()
-				tr.mu.Lock()
-				tr.hashValid = false
-				tr.mu.Unlock()
-			}
-			if tc.tamperTempFile {
-				time.Sleep(15 * time.Millisecond)
-				f, openErr := os.OpenFile(filepath.Join(root, ".kabiro-upload-"+tc.id), os.O_WRONLY, 0600)
-				must(t, openErr)
-				_, writeErr := f.WriteAt([]byte("TAMPERED"), 0)
-				must(t, writeErr)
-				must(t, f.Close())
-				if _, err := mgr.CommitUpload(ContainerRequest{ID: tc.id}); err == nil || !strings.Contains(err.Error(), "checksum") {
-					t.Fatalf("externally tampered temp file was committed: %v", err)
-				}
-				must(t, mgr.Release(ContainerRequest{ID: tc.id}))
-				return
-			}
-			completed, err := mgr.CommitUpload(ContainerRequest{ID: tc.id})
-			if err != nil || !completed.Complete || completed.Version != fileSHA(content) {
-				t.Fatalf("commit failed: %#v %v", completed, err)
-			}
-			if actual, err := os.ReadFile(filepath.Join(root, tc.name+".bin")); err != nil || string(actual) != string(content) {
-				t.Fatalf("published bytes mismatch: %v", err)
-			}
-			must(t, mgr.Release(ContainerRequest{ID: tc.id}))
-		})
+		_, err := mgr.BeginUpload(ContainerRequest{ID: tc.id, Path: "/" + tc.name + ".bin", Bytes: int64(len(content)), SHA256: fileSHA(content)})
+		must(t, err)
+		uploadChunks(t, mgr, tc.id, content, 0, maxContainerChunk)
+		_, err = mgr.Upload(ContainerRequest{ID: tc.id, Offset: 0, Content: content[:maxContainerChunk]})
+		must(t, err)
+		if tc.invalidate {
+			mgr.mutex.Lock()
+			tr := mgr.transfers[tc.id]
+			mgr.mutex.Unlock()
+			tr.mu.Lock()
+			tr.hashValid = false
+			tr.mu.Unlock()
+		}
+		if tc.tamper {
+			time.Sleep(15 * time.Millisecond)
+			f, e := os.OpenFile(filepath.Join(root, ".kabiro-upload-"+tc.id), os.O_WRONLY, 0600)
+			must(t, e)
+			_, e = f.WriteAt([]byte("TAMPERED"), 0)
+			must(t, e)
+			must(t, f.Close())
+			_, e = mgr.CommitUpload(ContainerRequest{ID: tc.id})
+			check(t, e != nil && strings.Contains(e.Error(), "checksum"), e)
+		} else {
+			c, e := mgr.CommitUpload(ContainerRequest{ID: tc.id})
+			got, _ := os.ReadFile(filepath.Join(root, tc.name+".bin"))
+			check(t, e == nil && c.Complete && c.Version == fileSHA(content) && string(got) == string(content), tc.name)
+		}
+		must(t, mgr.Release(ContainerRequest{ID: tc.id}))
 	}
-}
 
-func TestContainerConcurrentTransfersDoNotRace(t *testing.T) {
-	mgr, root := ownedContainerFiles(t)
+	// 1 MiB sequential upload/download + >1 MiB & out-of-order rejection.
+	big := make([]byte, (2<<20)+(512<<10))
+	for i := range big {
+		big[i] = byte((i*31 + 17) & 0xff)
+	}
+	digest, idSeq, idDL := fileSHA(big), "30000000-0000-4000-8000-000000000401", "30000000-0000-4000-8000-000000000402"
+	_, err = mgr.BeginUpload(ContainerRequest{ID: idSeq, Path: "/seq.bin", Bytes: int64(len(big)), SHA256: digest})
+	must(t, err)
+	_, e1 := mgr.Upload(ContainerRequest{ID: idSeq, Offset: 0, Content: make([]byte, MaxTransferChunkBytes+1)})
+	_, e2 := mgr.Upload(ContainerRequest{ID: idSeq, Offset: 1 << 20, Content: big[1<<20 : 2<<20]})
+	uploadChunks(t, mgr, idSeq, big, 0, MaxTransferChunkBytes)
+	c, cErr := mgr.CommitUpload(ContainerRequest{ID: idSeq})
+	must(t, mgr.Release(ContainerRequest{ID: idSeq}))
+	gotSeq, _ := os.ReadFile(filepath.Join(root, "seq.bin"))
+	check(t, e1 != nil && e2 != nil && cErr == nil && c.Complete && c.Version == digest && string(gotSeq) == string(big), "1MiB upload")
+
+	_, err = mgr.BeginDownload(ContainerRequest{ID: idDL, Path: "/seq.bin"})
+	must(t, err)
+	_, eOver := mgr.Download(ContainerRequest{ID: idDL, Offset: 0, Limit: MaxTransferChunkBytes + 1})
+	var dl []byte
+	for off := int64(0); ; {
+		p, e := mgr.Download(ContainerRequest{ID: idDL, Offset: off})
+		must(t, e)
+		dl = append(dl, p.Content...)
+		if p.Complete {
+			break
+		}
+		off = p.NextOffset
+	}
+	check(t, eOver != nil && string(dl) == string(big), "1MiB download")
+	must(t, mgr.Release(ContainerRequest{ID: idDL}))
+
+	// Parallel uploads, downloads & upload/release race.
 	writeRootFile(t, root, "shared.bin", []byte(strings.Repeat("parallel-download-", 8000)))
 	var wg sync.WaitGroup
 	errs := make(chan error, 16)
@@ -341,55 +283,53 @@ func TestContainerConcurrentTransfersDoNotRace(t *testing.T) {
 		wg.Add(2)
 		go func(idx int) {
 			defer wg.Done()
-			id := fmt.Sprintf("30000000-0000-4000-8000-00000000010%d", idx)
-			data := []byte(strings.Repeat(fmt.Sprintf("up-%d-", idx), 12000))
-			if _, err := mgr.BeginUpload(ContainerRequest{ID: id, Path: fmt.Sprintf("/up-%d.bin", idx), Bytes: int64(len(data)), SHA256: fileSHA(data)}); err != nil {
-				errs <- err
+			uid, d := fmt.Sprintf("30000000-0000-4000-8000-00000000010%d", idx), []byte(strings.Repeat(fmt.Sprintf("up-%d-", idx), 12000))
+			if _, e := mgr.BeginUpload(ContainerRequest{ID: uid, Path: fmt.Sprintf("/up-%d.bin", idx), Bytes: int64(len(d)), SHA256: fileSHA(d)}); e != nil {
+				errs <- e
 				return
 			}
-			for off := 0; off < len(data); off += 4096 {
-				if _, err := mgr.Upload(ContainerRequest{ID: id, Offset: int64(off), Content: data[off:min(len(data), off+4096)]}); err != nil {
-					errs <- err
+			for off := 0; off < len(d); off += 4096 {
+				if _, e := mgr.Upload(ContainerRequest{ID: uid, Offset: int64(off), Content: d[off:min(len(d), off+4096)]}); e != nil {
+					errs <- e
 					return
 				}
-				_, _ = mgr.Status(ContainerRequest{ID: id})
+				_, _ = mgr.Status(ContainerRequest{ID: uid})
 			}
-			if _, err := mgr.CommitUpload(ContainerRequest{ID: id}); err != nil {
-				errs <- err
+			if _, e := mgr.CommitUpload(ContainerRequest{ID: uid}); e != nil {
+				errs <- e
 				return
 			}
-			_ = mgr.Release(ContainerRequest{ID: id})
+			_ = mgr.Release(ContainerRequest{ID: uid})
 		}(i)
 		go func(idx int) {
 			defer wg.Done()
-			id := fmt.Sprintf("30000000-0000-4000-8000-00000000020%d", idx)
-			if _, err := mgr.BeginDownload(ContainerRequest{ID: id, Path: "/shared.bin"}); err != nil {
-				errs <- err
+			did := fmt.Sprintf("30000000-0000-4000-8000-00000000020%d", idx)
+			if _, e := mgr.BeginDownload(ContainerRequest{ID: did, Path: "/shared.bin"}); e != nil {
+				errs <- e
 				return
 			}
 			for off := int64(0); ; {
-				view, err := mgr.Download(ContainerRequest{ID: id, Offset: off, Limit: 8192})
-				if err != nil {
-					errs <- err
+				v, e := mgr.Download(ContainerRequest{ID: did, Offset: off, Limit: 8192})
+				if e != nil {
+					errs <- e
 					return
 				}
-				if view.Complete {
+				if v.Complete {
 					break
 				}
-				off = view.NextOffset
+				off = v.NextOffset
 			}
-			_ = mgr.Release(ContainerRequest{ID: id})
+			_ = mgr.Release(ContainerRequest{ID: did})
 		}(i)
 	}
-	raceID := "30000000-0000-4000-8000-000000000300"
-	raceData := []byte(strings.Repeat("r", 32768))
-	_, err := mgr.BeginUpload(ContainerRequest{ID: raceID, Path: "/race.bin", Bytes: int64(len(raceData)), SHA256: fileSHA(raceData)})
+	raceID, raceData := "30000000-0000-4000-8000-000000000300", []byte(strings.Repeat("r", 32768))
+	_, err = mgr.BeginUpload(ContainerRequest{ID: raceID, Path: "/race.bin", Bytes: int64(len(raceData)), SHA256: fileSHA(raceData)})
 	must(t, err)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for off := 0; off < len(raceData); off += 4096 {
-			if _, err := mgr.Upload(ContainerRequest{ID: raceID, Offset: int64(off), Content: raceData[off : off+4096]}); err != nil {
+			if _, e := mgr.Upload(ContainerRequest{ID: raceID, Offset: int64(off), Content: raceData[off : off+4096]}); e != nil {
 				return
 			}
 		}
@@ -397,56 +337,7 @@ func TestContainerConcurrentTransfersDoNotRace(t *testing.T) {
 	go func() { defer wg.Done(); _ = mgr.Release(ContainerRequest{ID: raceID}) }()
 	wg.Wait()
 	close(errs)
-	for err := range errs {
-		t.Fatal(err)
+	for e := range errs {
+		t.Fatal(e)
 	}
-}
-
-func TestContainerOneMiBSequentialChunksAndOutOfOrderRejection(t *testing.T) {
-	mgr, root := ownedContainerFiles(t)
-	content := make([]byte, (2<<20)+(512<<10))
-	for i := range content {
-		content[i] = byte((i*31 + 17) & 0xff)
-	}
-	digest := fileSHA(content)
-	id := "30000000-0000-4000-8000-000000000401"
-	_, err := mgr.BeginUpload(ContainerRequest{ID: id, Path: "/sequential.bin", Bytes: int64(len(content)), SHA256: digest})
-	must(t, err)
-
-	if _, err := mgr.Upload(ContainerRequest{ID: id, Offset: 0, Content: make([]byte, MaxTransferChunkBytes+1)}); err == nil {
-		t.Fatal("oversized >1 MiB upload chunk was accepted")
-	}
-	if _, err := mgr.Upload(ContainerRequest{ID: id, Offset: 1 << 20, Content: content[1<<20 : 2<<20]}); err == nil {
-		t.Fatal("out-of-order upload chunk was accepted")
-	}
-	uploadChunks(t, mgr, id, content, 0, MaxTransferChunkBytes)
-	completed, err := mgr.CommitUpload(ContainerRequest{ID: id})
-	if err != nil || !completed.Complete || completed.Version != digest {
-		t.Fatalf("sequential commit failed: %#v %v", completed, err)
-	}
-	must(t, mgr.Release(ContainerRequest{ID: id}))
-	if actual, err := os.ReadFile(filepath.Join(root, "sequential.bin")); err != nil || string(actual) != string(content) {
-		t.Fatalf("sequential file bytes mismatch: err=%v len=%d", err, len(actual))
-	}
-
-	dlID := "30000000-0000-4000-8000-000000000402"
-	_, err = mgr.BeginDownload(ContainerRequest{ID: dlID, Path: "/sequential.bin"})
-	must(t, err)
-	if _, err := mgr.Download(ContainerRequest{ID: dlID, Offset: 0, Limit: MaxTransferChunkBytes + 1}); err == nil {
-		t.Fatal("oversized >1 MiB download chunk limit was accepted")
-	}
-	var downloaded []byte
-	for off := int64(0); ; {
-		page, dlErr := mgr.Download(ContainerRequest{ID: dlID, Offset: off})
-		must(t, dlErr)
-		downloaded = append(downloaded, page.Content...)
-		if page.Complete {
-			break
-		}
-		off = page.NextOffset
-	}
-	if string(downloaded) != string(content) {
-		t.Fatalf("1 MiB download mismatch: got %d bytes want %d", len(downloaded), len(content))
-	}
-	must(t, mgr.Release(ContainerRequest{ID: dlID}))
 }

@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { ClientError, OpenCode } from "@opencode/client";
 import { z } from "zod";
+import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
 
@@ -376,6 +377,39 @@ export async function cancelQueuedOpenCodeInput(
   return confirmSettledOpenCodeInput(client, sessionID, promptID);
 }
 
+export async function ensureOpenCodeSession(
+  client: OpenCodeClient,
+  options: {
+    sessionID: string;
+    title: string;
+    location: { directory: string };
+    modelID: string;
+    permissions: Array<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }>;
+  },
+) {
+  try {
+    await client.session.get(
+      { sessionID: options.sessionID },
+      { signal: AbortSignal.timeout(4_000) },
+    );
+    await client.session.update(
+      { sessionID: options.sessionID, permissions: options.permissions },
+      { signal: AbortSignal.timeout(4_000) },
+    );
+  } catch {
+    await client.session.create(
+      {
+        id: options.sessionID,
+        title: options.title,
+        location: options.location,
+        model: { providerID: "kabiro", id: options.modelID },
+        permissions: options.permissions,
+      },
+      { signal: AbortSignal.timeout(8_000) },
+    );
+  }
+}
+
 export function createOpenCodeClient(transport: AgentTransport) {
   const runtimeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request && !init ? input : new Request(input, init);
@@ -383,4 +417,215 @@ export function createOpenCodeClient(transport: AgentTransport) {
     return transport(request, `${url.pathname}${url.search}`);
   }) as typeof fetch;
   return OpenCode.make({ baseUrl: "http://opencode.runtime", fetch: runtimeFetch });
+}
+
+const facades = {
+  kabiro_browser: {
+    timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
+    failure: "The native Kabiro browser tools did not connect before Build dispatch",
+  },
+  kabiro_sources: {
+    timeout: { startup: 10_000, catalog: 15_000, execution: 35_000 },
+    failure: "The admitted MCP source tools did not connect before Build dispatch",
+  },
+};
+
+async function registerOpenCodeFacade(
+  client: OpenCodeClient,
+  server: keyof typeof facades,
+  endpoint: string,
+  bearer: string,
+) {
+  const facade = facades[server];
+  await client.experimental.mcp.add(
+    {
+      server,
+      config: {
+        type: "remote",
+        url: endpoint,
+        headers: { Authorization: `Bearer ${bearer}` },
+        oauth: false,
+        codemode: false,
+        protocol: "legacy",
+        timeout: facade.timeout,
+      },
+    },
+    { signal: AbortSignal.timeout(30_000) },
+  );
+  const servers = await client.mcp.list(undefined, timeout5s());
+  if (!servers.data.some((entry) => entry.name === server && entry.status.status === "connected")) {
+    throw new Error(facade.failure);
+  }
+}
+
+export const connectOpenCodeBrowser = (client: OpenCodeClient, endpoint: string, bearer: string) =>
+  registerOpenCodeFacade(client, "kabiro_browser", endpoint, bearer);
+
+export const connectOpenCodeSources = (client: OpenCodeClient, endpoint: string, bearer: string) =>
+  registerOpenCodeFacade(
+    client,
+    "kabiro_sources",
+    endpoint.replace("/internal/build-browser/", "/internal/mcp/"),
+    bearer,
+  );
+
+const tokenCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const tokensInput = z.object({
+  input: tokenCount,
+  output: tokenCount,
+  reasoning: tokenCount,
+  cache: z.object({ read: tokenCount, write: tokenCount }),
+});
+
+export function observeOpenCodeUsage(
+  messages: readonly {
+    id: string;
+    type: string;
+    time: { created: number; completed?: number };
+    tokens?: unknown;
+  }[],
+  promptID: string,
+): TurnUsage {
+  const boundary = messages.findIndex((m) => m.id === promptID && m.type === "user");
+  if (boundary < 0) return unavailableTurnUsage();
+  const newerInput = messages.slice(0, boundary).findLastIndex((m) => m.type === "user");
+  const assistants = messages.slice(newerInput + 1, boundary).filter((m) => m.type === "assistant");
+  const counts = assistants.flatMap((message) => {
+    if (!message.time.completed) return [];
+    const parsed = tokensInput.safeParse(message.tokens);
+    if (
+      !parsed.success ||
+      !Object.values(parsed.data.cache)
+        .concat(parsed.data.input, parsed.data.output, parsed.data.reasoning)
+        .some((v) => v > 0)
+    ) {
+      return [];
+    }
+    return [parsed.data];
+  });
+  if (!counts.length) return unavailableTurnUsage();
+  const sum = (read: (t: z.infer<typeof tokensInput>) => number) => {
+    const total = counts.reduce((acc, t) => acc + read(t), 0);
+    return Number.isSafeInteger(total) ? total : null;
+  };
+  return {
+    source: "opencode-provider",
+    coverage: counts.length === assistants.length ? "complete" : "partial",
+    inputTokens: sum((t) => t.input),
+    outputTokens: sum((t) => t.output),
+    reasoningTokens: sum((t) => t.reasoning),
+    cacheReadTokens: sum((t) => t.cache.read),
+    cacheWriteTokens: sum((t) => t.cache.write),
+    observedAt: new Date().toISOString(),
+  };
+}
+
+type EventSource = {
+  controller: AbortController;
+  listeners: Set<(type: string) => void>;
+  done: Promise<void>;
+};
+
+export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClient) {
+  let closed = false;
+  const active = new Map<string, EventSource>();
+  const draining = new Set<EventSource>();
+  const drain = (attemptID: string, source: EventSource) => {
+    if (active.get(attemptID) !== source) return;
+    active.delete(attemptID);
+    draining.add(source);
+    source.listeners.clear();
+    source.controller.abort();
+  };
+  return {
+    subscribe(attemptID: string, notify: (type: string) => void) {
+      if (closed) return () => {};
+      let source = active.get(attemptID);
+      if (!source) {
+        const controller = new AbortController();
+        const listeners = new Set<(type: string) => void>();
+        const emit = (type: string) => {
+          for (const listener of listeners) {
+            if (closed || controller.signal.aborted) break;
+            listener(type);
+          }
+        };
+        const done = (async () => {
+          let failures = 0;
+          while (!controller.signal.aborted) {
+            try {
+              for await (const event of client(attemptID).event.subscribe({
+                signal: controller.signal,
+              })) {
+                if (controller.signal.aborted) break;
+                failures = 0;
+                emit(event.type);
+              }
+            } catch {
+              /* reconnect on live stream drop */
+            }
+            if (controller.signal.aborted) break;
+            emit("kabiro.disconnected");
+            await new Promise<void>((resolve) => {
+              const finish = () => {
+                clearTimeout(timer);
+                controller.signal.removeEventListener("abort", finish);
+                resolve();
+              };
+              const timer = setTimeout(finish, Math.min(5_000, 250 * 2 ** failures++));
+              controller.signal.addEventListener("abort", finish, { once: true });
+            });
+          }
+        })();
+        const owned: EventSource = {
+          controller,
+          listeners,
+          done: done.finally(() => draining.delete(owned)),
+        };
+        source = owned;
+        active.set(attemptID, source);
+      }
+      source.listeners.add(notify);
+      const owned = source;
+      return () => {
+        owned.listeners.delete(notify);
+        if (!owned.listeners.size) drain(attemptID, owned);
+      };
+    },
+    async shutdown() {
+      closed = true;
+      for (const [attemptID, source] of active) drain(attemptID, source);
+      await Promise.all([...draining].map((source) => source.done));
+    },
+  };
+}
+
+export function createActivityWake(signal: AbortSignal) {
+  let revision = 0;
+  let release: (() => void) | undefined;
+  const notify = () => {
+    revision++;
+    release?.();
+  };
+  signal.addEventListener("abort", notify, { once: true });
+  return {
+    notify,
+    revision: () => revision,
+    wait(after: number, timeout: number) {
+      if (signal.aborted || after !== revision) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          release = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, timeout);
+        release = finish;
+      });
+    },
+    dispose() {
+      signal.removeEventListener("abort", notify);
+      release?.();
+    },
+  };
 }

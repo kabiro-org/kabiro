@@ -15,7 +15,7 @@ var must = testutil.Must
 func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	ctx, cancel := context.WithCancel(context.Background())
-	mgr := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil })
+	mgr := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil }, nil)
 	t.Cleanup(func() { cancel(); mgr.CloseAll() })
 	id := "20000000-0000-4000-8000-000000000001"
 	in := protocol.CommandRequest{ID: id}
@@ -65,7 +65,7 @@ func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testi
 }
 
 func TestTerminalCommandScrollbackPagesReportMissingHistory(t *testing.T) {
-	mgr := NewManager(context.Background(), protocol.Assignment{}, func(protocol.Message) error { return nil })
+	mgr := NewManager(context.Background(), protocol.Assignment{}, func(protocol.Message) error { return nil }, nil)
 	id := "20000000-0000-4000-8000-000000000002"
 	mgr.completed[id] = protocol.CommandView{ID: id, State: "exited", Stdout: []byte(strings.Repeat("x", maxTerminalScrollback)), StdoutFrom: 100, StdoutNext: 100 + maxTerminalScrollback}
 	first, err := mgr.ReadCommand(protocol.CommandRead{ID: id})
@@ -87,7 +87,7 @@ func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
 			<-release
 		}
 		return nil
-	})
+	}, nil)
 	t.Cleanup(func() { cancel(); mgr.CloseAll() })
 	mgr.Attach(protocol.Message{StreamID: "stream-1", Path: "/terminal-replace"})
 	attachDone := make(chan struct{})
@@ -131,15 +131,14 @@ func TestTerminalBinaryFrameRoundTrip(t *testing.T) {
 			t.Error("unexpected JSON websocket-message when binary sender is configured")
 		}
 		return nil
-	})
-	t.Cleanup(func() { cancel(); mgr.CloseAll() })
-	mgr.SetBinarySender(func(opcode, flags byte, id string, payload []byte) error {
+	}, func(opcode, flags byte, id string, payload []byte) error {
 		if opcode != protocol.BinaryOpWebSocketMessage || flags != protocol.BinaryFlagWSBinary || id != "bin-term" {
 			t.Errorf("unexpected binary terminal frame: op=0x%02x flags=0x%02x id=%q", opcode, flags, id)
 		}
 		chunks <- append([]byte(nil), payload...)
 		return nil
 	})
+	t.Cleanup(func() { cancel(); mgr.CloseAll() })
 	mgr.Attach(protocol.Message{StreamID: "bin-term", Path: "/bin-session"})
 	select {
 	case <-ready:

@@ -35,27 +35,23 @@ import {
 import { trackNativeOperation } from "./native-lock";
 import {
   absentBoundNativeResource,
-  authorizeRuntimeSourceIn,
   bindStagingPromotionAttemptIn,
   cachedPersistentControl,
+  createOrGetNativeResource,
+  deleteNativeResource,
   ensureActorEgressPolicy,
   ensureProjectBaseTag,
-  evictSubstrateResourceCache,
   extractPauseCheckpoint,
   extractPauseSnapshot,
   isolatedPrincipalIn,
   isSourceTagFallbackRPC,
-  latestWorkspaceAttemptWhere,
-  liveNativeActorWhere,
   projectAtespaceName,
   retainedSourceIn,
   runtimePrincipalIn,
   type SubstrateActorObservation,
   type SubstrateDatabase,
-  type SubstrateIsolatedOwner,
   substrateActorView,
   substrateIsolatedAuthorityIn,
-  substrateStagingOwner,
   substrateVerificationAuthorityIn,
   substrateWorkspaceGrantIn,
   substrateWorkspaceRevisionIn,
@@ -63,6 +59,26 @@ import {
 } from "./substrate-configuration";
 import { substrateResourceReservation } from "./substrate-resources";
 import {
+  type PreauthorizedSubstrateGrant,
+  type StartAttemptHooks,
+  type SubstrateExecutionConfig,
+  type SubstrateIsolatedConfiguration,
+  type SuspendDurability,
+  substrateActorSelector,
+} from "./substrate-template";
+
+export {
+  authorizeRuntimeSourceIn,
+  latestWorkspaceAttemptWhere,
+  liveNativeActorWhere,
+  type SubstrateIsolatedOwner,
+  substrateIsolatedAuthorityIn,
+  substrateStagingOwner,
+  substrateVerificationAuthorityIn,
+  substrateWorkspaceGrantIn,
+  substrateWorkspaceRevisionIn,
+} from "./substrate-configuration";
+export {
   type PreauthorizedSubstrateGrant,
   type StartAttemptHooks,
   type SubstrateConfiguration,
@@ -73,28 +89,7 @@ import {
   substrateActorSelector,
   substrateTemplateSHA256,
 } from "./substrate-template";
-
-export {
-  authorizeRuntimeSourceIn,
-  latestWorkspaceAttemptWhere,
-  liveNativeActorWhere,
-  type PreauthorizedSubstrateGrant,
-  type StartAttemptHooks,
-  type SubstrateConfiguration,
-  type SubstrateExecutionConfig,
-  type SubstrateIsolatedConfiguration,
-  type SubstrateIsolatedOwner,
-  type SubstrateVerificationConfiguration,
-  type SuspendDurability,
-  substrateActorSelector,
-  substrateIsolatedAuthorityIn,
-  substrateStagingOwner,
-  substrateTemplateSHA256,
-  substrateVerificationAuthorityIn,
-  substrateWorkspaceGrantIn,
-  substrateWorkspaceRevisionIn,
-  withRuntimeSingleflight,
-};
+export { withRuntimeSingleflight };
 
 type Database = ReturnType<typeof createDatabase>;
 type Tx = DatabaseTransaction;
@@ -110,6 +105,15 @@ const NOTIFIED_COLUMNS = [
   "revision",
   "previewDesktop",
 ] as const;
+
+function extractReturnedActor(response: unknown): NativeActor | null {
+  const raw =
+    response && typeof response === "object" && "actor" in response
+      ? (response as { actor?: unknown }).actor
+      : response;
+  const parsed = nativeActor.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
 
 async function updateAttempt(
   sql: SubstrateSQL,
@@ -169,7 +173,8 @@ export function createSubstrateExecution(
       withRuntimeSingleflight(`runtime:${ownerID}`, () => action(database.client)),
     );
   const getActor = () => absentBoundNativeResource(call, "GetActor", { actor: ref });
-  const ensureEgress = () => ensureActorEgressPolicy(call, ref, egressRules);
+  const ensureEgress = (readyAt?: Date | null) =>
+    readyAt != null ? Promise.resolve() : ensureActorEgressPolicy(call, ref, egressRules);
   const allow = (uid: string) =>
     hub.allow(
       attemptID,
@@ -179,22 +184,32 @@ export function createSubstrateExecution(
       uid,
     );
 
-  async function loadAttemptRow(sql: SubstrateSQL = database.client) {
-    const [row] = await sql<
-      {
-        actorUID: string | null;
-        stopped: boolean;
-        deleted: boolean;
-        checkpoint: unknown;
-        observation: RuntimeActorObservation | null;
-      }[]
-    >`
-      SELECT actor_uid AS "actorUID", state = 'stopped' AS stopped, deleted_at IS NOT NULL AS deleted,
-        NULLIF(meta->'checkpoint','null'::jsonb) AS checkpoint, observation
-      FROM kabiro.runtime_attempt WHERE id=${attemptID} AND atespace IS NOT NULL`;
+  type AttemptRow = {
+    actorUID: string | null;
+    state: string;
+    readyAt: Date | null;
+    stopped: boolean;
+    deleted: boolean;
+    checkpoint: unknown;
+    observation: RuntimeActorObservation | null;
+    workspaceKind: "personal" | "ticket" | null;
+  };
+  const findAttemptRow = async (sql: SubstrateSQL = database.client): Promise<AttemptRow | null> =>
+    (
+      await sql<AttemptRow[]>`
+        SELECT a.actor_uid AS "actorUID", a.state, a.ready_at AS "readyAt",
+          a.state = 'stopped' AS stopped, a.deleted_at IS NOT NULL AS deleted,
+          NULLIF(a.meta->'checkpoint','null'::jsonb) AS checkpoint, a.observation,
+          w.kind AS "workspaceKind"
+        FROM kabiro.runtime_attempt a
+        LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+        WHERE a.id=${attemptID} AND a.atespace IS NOT NULL`
+    )[0] ?? null;
+  const loadAttemptRow = async (sql: SubstrateSQL = database.client): Promise<AttemptRow> => {
+    const row = await findAttemptRow(sql);
     if (!row) throw new Error("Native attempt binding not found");
     return row;
-  }
+  };
 
   async function remember(sql: SubstrateSQL, value: unknown): Promise<NativeActor> {
     const actor = nativeActor.parse(value);
@@ -208,11 +223,14 @@ export function createSubstrateExecution(
     return actor;
   }
 
-  async function observe(sql: SubstrateSQL): Promise<NativeActor> {
-    const value = await getActor();
-    if (!value) throw new Error("Original native Actor not observed");
+  async function observeValue(
+    sql: SubstrateSQL,
+    value: unknown,
+    clearComputeWait = true,
+  ): Promise<NativeActor> {
     const actor = await remember(sql, value);
     if (
+      clearComputeWait &&
       (verificationID || workspaceID) &&
       ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state)
     ) {
@@ -231,6 +249,12 @@ export function createSubstrateExecution(
       );
     }
     return actor;
+  }
+
+  async function observe(sql: SubstrateSQL): Promise<NativeActor> {
+    const value = await getActor();
+    if (!value) throw new Error("Original native Actor not observed");
+    return observeValue(sql, value);
   }
 
   async function recordCrash(sql: Database["client"], actor: NativeActor) {
@@ -376,8 +400,7 @@ export function createSubstrateExecution(
   ) {
     if (owner.isolatedKind === "learning") {
       const [linked] = await tx<{ id: string }[]>`
-        SELECT id FROM kabiro.learning_review
-        WHERE id=${owner.isolatedID} AND project_id=${pid} AND state='running'`;
+        SELECT id FROM kabiro.learning_review WHERE id=${owner.isolatedID} AND project_id=${pid} AND state='running'`;
       if (!linked) throw new Error("Learning review owner changed before binding");
       return;
     }
@@ -479,41 +502,24 @@ export function createSubstrateExecution(
     await hooks?.afterInsertInTx?.(tx);
   }
 
-  async function createActorOnce(
-    sql: Database["client"],
-    saved: Awaited<ReturnType<typeof loadAttemptRow>>,
-  ) {
-    const createOrGet = async (includeTag: boolean) => {
-      try {
-        return await call("CreateActor", {
-          actor: {
-            metadata: ref,
-            actorTemplate: { atespace, name: templateName },
-            workerSelector: { matchLabels: retainedIntent.actorSelector },
-            ...(includeTag && config.sourceTag ? { sourceTag: config.sourceTag } : {}),
-          },
-        });
-      } catch (error) {
-        if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
-          const existing = await getActor();
-          if (existing) return existing;
-        }
-        throw error;
-      }
-    };
-    const evictIfNotFound = (error: unknown) => {
-      if (error instanceof SubstrateRPCError && error.code === "NotFound")
-        evictSubstrateResourceCache(call, atespace, templateName);
-      throw error;
-    };
+  async function createActorOnce(sql: Database["client"], saved: AttemptRow) {
+    const create = (includeTag: boolean) =>
+      createOrGetNativeResource(call, "Actor", ref, {
+        actor: {
+          metadata: ref,
+          actorTemplate: { atespace, name: templateName },
+          workerSelector: { matchLabels: retainedIntent.actorSelector },
+          ...(includeTag && config.sourceTag ? { sourceTag: config.sourceTag } : {}),
+        },
+      });
     let created: unknown;
     try {
-      created = await createOrGet(true);
+      created = await create(true);
     } catch (error) {
-      if (!config.sourceTag || !isSourceTagFallbackRPC(error)) evictIfNotFound(error);
+      if (!config.sourceTag || !isSourceTagFallbackRPC(error)) throw error;
       delete config.sourceTag;
       await sql`UPDATE kabiro.runtime_attempt SET provision_intent = provision_intent - 'sourceTag' WHERE id=${attemptID} AND provision_intent IS NOT NULL`;
-      created = await createOrGet(false).catch(evictIfNotFound);
+      created = await create(false);
     }
     const actor = await remember(sql, created);
     return { saved: { ...saved, actorUID: actor.metadata.uid }, actor };
@@ -532,10 +538,6 @@ export function createSubstrateExecution(
         "unavailable",
         "Native pause outcome is unsettled; no operation was repeated",
       );
-    const [recorded] = await sql<
-      { state: string; readyAt: Date | null; changeId: string | null }[]
-    >`
-      SELECT state, ready_at AS "readyAt", change_id AS "changeId" FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
     const alreadySuspended = before.status.state === "ACTOR_STATE_SUSPENDED";
     if (before.status.state === "ACTOR_STATE_RUNNING" && workspaceID) {
       const [active] = await sql<{ id: string }[]>`
@@ -578,11 +580,12 @@ export function createSubstrateExecution(
     const envVersion = config.environment?.version;
     if (
       workspaceID !== undefined &&
-      recorded?.changeId != null &&
+      (saved.workspaceKind === "ticket" || saved.workspaceKind === "personal") &&
       !isolated &&
       !verificationID &&
-      recorded.readyAt !== null &&
-      recorded.state === "ready" &&
+      !config.sourceTag &&
+      saved.readyAt !== null &&
+      saved.state === "ready" &&
       atespace.startsWith("proj-") &&
       templateName.startsWith("tpl-") &&
       envVersion != null
@@ -595,27 +598,18 @@ export function createSubstrateExecution(
     }
   }
 
-  async function deleteBoundActor(
-    sql: Database["client"],
-    saved: Awaited<ReturnType<typeof loadAttemptRow>>,
-  ) {
-    const delActor = (uid: string, version: string) =>
-      call("DeleteActor", { actor: ref, options: { uid, version } });
-    const fastVersion = saved.observation?.version;
-    if (saved.actorUID && fastVersion) {
-      try {
-        await delActor(saved.actorUID, fastVersion);
+  async function deleteBoundActor(sql: Database["client"], saved: AttemptRow) {
+    if (saved.actorUID && saved.observation?.version) {
+      if (await deleteNativeResource(call, "actor", ref, saved.actorUID, saved.observation.version))
         return;
-      } catch (error) {
-        if (error instanceof SubstrateRPCError && error.code === "NotFound") return;
-        if (!(error instanceof SubstrateRPCError && error.code === "FailedPrecondition"))
-          throw error;
-      }
     }
     const value = await getActor();
     if (!value) return;
     const actor = await remember(sql, value);
-    await delActor(actor.metadata.uid, actor.metadata.version).catch((error) => {
+    await call("DeleteActor", {
+      actor: ref,
+      options: { uid: actor.metadata.uid, version: actor.metadata.version },
+    }).catch((error) => {
       if (!(error instanceof SubstrateRPCError && error.code === "NotFound")) throw error;
     });
   }
@@ -644,11 +638,13 @@ export function createSubstrateExecution(
   async function handleResumeError(sql: Database["client"], cause: unknown, canWait: boolean) {
     if (isResourceExhaustedError(cause)) {
       if (canWait) {
-        const meta = expression`${runtimeAttempt.meta} || '{"computeWaitReason":"compute-capacity"}'::jsonb`;
         await updateAttempt(
           sql,
           attemptID,
-          { meta, updatedAt: expression`now()` },
+          {
+            meta: expression`${runtimeAttempt.meta} || '{"computeWaitReason":"compute-capacity"}'::jsonb`,
+            updatedAt: expression`now()`,
+          },
           [eq(runtimeAttempt.state, "starting")],
           true,
         ).catch(() => {});
@@ -659,12 +655,15 @@ export function createSubstrateExecution(
           );
       }
       if (isolated?.isolatedKind === "staging") {
-        const failure =
-          "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.";
         await updateAttempt(
           sql,
           attemptID,
-          { state: "failed", failure, updatedAt: expression`now()` },
+          {
+            state: "failed",
+            failure:
+              "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.",
+            updatedAt: expression`now()`,
+          },
           [eq(runtimeAttempt.state, "starting"), isNull(runtimeAttempt.readyAt)],
         ).catch(() => {});
       }
@@ -672,19 +671,27 @@ export function createSubstrateExecution(
     try {
       const parsed = nativeActor.safeParse(await getActor());
       if (parsed.success && parsed.data.status.state === "ACTOR_STATE_CRASHED")
-        await recordCrash(sql, await observe(sql));
+        await recordCrash(sql, await observeValue(sql, parsed.data));
     } catch {
       /* Preserve original ResumeActor error if re-observation fails. */
     }
     throw cause;
   }
 
+  const consumeResume = (sql: Database["client"], res: unknown, clearWait = true) => {
+    const returned = extractReturnedActor(res);
+    return returned ? observeValue(sql, returned, clearWait) : observe(sql);
+  };
+
   async function dispatchResume(sql: Database["client"], userID: string | null) {
     const canWait = Boolean((verificationID || workspaceID) && userID);
     const canPreempt = Boolean(canWait || verificationID || isolated?.isolatedKind === "staging");
+    let resumedResponse: unknown;
     try {
       await resumeWithIdlePreemption(
-        () => call("ResumeActor", { actor: ref }),
+        async () => {
+          resumedResponse = await call("ResumeActor", { actor: ref });
+        },
         attemptID,
         canPreempt,
         preemptIdle,
@@ -692,14 +699,14 @@ export function createSubstrateExecution(
     } catch (cause) {
       await handleResumeError(sql, cause, canWait);
     }
-    const observed = await observe(sql);
+    const observed = await consumeResume(sql, resumedResponse, false);
     await recordCrash(sql, observed);
     return observed;
   }
 
   async function resumeActor(
     sql: Database["client"],
-    initialSaved: Awaited<ReturnType<typeof loadAttemptRow>>,
+    initialSaved: AttemptRow,
     initialBefore: NativeActor,
     userID: string | null,
     egressEnsured = false,
@@ -718,14 +725,13 @@ export function createSubstrateExecution(
       return before;
     }
     if (before.status.state === "ACTOR_STATE_RESUMING") {
-      if (userID) {
-        if (!egressEnsured) await ensureEgress();
+      if (!userID) {
         allow(before.metadata.uid);
-        await call("ResumeActor", { actor: ref });
-        return observe(sql);
+        return before;
       }
+      if (!egressEnsured) await ensureEgress(initialSaved.readyAt);
       allow(before.metadata.uid);
-      return before;
+      return consumeResume(sql, await call("ResumeActor", { actor: ref }));
     }
     if (before.status.state === "ACTOR_STATE_CRASHED") await recordCrash(sql, before);
     if (before.status.state !== "ACTOR_STATE_SUSPENDED")
@@ -733,7 +739,7 @@ export function createSubstrateExecution(
         "unavailable",
         "Native Actor is not suspended; cannot resume right now",
       );
-    if (!egressEnsured) await ensureEgress();
+    if (!egressEnsured) await ensureEgress(initialSaved.readyAt);
     await updateAttempt(
       sql,
       attemptID,
@@ -752,8 +758,7 @@ export function createSubstrateExecution(
   async function ensureSuccessorEligible(sql: Database["client"]) {
     const [prior] = await sql<
       { id: string; generation: number; state: string; actorUID: string | null }[]
-    >`
-      SELECT id, generation::int AS generation, state, actor_uid AS "actorUID" FROM kabiro.runtime_attempt
+    >`SELECT id, generation::int AS generation, state, actor_uid AS "actorUID" FROM kabiro.runtime_attempt
       WHERE atespace IS NOT NULL AND (${workspaceID ? sql`workspace_id=${workspaceID} OR id=${attemptID}` : sql`id=${attemptID}`})
       ORDER BY generation DESC LIMIT 1`;
     if (!prior) {
@@ -781,10 +786,8 @@ export function createSubstrateExecution(
     );
 
   async function recoverIn(sql: Database["client"]) {
-    const [present] = await sql<{ id: string; state: string }[]>`
-      SELECT id, state FROM kabiro.runtime_attempt WHERE id=${attemptID} AND atespace IS NOT NULL`;
-    if (!present) return;
-    const saved = await loadAttemptRow(sql);
+    const saved = await findAttemptRow(sql);
+    if (!saved) return;
     if (saved.deleted) {
       if (!saved.stopped) await stopIn(sql);
       return;
@@ -797,12 +800,12 @@ export function createSubstrateExecution(
       case "ACTOR_STATE_RESUMING":
         return void (await resumeActor(sql, saved, actor, await recoverPrincipal(sql)));
       case "ACTOR_STATE_SUSPENDED":
-        if (present.state === "ready") await suspendIn(sql);
+        if (saved.state === "ready") await suspendIn(sql);
         return;
       case "ACTOR_STATE_RUNNING": {
         const retained =
           workspaceID && (await sql.begin((tx) => retainedSourceIn(tx, workspaceID, attemptID)));
-        if (retained || ["starting", "ready"].includes(present.state)) allow(actor.metadata.uid);
+        if (retained || ["starting", "ready"].includes(saved.state)) allow(actor.metadata.uid);
         return;
       }
       default:
@@ -810,10 +813,16 @@ export function createSubstrateExecution(
     }
   }
 
+  type StartArgs = [
+    userID: string,
+    sourceOnly?: boolean,
+    preauthorizedGrant?: PreauthorizedSubstrateGrant,
+    hooks?: StartAttemptHooks,
+  ];
   async function startIn(
     sql: Database["client"],
     userID: string,
-    sourceOnly: boolean,
+    sourceOnly = false,
     preauthorizedGrant?: PreauthorizedSubstrateGrant,
     hooks?: StartAttemptHooks,
   ) {
@@ -828,20 +837,19 @@ export function createSubstrateExecution(
         personalWorkspaceIdentity(config.projectID, grant.ownerID).workspaceID !== workspaceID)
     )
       throw new CommandError("forbidden", "Native owned Workspace identity differs");
-    const [existing] = await sql<{ id: string }[]>`
-      SELECT id FROM kabiro.runtime_attempt WHERE id=${attemptID} AND atespace IS NOT NULL`;
-    if (!existing) {
+    let saved = await findAttemptRow(sql);
+    if (!saved) {
       await ensureSuccessorEligible(sql);
       await sql.begin((tx) => linkOwnerAndInsertIntentIn(tx, userID, grant, sourceOnly, hooks));
+      saved = await loadAttemptRow(sql);
     }
-    let saved = await loadAttemptRow(sql);
     if (saved.stopped || saved.deleted)
       throw new Error("Native name is retired; it cannot be recreated");
     if (!saved.actorUID) await hooks?.beforeCreate?.();
     let actor: NativeActor;
     if (!saved.actorUID) ({ saved, actor } = await createActorOnce(sql, saved));
     else actor = await observe(sql);
-    await ensureEgress();
+    await ensureEgress(saved.readyAt);
     actor = await resumeActor(sql, saved, actor, userID, true);
     if (actor.status.state === "ACTOR_STATE_RUNNING") allow(actor.metadata.uid);
     return attemptID;
@@ -849,19 +857,9 @@ export function createSubstrateExecution(
 
   return {
     recover: () => locked(recoverIn),
-    start: (
-      userID: string,
-      sourceOnly = false,
-      preauthorizedGrant?: PreauthorizedSubstrateGrant,
-      hooks?: StartAttemptHooks,
-    ) => locked((sql) => startIn(sql, userID, sourceOnly, preauthorizedGrant, hooks)),
-    startUnlocked: (
-      sql: Database["client"],
-      userID: string,
-      sourceOnly = false,
-      preauthorizedGrant?: PreauthorizedSubstrateGrant,
-      hooks?: StartAttemptHooks,
-    ) => trackNativeOperation(startIn(sql, userID, sourceOnly, preauthorizedGrant, hooks)),
+    start: (...args: StartArgs) => locked((sql) => startIn(sql, ...args)),
+    startUnlocked: (sql: Database["client"], ...args: StartArgs) =>
+      trackNativeOperation(startIn(sql, ...args)),
     get: (): Promise<SubstrateActorObservation> =>
       locked(async (sql) => {
         const saved = await loadAttemptRow(sql);
@@ -895,8 +893,7 @@ export function createSubstrateExecution(
       const authorize = async () => {
         const [row] = await database.client<{ actorUID: string | null; state: string }[]>`
           SELECT actor_uid AS "actorUID", state FROM kabiro.runtime_attempt
-          WHERE id=${attemptID} AND generation=${config.generation}
-            AND deleted_at IS NULL AND state <> 'stopped'
+          WHERE id=${attemptID} AND generation=${config.generation} AND deleted_at IS NULL AND state <> 'stopped'
             AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=kabiro.runtime_attempt.workspace_id AND n.generation>kabiro.runtime_attempt.generation)`;
         if (!row?.actorUID || request.headers.get("x-kabiro-runtime-actor-uid") !== row.actorUID)
           return false;

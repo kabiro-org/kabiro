@@ -16,7 +16,7 @@ export const learningRepoAuditRubric = "repo-audit/v1";
 const learningKind = z.enum(["work", "repo-audit"]);
 export type LearningKind = z.infer<typeof learningKind>;
 
-const targetScopeEnum = z.enum(["personal", "project", "system"]);
+const targetScopeEnum = z.enum(["project", "system"]);
 
 const passage = (max: number) =>
   nonEmpty(max).refine((value) => value.trim().length > 0, "Use a nonempty passage");
@@ -166,9 +166,59 @@ export function validateLearningResult(
   }
 }
 
+const REPO_PATH_SEGMENT = /^[A-Za-z0-9._@+$[\]()-]+$/;
+const STRUCTURED_EVIDENCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const GIT_SHA = /^[0-9a-f]{7,40}$/i;
+const LINE_SUFFIX = /^(\d+)(?:-(\d+))?$/;
+
+function isValidRepoRelativePath(raw: string, requireSlashOrDot: boolean): boolean {
+  if (!raw || raw.startsWith("/") || raw.endsWith("/") || raw.includes("\\")) return false;
+  let pathPart = raw;
+  const colonIndex = raw.indexOf(":");
+  if (colonIndex !== -1) {
+    pathPart = raw.slice(0, colonIndex);
+    const suffix = raw.slice(colonIndex + 1);
+    const match = LINE_SUFFIX.exec(suffix);
+    if (!match) return false;
+    const start = Number(match[1]);
+    const end = match[2] !== undefined ? Number(match[2]) : start;
+    if (start < 1 || end < start) return false;
+  }
+  if (!pathPart) return false;
+  const segments = pathPart.split("/");
+  if (segments.some((seg) => !seg || seg === "." || seg === ".." || !REPO_PATH_SEGMENT.test(seg)))
+    return false;
+  if (requireSlashOrDot && segments.length === 1 && !pathPart.includes(".")) return false;
+  return true;
+}
+
+function isValidRepoAuditEvidenceId(id: string): boolean {
+  if (!id || /\s/.test(id)) return false;
+  if (id.startsWith("repo:")) return isValidRepoRelativePath(id.slice(5), false);
+  if (id.startsWith("git:")) {
+    const ref = id.slice(4);
+    const parts = ref.split("..");
+    return (parts.length === 1 || parts.length === 2) && parts.every((part) => GIT_SHA.test(part));
+  }
+  if (id.startsWith("review:")) return STRUCTURED_EVIDENCE_ID.test(id.slice(7));
+  if (id.startsWith("feedback:")) return STRUCTURED_EVIDENCE_ID.test(id.slice(9));
+  return isValidRepoRelativePath(id, true);
+}
+
 function validatedRepoAuditResult(input: unknown): LearningResult {
   const value = learningResult.parse(input);
   if (value.cases.length > 0) throw new Error("Repository audit must not emit work-case verdicts");
+  for (const item of [...value.findings, ...value.proposals]) {
+    if (item.caseIds.length > 0)
+      throw new Error("Repository audit findings and proposals must not reference work cases");
+    if (
+      item.evidenceIds.length === 0 ||
+      item.evidenceIds.some((id) => !isValidRepoAuditEvidenceId(id))
+    )
+      throw new Error(
+        "Repository audit must cite valid repository paths or structured evidence IDs",
+      );
+  }
   for (const proposal of value.proposals) {
     if (proposal.edit)
       throw new Error("Repository audit proposals cannot attach direct settings edits");

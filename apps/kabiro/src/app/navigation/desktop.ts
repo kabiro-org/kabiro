@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
 import type { KabiroDestination, KabiroLocation } from "./location";
 import type { KabiroNavigation } from "./router";
@@ -6,7 +6,7 @@ import type { KabiroNavigation } from "./router";
 export const unavailableLink =
   "This link is unavailable. You may not have access, or the item was removed.";
 
-// Syncs TanStack Router transitions (direct links, Back/Forward) with the retained desktop.
+// Drives desktop state one-way from TanStack Router transitions (direct links, navigate, Back/Forward).
 export function createDesktopNavigation(options: {
   navigation: KabiroNavigation | undefined;
   ready(): boolean;
@@ -19,9 +19,6 @@ export function createDesktopNavigation(options: {
   const [pending, setPendingSignal] = createSignal(false);
   const [retries, setRetries] = createSignal(0);
   let requestID = 0;
-  let inApply = false;
-  let appliedKey: string | undefined;
-  let publishedPath: string | undefined;
 
   const setFailure = (msg: string) => {
     setFailureSignal(msg);
@@ -37,67 +34,51 @@ export function createDesktopNavigation(options: {
     options.onFailureChange?.("");
   });
 
-  createChangeEffect(
-    () =>
-      [
-        options.navigation?.path(),
-        options.navigation?.location(),
-        options.ready(),
-        options.accessKey(),
-        retries(),
-      ] as const,
-    ([path, location, ready, access, retry]) => {
-      if (!path || !location || !ready) return;
-      const key = `${path}\0${access}\0${retry}`;
-      if (key === appliedKey) return;
-      appliedKey = key;
-      const token = ++requestID;
-      setFailure("");
+  // Retain previous key while !ready() so transient cache recovery never replays a route over local drafts.
+  const routeKey = createMemo<string | undefined>((prev) => {
+    if (!options.ready()) return prev;
+    const path = options.navigation?.path();
+    return path ? `${path}\0${options.accessKey()}\0${retries()}` : undefined;
+  });
+
+  createChangeEffect(routeKey, (key) => {
+    if (!key) return;
+    const location = untrack(() => options.navigation?.location());
+    if (!location) return;
+    const token = ++requestID;
+    setFailure("");
+    setPending(true);
+    let operation: Promise<void> | void;
+    try {
+      operation = untrack(() => options.apply(location, () => token === requestID));
+    } catch {
+      setFailure(unavailableLink);
       setPending(false);
-      if (publishedPath === path) {
-        publishedPath = undefined;
-        return;
-      }
-      publishedPath = undefined;
-      setPending(true);
-      let operation: Promise<void> | void;
-      inApply = true;
-      try {
-        operation = untrack(() => options.apply(location, () => token === requestID));
-      } catch {
-        setFailure(unavailableLink);
-        setPending(false);
-        return;
-      } finally {
-        inApply = false;
-      }
-      void Promise.resolve(operation).then(
-        () => token === requestID && setPending(false),
-        () => {
-          if (token === requestID) {
-            setFailure(unavailableLink);
-            setPending(false);
-          }
-        },
-      );
-    },
-  );
+      return;
+    }
+    void Promise.resolve(operation).then(
+      () => token === requestID && setPending(false),
+      () => {
+        if (token === requestID) {
+          setFailure(unavailableLink);
+          setPending(false);
+        }
+      },
+    );
+  });
 
   return {
     failure,
     pending,
     retry() {
       if (options.navigation?.failure()) return options.navigation.retry();
-      appliedKey = undefined;
       setRetries((n) => n + 1);
     },
     publish(location: KabiroDestination, replace = false) {
-      if (!options.navigation || inApply) return;
+      if (!options.navigation) return;
       requestID++;
       setFailure("");
       setPending(false);
-      const nextPath = options.navigation.pathFor(location);
-      publishedPath = nextPath === options.navigation.path() ? undefined : nextPath;
       options.navigation.open(location, replace);
     },
   };

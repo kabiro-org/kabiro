@@ -99,7 +99,6 @@ export function createProjectAgentController(
     string,
     { done: Promise<void>; abort: AbortController; isDeveloperRestricted: () => boolean }
   >();
-  const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const recoveringTurns = new Set<string>();
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -124,19 +123,7 @@ export function createProjectAgentController(
       if (record.state === "dispatching" || record.state === "running") {
         if (await turns.quarantineExpiredProject(id)) {
           await createUsageJournal(database).abandon(`turn:${id}`);
-          return;
         }
-        if (closed || recoveryTimers.has(id)) return;
-        const delay = record.ownerExpiresAt
-          ? Math.max(25, Math.min(30_000, Date.parse(record.ownerExpiresAt) - Date.now() + 25))
-          : 25;
-        const timer = setTimeout(() => {
-          recoveryTimers.delete(id);
-          if (!closed)
-            void track(recoverTurn(id).catch(reportFailure("Project agent turn recovery")));
-        }, delay);
-        timer.unref();
-        recoveryTimers.set(id, timer);
       }
     } finally {
       recoveringTurns.delete(id);
@@ -144,7 +131,7 @@ export function createProjectAgentController(
   }
 
   const observeTurnRecovery = (id: string) => {
-    if (!closed && !recoveryTimers.has(id) && !recoveringTurns.has(id) && !activeTurns.has(id))
+    if (!closed && !recoveringTurns.has(id) && !activeTurns.has(id))
       void track(recoverTurn(id).catch(reportFailure("Project agent turn recovery")));
   };
 
@@ -406,8 +393,6 @@ export function createProjectAgentController(
   return {
     shutdown() {
       closed = true;
-      for (const timer of recoveryTimers.values()) clearTimeout(timer);
-      recoveryTimers.clear();
       for (const response of responses) response.abort();
       closing ??= (async () => {
         while (pending.size) await Promise.allSettled([...pending]);

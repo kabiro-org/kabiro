@@ -15,17 +15,17 @@ import { createAgentCandidates } from "./candidate-agent";
 import { createChangeAdmission, createReviewAdmission } from "./change-admission";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
-import { createAgentRecovery, createStopReconciler } from "./controller-recovery";
 import {
   type AgentActivity,
   type AgentBrowser,
+  createStopReconciler,
   type Database,
   opencode,
   type RenewExecution,
   type RuntimeController,
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
-import { createOpenCodeEvents } from "./opencode-events";
+import { createOpenCodeEvents } from "./opencode-adapter";
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop } from "./stop";
 
@@ -162,17 +162,11 @@ export function createAgentController(
   const dispatcher = createAgentDispatcher({
     ...shared,
     runtime,
-    monitor: monitoring.monitor,
-  });
-  const recovery = createAgentRecovery({
-    ...shared,
-    runtime,
     archives,
+    candidates,
     reconcileStop,
     monitor: monitoring.monitor,
-    execute: dispatcher.execute,
     isMonitoring: monitoring.isMonitoring,
-    isStarting: dispatcher.isStarting,
   });
   const views = createAgentViews({ database, hub, archives, activity });
 
@@ -190,11 +184,11 @@ export function createAgentController(
     shutdown: activity.shutdown,
     subscribeActivity: activity.subscribeActivity,
     runtimeActivityChanged: (changeID?: string) => activity.notifyActivity(changeID),
-    recover: recovery.recover,
-    recoverRuntimeWork: recovery.recoverRuntimeWork,
-    dispatchRuntimePending: recovery.dispatchRuntimePending,
-    recoverRetainedStops: recovery.recoverRetainedStops,
-    dispatchReadyPending: recovery.dispatchReadyPending,
+    recover: dispatcher.recover,
+    recoverRuntimeWork: dispatcher.recoverRuntimeWork,
+    dispatchRuntimePending: dispatcher.dispatchRuntimePending,
+    recoverRetainedStops: dispatcher.recoverRetainedStops,
+    dispatchReadyPending: dispatcher.dispatchReadyPending,
 
     start: (
       changeID: string,

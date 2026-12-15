@@ -11,8 +11,8 @@ import { Textarea } from "../ui/input";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
 import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
-import { composerKeyDown, dictateIntoTextarea, resizeComposer } from "./assistant-composer-shared";
-import { useDesktopWorkspace } from "./kabiro-view-models";
+import { composerKeyDown, dictateIntoTextarea, resizeComposer } from "./chat-primitives";
+import { useDesktopWorkspace } from "./desktop-space-state";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { writeDockDragPayload } from "./top-dock";
 

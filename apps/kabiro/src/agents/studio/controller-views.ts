@@ -30,7 +30,7 @@ import type { createModelConnections, createModelSettingsController } from "../m
 import { createNativeAgent } from "../models/execution-policy";
 import { detectModelProvider, type ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
-import type { WorkspaceAgentExecutor } from "./agent-workspace-exec";
+import type { DevelopmentRuntimeSecrets, WorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
 
 export type EvalResultRow = typeof projectAgentEvalResult.$inferSelect;
@@ -85,12 +85,7 @@ export type ProjectAgentsControllerDependencies = {
         | "appChannels"
       >
     | undefined;
-  environmentSecrets?: {
-    readonly configured: boolean;
-    read(
-      key: string,
-    ): Promise<{ bundle: { variables: Array<{ name: string; value: string }> } } | undefined>;
-  };
+  environmentSecrets?: DevelopmentRuntimeSecrets | undefined;
 };
 
 export type ProjectAgentsContext = {

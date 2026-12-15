@@ -72,7 +72,7 @@ func TestDetachedRecoveryReadReleasesAgentQueue(t *testing.T) {
 				close(interrupted)
 				return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody}, nil
 			})}}
-			rt.managers.terminals = terminal.NewManager(ctx, a, func(protocol.Message) error { return nil })
+			rt.managers.terminals = terminal.NewManager(ctx, a, func(protocol.Message) error { return nil }, nil)
 			defer rt.managers.terminals.CloseAll()
 			done := make(chan struct{})
 			go func() { rt.forwardAgentRequests(ctx); close(done) }()

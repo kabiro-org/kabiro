@@ -196,19 +196,12 @@ export type SystemTopologyInput = {
     ticketId: string | null;
     createdAt: string;
   }>;
-  mcps: ReadonlyArray<{
-    id: string;
-    name: string;
-    description: string;
-    connected: boolean;
-  }>;
+  mcps: ReadonlyArray<{ id: string; name: string; description: string; connected: boolean }>;
   latestRelease: SystemTopologyReleaseSummary | null;
 };
 
-const topDir = (path: string, fallback: string) => {
-  const parts = path.split("/");
-  return parts.length > 1 ? `${parts[0]}/` : fallback;
-};
+const topDir = (path: string, fallback: string) =>
+  path.includes("/") ? `${path.split("/")[0]}/` : fallback;
 
 const ARTIFACT_RULES: ReadonlyArray<
   readonly [RegExp, SystemDeliveryArtifact["kind"], string, ((p: string) => string)?]
@@ -259,7 +252,7 @@ export function detectRepoDeliveryArtifacts(
     const artifact: SystemDeliveryArtifact = {
       kind: rule[1],
       tool: rule[2],
-      path: rule[3] ? rule[3](path) : path,
+      path: rule[3]?.(path) ?? path,
     };
     seen.set(`${artifact.kind}:${artifact.tool}:${artifact.path}`, artifact);
   }
@@ -282,7 +275,6 @@ export function createTopologyGraphBuilder() {
   const edges = new Map<string, SystemTopologyEdge>();
   const envSet = new Set<string>();
   const agentNodeBySlug = new Map<string, string>();
-
   const ensureNode = (spec: TopologyNodeSpec): SystemTopologyNode => {
     const existing = nodes.get(spec.id);
     if (existing) return existing;
@@ -296,7 +288,6 @@ export function createTopologyGraphBuilder() {
     if (node.environment) envSet.add(node.environment);
     return node;
   };
-
   const addEdge = (
     from: string,
     to: string,
@@ -307,7 +298,7 @@ export function createTopologyGraphBuilder() {
     if (from === to || !nodes.has(from) || !nodes.has(to)) return;
     const id = `${from}->${to}`;
     const existing = edges.get(id);
-    if (!existing || (existing.inferred && !inferred)) {
+    if (!existing || (existing.inferred && !inferred))
       edges.set(id, {
         id,
         from,
@@ -316,9 +307,7 @@ export function createTopologyGraphBuilder() {
         ...(label ? { label } : {}),
         ...(inferred ? { inferred: true } : {}),
       });
-    }
   };
-
   return { nodes, edges, envSet, agentNodeBySlug, ensureNode, addEdge };
 }
 
@@ -335,13 +324,12 @@ export function discoverRepoServicesAndDatastores(
       if (!services.has(key)) services.set(key, { label: m[2], path: `${m[1]}/${m[2]}` });
     }
   }
-  if (!services.size && clean.length) {
+  if (!services.size && clean.length)
     services.set(slugifyAgentName(input.projectName), {
       label: input.projectName,
       path: clean.includes("package.json") ? "package.json" : (clean[0] ?? "."),
     });
-  }
-  for (const [slug, svc] of services) {
+  for (const [slug, svc] of services)
     builder.ensureNode({
       id: `service:${slug}`,
       kind: "service",
@@ -350,7 +338,6 @@ export function discoverRepoServicesAndDatastores(
       source: "repo",
       repoPath: svc.path,
     });
-  }
   const tpl = input.repoFiles.find((f) => f.path === ".kabiro/actor-template.json");
   const repoPath = tpl ? ".kabiro/actor-template.json" : undefined;
   for (const [id, label, subtitle, tplRe, pathRe] of [
@@ -408,16 +395,17 @@ export function discoverMastraAndStudioEntities(
       workflowId: wf.id,
     });
     for (const step of wf.nodes) {
-      if (step.kind === "agent" && step.referencedAgentId) {
-        const target = builder.agentNodeBySlug.get(slugifyAgentName(step.referencedAgentId));
-        if (target) builder.addEdge(nodeId, target, "calls", "agent", false);
-      }
+      const target =
+        step.kind === "agent" && step.referencedAgentId
+          ? builder.agentNodeBySlug.get(slugifyAgentName(step.referencedAgentId))
+          : undefined;
+      if (target) builder.addEdge(nodeId, target, "calls", "agent", false);
     }
   }
 }
 
 export function discoverMcpNodes(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
-  for (const mcp of input.mcps) {
+  for (const mcp of input.mcps)
     builder.ensureNode({
       id: `mcp:${mcp.id}`,
       kind: "mcp",
@@ -426,5 +414,4 @@ export function discoverMcpNodes(builder: TopologyGraphBuilder, input: SystemTop
       health: mcp.connected ? "healthy" : "degraded",
       source: "mcp",
     });
-  }
 }

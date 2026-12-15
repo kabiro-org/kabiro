@@ -292,19 +292,10 @@ export async function executeProjectTurn(
   responses.add(abort);
   if (deps.isClosed()) abort.abort();
 
-  const state = createTurnObservationState(prepared.history, command.ticketId);
-  const authorizeExecution = async () => {
-    abort.signal.throwIfAborted();
-    if (!(await turns.validateExecution(owner.id, token))) {
-      throw new CommandError("conflict", "The Agent no longer owns this conversation authority");
-    }
-    if (prepared.technicalPlanning || state.codeRead) {
-      await access.requireDevelopment(command.createdBy, command.projectId);
-    }
-  };
   const stopLeaseRenewal = startLeaseRenewal({
     intervalMS: 10_000,
     unref: true,
+    shouldSkip: () => deps.isClosed() || abort.signal.aborted,
     renew: async () => {
       if (!(await turns.renew(owner.id, token))) {
         deps.onDispatchStarted(owner.id);
@@ -316,6 +307,14 @@ export async function executeProjectTurn(
       abort.abort();
     },
   });
+
+  const state = createTurnObservationState(prepared.history, command.ticketId);
+  const authorizeExecution = async () => {
+    abort.signal.throwIfAborted();
+    if (prepared.technicalPlanning || state.codeRead) {
+      await access.requireDevelopment(command.createdBy, command.projectId);
+    }
+  };
 
   const generateTurnOutput = async () => {
     const streamable =

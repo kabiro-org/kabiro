@@ -20,6 +20,7 @@ import {
   closeWorkspaceTerminal,
   createProjectRepositoryReader,
   createStatusObserver,
+  getRecordedRuntimeAttempt,
   getRuntimeAttempt,
   listRuntimeAttempts,
   readProcessOutput,
@@ -164,6 +165,8 @@ export function createRuntimeController(
     const observed = await (await execution(attemptID)).resume(userID, sourceOnly);
     return getRuntimeAttempt(database, async () => observed, attemptID);
   };
+  const recordedAttempt = (attemptID: string) =>
+    getRecordedRuntimeAttempt(database, attemptID, async (id) => (await execution(id)).get());
 
   const status = createStatusObserver(database, hub, execution);
 
@@ -213,7 +216,7 @@ export function createRuntimeController(
             "Personal Workspace identity differs from its retained owner",
           );
       }
-      return this.get(
+      return recordedAttempt(
         await project(projectID).workspaces.start(
           userID,
           undefined,
@@ -232,7 +235,7 @@ export function createRuntimeController(
           SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`,
         "Change",
       );
-      return this.get(
+      return recordedAttempt(
         await project(projectID).workspaces.start(
           userID,
           changeID,
@@ -244,7 +247,7 @@ export function createRuntimeController(
     },
     async ensureStaging(projectID: string, userID: string) {
       await requireSetupReady(database.client, projectID);
-      return this.get(await project(projectID).isolated.stage(userID));
+      return recordedAttempt(await project(projectID).isolated.stage(userID));
     },
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.client<{ projectID: string }[]>`
@@ -252,7 +255,9 @@ export function createRuntimeController(
       if (!row) return null;
       await database.client.begin((sql) => projectAuthorityIn(sql, userID, row.projectID));
       await resolveVerificationJobHandle(database, options.forge, forgeBinding, verificationID);
-      return this.get(await project(row.projectID).verification.start(verificationID, userID));
+      return recordedAttempt(
+        await project(row.projectID).verification.start(verificationID, userID),
+      );
     },
     async startPublication(publicationID: string, userID: string) {
       const projectID = requireProjectID(
@@ -261,11 +266,11 @@ export function createRuntimeController(
           WHERE attempt IS NOT NULL AND (id=${publicationID} OR attempt->>'id'=${publicationID})`,
         "Publication",
       );
-      return this.get(await project(projectID).isolated.publish(publicationID, userID));
+      return recordedAttempt(await project(projectID).isolated.publish(publicationID, userID));
     },
     async startLearning(projectID: string, reviewID: string, userID: string) {
       await requireSetupReady(database.client, projectID);
-      return this.get(await project(projectID).isolated.learn(reviewID, userID));
+      return recordedAttempt(await project(projectID).isolated.learn(reviewID, userID));
     },
     async startStagingReplacement(promotionID: string, userID: string) {
       const projectID = requireProjectID(
@@ -273,7 +278,7 @@ export function createRuntimeController(
           SELECT project_id AS "projectID" FROM kabiro.change WHERE staging_promotion->>'id'=${promotionID} LIMIT 1`,
         "Promotion",
       );
-      return this.get(await project(projectID).isolated.stage(userID, promotionID));
+      return recordedAttempt(await project(projectID).isolated.stage(userID, promotionID));
     },
     async resumeForApp(attemptID: string, userID: string) {
       await access.requireRuntime(userID, attemptID, "app");
@@ -283,7 +288,7 @@ export function createRuntimeController(
     async pause(attemptID: string, pauseOptions?: { durability?: SuspendDurability }) {
       await options.onAttemptDeactivated?.(attemptID);
       await (await execution(attemptID)).suspend(pauseOptions);
-      return this.get(attemptID);
+      return recordedAttempt(attemptID);
     },
     async stop(attemptID: string) {
       await options.onAttemptDeactivated?.(attemptID);
@@ -305,7 +310,7 @@ export function createRuntimeController(
       await (await execution(attemptID)).stop();
       if (coding && codingStop && !(await codingStop.confirm(coding.changeID)))
         throw new CommandError("unavailable", "Compute stopped but Coding Stop is not confirmed");
-      return this.get(attemptID);
+      return recordedAttempt(attemptID);
     },
     get: (attemptID: string) =>
       getRuntimeAttempt(database, async (id) => (await execution(id)).get(), attemptID),

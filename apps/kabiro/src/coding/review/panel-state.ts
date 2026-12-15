@@ -32,14 +32,12 @@ export function resolveRecordingNotice(
 ): string | undefined {
   if (!recording || recording.state === "complete") return undefined;
   if (recording.state === "deleted") return t("workspace.recordingEmptyDeleted");
-  if (recording.state === "recording" || recording.state === "intended") {
+  if (recording.state === "recording" || recording.state === "intended")
     return t("workspace.recordingEmptyCapturing");
-  }
-  if (recording.state === "unavailable") {
+  if (recording.state === "unavailable")
     return !recording.reason || STANDARD_UNAVAILABLE_RECORDING_REASONS.has(recording.reason)
       ? t("workspace.recordingEmptyUnavailable")
       : recording.reason;
-  }
   return undefined;
 }
 
@@ -53,15 +51,13 @@ export function reviewTime(seconds: number, precise = false) {
   return precise ? `${clock}.${Math.floor(safe * 10) % 10}` : clock;
 }
 
-export function timedScenarios(scenarios: readonly Scenario[]) {
-  return scenarios
+export const timedScenarios = (scenarios: readonly Scenario[]) =>
+  scenarios
     .filter((item) => item.observationKind !== "source" && item.hasRecordingPosition !== false)
     .toSorted((a, b) => a.startedMs - b.startedMs);
-}
 
-export function scenarioAt(scenarios: readonly Scenario[], seconds: number) {
-  return timedScenarios(scenarios).findLast((item) => item.startedMs <= seconds * 1000);
-}
+export const scenarioAt = (scenarios: readonly Scenario[], seconds: number) =>
+  timedScenarios(scenarios).findLast((item) => item.startedMs <= seconds * 1000);
 
 export function adjacentScenario(
   scenarios: readonly Scenario[],
@@ -88,21 +84,19 @@ export function resolveReviewStagePresentation(input: {
     recording?.state === "intended" ||
     recording?.state === "recording" ||
     scenarios.some((scenario) => scenario.status === null)
-  ) {
+  )
     return "live-progress";
-  }
   return (!recording || recording.state === "unavailable" || recording.state === "deleted") &&
     hasLivePreview
     ? "preview"
     : "collapsed";
 }
 
-export function defaultReviewStageTab(
+export const defaultReviewStageTab = (
   presentation: ReviewStagePresentation,
   hasLivePreview: boolean,
-): "recording" | "preview" {
-  return presentation === "preview" && hasLivePreview ? "preview" : "recording";
-}
+): "recording" | "preview" =>
+  presentation === "preview" && hasLivePreview ? "preview" : "recording";
 
 export type PanelReviewCapture = {
   id: string;
@@ -121,41 +115,6 @@ export type PanelReviewCapture = {
   timestampMs?: number;
   region?: z.infer<typeof reviewRegion>;
 };
-
-export type RetainedReviewView = {
-  body: string;
-  kind: "comment" | "thread";
-  capture?: PanelReviewCapture | undefined;
-  time: number;
-  recordingID?: string;
-  scenario: string;
-  composing: boolean;
-  marking: boolean;
-  position: { x: number; y: number };
-  replies: Record<string, string>;
-};
-
-// Navigation state only. Preserve a draft and playhead when the Ticket view
-// unmounts to show another Kabiro tab; it never admits work or changes provenance.
-const MAX_RETAINED_REVIEW_VIEWS = 64;
-const retainedReviewViews = new Map<string, RetainedReviewView>();
-
-export function getRetainedReviewView(key: string): RetainedReviewView | undefined {
-  const hit = retainedReviewViews.get(key);
-  if (!hit) return undefined;
-  retainedReviewViews.delete(key);
-  retainedReviewViews.set(key, hit);
-  return hit;
-}
-
-export function saveRetainedReviewView(key: string, value: RetainedReviewView): void {
-  if (retainedReviewViews.has(key)) retainedReviewViews.delete(key);
-  else if (retainedReviewViews.size >= MAX_RETAINED_REVIEW_VIEWS) {
-    const oldest = retainedReviewViews.keys().next().value;
-    if (oldest !== undefined) retainedReviewViews.delete(oldest);
-  }
-  retainedReviewViews.set(key, value);
-}
 
 export function buildFeedbackAnnotation(
   frozen: PanelReviewCapture,
@@ -217,13 +176,11 @@ export function shouldPreservePausedScenario(
   selected: Scenario | undefined,
   currentTimeSeconds: number,
 ): boolean {
-  if (!selected) return false;
-  return (
-    selected.observationKind === "source" ||
-    selected.hasRecordingPosition === false ||
-    // Unchanged checks can share a compact frame. Keep the chosen paused
-    // result at that boundary, rather than replacing it with the last one.
-    Math.abs(selected.startedMs - currentTimeSeconds * 1000) <= 50
+  return Boolean(
+    selected &&
+      (selected.observationKind === "source" ||
+        selected.hasRecordingPosition === false ||
+        Math.abs(selected.startedMs - currentTimeSeconds * 1000) <= 50),
   );
 }
 
@@ -254,7 +211,6 @@ const GENERATED_PATTERNS = [
   /(?:^|\/)dist\//i,
   /\.min\.(?:js|css)$/i,
 ];
-
 const TEST_PATTERNS = [
   /(?:^|\/)(?:test|tests|__tests__)\//i,
   /\.(?:test|spec)\.[a-z0-9]+$/i,
@@ -263,8 +219,8 @@ const TEST_PATTERNS = [
 
 export function classifyReviewPath(path: string | undefined): ReviewPathCategory {
   if (!path) return "core";
-  if (GENERATED_PATTERNS.some((pattern) => pattern.test(path))) return "generated";
-  if (TEST_PATTERNS.some((pattern) => pattern.test(path))) return "test";
+  if (GENERATED_PATTERNS.some((p) => p.test(path))) return "generated";
+  if (TEST_PATTERNS.some((p) => p.test(path))) return "test";
   return "core";
 }
 
@@ -357,11 +313,7 @@ export type PreviewDocumentState =
 export type PreviewDraftState = { capture: PanelReviewCapture | undefined; dirty: boolean };
 export type PreviewReviewData = { feedback: ReviewFeedback[]; readOnly: boolean };
 
-const readyInput = z.object({
-  documentId: z.uuid(),
-  page: z.string().startsWith("/").max(4096),
-});
-
+const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
 const selectionInput = z.object({
   type: z.literal("kabiro-review-selection"),
   selectionId: z.uuid(),
@@ -373,7 +325,6 @@ const selectionInput = z.object({
 });
 
 export type PreviewSelectionPayload = z.infer<typeof selectionInput>;
-
 export type PreviewBridgeEvent =
   | { type: "ready"; documentId: string; page: string }
   | { type: "cancel" }
@@ -396,8 +347,7 @@ export function calculatePreviewPopoverPosition(
 ): { x: number; y: number } | undefined {
   if (!rect) return undefined;
   const point = capture?.region ? { x: capture.region.x, y: capture.region.y } : { x: 0.5, y: 0.2 };
-  const x = rect.width * point.x;
-  const y = rect.height * point.y;
+  const [x, y] = [rect.width * point.x, rect.height * point.y];
   return {
     x: Math.max(12, Math.min(rect.width - 336, x + 330 < rect.width ? x + 14 : x - 330)),
     y: Math.max(12, Math.min(Math.max(12, rect.height - 310), y + 18)),
@@ -464,17 +414,14 @@ export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | nu
 }
 
 type ComposerPosition = { x: number; y: number };
-
 export type ReviewLoadState =
   | { kind: "loading" }
   | { kind: "failed" }
   | { kind: "loaded"; view: VisualReview };
-
 export type ComposerPhase =
   | { kind: "closed"; position: ComposerPosition; capture?: PanelReviewCapture | undefined }
   | { kind: "marking"; position: ComposerPosition; capture: PanelReviewCapture }
   | { kind: "open"; position: ComposerPosition; capture?: PanelReviewCapture | undefined };
-
 export type ReviewBusyAction = "uploading" | "feedback" | "update" | "send" | null;
 export type ReviewDraftState = {
   body: string;
@@ -487,29 +434,72 @@ export type RecordingMediaState =
   | { kind: "ready"; paused: boolean; playhead: number; duration: number; ratio: number }
   | { kind: "failed"; playhead: number; duration: number; ratio: number };
 
-export type ReviewSessionTracker = ReturnType<typeof createReviewSessionTracker>;
+export type PlaybackHold =
+  | {
+      readonly kind: "chapter";
+      readonly index: number;
+      readonly total: number;
+      readonly scenario: VisualReview["scenarios"][number];
+    }
+  | { readonly kind: "proof"; readonly scenarioId: string };
 
-export function createReviewSessionTracker() {
-  const state = { generation: 0, inFlight: false };
-  return {
-    epoch: () => state.generation,
-    isCurrent: (epoch: number) => epoch === state.generation,
-    advanceScope() {
-      const next = ++state.generation;
-      state.inFlight = false;
-      return next;
-    },
-    invalidateScope() {
-      state.generation++;
-    },
-    isInFlight: () => state.inFlight,
-    beginFlight() {
-      if (state.inFlight) return false;
-      state.inFlight = true;
-      return true;
-    },
-    endFlight(epoch: number) {
-      if (epoch === state.generation) state.inFlight = false;
-    },
-  };
+export const CHAPTER_CARD_MS = 800;
+export const PROOF_HOLD_MS = 600;
+
+export function findPlaybackHoldAt(
+  chapters: readonly VisualReview["scenarios"][number][],
+  currentMs: number,
+  durationMs: number,
+  seenChapters: ReadonlySet<string>,
+  seenProofs: ReadonlySet<string>,
+): PlaybackHold | undefined {
+  for (let i = 0; i < chapters.length; i++) {
+    const chapter = chapters[i];
+    if (
+      chapter &&
+      !seenChapters.has(chapter.id) &&
+      currentMs >= chapter.startedMs &&
+      currentMs <= chapter.startedMs + 280
+    )
+      return { kind: "chapter", index: i + 1, total: chapters.length, scenario: chapter };
+  }
+  for (let i = 0; i < chapters.length; i++) {
+    const chapter = chapters[i];
+    if (!chapter || seenProofs.has(chapter.id)) continue;
+    const endMs = chapter.endedMs ?? durationMs;
+    const nextChapter = chapters[i + 1];
+    if (nextChapter && nextChapter.startedMs - endMs <= 300) continue;
+    if (endMs - chapter.startedMs >= 600 && currentMs >= endMs - 160 && currentMs <= endMs + 120)
+      return { kind: "proof", scenarioId: chapter.id };
+  }
+  return undefined;
+}
+
+export async function focusFeedbackEntry(
+  item: ReviewFeedback,
+  view: VisualReview | undefined,
+  stage:
+    | { pause(): void; exitFullscreen(): Promise<void>; seek(seconds: number): void }
+    | undefined,
+  surface: { querySelector<E extends HTMLElement>(selector: string): E | null } | undefined,
+  onOpenResolved?: () => void,
+) {
+  stage?.pause();
+  await stage?.exitFullscreen();
+  const a = item.annotation;
+  if (a?.source === "recording" && a.recordingId === view?.recording?.id) {
+    stage?.pause();
+    stage?.seek(a.timestampMs / 1000);
+  }
+  if (item.state === "resolved") {
+    onOpenResolved?.();
+    await new Promise<void>((r) =>
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(() => r())
+        : queueMicrotask(r),
+    );
+  }
+  const entry = surface?.querySelector<HTMLElement>(`#review-feedback-${item.id}`);
+  entry?.scrollIntoView({ block: "nearest" });
+  entry?.focus({ preventScroll: true });
 }

@@ -45,7 +45,6 @@ export type RuntimeActorObservation = {
 
 type BuildBrowserSessionMeta = {
   createConfirmedAt?: string | null;
-  cleanupIntendedAt?: string | null;
   cleanupConfirmedAt?: string | null;
   outcomeSummary?: string | null;
   inspectionContext?: Record<string, unknown> | null;
@@ -255,11 +254,6 @@ export const browserSession = kabiroSchema.table(
     index("browser_session_open_native_idx")
       .on(table.projectId)
       .where(sql`${table.native} IS NOT NULL AND (${table.native}->>'actorDeletedAt') IS NULL`),
-    index("browser_session_cleanup_intended_idx")
-      .on(table.updatedAt)
-      .where(
-        sql`${table.state} <> 'closed'::text AND (${table.meta}->>'cleanupIntendedAt') IS NOT NULL`,
-      ),
     check("browser_session_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -49,7 +48,6 @@ func (b nativeBrowserBootstrap) validate() error {
 	_, err := browserWorkerArguments(b.Apps)
 	return err
 }
-
 type nativeBrowserFrame struct {
 	Type        string             `json:"type"`
 	ActorUID    string             `json:"actorUID,omitempty"`
@@ -63,12 +61,12 @@ type nativeBrowserFrame struct {
 	Headers     http.Header        `json:"headers,omitempty"`
 	Status      int                `json:"status,omitempty"`
 	Data        string             `json:"data,omitempty"`
+	RawData     []byte             `json:"-"`
 	MessageType int                `json:"messageType,omitempty"`
 	Protocol    string             `json:"protocol,omitempty"`
 	Error       string             `json:"error,omitempty"`
 	Context     *InspectionContext `json:"context,omitempty"`
 }
-
 type nativeBrowserPending struct {
 	first, socket chan nativeBrowserFrame
 	data          chan []byte
@@ -82,19 +80,9 @@ type nativeBrowserPending struct {
 }
 
 func (p *nativeBrowserPending) end(err error) {
-	p.once.Do(func() {
-		p.mu.Lock()
-		p.err = err
-		p.mu.Unlock()
-		close(p.done)
-	})
+	p.once.Do(func() { p.mu.Lock(); p.err = err; p.mu.Unlock(); close(p.done) })
 }
-
-func (p *nativeBrowserPending) lastErr() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.err
-}
+func (p *nativeBrowserPending) lastErr() error { p.mu.Lock(); defer p.mu.Unlock(); return p.err }
 
 func (p *nativeBrowserPending) waitFirst(ctx, peerCtx context.Context) (first nativeBrowserFrame) {
 	select {
@@ -109,7 +97,6 @@ func (p *nativeBrowserPending) waitFirst(ctx, peerCtx context.Context) (first na
 	}
 	return first
 }
-
 type nativeBrowserPeer struct {
 	connection *websocket.Conn
 	ctx        context.Context
@@ -122,10 +109,7 @@ type nativeBrowserPeer struct {
 
 func newNativeBrowserPeer(ctx context.Context, connection *websocket.Conn, scope RuntimeRequest, channels []protocol.Channel) (*nativeBrowserPeer, error) {
 	live, cancel := context.WithCancel(ctx)
-	peer := &nativeBrowserPeer{
-		connection: connection, ctx: live, cancel: cancel, scope: scope,
-		pending: make(map[string]*nativeBrowserPending), routes: make(map[string]string),
-	}
+	peer := &nativeBrowserPeer{connection: connection, ctx: live, cancel: cancel, scope: scope, pending: make(map[string]*nativeBrowserPending), routes: make(map[string]string)}
 	for _, ch := range channels {
 		if ch.Kind != "app" || protocol.ValidateTarget(ch.Target) != nil {
 			cancel()
@@ -141,13 +125,17 @@ func newNativeBrowserPeer(ctx context.Context, connection *websocket.Conn, scope
 	}
 	return peer, nil
 }
-
 func (peer *nativeBrowserPeer) send(frame nativeBrowserFrame) error {
 	return peer.sendContext(peer.ctx, frame)
 }
-
 func (peer *nativeBrowserPeer) sendContext(ctx context.Context, frame nativeBrowserFrame) error {
-	data, err := json.Marshal(frame)
+	msgType, data, err := encodeNativeBrowserWireFrame(frame)
+	if err != nil {
+		return err
+	} else if msgType == 0 {
+		msgType = websocket.TextMessage
+		data, err = json.Marshal(frame)
+	}
 	if err != nil || len(data) > nativeBrowserMaxFrame {
 		return errors.New("native Browser frame exceeds its bound")
 	}
@@ -155,9 +143,7 @@ func (peer *nativeBrowserPeer) sendContext(ctx context.Context, frame nativeBrow
 	defer peer.write.Unlock()
 	if peer.ctx.Err() != nil || ctx.Err() != nil {
 		return errors.New("native Browser control connection ended")
-	}
-	if peer.connection.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil ||
-		peer.connection.WriteMessage(websocket.TextMessage, data) != nil {
+	} else if peer.connection.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil || peer.connection.WriteMessage(msgType, data) != nil {
 		peer.cancel()
 		return errors.New("native Browser response was not confirmed")
 	}
@@ -172,10 +158,7 @@ func (peer *nativeBrowserPeer) request(ctx context.Context, frame nativeBrowserF
 	if err != nil {
 		return nil, nil, errors.New("native Browser message identity is unavailable")
 	}
-	pending := &nativeBrowserPending{
-		first: make(chan nativeBrowserFrame, 1), data: make(chan []byte, 16),
-		done: make(chan struct{}), kind: frame.Type, socket: make(chan nativeBrowserFrame, 16),
-	}
+	pending := &nativeBrowserPending{first: make(chan nativeBrowserFrame, 1), data: make(chan []byte, 16), done: make(chan struct{}), kind: frame.Type, socket: make(chan nativeBrowserFrame, 16)}
 	peer.mu.Lock()
 	if len(peer.pending) >= 32 {
 		peer.mu.Unlock()
@@ -216,46 +199,41 @@ func (peer *nativeBrowserPeer) receive(frame nativeBrowserFrame) error {
 		p.head = true
 		p.first <- frame
 	case "app-data":
-		data, err := base64.StdEncoding.DecodeString(frame.Data)
-		if !p.head || p.kind != "app-request" || err != nil || len(data) == 0 || len(data) > 64<<10 {
+		data := frame.RawData
+		if !p.head || p.kind != "app-request" || len(data) == 0 || len(data) > 64<<10 {
 			return errors.New("native Browser App response frame is invalid")
 		}
 		if p.bytes += len(data); p.bytes > protocol.MaxResponseBytes {
 			p.end(errors.New("native Browser App response exceeds its bound"))
-			return nil
+		} else {
+			select {
+			case p.data <- data:
+			case <-p.done:
+			default:
+				p.end(errors.New("native Browser App response consumer is too slow"))
+			}
 		}
-		select {
-		case p.data <- data:
-		case <-p.done:
-		default:
-			p.end(errors.New("native Browser App response consumer is too slow"))
-		}
-	case "app-end":
-		if p.kind != "app-request" {
+	case "app-end", "app-socket-close":
+		if (frame.Type == "app-end" && p.kind != "app-request") || (frame.Type == "app-socket-close" && p.kind != "app-socket-open") {
 			return errors.New("native Browser relay response kind changed")
 		}
 		p.end(nil)
 	case "app-socket-message":
-		data, err := base64.StdEncoding.Strict().DecodeString(frame.Data)
-		if p.kind != "app-socket-open" || !p.head || err != nil || len(data) > 64<<10 ||
+		data := frame.RawData
+		if p.kind != "app-socket-open" || !p.head || data == nil || len(data) > 64<<10 ||
 			(frame.MessageType != websocket.TextMessage && frame.MessageType != websocket.BinaryMessage) {
 			return errors.New("native Browser App WebSocket frame is invalid")
 		}
 		if p.bytes += len(data); p.bytes > protocol.MaxResponseBytes {
 			p.end(errors.New("native Browser App WebSocket output exceeds its bound"))
-			return nil
+		} else {
+			select {
+			case p.socket <- nativeBrowserFrame{MessageType: frame.MessageType, RawData: data}:
+			case <-p.done:
+			default:
+				p.end(errors.New("native Browser App WebSocket consumer is too slow"))
+			}
 		}
-		select {
-		case p.socket <- nativeBrowserFrame{MessageType: frame.MessageType, Data: frame.Data}:
-		case <-p.done:
-		default:
-			p.end(errors.New("native Browser App WebSocket consumer is too slow"))
-		}
-	case "app-socket-close":
-		if p.kind != "app-socket-open" {
-			return errors.New("native Browser relay response kind changed")
-		}
-		p.end(nil)
 	case "relay-error":
 		p.end(errors.New("native Browser relay operation was not confirmed"))
 	default:
@@ -270,11 +248,10 @@ func (peer *nativeBrowserPeer) observation(ctx context.Context, _ RuntimeRequest
 		return nil, err
 	}
 	defer release()
-	result := pending.waitFirst(ctx, peer.ctx)
-	if ctx.Err() != nil || peer.ctx.Err() != nil || result.Type != "inspection-context" || result.Context == nil {
-		return nil, errors.New("native Browser Source context is unavailable")
+	if res := pending.waitFirst(ctx, peer.ctx); ctx.Err() == nil && peer.ctx.Err() == nil && res.Type == "inspection-context" && res.Context != nil {
+		return res.Context, nil
 	}
-	return result.Context, nil
+	return nil, errors.New("native Browser Source context is unavailable")
 }
 
 type nativeBrowserResponseBody struct {
@@ -286,13 +263,11 @@ type nativeBrowserResponseBody struct {
 
 func (body *nativeBrowserResponseBody) Read(data []byte) (int, error) {
 	for {
-		if err := body.ctx.Err(); err != nil {
-			return 0, err
-		}
-		if body.peer.Err() != nil {
+		if body.ctx.Err() != nil {
+			return 0, body.ctx.Err()
+		} else if body.peer.Err() != nil {
 			return 0, errors.New("native Browser App stream ended")
-		}
-		if body.buffer.Len() != 0 {
+		} else if body.buffer.Len() != 0 {
 			return body.buffer.Read(data)
 		}
 		select {
@@ -321,7 +296,6 @@ func (body *nativeBrowserResponseBody) Read(data []byte) (int, error) {
 		}
 	}
 }
-
 func (body *nativeBrowserResponseBody) Close() error { body.release(); return nil }
 
 func (peer *nativeBrowserPeer) close() {
@@ -353,22 +327,22 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 	for _, path := range []string{"/kabiro", nativeBrowserDirectory, filepath.Join(nativeBrowserDirectory, "config")} {
 		if os.MkdirAll(path, 0755) != nil {
 			return errors.New("native Browser control storage is unavailable")
-		}
-		if err := protectNativeBrowserDirectory(path); err != nil {
+		} else if err := protectNativeBrowserDirectory(path); err != nil {
 			return err
 		}
 	}
 	handler := newNativeBrowserGateway(ctx, bootstrap, uid)
-	server := &http.Server{Addr: ":80", Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
-	finished := make(chan error, 1)
+	if strings.HasPrefix(bootstrap.Scope.AgentSessionID, "ses_preview_") {
+		handler.startPreviewWarmup()
+	}
+	defer handler.claimWorker(ctx, nil)
+	server, finished := &http.Server{Addr: ":80", Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}, make(chan error, 1)
 	go func() { finished <- server.ListenAndServe() }()
 	select {
 	case err := <-finished:
 		return err
 	case <-ctx.Done():
-		handler.mu.Lock()
-		handler.closing = true
-		handler.mu.Unlock()
+		handler.claimWorker(ctx, nil)
 		server.Close()
 		err := <-finished
 		_ = err
@@ -377,20 +351,72 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 type nativeBrowserGateway struct {
-	ctx       context.Context
-	bootstrap nativeBrowserBootstrap
-	uid       string
-	connected atomic.Bool
-	handlers  sync.WaitGroup
-	mu        sync.Mutex
-	closing   bool
+	ctx        context.Context
+	bootstrap  nativeBrowserBootstrap
+	uid        string
+	connected  atomic.Bool
+	handlers   sync.WaitGroup
+	mu         sync.Mutex
+	closing    bool
+	warmWorker *nativeBrowserWorker
+	warmBind   func(*nativeBrowserPeer)
 }
 
 func newNativeBrowserGateway(ctx context.Context, bootstrap nativeBrowserBootstrap, uid string) *nativeBrowserGateway {
 	return &nativeBrowserGateway{ctx: ctx, bootstrap: bootstrap, uid: uid}
 }
-
+func (gateway *nativeBrowserGateway) startPreviewWarmup() {
+	ready := make(chan struct{})
+	var once sync.Once
+	var bound atomic.Pointer[nativeBrowserPeer]
+	w := gateway.wireWorker(gateway.ctx, nil, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-ready:
+			if p := bound.Load(); p != nil {
+				return p.RoundTrip(r)
+			}
+			return nil, errors.New("native Browser relay is unavailable")
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}))
+	gateway.mu.Lock()
+	gateway.warmWorker, gateway.warmBind = w, func(p *nativeBrowserPeer) {
+		if p != nil {
+			bound.Store(p)
+		}
+		once.Do(func() { close(ready) })
+	}
+	gateway.handlers.Add(1)
+	gateway.mu.Unlock()
+	go func() { defer gateway.handlers.Done(); _ = w.ensurePreviewDesktop(w.ctx) }()
+}
+func (gateway *nativeBrowserGateway) claimWorker(live context.Context, peer *nativeBrowserPeer) *nativeBrowserWorker {
+	gateway.mu.Lock()
+	gateway.closing = gateway.closing || peer == nil
+	w, b := gateway.warmWorker, gateway.warmBind
+	gateway.warmWorker, gateway.warmBind = nil, nil
+	gateway.mu.Unlock()
+	if w != nil && peer == nil {
+		b(nil)
+		_ = w.close()
+		return nil
+	} else if peer == nil {
+		return nil
+	} else if w != nil {
+		w.mu.Lock()
+		w.observe = peer.observation
+		w.mu.Unlock()
+		b(peer)
+		return w
+	}
+	return gateway.wireWorker(live, peer, peer)
+}
 func (gateway *nativeBrowserGateway) admitUpgrade(r *http.Request) bool {
 	auth, expected, protos := r.Header.Get("Authorization"), "Bearer "+gateway.bootstrap.Token, websocket.Subprotocols(r)
 	return r.Method == http.MethodGet && r.URL.Path == nativeBrowserPath && r.URL.RawQuery == "" &&
@@ -400,22 +426,20 @@ func (gateway *nativeBrowserGateway) admitUpgrade(r *http.Request) bool {
 		len(r.Header.Values("X-Kabiro-Browser-Session")) == 1 && r.Header.Get("X-Kabiro-Browser-Session") == gateway.bootstrap.Scope.SessionID &&
 		len(protos) == 1 && protos[0] == nativeBrowserProtocol
 }
-
-func (gateway *nativeBrowserGateway) wireWorker(live context.Context, peer *nativeBrowserPeer) *nativeBrowserWorker {
-	worker := newNativeBrowserWorker(live, protocol.Assignment{
-		RuntimeAttemptID: gateway.bootstrap.AttemptID, Generation: gateway.bootstrap.Generation, Channels: gateway.bootstrap.Apps,
-	}, gateway.bootstrap.Scope)
-	worker.observe = peer.observation
+func (gateway *nativeBrowserGateway) wireWorker(live context.Context, peer *nativeBrowserPeer, transport http.RoundTripper) *nativeBrowserWorker {
+	worker := newNativeBrowserWorker(live, protocol.Assignment{RuntimeAttemptID: gateway.bootstrap.AttemptID, Generation: gateway.bootstrap.Generation, Channels: gateway.bootstrap.Apps}, gateway.bootstrap.Scope)
+	if peer != nil {
+		worker.observe = peer.observation
+	}
 	worker.startProxy = func(ctx context.Context) (func(), error) {
-		proxy, err := newBrowserAppProxy(ctx, gateway.bootstrap.Apps, peer)
+		proxy, err := newBrowserAppProxy(ctx, gateway.bootstrap.Apps, transport)
 		if err != nil {
 			return nil, err
 		}
 		worker.httpRead = func(ctx context.Context, app string, after uint64) (json.RawMessage, error) {
 			if ctx.Err() != nil || proxy.authority.Err() != nil || after > maxBrowserObservationCursor {
 				return nil, errBrowserAuthorityEnded
-			}
-			if route, ok := proxy.routes["http://"+app+".kabiro.invalid"]; !ok || route.app != app {
+			} else if route, ok := proxy.routes["http://"+app+".kabiro.invalid"]; !ok || route.app != app {
 				return nil, errBrowserTargetDenied
 			}
 			page, _ := json.Marshal(proxy.observationPage(app, after))
@@ -444,12 +468,10 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 	if request.Method == http.MethodGet && request.URL.Path == "/readyz" && request.URL.RawQuery == "" {
 		writer.WriteHeader(http.StatusOK)
 		return
-	}
-	if !gateway.admitUpgrade(request) {
+	} else if !gateway.admitUpgrade(request) {
 		http.Error(writer, "native Browser scope is not admitted", http.StatusForbidden)
 		return
-	}
-	if !gateway.connected.CompareAndSwap(false, true) {
+	} else if !gateway.connected.CompareAndSwap(false, true) {
 		http.Error(writer, "native Browser requires original owned cleanup", http.StatusConflict)
 		return
 	}
@@ -465,56 +487,48 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		connection.Close()
 		return
 	}
-	worker := gateway.wireWorker(live, peer)
-	defer func() { _ = worker.close(); peer.close() }()
+	worker := gateway.claimWorker(live, peer)
 	vnc := newVNCRelay(live, defaultVNCAddress, peer.send)
 	if strings.HasPrefix(gateway.bootstrap.Scope.AgentSessionID, "ses_preview_") {
 		vnc.onBeforeDial = worker.ensurePreviewDesktop
 	}
-	defer vnc.closeAll()
+	defer func() { vnc.closeAll(); _ = worker.close(); peer.close() }()
 	if peer.send(nativeBrowserFrame{Type: "browser-connected", ActorUID: gateway.uid, SessionID: gateway.bootstrap.Scope.SessionID}) != nil {
 		return
 	}
-	stop := context.AfterFunc(live, func() { connection.Close() })
-	defer stop()
+	defer context.AfterFunc(live, func() { connection.Close() })()
 	connection.SetReadLimit(nativeBrowserMaxFrame)
-	type queuedOp struct {
-		msg   protocol.Message
-		scope RuntimeRequest
+	runOp := func(msg protocol.Message, s RuntimeRequest) bool {
+		resp := worker.handleScoped(live, msg, s)
+		if peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &resp}) != nil {
+			cancel()
+			return false
+		}
+		return true
 	}
-	queue, done := make(chan queuedOp, 8), make(chan struct{})
+	queue, done, chunkSem := make(chan func() bool, 8), make(chan struct{}), make(chan struct{}, 8)
+	var chunkWG sync.WaitGroup
 	go func() {
 		defer close(done)
 		for {
 			select {
 			case <-live.Done():
 				return
-			case item := <-queue:
-				if live.Err() != nil {
-					return
-				}
-				resp := worker.handleScoped(live, item.msg, item.scope)
-				if peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &resp}) != nil {
-					cancel()
-					connection.Close()
+			case fn := <-queue:
+				if live.Err() != nil || !fn() {
 					return
 				}
 			}
 		}
 	}()
-	defer func() { cancel(); peer.close(); worker.cancel(); <-done }()
+	defer func() { cancel(); peer.close(); worker.cancel(); <-done; chunkWG.Wait() }()
 	sendOpError := func(op *protocol.Message, msg string) {
-		resp := protocol.Message{Type: "operation-response", OperationID: op.OperationID, Action: op.Action, Error: msg}
-		_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &resp})
+		_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &protocol.Message{Type: "operation-response", OperationID: op.OperationID, Action: op.Action, Error: msg}})
 	}
 	seen := make(map[string]bool)
 	for {
-		kind, data, err := connection.ReadMessage()
+		frame, err := readNativeBrowserFrame(connection)
 		if err != nil {
-			return
-		}
-		frame, err := protocol.DecodeStrictJSON[nativeBrowserFrame](bytes.NewReader(data))
-		if kind != websocket.TextMessage || err != nil {
 			return
 		}
 		switch frame.Type {
@@ -527,30 +541,37 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			if op == nil || !protocol.UUIDPattern.MatchString(op.OperationID) {
 				return
 			}
-			scope, scopeErr := decodeBrowserRuntimeRequest(*op, worker.assignment, false)
-			if scopeErr != nil {
+			scope, err := decodeBrowserRuntimeRequest(*op, worker.assignment, false)
+			if err != nil {
 				sendOpError(op, "browser operation does not match its admitted execution scope")
-				continue
-			}
-			if op.Action == "browser-renew" {
-				resp := worker.handleScoped(live, *op, scope)
-				if peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &resp}) != nil {
+			} else if op.Action == "browser-renew" {
+				if !runOp(*op, scope) {
 					return
 				}
-				continue
-			}
-			if op.Action == "browser-close" {
-				worker.cancel()
-			}
-			if seen[op.OperationID] || len(seen) >= 16384 {
-				sendOpError(op, "browser operation was already dispatched or its scope ended")
-				continue
-			}
-			seen[op.OperationID] = true
-			select {
-			case queue <- queuedOp{*op, scope}:
-			default:
-				sendOpError(op, "browser operation queue is full")
+			} else {
+				if op.Action == "browser-close" {
+					worker.cancel()
+				}
+				if seen[op.OperationID] || len(seen) >= 16384 {
+					sendOpError(op, "browser operation was already dispatched or its scope ended")
+					continue
+				}
+				seen[op.OperationID] = true
+				if op.Action == "browser-recording-chunk" {
+					select {
+					case chunkSem <- struct{}{}:
+						chunkWG.Add(1)
+						go func(m protocol.Message, s RuntimeRequest) { defer func() { <-chunkSem; chunkWG.Done() }(); runOp(m, s) }(*op, scope)
+					default:
+						sendOpError(op, "browser operation queue is full")
+					}
+				} else {
+					select {
+					case queue <- func() bool { return runOp(*op, scope) }:
+					default:
+						sendOpError(op, "browser operation queue is full")
+					}
+				}
 			}
 		default:
 			if peer.receive(frame) != nil {
@@ -565,8 +586,7 @@ func serveNativeBrowserAppProxy(ctx context.Context, proxy *browserAppProxy) (fu
 	if err != nil {
 		return nil, errors.New("native Browser App proxy is unavailable")
 	}
-	server := &http.Server{Handler: proxy, ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
-	done := make(chan struct{})
+	server, done := &http.Server{Handler: proxy, ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}, make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	var once sync.Once
 	stop := func() { once.Do(func() { server.Close(); <-done }) }

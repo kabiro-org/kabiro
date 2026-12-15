@@ -15,19 +15,18 @@ import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
-import { desktopSpaceLabel } from "./desktop-space-state";
-import { latestAgentToolActivity } from "./kabiro-agent-state";
 import {
-  type DesktopContext,
+  desktopSpaceLabel,
   type InterviewReplyTarget,
   isRunningProjectChange,
   useDesktopWorkspace,
-} from "./kabiro-view-models";
+} from "./desktop-space-state";
+import { latestAgentToolActivity } from "./kabiro-agent-state";
 import { OrchestratorThreadSwitcher, TelegramThreadsSidebar } from "./orchestrator-chrome";
 import {
   createPersonalCodingController,
   type PersonalCodingController,
-  PersonalCodingPanel,
+  PersonalCodingThread,
 } from "./personal-coding-panel";
 import {
   type CodingSwitcherSessions,
@@ -46,13 +45,13 @@ const codingTriggerDot = (controls: PersonalCodingController) =>
         };
 
 function PinnedLiveStatusBar(props: {
-  desktop: DesktopContext;
   showPersonalCoding: boolean;
   codingControls: PersonalCodingController | undefined;
 }) {
-  const { signals, permissions } = props.desktop.core;
-  const { agentState, presentation } = props.desktop;
-  const { spaceActions } = props.desktop.commands;
+  const desktop = useDesktopWorkspace();
+  const { signals, permissions } = desktop.core;
+  const { agentState, presentation } = desktop;
+  const { spaceActions } = desktop.commands;
   const [planOpen, setPlanOpen] = createSignal(() => {
     signals.assistantTicketID();
     return false;
@@ -65,7 +64,7 @@ function PinnedLiveStatusBar(props: {
 
   const statusMeta = createMemo(() => {
     if (props.showPersonalCoding && props.codingControls) {
-      if (props.codingControls.isWorking()) {
+      if (props.codingControls.isWorking())
         return {
           failed: false,
           running: true,
@@ -73,8 +72,7 @@ function PinnedLiveStatusBar(props: {
           text: t("desktop.sessionStateWorking"),
           detail: props.codingControls.activeToolLabel(),
         };
-      }
-      if (props.codingControls.sessionFailed()) {
+      if (props.codingControls.view()?.state === "failed")
         return {
           failed: true,
           running: false,
@@ -82,7 +80,6 @@ function PinnedLiveStatusBar(props: {
           text: t("common.chatActivityFailed"),
           detail: props.codingControls.lastError(),
         };
-      }
       return undefined;
     }
     const change = ticketChange();
@@ -189,7 +186,6 @@ function PinnedLiveStatusBar(props: {
               </Show>
             </div>
           </div>
-
           <Show when={planOpen() && todos().length > 0}>
             <ul class="m-0 mt-1.5 grid max-h-36 list-none gap-1 overflow-y-auto border-t border-line-subtle/75 pt-1.5 p-0">
               <For each={todos()} keyed={(item) => item.id}>
@@ -237,7 +233,6 @@ function PinnedLiveStatusBar(props: {
 }
 
 function ChatPanelHeader(props: {
-  desktop: DesktopContext;
   switcherOpen: boolean;
   onSwitcherOpenChange: (open: boolean) => void;
   showExpandedSidebar: boolean;
@@ -252,10 +247,11 @@ function ChatPanelHeader(props: {
   onClose: () => void;
   onHeaderContextMenu?: ((event: MouseEvent) => void) | undefined;
 }) {
-  const { signals, board, windowState } = props.desktop.core;
-  const { presentation, derived } = props.desktop;
-  const { workspaceActions } = props.desktop.controllers;
-  const { spaceActions } = props.desktop.commands;
+  const desktop = useDesktopWorkspace();
+  const { signals, board, windowState } = desktop.core;
+  const { presentation, derived } = desktop;
+  const { workspaceActions } = desktop.controllers;
+  const { spaceActions } = desktop.commands;
 
   const target = () => signals.chatTarget();
   const threadTicketID = () => {
@@ -297,7 +293,6 @@ function ChatPanelHeader(props: {
         : windowState.hasPane("document") && windowState.workspaceView() === cur.space)
     );
   };
-
   const reviewInboxForCurrentTicket = () => {
     const id = threadTicketID();
     return id
@@ -308,7 +303,6 @@ function ChatPanelHeader(props: {
     const id = threadTicketID();
     return derived.allNeedsYouItems().filter((i) => !(id && i.ticketId === id)).length;
   };
-
   const backTargetLabel = () => {
     const cross = signals.crossProjectReturn();
     if (signals.chatHistory().length === 0 && cross) {
@@ -328,7 +322,6 @@ function ChatPanelHeader(props: {
       target: back.kind === "ticket" ? ticketReference(back.ticketID) : spaceLabelFor(back.space),
     });
   };
-
   const returnToStageLabel = () => {
     if (!windowState.chatExpanded() || !props.onReturnToStage) return undefined;
     const tab = windowState.activeWorkspaceTab();
@@ -339,26 +332,20 @@ function ChatPanelHeader(props: {
     });
     return t("desktop.backToStage", { stage });
   };
-
   const activeCodingSessionTitle = () => {
     const cur = target();
     if (cur.kind !== "coding") return undefined;
     const controls = props.codingControls;
     if (controls && controls.space() === cur.space) {
-      const liveTitle = controls.sessionTitle()?.trim();
+      const view = controls.view();
+      const liveTitle = view?.sessionTitle?.trim();
       if (liveTitle) return liveTitle;
-      const activeId = controls.activeSessionId();
-      const match = activeId
-        ? controls
-            .sessions()
-            .find((s) => s.id === activeId)
-            ?.title.trim()
-        : "";
+      const activeId = view?.sessionId;
+      const match = activeId ? view?.sessions.find((s) => s.id === activeId)?.title.trim() : "";
       if (match) return match;
     }
     return props.codingSessions.sessionsFor(cur.space)[0]?.title.trim() || undefined;
   };
-
   const triggerStatusDot = () => {
     const cur = target();
     if (cur.kind === "coding" && props.codingControls)
@@ -372,7 +359,6 @@ function ChatPanelHeader(props: {
     }
     return undefined;
   };
-
   const headerIdentity = () => {
     const cur = target();
     const controls = props.codingControls;
@@ -382,14 +368,13 @@ function ChatPanelHeader(props: {
       sessionTitle: activeCodingSessionTitle(),
       branch:
         cur.kind === "coding" && controls && controls.space() === cur.space
-          ? controls.branch() || undefined
+          ? controls.view()?.branch || undefined
           : undefined,
       ticketRef: threadTicketRef(),
       ticketTitle: threadTicket()?.title,
       ticketImplementationSelected: props.ticketImplementationSelected,
     });
   };
-
   const headerTitleContent = () => {
     const id = headerIdentity();
     return (
@@ -513,7 +498,6 @@ function ChatPanelHeader(props: {
             }
           >
             <OrchestratorThreadSwitcher
-              desktop={props.desktop}
               codingSessions={props.codingSessions}
               open={props.switcherOpen}
               onOpenChange={props.onSwitcherOpenChange}
@@ -700,27 +684,26 @@ export function AssistantPanel(props: {
   const allRunningCodingSessions = createMemo<PersonalCodingSessionSummary[]>(() => {
     const merged = new Map<string, PersonalCodingSessionSummary>();
     for (const s of allCodingSessionsQuery.data() ?? []) merged.set(s.id, s);
-    if (showPersonalCoding()) for (const s of coding.sessions()) merged.set(s.id, s);
+    if (showPersonalCoding()) for (const s of coding.view()?.sessions ?? []) merged.set(s.id, s);
     return [...merged.values()].filter((s) => s.state === "working");
   });
 
   const showExpandedSidebar = () => !props.split && !windowState.narrowViewport();
   const activateCodingSpace = (space: PersonalCodingSpace) => {
-    if (codingSpace() !== space) {
+    if (codingSpace() !== space)
       void spaceActions.selectChatTarget(
         { kind: "coding", space },
         { openDock: !showExpandedSidebar() },
       );
-    }
   };
 
   const codingSessions: CodingSwitcherSessions = {
     sessionsFor: (space) =>
       showPersonalCoding() && coding.space() === space
-        ? coding.sessions()
+        ? (coding.view()?.sessions ?? [])
         : (preloadedBySpace()[space] ?? []),
     activeSpace: () => (showPersonalCoding() ? coding.space() : undefined),
-    activeSessionId: () => (showPersonalCoding() ? coding.activeSessionId() : undefined),
+    activeSessionId: () => (showPersonalCoding() ? coding.view()?.sessionId : undefined),
     canCreateSession: () => Boolean(coding.workspaceReady() || derived.personalWorkspaceID()),
     onSelectSession: (space, sessionId) => {
       coding.selectSession(space, sessionId);
@@ -743,7 +726,6 @@ export function AssistantPanel(props: {
       })()}
     >
       <ChatPanelHeader
-        desktop={desktop}
         switcherOpen={switcherOpen()}
         onSwitcherOpenChange={setSwitcherOpen}
         showExpandedSidebar={showExpandedSidebar()}
@@ -760,15 +742,12 @@ export function AssistantPanel(props: {
         onHeaderContextMenu={props.onHeaderContextMenu}
         onClose={() => (props.onCloseWindow ? props.onCloseWindow() : derived.collapseChat())}
       />
-
       <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <Show when={showExpandedSidebar() && sidebarOpen()}>
-          <TelegramThreadsSidebar desktop={desktop} codingSessions={codingSessions} />
+          <TelegramThreadsSidebar codingSessions={codingSessions} />
         </Show>
-
         <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <PinnedLiveStatusBar
-            desktop={desktop}
             showPersonalCoding={showPersonalCoding()}
             codingControls={showPersonalCoding() ? coding : undefined}
           />
@@ -778,7 +757,6 @@ export function AssistantPanel(props: {
               workspaceActions.openSettings({ scope: "project", category: "limits" })
             }
           />
-
           <div
             class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${
               !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"
@@ -787,30 +765,24 @@ export function AssistantPanel(props: {
             <Show
               when={showPersonalCoding()}
               fallback={
-                <>
-                  <AssistantThread
-                    onRequestCustomReply={(next) => {
-                      setReplyTarget(next);
-                      composerRequests.requestComposer({ focus: true });
-                    }}
-                  />
-                  <AssistantComposer
-                    runningCodingSessions={allRunningCodingSessions()}
-                    onOpenCodingSession={codingSessions.onSelectSession}
-                    replyTarget={replyTarget()}
-                    onClearReplyTarget={() => setReplyTarget(undefined)}
-                  />
-                </>
+                <AssistantThread
+                  onRequestCustomReply={(next) => {
+                    setReplyTarget(next);
+                    composerRequests.requestComposer({ focus: true });
+                  }}
+                />
               }
             >
-              <PersonalCodingPanel
-                desktop={desktop}
-                controller={coding}
-                showExpandedSidebar={showExpandedSidebar()}
-                runningCodingSessions={allRunningCodingSessions()}
-                onOpenCodingSession={codingSessions.onSelectSession}
-              />
+              <PersonalCodingThread controller={coding} />
             </Show>
+            <AssistantComposer
+              codingController={showPersonalCoding() ? coding : undefined}
+              showExpandedSidebar={showExpandedSidebar()}
+              runningCodingSessions={allRunningCodingSessions()}
+              onOpenCodingSession={codingSessions.onSelectSession}
+              replyTarget={replyTarget()}
+              onClearReplyTarget={() => setReplyTarget(undefined)}
+            />
           </div>
         </div>
       </div>

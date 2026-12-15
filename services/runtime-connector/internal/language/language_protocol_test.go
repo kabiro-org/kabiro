@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -47,12 +46,16 @@ func TestLanguageDependencyReadsAreReadOnlyAndBoundToReportedSessionAndAttempt(t
 	if err != nil || !strings.HasPrefix(virtual, "kabiro-language://workspace-a/attempt-a/python/") {
 		t.Fatalf("%s %v", virtual, err)
 	}
-	var resp protocol.Message
-	mgr := NewManager(context.Background(), validAssignment(), func(m protocol.Message) error { resp = m; return nil })
+	var gotOp, gotFlags byte
+	var respPayload []byte
+	mgr := NewManager(context.Background(), validAssignment(), func(protocol.Message) error { return nil }, func(op, flags byte, _ string, payload []byte) error {
+		gotOp, gotFlags, respPayload = op, flags, append([]byte(nil), payload...)
+		return nil
+	})
 	req := func(uri string) map[string]any { return map[string]any{"jsonrpc": "2.0", "id": 1, "params": map[string]any{"uri": uri}} }
 	must(t, mgr.readDocument("owned", session, req(virtual)))
-	if body, _ := base64.StdEncoding.DecodeString(resp.Data); !strings.Contains(string(body), "return 17") {
-		t.Fatalf("wrong dependency: %s", body)
+	if gotOp != protocol.BinaryOpWebSocketMessage || gotFlags != protocol.BinaryFlagWSText || !strings.Contains(string(respPayload), "return 17") {
+		t.Fatalf("wrong dependency binary frame: op=0x%02x flags=0x%02x body=%s", gotOp, gotFlags, respPayload)
 	}
 	for _, uri := range []string{"file://" + dep, strings.Replace(virtual, "attempt-a", "attempt-b", 1), strings.Replace(virtual, "workspace-a", "workspace-b", 1), virtual + "?other"} {
 		if mgr.readDocument("owned", session, req(uri)) == nil {
@@ -111,13 +114,18 @@ type languageBuffer struct{ bytes.Buffer }
 func (*languageBuffer) Close() error { return nil }
 
 func TestLanguageClientCannotChooseExecutablesRootsPluginsOrApplyChanges(t *testing.T) {
-	mgr := NewManager(context.Background(), validAssignment(), func(protocol.Message) error { return nil })
+	var gotOp, gotFlags byte
+	var gotPayload []byte
+	mgr := NewManager(context.Background(), validAssignment(), func(protocol.Message) error { return nil }, func(op, flags byte, _ string, payload []byte) error {
+		gotOp, gotFlags, gotPayload = op, flags, append([]byte(nil), payload...)
+		return nil
+	})
 	in := &languageBuffer{}
 	sess := &languageSession{input: in, scope: languageURIs{"workspace-a", "/workspace"}, writes: make(chan any, 16), done: make(chan struct{})}
 	mgr.sessions["owned"] = sess
 	send := func(v any) (bool, error) {
 		b, _ := json.Marshal(v)
-		return mgr.Write(protocol.Message{StreamID: "owned", MessageType: 1, Data: base64.StdEncoding.EncodeToString(b)})
+		return mgr.Write(protocol.Message{StreamID: "owned", MessageType: 1, RawData: b})
 	}
 	handled, err := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
 		"rootUri": "file:///etc", "rootPath": "/etc", "processId": 42,
@@ -133,21 +141,9 @@ func TestLanguageClientCannotChooseExecutablesRootsPluginsOrApplyChanges(t *test
 		!strings.Contains(string(body), "file:///workspace") || !strings.Contains(string(body), `"disableAutomaticTypingAcquisition":true`) {
 		t.Fatalf("unsafe initialization: %s", body)
 	}
-	// Verify RawData binary frame input avoids base64 and SetBinarySender emits 0x02 text frames.
-	rawHover, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 9, "method": "textDocument/hover", "params": map[string]any{"textDocument": map[string]any{"uri": "kabiro-workspace://workspace-a/app.ts"}}})
-	if ok, wErr := mgr.Write(protocol.Message{StreamID: "owned", MessageType: 1, RawData: rawHover}); !ok || wErr != nil {
-		t.Fatalf("RawData language Write failed: handled=%v err=%v", ok, wErr)
-	}
-	<-sess.writes
 	dep := filepath.Join(t.TempDir(), "bin.py")
 	must(t, os.WriteFile(dep, []byte("x = 42\n"), 0600))
 	sess.documents = map[string]string{"kabiro-language://workspace-a/a/python" + dep: dep}
-	var gotOp, gotFlags byte
-	var gotPayload []byte
-	mgr.SetBinarySender(func(op, flags byte, id string, payload []byte) error {
-		gotOp, gotFlags, gotPayload = op, flags, append([]byte(nil), payload...)
-		return nil
-	})
 	must(t, mgr.readDocument("owned", sess, map[string]any{"jsonrpc": "2.0", "id": 10, "params": map[string]any{"uri": "kabiro-language://workspace-a/a/python" + dep}}))
 	if gotOp != protocol.BinaryOpWebSocketMessage || gotFlags != protocol.BinaryFlagWSText || !strings.Contains(string(gotPayload), "x = 42") {
 		t.Fatalf("unexpected binary language frame: op=0x%02x flags=0x%02x payload=%q", gotOp, gotFlags, string(gotPayload))
@@ -188,7 +184,7 @@ func TestLanguageConfigurationUsesProjectEnvironmentAndStripsRuntimeLoaders(t *t
 			t.Fatal("invalid process was started")
 		}
 		return nil
-	})
+	}, nil)
 	mgr.Attach(protocol.Message{StreamID: "bad", Path: "/shell/workspace-a"})
 	mgr.CloseAll()
 	if _, err := readLanguageMessage(bufio.NewReader(strings.NewReader(""))); err == nil || err == io.EOF {

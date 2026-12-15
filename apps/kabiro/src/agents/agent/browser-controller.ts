@@ -185,7 +185,8 @@ export function createBuildBrowserController(
         ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
         : AbortSignal.timeout(45_000);
       let manifest: z.infer<typeof recordingManifestInput>;
-      for (let wait = 100; ; wait = Math.min(wait * 2, 500)) {
+      for (let wait = 50; ; wait = Math.min(wait * 2, 250)) {
+        const startedAt = Date.now();
         const output = await dispatch(
           session,
           ownerToken,
@@ -198,7 +199,8 @@ export function createBuildBrowserController(
           manifest = recordingManifestInput.parse(value);
           break;
         }
-        await delay(wait, undefined, { signal: finishSignal });
+        const remaining = wait - (Date.now() - startedAt);
+        if (remaining > 0) await delay(remaining, undefined, { signal: finishSignal });
       }
       const exp = new Date(Date.now() + 25_000).toISOString();
       const fetchChunk = async (offset: number, length: number) => {
@@ -397,7 +399,6 @@ export function createBuildBrowserController(
       authorizeBrowserTarget(
         database,
         secret,
-        turns,
         { kind: "session", id },
         authorization,
         purpose === "facade",
@@ -411,7 +412,6 @@ export function createBuildBrowserController(
       authorizeBrowserTarget(
         database,
         secret,
-        turns,
         { kind: "runtime", attemptID, turnID },
         authorization,
         purpose === "facade",

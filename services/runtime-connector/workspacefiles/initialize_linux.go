@@ -149,6 +149,13 @@ func preparedCheckout(ctx context.Context, directory, projectID string) bool {
 	return err == nil && identity == projectID
 }
 
+func isStagingPrepared(ctx context.Context, staging, checkout, projectID string) bool {
+	if _, err := os.Lstat(filepath.Join(staging, "prepared")); err != nil {
+		return false
+	}
+	return preparedCheckout(ctx, checkout, projectID)
+}
+
 func Initialize(ctx context.Context, parent string, input Initialization) error {
 	return initialize(ctx, parent, input, 1000, 1000)
 }
@@ -240,8 +247,11 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		return errors.New("source initialization staging identity differs")
 	}
 	checkout := filepath.Join(staging, "checkout")
+	stagingReady := false
 	if _, err := os.Lstat(checkout); err == nil {
-		if !preparedCheckout(ctx, checkout, input.ProjectID) {
+		if isStagingPrepared(ctx, staging, checkout, input.ProjectID) {
+			stagingReady = true
+		} else {
 			// This path is private initializer staging, not the canonical checkout.
 			// Its owner was verified before removing an interrupted clone.
 			if err := os.RemoveAll(checkout); err != nil {
@@ -255,7 +265,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 	// avoid a post-clone recursive chown walk across thousands of files.
 	cloneAsTarget := os.Geteuid() == 0 && uid >= 0 && gid >= 0 && !strings.HasPrefix(input.RepositoryURL, "file://")
 	clonedAsTargetOwner := false
-	if !preparedCheckout(ctx, checkout, input.ProjectID) {
+	if !stagingReady {
 		cloneUID, cloneGID := -1, -1
 		if cloneAsTarget {
 			// Allow non-root traversal into staging/checkout while keeping staging non-listable
@@ -277,19 +287,35 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 			}
 			return nil
 		}
-		cloneArgs := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch"}
-		if input.Shallow {
-			cloneArgs = append(cloneArgs, "--depth", "1")
+		buildCloneArgs := func(partialClone bool) []string {
+			args := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "-c", "kabiro.repositoryIdentity=" + input.ProjectID}
+			if input.Shallow {
+				args = append(args, "--depth", "1")
+			} else if partialClone {
+				args = append(args, "--filter=blob:none")
+			}
+			if input.Branch != "" {
+				args = append(args, "--branch", input.Branch)
+			}
+			return append(args, "--", input.RepositoryURL, checkout)
 		}
-		if input.Branch != "" {
-			cloneArgs = append(cloneArgs, "--branch", input.Branch)
-		}
-		cloneArgs = append(cloneArgs, "--", input.RepositoryURL, checkout)
+		usePartialClone := !input.Shallow && !strings.HasPrefix(input.RepositoryURL, "file://")
 		if err := retryTransientSource(ctx, sourceConnectDelays, func() error {
 			if err := prepareCheckoutDir(); err != nil {
 				return err
 			}
-			_, err := initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs...)
+			_, err := initGitAs(ctx, "", cloneUID, cloneGID, buildCloneArgs(usePartialClone)...)
+			var partialErr *partialCloneUnsupportedError
+			if usePartialClone && errors.As(err, &partialErr) {
+				usePartialClone = false
+				if cleanup := os.RemoveAll(checkout); cleanup != nil {
+					return errors.New("partial source initialization could not be removed")
+				}
+				if err := prepareCheckoutDir(); err != nil {
+					return err
+				}
+				_, err = initGitAs(ctx, "", cloneUID, cloneGID, buildCloneArgs(false)...)
+			}
 			var transient *transientSourceError
 			if errors.As(err, &transient) {
 				// Git can leave a nonempty destination on transport failure.
@@ -314,12 +340,14 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 				return errors.New("personal source upstream is unavailable")
 			}
 		}
-		// Mark only a fully initialized checkout as recoverable after lost acknowledgement.
-		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "remote", "set-url", "origin", input.OriginURL); err != nil {
-			return errors.New("source origin configuration failed")
+		if input.OriginURL != input.RepositoryURL {
+			if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "remote", "set-url", "origin", input.OriginURL); err != nil {
+				return errors.New("source origin configuration failed")
+			}
 		}
-		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "config", "--local", "kabiro.repositoryIdentity", input.ProjectID); err != nil {
-			return errors.New("source identity configuration failed")
+		// Mark only a fully initialized checkout as recoverable after lost acknowledgement.
+		if err := os.WriteFile(filepath.Join(staging, "prepared"), []byte("prepared\n"), 0600); err != nil {
+			return errors.New("source preparation marker could not be recorded")
 		}
 		clonedAsTargetOwner = cloneAsTarget
 	}

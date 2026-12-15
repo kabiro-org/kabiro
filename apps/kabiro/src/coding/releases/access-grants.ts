@@ -112,10 +112,9 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         .where(eq(projectTable.id, projectID))
         .for("no key update");
       if (!row) return;
-      const grants = fn(row.releaseGrants ?? []);
       await db
         .update(projectTable)
-        .set({ releaseGrants: grants, updatedAt: query`now()` })
+        .set({ releaseGrants: fn(row.releaseGrants ?? []), updatedAt: query`now()` })
         .where(eq(projectTable.id, projectID));
       await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
     });
@@ -209,8 +208,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     const { repositoryURL, repository: repo } = await project(projectID);
     const username = `fr-${cmd.commandID.replaceAll("-", "")}`;
     const secretKey = `release-access/${projectID}/${cmd.commandID}`;
-    let createdUsername: string;
-    let createdToken: string;
+    let created: { username: string; token: string };
     try {
       const cred = await provisionMachine(projectID, repositoryURL, username, secretKey, cmd.scope);
       const token = await publication.issueToken(
@@ -229,11 +227,9 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         secretKey,
         createdBy: userID,
         releaseId: null,
-        replacesId: null, // Stage 2 schema cleanup: drop dead replacesId from ReleaseAccessGrantRecord
         tokenId: token.id,
       });
-      createdUsername = cred.username;
-      createdToken = token.sha1;
+      created = { username: cred.username, token: token.sha1 };
     } catch (cause) {
       await publication
         .revokeMachine(repo, releasePackageOwner(projectID), username)
@@ -241,7 +237,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       throw cause;
     }
     if (replacesID) await revoke(projectID, replacesID);
-    return { id: cmd.commandID, username: createdUsername, token: createdToken };
+    return { id: cmd.commandID, ...created };
   }
 
   const requireExternal = async (projectID: string, id: string) => {
@@ -253,6 +249,11 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   };
   const runProjectLock = <T>(projectID: string, fn: () => Promise<T>) =>
     releaseLocks.run(projectID, fn);
+  const withManageLock = <T>(userID: string, projectID: string, fn: () => Promise<T>) =>
+    runProjectLock(projectID, async () => {
+      await authorize(database.client, userID, projectID, true);
+      return fn();
+    });
 
   return {
     access,
@@ -271,14 +272,12 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       replacesID?: string,
     ) => {
       const cmd = externalAccessInput.parse(input);
-      return runProjectLock(projectID, async () => {
-        await authorize(database.client, userID, projectID, true);
-        return createAccessGrant(userID, projectID, cmd, replacesID);
-      });
+      return withManageLock(userID, projectID, () =>
+        createAccessGrant(userID, projectID, cmd, replacesID),
+      );
     },
     rotateAccess: (userID: string, projectID: string, id: string, commandID: string) =>
-      runProjectLock(projectID, async () => {
-        await authorize(database.client, userID, projectID, true);
+      withManageLock(userID, projectID, async () => {
         const prev = await requireExternal(projectID, id);
         return createAccessGrant(
           userID,
@@ -292,8 +291,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         );
       }),
     revokeAccess: (userID: string, projectID: string, id: string) =>
-      runProjectLock(projectID, async () => {
-        await authorize(database.client, userID, projectID, true);
+      withManageLock(userID, projectID, async () => {
         await requireExternal(projectID, id);
         await revoke(projectID, id);
       }),

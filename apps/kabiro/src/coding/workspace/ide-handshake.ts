@@ -36,42 +36,37 @@ export function scheduleWorkspaceSelectionHandshake(options: {
   delaysMS?: readonly number[] | undefined;
 }): () => void {
   const timers = options.timers ?? {
-    setTimeout: (callback, milliseconds) => globalThis.setTimeout(callback, milliseconds),
+    setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
     clearTimeout: (id) => globalThis.clearTimeout(id),
   };
   const delays = options.delaysMS ?? WORKSPACE_SELECTION_RETRY_DELAYS_MS;
-  let canceled = false;
-  let step = 0;
+  let [canceled, step] = [false, 0];
   let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const scheduleNext = () => {
+  const next = () => {
     if (canceled) return;
     if (step >= delays.length) {
       if (!options.onStalled) return;
-      const finalWait = delays[delays.length - 1] ?? 5_000;
-      timer = timers.setTimeout(() => {
-        timer = undefined;
-        if (!canceled) options.onStalled?.();
-      }, finalWait);
+      timer = timers.setTimeout(
+        () => {
+          timer = undefined;
+          if (!canceled) options.onStalled?.();
+        },
+        delays[delays.length - 1] ?? 5_000,
+      );
       return;
     }
-    const delay = delays[step++] ?? 5_000;
     timer = timers.setTimeout(() => {
       timer = undefined;
       if (canceled) return;
       options.send();
-      scheduleNext();
-    }, delay);
+      next();
+    }, delays[step++] ?? 5_000);
   };
-
   options.send();
-  scheduleNext();
-
+  next();
   return () => {
     canceled = true;
-    if (timer !== undefined) {
-      timers.clearTimeout(timer);
-      timer = undefined;
-    }
+    if (timer !== undefined) timers.clearTimeout(timer);
+    timer = undefined;
   };
 }

@@ -83,7 +83,8 @@ export function createRuntimeProtocol(services: RuntimeServices) {
 
   function reviewAssetResponse(request: Request, suffix: string | undefined): Response | undefined {
     if (request.method !== "GET") return undefined;
-    if (suffix === "/__kabiro/review-bridge.js") return previewBridgeResponse(kabiroOrigin);
+    if (suffix === "/__kabiro/review-bridge.js")
+      return previewBridgeResponse(kabiroOrigin, request);
     return undefined;
   }
 
@@ -113,7 +114,12 @@ export function createRuntimeProtocol(services: RuntimeServices) {
     );
     if (response.headers.get("x-kabiro-runtime-unavailable") === "1")
       return previewAttachmentFailure(request, kabiroOrigin, response);
-    return scopeRuntimeEmbedding(response, kabiroOrigin, `${routeBase}/__kabiro/review-bridge.js`);
+    return scopeRuntimeEmbedding(
+      response,
+      kabiroOrigin,
+      `${routeBase}/__kabiro/review-bridge.js`,
+      request,
+    );
   }
 
   async function handleAppRequest(

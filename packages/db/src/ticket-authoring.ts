@@ -12,7 +12,6 @@ import { createTicketInput } from "#domain/ticket";
 // Server-side product authoring. The caller owns the transaction and authorization.
 type Database = ReturnType<typeof createDatabase>["db"];
 type DocumentAuthor = {
-  inputDigest: string;
   authorKind: "human" | "ai";
   proposalEntryId?: string;
 };
@@ -87,7 +86,6 @@ export async function appendTicketAuthoringIn(
         meta: {
           title: input.title,
           description: input.description,
-          inputDigest: input.document.inputDigest,
         },
       })
       .returning({ id: ticketRevision.id });
@@ -224,13 +222,6 @@ export async function createPlanningTicketIn(
         },
         document: {
           id: crypto.randomUUID(),
-          inputDigest: requirementDigest(
-            JSON.stringify({
-              title: input.title,
-              description: input.description,
-              canonicalContent: initialRequirement.canonicalContent,
-            }),
-          ),
           authorKind: "human" as const,
         },
       }

@@ -12,23 +12,17 @@ import {
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import { developerIDEOrigin } from "./developer-ide-origin";
-import { scheduleWorkspaceSelectionHandshake } from "./ide-handshake";
 import {
   type ActivityNavigationRequest,
-  bindEditorWindowMessages,
   classifyWorkspaceSource,
   createDeveloperIDESession,
   type DevelopmentPreviewMessage,
   developmentPreviewMessage,
   type EditorPhase,
   editorFrameOverlayMessage,
+  handleEditorFrameMessage,
   type IDEThemePalette,
-  postActivityNavigation,
-  postServiceLogsFocus,
-  postThemePreference,
-  postWorkspaceSelection,
   SHARED_EDITOR_URL,
-  scheduleFrameReload,
   selectedSourcePreparation,
   sourceAccessMessage,
   sourceWaitDetailMessage,
@@ -69,13 +63,14 @@ export function DeveloperIDEWorkspace(props: {
   const [startingSelection, setStartingSelection] = createSignal(false);
   const [frameReloadCount, setFrameReloadCount] = createSignal(0);
   const session = createDeveloperIDESession();
-  const browserTimers = {
-    setTimeout: (callback: () => void, milliseconds: number) => setTimeout(callback, milliseconds),
-    clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-  };
   let frame: HTMLIFrameElement | undefined;
   let container: HTMLDivElement | undefined;
   let frameReloadNonce = 0;
+  let lastSentThemeKey: string | undefined;
+  let lastFocusedLogID: string | undefined;
+
+  const themeSyncKey = (theme: "light" | "dark", palette: IDEThemePalette) =>
+    `${theme}|${palette.accent ?? ""}|${palette.surfaceRGB ?? ""}`;
 
   const sourceQuery = createLiveQuery<
     WorkspaceSourceView,
@@ -110,30 +105,29 @@ export function DeveloperIDEWorkspace(props: {
     const styles = getComputedStyle(target);
     const accent = styles.getPropertyValue("--color-river-deep").trim();
     const surfaceRGB = styles.getPropertyValue("--surface-rgb").trim();
-    return {
-      ...(accent ? { accent } : {}),
-      ...(surfaceRGB ? { surfaceRGB } : {}),
-    };
+    return { ...(accent ? { accent } : {}), ...(surfaceRGB ? { surfaceRGB } : {}) };
   };
 
-  const buildFrameURL = (baseURL: string, reload?: number, workspaceID?: string): string => {
-    const params = new URLSearchParams({ theme: untrack(resolvedTheme) });
+  const buildFrameURL = (reload?: number, workspaceID?: string, projectID?: string): string => {
+    const theme = untrack(resolvedTheme);
+    const params = new URLSearchParams({ theme });
     if (workspaceID) params.set("workspace", workspaceID);
+    else if (projectID) params.set("project", projectID);
     const palette = readSurfacePalette();
     if (palette.accent) params.set("accent", palette.accent);
     if (palette.surfaceRGB) params.set("surface", palette.surfaceRGB);
     if (reload) params.set("reload", String(reload));
-    return `${baseURL}&${params.toString()}`;
+    lastSentThemeKey = themeSyncKey(theme, palette);
+    return `${SHARED_EDITOR_URL}&${params.toString()}`;
   };
 
   const attached = createMemo(() => editorPhase().kind !== "idle");
-  // Capture the initial iframe URL once per attach cycle so reactive updates never reload Theia.
   const initialFrameSrc = createMemo(() =>
     attached()
       ? buildFrameURL(
-          SHARED_EDITOR_URL,
           undefined,
           untrack(() => props.workspaceID),
+          untrack(() => props.projectID),
         )
       : undefined,
   );
@@ -170,21 +164,67 @@ export function DeveloperIDEWorkspace(props: {
   const editorOrigin = () =>
     attached() ? developerIDEOrigin(window.location.origin, props.userID) : undefined;
 
+  const postToFrame = (payload: Record<string, unknown>, origin = editorOrigin()) => {
+    if (origin) frame?.contentWindow?.postMessage(payload, origin);
+  };
+
+  const reloadFrame = (workspaceID = untrack(() => props.workspaceID)) => {
+    if (!frame || !attached()) return;
+    const next = ++frameReloadNonce;
+    setFrameReloadCount(next);
+    frame.src = buildFrameURL(
+      next,
+      workspaceID,
+      untrack(() => props.projectID),
+    );
+  };
+
   const preparation = selectedSourcePreparation(async (projectID) => {
-    await ensurePersonalSource({ ...{ signal: AbortSignal.timeout(15_000) }, data: [projectID] });
+    await ensurePersonalSource({ signal: AbortSignal.timeout(15_000), data: [projectID] });
   });
 
-  // Effect 1: Project/workspace lifecycle (source admission + aborting stale recovery/reload).
   createChangeEffect(
     () => [props.projectID, props.workspaceID, props.allowed, props.preparingSelection] as const,
     ([projectID, workspaceID, allowed, preparingSelection], prev) => {
       if (!prev || prev[1] !== workspaceID || prev[2] !== allowed) session.abort("sourceRecovery");
       if (!projectID || !allowed) session.abort("frameReload");
-      preparation.select(allowed && !preparingSelection ? projectID : undefined);
+      if (projectID && workspaceID) preparation.markPrepared(projectID);
+      preparation.select(allowed && !preparingSelection && !workspaceID ? projectID : undefined);
     },
   );
 
-  async function startSelection() {
+  async function recoverWorkspaceSource(workspaceID: string) {
+    if (!props.allowed || sourceRecovering()) return;
+    const cancel = session.start("sourceRecovery");
+    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(150_000)]);
+    setSourceRecovering(true);
+    setSourceActionError("");
+    try {
+      const source = await ensureWorkspaceSource({ signal, data: [workspaceID] });
+      signal.throwIfAborted();
+      if (props.workspaceID !== workspaceID || !props.allowed) return;
+      if (source.workspaceID !== workspaceID)
+        throw new Error(
+          "The file access check returned a different Workspace. Nothing was selected.",
+        );
+      sourceQuery.mutate(source);
+    } catch (cause) {
+      if (cancel.signal.aborted) return;
+      setSourceActionError(
+        signal.aborted
+          ? "The file access check timed out. Keep your editor buffer; retry only checks the current Source."
+          : cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : "File access could not recover.",
+      );
+    } finally {
+      if (session.clearIfCurrent("sourceRecovery", cancel)) setSourceRecovering(false);
+    }
+  }
+
+  async function retrySource() {
+    if (props.workspaceID) return recoverWorkspaceSource(props.workspaceID);
+    if (props.onRetrySelection) return props.onRetrySelection();
     const { onStartSelection: start, projectID, allowed, workspaceID } = props;
     if (!allowed || workspaceID || !start || startingSelection()) return;
     setStartingSelection(true);
@@ -203,41 +243,7 @@ export function DeveloperIDEWorkspace(props: {
     }
   }
 
-  async function retryWorkspaceSource(workspaceID: string) {
-    if (!props.allowed || sourceRecovering()) return;
-    const cancel = session.start("sourceRecovery");
-    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(150_000)]);
-    setSourceRecovering(true);
-    setSourceActionError("");
-    try {
-      const source = await ensureWorkspaceSource({ ...{ signal }, data: [workspaceID] });
-      signal.throwIfAborted();
-      if (props.workspaceID !== workspaceID || !props.allowed) return;
-      if (source.workspaceID !== workspaceID)
-        throw new Error(
-          "The file access check returned a different Workspace. Nothing was selected.",
-        );
-      sourceQuery.mutate(source);
-    } catch (cause) {
-      if (cancel.signal.aborted) return;
-      const message = signal.aborted
-        ? "The file access check timed out. Keep your editor buffer; retry only checks the current Source."
-        : cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : "File access could not recover.";
-      setSourceActionError(message);
-    } finally {
-      if (session.clearIfCurrent("sourceRecovery", cancel)) setSourceRecovering(false);
-    }
-  }
-
-  function retrySource() {
-    if (props.workspaceID) return retryWorkspaceSource(props.workspaceID);
-    if (props.onRetrySelection) return props.onRetrySelection();
-    if (props.onStartSelection) return startSelection();
-  }
-
-  // Effect 2: Workspace selection handshake with stalled-frame recovery.
+  // Lean reactive workspace selection: send once immediately, and fall back to a single stall timeout.
   createChangeEffect(
     () =>
       [
@@ -250,54 +256,60 @@ export function DeveloperIDEWorkspace(props: {
       ] as const,
     ([workspaceID, allowed, sourceID, selectedID, editorReady, origin]) => {
       const setStalled = (stalled: boolean) =>
-        setEditorPhase((prev) =>
-          prev.kind === "ready" && Boolean(prev.selectionStalled) !== stalled
-            ? { ...prev, selectionStalled: stalled }
-            : prev,
+        setEditorPhase((p) =>
+          p.kind === "ready" && Boolean(p.selectionStalled) !== stalled
+            ? { ...p, selectionStalled: stalled }
+            : p,
         );
       setStalled(false);
-      if (workspaceID && selectedID === workspaceID) return;
-      if (!allowed || !editorReady || !workspaceID || sourceID !== workspaceID || !origin) return;
-      const sendSelection = () =>
-        postWorkspaceSelection(
-          frame,
-          origin,
-          true,
-          allowed,
-          editorReady,
-          workspaceID,
-          sourceID,
-          selected(),
-        );
-      return scheduleWorkspaceSelectionHandshake({
-        timers: browserTimers,
-        send: sendSelection,
-        onStalled: () => {
-          if (!selected() && frame && attached() && frameReloadNonce === 0) {
-            const next = ++frameReloadNonce;
-            setFrameReloadCount(next);
-            setEditorPhase({ kind: "loading-frame", slow: false, reconnecting: false });
-            frame.src = buildFrameURL(SHARED_EDITOR_URL, next, workspaceID);
-            return;
-          }
-          sendSelection();
-          setStalled(true);
-        },
-      });
+      if (
+        !allowed ||
+        !editorReady ||
+        !workspaceID ||
+        sourceID !== workspaceID ||
+        selectedID === workspaceID ||
+        !origin
+      )
+        return;
+      postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
+      const timer = setTimeout(() => {
+        if (!selected() && frame && attached() && frameReloadNonce === 0) {
+          setEditorPhase({ kind: "loading-frame", slow: false, reconnecting: false });
+          reloadFrame(workspaceID);
+          return;
+        }
+        postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
+        setStalled(true);
+      }, 6_000);
+      return () => clearTimeout(timer);
     },
   );
 
-  const syncThemeToFrame = () => {
-    const allowed = untrack(() => props.allowed);
-    const editorReady = untrack(ready);
-    const origin = untrack(editorOrigin);
-    const theme = untrack(resolvedTheme);
-    queueMicrotask(() =>
-      postThemePreference(frame, origin, allowed, editorReady, theme, readSurfacePalette()),
-    );
+  const pushTheme = (
+    allowed: boolean,
+    editorReady: boolean,
+    origin: string | undefined,
+    theme: "light" | "dark",
+  ) => {
+    if (!allowed || !editorReady || !origin) return;
+    queueMicrotask(() => {
+      const palette = readSurfacePalette();
+      const key = themeSyncKey(theme, palette);
+      if (key === lastSentThemeKey) return;
+      lastSentThemeKey = key;
+      postToFrame(
+        {
+          type: "kabiro:set-theme",
+          theme,
+          ...(palette.accent ? { accent: palette.accent } : {}),
+          ...(palette.surfaceRGB ? { surfaceRGB: palette.surfaceRGB } : {}),
+        },
+        origin,
+      );
+    });
   };
 
-  // Effect 3: Push theme preferences and SSE workspace-source refreshes into Theia.
+  // Push theme preferences, runtime refreshes, service-log focus, and activity navigation.
   createChangeEffect(
     () =>
       [
@@ -309,8 +321,26 @@ export function DeveloperIDEWorkspace(props: {
         selected(),
         sourceState(),
         sourceStatus().available,
+        props.focusServiceLogs,
+        props.navigation,
+        props.workspaceID,
       ] as const,
-    ([allowed, editorReady, origin, theme, active, selectedID, state, avail], prev) => {
+    (
+      [
+        allowed,
+        editorReady,
+        origin,
+        theme,
+        active,
+        selectedID,
+        state,
+        avail,
+        focusLogs,
+        target,
+        workspaceID,
+      ],
+      prev,
+    ) => {
       if (
         !prev ||
         prev[0] !== allowed ||
@@ -318,11 +348,8 @@ export function DeveloperIDEWorkspace(props: {
         prev[2] !== origin ||
         prev[3] !== theme ||
         prev[4] !== active
-      ) {
-        queueMicrotask(() =>
-          postThemePreference(frame, origin, allowed, editorReady, theme, readSurfacePalette()),
-        );
-      }
+      )
+        pushTheme(allowed, editorReady, origin, theme);
       if (
         prev &&
         selectedID &&
@@ -333,27 +360,8 @@ export function DeveloperIDEWorkspace(props: {
           prev[7] !== avail ||
           prev[1] !== editorReady ||
           prev[2] !== origin)
-      ) {
-        frame?.contentWindow?.postMessage({ type: "kabiro:refresh-runtime" }, origin);
-      }
-    },
-  );
-
-  // Effect 4: Dispatch ID-deduplicated IDE commands (service logs focus & activity navigation).
-  let lastFocusedLogID: string | undefined;
-  createChangeEffect(
-    () =>
-      [
-        props.focusServiceLogs,
-        props.navigation,
-        props.workspaceID,
-        props.allowed,
-        props.active,
-        selected(),
-        ready(),
-        editorOrigin(),
-      ] as const,
-    ([focusLogs, target, workspaceID, allowed, active, selectedID, editorReady, origin]) => {
+      )
+        postToFrame({ type: "kabiro:refresh-runtime" }, origin);
       if (
         focusLogs &&
         allowed &&
@@ -363,53 +371,70 @@ export function DeveloperIDEWorkspace(props: {
         lastFocusedLogID !== focusLogs.id
       ) {
         lastFocusedLogID = focusLogs.id;
-        postServiceLogsFocus(frame, origin, allowed, editorReady, focusLogs.process);
+        postToFrame(
+          {
+            type: "kabiro:focus-service-logs",
+            ...(focusLogs.process ? { process: focusLogs.process } : {}),
+          },
+          origin,
+        );
         props.onFocusServiceLogsHandled?.(focusLogs.id);
       }
-      postActivityNavigation(
-        frame,
-        origin,
-        active,
-        allowed,
-        editorReady,
-        workspaceID,
-        selectedID,
-        target,
-        session,
-      );
+      if (
+        target &&
+        allowed &&
+        active &&
+        editorReady &&
+        target.workspaceID === workspaceID &&
+        selectedID === workspaceID &&
+        origin &&
+        session.markNavigationSent(target.id)
+      )
+        postToFrame({ ...target, type: "kabiro:open-activity" }, origin);
     },
   );
 
   onSettled(() => {
-    const unbindMessages = bindEditorWindowMessages({
-      props,
-      frame: () => frame,
-      origin: editorOrigin,
-      selectedWorkspaceID: selected,
-      session,
-      parsePreview: (raw) => developmentPreviewMessage(raw),
-      onReady: () =>
-        setEditorPhase((prev) =>
-          prev.kind === "idle"
-            ? prev
-            : {
-                kind: "ready",
-                selectedWorkspaceID: prev.kind === "ready" ? prev.selectedWorkspaceID : undefined,
-              },
-        ),
-      onWorkspaceSelected: (id) =>
-        setEditorPhase((prev) =>
-          prev.kind === "ready"
-            ? { ...prev, selectedWorkspaceID: id, selectionStalled: false }
-            : prev,
-        ),
-    });
+    const receive = (event: MessageEvent<unknown>) => {
+      if (event.source !== frame?.contentWindow || event.origin !== editorOrigin()) return;
+      handleEditorFrameMessage(event.data, {
+        workspaceID: props.workspaceID,
+        selectedWorkspaceID: selected(),
+        navigation: props.navigation,
+        session,
+        parsePreview: developmentPreviewMessage,
+        onPreview: (preview) => props.onDevelopmentPreview(preview),
+        onNavigationOutcome: (id, error) => props.onNavigationOutcome?.(id, error),
+        onActiveFile: (workspaceID, path) => props.onActiveFile?.(workspaceID, path),
+        onSubmitTicket: (workspaceID) => props.onSubmitTicket?.(workspaceID),
+        onReady: () =>
+          setEditorPhase((p) =>
+            p.kind === "idle"
+              ? p
+              : {
+                  kind: "ready",
+                  selectedWorkspaceID: p.kind === "ready" ? p.selectedWorkspaceID : undefined,
+                },
+          ),
+        onWorkspaceSelected: (id) =>
+          setEditorPhase((p) =>
+            p.kind === "ready" ? { ...p, selectedWorkspaceID: id, selectionStalled: false } : p,
+          ),
+      });
+    };
+    window.addEventListener("message", receive);
     let observer: MutationObserver | undefined;
     if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
       const bgHost =
         container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
       observer = new MutationObserver(() => {
-        if (untrack(() => props.active)) syncThemeToFrame();
+        if (untrack(() => props.active))
+          pushTheme(
+            untrack(() => props.allowed),
+            untrack(ready),
+            untrack(editorOrigin),
+            untrack(resolvedTheme),
+          );
       });
       observer.observe(bgHost, { attributes: true, attributeFilter: ["data-background"] });
       observer.observe(document.documentElement, {
@@ -419,45 +444,43 @@ export function DeveloperIDEWorkspace(props: {
     }
     return () => {
       observer?.disconnect();
-      unbindMessages();
+      window.removeEventListener("message", receive);
       preparation.close();
       session.abortAll();
     };
   });
 
-  const reloadFrame = () => {
-    if (!ready() && frame && attached()) {
-      const next = ++frameReloadNonce;
-      setFrameReloadCount(next);
-      frame.src = buildFrameURL(
-        SHARED_EDITOR_URL,
-        next,
-        untrack(() => props.workspaceID),
-      );
-    }
+  const scheduleErrorReload = () => {
+    session.abort("frameReload");
+    const cancel = session.start("frameReload");
+    setEditorPhase((p) => (p.kind === "loading-frame" ? { ...p, reconnecting: true } : p));
+    const timer = setTimeout(() => {
+      if (cancel.signal.aborted) return;
+      session.clearIfCurrent("frameReload", cancel);
+      setEditorPhase((p) => (p.kind === "loading-frame" ? { ...p, reconnecting: false } : p));
+      if (!ready()) reloadFrame();
+    }, 1_500);
+    cancel.signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        session.clearIfCurrent("frameReload", cancel);
+      },
+      { once: true },
+    );
   };
 
   const isEditorSlow = () => editorPhase().kind === "loading-frame" && frameWaited() >= 30_000;
   const effectivePhase = (): EditorPhase => {
-    const phase = editorPhase();
-    return phase.kind === "loading-frame" ? { ...phase, slow: frameWaited() >= 30_000 } : phase;
+    const p = editorPhase();
+    return p.kind === "loading-frame" ? { ...p, slow: frameWaited() >= 30_000 } : p;
   };
   const isSelectionStalled = () => {
-    const phase = editorPhase();
-    return phase.kind === "ready" && Boolean(phase.selectionStalled);
+    const p = editorPhase();
+    return p.kind === "ready" && Boolean(p.selectionStalled);
   };
-  // Keep the clean Kabiro overlay until both Theia is ready and the requested workspace root has
-  // resolved so users never see Theia's blank .theia-preload spinner.
   const ideOverlayActive = () => !ready() || !props.workspaceID || selected() !== props.workspaceID;
   const ideOverlayMounted = createSettledMount(ideOverlayActive);
-
-  const retryEditorManually = () => {
-    session.abort("frameReload");
-    setEditorPhase((prev) =>
-      prev.kind === "idle" ? prev : { kind: "loading-frame", slow: false, reconnecting: false },
-    );
-    reloadFrame();
-  };
 
   return (
     <div
@@ -488,17 +511,7 @@ export function DeveloperIDEWorkspace(props: {
                 ref={frame}
                 src={src()}
                 data-workspace-id={selected()}
-                onError={() =>
-                  scheduleFrameReload({
-                    session,
-                    timers: browserTimers,
-                    onReconnecting: (reconnecting) =>
-                      setEditorPhase((prev) =>
-                        prev.kind === "loading-frame" ? { ...prev, reconnecting } : prev,
-                      ),
-                    reloadFrame,
-                  })
-                }
+                onError={scheduleErrorReload}
               />
               <Show when={ideOverlayMounted()}>
                 <div
@@ -515,7 +528,19 @@ export function DeveloperIDEWorkspace(props: {
                         : t("workspace.ideOpeningYourWorkspace")}
                   </p>
                   <Show when={isEditorSlow() || isSelectionStalled()}>
-                    <button type="button" class="quiet-button" onClick={retryEditorManually}>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onClick={() => {
+                        session.abort("frameReload");
+                        setEditorPhase((p) =>
+                          p.kind === "idle"
+                            ? p
+                            : { kind: "loading-frame", slow: false, reconnecting: false },
+                        );
+                        if (!ready()) reloadFrame();
+                      }}
+                    >
                       {t("common.retry")}
                     </button>
                   </Show>

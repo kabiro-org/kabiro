@@ -3,8 +3,8 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import type { implementationInput } from "#domain/change";
-import type { publishRelease } from "#domain/project";
-import type { StudioScaffoldAgent } from "#domain/project-agents";
+import type { publishRelease, ReleaseSettingsView } from "#domain/project";
+import type { ProjectAgentsStudioSnapshot, StudioScaffoldAgent } from "#domain/project-agents";
 import type { TicketDocumentInput } from "#domain/requirement";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import {
@@ -33,7 +33,11 @@ export type ExternalMCPServices = {
   projects: ReturnType<typeof createProjectService>;
   planning?: ReturnType<typeof createPlanningService>;
   studio?: {
-    snapshot(userID: string, projectID: string): Promise<unknown>;
+    snapshot(
+      userID: string,
+      projectID: string,
+      options?: { includeRepo?: boolean; includeRuns?: boolean },
+    ): Promise<ProjectAgentsStudioSnapshot>;
     scaffoldAgent(userID: string, projectID: string, input: StudioScaffoldAgent): Promise<unknown>;
     saveInstructions(
       userID: string,
@@ -49,8 +53,22 @@ export type ExternalMCPServices = {
     ): Promise<unknown>;
   };
   topology?: { snapshot(userID: string, projectID: string): Promise<unknown> };
+  monitoring?: {
+    get(
+      userID: string,
+      projectID: string,
+    ): Promise<{
+      incidents: Array<{
+        id: string;
+        title: string;
+        state: string;
+        ticketId: string | null;
+        lastSeenAt: string;
+      }>;
+    }>;
+  };
   releases?: {
-    view(userID: string, projectID: string): Promise<unknown>;
+    view(userID: string, projectID: string): Promise<ReleaseSettingsView>;
     publish(
       userID: string,
       projectID: string,

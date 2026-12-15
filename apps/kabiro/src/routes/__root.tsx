@@ -42,7 +42,7 @@ function RootErrorComponent(props: ErrorComponentProps) {
 }
 
 export const Route = createRootRoute({
-  loader: () => getBootstrap({ data: [] }),
+  loader: ({ location }) => getBootstrap({ data: [location.pathname] }),
   staleTime: 30_000,
   head: () => ({
     meta: [

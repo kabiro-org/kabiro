@@ -12,28 +12,25 @@ import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/client";
 import { reviewTime } from "./panel-state";
 
-const REVIEW_TEXT_ACTION_BASE =
+const TEXT_ACTION =
   "review-text-action inline-flex items-center gap-1 min-h-[var(--control-height)] p-0 border-0 rounded-xs shadow-none bg-transparent text-river-deep [font:inherit] cursor-pointer text-start hover:not-disabled:bg-transparent hover:not-disabled:underline hover:not-disabled:underline-offset-[0.2em] pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:px-2";
-
-const REVIEW_COMPOSER_TEXTAREA_CLASS =
+const COMPOSER_TEXTAREA =
   "block w-full min-h-8 max-h-[7.5rem] m-0 px-1.5 py-1 border-0 rounded-xs bg-transparent text-ink font-sans text-sm font-normal leading-[1.4] resize-none shadow-none focus:outline-none";
-
-const REVIEW_COMPOSER_SEND_CLASS =
+const COMPOSER_SEND =
   "review-composer-send flex-none min-h-[1.85rem] px-2.5 py-0 border-0 rounded-sm shadow-none bg-river-deep text-ink-inverse font-sans text-xs font-medium leading-none cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-default pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]";
-
-const REVIEW_MESSAGE_BODY_CLASS =
+const MESSAGE_BODY =
   "review-message-body markdown-body whitespace-normal [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_.kabiro-mention]:text-river-deep [&_.kabiro-mention]:font-medium [&_.kabiro-mention]:whitespace-normal [&_.kabiro-attachment-preview]:block [&_.kabiro-attachment-preview]:w-fit [&_.kabiro-attachment-preview]:max-w-full [&_.kabiro-attachment-preview]:text-river-deep [&_.kabiro-attachment-preview]:no-underline [&_.kabiro-attachment-preview]:rounded-control [&_.kabiro-attachment-preview:focus-visible]:outline-2 [&_.kabiro-attachment-preview:focus-visible]:outline-focus [&_.kabiro-attachment-preview:focus-visible]:outline-offset-1 [&_.kabiro-attachment-image]:block [&_.kabiro-attachment-image]:max-w-full [&_.kabiro-attachment-image]:max-h-[32rem] [&_.kabiro-attachment-image]:w-auto [&_.kabiro-attachment-image]:h-auto [&_.kabiro-attachment-image]:object-contain [&_.kabiro-attachment-preview_.kabiro-attachment-image]:my-0 [&_.attachment-image-action]:inline-flex [&_.attachment-image-action]:items-center [&_.attachment-image-action]:min-h-[var(--control-height)] [&_.attachment-image-action]:text-river-deep [&_.attachment-image-action]:font-sans [&_.attachment-image-action]:text-sm [&_.attachment-image-action]:font-medium [&_.attachment-image-action]:leading-[var(--leading-label)] [&_.attachment-image-action]:underline [&_.attachment-image-action]:underline-offset-[0.16em] [&_.kabiro-attachment-file]:inline-block [&_.kabiro-attachment-file]:max-w-full [&_.kabiro-attachment-file]:overflow-hidden [&_.kabiro-attachment-file]:text-ellipsis [&_.kabiro-attachment-file]:whitespace-nowrap [&_.kabiro-attachment-file]:align-middle [&_.kabiro-attachment-file]:p-3 [&_.kabiro-attachment-file]:text-river-deep [&_.kabiro-attachment-file]:bg-input [&_.kabiro-attachment-file]:border [&_.kabiro-attachment-file]:border-line-default [&_.kabiro-attachment-file]:rounded-control [&_.kabiro-attachment-file]:no-underline [&_.kabiro-attachment-file:hover]:bg-accent-strong [&_.kabiro-attachment-file:hover]:underline";
 
 function handleComposerKeyDown(
   event: KeyboardEvent & { currentTarget: HTMLFormElement },
-  options: { disabled: boolean; hasText: boolean; onEscape?: (() => void) | undefined },
+  opts: { disabled: boolean; hasText: boolean; onEscape?: (() => void) | undefined },
 ) {
-  if (options.disabled) return;
-  if (event.key === "Escape" && options.onEscape) {
+  if (opts.disabled) return;
+  if (event.key === "Escape" && opts.onEscape) {
     event.preventDefault();
     event.stopPropagation();
-    options.onEscape();
-  } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing && options.hasText) {
+    opts.onEscape();
+  } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing && opts.hasText) {
     event.preventDefault();
     event.currentTarget.requestSubmit();
   }
@@ -67,7 +64,7 @@ function ReviewAttachmentTextarea(props: {
             textarea = el;
             props.textareaRef(el);
           }}
-          class={REVIEW_COMPOSER_TEXTAREA_CLASS}
+          class={COMPOSER_TEXTAREA}
           rows={1}
           aria-label={props.ariaLabel}
           value={attachmentText(props.content)}
@@ -104,13 +101,11 @@ export function ReviewComposer(props: {
   onDismiss(): void;
 }) {
   let input: HTMLTextAreaElement | undefined;
-
   const autoResize = () => {
     if (!input) return;
     input.style.height = "auto";
     input.style.height = `${Math.min(120, Math.max(32, input.scrollHeight))}px`;
   };
-
   createChangeEffect(
     () => [props.active && !props.locked, props.body] as const,
     ([ready], prev) => {
@@ -123,7 +118,6 @@ export function ReviewComposer(props: {
       });
     },
   );
-
   const disabled = () => props.busy || props.locked;
   const closeButton = () => (
     <button
@@ -185,7 +179,7 @@ export function ReviewComposer(props: {
         />
         <button
           type="submit"
-          class={REVIEW_COMPOSER_SEND_CLASS}
+          class={COMPOSER_SEND}
           aria-label={t(
             props.busy ? "workspace.reviewComposerSavingAria" : "workspace.reviewComposerPostAria",
           )}
@@ -216,7 +210,6 @@ const authorInitials = (name: string) => {
   const parts = name.trim().split(/\s+/);
   return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toLocaleUpperCase();
 };
-
 const formatMessageTime = (value: string) =>
   formatDateTime(value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
@@ -248,20 +241,6 @@ function ReviewAuthorByline(props: { author: string; createdAt: string; title?: 
   );
 }
 
-function ReplyMessageRow(props: { message: ReviewFeedback["messages"][number] }) {
-  return (
-    <div class="review-message">
-      <header class="review-message-heading flex items-center flex-wrap gap-2">
-        <ReviewAuthorByline author={props.message.author} createdAt={props.message.createdAt} />
-      </header>
-      <div
-        class={`${REVIEW_MESSAGE_BODY_CLASS} ms-[calc(var(--space-8)+var(--space-2))]`}
-        innerHTML={markdownHTML(props.message.body)}
-      />
-    </div>
-  );
-}
-
 export function FeedbackItem(props: {
   item: ReviewFeedback;
   mediaURL(id: string): string;
@@ -282,16 +261,14 @@ export function FeedbackItem(props: {
   const [contextOpen, setContextOpen] = createSignal(false);
   const [thumbnailFailed, setThumbnailFailed] = createSignal(false);
   let replyToggle: HTMLButtonElement | undefined;
-  let source: HTMLDivElement | undefined;
   const annotation = () => props.item.annotation;
-  const isReconstructed = () => {
-    const a = annotation();
-    return a?.source === "preview" && a.representation === "dom-reconstruction";
-  };
-  const timestamp = () => {
-    const a = annotation();
-    return a?.source === "recording" ? a.timestampMs : undefined;
-  };
+  const isReconstructed = () =>
+    annotation()?.source === "preview" &&
+    (annotation() as { representation?: string })?.representation === "dom-reconstruction";
+  const timestamp = () =>
+    annotation()?.source === "recording"
+      ? (annotation() as { timestampMs: number }).timestampMs
+      : undefined;
   const annotationMediaId = () => annotation()?.mediaId;
   const shortSha = () => props.item.commitSha.slice(0, 8);
   const timeSourceLabel = () =>
@@ -308,8 +285,17 @@ export function FeedbackItem(props: {
     props.item.state !== "resolved" &&
     (props.item.state === "implemented" || props.item.correctionState === "sent");
   const replyMessage = (m: Accessor<ReviewFeedback["messages"][number]>) => (
-    <ReplyMessageRow message={m()} />
+    <div class="review-message">
+      <header class="review-message-heading flex items-center flex-wrap gap-2">
+        <ReviewAuthorByline author={m().author} createdAt={m().createdAt} />
+      </header>
+      <div
+        class={`${MESSAGE_BODY} ms-[calc(var(--space-8)+var(--space-2))]`}
+        innerHTML={markdownHTML(m().body)}
+      />
+    </div>
   );
+
   return (
     <article
       id={`review-feedback-${props.item.id}`}
@@ -343,14 +329,11 @@ export function FeedbackItem(props: {
       </header>
       <div class="review-message-content ms-[calc(var(--space-6)+var(--space-2))] mt-1">
         <Show when={props.item.annotation}>
-          <div
-            class="review-source relative flex items-baseline flex-wrap gap-x-3 text-xs text-river-deep"
-            ref={source}
-          >
+          <div class="review-source relative flex items-baseline flex-wrap gap-x-3 text-xs text-river-deep">
             <Show when={props.canSeek}>
               <button
                 type="button"
-                class={`${REVIEW_TEXT_ACTION_BASE} review-seek text-xs [&>svg]:size-3`}
+                class={`${TEXT_ACTION} review-seek text-xs [&>svg]:size-3`}
                 onClick={() => {
                   setContextOpen(false);
                   props.onSeek();
@@ -362,7 +345,7 @@ export function FeedbackItem(props: {
             </Show>
             <Popover open={contextOpen()} onOpenChange={setContextOpen}>
               <PopoverTrigger
-                class={`${REVIEW_TEXT_ACTION_BASE} review-context-trigger max-w-full text-xs`}
+                class={`${TEXT_ACTION} review-context-trigger max-w-full text-xs`}
                 aria-label={props.canSeek ? t("workspace.feedbackViewSavedFrameAria") : undefined}
                 title={contextLabel()}
               >
@@ -452,10 +435,7 @@ export function FeedbackItem(props: {
             </Popover>
           </div>
         </Show>
-        <div
-          class={REVIEW_MESSAGE_BODY_CLASS}
-          innerHTML={markdownHTML(props.item.messages[0]?.body ?? "")}
-        />
+        <div class={MESSAGE_BODY} innerHTML={markdownHTML(props.item.messages[0]?.body ?? "")} />
         <Show when={props.item.messages.length > 1}>
           <div class="review-replies my-2">
             <div class="review-reply-list ps-3 border-s border-line-subtle grid gap-2">
@@ -468,13 +448,13 @@ export function FeedbackItem(props: {
                     })}
                   </CollapsibleTrigger>
                   <CollapsiblePanel class="review-earlier-reply-list grid gap-2 pt-1.5">
-                    <For each={props.item.messages.slice(1, -1)} keyed={(message) => message.id}>
+                    <For each={props.item.messages.slice(1, -1)} keyed={(m) => m.id}>
                       {replyMessage}
                     </For>
                   </CollapsiblePanel>
                 </Collapsible>
               </Show>
-              <For each={props.item.messages.slice(-1)} keyed={(message) => message.id}>
+              <For each={props.item.messages.slice(-1)} keyed={(m) => m.id}>
                 {replyMessage}
               </For>
             </div>
@@ -484,11 +464,11 @@ export function FeedbackItem(props: {
           <div class="review-feedback-actions flex items-center justify-start flex-wrap gap-x-2 gap-y-1 text-xs mt-1.5">
             <button
               type="button"
-              class={REVIEW_TEXT_ACTION_BASE}
+              class={TEXT_ACTION}
               ref={replyToggle}
               aria-expanded={replying() ? "true" : "false"}
               disabled={props.busy}
-              onClick={() => setReplying((value) => !value)}
+              onClick={() => setReplying((v) => !v)}
             >
               {t("workspace.feedbackReply")}
             </button>
@@ -498,7 +478,7 @@ export function FeedbackItem(props: {
                 class={
                   readyForRecheck()
                     ? "review-text-action review-resolve-action is-recheck inline-flex items-center gap-1 min-h-6 px-2 py-0.5 border border-[color-mix(in_srgb,var(--color-success)_32%,transparent)] rounded-pill shadow-none bg-success-soft text-[color-mix(in_srgb,var(--color-success)_82%,var(--color-ink))] [font:inherit] font-semibold cursor-pointer text-start hover:not-disabled:bg-[color-mix(in_srgb,var(--color-success)_18%,transparent)] hover:not-disabled:border-[color-mix(in_srgb,var(--color-success)_48%,transparent)] hover:not-disabled:no-underline pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:px-3"
-                    : `${REVIEW_TEXT_ACTION_BASE} review-resolve-action`
+                    : `${TEXT_ACTION} review-resolve-action`
                 }
                 disabled={props.busy}
                 onClick={() =>
@@ -555,14 +535,12 @@ export function FeedbackItem(props: {
                 placeholder={t("workspace.feedbackReplyToPlaceholder", {
                   author: props.item.author,
                 })}
-                textareaRef={(el) => {
-                  queueMicrotask(() => el.focus());
-                }}
+                textareaRef={(el) => queueMicrotask(() => el.focus())}
                 onContentChange={props.onReply}
               />
               <button
                 type="submit"
-                class={REVIEW_COMPOSER_SEND_CLASS}
+                class={COMPOSER_SEND}
                 disabled={props.busy || !props.reply.trim()}
               >
                 {t("workspace.feedbackReply")}

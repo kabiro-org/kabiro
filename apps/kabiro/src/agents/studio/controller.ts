@@ -1,7 +1,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { monitoringHook, project, projectAgentEvalResult, projectAgentRun } from "#db/schema";
-import { isSafeAgentContentPath } from "#domain/agents-contract";
+import { AgentsContractError, isSafeAgentContentPath } from "#domain/agents-contract";
 import {
   AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES,
   AGENT_STUDIO_MAX_KNOWLEDGE_DOCS,
@@ -17,13 +17,14 @@ import {
   studioSaveInstructionsInput,
   studioScaffoldAgentInput,
 } from "#domain/project-agents";
-import { generateStarterAgentScaffold, validateMastraRoot } from "#domain/project-agents-files";
 import { patchEvalsJson } from "#domain/project-agents-evals";
+import { generateStarterAgentScaffold, validateMastraRoot } from "#domain/project-agents-files";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { isModernCatalogueModel, providerCatalogue } from "../models/native";
 import {
+  buildDevelopmentRuntimeAuthHeaders,
   createWorkspaceAgentExecutor,
   findAwakeWorkspace,
   resolveSystemAppChannel,
@@ -67,6 +68,7 @@ const SNAPSHOT_HYDRATED_RUN_LIMIT = 12;
 function emptyRepoInfo(): RepoInspectionResult {
   return {
     hasAgentsManifest: false,
+    manifestError: null,
     mastraRoots: [],
     repoTargetFolders: [],
     installedMastraPackages: [],
@@ -320,29 +322,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     executeWorkspaceAgent,
   };
 
-  async function buildRuntimeAuthHeaders(
-    projectID: string,
-    authHeaderEnv: string | undefined,
-    authHeaderName: string | undefined,
-  ): Promise<Record<string, string>> {
-    if (!authHeaderEnv || !environmentSecrets?.configured) return {};
-    const [projRow] = await database.db
-      .select({ environments: project.environments })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1);
-    const envs = projRow?.environments ?? {};
-    for (const entry of [envs.development, envs["main-preview"]]) {
-      if (!entry?.secretKey) continue;
-      const stored = await environmentSecrets.read(entry.secretKey).catch(() => undefined);
-      const val = stored?.bundle.variables.find((v) => v.name === authHeaderEnv)?.value?.trim();
-      if (!val) continue;
-      const name = authHeaderName?.trim() || "authorization";
-      return { [name]: name.toLowerCase() === "authorization" ? `Bearer ${val}` : val };
-    }
-    return {};
-  }
-
   return {
     snapshot: (userID: string, projectID: string, options?: ProjectAgentsSnapshotOptions) =>
       buildSnapshotImpl(dependencies, ctx, userID, projectID, options),
@@ -354,7 +333,10 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ContentWriteOutcome & { slug: string }> {
       await requireDeveloperOrManagerAuthority(requireMember, userID, projectID);
       const input = studioScaffoldAgentInput.parse(raw);
-      const repoInfo = await repoSync.inspectProjectRepository(projectID, userID, { fresh: true });
+      const repoInfo = await repoSync.inspectProjectRepository(projectID, userID, {
+        fresh: true,
+        requireFreshOverlay: true,
+      });
       const rawRoot = input.targetFolder
         ? `${input.targetFolder.replace(/\/+$/, "")}/src/mastra`
         : repoInfo.mastraRoots[0] || "src/mastra";
@@ -368,16 +350,25 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         );
       }
       const { defaultModelId } = await listAvailableModelsImpl(dependencies, projectID, userID);
-      const { slug, files } = generateStarterAgentScaffold({
-        mastraRoot: cleanRoot,
-        name: input.name,
-        description: input.description,
-        instructions: input.instructions,
-        model: input.model || defaultModelId || undefined,
-        existingManifest: repoInfo.fileMap.get(".kabiro/agents.json"),
-        includeTelemetry: !repoInfo.fileMap.has(`${cleanRoot}/telemetry.ts`),
-        includeIndex: !repoInfo.fileMap.has(`${cleanRoot}/index.ts`),
-      });
+      let scaffolded: ReturnType<typeof generateStarterAgentScaffold>;
+      try {
+        scaffolded = generateStarterAgentScaffold({
+          mastraRoot: cleanRoot,
+          name: input.name,
+          description: input.description,
+          instructions: input.instructions,
+          model: input.model || defaultModelId || undefined,
+          existingManifest: repoInfo.fileMap.get(".kabiro/agents.json"),
+          includeTelemetry: !repoInfo.fileMap.has(`${cleanRoot}/telemetry.ts`),
+          includeIndex: !repoInfo.fileMap.has(`${cleanRoot}/index.ts`),
+        });
+      } catch (cause) {
+        if (cause instanceof AgentsContractError) {
+          throw new CommandError("invalid", cause.message);
+        }
+        throw cause;
+      }
+      const { slug, files } = scaffolded;
       const outcome = await repoSync.writeAgentContentFiles({
         userID,
         projectID,
@@ -402,7 +393,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const repoInfo = await repoSync.inspectProjectRepository(
         projectID,
         canDevelop ? userID : undefined,
-        { fresh: true },
+        { fresh: true, requireFreshOverlay: canDevelop },
       );
       const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
       if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
@@ -450,7 +441,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const repoInfo = await repoSync.inspectProjectRepository(
         projectID,
         canDevelop ? userID : undefined,
-        { fresh: true },
+        { fresh: true, requireFreshOverlay: canDevelop },
       );
       const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
       if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
@@ -494,7 +485,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const repoInfo = await repoSync.inspectProjectRepository(
         projectID,
         canDevelop ? userID : undefined,
-        { fresh: true },
+        { fresh: true, requireFreshOverlay: canDevelop },
       );
       const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
       if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
@@ -525,6 +516,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const [repoInfo, awakeWs] = await Promise.all([
         repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
           fresh: true,
+          requireFreshOverlay: canDevelop,
         }),
         canDevelop
           ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
@@ -575,6 +567,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const [repoInfo, awakeWs] = await Promise.all([
         repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
           fresh: true,
+          requireFreshOverlay: canDevelop,
         }),
         canDevelop
           ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
@@ -624,6 +617,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const [repoInfo, awakeWs] = await Promise.all([
         repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
           fresh: true,
+          requireFreshOverlay: canDevelop,
         }),
         canDevelop
           ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
@@ -715,7 +709,13 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           error: `Declared app "${rt.app}" is not running in the active Workspace.`,
         };
       }
-      const headers = await buildRuntimeAuthHeaders(projectID, rt.authHeaderEnv, rt.authHeaderName);
+      const headers = await buildDevelopmentRuntimeAuthHeaders(
+        database,
+        environmentSecrets,
+        projectID,
+        rt.authHeaderEnv,
+        rt.authHeaderName,
+      );
       return { ok: true, attemptID: ws.attemptID, channel, path: rt.voiceWsPath, headers };
     },
   };

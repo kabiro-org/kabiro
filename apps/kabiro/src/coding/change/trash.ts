@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurnInvalidationEvents,
   changeInvalidationEvents,
@@ -23,6 +23,8 @@ type TrashRuntime = { stop(id: string): Promise<unknown> };
 type TrashAgent = { stop(id: string): Promise<unknown> };
 type TrashVerification = { stopForTrash(id: string): Promise<void> };
 
+const STOP_UNCONFIRMED = "Workspace stop is not confirmed. Retry stopping before restoring.";
+
 export function createTicketTrashController(
   database: ReturnType<typeof createDatabase>,
   runtime: TrashRuntime,
@@ -31,9 +33,19 @@ export function createTicketTrashController(
 ) {
   const running = new Set<string>();
   let closed = false;
-  // Both Stop dispatch and confirmation observe the same Ticket-owned attempts.
-  function unstoppedAttempts(ticketID: string) {
-    return database.db
+
+  const notifyTicket = (
+    target: ReturnType<typeof createDatabase>["db"] | DatabaseTransaction,
+    projectId: string,
+    ticketId: string,
+  ) =>
+    notifyInvalidation(
+      target,
+      ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
+    );
+
+  const unstoppedAttempts = (ticketID: string) =>
+    database.db
       .select({ id: runtimeAttempt.id })
       .from(runtimeAttempt)
       .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
@@ -55,7 +67,7 @@ export function createTicketTrashController(
           ne(runtimeAttempt.state, "stopped"),
         ),
       );
-  }
+
   async function stopTicketWork(ticketID: string) {
     // Outside the Ticket transaction: Turn settlement locks Turn before Ticket.
     const stoppedTurns = await database.db
@@ -75,12 +87,11 @@ export function createTicketTrashController(
         ),
       )
       .returning();
-    if (stoppedTurns.length > 0) {
+    if (stoppedTurns.length > 0)
       await notifyInvalidation(
         database.db,
         stoppedTurns.flatMap((row) => agentTurnInvalidationEvents(row)),
       );
-    }
     const changes = await database.db
       .select({ id: change.id })
       .from(change)
@@ -90,63 +101,38 @@ export function createTicketTrashController(
     await stopChangeWork((await unstoppedAttempts(ticketID)).map((item) => runtime.stop(item.id)));
   }
 
-  async function confirmAttemptsStopped(ticketID: string) {
-    if (closed) return;
-    const [work] = await unstoppedAttempts(ticketID).limit(1);
-    if (work) throw new Error("Workspace stop is not confirmed. Retry stopping before restoring.");
-    const [cleared] = await database.db
-      .update(ticket)
-      .set({ trashStopPending: false, trashError: null })
-      .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
-      .returning({ projectId: ticket.projectId });
-    if (cleared) {
-      await notifyInvalidation(
-        database.db,
-        ticketInvalidationEvents({
-          projectId: cleared.projectId,
-          ticketId: ticketID,
-          planning: true,
-          conversation: true,
-        }),
-      );
-    }
-  }
-
   async function reconcile(ticketID: string) {
     if (closed || running.has(ticketID)) return;
     running.add(ticketID);
     try {
       await stopTicketWork(ticketID);
-      await confirmAttemptsStopped(ticketID);
+      if (closed) return;
+      const [work] = await unstoppedAttempts(ticketID).limit(1);
+      if (work) throw new Error(STOP_UNCONFIRMED);
+      const [cleared] = await database.db
+        .update(ticket)
+        .set({ trashStopPending: false, trashError: null })
+        .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
+        .returning({ projectId: ticket.projectId });
+      if (cleared) await notifyTicket(database.db, cleared.projectId, ticketID);
     } catch {
       if (!closed) {
         const [errored] = await database.db
           .update(ticket)
-          .set({ trashError: "Workspace stop is not confirmed. Retry stopping before restoring." })
+          .set({ trashError: STOP_UNCONFIRMED })
           .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
           .returning({ projectId: ticket.projectId });
-        if (errored) {
-          await notifyInvalidation(
-            database.db,
-            ticketInvalidationEvents({
-              projectId: errored.projectId,
-              ticketId: ticketID,
-              planning: true,
-              conversation: true,
-            }),
-          );
-        }
+        if (errored) await notifyTicket(database.db, errored.projectId, ticketID);
       }
     } finally {
       running.delete(ticketID);
     }
   }
+
   return {
     async trash(ticketID: string, userID: string) {
       await database.client.begin(async (transaction) => {
         const db = drizzleTransaction(transaction);
-        // Match admission's Change/Ticket barrier without locking a Turn.
-        // PostgreSQL's OF clause requires unqualified relation names.
         const lockedChange = alias(change, "locked_change");
         const lockedTicket = alias(ticket, "locked_ticket");
         await db
@@ -220,25 +206,24 @@ export function createTicketTrashController(
     async restore(ticketID: string, userID: string, expectedVersion: number) {
       return database.client.begin(async (transaction) => {
         const db = drizzleTransaction(transaction);
-        const [savedTicket] = await db
+        const [saved] = await db
           .select({
             projectID: ticket.projectId,
             pending: ticket.trashStopPending,
             version: ticket.version,
           })
           .from(ticket)
-          .where(eq(ticket.id, ticketID))
-          .for("update");
-        if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
-        await projectAuthorityIn(transaction, userID, savedTicket.projectID);
-        if (savedTicket.version !== expectedVersion)
+          .where(eq(ticket.id, ticketID));
+        if (!saved) throw new CommandError("not-found", "Ticket not found");
+        await projectAuthorityIn(transaction, userID, saved.projectID);
+        if (saved.version !== expectedVersion)
           throw new CommandError("conflict", "Ticket changed. Refresh Trash before restoring.");
-        if (savedTicket.pending)
+        if (saved.pending)
           throw new CommandError(
             "conflict",
             "Wait for Workspace stop confirmation before restoring",
           );
-        await db
+        const [restored] = await db
           .update(ticket)
           .set({
             trashedAt: null,
@@ -247,16 +232,29 @@ export function createTicketTrashController(
             version: sql<number>`${ticket.version}+1`,
             updatedAt: sql<Date>`now()`,
           })
-          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
-        await notifyInvalidation(
-          transaction,
-          ticketInvalidationEvents({
-            projectId: savedTicket.projectID,
-            ticketId: ticketID,
-            planning: true,
-            conversation: true,
-          }),
-        );
+          .where(
+            and(
+              eq(ticket.id, ticketID),
+              eq(ticket.version, expectedVersion),
+              eq(ticket.trashStopPending, false),
+              isNotNull(ticket.trashedAt),
+            ),
+          )
+          .returning({ id: ticket.id });
+        if (!restored) {
+          const [again] = await db
+            .select({ trashedAt: ticket.trashedAt, pending: ticket.trashStopPending })
+            .from(ticket)
+            .where(eq(ticket.id, ticketID));
+          if (again?.trashedAt)
+            throw new CommandError(
+              "conflict",
+              again.pending
+                ? "Wait for Workspace stop confirmation before restoring"
+                : "Ticket changed. Refresh Trash before restoring.",
+            );
+        }
+        await notifyTicket(transaction, saved.projectID, ticketID);
       });
     },
     async recover() {
@@ -264,7 +262,7 @@ export function createTicketTrashController(
         .select({ id: ticket.id })
         .from(ticket)
         .where(and(isNotNull(ticket.trashedAt), eq(ticket.trashStopPending, true)));
-      for (const ticket of tickets) void reconcile(ticket.id);
+      for (const t of tickets) void reconcile(t.id);
     },
     close() {
       closed = true;

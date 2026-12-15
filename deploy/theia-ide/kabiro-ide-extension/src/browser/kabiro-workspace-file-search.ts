@@ -7,132 +7,100 @@ import {
   validateWorkspaceResource,
 } from "./kabiro-source-client";
 
-const SKIP_DIRS = new Set([
-  ".git",
-  "node_modules",
-  ".next",
-  ".nuxt",
-  ".svelte-kit",
-  "dist",
-  "build",
-  "target",
-  "__pycache__",
-  ".venv",
-  "venv",
-]);
+const SKIP_DIRS = new Set(
+  ".git node_modules .next .nuxt .svelte-kit dist build target __pycache__ .venv venv".split(" "),
+);
 const CACHE_TTL_MS = 15_000;
 const MAX_WALK_FILES = 3_000;
 const MAX_WALK_DIRS = 400;
 
-interface CacheEntry {
-  readonly files: string[];
-  readonly expiresAt: number;
-}
-
 function parseListEntries(value: unknown): Array<{ name: string; kind: "file" | "directory" }> {
-  if (!value || typeof value !== "object" || !("entries" in value) || !Array.isArray(value.entries))
-    return [];
-  return value.entries.flatMap((item: unknown) =>
-    item &&
-    typeof item === "object" &&
-    "name" in item &&
-    typeof item.name === "string" &&
-    "kind" in item &&
-    (item.kind === "file" || item.kind === "directory")
-      ? [{ name: item.name, kind: item.kind }]
-      : [],
-  );
+  const entries = value && typeof value === "object" && "entries" in value ? value.entries : null;
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((i: unknown) => {
+    const r = i && typeof i === "object" ? (i as Record<string, unknown>) : null;
+    return r && typeof r["name"] === "string" && (r["kind"] === "file" || r["kind"] === "directory")
+      ? [{ name: r["name"], kind: r["kind"] as "file" | "directory" }]
+      : [];
+  });
 }
 
 function fuzzyScore(path: string, query: string): number | undefined {
   if (!query) return 0;
-  const lowerPath = path.toLowerCase();
-  const lowerQuery = query.toLowerCase();
-  const baseName = lowerPath.slice(lowerPath.lastIndexOf("/") + 1);
-  if (baseName === lowerQuery) return 1000 - path.length * 0.01;
-  if (baseName.startsWith(lowerQuery)) return 800 - path.length * 0.01;
-  if (baseName.includes(lowerQuery)) return 600 - path.length * 0.01;
-  if (lowerPath.includes(lowerQuery)) return 400 - path.length * 0.01;
-  let qi = 0;
-  let consecutive = 0;
-  let bonus = 0;
-  for (let pi = 0; pi < lowerPath.length && qi < lowerQuery.length; pi++) {
-    if (lowerPath[pi] === lowerQuery[qi]) {
+  const [lp, lq] = [path.toLowerCase(), query.toLowerCase()];
+  const base = lp.slice(lp.lastIndexOf("/") + 1);
+  if (base === lq) return 1000 - path.length * 0.01;
+  if (base.startsWith(lq)) return 800 - path.length * 0.01;
+  if (base.includes(lq)) return 600 - path.length * 0.01;
+  if (lp.includes(lq)) return 400 - path.length * 0.01;
+  let [qi, streak, bonus] = [0, 0, 0];
+  for (let pi = 0; pi < lp.length && qi < lq.length; pi++) {
+    if (lp[pi] === lq[qi]) {
       qi++;
-      consecutive++;
-      const prev = pi > 0 ? lowerPath[pi - 1] : "/";
-      if (prev === "/" || prev === "-" || prev === "_" || prev === ".") bonus += 8;
-      bonus += consecutive * 2;
-    } else {
-      consecutive = 0;
-    }
+      streak++;
+      if (pi === 0 || "/-_.".includes(lp[pi - 1] ?? "")) bonus += 8;
+      bonus += streak * 2;
+    } else streak = 0;
   }
-  return qi < lowerQuery.length ? undefined : 100 + bonus - path.length * 0.1;
+  return qi < lq.length ? undefined : 100 + bonus - path.length * 0.1;
 }
 
-/**
- * Adapts Theia's official @theia/file-search (Cmd+P Quick Open) to Kabiro's
- * isolated kabiro-workspace:// source API without touching the local disk.
- */
 export class KabiroWorkspaceFileSearch implements FileSearchService {
-  private readonly cache = new Map<string, CacheEntry>();
-
+  private readonly cache = new Map<
+    string,
+    { readonly files: string[]; readonly expiresAt: number }
+  >();
   constructor(private readonly transport: SourceTransport) {}
 
   async find(
     searchPattern: string,
     options: FileSearchService.Options,
-    cancellationToken?: CancellationToken,
+    token?: CancellationToken,
   ): Promise<string[]> {
     const roots = options.rootUris ?? Object.keys(options.rootOptions ?? {});
     const limit = options.limit && options.limit > 0 ? options.limit : 100;
     const query = searchPattern.trim();
     const scored: Array<{ uri: string; score: number }> = [];
-
-    for (const rootString of roots) {
-      if (cancellationToken?.isCancellationRequested) return [];
+    for (const rootStr of roots) {
+      if (token?.isCancellationRequested) return [];
       let root: URI;
       let workspaceID: string;
       try {
-        root = new URI(rootString);
-        const identity = validateWorkspaceResource(
+        root = new URI(rootStr);
+        const id = validateWorkspaceResource(
           root.scheme,
           root.authority,
           root.path.toString(),
           root.query,
           root.fragment,
         );
-        if ("error" in identity || identity.path) continue;
-        workspaceID = identity.workspaceID;
+        if ("error" in id || id.path) continue;
+        workspaceID = id.workspaceID;
       } catch {
         continue;
       }
-      const files = await this.listWorkspaceFiles(workspaceID, cancellationToken);
-      for (const relativePath of files) {
-        const score = fuzzyScore(relativePath, query);
-        if (score !== undefined) scored.push({ uri: root.resolve(relativePath).toString(), score });
+      for (const rel of await this.listWorkspaceFiles(workspaceID, token)) {
+        const score = fuzzyScore(rel, query);
+        if (score !== undefined) scored.push({ uri: root.resolve(rel).toString(), score });
       }
     }
-
     scored.sort((a, b) => b.score - a.score || a.uri.localeCompare(b.uri));
-    return scored.slice(0, limit).map((item) => item.uri);
+    return scored.slice(0, limit).map((i) => i.uri);
   }
 
   private async listWorkspaceFiles(
     workspaceID: string,
-    cancellationToken?: CancellationToken,
+    token?: CancellationToken,
   ): Promise<string[]> {
     const cached = this.cache.get(workspaceID);
     if (cached && cached.expiresAt > Date.now()) return cached.files;
-
     const files: string[] = [];
-    const queue: string[] = [""];
-    let visitedDirs = 0;
-
-    while (queue.length > 0 && files.length < MAX_WALK_FILES && visitedDirs < MAX_WALK_DIRS) {
-      if (cancellationToken?.isCancellationRequested) return files;
+    const queue = [""];
+    let visited = 0;
+    while (queue.length > 0 && files.length < MAX_WALK_FILES && visited < MAX_WALK_DIRS) {
+      if (token?.isCancellationRequested) return files;
       const batch = queue.splice(0, 6);
-      visitedDirs += batch.length;
+      visited += batch.length;
       const results = await Promise.allSettled(
         batch.map(async (dir) => ({
           dir,
@@ -141,22 +109,18 @@ export class KabiroWorkspaceFileSearch implements FileSearchService {
           ),
         })),
       );
-      for (const outcome of results) {
-        if (outcome.status !== "fulfilled") continue;
-        const { dir, entries } = outcome.value;
-        for (const entry of entries) {
-          if (isTemporarySaveEntry(entry.name)) continue;
-          const next = dir ? `${dir}/${entry.name}` : entry.name;
-          if (entry.kind === "file") {
+      for (const res of results) {
+        if (res.status !== "fulfilled") continue;
+        for (const e of res.value.entries) {
+          if (isTemporarySaveEntry(e.name)) continue;
+          const next = res.value.dir ? `${res.value.dir}/${e.name}` : e.name;
+          if (e.kind === "file") {
             files.push(next);
             if (files.length >= MAX_WALK_FILES) break;
-          } else if (!SKIP_DIRS.has(entry.name)) {
-            queue.push(next);
-          }
+          } else if (!SKIP_DIRS.has(e.name)) queue.push(next);
         }
       }
     }
-
     this.cache.set(workspaceID, { files, expiresAt: Date.now() + CACHE_TTL_MS });
     return files;
   }

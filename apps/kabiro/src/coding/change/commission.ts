@@ -20,11 +20,17 @@ import {
 } from "./requirement-approval";
 
 type Database = ReturnType<typeof createDatabase>;
+type Db = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
 export type ForgeCommissionConfig = {
   forge: ReturnType<typeof createForgejoClient>;
   forgeOrigins: ReadonlySet<string>;
   forgeOwner: string;
+};
+
+export type CommissionedChange = {
+  changeID: string;
+  defaultBranch?: { name: string; headSha: string };
 };
 
 function validateForgeRepository(
@@ -41,7 +47,7 @@ function validateForgeRepository(
     url.search ||
     url.hash ||
     parts.length !== 2 ||
-    parts.some((part) => !part || part === "." || part === ".." || /[/\\\0]/.test(part))
+    parts.some((p) => !p || p === "." || p === ".." || /[/\\\0]/.test(p))
   )
     throw new Error("Project repository is not on the configured Forge");
   const repository = forgeRepositoryFromURL(repositoryURL);
@@ -49,10 +55,39 @@ function validateForgeRepository(
   return repository;
 }
 
-export type CommissionedChange = {
-  changeID: string;
-  defaultBranch?: { name: string; headSha: string };
-};
+const ticketProjectQuery = (db: Db, ticketID: string) =>
+  db
+    .select({
+      projectID: ticketTable.projectId,
+      state: ticketTable.state,
+      trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
+      repositoryURL: project.repositoryUrl,
+      defaultBranch: project.defaultBranch,
+    })
+    .from(ticketTable)
+    .innerJoin(project, eq(project.id, ticketTable.projectId))
+    .where(eq(ticketTable.id, ticketID));
+
+const findActiveChange = async (db: Db, ticketID: string) =>
+  (
+    await db
+      .select({ id: changeTable.id })
+      .from(changeTable)
+      .where(
+        and(
+          eq(changeTable.ticketId, ticketID),
+          inArray(changeTable.state, ["starting", "active", "cancelling"]),
+        ),
+      )
+      .limit(1)
+  )[0];
+
+function assertTicketStartable(meta: { state: string; trashed: boolean } | undefined) {
+  if (!meta) throw new CommandError("not-found", "Ticket not found");
+  if (meta.trashed || meta.state === "cancelled" || meta.state === "done")
+    throw new CommandError("conflict", "Completed or trashed Tickets cannot start implementation");
+  return meta;
+}
 
 export async function commissionChangeIn(
   database: Database,
@@ -68,35 +103,13 @@ export async function commissionChangeIn(
     );
 
   // Resolve Forge default branch outside the Ticket row lock so external HTTP never blocks Postgres.
-  const [meta] = await database.db
-    .select({
-      projectID: ticketTable.projectId,
-      state: ticketTable.state,
-      trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
-      repositoryURL: project.repositoryUrl,
-      defaultBranch: project.defaultBranch,
-    })
-    .from(ticketTable)
-    .innerJoin(project, eq(project.id, ticketTable.projectId))
-    .where(eq(ticketTable.id, ticketID));
+  const [meta] = await ticketProjectQuery(database.db, ticketID);
   if (!meta) throw new CommandError("not-found", "Ticket not found");
   await projectAuthorityIn(database.db, userID, meta.projectID);
-  if (meta.trashed || meta.state === "cancelled" || meta.state === "done")
-    throw new CommandError("conflict", "Completed or trashed Tickets cannot start implementation");
-
-  const [activeChange] = await database.db
-    .select({ id: changeTable.id })
-    .from(changeTable)
-    .where(
-      and(
-        eq(changeTable.ticketId, ticketID),
-        inArray(changeTable.state, ["starting", "active", "cancelling"]),
-      ),
-    )
-    .limit(1);
+  assertTicketStartable(meta);
 
   let defaultBranch: { name: string; headSha: string } | undefined;
-  if (!activeChange) {
+  if (!(await findActiveChange(database.db, ticketID))) {
     await requireDeliveredPrerequisites(database.client, meta.projectID, ticketID);
     const repository = validateForgeRepository(
       meta.repositoryURL,
@@ -116,36 +129,12 @@ export async function commissionChangeIn(
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [locked] = await db
-      .select({
-        projectID: ticketTable.projectId,
-        state: ticketTable.state,
-        trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
-        repositoryURL: project.repositoryUrl,
-        defaultBranch: project.defaultBranch,
-      })
-      .from(ticketTable)
-      .innerJoin(project, eq(project.id, ticketTable.projectId))
-      .where(eq(ticketTable.id, ticketID))
-      .for("update", { of: ticketTable });
+    const [locked] = await ticketProjectQuery(db, ticketID).for("update", { of: ticketTable });
     if (!locked) throw new CommandError("not-found", "Ticket not found");
-    if (locked.trashed || locked.state === "cancelled" || locked.state === "done")
-      throw new CommandError(
-        "conflict",
-        "Completed or trashed Tickets cannot start implementation",
-      );
+    assertTicketStartable(locked);
     await ensureImplementationApprovalIn(sql, ticketID, locked.projectID, userID, implementation);
 
-    const [existing] = await db
-      .select({ id: changeTable.id })
-      .from(changeTable)
-      .where(
-        and(
-          eq(changeTable.ticketId, ticketID),
-          inArray(changeTable.state, ["starting", "active", "cancelling"]),
-        ),
-      )
-      .limit(1);
+    const existing = await findActiveChange(db, ticketID);
     if (existing) {
       await admitChangeBuildIn(sql, existing.id, implementation);
       return { changeID: existing.id, ...(defaultBranch ? { defaultBranch } : {}) };

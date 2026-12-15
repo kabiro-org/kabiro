@@ -9,13 +9,11 @@ import { buildBrowserCallInput, buildBrowserToolCatalogue } from "#domain/agent-
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import {
   confirmSettledOpenCodeInput,
+  connectOpenCodeBrowser,
+  connectOpenCodeSources,
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import {
-  connectOpenCodeBrowser,
-  connectOpenCodeSources,
-} from "../../apps/kabiro/src/agents/agent/opencode-helpers";
 import upstream from "../../upstream.json";
 import { ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { buildModelID } from "../fixtures/change-agent-turns";

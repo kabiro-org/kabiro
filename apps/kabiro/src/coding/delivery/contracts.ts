@@ -2,6 +2,9 @@ import { z } from "zod";
 import { candidateReviewResultInput } from "#domain/review";
 import { optionalEnum, optionalString } from "../../shared/optional-values";
 
+const nullishOptional = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((v) => (v == null ? undefined : v), schema.optional()).optional();
+
 export const deliveryViewSchema = z.object({
   openReviewThreads: z.number().int().nonnegative().optional(),
   verificationId: optionalString,
@@ -12,26 +15,11 @@ export const deliveryViewSchema = z.object({
   reviewCurrent: z.boolean().optional(),
   reviewSummary: optionalString,
   reviewUi: optionalEnum(["checked", "not-applicable", "unverified"]),
-  reviewCriteria: z
-    .preprocess(
-      (value) => (value == null ? undefined : value),
-      candidateReviewResultInput.shape.criteria.optional(),
-    )
-    .optional(),
-  reviewFindings: z
-    .preprocess(
-      (value) => (value == null ? undefined : value),
-      candidateReviewResultInput.shape.findings.optional(),
-    )
-    .optional(),
+  reviewCriteria: nullishOptional(candidateReviewResultInput.shape.criteria),
+  reviewFindings: nullishOptional(candidateReviewResultInput.shape.findings),
   cleanupError: optionalString,
   pullRequestNumber: z.preprocess(
-    (value) =>
-      value === null
-        ? undefined
-        : typeof value === "string" && /^[1-9]\d*$/.test(value)
-          ? Number(value)
-          : value,
+    (v) => (v === null ? undefined : typeof v === "string" && /^[1-9]\d*$/.test(v) ? Number(v) : v),
     z.number().int().positive().optional(),
   ),
   pullRequestUrl: optionalString,

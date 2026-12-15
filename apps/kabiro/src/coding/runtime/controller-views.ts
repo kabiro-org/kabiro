@@ -11,6 +11,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { readRepositoryFileAtRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
+import type { SubstrateActorObservation } from "./substrate-configuration";
 import type { RuntimeAttemptView } from "./types";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -226,13 +227,16 @@ export function createStatusObserver(
   };
 }
 
+const INVENTORY_COLUMNS = (sql: Database["client"]) => sql`
+  a.id, a.project_id AS "projectId", a.change_id AS "changeId", a.workspace_id AS "workspaceId",
+  w.kind AS "workspaceKind", w.owner_user_id AS "ownerUserId", a.generation::text AS generation,
+  a.revision, COALESCE(a.isolated_kind::text, w.kind::text) AS "runtimeKind",
+  COALESCE((p.staging_preview->>'runtimeAttemptId')::uuid = a.id, false) AS "currentStaging",
+  a.state, a.failure, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+  a.ready_at AS "readyAt", a.app_ready_at AS "appReadyAt"`;
+
 const INVENTORY_SELECT = (sql: Database["client"]) => sql`
-  SELECT a.id, a.project_id AS "projectId", a.change_id AS "changeId", a.workspace_id AS "workspaceId",
-    w.kind AS "workspaceKind", w.owner_user_id AS "ownerUserId", a.generation::text AS generation,
-    a.revision, COALESCE(a.isolated_kind::text, w.kind::text) AS "runtimeKind",
-    COALESCE((p.staging_preview->>'runtimeAttemptId')::uuid = a.id, false) AS "currentStaging",
-    a.state, a.failure, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
-    a.ready_at AS "readyAt", a.app_ready_at AS "appReadyAt"
+  SELECT ${INVENTORY_COLUMNS(sql)}
   FROM kabiro.runtime_attempt a
   LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
   LEFT JOIN kabiro.project p ON p.id=a.project_id`;
@@ -252,6 +256,42 @@ export async function getRuntimeAttempt<Native extends { state: string }>(
   >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
   if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
   return { ...attempt, ...recorded, native: observation };
+}
+
+export async function getRecordedRuntimeAttempt(
+  database: Database,
+  attemptID: string,
+  fallbackObserve?: (attemptID: string) => Promise<SubstrateActorObservation>,
+): Promise<(Omit<RuntimeAttemptView, "native"> & { native: SubstrateActorObservation }) | null> {
+  const [row] = await database.client<
+    (Omit<RuntimeAttemptView, "native"> & {
+      actorUid: string | null;
+      deletedAt: Date | string | null;
+      observation: { state?: string; version?: string } | null;
+    })[]
+  >`
+    SELECT ${INVENTORY_COLUMNS(database.client)},
+      a.actor_uid AS "actorUid", a.deleted_at AS "deletedAt", a.observation
+    FROM kabiro.runtime_attempt a
+    LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+    LEFT JOIN kabiro.project p ON p.id=a.project_id
+    WHERE a.id=${attemptID}`;
+  if (!row) return null;
+  const { actorUid, deletedAt, observation, ...attempt } = row;
+  if (deletedAt) return { ...attempt, native: { engine: "substrate", state: "deleted" } };
+  if (actorUid && typeof observation?.state === "string") {
+    return {
+      ...attempt,
+      native: {
+        engine: "substrate",
+        actorUID: actorUid,
+        state: observation.state,
+        ...(typeof observation.version === "string" ? { version: observation.version } : {}),
+      },
+    };
+  }
+  if (fallbackObserve) return { ...attempt, native: await fallbackObserve(attempt.id) };
+  return { ...attempt, native: { engine: "substrate", state: "pending" } };
 }
 
 export async function listRuntimeAttempts(
@@ -304,6 +344,8 @@ async function requireReadyWorkspaceAttempt(database: Database, attemptID: strin
   return attempt;
 }
 
+const APP_READINESS_POLL_RAMP_MS = [25, 50, 100, 250] as const;
+
 async function waitForDeclaredAppReadiness(
   hub: RuntimeHub,
   attemptID: string,
@@ -312,7 +354,7 @@ async function waitForDeclaredAppReadiness(
   options?: ProcessActionOptions,
 ) {
   const deadline = performance.now() + nativeLifecycleWindowMS;
-  for (;;) {
+  for (let attempt = 0; ; attempt++) {
     options?.signal?.throwIfAborted();
     if (!hub.hasAppChannel(attemptID, process) || !hub.connected(attemptID))
       throw new CommandError("unavailable", "App readiness lost its Runtime Attempt");
@@ -339,7 +381,9 @@ async function waitForDeclaredAppReadiness(
       options?.signal?.throwIfAborted();
       if (cause instanceof CommandError) throw cause;
     }
-    await Bun.sleep(Math.min(250, Math.max(0, deadline - performance.now())));
+    const delayMS =
+      APP_READINESS_POLL_RAMP_MS[Math.min(attempt, APP_READINESS_POLL_RAMP_MS.length - 1)] ?? 250;
+    await Bun.sleep(Math.min(delayMS, Math.max(0, deadline - performance.now())));
   }
 }
 

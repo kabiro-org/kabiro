@@ -1,8 +1,15 @@
+import { readdir } from "node:fs/promises";
+import path from "node:path";
 import { Disposable, Emitter } from "@theia/core/lib/common";
 import { EnvVariablesServer } from "@theia/core/lib/common/env-variables";
 import { KeyStoreService } from "@theia/core/lib/common/key-store";
+import {
+  BackendApplicationContribution,
+  BackendApplicationPath,
+  EarlyExpressMiddleware,
+} from "@theia/core/lib/node/backend-application";
 import { SettingService } from "@theia/core/lib/node/setting-service";
-import { ContainerModule } from "@theia/core/shared/inversify";
+import { ContainerModule, inject, injectable } from "@theia/core/shared/inversify";
 import { FileSearchService } from "@theia/file-search/lib/common/file-search-service";
 import {
   createFileSystemProviderError,
@@ -64,8 +71,59 @@ const stub = (
       typeof p === "symbol" || p === "then" ? undefined : Object.hasOwn(t, p) ? t[p] : fallback(p),
   });
 
+const BROTLI_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  ".js": "text/javascript",
+  ".map": "application/json",
+  ".css": "text/css",
+  ".wasm": "application/wasm",
+  ".svg": "image/svg+xml",
+  ".ttf": "font/ttf",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".eot": "application/vnd.ms-fontobject",
+  ".json": "application/json",
+};
+
+@injectable()
+class KabiroBrotliAssetsContribution implements BackendApplicationContribution {
+  constructor(
+    @inject(EarlyExpressMiddleware) private readonly earlyMiddleware: EarlyExpressMiddleware,
+  ) {}
+
+  async initialize(): Promise<void> {
+    const appPath = process.env.THEIA_APP_PROJECT_PATH || BackendApplicationPath;
+    const frontendDir = path.join(appPath, "lib", "frontend");
+    const brotliAssets = new Map<string, string>();
+    try {
+      const entries = await readdir(frontendDir, { recursive: true });
+      for (const entry of entries) {
+        if (!entry.endsWith(".br")) continue;
+        const assetRel = entry.slice(0, -3).replaceAll("\\", "/");
+        const contentType = BROTLI_CONTENT_TYPES[path.extname(assetRel)];
+        if (contentType) brotliAssets.set(`/${assetRel}`, contentType);
+      }
+    } catch {}
+    if (!brotliAssets.size) return;
+
+    this.earlyMiddleware.handlers.push((req, res, next) => {
+      if (req.method !== "GET" && req.method !== "HEAD") return next();
+      const contentType = brotliAssets.get(req.path);
+      if (!contentType || req.acceptsEncodings("br") !== "br") return next();
+      const queryIndex = req.url.indexOf("?");
+      const query = queryIndex >= 0 ? req.url.slice(queryIndex) : "";
+      req.url = `${req.path}.br${query}`;
+      res.set("Content-Encoding", "br");
+      res.set("Content-Type", contentType);
+      res.vary("Accept-Encoding");
+      next();
+    });
+  }
+}
+
 /** Neutralize every backend service that touches shared pod disk, env vars, or global state. */
-export default new ContainerModule((_bind, _unbind, _isBound, rebind) => {
+export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
+  bind(KabiroBrotliAssetsContribution).toSelf().inSingletonScope();
+  bind(BackendApplicationContribution).toService(KabiroBrotliAssetsContribution);
   const watcher = stub({ setClient: noop, dispose: noop, watchFileChanges: async () => 0 });
   const endpoint = stub({ configure: noop });
   const prefStorage = stub({

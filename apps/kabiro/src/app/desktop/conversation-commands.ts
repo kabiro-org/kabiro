@@ -6,6 +6,7 @@ import {
   type PlanningIntent,
   type StudioFocus,
 } from "#domain/conversation";
+import type { AgentView } from "../../agents/agent/contracts";
 import { streamConversation } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Ticket } from "../../coding/change/contracts";
@@ -13,7 +14,12 @@ import { readAttachmentContent } from "../../planning/attachments/composer";
 import {
   answerConversationQuestion,
   sendConversationMessage as commissionConversationMessage,
+  getAgentView,
   getConversation,
+  requestCodingChanges,
+  sendCodingPrompt,
+  startCoding,
+  stopCoding,
   stopConversationTurn,
 } from "../../platform/server-functions/agents";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -481,5 +487,136 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     beginRequirementsInterview,
     answerInterview,
     submitInterviewAnswer,
+  };
+}
+
+export function createCodingCommands(dependencies: {
+  core: DesktopCore;
+  agentState: ReturnType<typeof createKabiroAgentState>;
+  presentation: ReturnType<typeof createAssistantPresentation>;
+  reads: DesktopControllers["reads"];
+}) {
+  const { core, agentState, presentation, reads } = dependencies;
+  const { assistantContextLoading, conversationSelection, conversationState, signals, mutate } =
+    core;
+
+  const isSelectedChange = (changeID: string) => presentation.threadChange()?.id === changeID;
+  const isPromptTargetActive = (changeID: string, targetKey: string) =>
+    isSelectedChange(changeID) && conversationSelection.key() === targetKey;
+  const isBuildTargetCurrent = (changeID: string, targetKey: string) =>
+    isPromptTargetActive(changeID, targetKey) &&
+    presentation.conversationMode() === "build" &&
+    !presentation.historicalCoding();
+  const publishIfSelected = (
+    changeID: string,
+    view: AgentView,
+    read?: { revision: number; read: number },
+  ) => {
+    if (isSelectedChange(changeID)) agentState.publishAgentView(changeID, view, read);
+  };
+
+  async function dispatchBuildPrompt(
+    changeId: string,
+    targetKey: string,
+    text: string,
+    form?: HTMLFormElement,
+  ): Promise<boolean> {
+    if (!isBuildTargetCurrent(changeId, targetKey)) return false;
+    const scope = agentState.agentCommandScope("change-prompt", changeId);
+    const contextId = conversationState.current()?.contextId ?? undefined;
+    const commandId = agentState.agentCommandIds.forInput(
+      scope,
+      JSON.stringify({ changeID: changeId, text }),
+      text,
+    );
+    conversationState.publishProvisionalUserMessage(targetKey, {
+      commandId,
+      text,
+      createdAt: new Date().toISOString(),
+      state: "sending",
+    });
+    const send = signals.correctionTarget() === changeId ? requestCodingChanges : sendCodingPrompt;
+    let value: AgentView;
+    try {
+      value = await send({
+        data: [changeId, { commandId, text, ...(contextId ? { contextId } : {}) }],
+      });
+    } catch (cause) {
+      if (isPromptTargetActive(changeId, targetKey))
+        conversationState.markProvisionalUserMessageFailed(targetKey, commandId);
+      else conversationState.clearProvisionalUserMessage(targetKey, commandId);
+      throw cause;
+    }
+    agentState.acknowledgeCommand(scope, commandId);
+    conversationState.clearProvisionalUserMessage(targetKey, commandId);
+    if (isPromptTargetActive(changeId, targetKey)) {
+      agentState.publishAgentView(changeId, value);
+      const field = form?.elements.namedItem("message") as HTMLTextAreaElement | null;
+      if (field && readAttachmentContent(field).trim() === text) form?.reset();
+    }
+    return true;
+  }
+
+  async function sendBuildText(text: string, form?: HTMLFormElement): Promise<boolean> {
+    const change = presentation.threadChange();
+    if (assistantContextLoading() || !change || !text) return false;
+    const targetKey = conversationSelection.key();
+    let ok = false;
+    await mutate(async () => {
+      ok = await dispatchBuildPrompt(change.id, targetKey, text, form);
+    });
+    return ok;
+  }
+
+  return {
+    async startAgent() {
+      const change = presentation.threadChange();
+      if (assistantContextLoading() || !change) return;
+      const scope = agentState.agentCommandScope("change-start", change.id);
+      const targetKey = conversationSelection.key();
+      await mutate(async () => {
+        if (!isBuildTargetCurrent(change.id, targetKey)) return;
+        const codingReasoning = agentState.agent().turn
+          ? undefined
+          : agentState.chosenCodingReasoning();
+        const contextId = conversationState.current()?.contextId;
+        const input = {
+          ...(codingReasoning ? { codingReasoning } : {}),
+          ...(contextId ? { contextId } : {}),
+        };
+        const commandId = agentState.agentCommandIds.forInput(
+          scope,
+          codingReasoning ? JSON.stringify({ changeID: change.id, ...input }) : change.id,
+        );
+        agentState.rememberCodingReasoning(scope, codingReasoning);
+        const value = await startCoding({ data: [change.id, { commandId, ...input }] });
+        agentState.acknowledgeCommand(scope, commandId);
+        publishIfSelected(change.id, value);
+        await reads.refreshLifecycleState();
+      });
+    },
+    async stopAgent() {
+      const change = presentation.threadChange();
+      if (change)
+        await mutate(async () =>
+          publishIfSelected(change.id, await stopCoding({ data: [change.id] })),
+        );
+    },
+    async checkStopStatus() {
+      const change = presentation.threadChange();
+      if (!change) return;
+      const read = agentState.agentReadFence.beginRead();
+      await mutate(async () =>
+        publishIfSelected(change.id, await getAgentView({ data: [change.id] }), read),
+      );
+    },
+    async promptAgent(event: SubmitEvent) {
+      event.preventDefault();
+      const form = event.currentTarget as HTMLFormElement;
+      const input = form.querySelector<HTMLTextAreaElement>('textarea[name="message"]');
+      const text = input ? readAttachmentContent(input).trim() : "";
+      if (text) await sendBuildText(text, form);
+    },
+    sendBuildText,
   };
 }

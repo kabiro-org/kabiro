@@ -44,9 +44,6 @@ export type MCPConnection = {
 export const normalizeMCPTools = (raw: unknown): MCPTool[] =>
   Array.isArray(raw) ? (raw as MCPTool[]) : [];
 
-// Thin Stage-2 compatibility export for unowned test/fixtures/monitoring.ts.
-export const decodeMCPTools = async (raw: unknown): Promise<MCPTool[]> => normalizeMCPTools(raw);
-
 export async function lockMCPKeyIn(sql: DatabaseTransaction, key: string) {
   await lockLibraryItemIn(sql, "mcp", key.slice(key.lastIndexOf(":") + 1), "no key update");
 }

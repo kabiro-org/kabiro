@@ -86,13 +86,19 @@ export function ReviewPlayerControls(props: {
   onCycleSpeed(): void;
   onFullscreen(): void;
 }) {
+  const timed = createMemo(() => timedScenarios(props.scenarios));
+  const hasNextChapter = () => {
+    const list = timed();
+    const last = list[list.length - 1];
+    return Boolean(last && last.startedMs > props.time * 1000 + 50);
+  };
   const progress = () =>
     props.duration > 0 ? Math.min(100, (props.time / props.duration) * 100) : 0;
   const position = (seconds: number) =>
     `${Math.min(99, Math.max(1, (seconds / (props.duration || 1)) * 100))}%`;
   const precise = () => props.duration > 0 && props.duration < 10;
   const jump = (direction: -1 | 1) => {
-    const chapter = adjacentScenario(props.scenarios, props.time, direction);
+    const chapter = adjacentScenario(timed(), props.time, direction);
     if (chapter) props.onSeek(chapter.startedMs / 1000);
     else if (direction === -1) props.onSeek(0);
   };
@@ -122,7 +128,7 @@ export function ReviewPlayerControls(props: {
           icon="skip-forward"
           ariaLabel={t("workspace.playerNextScenario")}
           title={t("workspace.playerNextScenario")}
-          disabled={!props.ready || !adjacentScenario(props.scenarios, props.time, 1)}
+          disabled={!props.ready || !hasNextChapter()}
           onClick={() => jump(1)}
         />
         <div class="review-timeline flex-1 min-w-12 relative h-10 mx-2 @max-[30rem]/review-recording:-order-1 @max-[30rem]/review-recording:basis-full @max-[30rem]/review-recording:mx-2">
@@ -134,11 +140,11 @@ export function ReviewPlayerControls(props: {
               class="block h-full rounded-[inherit] bg-river-deep"
               style={{ width: `${progress()}%` }}
             />
-            <For each={timedScenarios(props.scenarios)}>
+            <For each={timed()} keyed={(scenario) => scenario.id}>
               {(scenario) => (
                 <i
                   class="absolute w-[2px] h-2 -top-0.5 bg-paper outline-1 outline-line-default"
-                  style={{ left: position(scenario.startedMs / 1000) }}
+                  style={{ left: position(scenario().startedMs / 1000) }}
                 />
               )}
             </For>
@@ -159,16 +165,16 @@ export function ReviewPlayerControls(props: {
             onInput={(event) => props.onSeek(Number(event.currentTarget.value))}
           />
           <div class="review-timeline-feedback absolute top-4 inset-x-0 h-5 pointer-events-none">
-            <For each={props.feedback}>
+            <For each={props.feedback} keyed={(item) => item.id}>
               {(item, index) => {
                 const moment = () => {
-                  const annotation = item.annotation;
+                  const annotation = item().annotation;
                   return annotation?.source === "recording" &&
                     annotation.recordingId === props.recordingID
                     ? { seconds: annotation.timestampMs / 1000 }
                     : undefined;
                 };
-                const isThread = () => item.kind === "thread" && item.state !== "resolved";
+                const isThread = () => item().kind === "thread" && item().state !== "resolved";
                 return (
                   <Show when={moment()}>
                     {(time) => (
@@ -182,10 +188,10 @@ export function ReviewPlayerControls(props: {
                         })}
                         title={t("workspace.playerFeedbackMarkerTitle", {
                           time: reviewTime(time().seconds, true),
-                          body: item.messages[0]?.body ?? t("common.feedback"),
+                          body: item().messages[0]?.body ?? t("common.feedback"),
                         })}
                         disabled={!props.ready}
-                        onClick={() => props.onFeedback(item)}
+                        onClick={() => props.onFeedback(item())}
                       >
                         <span
                           class={

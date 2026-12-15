@@ -167,7 +167,6 @@ async function persistMembersAndDependencies(
   projectID: string,
   userID: string,
   epicID: string,
-  digest: string,
   input: ConfirmInput,
   reused: readonly string[],
   identities: ReadonlyMap<string, string>,
@@ -197,7 +196,7 @@ async function persistMembersAndDependencies(
             id: crypto.randomUUID(),
             canonicalContent: canonicalRequirementContent(member.requirement),
           },
-          document: { id: crypto.randomUUID(), inputDigest: digest, authorKind: "ai" },
+          document: { id: crypto.randomUUID(), authorKind: "ai" },
         },
       });
     }
@@ -353,16 +352,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           members,
         },
       });
-      await persistMembersAndDependencies(
-        db,
-        projectID,
-        userID,
-        epicID,
-        digest,
-        input,
-        reused,
-        identities,
-      );
+      await persistMembersAndDependencies(db, projectID, userID, epicID, input, reused, identities);
       if (convertOrigin && entry.ticketID) {
         await db
           .update(ticket)

@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -30,34 +28,21 @@ type Manager struct {
 	ctx          context.Context
 	assignment   protocol.Assignment
 	send         func(protocol.Message) error
-	sendBinary   atomic.Pointer[func(opcode, flags byte, streamID string, payload []byte) error]
+	sendBinary   protocol.BinarySender
 	serverConfig *ssh.ServerConfig
 
 	mutex    sync.Mutex
 	sessions map[string]*sshSession
 }
 
-func (manager *Manager) SetBinarySender(fn func(opcode, flags byte, streamID string, payload []byte) error) {
-	if fn == nil {
-		manager.sendBinary.Store(nil)
-		return
-	}
-	manager.sendBinary.Store(&fn)
-}
-
 func (manager *Manager) sendBinaryChunk(streamID string, chunk []byte) error {
 	if manager.ctx.Err() != nil {
 		return manager.ctx.Err()
 	}
-	if fn := manager.sendBinary.Load(); fn != nil && *fn != nil {
-		return (*fn)(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, chunk)
+	if manager.sendBinary == nil {
+		return errors.New("binary sender is unavailable")
 	}
-	return manager.send(protocol.Message{
-		Type:        "websocket-message",
-		StreamID:    streamID,
-		MessageType: websocket.BinaryMessage,
-		Data:        base64.StdEncoding.EncodeToString(chunk),
-	})
+	return manager.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, chunk)
 }
 
 type sshSession struct {
@@ -67,7 +52,7 @@ type sshSession struct {
 	closeOnce sync.Once
 }
 
-func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) (*Manager, error) {
+func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error, sendBinary protocol.BinarySender) (*Manager, error) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
@@ -85,6 +70,7 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 		ctx:          ctx,
 		assignment:   assignment,
 		send:         send,
+		sendBinary:   sendBinary,
 		serverConfig: cfg,
 		sessions:     make(map[string]*sshSession),
 	}, nil

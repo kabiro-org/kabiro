@@ -7,6 +7,7 @@ import {
   type ProjectAgentRunView,
   projectAgentChatRequestInput,
   type StudioAgentSummary,
+  slugifyAgentName,
 } from "#domain/project-agents";
 import { evaluateDeterministicChecks } from "#domain/project-agents-evals";
 import type { SystemContract } from "#domain/system-contract";
@@ -178,21 +179,23 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
         throw new CommandError("not-found", "No published version of this agent exists on main.");
       }
 
-      const { modelId, connection } = await ctx.resolveProjectModel(
-        projectID,
-        userID,
-        draftAgent.model ?? publishedAgent.model,
-      );
-      const runVariant = (variant: StudioAgentSummary) =>
+      const [publishedResolved, draftResolved] = await Promise.all([
+        ctx.resolveProjectModel(projectID, userID, publishedAgent.model),
+        ctx.resolveProjectModel(projectID, userID, draftAgent.model),
+      ]);
+      const runVariant = (
+        variant: StudioAgentSummary,
+        resolved: { modelId: string; connection: ResolvedModelConnection },
+      ) =>
         executeProjectAgentChat({
           agentSlug: variant.slug,
           name: variant.name,
           instructions: variant.instructions,
           knowledgeDocs: variant.knowledgeDocs,
-          modelId,
+          modelId: resolved.modelId,
           reasoningEffort: variant.reasoningEffort,
           memoryEnabled: false,
-          connection,
+          connection: resolved.connection,
           message: trimmed,
           history: [],
         }).then((res) => ({
@@ -206,8 +209,8 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
         }));
 
       const [published, draft] = await Promise.all([
-        runVariant(publishedAgent),
-        runVariant(draftAgent),
+        runVariant(publishedAgent, publishedResolved),
+        runVariant(draftAgent, draftResolved),
       ]);
       return { published, draft };
     },
@@ -245,6 +248,87 @@ function combineEvalVerdict(
   return { pass, score, reason: parts.join(" ").slice(0, 600) };
 }
 
+async function executeMultiTurnEval(
+  ctx: ProjectAgentsContext,
+  input: {
+    userID: string;
+    projectID: string;
+    agent: StudioAgentSummary;
+    systemContract: SystemContract | null;
+    sessionId: string;
+    messages: readonly string[];
+    modelId: string;
+    connection: ResolvedModelConnection;
+  },
+) {
+  const history: ProjectAgentChatMessage[] = [];
+  const allSteps: ProjectAgentRunStep[] = [];
+  const assistantOutputs: string[] = [];
+  const allScorers: ScorerResult[] = [];
+  let totalDurationMs = 0;
+  let totalInputTokens: number | null = null;
+  let totalOutputTokens: number | null = null;
+  let lastOutput = "";
+  let lastModelId = input.modelId;
+  let totalSourcesCount: number | undefined;
+  let anyBlocked: boolean | undefined;
+
+  for (const prompt of input.messages) {
+    const turn = await executeAgentTurn(ctx, {
+      userID: input.userID,
+      projectID: input.projectID,
+      agent: input.agent,
+      systemContract: input.systemContract,
+      sessionId: input.sessionId,
+      message: prompt,
+      history,
+      modelId: input.modelId,
+      connection: input.connection,
+    });
+    lastOutput = turn.execution.outputText;
+    assistantOutputs.push(lastOutput);
+    lastModelId = turn.execution.modelId;
+    totalDurationMs += turn.execution.durationMs;
+    if (turn.execution.inputTokens !== null) {
+      totalInputTokens = (totalInputTokens ?? 0) + turn.execution.inputTokens;
+    }
+    if (turn.execution.outputTokens !== null) {
+      totalOutputTokens = (totalOutputTokens ?? 0) + turn.execution.outputTokens;
+    }
+    allSteps.push(...turn.execution.steps);
+    if (turn.scorerResults?.length) allScorers.push(...turn.scorerResults);
+    if (typeof turn.sourcesCount === "number") {
+      totalSourcesCount = (totalSourcesCount ?? 0) + turn.sourcesCount;
+    }
+    if (typeof turn.blocked === "boolean") {
+      anyBlocked = Boolean(anyBlocked) || turn.blocked;
+    }
+    history.push({ role: "user", content: prompt }, { role: "assistant", content: lastOutput });
+  }
+
+  const fullTranscript =
+    input.messages.length > 1
+      ? history
+          .map((m, idx) => `Turn ${Math.floor(idx / 2) + 1} (${m.role}): ${m.content}`)
+          .join("\n\n")
+      : lastOutput;
+  const allAssistantOutput =
+    assistantOutputs.length > 1 ? assistantOutputs.join("\n\n") : lastOutput;
+
+  return {
+    allSteps,
+    allScorers,
+    totalDurationMs,
+    totalInputTokens,
+    totalOutputTokens,
+    lastModelId,
+    totalSourcesCount,
+    anyBlocked,
+    fullTranscript,
+    allAssistantOutput,
+  };
+}
+
 async function runSingleEvalCase(
   ctx: ProjectAgentsContext,
   input: {
@@ -264,64 +348,39 @@ async function runSingleEvalCase(
   const sessionId = `eval-${agent.slug}-${testCase.id}-${crypto.randomUUID().slice(0, 8)}`;
 
   try {
-    const history: ProjectAgentChatMessage[] = [];
-    const allSteps: ProjectAgentRunStep[] = [];
-    let totalDurationMs = 0;
-    let totalInputTokens: number | null = null;
-    let totalOutputTokens: number | null = null;
-    let lastOutput = "";
-    let lastModelId = modelId;
-    let lastScorers: ScorerResult[] | undefined;
-    let lastSourcesCount: number | undefined;
-    let lastBlocked: boolean | undefined;
-
-    for (const prompt of messages) {
-      const turn = await executeAgentTurn(ctx, {
-        userID,
-        projectID,
-        agent,
-        systemContract,
-        sessionId,
-        message: prompt,
-        history,
-        modelId,
-        connection,
-      });
-      lastOutput = turn.execution.outputText;
-      lastModelId = turn.execution.modelId;
-      totalDurationMs += turn.execution.durationMs;
-      if (turn.execution.inputTokens !== null) {
-        totalInputTokens = (totalInputTokens ?? 0) + turn.execution.inputTokens;
-      }
-      if (turn.execution.outputTokens !== null) {
-        totalOutputTokens = (totalOutputTokens ?? 0) + turn.execution.outputTokens;
-      }
-      allSteps.push(...turn.execution.steps);
-      lastScorers = turn.scorerResults;
-      lastSourcesCount = turn.sourcesCount;
-      lastBlocked = turn.blocked;
-      history.push({ role: "user", content: prompt }, { role: "assistant", content: lastOutput });
-    }
-
-    const invokedTools = allSteps.filter((s) => s.kind === "tool").map((s) => s.name);
+    const trace = await executeMultiTurnEval(ctx, {
+      userID,
+      projectID,
+      agent,
+      systemContract,
+      sessionId,
+      messages,
+      modelId,
+      connection,
+    });
+    const invokedTools = trace.allSteps.filter((s) => s.kind === "tool").map((s) => s.name);
     const deterministicFailures = evaluateDeterministicChecks(
       {
-        outputText: lastOutput,
+        outputText: trace.allAssistantOutput,
         tools: invokedTools,
-        sourcesCount: lastSourcesCount,
-        durationMs: totalDurationMs,
-        blocked: lastBlocked,
+        sourcesCount: trace.totalSourcesCount,
+        durationMs: trace.totalDurationMs,
+        blocked: trace.anyBlocked,
       },
       testCase.checks,
     );
     const judgeVerdict = await gradeAgentEvalResponse({
       prompt: messages.join("\n→ "),
       expected: testCase.expected,
-      actualOutput: lastOutput,
+      actualOutput: trace.fullTranscript,
       modelId,
       connection,
     });
-    const verdict = combineEvalVerdict(judgeVerdict, deterministicFailures, lastScorers);
+    const verdict = combineEvalVerdict(
+      judgeVerdict,
+      deterministicFailures,
+      trace.allScorers.length > 0 ? trace.allScorers : undefined,
+    );
     const now = new Date();
     const savedResult = await upsertEvalResultRow(database.db, {
       projectId: projectID,
@@ -329,9 +388,9 @@ async function runSingleEvalCase(
       evalKey: testCase.id,
       lastStatus: verdict.pass ? "pass" : "fail",
       lastScore: verdict.score,
-      lastOutput: lastOutput.slice(0, 8_000),
+      lastOutput: trace.fullTranscript.slice(0, 8_000),
       lastReason: verdict.reason,
-      lastDurationMs: totalDurationMs,
+      lastDurationMs: trace.totalDurationMs,
       lastTools: invokedTools,
       now,
     });
@@ -343,13 +402,13 @@ async function runSingleEvalCase(
       entityName: `${agent.name} · ${testCase.name}`,
       status: verdict.pass ? "ok" : "error",
       inputText: messages.join("\n→ "),
-      outputText: lastOutput,
+      outputText: trace.fullTranscript,
       errorMessage: verdict.pass ? null : verdict.reason,
-      modelId: lastModelId,
-      durationMs: totalDurationMs,
-      inputTokens: totalInputTokens,
-      outputTokens: totalOutputTokens,
-      steps: allSteps,
+      modelId: trace.lastModelId,
+      durationMs: trace.totalDurationMs,
+      inputTokens: trace.totalInputTokens,
+      outputTokens: trace.totalOutputTokens,
+      steps: trace.allSteps,
       createdBy: userID,
       createdAt: now,
     });
@@ -426,8 +485,13 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       projectID: string,
       agentSlug: string,
     ): Promise<{ results: AgentEvalResultView[] }> {
-      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
-      const { agent } = await loadRepoAgent(ctx, userID, projectID, agentSlug);
+      const authority = await requireContributorOrHigherAuthority(
+        ctx.requireMember,
+        userID,
+        projectID,
+      );
+      const canDevelop = Boolean(authority.develop || authority.manage);
+      const { agent } = await loadRepoAgent(ctx, userID, projectID, agentSlug, canDevelop);
       if (!agent.evalCommand?.length) {
         throw new CommandError(
           "conflict",
@@ -450,13 +514,21 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
           cause instanceof Error ? cause.message : "Repository eval suite failed.",
         );
       }
+      const evalById = new Map(agent.evals.map((e) => [e.id, e.id]));
+      const evalByName = new Map(agent.evals.map((e) => [e.name.trim().toLowerCase(), e.id]));
+      const evalBySlug = new Map(agent.evals.map((e) => [slugifyAgentName(e.name), e.id]));
+      const resolveEvalKey = (item: { evalKey: string; name?: string | undefined }) =>
+        evalById.get(item.evalKey) ??
+        (item.name ? evalByName.get(item.name.trim().toLowerCase()) : undefined) ??
+        evalBySlug.get(slugifyAgentName(item.evalKey)) ??
+        item.evalKey;
       const now = new Date();
       const saved: AgentEvalResultView[] = [];
       for (const item of outcomes) {
         const row = await upsertEvalResultRow(ctx.database.db, {
           projectId: projectID,
           agentSlug: agent.slug,
-          evalKey: item.evalKey,
+          evalKey: resolveEvalKey(item),
           lastStatus: item.passed ? "pass" : "fail",
           lastScore: item.score,
           lastOutput: item.output,

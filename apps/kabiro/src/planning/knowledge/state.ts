@@ -1,17 +1,19 @@
-import { type Accessor, createEffect, createMemo, createSignal } from "solid-js";
-import { usePlanning } from "../../app/realtime/planning-state";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { type Accessor, createMemo, createSignal } from "solid-js";
+import { createLiveQuery, toPlanningResult } from "../../app/realtime/reads";
 import {
   archiveKnowledgePage,
   generateKnowledge,
   getKnowledgeGeneration,
+  getPlanningKnowledgeOutline,
+  getPlanningKnowledgePage,
   getRepositoryDocument,
   getRepositoryDocuments,
   saveKnowledgePage,
   searchKnowledge,
 } from "../../platform/server-functions/planning";
-import { plainErrorMessage } from "../../shared/command-error";
+import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
+import type { PlanningKnowledgeOutlineSnapshot, PlanningKnowledgePage } from "../board/contracts";
 import type {
   KnowledgeGeneration,
   KnowledgeSearchResult,
@@ -21,6 +23,7 @@ import type {
 import type { KnowledgeDraft } from "./draft";
 
 export function createKnowledgeState(options: {
+  userId: Accessor<string>;
   projectID: Accessor<string | undefined>;
   canDevelop(): boolean;
   tabs(): WorkspaceTab[];
@@ -28,23 +31,39 @@ export function createKnowledgeState(options: {
   mutate(operation: () => Promise<unknown>): Promise<unknown>;
   onError(message: string): void;
 }) {
-  const planning = usePlanning();
   const drafts = new Map<string, KnowledgeDraft>();
   const knowledgeTabOpen = () => options.tabs().some((tab) => tab.view === "knowledge");
   const accessScope = createMemo(() => `${options.projectID() ?? ""}:${options.canDevelop()}`);
 
+  const scopedSignal = <T>(initial: () => T) =>
+    createSignal<T>(() => {
+      accessScope();
+      return initial();
+    });
   const [explicitPageID, setExplicitPageID] = createSignal<string>();
-  const [documents, setDocuments] = createSignal<RepositoryDocument[]>(() => (accessScope(), []));
-  const [document, setDocument] = createSignal<OpenRepositoryDocument | undefined>(
-    () => (accessScope(), undefined),
-  );
-  const [results, setResults] = createSignal<KnowledgeSearchResult[]>(() => (accessScope(), []));
+  const [documents, setDocuments] = scopedSignal<RepositoryDocument[]>(() => []);
+  const [document, setDocument] = scopedSignal<OpenRepositoryDocument | undefined>(() => undefined);
+  const [results, setResults] = scopedSignal<KnowledgeSearchResult[]>(() => []);
   const [query, setQuery] = createSignal("");
 
-  const pages = planning.useKnowledgeOutline(() => {
+  const outlineProjectId = () => {
     const projectId = options.projectID();
-    return projectId && knowledgeTabOpen() ? projectId : null;
+    return projectId && knowledgeTabOpen() ? projectId : undefined;
+  };
+  const outlineQuery = createLiveQuery<PlanningKnowledgeOutlineSnapshot, string>({
+    scope: outlineProjectId,
+    readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
+    fetch: (id, signal) =>
+      getPlanningKnowledgeOutline({ ...(signal ? { signal } : {}), data: [id] }),
+    staleCacheKey: (id) => `planning:outline:${options.userId()}:${id}`,
+    fallbackError: "Unable to load planning data.",
+    formatError: plainErrorFor,
   });
+  const pages = toPlanningResult(
+    outlineQuery,
+    () => outlineProjectId() !== undefined,
+    (s) => s.pages,
+  );
 
   // Solid 2.0 derived selection: auto-pick root page when no explicit page or Git doc is open.
   const selectedPageID = createMemo(() => {
@@ -55,11 +74,28 @@ export function createKnowledgeState(options: {
     return (list.find((p) => !p.parentId) ?? list[0])?.id;
   });
 
-  const page = planning.useKnowledgePage(() => {
+  const pageScope = () => {
     const projectId = options.projectID();
     const pageId = selectedPageID();
-    return projectId && pageId && knowledgeTabOpen() ? { projectId, pageId } : null;
+    return projectId && pageId && knowledgeTabOpen() ? { projectId, pageId } : undefined;
+  };
+  const pageQuery = createLiveQuery<
+    PlanningKnowledgePage | null,
+    { projectId: string; pageId: string }
+  >({
+    scope: pageScope,
+    readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
+    fetch: (t, signal) =>
+      getPlanningKnowledgePage({ ...(signal ? { signal } : {}), data: [t.projectId, t.pageId] }),
+    staleCacheKey: (t) => `planning:page:${options.userId()}:${t.projectId}:${t.pageId}`,
+    fallbackError: "Unable to load planning data.",
+    formatError: plainErrorFor,
   });
+  const page = toPlanningResult(
+    pageQuery,
+    () => pageScope() !== undefined,
+    (data) => data ?? undefined,
+  );
 
   const generationQuery = createLiveQuery<KnowledgeGeneration | undefined, string>({
     scope: () => {
@@ -72,10 +108,6 @@ export function createKnowledgeState(options: {
       undefined,
     fallbackError: "Wiki status could not be loaded.",
     staleCacheKey: (projectId) => `knowledge:generation:${projectId}`,
-  });
-
-  createEffect(options.projectID, (projectId) => {
-    if (projectId) planning.preloadKnowledgeOutline(projectId);
   });
 
   let searchRequest = 0;
@@ -148,6 +180,8 @@ export function createKnowledgeState(options: {
 
   return {
     drafts,
+    outlineQuery,
+    pageQuery,
     pages,
     page,
     loading: () => pages.loading() || Boolean(selectedPageID() && page.loading()),

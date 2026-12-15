@@ -12,6 +12,10 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
+type partialCloneUnsupportedError struct{}
+
+func (*partialCloneUnsupportedError) Error() string { return "source checkout preparation failed" }
+
 func initGitAs(ctx context.Context, directory string, uid, gid int, args ...string) (string, error) {
 	base := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.logAllRefUpdates=false", "-c", "safe.directory=" + directory}
 	if directory != "" {
@@ -58,6 +62,10 @@ func initGitAs(ctx context.Context, directory string, uid, gid int, args ...stri
 					failure := "source checkout preparation failed: " + category
 					return "", errors.New(failure)
 				}
+			}
+			lower := strings.ToLower(message)
+			if strings.Contains(lower, "filter") || strings.Contains(lower, "partial") {
+				return "", &partialCloneUnsupportedError{}
 			}
 		}
 		return "", errors.New("source checkout preparation failed")
@@ -162,12 +170,12 @@ func withTemporaryOrigin(ctx context.Context, checkout, tempURL, restoreURL stri
 	if err := fn(); err != nil {
 		return err
 	}
-	if restoreURL != "" {
+	if restoreURL != "" && restoreURL != tempURL {
 		if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", restoreURL); err != nil {
 			return errors.New("source origin configuration failed")
 		}
-		restored = true
 	}
+	restored = true
 	return nil
 }
 
@@ -191,6 +199,24 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initial
 	}
 	const uid, gid = 1000, 1000
 	if err := withTemporaryOrigin(ctx, checkout, input.RepositoryURL, input.OriginURL, uid, gid, func() error {
+		branchFetched := false
+		if input.Branch != "" {
+			refspec := "+refs/heads/" + input.Branch + ":refs/remotes/origin/" + input.Branch
+			remoteSHA, shaErr := initGitAs(ctx, checkout, uid, gid, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+input.Branch)
+			if !hasCommitAs(ctx, checkout, uid, gid, input.Revision) || shaErr != nil || remoteSHA != input.Revision {
+				if err := retryTransientSource(ctx, sourceConnectDelays, func() error {
+					_, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", refspec)
+					return err
+				}); err == nil {
+					branchFetched = true
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			} else {
+				branchFetched = true
+			}
+		}
 		if err := ensureRevisionPresentAs(ctx, checkout, input.Branch, input.Revision, uid, gid); err != nil {
 			return err
 		}
@@ -212,7 +238,9 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initial
 			}
 		}
 		if input.Branch != "" {
-			_, _ = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", "refs/heads/"+input.Branch+":refs/remotes/origin/"+input.Branch)
+			if !branchFetched {
+				_, _ = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", "+refs/heads/"+input.Branch+":refs/remotes/origin/"+input.Branch)
+			}
 			if _, err := initGitAs(ctx, checkout, uid, gid, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+input.Branch); err == nil {
 				_, _ = initGitAs(ctx, checkout, uid, gid, "branch", "--set-upstream-to=origin/"+input.Branch, input.Branch)
 			}

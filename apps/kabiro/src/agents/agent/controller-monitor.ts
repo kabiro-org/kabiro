@@ -23,15 +23,16 @@ import {
   type RenewExecution,
   readAgentRow,
   recordNativeSkillLoads,
+  startExecutionRenewal,
 } from "./controller-types";
 import { bounded, readableError } from "./native-errors";
 import {
+  createActivityWake,
   createOpenCodeClient,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
   readOpenCodeInputMessages,
 } from "./opencode-adapter";
-import { createActivityWake } from "./opencode-events";
 import { createChangeAgentTransport } from "./transport";
 import { classifyAgentTurn } from "./turn-lifecycle";
 
@@ -55,6 +56,7 @@ type MonitorState = {
   inactiveObservations: number;
   lastObservedAt: number;
   lastRenewedAt: number;
+  settled: boolean;
   needsSkillInspect: boolean;
   lastSkillSignature: string;
 };
@@ -137,17 +139,28 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
   }
 
+  async function handleRenewalRefusal(changeID: string, turnID: string, ownerToken: string) {
+    const stopped = await readAgentRow(database, changeID);
+    if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
+      activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
+    } else {
+      await handleOwnershipRefusal(changeID, turnID, ownerToken);
+    }
+  }
+
   async function settleSucceededTurn(
     changeID: string,
     turnID: string,
     ownerToken: string,
     activeInboxID: string | null,
+    state: MonitorState,
+    monitorSignal: AbortSignal,
   ) {
     if (activity.isClosed()) return;
     await usageJournal.settle(turnID, "completed");
     const reviewTurn = await turns.get(turnID);
     if (reviewTurn?.authority.mode === "build" && reviewTurn.authority.review) {
-      await browser?.finishTurnRecording(turnID, ownerToken, activity.signal);
+      await browser?.finishTurnRecording(turnID, ownerToken, monitorSignal);
       const reviewID = reviewTurn.authority.review.reviewId;
       const [review] = await database.db
         .select({ result: candidateReview.result })
@@ -188,6 +201,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       );
       if (!settled)
         throw new CommandError("conflict", "Review no longer owns this exact candidate");
+      state.settled = true;
       activity.notifyActivity(changeID);
       activity.run(archives.savePending());
       return;
@@ -217,6 +231,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (!settled) {
       throw new CommandError("conflict", "Build outcome no longer owns its current authority");
     }
+    state.settled = true;
     activity.notifyActivity(changeID);
     activity.run(archives.savePending());
     await candidates.commitTurn(turnID);
@@ -227,20 +242,17 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     turnID: string,
     ownerToken: string,
     state: MonitorState,
+    monitorSignal: AbortSignal,
   ): Promise<
     | { status: "stop" }
     | { status: "wait" }
     | { status: "observe"; session: AgentRow; sessionID: string }
   > {
+    if (monitorSignal.aborted) return { status: "stop" };
     const now = performance.now();
     if (state.lastRenewedAt === 0 || now - state.lastRenewedAt >= MONITOR_RENEW_INTERVAL_MS) {
       if (!(await renewExecution(turnID, ownerToken))) {
-        const stopped = await readAgentRow(database, changeID);
-        if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
-          activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
-        } else {
-          await handleOwnershipRefusal(changeID, turnID, ownerToken);
-        }
+        await handleRenewalRefusal(changeID, turnID, ownerToken);
         return { status: "stop" };
       }
       state.lastRenewedAt = performance.now();
@@ -260,10 +272,87 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         "OpenCode execution could not be observed within the recovery window. Send a new message to retry.",
       );
     }
-    if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready") {
-      return { status: "wait" };
+    return !hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready"
+      ? { status: "wait" }
+      : { status: "observe", session, sessionID: session.sessionID };
+  }
+
+  async function handleObservedMessages(
+    client: OpenCodeClient,
+    work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
+    orphanedShells: boolean,
+    messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>,
+    promptID: string,
+    changeID: string,
+    turnID: string,
+    ownerToken: string,
+    activeInboxID: string | null,
+    state: MonitorState,
+    monitorSignal: AbortSignal,
+  ): Promise<"continue" | "return" | null> {
+    const skillSignature = skillLoadSignature(messages.data);
+    if (skillSignature !== state.lastSkillSignature) {
+      await recordNativeSkillLoads(
+        database,
+        turns,
+        turnID,
+        ownerToken,
+        activeInboxID,
+        messages.data,
+      );
+      state.lastSkillSignature = skillSignature;
     }
-    return { status: "observe", session, sessionID: session.sessionID };
+    if (!work.running) {
+      const outcome = classifyAgentTurn(messages.data, promptID, false);
+      if (activity.isClosed()) return "return";
+      if (outcome.state === "failed") {
+        await usageJournal.settle(turnID, "failed");
+        const summary = bounded(readableError(outcome.error), 2_000);
+        await turns.settle(turnID, ownerToken, "failed", summary, undefined, (sql) =>
+          markSessionFailedIn(
+            sql,
+            changeID,
+            summary,
+            workingWhere(changeID, turnID, activeInboxID),
+          ),
+        );
+        state.settled = true;
+        return "return";
+      }
+      if (outcome.state === "succeeded") {
+        await settleSucceededTurn(
+          changeID,
+          turnID,
+          ownerToken,
+          activeInboxID,
+          state,
+          monitorSignal,
+        );
+        return "return";
+      }
+      return null;
+    }
+    if (orphanedShells && classifyAgentTurn(messages.data, promptID, false).state !== "pending") {
+      await Promise.all(
+        work.shells.map((shell) =>
+          client.shell.remove(
+            { id: shell.id, location: work.location },
+            { signal: AbortSignal.timeout(5_000) },
+          ),
+        ),
+      );
+      return "continue";
+    }
+    return null;
+  }
+
+  function isTransientObservationError(cause: unknown, runtimeAttemptID: string): boolean {
+    const msg = cause instanceof Error ? cause.message : "";
+    return (
+      !hub.connected(runtimeAttemptID) ||
+      isOpenCodeObservationTransportError(cause) ||
+      msg.includes("timed out")
+    );
   }
 
   async function observeStep(
@@ -275,159 +364,54 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     session: AgentRow,
     sessionID: string,
     state: MonitorState,
+    monitorSignal: AbortSignal,
   ): Promise<"continue" | "return" | "sleep"> {
     try {
-      return await runObservation(
-        client,
-        promptID,
-        changeID,
-        turnID,
-        ownerToken,
-        session,
-        sessionID,
-        state,
-      );
-    } catch (cause) {
-      const msg = cause instanceof Error ? cause.message : "";
-      if (
-        !hub.connected(session.runtimeAttemptID) ||
-        isOpenCodeObservationTransportError(cause) ||
-        msg.includes("timed out")
-      ) {
-        return "sleep";
+      const work = await observeOpenCodeWork(client, sessionID);
+      const orphanedShells = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
+      const inspectMessages = !work.running || orphanedShells || state.needsSkillInspect;
+      state.needsSkillInspect = false;
+      const [, messages] = await Promise.all([
+        usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
+        inspectMessages
+          ? readOpenCodeInputMessages(
+              client,
+              sessionID,
+              promptID,
+              AbortSignal.any([monitorSignal, AbortSignal.timeout(5_000)]),
+            )
+          : Promise.resolve(null),
+      ]);
+      state.lastObservedAt = performance.now();
+      if (messages) {
+        const next = await handleObservedMessages(
+          client,
+          work,
+          orphanedShells,
+          messages,
+          promptID,
+          changeID,
+          turnID,
+          ownerToken,
+          session.activeInboxID,
+          state,
+          monitorSignal,
+        );
+        if (next) return next;
       }
+      if (activity.isClosed() || monitorSignal.aborted) return "return";
+      state.inactiveObservations = work.running ? 0 : state.inactiveObservations + 1;
+      if (state.inactiveObservations >= 2) {
+        throw new Error(
+          "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
+        );
+      }
+      return "sleep";
+    } catch (cause) {
+      if (monitorSignal.aborted) return "return";
+      if (isTransientObservationError(cause, session.runtimeAttemptID)) return "sleep";
       throw cause;
     }
-  }
-
-  async function handleObservedMessages(params: {
-    client: OpenCodeClient;
-    work: Awaited<ReturnType<typeof observeOpenCodeWork>>;
-    orphanedShells: boolean;
-    messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>;
-    promptID: string;
-    changeID: string;
-    turnID: string;
-    ownerToken: string;
-    activeInboxID: string | null;
-    state: MonitorState;
-  }): Promise<"continue" | "return" | null> {
-    const skillSignature = skillLoadSignature(params.messages.data);
-    if (skillSignature !== params.state.lastSkillSignature) {
-      await recordNativeSkillLoads(
-        database,
-        turns,
-        params.turnID,
-        params.ownerToken,
-        params.activeInboxID,
-        params.messages.data,
-      );
-      params.state.lastSkillSignature = skillSignature;
-    }
-    if (!params.work.running) {
-      const outcome = classifyAgentTurn(params.messages.data, params.promptID, false);
-      if (activity.isClosed()) return "return";
-      if (
-        await settleIfDone(
-          outcome,
-          params.changeID,
-          params.turnID,
-          params.ownerToken,
-          params.activeInboxID,
-        )
-      ) {
-        return "return";
-      }
-      return null;
-    }
-    if (
-      params.orphanedShells &&
-      classifyAgentTurn(params.messages.data, params.promptID, false).state !== "pending"
-    ) {
-      await Promise.all(
-        params.work.shells.map((shell) =>
-          params.client.shell.remove(
-            { id: shell.id, location: params.work.location },
-            { signal: AbortSignal.timeout(5_000) },
-          ),
-        ),
-      );
-      return "continue";
-    }
-    return null;
-  }
-
-  async function runObservation(
-    client: OpenCodeClient,
-    promptID: string,
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
-    session: AgentRow,
-    sessionID: string,
-    state: MonitorState,
-  ): Promise<"continue" | "return" | "sleep"> {
-    const work = await observeOpenCodeWork(client, sessionID);
-    const orphanedShells = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
-    const inspectMessages = !work.running || orphanedShells || state.needsSkillInspect;
-    state.needsSkillInspect = false;
-    const [, messages] = await Promise.all([
-      usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
-      inspectMessages
-        ? readOpenCodeInputMessages(
-            client,
-            sessionID,
-            promptID,
-            AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
-          )
-        : Promise.resolve(null),
-    ]);
-    state.lastObservedAt = performance.now();
-    if (messages) {
-      const next = await handleObservedMessages({
-        client,
-        work,
-        orphanedShells,
-        messages,
-        promptID,
-        changeID,
-        turnID,
-        ownerToken,
-        activeInboxID: session.activeInboxID,
-        state,
-      });
-      if (next) return next;
-    }
-    if (activity.isClosed()) return "return";
-    state.inactiveObservations = work.running ? 0 : state.inactiveObservations + 1;
-    if (state.inactiveObservations >= 2) {
-      throw new Error(
-        "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
-      );
-    }
-    return "sleep";
-  }
-
-  async function settleIfDone(
-    outcome: ReturnType<typeof classifyAgentTurn>,
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
-    activeInboxID: string | null,
-  ): Promise<boolean> {
-    if (outcome.state === "failed") {
-      await usageJournal.settle(turnID, "failed");
-      const summary = bounded(readableError(outcome.error), 2_000);
-      await turns.settle(turnID, ownerToken, "failed", summary, undefined, (sql) =>
-        markSessionFailedIn(sql, changeID, summary, workingWhere(changeID, turnID, activeInboxID)),
-      );
-      return true;
-    }
-    if (outcome.state === "succeeded") {
-      await settleSucceededTurn(changeID, turnID, ownerToken, activeInboxID);
-      return true;
-    }
-    return false;
   }
 
   async function runMonitorLoop(
@@ -439,10 +423,11 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     ownerToken: string,
     wake: ReturnType<typeof createActivityWake>,
     state: MonitorState,
+    monitorSignal: AbortSignal,
   ) {
-    while (!activity.isClosed()) {
+    while (!activity.isClosed() && !monitorSignal.aborted) {
       const rev = wake.revision();
-      const check = await verifyMonitorSession(changeID, turnID, ownerToken, state);
+      const check = await verifyMonitorSession(changeID, turnID, ownerToken, state, monitorSignal);
       if (check.status === "stop") return;
       if (check.status === "wait") {
         await Bun.sleep(1_000);
@@ -458,6 +443,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         check.session,
         check.sessionID,
         state,
+        monitorSignal,
       );
       if (step === "continue") continue;
       if (step === "return") return;
@@ -467,7 +453,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           rev,
           Math.max(0, MONITOR_RENEW_INTERVAL_MS - (performance.now() - state.lastRenewedAt)),
         );
-      if (!activity.isClosed()) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
+      if (!activity.isClosed() && !monitorSignal.aborted) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
     }
   }
 
@@ -480,8 +466,11 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   ) {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);
-    const wake = createActivityWake(activity.signal);
+    const monitorAbort = new AbortController();
+    const monitorSignal = AbortSignal.any([activity.signal, monitorAbort.signal]);
+    const wake = createActivityWake(monitorSignal);
     let detach: (() => void) | undefined;
+    let stopLeaseRenewal: (() => Promise<void>) | undefined;
     try {
       const [promptID, initial] = await Promise.all([
         known ? Promise.resolve(known.promptID) : admission.intent(turnID).then((i) => i.promptID),
@@ -495,9 +484,26 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         inactiveObservations: 0,
         lastObservedAt: performance.now(),
         lastRenewedAt: 0,
+        settled: false,
         needsSkillInspect: false,
         lastSkillSignature: "",
       };
+      stopLeaseRenewal = startExecutionRenewal(
+        { isClosed: () => activity.isClosed() || monitorAbort.signal.aborted || state.settled },
+        async (id, tok) => {
+          const ok = await renewExecution(id, tok);
+          if (ok) state.lastRenewedAt = performance.now();
+          return ok;
+        },
+        turnID,
+        ownerToken,
+        async (cause) => {
+          if (state.settled) return;
+          await handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
+          monitorAbort.abort(cause);
+        },
+        MONITOR_RENEW_INTERVAL_MS,
+      );
       detach = activity.subscribeAttemptEvents(initial.runtimeAttemptID, (type) => {
         if (type.endsWith(".delta") || type === "session.tool.progress") return;
         if (type.includes("skill")) state.needsSkillInspect = true;
@@ -512,8 +518,10 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         ownerToken,
         wake,
         state,
+        monitorSignal,
       );
     } finally {
+      await stopLeaseRenewal?.();
       detach?.();
       wake.dispose();
       await browser?.closeTurn(turnID);

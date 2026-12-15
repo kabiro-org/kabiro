@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import type { DatabaseTransaction } from "#db/client";
 import type { SystemContract } from "#domain/system-contract";
@@ -65,22 +65,7 @@ export type SubstrateDynamicBootstrap = {
   entryTokens: Record<string, string>;
 };
 
-const bootstrapCACache = new Map<string, string>();
-const fileStatKey = (file: string | undefined) => {
-  if (!file) return "";
-  const st = statSync(file);
-  return `${file}:${st.ino}:${st.size}:${st.mtimeMs}`;
-};
-
 export function substrateBootstrapCA(kabiroCAFile?: string) {
-  const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
-  const useRegistryCA =
-    Boolean(registryCAFile) &&
-    registryCAFile !== "/etc/ssl/certs/ca-certificates.crt" &&
-    registryCAFile !== kabiroCAFile;
-  const cacheKey = `${fileStatKey(kabiroCAFile)}\0${useRegistryCA ? fileStatKey(registryCAFile) : ""}`;
-  const cached = bootstrapCACache.get(cacheKey);
-  if (cached !== undefined) return cached;
   const publicCA = (file: string) => {
     const pem = readFileSync(file, "utf8");
     if (!pem.includes("-----BEGIN CERTIFICATE-----") || pem.includes("PRIVATE KEY"))
@@ -88,18 +73,19 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
     return pem;
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
-  let bundle = kabiroCA;
-  if (useRegistryCA && registryCAFile) {
-    const registryCA = publicCA(registryCAFile).trim();
-    bundle = !kabiroCA
-      ? `${registryCA}\n`
-      : kabiroCA.includes(registryCA)
-        ? kabiroCA
-        : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
-  }
-  if (bootstrapCACache.size >= 16) bootstrapCACache.clear();
-  bootstrapCACache.set(cacheKey, bundle);
-  return bundle;
+  const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
+  if (
+    !registryCAFile ||
+    registryCAFile === "/etc/ssl/certs/ca-certificates.crt" ||
+    registryCAFile === kabiroCAFile
+  )
+    return kabiroCA;
+  const registryCA = publicCA(registryCAFile).trim();
+  return !kabiroCA
+    ? `${registryCA}\n`
+    : kabiroCA.includes(registryCA)
+      ? kabiroCA
+      : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
 }
 
 const RESERVED_VOLUMES = new Set([
@@ -129,9 +115,11 @@ export function renderSubstrateTemplate(
   const sourceVolume = project.volumes.find((v) => v.name === "source");
   if (!sourceVolume || !("durableDir" in sourceVolume))
     throw new Error("Project source volume must be a durable directory");
-  const toolsPath = "/opt/kabiro-tools";
-  const publicTrustPath = "/run/kabiro-public";
-  const skillsPath = "/run/kabiro-skills";
+  const [toolsPath, publicTrustPath, skillsPath] = [
+    "/opt/kabiro-tools",
+    "/run/kabiro-public",
+    "/run/kabiro-skills",
+  ];
   const projectTransportEnv = [
     ...["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"].map((name) => ({
       name,
@@ -146,15 +134,6 @@ export function renderSubstrateTemplate(
     { name: "kabiro-identity", mountPath: "/run/ate/identity" },
   ];
   const projectCheckout = `${substrateProjectSource(project)}/project`;
-  const controlBootstrap = {
-    version: 2 as const,
-    projectId: bootstrap.projectId,
-    controlUrl: bootstrap.controlUrl,
-    bootstrapToken: bootstrap.bootstrapToken,
-    kabiroCA: bootstrap.kabiroCA,
-    workspaceFolder: "/var/lib/kabiro/source/project",
-    connectorStateDir: "/var/lib/kabiro/control",
-  };
   const containers = project.containers.map(
     ({ command, args, env, volumeMounts, ...container }) => {
       const entryToken = bootstrap.entryTokens[container.name];
@@ -208,7 +187,20 @@ export function renderSubstrateTemplate(
         name: "kabiro-control",
         image: config.workloadImage,
         command: ["/usr/local/bin/kabiro-runtime-connector", "native-parent"],
-        env: [{ name: "KABIRO_SUBSTRATE_BOOTSTRAP", value: JSON.stringify(controlBootstrap) }],
+        env: [
+          {
+            name: "KABIRO_SUBSTRATE_BOOTSTRAP",
+            value: JSON.stringify({
+              version: 2,
+              projectId: bootstrap.projectId,
+              controlUrl: bootstrap.controlUrl,
+              bootstrapToken: bootstrap.bootstrapToken,
+              kabiroCA: bootstrap.kabiroCA,
+              workspaceFolder: "/var/lib/kabiro/source/project",
+              connectorStateDir: "/var/lib/kabiro/control",
+            }),
+          },
+        ],
         securityContext: {
           capabilities: {
             drop: ["ALL"],
@@ -466,11 +458,10 @@ export function parseVerifiedProjectTemplate(
   expectedPath?: string,
   commandErrors = false,
 ) {
-  if (expectedPath !== undefined && template.path !== expectedPath) {
+  if (expectedPath !== undefined && template.path !== expectedPath)
     throw commandErrors
       ? new CommandError("unavailable", "Project ActorTemplate version is unconfirmed")
       : new Error("Project ActorTemplate version is unconfirmed");
-  }
   try {
     return parseSubstrateProjectTemplate(template.content);
   } catch (cause) {

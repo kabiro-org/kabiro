@@ -1,6 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   buildGrantRedeemResponse,
   type RuntimeIdentityPolicyReader,
@@ -25,10 +26,15 @@ export interface DeveloperIDEGrant {
   readonly expires: number;
   readonly embedded: boolean;
 }
-type CachedIDEGrant = DeveloperIDEGrant & { readonly kind: "exchange" | "access" };
+type CachedIDEGrant = DeveloperIDEGrant & {
+  readonly kind: "exchange" | "access";
+  endpoint: string | null;
+  verifiedAt: number;
+};
 export const developerIDEPath = (userID: string, epoch = 1) => `/editor/${userID}/${epoch}/`;
 
 const MAX_IDE_GRANTS = 4_096;
+const IDE_GRANT_VERIFY_TTL_MS = 10_000;
 
 export interface DeveloperEditorSocketData {
   readonly kind: "developer-editor";
@@ -52,9 +58,43 @@ const editorRoute = /^\/editor\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/1
 const sourceContextRoute = /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/;
 const sourceActionRoute =
   /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/;
-const editorApplicationFile = /^\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|css|wasm|woff2?|ttf|svg)$/;
-const isEditorApplicationFile = (suffix: string) =>
-  editorApplicationFile.test(suffix) && !suffix.split("/").includes("..");
+const editorApplicationFile =
+  /^\/(?:[\w.-]+\/)*[\w.-]+\.(?:m?js|css|json|map|wasm|woff2?|ttf|eot|svg)$/;
+const IDE_ACCENT_PATTERN = /^#[0-9a-f]{3,8}$/i;
+const IDE_SURFACE_PATTERN = /^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/;
+export const isEditorApplicationFile = (suffix: string) =>
+  !suffix.startsWith("/__kabiro/") &&
+  editorApplicationFile.test(suffix) &&
+  !suffix.split("/").includes("..");
+
+function injectKabiroOriginMeta(response: Response, kabiroOrigin: string): Response {
+  if (!response.body || !response.headers.get("content-type")?.includes("text/html"))
+    return response;
+  const origin = new URL(kabiroOrigin);
+  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== kabiroOrigin)
+    throw new Error("Kabiro embedding requires its configured HTTP origin");
+  const meta = `<meta name="kabiro-origin" content="${origin.origin.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("etag");
+  const transformed = new HTMLRewriter()
+    .on('meta[name="kabiro-origin"]', {
+      element(el) {
+        el.remove();
+      },
+    })
+    .on("head", {
+      element(head) {
+        head.prepend(meta, { html: true });
+      },
+    })
+    .transform(response);
+  return new Response(transformed.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 function parseEditorRoute(request: Request, kabiroOrigin: string) {
   const url = kabiroRequestURL(request, kabiroOrigin);
@@ -89,13 +129,13 @@ function formatUpstreamResponse(
   const outgoing = new Headers(upstream.headers);
   outgoing.delete("set-cookie");
   const okStatus = upstream.status === 200 || upstream.status === 304;
+  const isIndex = suffix === "/" || suffix === "/index.html";
   if (application) {
     outgoing.set("vary", "Accept-Encoding");
     outgoing.set("cache-control", okStatus ? "private, max-age=86400, immutable" : "no-store");
   } else {
     outgoing.delete("content-length");
     outgoing.delete("content-encoding");
-    const isIndex = suffix === "/" || suffix === "/index.html";
     outgoing.set(
       "cache-control",
       method === "GET" && isIndex && okStatus ? "private, no-cache" : "no-store",
@@ -110,7 +150,7 @@ function formatUpstreamResponse(
       `${developerIDEPath(userID).slice(0, -1)}${redirected.pathname}${redirected.search}`,
     );
   }
-  const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
+  const formatted = new Response(upstream.body, { status: upstream.status, headers: outgoing });
   if (
     upstream.headers
       .get("set-cookie")
@@ -120,9 +160,9 @@ function formatUpstreamResponse(
       new Response(null, { headers: upstream.headers }),
       developerIDEPath(userID),
     ).headers.get("set-cookie");
-    if (scoped) response.headers.set("set-cookie", scoped);
+    if (scoped) formatted.headers.set("set-cookie", scoped);
   }
-  return response;
+  return formatted;
 }
 
 async function proxyEditorUpstream(input: {
@@ -136,31 +176,40 @@ async function proxyEditorUpstream(input: {
   signal: AbortSignal;
   initialDocument: boolean;
 }): Promise<{ kind: "direct" | "track"; response: Response }> {
-  const application = input.request.method === "GET" && isEditorApplicationFile(input.suffix);
+  const { request, url, userID, suffix, kabiroOrigin } = input;
+  const application =
+    (request.method === "GET" || request.method === "HEAD") && isEditorApplicationFile(suffix);
   const headers = new Headers();
-  for (const name of ["accept", "accept-language", "content-type", "if-none-match"]) {
-    const value = input.request.headers.get(name);
+  for (const name of [
+    "accept",
+    "accept-language",
+    "content-type",
+    "if-modified-since",
+    "if-none-match",
+  ]) {
+    const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
-  const encoding = application ? input.request.headers.get("accept-encoding") : null;
+  const encoding = application ? request.headers.get("accept-encoding") : null;
   if (encoding) headers.set("accept-encoding", encoding);
-  const token = theiaConnectionToken(input.request.headers);
+  else if (application) headers.set("accept-encoding", "identity");
+  const token = theiaConnectionToken(request.headers);
   if (token) headers.set("cookie", `theia-connection-token=${token}`);
   const body =
-    input.request.method !== "GET" && input.request.method !== "HEAD"
-      ? await boundedSourceBody(input.request, input.signal)
+    request.method !== "GET" && request.method !== "HEAD"
+      ? await boundedSourceBody(request, input.signal)
       : undefined;
 
-  const origin = input.endpoint ?? (await input.editors.connection(input.userID));
-  const target = new URL(`${input.suffix}${input.url.search}`, origin);
+  const origin = input.endpoint ?? (await input.editors.connection(userID));
+  const target = new URL(`${suffix}${url.search}`, origin);
   if (target.origin !== origin)
     return { kind: "direct", response: json({ error: "Editor path is invalid" }, 400) };
 
   const upstream = await fetch(target, {
-    method: input.request.method,
+    method: request.method,
     headers,
     ...(body !== undefined ? { body } : {}),
-    signal: application ? input.request.signal : input.signal,
+    signal: application ? request.signal : input.signal,
     redirect: "manual",
     ...(application ? { decompress: false } : {}),
   }).catch(() => {
@@ -171,25 +220,28 @@ async function proxyEditorUpstream(input: {
     await upstream.body?.cancel();
     return {
       kind: "direct",
-      response: scopeRuntimeEmbedding(reconnectingEditorDocument(), input.kabiroOrigin),
+      response: scopeRuntimeEmbedding(reconnectingEditorDocument(), kabiroOrigin),
     };
   }
   const formatted = formatUpstreamResponse(
     upstream,
     target,
     origin,
-    input.userID,
+    userID,
     application,
-    input.request.method,
-    input.suffix,
+    request.method,
+    suffix,
   );
-  if (application) {
-    return {
-      kind: "direct",
-      response: scopeRuntimeEmbedding(formatted, input.kabiroOrigin),
-    };
-  }
-  return { kind: "track", response: formatted };
+  if (application)
+    return { kind: "direct", response: scopeRuntimeEmbedding(formatted, kabiroOrigin) };
+  const isIndex = request.method === "GET" && (suffix === "/" || suffix === "/index.html");
+  return {
+    kind: "track",
+    response:
+      isIndex && upstream.status === 200
+        ? injectKabiroOriginMeta(formatted, kabiroOrigin)
+        : formatted,
+  };
 }
 
 export function createDeveloperIDEEdge(
@@ -198,10 +250,7 @@ export function createDeveloperIDEEdge(
   sources: ReturnType<typeof createWorkspaceSourceController>,
   kabiroOrigin: string,
   runtime: ReturnType<typeof createDeveloperIDERuntime>,
-  options?: {
-    now?: () => number;
-    policy?: RuntimeIdentityPolicyReader;
-  },
+  options?: { now?: () => number; policy?: RuntimeIdentityPolicyReader },
 ) {
   const sockets = new Map<EditorSocket, Connection>();
   const requests = new Map<AbortController, string>();
@@ -218,16 +267,6 @@ export function createDeveloperIDEEdge(
     const g = grants.get(token);
     return Boolean(g && g.expires > now());
   };
-  const pruneGrants = () => {
-    const t = now();
-    for (const [token, g] of grants) if (g.expires <= t) grants.delete(token);
-    while (grants.size >= MAX_IDE_GRANTS) {
-      const oldest = grants.keys().next().value;
-      if (oldest === undefined) break;
-      forgetGrant(oldest);
-    }
-  };
-
   const grantMatches = (grant: CachedIDEGrant, url: URL, userID: string) =>
     grant.userID === userID && url.origin === developerIDEOrigin(kabiroOrigin, grant.userID);
 
@@ -240,24 +279,39 @@ export function createDeveloperIDEEdge(
     });
   }
 
-  async function validEndpoint(grant: DeveloperIDEGrant): Promise<string | null> {
+  async function validEndpoint(grant: CachedIDEGrant): Promise<string | null> {
     if (!(await hasValidSession(grant))) return null;
     try {
       const view = await editors.get(grant.userID);
-      return view.state === "ready" ? (view.endpoint ?? null) : null;
+      if (view.state !== "ready" || !view.endpoint) return null;
+      grant.endpoint = view.endpoint;
+      grant.verifiedAt = now();
+      return view.endpoint;
     } catch (cause) {
       if (cause instanceof CommandError) return null;
       throw cause;
     }
   }
 
-  async function authorizeAccess(request: Request, userID: string) {
+  async function authorizeAccess(request: Request, userID: string, requireFresh = false) {
     const tokens = readGrantCookies(request, "kabiro_editor_access");
     if (!tokens.length) return undefined;
     const url = kabiroRequestURL(request, kabiroOrigin);
+    const currentNow = now();
     for (const token of tokens) {
       const grant = grants.get(token);
-      if (!grant || grant.kind !== "access" || !grantMatches(grant, url, userID)) continue;
+      if (grant?.kind !== "access" || !grantMatches(grant, url, userID)) continue;
+      if (grant.expires <= currentNow) {
+        forgetGrant(token);
+        continue;
+      }
+      if (
+        !requireFresh &&
+        grant.endpoint &&
+        grant.verifiedAt > 0 &&
+        currentNow - grant.verifiedAt < IDE_GRANT_VERIFY_TTL_MS
+      )
+        return { token, grant, endpoint: grant.endpoint };
       const endpoint = await validEndpoint(grant);
       if (!endpoint || grants.get(token) !== grant) {
         forgetGrant(token);
@@ -268,38 +322,48 @@ export function createDeveloperIDEEdge(
     return undefined;
   }
 
-  async function redeemAccess(url: URL, userID: string) {
-    const token = url.searchParams.get("kabiro-grant");
-    const grant = token ? grants.get(token) : undefined;
-    if (!token || !grant || grant.kind !== "exchange" || !grantMatches(grant, url, userID))
+  async function authorizeSocketRequest(request: Request) {
+    const parsed = parseEditorRoute(request, kabiroOrigin);
+    if (!parsed || request.headers.get("origin") !== parsed.url.origin)
+      return { ok: false as const, response: json({ error: "Editor origin is invalid" }, 403) };
+    const authorized = await authorizeAccess(request, parsed.userID, true);
+    if (!authorized)
+      return { ok: false as const, response: json({ error: "Editor access required" }, 401) };
+    return { ok: true as const, parsed, authorized };
+  }
+
+  const pruneGrants = () => {
+    const t = now();
+    for (const [k, g] of grants) if (g.expires <= t) grants.delete(k);
+    while (grants.size >= MAX_IDE_GRANTS) {
+      const oldest = grants.keys().next().value;
+      if (oldest === undefined) break;
+      forgetGrant(oldest);
+    }
+  };
+
+  async function redeemExchangeGrant(url: URL, userID: string) {
+    const grantParam = url.searchParams.get("kabiro-grant");
+    const exchange = grantParam ? grants.get(grantParam) : undefined;
+    if (!grantParam || exchange?.kind !== "exchange" || !grantMatches(exchange, url, userID))
       return undefined;
-    const endpoint = await validEndpoint(grant);
-    if (!endpoint || grants.get(token) !== grant) {
-      forgetGrant(token);
+    const endpoint = await validEndpoint(exchange);
+    if (!endpoint || grants.get(grantParam) !== exchange) {
+      forgetGrant(grantParam);
       return undefined;
     }
-    grants.delete(token);
+    grants.delete(grantParam);
     const accessToken = crypto.randomUUID();
-    grants.set(accessToken, { ...grant, kind: "access" });
+    grants.set(accessToken, { ...exchange, kind: "access", endpoint, verifiedAt: now() });
     url.searchParams.delete("kabiro-grant");
     return buildGrantRedeemResponse({
       url,
       cookieName: "kabiro_editor_access",
       accessToken,
       cookiePath: developerIDEPath(userID),
-      embedded: grant.embedded,
+      embedded: exchange.embedded,
       noStore: true,
     });
-  }
-
-  async function authorizeSocketRequest(request: Request) {
-    const parsed = parseEditorRoute(request, kabiroOrigin);
-    if (!parsed || request.headers.get("origin") !== parsed.url.origin)
-      return { ok: false as const, response: json({ error: "Editor origin is invalid" }, 403) };
-    const authorized = await authorizeAccess(request, parsed.userID);
-    if (!authorized)
-      return { ok: false as const, response: json({ error: "Editor access required" }, 401) };
-    return { ok: true as const, parsed, authorized };
   }
 
   async function dispatchTracked(
@@ -357,26 +421,47 @@ export function createDeveloperIDEEdge(
       embedded: boolean,
       workspaceID?: string,
       theme?: "light" | "dark",
+      issueOpts?: { accent?: string; surface?: string; projectID?: string },
     ) {
       const editor = await editors.get(userID);
       if (editor.state !== "ready") throw new CommandError("forbidden", "Editor access required");
-      if (workspaceID) await sources.get(workspaceID, userID);
+      let resolvedWorkspaceID: string | undefined;
+      if (workspaceID) {
+        await sources.get(workspaceID, userID);
+        resolvedWorkspaceID = workspaceID;
+      } else if (issueOpts?.projectID) {
+        const candidateID = personalWorkspaceIdentity(issueOpts.projectID, userID).workspaceID;
+        resolvedWorkspaceID = await sources.get(candidateID, userID).then(
+          () => candidateID,
+          (cause: unknown) => {
+            if (cause instanceof CommandError) return undefined;
+            throw cause;
+          },
+        );
+      }
       const grant: CachedIDEGrant = {
         userID,
         sessionID,
         expires: now() + 8 * 60 * 60 * 1000,
         embedded,
         kind: "exchange",
+        endpoint: editor.endpoint ?? null,
+        verifiedAt: 0,
       };
       if (!(await hasValidSession(grant)))
         throw new CommandError("forbidden", "Editor access required");
+      grant.verifiedAt = now();
       pruneGrants();
       const token = crypto.randomUUID();
       grants.set(token, grant);
       const url = new URL(developerIDEPath(userID), developerIDEOrigin(kabiroOrigin, userID));
       url.searchParams.set("kabiro-grant", token);
-      if (workspaceID) url.searchParams.set("workspace", workspaceID);
+      if (resolvedWorkspaceID) url.searchParams.set("workspace", resolvedWorkspaceID);
       if (theme) url.searchParams.set("theme", theme);
+      if (issueOpts?.accent && IDE_ACCENT_PATTERN.test(issueOpts.accent))
+        url.searchParams.set("accent", issueOpts.accent);
+      if (issueOpts?.surface && IDE_SURFACE_PATTERN.test(issueOpts.surface))
+        url.searchParams.set("surface", issueOpts.surface);
       return url.href;
     },
     async socketData(request: Request): Promise<DeveloperEditorSocketData | Response> {
@@ -407,9 +492,15 @@ export function createDeveloperIDEEdge(
     async route(request: Request) {
       const parsed = parseEditorRoute(request, kabiroOrigin);
       if (!parsed) return json({ error: "Editor path is invalid" }, 404);
-      const redeemed = await redeemAccess(parsed.url, parsed.userID);
+      const redeemed = await redeemExchangeGrant(parsed.url, parsed.userID);
       if (redeemed) return redeemed;
-      const authorized = await authorizeAccess(request, parsed.userID);
+      const isFastPath =
+        ((request.method === "GET" || request.method === "HEAD") &&
+          (isEditorApplicationFile(parsed.suffix) ||
+            parsed.suffix === "/__kabiro/context" ||
+            sourceContextRoute.test(parsed.suffix))) ||
+        sourceActionRoute.test(parsed.suffix);
+      const authorized = await authorizeAccess(request, parsed.userID, !isFastPath);
       if (!authorized) return json({ error: "Editor access required" }, 401);
       if (
         request.method !== "GET" &&
@@ -507,9 +598,9 @@ export function createDeveloperIDEEdge(
         connection.queue.length >= 64
       )
         return socket.close(1009, "Editor input limit exceeded");
-      if (connection.backend.readyState === WebSocket.OPEN) {
+      if (connection.backend.readyState === WebSocket.OPEN)
         connection.backend.send(typeof message === "string" ? message : new Uint8Array(message));
-      } else if (connection.backend.readyState === WebSocket.CONNECTING) {
+      else if (connection.backend.readyState === WebSocket.CONNECTING) {
         connection.queue.push(typeof message === "string" ? message : message.slice());
         connection.bytes += bytes;
       }
@@ -523,6 +614,9 @@ export function createDeveloperIDEEdge(
     },
     async revokeUser(userID: string) {
       for (const [token, grant] of [...grants]) if (grant.userID === userID) forgetGrant(token);
+    },
+    invalidateVerification() {
+      for (const grant of grants.values()) grant.verifiedAt = 0;
     },
     async sweep(userID?: string): Promise<boolean> {
       let swept = false;

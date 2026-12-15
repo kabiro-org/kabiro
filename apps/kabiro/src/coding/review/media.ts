@@ -46,11 +46,9 @@ const stillContextInput = z.discriminatedUnion("source", [
     representation: z.enum(["original", "dom-reconstruction"]).optional(),
   }),
 ]);
+type StillInput = z.output<typeof stillContextInput>;
 
-function recordingContentType(kind: string): string {
-  if (kind === "still") return "image/jpeg";
-  return "video/webm";
-}
+const mediaContentType = (kind: string) => (kind === "still" ? "image/jpeg" : "video/webm");
 
 // Parse JPEG dimensions without trusting the browser's supplied MIME or size.
 export function jpegDimensions(data: Uint8Array) {
@@ -72,10 +70,7 @@ export function jpegDimensions(data: Uint8Array) {
   return null;
 }
 
-type StillInput = z.output<typeof stillContextInput>;
-type MediaDrizzle = ReturnType<typeof drizzleTransaction>;
-
-function assertMatchingPreviousStill(params: {
+function assertMatchingPreviousStill(
   previous: {
     changeID: string;
     author: string | null;
@@ -83,19 +78,18 @@ function assertMatchingPreviousStill(params: {
     context: Record<string, unknown>;
     sha: string | null;
     state: string;
-  };
-  changeID: string;
-  userID: string;
-  sha: string;
-  input: StillInput;
-}): string | undefined {
-  const { previous, changeID, userID, sha, input } = params;
+  },
+  changeID: string,
+  userID: string,
+  sha: string,
+  input: StillInput,
+): string | undefined {
   if (
     previous.changeID !== changeID ||
     previous.author !== userID ||
     previous.kind !== "still" ||
     previous.sha !== sha ||
-    Object.entries(input).some(([key, value]) => previous.context?.[key] !== value)
+    Object.entries(input).some(([k, v]) => previous.context?.[k] !== v)
   )
     throw new CommandError("conflict", "Frame upload identity changed input");
   if (!["intended", "complete"].includes(previous.state))
@@ -103,37 +97,20 @@ function assertMatchingPreviousStill(params: {
   return typeof previous.context["page"] === "string" ? previous.context["page"] : undefined;
 }
 
-function findObservedRecordingPage(
-  evidence: readonly unknown[],
-  session: string | null,
-  timestampMs: number,
-): string | undefined {
-  const observed = evidence
-    .flatMap((item) => {
-      if (
-        !item ||
-        typeof item !== "object" ||
-        !("context" in item) ||
-        !item.context ||
-        typeof item.context !== "object"
-      )
-        return [];
-      const ctx = item.context as Record<string, unknown>;
-      return ctx["sessionId"] === session &&
-        typeof ctx["page"] === "string" &&
-        typeof ctx["recordingTimeMs"] === "number" &&
-        ctx["recordingTimeMs"] <= timestampMs
-        ? [ctx]
-        : [];
-    })
-    .at(-1);
-  return observed
-    ? `Last observed page: ${String(observed["app"])}${String(observed["page"])}`
-    : undefined;
+function assertPublishableMediaIntent(
+  intent: { state: string; sha: string | null } | undefined,
+  sha: string,
+): "already-complete" | "ready" {
+  if (intent?.sha && intent.sha !== sha)
+    throw new CommandError("conflict", "Media identity changed its original content");
+  if (intent?.state === "complete" && intent.sha === sha) return "already-complete";
+  if (!intent || !["intended", "recording"].includes(intent.state))
+    throw new CommandError("conflict", "Media publication is no longer current");
+  return "ready";
 }
 
 async function resolveStillOrigin(
-  db: ReturnType<typeof createDatabase>["db"] | MediaDrizzle,
+  db: ReturnType<typeof createDatabase>["db"],
   changeID: string,
   input: StillInput,
 ): Promise<{ commitSHA: string | undefined; attemptID: string | null; page: string | undefined }> {
@@ -166,44 +143,32 @@ async function resolveStillOrigin(
   if (recording && input.timestampMs > recording.duration + 100)
     throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
   const decoded = recording ? await readJsonBlob<unknown>(recording.evidence) : undefined;
-  const evidence = Array.isArray(decoded) ? decoded : [];
-  const page = recording
-    ? findObservedRecordingPage(evidence, recording.session, input.timestampMs)
-    : undefined;
+  const observed = (Array.isArray(decoded) ? decoded : [])
+    .flatMap((item) => {
+      const ctx =
+        item &&
+        typeof item === "object" &&
+        "context" in item &&
+        item.context &&
+        typeof item.context === "object"
+          ? (item.context as Record<string, unknown>)
+          : null;
+      return ctx &&
+        ctx["sessionId"] === recording?.session &&
+        typeof ctx["page"] === "string" &&
+        typeof ctx["recordingTimeMs"] === "number" &&
+        ctx["recordingTimeMs"] <= input.timestampMs
+        ? [ctx]
+        : [];
+    })
+    .at(-1);
   return {
     commitSHA: recording?.commitSHA,
     attemptID: recording?.attemptID ?? null,
-    page,
+    page: observed
+      ? `Last observed page: ${String(observed["app"])}${String(observed["page"])}`
+      : undefined,
   };
-}
-
-function assertPublishableMediaIntent(
-  intent: { state: string; sha: string | null } | undefined,
-  sha: string,
-): "already-complete" | "ready" {
-  if (intent?.sha && intent.sha !== sha)
-    throw new CommandError("conflict", "Media identity changed its original content");
-  if (intent?.state === "complete" && intent.sha === sha) return "already-complete";
-  if (!intent || !["intended", "recording"].includes(intent.state))
-    throw new CommandError("conflict", "Media publication is no longer current");
-  return "ready";
-}
-
-function completeMediaWhere(id: string, changeID: string) {
-  return and(
-    eq(reviewMedia.id, id),
-    eq(reviewMedia.changeId, changeID),
-    eq(reviewMedia.state, "complete"),
-  );
-}
-
-function unattachedStillPredicate(db: ReturnType<typeof createDatabase>["db"] | MediaDrizzle) {
-  return notExists(
-    db
-      .select({ id: reviewFeedback.id })
-      .from(reviewFeedback)
-      .where(eq(reviewFeedback.mediaId, reviewMedia.id)),
-  );
 }
 
 export function createReviewMedia(
@@ -211,46 +176,27 @@ export function createReviewMedia(
   objects: PrivateObjects = createPrivateObjects(),
 ) {
   let cachedPrefix: string | null = null;
-  let pendingPrefix: Promise<string> | null = null;
   async function storagePrefix(): Promise<string> {
     if (cachedPrefix) return cachedPrefix;
-    if (!pendingPrefix) {
-      pendingPrefix = (async () => {
-        const [storage] = await database.db
-          .select({ key: installationSetting.key, payload: installationSetting.payload })
-          .from(installationSetting)
-          .where(eq(installationSetting.key, "attachment_storage"));
-        if (!storage) throw new Error("Installation storage identity is unavailable");
-        const storageId =
-          typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
-            ? storage.payload["id"]
-            : storage.key;
-        cachedPrefix = `kabiro-review/${storageId}/`;
-        return cachedPrefix;
-      })().finally(() => {
-        pendingPrefix = null;
-      });
-    }
-    return pendingPrefix;
+    const [storage] = await database.db
+      .select({ key: installationSetting.key, payload: installationSetting.payload })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, "attachment_storage"));
+    if (!storage) throw new Error("Installation storage identity is unavailable");
+    const id =
+      typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
+        ? storage.payload["id"]
+        : storage.key;
+    cachedPrefix = `kabiro-review/${id}/`;
+    return cachedPrefix;
   }
-  async function key(id: string) {
-    return `${await storagePrefix()}${z.uuid().parse(id).toLowerCase()}`;
-  }
-  async function markLateUploadForPurge(id: string) {
-    await database.db
-      .update(reviewMedia)
-      .set({ objectDeletedAt: null, deletedAt: expression`clock_timestamp()` })
-      .where(and(eq(reviewMedia.id, id), inArray(reviewMedia.state, ["deleted", "unavailable"])));
-  }
+  const key = async (id: string) => `${await storagePrefix()}${z.uuid().parse(id).toLowerCase()}`;
+
   async function stage(id: string, data: Uint8Array) {
     const sha = createHash("sha256").update(data).digest("hex");
     const proof = { id, sha, bytes: data.byteLength };
     const [intent] = await database.db
-      .select({
-        state: reviewMedia.state,
-        sha: reviewMedia.sha256,
-        kind: reviewMedia.kind,
-      })
+      .select({ state: reviewMedia.state, sha: reviewMedia.sha256, kind: reviewMedia.kind })
       .from(reviewMedia)
       .where(eq(reviewMedia.id, id));
     if (assertPublishableMediaIntent(intent, sha) === "already-complete") return proof;
@@ -270,10 +216,14 @@ export function createReviewMedia(
     if (!claimed)
       throw new CommandError("conflict", "Media publication changed its original content");
     await notifyChangeById(database.db, claimed.changeId);
-    await objects.put(await key(id), data, recordingContentType(intent?.kind ?? "recording"));
-    await markLateUploadForPurge(id);
+    await objects.put(await key(id), data, mediaContentType(intent?.kind ?? "recording"));
+    await database.db
+      .update(reviewMedia)
+      .set({ objectDeletedAt: null, deletedAt: expression`clock_timestamp()` })
+      .where(and(eq(reviewMedia.id, id), inArray(reviewMedia.state, ["deleted", "unavailable"])));
     return proof;
   }
+
   async function complete(
     proof: Awaited<ReturnType<typeof stage>>,
     durationMs: number | undefined,
@@ -302,21 +252,7 @@ export function createReviewMedia(
       .where(eq(reviewMedia.id, proof.id));
     if (intent) await notifyChangeById(sql, intent.changeId);
   }
-  async function publish(id: string, data: Uint8Array, durationMs?: number) {
-    const proof = await stage(id, data);
-    await database.client.begin((sql) => complete(proof, durationMs, sql));
-  }
-  async function readAuthorizedMedia(changeID: string, userID: string, mediaID: string) {
-    await reviewChangeIn(database.client, changeID, userID, false);
-    const [media] = await database.db
-      .select({
-        kind: reviewMedia.kind,
-        bytes: expression<number>`${reviewMedia.byteLength}`,
-      })
-      .from(reviewMedia)
-      .where(completeMediaWhere(mediaID, changeID));
-    return media;
-  }
+
   async function purgeDeletedObjects(): Promise<number> {
     const db = database.db;
     const deleted = await db
@@ -332,23 +268,19 @@ export function createReviewMedia(
         ),
       )
       .limit(64);
-    if (deleted.length === 0) return 0;
+    if (!deleted.length) return 0;
     const prefix = await storagePrefix();
-    const purged: Array<{ id: string; deletedAt: string | null }> = [];
+    const purged: typeof deleted = [];
     let purgeError: unknown;
-    let hasPurgeError = false;
     await runBounded(deleted, 8, async (item) => {
       try {
         await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
         purged.push(item);
       } catch (cause) {
-        if (!hasPurgeError) {
-          hasPurgeError = true;
-          purgeError = cause;
-        }
+        purgeError ??= cause;
       }
     });
-    if (purged.length > 0) {
+    if (purged.length) {
       await db
         .update(reviewMedia)
         .set({ objectDeletedAt: expression`now()` })
@@ -365,13 +297,26 @@ export function createReviewMedia(
           ),
         );
     }
-    if (hasPurgeError) throw purgeError;
+    if (purgeError !== undefined) throw purgeError;
     return purged.length;
   }
+
+  const stillSelect = {
+    changeID: reviewMedia.changeId,
+    author: reviewMedia.createdBy,
+    kind: reviewMedia.kind,
+    context: expression<Record<string, unknown>>`${reviewMedia.sourceContext}`,
+    sha: reviewMedia.sha256,
+    state: reviewMedia.state,
+  };
+
   return {
-    publish,
     stage,
     complete,
+    async publish(id: string, data: Uint8Array, durationMs?: number) {
+      const proof = await stage(id, data);
+      await database.client.begin((sql) => complete(proof, durationMs, sql));
+    },
     async still(
       changeID: string,
       userID: string,
@@ -380,46 +325,30 @@ export function createReviewMedia(
       uploadID: string = crypto.randomUUID(),
     ) {
       const input = stillContextInput.parse(context);
-      const dimensions = jpegDimensions(data);
+      const dim = jpegDimensions(data);
       if (
-        !dimensions ||
-        dimensions.width < 1 ||
-        dimensions.height < 1 ||
+        !dim ||
+        dim.width < 1 ||
+        dim.height < 1 ||
         data.byteLength > 2_097_152 ||
-        dimensions.width > 2560 ||
-        dimensions.height > 1600
+        dim.width > 2560 ||
+        dim.height > 1600
       )
         throw new CommandError("conflict", "Use a JPEG frame up to 2560×1600 and 2 MiB");
       const id = z.uuid().parse(uploadID).toLowerCase();
       const sha = createHash("sha256").update(data).digest("hex");
-      const previousSelect = {
-        changeID: reviewMedia.changeId,
-        author: reviewMedia.createdBy,
-        kind: reviewMedia.kind,
-        context: expression<Record<string, unknown>>`${reviewMedia.sourceContext}`,
-        sha: reviewMedia.sha256,
-        state: reviewMedia.state,
-      };
       await reviewChangeIn(database.client, changeID, userID, true);
       const [previous] = await database.db
-        .select(previousSelect)
+        .select(stillSelect)
         .from(reviewMedia)
         .where(eq(reviewMedia.id, id));
       if (previous) {
-        const previousPage = assertMatchingPreviousStill({
-          previous,
-          changeID,
-          userID,
-          sha,
-          input,
-        });
-        if (previous.state === "complete") {
+        const previousPage = assertMatchingPreviousStill(previous, changeID, userID, sha, input);
+        if (previous.state === "complete")
           return { id, ...(previousPage ? { page: previousPage } : {}) };
-        }
       }
       const origin = await resolveStillOrigin(database.db, changeID, input);
-      const commitSHA = origin.commitSHA;
-      if (!commitSHA)
+      if (!origin.commitSHA)
         throw new CommandError("conflict", "Original review context is no longer available");
       let page = origin.page;
       const sourceContext = {
@@ -432,7 +361,7 @@ export function createReviewMedia(
             }
           : {}),
       };
-      await objects.put(await key(id), data, recordingContentType("still"));
+      await objects.put(await key(id), data, mediaContentType("still"));
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const [inserted] = await db
@@ -442,7 +371,7 @@ export function createReviewMedia(
             changeId: changeID,
             createdBy: userID,
             kind: "still",
-            commitSha: commitSHA,
+            commitSha: origin.commitSHA as string,
             runtimeAttemptId: origin.attemptID,
             sourceContext,
             sha256: sha,
@@ -452,25 +381,32 @@ export function createReviewMedia(
           })
           .onConflictDoNothing()
           .returning({ id: reviewMedia.id });
-        if (inserted) {
-          await notifyChangeById(sql, changeID);
-          return;
-        }
+        if (inserted) return notifyChangeById(sql, changeID);
         const [existing] = await db
-          .select(previousSelect)
+          .select(stillSelect)
           .from(reviewMedia)
           .where(eq(reviewMedia.id, id));
         if (!existing) throw new CommandError("conflict", "Frame upload identity changed input");
-        page = assertMatchingPreviousStill({ previous: existing, changeID, userID, sha, input });
+        page = assertMatchingPreviousStill(existing, changeID, userID, sha, input);
       });
       return { id, ...(page ? { page } : {}) };
     },
     async read(changeID: string, userID: string, id: string, range: string | null) {
       const mediaID = z.uuid().parse(id);
-      const media = await readAuthorizedMedia(changeID, userID, mediaID);
+      await reviewChangeIn(database.client, changeID, userID, false);
+      const [media] = await database.db
+        .select({ kind: reviewMedia.kind, bytes: expression<number>`${reviewMedia.byteLength}` })
+        .from(reviewMedia)
+        .where(
+          and(
+            eq(reviewMedia.id, mediaID),
+            eq(reviewMedia.changeId, changeID),
+            eq(reviewMedia.state, "complete"),
+          ),
+        );
       if (!media) return new Response(null, { status: 404 });
       const headers = new Headers({
-        "content-type": recordingContentType(media.kind),
+        "content-type": mediaContentType(media.kind),
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
         "accept-ranges": "bytes",
@@ -495,9 +431,7 @@ export function createReviewMedia(
         headers.set("content-range", `bytes ${start}-${end}/${media.bytes}`);
         headers.set("content-length", String(end - start + 1));
         requested = { start, end };
-      } else {
-        headers.set("content-length", String(media.bytes));
-      }
+      } else headers.set("content-length", String(media.bytes));
       const response = await objects.open(await key(mediaID), requested);
       if (response.status === 404) {
         await response.body?.cancel();
@@ -515,18 +449,13 @@ export function createReviewMedia(
     },
     async bytes(id: string) {
       const [media] = await database.db
-        .select({ bytes: reviewMedia.byteLength })
+        .select({ id: reviewMedia.id })
         .from(reviewMedia)
         .where(and(eq(reviewMedia.id, z.uuid().parse(id)), eq(reviewMedia.state, "complete")));
       if (!media) throw new CommandError("unavailable", "Review media is unavailable.");
-      const data = await objects.read(await key(id));
-      if (data.byteLength !== media.bytes)
-        throw new CommandError("unavailable", "Stored review media could not be verified.");
-      return data;
+      return objects.read(await key(id));
     },
     async sweep() {
-      // Mark first, delete the exact object second. A crash repeats deletion, never resurrects
-      // expired media or removes annotation stills.
       const db = database.db;
       const newer = alias(reviewMedia, "newer");
       const expiredRecordings = await db
@@ -574,11 +503,15 @@ export function createReviewMedia(
             eq(reviewMedia.kind, "still"),
             lt(reviewMedia.createdAt, expression`now()-interval '1 day'`),
             inArray(reviewMedia.state, ["intended", "complete"]),
-            unattachedStillPredicate(db),
+            notExists(
+              db
+                .select({ id: reviewFeedback.id })
+                .from(reviewFeedback)
+                .where(eq(reviewFeedback.mediaId, reviewMedia.id)),
+            ),
           ),
         )
         .returning({ changeId: reviewMedia.changeId });
-      // Interrupted publications are recovered as unavailable, never replayed.
       const interruptedRecordings = await db
         .update(reviewMedia)
         .set({
@@ -591,26 +524,20 @@ export function createReviewMedia(
             eq(reviewMedia.kind, "recording"),
             inArray(reviewMedia.state, ["intended", "recording"]),
             expression`NOT EXISTS (
-              SELECT 1
-              FROM kabiro.browser_session session
+              SELECT 1 FROM kabiro.browser_session session
               JOIN kabiro.agent_turn turn ON turn.id = session.turn_id
               WHERE (${reviewMedia.runtimeAttemptId} IS NULL OR session.runtime_attempt_id = ${reviewMedia.runtimeAttemptId})
-                AND ${reviewMedia.browserSessionId} IS NOT NULL
-                AND session.id = ${reviewMedia.browserSessionId}
-                AND session.state IN ('intended', 'active')
-                AND turn.state IN ('dispatching', 'running')
+                AND ${reviewMedia.browserSessionId} IS NOT NULL AND session.id = ${reviewMedia.browserSessionId}
+                AND session.state IN ('intended', 'active') AND turn.state IN ('dispatching', 'running')
                 AND turn.owner_expires_at > now()
             )`,
           ),
         )
         .returning({ changeId: reviewMedia.changeId });
-      for (const changeId of new Set([
-        ...expiredRecordings.map((row) => row.changeId),
-        ...expiredStills.map((row) => row.changeId),
-        ...interruptedRecordings.map((row) => row.changeId),
-      ])) {
+      for (const changeId of new Set(
+        [...expiredRecordings, ...expiredStills, ...interruptedRecordings].map((r) => r.changeId),
+      ))
         await notifyChangeById(db, changeId);
-      }
       const purgedCount = await purgeDeletedObjects();
       return (
         expiredRecordings.length > 0 ||

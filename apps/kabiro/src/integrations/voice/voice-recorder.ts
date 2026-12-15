@@ -1,5 +1,6 @@
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createStore, onSettled } from "solid-js";
 import { resolvedLocale, t, translateErrorCode } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import {
   canStreamPcmAudio,
   type PcmStreamCaptureHandle,
@@ -41,7 +42,7 @@ type VoicePhase = "idle" | "connecting" | "recording" | "transcribing";
 type VoiceAudioLevels = readonly [number, number, number, number];
 
 const VOICE_CLAIM_EVENT = "kabiro:voice-claim";
-const DEFAULT_VOICE_LEVELS: VoiceAudioLevels = [0.25, 0.45, 0.35, 0.25];
+const DEFAULT_LEVELS: VoiceAudioLevels = [0.25, 0.45, 0.35, 0.25];
 const DEFAULT_MAX_SECONDS = 180;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
@@ -140,16 +141,27 @@ export function useVoiceDictation(opts: {
   onInterim?: (text: string) => void;
   onStateChange?: (active: boolean) => void;
 }) {
-  const [serverStatus, setServerStatus] = createSignal<VoiceServerStatus | undefined>(undefined);
-  const [caps, setCaps] = createSignal({ speech: false, recorder: false, streaming: false });
-  const [phase, setPhase] = createSignal<VoicePhase>("idle");
-  const [elapsed, setElapsed] = createSignal(0);
-  const [levels, setLevels] = createSignal<VoiceAudioLevels>(DEFAULT_VOICE_LEVELS);
-  const [localInterim, setLocalInterim] = createSignal("");
-  const [notice, setNotice] = createSignal("");
+  const [state, setState] = createStore<{
+    serverStatus: VoiceServerStatus | undefined;
+    caps: { speech: boolean; recorder: boolean; streaming: boolean };
+    phase: VoicePhase;
+    elapsed: number;
+    levels: VoiceAudioLevels;
+    localInterim: string;
+    notice: string;
+  }>({
+    serverStatus: undefined,
+    caps: { speech: false, recorder: false, streaming: false },
+    phase: "idle",
+    elapsed: 0,
+    levels: DEFAULT_LEVELS,
+    localInterim: "",
+    notice: "",
+  });
 
   const instanceID = crypto.randomUUID();
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let mediaRecorder: MediaRecorder | undefined;
   let mediaStream: MediaStream | undefined;
   let audioContext: AudioContext | undefined;
@@ -161,16 +173,15 @@ export function useVoiceDictation(opts: {
   let speechFinalBuffer = "";
   let ws: WebSocket | undefined;
   let pcmCapture: PcmStreamCaptureHandle | undefined;
-  let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let streamReady = false;
   let streamCommitting = false;
   let emittedAnyFinal = false;
   const interimByItem = new Map<string, string>();
 
   const useStreaming = () =>
-    Boolean(serverStatus()?.streaming && caps().streaming && !streamingDisabledForSession);
-  const useServerSTT = () => Boolean(serverStatus()?.available && caps().recorder);
-  const supported = () => useStreaming() || useServerSTT() || caps().speech;
+    Boolean(state.serverStatus?.streaming && state.caps.streaming && !streamingDisabledForSession);
+  const useServerSTT = () => Boolean(state.serverStatus?.available && state.caps.recorder);
+  const supported = () => useStreaming() || useServerSTT() || state.caps.speech;
   const triggerTitle = () =>
     t(
       useStreaming()
@@ -180,22 +191,52 @@ export function useVoiceDictation(opts: {
           : "voice.titleBrowser",
     );
 
+  const setTimer = (slot: "notice" | "stream", ms: number, fn: () => void) => {
+    if (slot === "notice") {
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => {
+        noticeTimer = undefined;
+        fn();
+      }, ms);
+    } else {
+      if (streamTimer) clearTimeout(streamTimer);
+      streamTimer = setTimeout(() => {
+        streamTimer = undefined;
+        fn();
+      }, ms);
+    }
+  };
+  const clearStreamTimer = () => {
+    if (streamTimer) clearTimeout(streamTimer);
+    streamTimer = undefined;
+  };
   const emitInterim = (text: string) => {
-    setLocalInterim(text);
+    setState((s) => {
+      s.localInterim = text;
+    });
     opts.onInterim?.(text);
   };
+  const setPhase = (next: VoicePhase) => {
+    const prevActive = state.phase !== "idle";
+    setState((s) => {
+      s.phase = next;
+    });
+    const nextActive = next !== "idle";
+    if (prevActive !== nextActive) opts.onStateChange?.(nextActive);
+  };
   const showError = (message: string) => {
-    setNotice(message);
-    if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => {
-      setNotice("");
-      noticeTimer = undefined;
-    }, 5_000);
+    setState((s) => {
+      s.notice = message;
+    });
+    setTimer("notice", 5_000, () =>
+      setState((s) => {
+        s.notice = "";
+      }),
+    );
   };
 
   function closeStream(sendCancel: boolean) {
-    if (streamTimer) clearTimeout(streamTimer);
-    streamTimer = undefined;
+    clearStreamTimer();
     pcmCapture?.stop();
     pcmCapture = undefined;
     const active = ws;
@@ -260,15 +301,13 @@ export function useVoiceDictation(opts: {
     } catch {
       return finishEmpty();
     }
-    if (streamTimer) clearTimeout(streamTimer);
-    streamTimer = setTimeout(() => {
+    setTimer("stream", 16_000, () => {
       if (ws === active) finishEmpty();
-    }, 16_000);
+    });
   }
 
   function handleStreamReady(active: WebSocket, stream: MediaStream) {
-    if (streamTimer) clearTimeout(streamTimer);
-    streamTimer = undefined;
+    clearStreamTimer();
     if (cancelled) return resetToIdle();
     streamReady = true;
     const reduced = prefersReducedMotion();
@@ -283,16 +322,26 @@ export function useVoiceDictation(opts: {
           active.send(pcm16);
       },
       onLevels: (next) => {
-        if (!reduced && phase() === "recording") setLevels(next);
+        if (!reduced && state.phase === "recording")
+          setState((s) => {
+            s.levels = next;
+          });
       },
     })
       .then((handle) => {
         if (ws !== active || cancelled || streamCommitting) return handle.stop();
         pcmCapture = handle;
-        stopElapsed = startElapsedTicker(250, setElapsed, {
-          maxSeconds: serverStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS,
-          onReached: commitStream,
-        });
+        stopElapsed = startElapsedTicker(
+          250,
+          (secs) =>
+            setState((s) => {
+              s.elapsed = secs;
+            }),
+          {
+            maxSeconds: state.serverStatus?.maxSeconds ?? DEFAULT_MAX_SECONDS,
+            onReached: commitStream,
+          },
+        );
         setPhase("recording");
       })
       .catch(() => {
@@ -350,7 +399,7 @@ export function useVoiceDictation(opts: {
   }
 
   async function uploadForTranscription(blob: Blob) {
-    if (blob.size > (serverStatus()?.maxBytes ?? DEFAULT_MAX_BYTES)) {
+    if (blob.size > (state.serverStatus?.maxBytes ?? DEFAULT_MAX_BYTES)) {
       setPhase("idle");
       return showError(t("voice.errClipTooLarge"));
     }
@@ -413,27 +462,38 @@ export function useVoiceDictation(opts: {
         ctx.createMediaStreamSource(stream).connect(analyser);
         const bins = new Uint8Array(analyser.frequencyBinCount);
         const tick = () => {
-          if (phase() !== "recording") return;
+          if (state.phase !== "recording") return;
           analyser.getByteFrequencyData(bins);
           const s = (idx: number) => Math.max(0.2, Math.min(1, (bins[idx] ?? 0) / 180));
-          setLevels([s(2), s(5), s(9), s(13)]);
+          setState((st) => {
+            st.levels = [s(2), s(5), s(9), s(13)];
+          });
           rafID = requestAnimationFrame(tick);
         };
         rafID = requestAnimationFrame(tick);
       });
     }
-    stopElapsed = startElapsedTicker(250, setElapsed, {
-      maxSeconds: serverStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS,
-      onReached: finish,
-    });
+    stopElapsed = startElapsedTicker(
+      250,
+      (secs) =>
+        setState((s) => {
+          s.elapsed = secs;
+        }),
+      {
+        maxSeconds: state.serverStatus?.maxSeconds ?? DEFAULT_MAX_SECONDS,
+        onReached: finish,
+      },
+    );
     setPhase("recording");
     rec.start(250);
   }
 
   const resetStart = () => {
     cancelled = false;
-    setNotice("");
-    setElapsed(0);
+    setState((s) => {
+      s.notice = "";
+      s.elapsed = 0;
+    });
   };
 
   async function startStreaming() {
@@ -459,9 +519,9 @@ export function useVoiceDictation(opts: {
     ws = active;
     streamReady = false;
     streamCommitting = false;
-    streamTimer = setTimeout(() => {
+    setTimer("stream", 10_000, () => {
       if (ws === active && !streamReady) fallbackToBatch();
-    }, 10_000);
+    });
     active.onmessage = (ev) => handleStreamMessage(active, stream, ev);
     active.onerror = () => {
       if (ws === active && !streamReady && !cancelled) fallbackToBatch();
@@ -528,7 +588,11 @@ export function useVoiceDictation(opts: {
     };
     instance.onerror = (e) => endSpeech(e?.error ?? "");
     instance.onend = () => endSpeech();
-    stopElapsed = startElapsedTicker(500, setElapsed);
+    stopElapsed = startElapsedTicker(500, (secs) =>
+      setState((s) => {
+        s.elapsed = secs;
+      }),
+    );
     recognition = instance;
     setPhase("recording");
     try {
@@ -540,7 +604,7 @@ export function useVoiceDictation(opts: {
   }
 
   function finish() {
-    if (phase() !== "recording") return;
+    if (state.phase !== "recording") return;
     cancelled = false;
     if (ws) return commitStream();
     if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
@@ -564,8 +628,7 @@ export function useVoiceDictation(opts: {
   }
 
   function cancel() {
-    const p = phase();
-    if (p !== "recording" && p !== "connecting") return;
+    if (state.phase !== "recording" && state.phase !== "connecting") return;
     cancelled = true;
     speechFinalBuffer = "";
     emitInterim("");
@@ -575,7 +638,7 @@ export function useVoiceDictation(opts: {
   }
 
   function start() {
-    if (opts.disabled() || phase() !== "idle" || !supported()) return;
+    if (opts.disabled() || state.phase !== "idle" || !supported()) return;
     if (typeof window !== "undefined")
       window.dispatchEvent(new CustomEvent(VOICE_CLAIM_EVENT, { detail: instanceID }));
     if (useStreaming()) void startStreaming();
@@ -590,16 +653,21 @@ export function useVoiceDictation(opts: {
 
   onSettled(() => {
     let active = true;
-    setCaps({
-      speech: Boolean(resolveSpeechRecognition()),
-      recorder:
-        typeof window !== "undefined" &&
-        typeof MediaRecorder !== "undefined" &&
-        Boolean(navigator.mediaDevices?.getUserMedia),
-      streaming: canStreamPcmAudio(),
+    setState((s) => {
+      s.caps = {
+        speech: Boolean(resolveSpeechRecognition()),
+        recorder:
+          typeof window !== "undefined" &&
+          typeof MediaRecorder !== "undefined" &&
+          Boolean(navigator.mediaDevices?.getUserMedia),
+        streaming: canStreamPcmAudio(),
+      };
     });
-    void fetchVoiceServerStatus().then((s) => {
-      if (active) setServerStatus(s);
+    void fetchVoiceServerStatus().then((status) => {
+      if (active)
+        setState((s) => {
+          s.serverStatus = status;
+        });
     });
     return () => {
       active = false;
@@ -608,8 +676,8 @@ export function useVoiceDictation(opts: {
     };
   });
 
-  createEffect(
-    () => phase() === "recording" || phase() === "connecting",
+  createChangeEffect(
+    () => state.phase === "recording" || state.phase === "connecting",
     (active) => {
       if (!active || typeof window === "undefined") return;
       const onKeyDown = (e: KeyboardEvent) => {
@@ -629,27 +697,22 @@ export function useVoiceDictation(opts: {
       };
     },
   );
-  createEffect(
-    () => phase() !== "idle",
-    (active) => opts.onStateChange?.(active),
-  );
 
   return {
-    phase,
-    elapsed,
-    levels,
-    localInterim,
-    notice,
+    phase: () => state.phase,
+    elapsed: () => state.elapsed,
+    levels: () => state.levels,
+    localInterim: () => state.localInterim,
+    notice: () => state.notice,
     supported,
     triggerTitle,
     start,
     finish,
     cancel,
     toggle() {
-      const p = phase();
-      if (p === "idle") start();
-      else if (p === "recording") finish();
-      else if (p === "connecting") cancel();
+      if (state.phase === "idle") start();
+      else if (state.phase === "recording") finish();
+      else if (state.phase === "connecting") cancel();
     },
   };
 }

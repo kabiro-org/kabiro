@@ -395,15 +395,17 @@ async function relayBuildTurn(params: {
   if (rejection) return rejection;
   if (!resolved.baseURL || !resolved.apiKey)
     return json({ error: "Kabiro model relay is not configured" }, 503);
-  await params.drainUsage?.(active.id, params.attemptID, active.sessionID);
-  const response = await postUpstream({
-    baseURL: resolved.baseURL,
-    request: params.request,
-    suffix: params.suffix,
-    provider: resolved.provider,
-    apiKey: resolved.apiKey,
-    body: payload.body,
-  }).catch(() => null);
+  const [response] = await Promise.all([
+    postUpstream({
+      baseURL: resolved.baseURL,
+      request: params.request,
+      suffix: params.suffix,
+      provider: resolved.provider,
+      apiKey: resolved.apiKey,
+      body: payload.body,
+    }).catch(() => null),
+    params.drainUsage?.(active.id, params.attemptID, active.sessionID),
+  ]);
   if (!response) return json({ error: "Model provider is unavailable" }, 502);
   return forwardUpstreamResponse(response);
 }

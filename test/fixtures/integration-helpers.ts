@@ -75,26 +75,8 @@ export async function spawnText(
   return { stdout, stderr, exitCode };
 }
 
-/** Wait until PostgreSQL `pg_stat_activity` reports a query blocked by `holderPID`. */
-export async function waitBlockedBy(
-  sql: SqlExecutor,
-  holderPID: number,
-  label = "Expected PostgreSQL lock waiter",
-  opts: { currentDbOnly?: boolean; timeoutMs?: number } = {},
-) {
-  const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
-  while (Date.now() < deadline) {
-    const rows = opts.currentDbOnly
-      ? await sql`SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND ${holderPID}=ANY(pg_blocking_pids(pid))`
-      : await sql`SELECT pid FROM pg_stat_activity WHERE ${holderPID}=ANY(pg_blocking_pids(pid))`;
-    if (rows.length > 0) return;
-    await Bun.sleep(50);
-  }
-  throw new Error(label);
-}
-
 /** Insert a kabiro.ticket_revision requirement row and return its ID. */
-export async function seedRequirement(
+async function seedRequirement(
   sql: SqlExecutor,
   ticketId: string,
   userId: string,
@@ -843,7 +825,6 @@ export function deliveryPromotionJson(spec: {
   userID: string;
   state: "pending" | "succeeded" | "failed";
   previousRuntimeAttemptId?: string | null;
-  activeKey?: string | null;
 }): string {
   const now = new Date().toISOString();
   return JSON.stringify({
@@ -852,12 +833,8 @@ export function deliveryPromotionJson(spec: {
     commitSha: spec.commitSha,
     previousRuntimeAttemptId: spec.previousRuntimeAttemptId ?? null,
     replacementRuntimeAttemptId: null,
-    supersedesId: null,
-    retryCommandId: null,
     state: spec.state,
     lastError: null,
-    activeKey: spec.activeKey ?? null,
-    idempotencyKey: `delivery.promotion:${spec.changeID}:1`,
     createdBy: spec.userID,
     requestedAt: now,
     updatedAt: now,

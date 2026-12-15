@@ -15,8 +15,6 @@ import { requiredConfiguration, validateAdoptionFiles } from "./configuration";
 
 type Database = ReturnType<typeof createDatabase>;
 
-export type { SetupInspectionRecord };
-
 const isObj = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === "object" && !Array.isArray(v));
 
@@ -80,12 +78,7 @@ export function createSetupInspection(input: {
     return record ? toView(record) : null;
   }
 
-  async function start(
-    projectID: string,
-    userID: string,
-    id: string,
-    _continuation?: { parentID?: string; answers?: Record<string, string> },
-  ) {
+  async function start(projectID: string, userID: string, id: string) {
     await access.requireProject(userID, projectID, true);
     const [row] = await db
       .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
@@ -131,14 +124,6 @@ export function createSetupInspection(input: {
       state: failure ? "failed" : "complete",
       output: null,
       failure,
-      modelId: null,
-      connectionId: null,
-      connectionVersion: null,
-      parentId: null,
-      answers: {},
-      context: [],
-      previousProposal: null,
-      configurationFeedback: null,
       createdBy: userID,
       createdAt: now,
       updatedAt: now,
@@ -152,6 +137,5 @@ export function createSetupInspection(input: {
   return {
     start,
     view,
-    settle: async () => {},
   };
 }

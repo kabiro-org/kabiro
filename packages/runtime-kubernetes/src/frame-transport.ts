@@ -71,15 +71,6 @@ export function decodeStrictBase64(
   return data;
 }
 
-export function forEachBase64Chunk(
-  bytes: Uint8Array,
-  chunkSize: number,
-  emit: (encoded: string) => void,
-) {
-  for (let offset = 0; offset < bytes.byteLength; offset += chunkSize)
-    emit(Buffer.from(bytes.subarray(offset, offset + chunkSize)).toString("base64"));
-}
-
 export function validateLocalAppPath(path: string | undefined, errorMessage: string): URL {
   if (
     !path?.startsWith("/") ||
@@ -91,4 +82,64 @@ export function validateLocalAppPath(path: string | undefined, errorMessage: str
   const target = new URL(path, "http://browser.internal");
   if (target.origin !== "http://browser.internal" || target.hash) throw new Error(errorMessage);
   return target;
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+export function encodeBinaryStreamFrame(
+  opcode: number,
+  id: string,
+  payload: Uint8Array,
+  errMsg = "Invalid binary stream ID",
+) {
+  const idBytes = enc.encode(id);
+  if (!idBytes.byteLength || idBytes.byteLength > 255) throw new Error(errMsg);
+  const out = new Uint8Array(2 + idBytes.byteLength + payload.byteLength);
+  out.set([opcode, idBytes.byteLength]);
+  out.set(idBytes, 2);
+  out.set(payload, 2 + idBytes.byteLength);
+  return out;
+}
+
+export function encodeBinarySocketFrame(
+  opcode: number,
+  id: string,
+  messageType: 1 | 2,
+  payload: Uint8Array,
+  errMsg = "Invalid binary stream ID",
+) {
+  const idBytes = enc.encode(id);
+  if (!idBytes.byteLength || idBytes.byteLength > 255) throw new Error(errMsg);
+  const out = new Uint8Array(3 + idBytes.byteLength + payload.byteLength);
+  out.set([opcode, messageType === 2 ? 1 : 0, idBytes.byteLength]);
+  out.set(idBytes, 3);
+  out.set(payload, 3 + idBytes.byteLength);
+  return out;
+}
+
+export function decodeBinaryStreamFrame(
+  raw: Uint8Array,
+  opcode: number,
+): { id: string; payload: Uint8Array } | null {
+  if (raw.byteLength < 2 || raw[0] !== opcode) return null;
+  const n = raw[1] ?? 0;
+  return n > 0 && 2 + n <= raw.byteLength
+    ? { id: dec.decode(raw.subarray(2, 2 + n)), payload: raw.subarray(2 + n) }
+    : null;
+}
+
+export function decodeBinarySocketFrame(
+  raw: Uint8Array,
+  opcode: number,
+): { id: string; messageType: 1 | 2; payload: Uint8Array } | null {
+  if (raw.byteLength < 3 || raw[0] !== opcode) return null;
+  const [flags, n] = [raw[1], raw[2] ?? 0];
+  return (flags === 0 || flags === 1) && n > 0 && 3 + n <= raw.byteLength
+    ? {
+        id: dec.decode(raw.subarray(3, 3 + n)),
+        messageType: flags === 1 ? 2 : 1,
+        payload: raw.subarray(3 + n),
+      }
+    : null;
 }

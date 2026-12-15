@@ -8,9 +8,7 @@ import {
   ticketConversation,
 } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
-import { requirementDigest } from "#domain/digests";
 import {
-  type LearningCase,
   type LearningProposal,
   learningBatchSize,
   learningDecisionCommand,
@@ -20,7 +18,6 @@ import {
   learningReviewWindowMs,
   learningRollbackCommand,
   learningTarget,
-  validateLearningResult,
 } from "#domain/learning";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createAccessController } from "../../platform/access/api";
@@ -37,9 +34,8 @@ import {
   lockProposalsWithReview,
   lockProposalWithReview,
   makeApplicationRecord,
+  notifyLearningInvalidation,
   pendingReviewRequests,
-  readLearningReviewInput,
-  readProposalWithReview,
   serializeLearningProject,
 } from "./support";
 import { createLearningTargets, learningEditDigest } from "./targets";
@@ -67,6 +63,7 @@ async function setLearningPolicy(database: LearningDatabase, userId: string, raw
         updatedAt: typedSQL`now()`,
       })
       .where(eq(project.id, input.projectId));
+    await notifyLearningInvalidation(db, input.projectId);
     return { version };
   });
 }
@@ -132,6 +129,7 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
           ))`,
         })
         .where(eq(project.id, input.projectId));
+      await notifyLearningInvalidation(db, input.projectId);
       return { kind: input.kind, cases: scheduledCases };
     }),
   );
@@ -142,32 +140,15 @@ async function applyProposalEdit(
   db: ReturnType<typeof drizzleTransaction>,
   targets: LearningTargets,
   proposal: { projectId: string },
-  cases: LearningCase[],
   content: LearningProposal,
-  scope: { scope: "personal" | "project" | "system"; label: string } | null,
   input: Extract<DecisionInput, { decision: "apply" }>,
   userId: string,
   revisionId: string,
 ): Promise<{ applicationId: string; revisionId: string }> {
-  if (!content.edit || !scope || input.editDigest !== learningEditDigest(content.edit))
+  if (!content.edit || input.editDigest !== learningEditDigest(content.edit))
     throw new CommandError("conflict", "Confirm the exact proposed edit before applying it.");
-  validateLearningResult(
-    {
-      cases: cases.map((item) => ({
-        caseId: item.id,
-        fulfillment: "unknown",
-        rework: "unknown",
-        verification: "unknown",
-        explanation: "Checking the proposed edit against retained evidence.",
-        evidenceIds: [],
-      })),
-      findings: [],
-      proposals: [content],
-    },
-    cases,
-    "work",
-  );
   const t = content.edit.target;
+  await targets.authorize(sql, t, userId, proposal.projectId);
   const [reverted] = await db
     .select({ id: proposalRecord.id })
     .from(proposalRecord)
@@ -198,7 +179,6 @@ async function applyProposalEdit(
     .update(proposalRecord)
     .set({
       state: "applied",
-      decisionId: input.commandId,
       decidedBy: userId,
       decidedAt: typedSQL`now()`,
       application: makeApplicationRecord({
@@ -306,7 +286,6 @@ async function createProposalsTicket(
       requirement: { id: crypto.randomUUID(), canonicalContent: spec.canonical },
       document: {
         id: crypto.randomUUID(),
-        inputDigest: requirementDigest(spec.canonical),
         authorKind: "ai",
       },
     },
@@ -335,19 +314,16 @@ async function decideLearningProposal(
 
   if (input.decision === "create-ticket") {
     const uniqueIds = [...new Set(input.proposalIds)];
-    const firstPreview = await readProposalWithReview(database.db, (row) =>
-      eq(row.id, uniqueIds[0] ?? ""),
-    );
-    if (!firstPreview) throw new CommandError("not-found", "Improvement not found");
-
     return database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      await learningAuthorityIn(sql, userId, firstPreview.projectId);
       const locked = await lockProposalsWithReview(db, (row) => inArray(row.id, uniqueIds));
       if (locked.length !== uniqueIds.length)
         throw new CommandError("not-found", "One or more selected improvements were not found");
-      if (locked.some((item) => item.projectId !== firstPreview.projectId))
+      const projectId = locked[0]?.projectId;
+      if (!projectId) throw new CommandError("not-found", "Improvement not found");
+      if (locked.some((item) => item.projectId !== projectId))
         throw new CommandError("conflict", "Bundled improvements must belong to the same project.");
+      await learningAuthorityIn(sql, userId, projectId);
       if (locked.some((item) => item.state !== "proposed"))
         throw new CommandError(
           "conflict",
@@ -356,7 +332,7 @@ async function decideLearningProposal(
       const contents = locked.map((item) => learningProposal.parse(item.content));
       const ticketId = await createProposalsTicket(
         db,
-        firstPreview.projectId,
+        projectId,
         contents,
         input.editDigest,
         userId,
@@ -365,63 +341,49 @@ async function decideLearningProposal(
         .update(proposalRecord)
         .set({
           state: "ticket-created",
-          decisionId: input.commandId,
           decidedBy: userId,
           decidedAt: typedSQL`now()`,
           ticketId,
         })
         .where(inArray(proposalRecord.id, uniqueIds));
+      await notifyLearningInvalidation(db, projectId);
       return { ticketId };
     });
   }
 
-  const preview = await readProposalWithReview(database.db, (row) => eq(row.id, input.proposalId));
-  if (!preview) throw new CommandError("not-found", "Improvement not found");
-  const previewContent = learningProposal.parse(preview.content);
-  const matchingEdit =
-    input.decision === "apply" &&
-    previewContent.edit &&
-    input.editDigest === learningEditDigest(previewContent.edit)
-      ? previewContent.edit
-      : undefined;
-  const preloadedCases = matchingEdit ? await readLearningReviewInput(preview.cases) : [];
   const revisionId = crypto.randomUUID();
-
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await learningAuthorityIn(sql, userId, preview.projectId);
-    const scope =
-      input.decision === "apply" && previewContent.edit
-        ? await targets.authorize(sql, previewContent.edit.target, userId, preview.projectId)
-        : null;
     const proposal = await lockProposalWithReview(db, (row) => eq(row.id, input.proposalId));
     if (!proposal) throw new CommandError("not-found", "Improvement not found");
+    await learningAuthorityIn(sql, userId, proposal.projectId);
     if (proposal.state !== "proposed")
       throw new CommandError("conflict", "This improvement already has a decision");
     const content = learningProposal.parse(proposal.content);
-    if (input.decision === "apply")
-      return applyProposalEdit(
+    if (input.decision === "apply") {
+      const applied = await applyProposalEdit(
         sql,
         db,
         targets,
         proposal,
-        preloadedCases,
         content,
-        scope,
         input,
         userId,
         revisionId,
       );
+      await notifyLearningInvalidation(db, proposal.projectId);
+      return applied;
+    }
     await db
       .update(proposalRecord)
       .set({
         state: "dismissed",
-        decisionId: input.commandId,
         decidedBy: userId,
         decidedAt: typedSQL`now()`,
         ticketId: null,
       })
       .where(eq(proposalRecord.id, input.proposalId));
+    await notifyLearningInvalidation(db, proposal.projectId);
     return { ticketId: null };
   });
 }
@@ -433,33 +395,25 @@ async function rollbackLearningApplication(
   raw: unknown,
 ) {
   const input = learningRollbackCommand.parse(raw);
-  const preview = await readProposalWithReview(database.db, (row) =>
-    and(
-      isNotNull(row.application),
-      eq(typedSQL<string>`${row.application}->>'id'`, input.applicationId),
-    ),
-  );
-  if (!preview?.application) throw new CommandError("not-found", "Applied improvement not found");
-  const previewTarget = learningTarget.parse(preview.application.target);
   const revisionId = crypto.randomUUID();
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await learningAuthorityIn(sql, userId, preview.projectId);
-    await targets.authorize(sql, previewTarget, userId, preview.projectId);
     const source = await lockProposalWithReview(db, (row) =>
       and(
-        eq(row.id, preview.proposalId),
         isNotNull(row.application),
         eq(typedSQL<string>`${row.application}->>'id'`, input.applicationId),
       ),
     );
     if (!source?.application) throw new CommandError("not-found", "Applied improvement not found");
+    await learningAuthorityIn(sql, userId, source.projectId);
     const app = source.application;
+    const appTarget = learningTarget.parse(app.target);
+    await targets.authorize(sql, appTarget, userId, source.projectId);
     if (app.state !== "applied" || app.appliedRevisionId !== input.expectedRevisionId)
       throw new CommandError("conflict", "This is not the current applied improvement.");
     const saved = await targets.revert(sql, {
-      target: learningTarget.parse(app.target),
+      target: appTarget,
       appliedRevisionId: app.appliedRevisionId,
       appliedVersion: app.appliedVersion,
       previousPolicyId: app.previousPolicyId ?? null,
@@ -481,6 +435,7 @@ async function rollbackLearningApplication(
         },
       })
       .where(eq(proposalRecord.id, source.proposalId));
+    await notifyLearningInvalidation(db, source.projectId);
     return { revisionId: saved.revisionId, version: saved.version };
   });
 }

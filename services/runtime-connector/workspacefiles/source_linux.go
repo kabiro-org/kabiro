@@ -10,15 +10,19 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
 
 const MaxFileBytes = 2 << 20
 const savePrefix = ".kabiro-save-"
+
+var openat2Unsupported atomic.Bool
 
 var (
 	ErrPath     = errors.New("source path is not accessible")
@@ -42,6 +46,7 @@ type File struct {
 
 type Source struct {
 	root     *os.Root
+	rootDir  *os.File
 	rootDev  uint64
 	life     sync.RWMutex
 	writes   sync.Mutex
@@ -61,17 +66,18 @@ func Open(checkout string) (*Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	rootInfo, err := root.Stat(".")
+	rootDir, err := root.Open(".")
 	if err != nil {
 		_ = root.Close()
 		return nil, err
 	}
-	st, ok := rootInfo.Sys().(*syscall.Stat_t)
-	if !ok {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(rootDir.Fd()), &st); err != nil {
+		_ = rootDir.Close()
 		_ = root.Close()
-		return nil, ErrPath
+		return nil, err
 	}
-	return &Source{root: root, rootDev: uint64(st.Dev), closed: make(chan struct{})}, nil
+	return &Source{root: root, rootDir: rootDir, rootDev: uint64(st.Dev), closed: make(chan struct{})}, nil
 }
 
 func (source *Source) Close() error {
@@ -83,6 +89,10 @@ func (source *Source) Close() error {
 	}
 	close(source.closed)
 	err := source.root.Close()
+	if source.rootDir != nil {
+		_ = source.rootDir.Close()
+		source.rootDir = nil
+	}
 	source.root = nil
 	source.life.Unlock()
 	source.watchers.Wait()
@@ -146,6 +156,51 @@ func mapRootErr(err error) error {
 	return err
 }
 
+func (source *Source) openBounded(rel string) (*os.File, error) {
+	if !openat2Unsupported.Load() && source.rootDir != nil {
+		how := &unix.OpenHow{
+			Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK,
+			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
+		}
+		var (
+			fd  int
+			err error
+		)
+		for {
+			fd, err = unix.Openat2(int(source.rootDir.Fd()), rel, how)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
+		runtime.KeepAlive(source.rootDir)
+		if err == nil {
+			fullName := source.root.Name()
+			if rel != "." {
+				fullName = filepath.Join(fullName, rel)
+			}
+			return os.NewFile(uintptr(fd), fullName), nil
+		}
+		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) {
+			openat2Unsupported.Store(true)
+		} else {
+			return nil, mapRootErr(err)
+		}
+	}
+	if err := source.rejectSymlinkAncestors(rel); err != nil {
+		return nil, mapRootErr(err)
+	}
+	if info, err := source.root.Lstat(rel); err != nil {
+		return nil, mapRootErr(err)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		return nil, ErrPath
+	}
+	file, err := source.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, mapRootErr(err)
+	}
+	return file, nil
+}
+
 func (source *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if source.root == nil {
 		return nil, unix.Stat_t{}, os.ErrClosed
@@ -157,17 +212,9 @@ func (source *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if rel == "" {
 		rel = "."
 	}
-	if err := source.rejectSymlinkAncestors(rel); err != nil {
-		return nil, unix.Stat_t{}, mapRootErr(err)
-	}
-	if info, err := source.root.Lstat(rel); err != nil {
-		return nil, unix.Stat_t{}, mapRootErr(err)
-	} else if info.Mode()&os.ModeSymlink != 0 {
-		return nil, unix.Stat_t{}, ErrPath
-	}
-	file, err := source.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	file, err := source.openBounded(rel)
 	if err != nil {
-		return nil, unix.Stat_t{}, mapRootErr(err)
+		return nil, unix.Stat_t{}, err
 	}
 	var stat unix.Stat_t
 	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {

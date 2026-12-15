@@ -150,6 +150,17 @@ export function createRuntimeDemand(
 ) {
   const tryUse = (attemptID: string) => Boolean(hub.ready?.(attemptID) && hub.use(attemptID));
   const canWaitOnHub = Boolean(!sleep && hub.ready && hub.waitForUpdate);
+  const inflightGets = new Map<string, Promise<{ state: string; failure: string | null } | null>>();
+  const getAttempt = (attemptID: string) => {
+    let pending = inflightGets.get(attemptID);
+    if (!pending) {
+      pending = runtime.get(attemptID).finally(() => {
+        if (inflightGets.get(attemptID) === pending) inflightGets.delete(attemptID);
+      });
+      inflightGets.set(attemptID, pending);
+    }
+    return pending;
+  };
   return (attemptID: string, userID: string) =>
     ensureAttemptReady({
       attemptID,
@@ -165,7 +176,7 @@ export function createRuntimeDemand(
         await runtime.resumeForApp(attemptID, userID);
       },
       observe: async (_elapsed, woke) => {
-        const current = await runtime.get(attemptID);
+        const current = await getAttempt(attemptID);
         if (!current || current.failure) return "stop";
         if (current.state === "ready") return hub.use(attemptID) ? "done" : "stop";
         if (!woke && current.state === "paused") return "wake";

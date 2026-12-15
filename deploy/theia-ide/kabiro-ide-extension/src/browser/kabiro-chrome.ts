@@ -265,13 +265,16 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     if (this.#hasWorkspaceEditor(workspaceID)) return;
 
     try {
-      const rootStat = await this.fileService.resolve(resource);
-      let starterURI = pickStarterFile(rootStat.children);
-      if (!starterURI && rootStat.children?.length) {
+      const children =
+        this.workspaces.workspace?.resource.toString() === resource.toString() &&
+        this.workspaces.workspace.children !== undefined
+          ? this.workspaces.workspace.children
+          : (await this.fileService.resolve(resource)).children;
+      let starterURI = pickStarterFile(children);
+      if (!starterURI && children?.length) {
         const dir =
-          rootStat.children.find(
-            (c) => c.isDirectory && /^(src|apps|packages|lib)$/i.test(c.name),
-          ) ?? rootStat.children.find((c) => c.isDirectory && !c.name.startsWith("."));
+          children.find((c) => c.isDirectory && /^(src|apps|packages|lib)$/i.test(c.name)) ??
+          children.find((c) => c.isDirectory && !c.name.startsWith("."));
         if (dir)
           starterURI = pickStarterFile((await this.fileService.resolve(dir.resource)).children);
       }

@@ -12,8 +12,6 @@ import {
   Switch,
 } from "solid-js";
 import { defaultDesktopBackgroundKey } from "#domain/interface";
-import { MCPAuthorization, mcpAuthorizationQuery } from "../../integrations/mcp/authorization";
-import { SignIn } from "../../platform/access/sign-in";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorFor } from "../../shared/command-error";
 import { t } from "../i18n/client";
@@ -23,9 +21,35 @@ import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
 
+const loadAuthenticatedKabiro = () => import("./kabiro");
+
 const AuthenticatedKabiro = lazy(async () => ({
-  default: (await import("./kabiro")).AuthenticatedKabiro,
+  default: (await loadAuthenticatedKabiro()).AuthenticatedKabiro,
 }));
+
+const SignIn = lazy(async () => ({
+  default: (await import("../../platform/access/sign-in")).SignIn,
+}));
+
+const MCPAuthorization = lazy(async () => {
+  const { MCPAuthorization: Component, mcpAuthorizationQuery } = await import(
+    "../../integrations/mcp/authorization"
+  );
+  return {
+    default: (props: { href: string; userName: string }) => {
+      const query = mcpAuthorizationQuery(props.href);
+      return query ? <Component query={query} userName={props.userName} /> : null;
+    },
+  };
+});
+
+function isMCPAuthorizationURL(url: string): boolean {
+  const parsed = new URL(url, "https://kabiro.invalid");
+  return (
+    Boolean(parsed.searchParams.get("client_id")?.startsWith("kabiro-mcp-")) &&
+    parsed.searchParams.has("sig")
+  );
+}
 
 const CHUNK_RELOAD_PATTERN =
   /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i;
@@ -164,7 +188,10 @@ export function Kabiro() {
   const router = useRouter();
   const location = useLocation();
   const bootstrap = useLoaderData({ from: "__root__" });
-  const authorization = createMemo(() => mcpAuthorizationQuery(location().href));
+  const authorizationHref = createMemo(() => {
+    const href = location().href;
+    return isMCPAuthorizationURL(href) ? href : undefined;
+  });
 
   onSettled(() => {
     if (typeof window === "undefined") return;
@@ -181,9 +208,15 @@ export function Kabiro() {
     bootBackoffMS = Math.min(bootBackoffMS * 2, 10_000);
     return delay;
   };
+  let preloadedDesktop = false;
   const authenticated = createMemo(() => {
     const value = bootstrap();
-    return value?.session ? { ...value, session: value.session } : undefined;
+    if (!value?.session) return undefined;
+    if (typeof window !== "undefined" && !preloadedDesktop && !authorizationHref()) {
+      preloadedDesktop = true;
+      void loadAuthenticatedKabiro();
+    }
+    return { ...value, session: value.session };
   });
   return (
     <Errored
@@ -211,7 +244,7 @@ export function Kabiro() {
           <Match when={authenticated()}>
             {(value) => (
               <Show
-                when={authorization()}
+                when={authorizationHref()}
                 fallback={
                   <ClientOnly fallback={<OpeningFallback />}>
                     <AuthenticatedKabiro
@@ -226,9 +259,7 @@ export function Kabiro() {
                   </ClientOnly>
                 }
               >
-                {(query) => (
-                  <MCPAuthorization query={query()} userName={value().session.user.name} />
-                )}
+                {(href) => <MCPAuthorization href={href()} userName={value().session.user.name} />}
               </Show>
             )}
           </Match>

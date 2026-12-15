@@ -132,11 +132,23 @@ export function createIdentityConfiguration(
   _signingKey: string,
   secrets: SecretStore = createOpenBaoKV(),
   allowedOrigins: readonly string[] = [],
-  options: { onSessionsInvalidated?: () => void | Promise<void> } = {},
+  options: {
+    onSessionsInvalidated?: () => void | Promise<void>;
+    isCacheBacked?: () => boolean;
+  } = {},
 ) {
   let active = createKabiroAuth(database);
   let activeVersion = 0;
   let recoveringActive = false;
+  let cacheEpoch = 0;
+  let cachedEpoch = -1;
+  let cachedSetting: ActiveSettingPayload | undefined;
+  let refreshInFlight: { epoch: number; promise: Promise<void> } | undefined;
+
+  const isCacheBacked = () => Boolean(options.isCacheBacked?.());
+  const invalidate = () => {
+    cacheEpoch++;
+  };
 
   async function notifySessionsInvalidated() {
     if (!options.onSessionsInvalidated) return;
@@ -155,9 +167,15 @@ export function createIdentityConfiguration(
     return parseActivePayload(row?.payload);
   }
 
-  async function refresh() {
-    const current = await readCurrentSetting();
-    if (!current || (current.version === activeVersion && !recoveringActive)) return;
+  function markEpochCached(targetEpoch: number) {
+    if (isCacheBacked() && cacheEpoch === targetEpoch && !recoveringActive) {
+      cachedEpoch = targetEpoch;
+    }
+  }
+
+  async function applyActiveConfiguration(
+    current: NonNullable<ReturnType<typeof parseActivePayload>>,
+  ) {
     try {
       const value = await secrets.read(current.secretKey, storedIdentity);
       if (!value || value.commandID !== current.setupId) {
@@ -185,6 +203,24 @@ export function createIdentityConfiguration(
     }
   }
 
+  async function refresh() {
+    if (isCacheBacked() && cachedEpoch === cacheEpoch && !recoveringActive) return;
+    const targetEpoch = cacheEpoch;
+    if (refreshInFlight && refreshInFlight.epoch === targetEpoch) return refreshInFlight.promise;
+    const promise = (async () => {
+      const current = await readCurrentSetting();
+      cachedSetting = current;
+      if (current && (current.version !== activeVersion || recoveringActive)) {
+        await applyActiveConfiguration(current);
+      }
+      markEpochCached(targetEpoch);
+    })().finally(() => {
+      if (refreshInFlight?.promise === promise) refreshInFlight = undefined;
+    });
+    refreshInFlight = { epoch: targetEpoch, promise };
+    return promise;
+  }
+
   type ActiveAuth = ReturnType<typeof createKabiroAuth>;
   async function withActive<T>(run: (auth: ActiveAuth) => T | Promise<T>): Promise<T> {
     await refresh();
@@ -207,7 +243,8 @@ export function createIdentityConfiguration(
 
   async function buildView(): Promise<IdentityConfigurationView> {
     await refresh();
-    const current = await readCurrentSetting();
+    const current =
+      isCacheBacked() && cachedEpoch === cacheEpoch ? cachedSetting : await readCurrentSetting();
     const metadata: ReturnType<typeof identityMetadata> = current?.metadata ?? {
       mode: "local",
       sessionDays: 7,
@@ -355,10 +392,12 @@ export function createIdentityConfiguration(
         await notifyInvalidation(db, { kind: "setting", key: "identity_configuration" });
       });
 
+      invalidate();
       await refresh();
       await notifySessionsInvalidated();
       return buildView();
     },
+    invalidate,
     async activate(userID: string, commandID: string) {
       await requireSystemManagerIn(database.client, userID, undefined, false);
       const current = await readCurrentSetting();

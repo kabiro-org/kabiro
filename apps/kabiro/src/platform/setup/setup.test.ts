@@ -202,11 +202,6 @@ describe("starter template catalog", () => {
       knowledgeState: { generation: { id: "gen-1", state: "failed" } },
       expectedState: "failed",
     },
-    {
-      name: "legacy generations array fallback",
-      knowledgeState: { generations: [{ id: "gen-1", state: "succeeded" }] },
-      expectedState: "ready",
-    },
   ])(
     "setup readiness status observes wiki completion from $name",
     async ({ knowledgeState, expectedState }) => {

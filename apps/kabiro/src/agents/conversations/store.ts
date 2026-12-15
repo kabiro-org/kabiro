@@ -72,30 +72,25 @@ const entryFields = {
   createdAt: conversationEntry.createdAt,
 };
 
-function resolveConversationSpace(
-  ticketID: string | undefined,
-  space?: NonTicketConversationSpace,
-): NonTicketConversationSpace {
-  return ticketID ? "project" : (space ?? "project");
-}
+const resolveSpace = (ticketID: string | undefined, space?: NonTicketConversationSpace) =>
+  ticketID ? "project" : (space ?? "project");
 
-function conversationScopeWhere(
+const conversationScopeWhere = (
   projectID: string,
   ticketID: string | undefined,
   userID: string,
-  resolvedSpace: NonTicketConversationSpace,
-) {
-  return and(
+  space: NonTicketConversationSpace,
+) =>
+  and(
     eq(ticketConversation.projectId, projectID),
     ticketID
       ? eq(ticketConversation.ticketId, ticketID)
       : and(
           isNull(ticketConversation.ticketId),
           eq(ticketConversation.createdBy, userID),
-          eq(ticketConversation.space, resolvedSpace),
+          eq(ticketConversation.space, space),
         ),
   );
-}
 
 async function notifyConversationInvalidation(
   transaction: DatabaseTransaction,
@@ -120,9 +115,7 @@ export async function ensureConversationIn(
   space?: NonTicketConversationSpace,
 ): Promise<ConversationRow> {
   const db = drizzleTransaction(transaction);
-  const resolvedSpace = resolveConversationSpace(ticketID, space);
-  // All Ticket work takes the Ticket before membership and Conversation locks.
-  // Research can share this read lock; Coding's short exclusive transition waits.
+  const resolvedSpace = resolveSpace(ticketID, space);
   if (ticketID) {
     const [row] = await db
       .select({ id: ticket.id })
@@ -138,16 +131,17 @@ export async function ensureConversationIn(
     if (!row) throw new CommandError("not-found", "Ticket not found");
   }
   await projectAuthorityIn(transaction, userID, projectID);
-  const selectConversation = () =>
+  const selectFields = {
+    ...conversationFields,
+    activeCodingContextId: ticketConversation.activeCodingContextId,
+  };
+  const selectOne = () =>
     db
-      .select({
-        ...conversationFields,
-        activeCodingContextId: ticketConversation.activeCodingContextId,
-      })
+      .select(selectFields)
       .from(ticketConversation)
       .where(conversationScopeWhere(projectID, ticketID, userID, resolvedSpace))
       .limit(1);
-  const [existing] = await selectConversation();
+  const [existing] = await selectOne();
   if (existing) return existing;
   const [codingChange] = ticketID
     ? await db.select({ id: change.id }).from(change).where(eq(change.ticketId, ticketID)).limit(1)
@@ -163,15 +157,12 @@ export async function ensureConversationIn(
       mode: codingChange ? "build" : "plan",
     })
     .onConflictDoNothing()
-    .returning({
-      ...conversationFields,
-      activeCodingContextId: ticketConversation.activeCodingContextId,
-    });
+    .returning(selectFields);
   if (created) {
     await notifyConversationInvalidation(transaction, { ...created, createdBy: userID });
     return created;
   }
-  const [raced] = await selectConversation();
+  const [raced] = await selectOne();
   if (!raced) throw new Error("Conversation could not be created");
   return raced;
 }
@@ -184,7 +175,6 @@ export async function appendConversationEntry(
     contextId?: string;
   },
 ): Promise<ConversationEntry> {
-  // All conversation writers serialize on this row using the same transaction as their effect.
   const db = drizzleTransaction(transaction);
   const [conv] = await db
     .select({
@@ -200,7 +190,7 @@ export async function appendConversationEntry(
     .select({ next: sql<number>`COALESCE(MAX(${conversationEntry.ordinal}), 0) + 1` })
     .from(conversationEntry)
     .where(eq(conversationEntry.conversationId, conversationID));
-  const rows = await db
+  const [created] = await db
     .insert(conversationEntry)
     .values({
       id: crypto.randomUUID(),
@@ -219,7 +209,6 @@ export async function appendConversationEntry(
       mentionedUserIds: mentionedPeople(entry.body),
     })
     .returning(entryFields);
-  const created = rows[0];
   if (!created) throw new Error("Conversation Entry could not be created");
   if (conv) {
     await bindAttachmentReferencesIn(db, {
@@ -242,17 +231,18 @@ export async function lockConversation(
   conversationID: string,
   contextID?: string,
 ): Promise<ConversationRow | undefined> {
-  const rows = await drizzleTransaction(transaction)
-    .select(conversationFields)
+  const [row] = await drizzleTransaction(transaction)
+    .select({ ...conversationFields, contexts: ticketConversation.contexts })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID))
     .for("update");
-  if (rows[0] && contextID) {
-    const context = await contextIn(transaction, conversationID, contextID);
-    if (context.kind !== "research") return undefined;
-    return { ...rows[0], mode: context.mode, version: 1, contextId: contextID };
-  }
-  return rows[0];
+  if (!row) return undefined;
+  const { contexts, ...conv } = row;
+  if (!contextID) return conv;
+  const context = contexts.find((item) => item.id === contextID);
+  if (!context) throw new CommandError("not-found", "Conversation not found.");
+  if (context.kind !== "research") return undefined;
+  return { ...conv, mode: context.mode, version: 1, contextId: contextID };
 }
 
 export async function findConversation(
@@ -262,13 +252,12 @@ export async function findConversation(
   userID: string,
   space?: NonTicketConversationSpace,
 ): Promise<ConversationRow | undefined> {
-  const resolvedSpace = resolveConversationSpace(ticketID, space);
-  const rows = await drizzleTransaction(database.client)
+  const [row] = await drizzleTransaction(database.client)
     .select(conversationFields)
     .from(ticketConversation)
-    .where(conversationScopeWhere(projectID, ticketID, userID, resolvedSpace))
+    .where(conversationScopeWhere(projectID, ticketID, userID, resolveSpace(ticketID, space)))
     .limit(1);
-  return rows[0];
+  return row;
 }
 
 export async function readConversation(
@@ -276,7 +265,7 @@ export async function readConversation(
   conversationID: string,
   contextID?: string,
 ): Promise<ConversationRow | undefined> {
-  const rows = await drizzleTransaction(database.client)
+  const [row] = await drizzleTransaction(database.client)
     .select({
       ...conversationFields,
       activeCodingContextId: ticketConversation.activeCodingContextId,
@@ -284,7 +273,6 @@ export async function readConversation(
     })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID));
-  const row = rows[0];
   if (!row) return undefined;
   const { contexts, ...current } = row;
   if (!contextID) return current;
@@ -315,34 +303,24 @@ export async function readConversationEntries(
       ),
     )
     .orderBy(asc(conversationEntry.ordinal));
-  return rows.map((row) => ({
-    ...row,
-    createdAt: row.createdAt.toISOString(),
-  }));
+  return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
 }
-
-const MAX_ARCHIVED_CONVERSATION_CONTEXTS = 10;
 
 function capArchivedContexts(
   contexts: readonly ConversationContextRecord[],
   activeCodingContextId: string | null | undefined,
-  maxArchived = MAX_ARCHIVED_CONVERSATION_CONTEXTS,
+  maxArchived = 10,
 ): ConversationContextRecord[] {
-  const archivedIndices: number[] = [];
-  for (let i = 0; i < contexts.length; i++) {
-    const item = contexts[i];
-    if (!item) continue;
-    if (item.archivedSession !== undefined && item.id !== activeCodingContextId) {
-      archivedIndices.push(i);
-    }
-  }
+  const archivedIndices = contexts
+    .map((item, idx) =>
+      item.archivedSession !== undefined && item.id !== activeCodingContextId ? idx : -1,
+    )
+    .filter((idx) => idx >= 0);
   if (archivedIndices.length <= maxArchived) return [...contexts];
-  const sortedByRecency = [...archivedIndices].sort((a, b) => {
-    const ordA = contexts[a]?.ordinal ?? 0;
-    const ordB = contexts[b]?.ordinal ?? 0;
-    return ordA !== ordB ? ordA - ordB : a - b;
-  });
-  const dropped = new Set(sortedByRecency.slice(0, sortedByRecency.length - maxArchived));
+  archivedIndices.sort(
+    (a, b) => (contexts[a]?.ordinal ?? 0) - (contexts[b]?.ordinal ?? 0) || a - b,
+  );
+  const dropped = new Set(archivedIndices.slice(0, archivedIndices.length - maxArchived));
   return contexts.filter((_item, idx) => !dropped.has(idx));
 }
 
@@ -350,11 +328,11 @@ export async function prepareContextArchive(archive: {
   session?: unknown;
   transcript?: unknown;
 }): Promise<{ session: unknown; transcript: unknown }> {
-  const storeIfPresent = (prefix: string, value: unknown) =>
+  const store = (prefix: string, value: unknown) =>
     value === null || value === undefined ? value : storeJsonBlob(prefix, value);
   const [session, transcript] = await Promise.all([
-    storeIfPresent("conversation-sessions", archive.session),
-    storeIfPresent("conversation-transcripts", archive.transcript),
+    store("conversation-sessions", archive.session),
+    store("conversation-transcripts", archive.transcript),
   ]);
   return { session, transcript };
 }
@@ -370,7 +348,7 @@ export async function readArchivedSession(
 }
 
 export async function contextIn(
-  connection: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
+  connection: Database["client"] | DatabaseTransaction,
   conversationID: string,
   contextID: string,
 ) {
@@ -399,45 +377,46 @@ export async function contextsIn(transaction: DatabaseTransaction, conversationI
     .limit(1);
   const contexts = row?.contexts ?? [];
   if (contexts.length === 0) return [];
-  const contextIDs = contexts.map((item) => item.id);
   const idList = sql.join(
-    contextIDs.map((id) => sql`${id}`),
+    contexts.map((item) => sql`${item.id}`),
     sql`, `,
   );
   const hasOriginal = contexts.some((item) => item.original);
   const entryContextExpr = sql<string | null>`${conversationEntry.payload}->>'contextId'`;
   const turnContextExpr = sql<string>`${agentTurn.input}->>'contextId'`;
-  const entryRows = await db
-    .selectDistinctOn([entryContextExpr], {
-      contextId: entryContextExpr,
-      title: sql<string>`left(regexp_replace(${conversationEntry.body},'[[:space:]]+',' ','g'),80)`,
-    })
-    .from(conversationEntry)
-    .where(
-      and(
-        eq(conversationEntry.conversationId, conversationID),
-        eq(conversationEntry.actor, "user"),
-        eq(conversationEntry.kind, "user-message"),
-        hasOriginal
-          ? sql<boolean>`(${entryContextExpr} IS NULL OR ${entryContextExpr} IN (${idList}))`
-          : sql<boolean>`${entryContextExpr} IN (${idList})`,
-      ),
-    )
-    .orderBy(entryContextExpr, asc(conversationEntry.ordinal));
-  const turnRows = await db
-    .selectDistinctOn([turnContextExpr], {
-      contextId: turnContextExpr,
-      title: sql<string>`left(regexp_replace(${agentTurn.input}->>'text','[[:space:]]+',' ','g'),80)`,
-    })
-    .from(agentTurn)
-    .where(
-      and(
-        sql<boolean>`${turnContextExpr} IN (${idList})`,
-        isNotNull(agentTurn.createdBy),
-        sql<boolean>`${agentTurn.input}->>'text' IS NOT NULL`,
-      ),
-    )
-    .orderBy(turnContextExpr, asc(agentTurn.createdAt), asc(agentTurn.id));
+  const [entryRows, turnRows] = await Promise.all([
+    db
+      .selectDistinctOn([entryContextExpr], {
+        contextId: entryContextExpr,
+        title: sql<string>`left(regexp_replace(${conversationEntry.body},'[[:space:]]+',' ','g'),80)`,
+      })
+      .from(conversationEntry)
+      .where(
+        and(
+          eq(conversationEntry.conversationId, conversationID),
+          eq(conversationEntry.actor, "user"),
+          eq(conversationEntry.kind, "user-message"),
+          hasOriginal
+            ? sql<boolean>`(${entryContextExpr} IS NULL OR ${entryContextExpr} IN (${idList}))`
+            : sql<boolean>`${entryContextExpr} IN (${idList})`,
+        ),
+      )
+      .orderBy(entryContextExpr, asc(conversationEntry.ordinal)),
+    db
+      .selectDistinctOn([turnContextExpr], {
+        contextId: turnContextExpr,
+        title: sql<string>`left(regexp_replace(${agentTurn.input}->>'text','[[:space:]]+',' ','g'),80)`,
+      })
+      .from(agentTurn)
+      .where(
+        and(
+          sql<boolean>`${turnContextExpr} IN (${idList})`,
+          isNotNull(agentTurn.createdBy),
+          sql<boolean>`${agentTurn.input}->>'text' IS NOT NULL`,
+        ),
+      )
+      .orderBy(turnContextExpr, asc(agentTurn.createdAt), asc(agentTurn.id)),
+  ]);
   const entryTitles = new Map(entryRows.map((entry) => [entry.contextId, entry.title]));
   const turnTitles = new Map(turnRows.map((turn) => [turn.contextId, turn.title]));
   return [...contexts]
@@ -456,7 +435,7 @@ export async function contextsIn(transaction: DatabaseTransaction, conversationI
 }
 
 export async function contextTranscriptIn(
-  connection: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
+  connection: Database["client"] | DatabaseTransaction,
   conversationID: string,
   contextID?: string,
 ) {
@@ -469,9 +448,7 @@ export async function contextTranscriptIn(
     contextID ? context.id === contextID : context.original,
   );
   if (!archive) return undefined;
-  return {
-    transcript: (await readJsonBlob(archive.transcript)) as Record<string, unknown>,
-  };
+  return { transcript: (await readJsonBlob(archive.transcript)) as Record<string, unknown> };
 }
 
 type ContextCommand = {
@@ -480,13 +457,9 @@ type ContextCommand = {
   createdBy: string;
 } & ({ kind: "research" } | { kind: "coding"; changeID: string; previousContextID: string | null });
 
-/** Observe a command receipt before an engine admits a new context. Never replay its effects. */
 export async function contextCommandIn(transaction: DatabaseTransaction, command: ContextCommand) {
   const [row] = await drizzleTransaction(transaction)
-    .select({
-      conversationID: ticketConversation.id,
-      contexts: ticketConversation.contexts,
-    })
+    .select({ conversationID: ticketConversation.id, contexts: ticketConversation.contexts })
     .from(ticketConversation)
     .where(
       sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ commandId: command.commandID }])}::jsonb`,
@@ -501,8 +474,9 @@ export async function contextCommandIn(transaction: DatabaseTransaction, command
     (command.kind === "coding" &&
       (previous.changeId !== command.changeID ||
         previous.previousContextId !== command.previousContextID))
-  )
+  ) {
     throw new CommandError("conflict", "This conversation command has different input.");
+  }
   return previous.id;
 }
 
@@ -525,7 +499,7 @@ type ContextInsert = {
     }
 );
 
-async function updateLockedConversationContextsIn(
+async function updateConversationContextsIn(
   transaction: DatabaseTransaction,
   conversationID: string,
   transform: (row: {
@@ -559,17 +533,10 @@ async function updateLockedConversationContextsIn(
   await notifyConversationInvalidation(transaction, row);
 }
 
-/** All context kinds allocate history ordinals under the same Conversation row lock. */
 export async function insertContextIn(transaction: DatabaseTransaction, context: ContextInsert) {
   const coding = context.kind === "coding" ? context : undefined;
-  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
-  // so no S3 PUTs occur while holding the ticket_conversation row lock.
-  const archivedSession = coding?.archive?.session;
-  const transcript = coding?.archive?.transcript !== undefined ? coding.archive.transcript : [];
-  await updateLockedConversationContextsIn(transaction, context.conversationID, (row) => {
+  await updateConversationContextsIn(transaction, context.conversationID, (row) => {
     const ordinal = row.contexts.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
-    // Omitting `archivedSession` preserves unarchived (SQL NULL) semantics, while explicit `null`
-    // serializes as JSON null so retained null archives remain distinct from active contexts.
     const record: ConversationContextRecord = {
       id: context.id,
       commandId: context.commandID,
@@ -583,8 +550,8 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
       nativeSessionId: coding?.nativeSessionID ?? null,
       previousContextId: coding?.previousContextID ?? null,
       original: coding?.original ?? false,
-      archivedSession,
-      transcript,
+      archivedSession: coding?.archive?.session,
+      transcript: coding?.archive?.transcript !== undefined ? coding.archive.transcript : [],
     };
     return { contexts: [...row.contexts, record] };
   });
@@ -596,10 +563,8 @@ export async function archiveContextIn(
   contextID: string,
   archive: { session: unknown; transcript: unknown },
 ) {
-  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
-  // so no S3 PUTs occur while holding the ticket_conversation row lock.
   const conflict = () => new CommandError("conflict", "Conversation context changed.");
-  await updateLockedConversationContextsIn(
+  await updateConversationContextsIn(
     transaction,
     conversationID,
     (row) => {
@@ -628,7 +593,6 @@ export async function activateCodingContextIn(
   conversationID: string,
   contextID: string,
 ) {
-  // Context rotation does not change the Conversation version.
   const [updated] = await drizzleTransaction(transaction)
     .update(ticketConversation)
     .set({ activeCodingContextId: contextID, updatedAt: sql<Date>`now()` })

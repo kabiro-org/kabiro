@@ -46,9 +46,8 @@ import {
   skillAdvertisement,
 } from "../skills/api";
 import {
-  admitWithOffload,
+  assertSameCommandScope,
   createAgentTurnStore,
-  replayAdmittedCommandIn,
   type TurnMcpBinding,
 } from "../turn-authority/api";
 import { buildGoalInstructions } from "./turn-lifecycle";
@@ -301,7 +300,6 @@ export function createChangeAdmission(
     if (!latestReq || latestReq.id !== locked.ticketReqId) {
       throw new CommandError("conflict", BUILD_REQUIRED);
     }
-
     await ensureConversationIn(sql, locked.projectID, locked.ticketID, userID);
     const [conversation] = await db
       .select({
@@ -384,19 +382,30 @@ export function createChangeAdmission(
       .from(ch)
       .innerJoin(tk, eq(tk.id, ch.ticketId))
       .where(eq(ch.id, changeID));
-
-    const replayed = await replayAdmittedCommandIn(sql, turns, input.commandId, userID, {
-      matches: (prev) =>
-        prev.command.kind === input.kind &&
-        "changeId" in prev.command &&
-        prev.command.changeId === changeID &&
-        prev.command.createdBy === userID,
-      buildCommand: (prev) => ({ ...prev.command, ...input }),
-      requireDevelopmentAuthority: input.kind === "change-start" && Boolean(input.codingReasoning),
-    });
-    if (replayed) return replayed;
+    if (!locked) throw new CommandError("conflict", BUILD_REQUIRED);
+    const existing = await turns.getByCommand(input.commandId, sql);
+    if (existing) {
+      if (input.kind === "change-start" && input.codingReasoning) {
+        await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
+      } else {
+        await projectAuthorityIn(sql, userID, locked.projectID);
+      }
+      assertSameCommandScope(
+        existing.command,
+        {
+          kind: input.kind,
+          projectId: locked.projectID,
+          createdBy: userID,
+          ticketId: locked.ticketID,
+          changeId: changeID,
+          contextId: input.contextId ?? null,
+          ...("text" in input ? { text: input.text } : {}),
+        },
+        { checkContextId: input.kind !== "change-repair" || input.contextId !== undefined },
+      );
+      return { turn: existing, replayed: true };
+    }
     if (
-      !locked ||
       locked.cancelRequestedAt ||
       locked.trashedAt ||
       !locked.ticketReqId ||
@@ -567,7 +576,7 @@ export function createChangeAdmission(
       input: ChangeAgentInput,
     ) => admitWithOptions(sql, changeID, userID, input, input.kind === "change-start"),
     admit: (changeID: string, userID: string, input: ChangeAgentInput) =>
-      admitWithOffload(database, (sql) => admitWithOptions(sql, changeID, userID, input, false)),
+      database.client.begin((sql) => admitWithOptions(sql, changeID, userID, input, false)),
     async intent(turnID: string) {
       const [row] = await database.db
         .select({
@@ -701,25 +710,29 @@ export function createReviewAdmission(
 ) {
   const turns = createAgentTurnStore(database);
   return (changeID: string, reviewID: string, userID: string) =>
-    admitWithOffload(database, async (sql) => {
+    database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [scope] = await db
-        .select({ projectID: change.projectId })
+        .select({ projectID: change.projectId, ticketID: change.ticketId })
         .from(change)
         .where(eq(change.id, changeID));
       if (!scope) throw new CommandError("not-found", "Change not found");
       await projectAuthorityIn(sql, userID, scope.projectID);
-      const old = await turns.getByCommand(reviewID, sql);
-      if (old) {
-        if (
-          old.command.kind !== "change-review" ||
-          old.command.changeId !== changeID ||
-          old.command.createdBy !== userID ||
-          old.command.reviewId !== reviewID
-        ) {
-          throw new CommandError("conflict", "Review command changed input");
-        }
-        return turns.admitIn(sql, old.command, old.authority);
+      const existing = await turns.getByCommand(reviewID, sql);
+      if (existing) {
+        assertSameCommandScope(
+          existing.command,
+          {
+            kind: "change-review",
+            projectId: scope.projectID,
+            createdBy: userID,
+            ticketId: scope.ticketID,
+            changeId: changeID,
+            reviewId: reviewID,
+          },
+          { checkContextId: false },
+        );
+        return { turn: existing, replayed: true };
       }
       const [row] = await sql<ReviewChangeRow[]>`
         SELECT ch.project_id AS "projectID",ch.ticket_id AS "ticketID",
@@ -850,7 +863,6 @@ export function createReviewAdmission(
           const storedPromptText = escapeInlineTextBlob(
             `${policy}\n\n${buildBrowserInstructions(record.id)}`,
           );
-          const sessionTitle = `Review: ${row.title}`.slice(0, 200);
           await txDb
             .update(agentTurn)
             .set({
@@ -859,7 +871,7 @@ export function createReviewAdmission(
               meta: query`${agentTurn.meta} || jsonb_build_object(
                 'codingPromptText', ${storedPromptText}::text,
                 'codingBootstrap', true,
-                'codingSessionTitle', ${sessionTitle}::text,
+                'codingSessionTitle', ${`Review: ${row.title}`.slice(0, 200)}::text,
                 'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
               )`,
             })

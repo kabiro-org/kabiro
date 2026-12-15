@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { brotliCompressSync, gzipSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import type { ServerWebSocket } from "bun";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
@@ -7,7 +7,7 @@ import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { appRequestFailureResponse } from "./app-request-failure";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
-import { scopeRuntimeEmbedding } from "./embedding";
+import { previewBridgeResponse, scopeRuntimeEmbedding } from "./embedding";
 import { RuntimeHub, type RuntimeSocketData } from "./hub";
 import { previewAttachmentFailure } from "./preview-attachment-failure";
 import {
@@ -458,7 +458,7 @@ describe("App request failures, preview attachment failures, and embedding CSP",
     expect(r2.headers.get("content-security-policy")).toContain("script-src 'nonce-app'");
     expect(r2.headers.get("content-security-policy")).not.toContain("unsafe-inline");
     expect(r2.headers.get("content-length")).toBeNull();
-    expect(await r2.text()).toEndWith(`</body></html><script src="${bridge}"></script>`);
+    expect(await r2.text()).toEndWith(`</body></html><script defer src="${bridge}"></script>`);
     expect(() =>
       embed(
         new Response("<body>", { headers: { "content-type": "text/html" } }),
@@ -479,7 +479,45 @@ describe("App request failures, preview attachment failures, and embedding CSP",
       expect(rc.headers.get("content-encoding")).toBeNull();
       const text = await rc.text();
       expect(text).toContain("<button>Working App</button>");
-      expect(text).toContain(`<script src="${bridge}"></script>`);
+      expect(text).toContain(`<script defer src="${bridge}"></script>`);
+
+      // Re-compresses transformed HTML when client Accept-Encoding supports gzip/br
+      const recompressed = embed(
+        new Response(enc === "gzip" ? gzipSync(html) : brotliCompressSync(html), {
+          headers: { "content-type": "text/html", "content-encoding": enc },
+        }),
+        "https://kabiro.example",
+        bridge,
+        R("https://app.example/", { headers: { "accept-encoding": enc } }),
+      );
+      expect(recompressed.headers.get("content-encoding")).toBe(enc);
+      expect(recompressed.headers.get("vary")).toContain("Accept-Encoding");
+      const raw = Buffer.from(await recompressed.arrayBuffer());
+      const decoded = (enc === "gzip" ? gunzipSync(raw) : brotliDecompressSync(raw)).toString(
+        "utf8",
+      );
+      expect(decoded).toContain("<button>Working App</button>");
+      expect(decoded).toContain(`<script defer src="${bridge}"></script>`);
+    }
+
+    // previewBridgeResponse caches public max-age=86400 and compresses per Accept-Encoding
+    const plainBridge = previewBridgeResponse("https://kabiro.example");
+    expect(plainBridge.headers.get("cache-control")).toBe("public, max-age=86400");
+    expect(plainBridge.headers.get("content-encoding")).toBeNull();
+    const plainText = await plainBridge.text();
+    for (const enc of ["br", "gzip"] as const) {
+      const compBridge = previewBridgeResponse(
+        "https://kabiro.example",
+        R("https://app.example/__kabiro/review-bridge.js", {
+          headers: { "accept-encoding": enc === "br" ? "gzip, br" : "gzip" },
+        }),
+      );
+      expect(compBridge.headers.get("cache-control")).toBe("public, max-age=86400");
+      expect(compBridge.headers.get("vary")).toBe("Accept-Encoding");
+      expect(compBridge.headers.get("content-encoding")).toBe(enc);
+      const raw = Buffer.from(await compBridge.arrayBuffer());
+      const decoded = (enc === "br" ? brotliDecompressSync(raw) : gunzipSync(raw)).toString("utf8");
+      expect(decoded).toBe(plainText);
     }
 
     const r304 = embed(
@@ -623,5 +661,50 @@ describe("runtimeReconnecting", () => {
         attachedURL,
       ),
     ).toBeUndefined();
+  });
+
+  test("resolvePreviewReloadTarget avoids double-redirect replay once isolated origin is redeemed", async () => {
+    const previewURL = new URL("./runtime-workspace-preview.tsx", import.meta.url).pathname;
+    const accessURL =
+      "/api/runtime-access?embed=1&path=%2Fruntime%2F01994a7d-0000-7000-8000-000000000001%2Fpreview%2Fapp%2Fdashboard%3Ftab%3D1";
+    const previewOrigin = "https://01994a7d000070008000000000000001-app.runtime.kabiro.example";
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+        import { mock } from "bun:test";
+        const solidWeb = await import("@solidjs/web");
+        mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
+        const { resolvePreviewReloadTarget } = await import(${JSON.stringify(previewURL)});
+        const accessURL = ${JSON.stringify(accessURL)};
+        const previewOrigin = ${JSON.stringify(previewOrigin)};
+        const results = [
+          { accessURL, previewOrigin, routePath: "/settings", attached: true, originRedeemed: true },
+          { accessURL, previewOrigin, routePath: "/", attached: false, originRedeemed: true },
+          { accessURL, previewOrigin, routePath: "/settings", attached: false, originRedeemed: true },
+          { accessURL, previewOrigin, routePath: "/", attached: false, originRedeemed: false },
+          { accessURL, previewOrigin, routePath: "/settings", attached: false, originRedeemed: true, forceReauth: true },
+        ].map(resolvePreviewReloadTarget);
+        process.stdout.write(JSON.stringify(results));
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual([
+      { kind: "post-reload" },
+      { kind: "navigate", url: `${previewOrigin}/dashboard?tab=1` },
+      { kind: "navigate", url: `${previewOrigin}/settings` },
+      { kind: "navigate", url: accessURL },
+      { kind: "navigate", url: accessURL },
+    ]);
   });
 });

@@ -48,14 +48,6 @@ func WriteChunks(data []byte, chunkSize int, emit func([]byte) error) (int, erro
 	return written, nil
 }
 
-// WriteBase64Chunks splits data into bounded base64-encoded chunks and passes
-// each to emit. Used by HTTP-over-WS and Source control stream writers.
-func WriteBase64Chunks(data []byte, chunkSize int, emit func(string) error) (int, error) {
-	return WriteChunks(data, chunkSize, func(chunk []byte) error {
-		return emit(base64.StdEncoding.EncodeToString(chunk))
-	})
-}
-
 // StreamChunks reads r in chunkSize pieces and passes each raw chunk to emit.
 // When maxBytes > 0, returns ErrResponseTooLarge if exceeded.
 func StreamChunks(r io.Reader, chunkSize int, maxBytes int64, emit func([]byte) error) error {
@@ -86,13 +78,7 @@ func StreamChunks(r io.Reader, chunkSize int, maxBytes int64, emit func([]byte) 
 	}
 }
 
-// StreamBase64Chunks reads r in chunkSize pieces and emits each chunk as
-// base64. When maxBytes > 0, returns ErrResponseTooLarge if exceeded.
-func StreamBase64Chunks(r io.Reader, chunkSize int, maxBytes int64, emit func(string) error) error {
-	return StreamChunks(r, chunkSize, maxBytes, func(chunk []byte) error {
-		return emit(base64.StdEncoding.EncodeToString(chunk))
-	})
-}
+type BinarySender func(opcode, flags byte, streamID string, payload []byte) error
 
 const (
 	BinaryOpStreamData       byte = 0x01

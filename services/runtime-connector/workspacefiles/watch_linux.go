@@ -61,14 +61,28 @@ func (source *Source) Watch(ctx context.Context) (<-chan Change, error) {
 	return watch.changes, nil
 }
 
+func isExcludedWatchSegment(part string) bool {
+	switch part {
+	case "node_modules", ".next", ".turbo", "dist", "build", "target", ".venv", "__pycache__", ".cache", "coverage":
+		return true
+	default:
+		return false
+	}
+}
+
 func excludedWatchPath(name string) bool {
 	if !validPath(name) {
 		return true
 	}
-	for _, part := range strings.Split(name, "/") {
-		if part == "node_modules" {
+	for len(name) > 0 {
+		part, rest, found := strings.Cut(name, "/")
+		if isExcludedWatchSegment(part) {
 			return true
 		}
+		if !found {
+			break
+		}
+		name = rest
 	}
 	return false
 }

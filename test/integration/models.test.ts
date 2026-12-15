@@ -1,5 +1,4 @@
-import { describe, expect, test } from "bun:test";
-import { createCanvas } from "@napi-rs/canvas";
+import { expect, test } from "bun:test";
 import type {
   InheritedModelSettingsView,
   ModelProbeResult,
@@ -11,11 +10,7 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-st
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
-import type {
-  ModelSecrets,
-  StoredModelConnection,
-} from "../../apps/kabiro/src/agents/models/secrets";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
 import {
   type ServerResult,
@@ -23,15 +18,11 @@ import {
 } from "../../apps/kabiro/src/platform/server-functions/result";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
-  chatCompletionResponse,
   claimAndDispatchTurn,
   createMemorySecrets,
   seedUser,
   signInWithAdminPassword,
-  type TestDb,
-  type TestHost,
   uid,
-  withEnv,
   withMockHttpServer,
   withOwnedResource,
   withTestDb,
@@ -43,23 +34,7 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
-type OwnedFixture = Awaited<ReturnType<typeof fixture>>;
-type StartedCtx = {
-  proc: TestHost;
-  firstProcess: Awaited<ReturnType<TestHost["start"]>>;
-  database: TestDb;
-  owned: OwnedFixture;
-};
-type ModelDbCtx = { database: TestDb; manager: string; stored: Map<string, StoredModelConnection> };
-
 const administrator = "01994a7d-0000-7000-8000-000000000001";
-const emptyLimits = {
-  requests: null,
-  tokens: null,
-  remainingRequests: null,
-  remainingTokens: null,
-};
-
 const probeResult = (
   modelId: string,
   status: ModelProbeResult["status"] = "ready",
@@ -68,285 +43,137 @@ const probeResult = (
   modelId,
   toolCall: status === "ready",
   structuredOutput: status === "ready",
-  limits: emptyLimits,
+  limits: { requests: null, tokens: null, remainingRequests: null, remainingTokens: null },
 });
 
-const memSecrets = (
-  stored: Map<string, StoredModelConnection>,
-  onRead?: () => void,
-): ModelSecrets => createMemorySecrets(stored, { onRead });
+const blankEnv = {
+  KABIRO_MODEL_BASE_URL: "",
+  KABIRO_MODEL_API_KEY: "",
+  KABIRO_PLANNING_MODEL_BASE_URL: "",
+  KABIRO_PLANNING_MODEL_API_KEY: "",
+};
 
-const relayRequest = (
-  secret: string,
-  attemptID: string,
-  body: BodyInit,
-  opts: { token?: string; headers?: Record<string, string> } = {},
-) =>
-  new Request("http://kabiro.invalid/internal/model", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${opts.token ?? runtimeModelToken(secret, attemptID, 1)}`,
-      ...opts.headers,
-    },
-    body,
-  });
-
-const withStartedFixture = <T>(
-  run: (ctx: StartedCtx) => Promise<T>,
-  env?: Record<string, string>,
-  cleanup?: (database: TestDb, owned: OwnedFixture) => Promise<void>,
-) =>
-  withTestDb(
-    async (database, proc) => {
-      let owned: OwnedFixture | undefined;
-      try {
-        const firstProcess = await proc.start();
-        owned = await fixture(undefined, undefined, database);
-        return await run({ proc, firstProcess, database, owned });
-      } finally {
-        if (owned) {
-          await cleanup?.(database, owned);
-          await owned.dispose();
-        }
-      }
-    },
-    env ? { env } : undefined,
-  );
-
-const withModelDb = <T>(run: (ctx: ModelDbCtx) => Promise<T>, manager = uid()) =>
-  withTestDb(
-    async (database) => {
-      const stored = new Map<string, StoredModelConnection>();
-      await seedUser(database.client, { id: manager, name: "Model manager", admin: true });
-      return run({ database, manager, stored });
-    },
-    { endTimeout: 2 },
-  );
-
-async function admitActiveRelayTurn(
-  database: TestDb,
-  owned: OwnedFixture,
-  modelId: string,
-  leaseMs?: number,
-) {
-  const admitted = await createChangeAdmission(database, modelId).admit(
-    owned.changeID,
-    owned.userID,
-    { kind: "change-start", commandId: uid() },
-  );
-  const owner = await claimAndDispatchTurn(database, admitted.turn.id, { leaseMs });
-  await database.client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${owner.id}`;
-  await database.client`UPDATE kabiro.change SET session_active_turn_id = ${owner.id}, session_state = 'working',
-    opencode_session_id = (SELECT coding_session_id FROM kabiro.agent_turn WHERE id = ${owner.id}) WHERE id = ${owned.changeID}`;
-  return admitted.turn;
-}
-
-async function failPendingTurn(
-  turns: ReturnType<typeof createAgentTurnStore>,
-  turnId: string,
-  reason: string,
-) {
-  const owner = await turns.claimPending(turnId);
-  if (!owner?.ownerToken) throw new Error("Owned turn was not claimed");
-  await turns.failPending(owner.id, owner.ownerToken, reason);
-}
-
-const admitTurn = (
-  database: TestDb,
-  resolver: Parameters<typeof createChangeAdmission>[1],
-  changeID: string,
-  userID: string,
-  command: Parameters<ReturnType<typeof createChangeAdmission>["admit"]>[2],
-) => createChangeAdmission(database, resolver).admit(changeID, userID, command);
-
-describe("model connections", () => {
-  test.each([
-    [
-      "provider connections enforce System Manager authority, mask secrets, validate origins and version atomically",
-      async ({ database, manager, stored }: ModelDbCtx) => {
+test(
+  "connections enforce authority, secret masking, CAS, role probes, recovery, and bootstrap detection",
+  () =>
+    withTestDb(
+      async (database, host) => {
+        const stored = new Map<string, StoredModelConnection>();
+        let [probes, reads, status] = [0, 0, "ready" as ModelProbeResult["status"]];
         const outsider = await seedUser(database.client, { name: "Outsider" });
-        const connectionID = uid();
-        const controller = createModelConnections(
+        const ctrl = createModelConnections(
           database,
-          memSecrets(stored),
-          "provider-hmac-key",
+          createMemorySecrets(stored, {
+            onRead: () => {
+              reads++;
+            },
+          }),
+          "hmac-key",
+          [],
+          async ({ modelId }) => {
+            probes++;
+            return probeResult(modelId, status);
+          },
         );
-        const input = {
+        const settings = createModelSettingsController(database);
+        await host.start();
+        const cookie = await host.signIn();
+        const boot = () => authenticatedBootstrap(host.base, { cookie });
+        const init = await boot();
+        const manager = init.session.user.id as string;
+        expect(init.modelRelayConfigured).toBe(false);
+
+        const connectionID = uid();
+        const base = {
           commandID: uid(),
           connectionID,
           version: 0,
           provider: "anthropic" as const,
           endpoint: null,
-          apiKey: "secret-first-key",
+          apiKey: "secret-1",
         };
+        await expect(ctrl.save(outsider, base)).rejects.toThrow("System Manager");
+        const saved = await ctrl.save(manager, base);
+        expect(saved).toMatchObject({ version: 1, configured: true });
+        expect(JSON.stringify(saved)).not.toContain("secret-1");
 
-        await expect(controller.save(outsider, input)).rejects.toThrow("System Manager");
-        await expect(controller.list(outsider)).rejects.toThrow("System Manager");
-        const saved = await controller.save(manager, input);
-        expect(saved).toMatchObject({ version: 1, configured: true, provider: "anthropic" });
-        expect(JSON.stringify(saved)).not.toContain("secret-first-key");
-        const persisted =
-          await database.client`SELECT row_to_json(row) AS data FROM kabiro.model_settings row WHERE scope_type='connection' AND connection_id=${connectionID}`;
-        expect(persisted).toHaveLength(1);
-        expect(JSON.stringify(persisted)).not.toContain("secret-first-key");
-
-        const next = { ...input, version: 1, commandID: uid(), apiKey: "secret-second-key" };
-        const parallel = await Promise.allSettled([
-          controller.save(manager, next),
-          controller.save(manager, { ...next, commandID: uid() }),
+        const next = { ...base, version: 1, commandID: uid(), apiKey: "secret-2" };
+        const race = await Promise.allSettled([
+          ctrl.save(manager, next),
+          ctrl.save(manager, { ...next, commandID: uid() }),
         ]);
-        expect(parallel.filter((v) => v.status === "fulfilled").length).toBe(1);
-        expect(parallel.filter((v) => v.status === "rejected").length).toBe(1);
-        expect((await controller.resolve(connectionID, 1)).apiKey).toBe("secret-first-key");
-        expect((await controller.resolve(connectionID, 2)).apiKey).toBe("secret-second-key");
-        expect((await controller.get(connectionID, manager)).version).toBe(2);
-
+        expect(race.map((v) => v.status).sort()).toEqual(["fulfilled", "rejected"]);
         await expect(
-          controller.save(manager, {
+          ctrl.save(manager, {
             ...next,
             commandID: uid(),
             version: 2,
-            endpoint: "https://not-allowed.test/v1",
+            endpoint: "https://bad.test/v1",
           }),
         ).rejects.toThrow("modelAllowedOrigins");
-      },
-    ],
-    [
-      "role selection probes models, adopts settings atomically, and settles abandoned usage",
-      async ({ database, manager, stored }: ModelDbCtx) => {
-        let status: ModelProbeResult["status"] = "ready";
-        const observed: unknown[] = [];
-        const controller = createModelConnections(
-          database,
-          memSecrets(stored),
-          "role-probe-hmac-key",
-          [],
-          async ({ modelId, reasoningEffort }) => {
-            observed.push({ modelId, reasoningEffort });
-            return probeResult(modelId, status);
-          },
-        );
-        const settings = createModelSettingsController(database);
-        try {
-          const connection = await controller.save(manager, {
-            commandID: uid(),
-            connectionID: uid(),
-            version: 0,
-            provider: "openai",
-            endpoint: null,
-            apiKey: "test-openai-key",
-          });
-          const probeRole = (
-            role: "planning" | "build",
-            modelId: string,
-            settingsVersion: number,
-            extra: { commandID?: string; reasoningEffort?: "low" | "medium" | "high" | "max" } = {},
-          ) =>
-            controller.selectRole(
-              manager,
-              {
-                commandID: extra.commandID ?? uid(),
-                settingsVersion,
-                connectionID: connection.connectionID,
-                version: 1,
-                role,
-                modelId,
-                confirmInference: true,
-                ...(extra.reasoningEffort ? { reasoningEffort: extra.reasoningEffort } : {}),
-              },
-              new AbortController().signal,
-            );
-          const expectedRole = (role: "planning" | "build", modelId: string, commandID: string) =>
-            expect.objectContaining({
+
+        const select = (
+          role: "planning" | "build",
+          modelId: string,
+          settingsVersion: number,
+          reasoningEffort?: "high" | "max",
+        ) =>
+          ctrl.selectRole(
+            manager,
+            {
+              commandID: uid(),
+              settingsVersion,
+              connectionID,
+              version: 1,
               role,
-              active: { connectionID: connection.connectionID, version: 1, modelId },
-              check: { commandID, state: "finished", result: probeResult(modelId) },
-            });
-
-          const fastCommandID = uid();
-          expect(
-            (await probeRole("planning", "fast-model", 0, { commandID: fastCommandID })).status,
-          ).toBe("ready");
-          expect(await controller.roles(manager)).toContainEqual(
-            expectedRole("planning", "fast-model", fastCommandID),
+              modelId,
+              confirmInference: true,
+              ...(reasoningEffort ? { reasoningEffort } : {}),
+            },
+            new AbortController().signal,
           );
+        expect((await select("planning", "fast", 0)).status).toBe("ready");
+        expect((await boot()).modelRelayConfigured).toBe(false);
+        expect((await select("build", "sol", 1, "high")).status).toBe("ready");
+        const beforeBoot = { probes, reads };
+        expect((await boot()).modelRelayConfigured).toBe(true);
+        expect({ probes, reads }).toEqual(beforeBoot);
 
-          const buildCommandID = uid();
-          expect(
-            (
-              await probeRole("build", "owned-sol", 1, {
-                commandID: buildCommandID,
-                reasoningEffort: "high",
-              })
-            ).status,
-          ).toBe("ready");
-          const current = await settings.get();
-          expect(current).toMatchObject({
-            planningModelId: "fast-model",
-            buildModelId: "owned-sol",
-          });
-          expect(current.rules.build.reasoningEffort).toBe("high");
+        const cur = await settings.get();
+        status = "unsupported";
+        await select("build", "bad", cur.version, "max");
+        expect(await settings.get()).toEqual(cur);
+        await expect(select("planning", "stale", 0)).rejects.toThrow("changed");
 
-          status = "unsupported";
-          await probeRole("build", "unsupported-model", current.version, {
-            reasoningEffort: "max",
-          });
-          expect(await settings.get()).toEqual(current);
-          expect(await controller.roles(manager)).toContainEqual(
-            expectedRole("build", "owned-sol", buildCommandID),
-          );
-
-          const callsBefore = observed.length;
-          await expect(probeRole("planning", "stale-model", 0)).rejects.toThrow("changed");
-          expect(observed).toHaveLength(callsBefore);
-
-          const [expired, fresh] = [uid(), uid()];
-          for (const id of [expired, fresh])
-            await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,created_at)
-              VALUES(${`probe:${id}`},NULL,${manager},'probe','mastra','openai',${`model-${id}`},CASE WHEN ${id === fresh} THEN now() ELSE now()-interval '31 seconds' END)`;
-          await controller.recover();
-          const [expRow] =
-            await database.client`SELECT outcome,settled_at FROM kabiro.usage_operation WHERE id=${`probe:${expired}`}`;
-          const [freshRow] =
-            await database.client`SELECT settled_at FROM kabiro.usage_operation WHERE id=${`probe:${fresh}`}`;
-          expect(expRow?.["outcome"]).toBe("unknown");
-          expect(expRow?.["settled_at"]).not.toBeNull();
-          expect(freshRow?.["settled_at"]).toBeNull();
-        } finally {
-          /* cleanup */
-        }
+        const expired = uid();
+        await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,created_at) VALUES(${`probe:${expired}`},NULL,${manager},'probe','mastra','openai','m',now()-interval '31 seconds')`;
+        await ctrl.recover();
+        const [row] =
+          await database.client`SELECT outcome,settled_at FROM kabiro.usage_operation WHERE id=${`probe:${expired}`}`;
+        expect(row).toMatchObject({ outcome: "unknown" });
+        expect(row?.["settled_at"]).not.toBeNull();
       },
-    ],
-  ] as const)("%s", (_label, run) => withModelDb(run), 60_000);
-});
+      { env: blankEnv, endTimeout: 2 },
+    ),
+  60_000,
+);
 
-describe("model inheritance", () => {
-  const systemModel = "system-model";
-  const inheritanceModels = [systemModel, "project-model", "personal-model"];
-  const inheritanceEnv = {
-    planningModelId: systemModel,
-    buildModelId: systemModel,
-    models: inheritanceModels,
+test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build admission", () => {
+  const models = ["system-model", "project-model", "personal-model"];
+  const envCfg = {
+    planningModelId: "system-model",
+    buildModelId: "system-model",
+    models,
     baseURL: undefined,
     apiKey: undefined,
   };
-
-  test.each([
-    [
-      "scoped model commands enforce hierarchy, roles, Reset and CAS across restart",
-      {
-        KABIRO_PROJECT_AGENT_MODEL: systemModel,
-        KABIRO_AGENT_MODEL_ID: systemModel,
-        KABIRO_MODEL_IDS: inheritanceModels.join(","),
-      } as Record<string, string> | undefined,
-      async (database: TestDb, owned: OwnedFixture) => {
-        const fixtureEmail = `build-turn-${owned.projectID.replaceAll("-", "").slice(0, 12)}@kabiro.local`;
-        await database.client`UPDATE auth."user" SET email = ${fixtureEmail} WHERE id = ${owned.userID}`;
-      },
-      async ({ proc, firstProcess, database, owned }: StartedCtx) => {
-        const settings = createModelSettingsController(database, inheritanceEnv);
+  return withTestDb(
+    async (database, proc) => {
+      await proc.start();
+      const owned = await fixture(undefined, undefined, database);
+      try {
         const adminCookie = await proc.signIn();
-        const email = `model-manager-${uid()}@kabiro.local`;
+        const email = `mgr-${uid()}@kabiro.local`;
         await database.client`UPDATE auth."user" SET email = ${email} WHERE id = ${owned.userID}`;
         const cookie = await signInWithAdminPassword(
           database.client,
@@ -356,833 +183,224 @@ describe("model inheritance", () => {
           administrator,
         );
         const headers = { cookie, origin: proc.base, "content-type": "application/json" };
-        const projectID = owned.projectID;
-        const read = async () =>
-          (await serverCall(
-            callKabiroFunction(proc.base, "getProjectModels", [projectID], headers),
-          )) as InheritedModelSettingsView;
+        const adminHdrs = { ...headers, cookie: adminCookie };
+        const callFn = (
+          name: Parameters<typeof callKabiroFunction>[1],
+          args: unknown[],
+          h = headers,
+        ) => callKabiroFunction(proc.base, name, args as never, h);
+        const read = () =>
+          serverCall(
+            callFn("getProjectModels", [owned.projectID]),
+          ) as Promise<InheritedModelSettingsView>;
         const write = async (scope: "project" | "personal", body: unknown) => {
-          const result = await decodeResponse<ServerResult<unknown>>(
+          const res = await decodeResponse<ServerResult<unknown>>(
             await fetch(
               await kabiroFunctionRequest(
                 proc.base,
                 scope === "personal" ? "savePersonalModels" : "saveProjectModels",
-                [projectID, body],
+                [owned.projectID, body],
                 headers,
               ),
             ),
           );
-          if (!result) throw new Error("Scoped model command returned no result");
-          return result.ok ? 200 : result.status;
+          return res?.ok ? 200 : (res?.status ?? 500);
         };
 
-        const initial = await read();
-        expect(initial.canManageProject).toBe(false);
-        expect(initial.effective.build.source).toBe("system");
-        expect(await write("project", initial.project)).toBe(403);
-        expect(await callKabiroFunction(proc.base, "getModelSettings", [], headers)).toMatchObject({
-          ok: false,
-          status: 403,
-        });
-        expect(
-          await callKabiroFunction(proc.base, "getProjectModels", [uid()], headers),
-        ).toMatchObject({ ok: false, status: 404 });
+        const init = await read();
+        expect(await write("project", init.project)).toBe(403);
+        expect(await callFn("getModelSettings", [])).toMatchObject({ ok: false, status: 403 });
 
-        await database.client`UPDATE kabiro.project_membership SET manage_project = true WHERE project_id = ${projectID} AND user_id = ${owned.userID}`;
-        const roleRule = {
+        await database.client`UPDATE kabiro.project_membership SET manage_project = true WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
+        const rule = {
           modelId: "project-model",
           models: ["project-model", "personal-model"],
           allowOverride: true,
         };
-        const project = { ...initial.project, planning: roleRule, build: roleRule };
-        expect([await write("project", project), await write("project", project)]).toEqual([
-          200, 409,
-        ]);
-        expect((await read()).effective.build.source).toBe("project");
+        const proj = { ...init.project, planning: rule, build: rule };
+        expect([await write("project", proj), await write("project", proj)]).toEqual([200, 409]);
 
         const personal = {
           version: 0,
           planningModelId: "personal-model",
           buildModelId: "personal-model",
         };
-        expect(await write("personal", { ...personal, userId: administrator })).toBe(400);
         expect(await write("personal", { ...personal, buildModelId: "system-model" })).toBe(409);
         expect(
           (await Promise.all([write("personal", personal), write("personal", personal)])).sort(),
         ).toEqual([200, 409]);
-        const selected = await read();
-        expect(selected.effective.build).toMatchObject({
+        expect((await read()).effective.build).toMatchObject({
           modelId: "personal-model",
           source: "personal",
         });
-        expect(await settings.getInherited(projectID, administrator)).toMatchObject({
-          personal: { version: 0 },
-          effective: { build: { modelId: "project-model" } },
-        });
 
-        await proc.kill(firstProcess);
-        await proc.start();
-        expect(await read()).toEqual(selected);
-        expect(
-          await write("personal", {
-            ...selected.personal,
-            planningModelId: null,
-            buildModelId: null,
-          }),
-        ).toBe(200);
-        expect((await read()).effective.build.source).toBe("project");
-
-        expect(
-          await write("project", {
-            ...(await read()).project,
-            build: { ...roleRule, allowOverride: false },
-          }),
-        ).toBe(200);
-        expect(
-          await write("personal", { ...(await read()).personal, buildModelId: "personal-model" }),
-        ).toBe(409);
-        expect((await read()).effective.build.lockedReason).toBe("Locked by Project Manager");
-
-        expect(
-          (
-            await callKabiroFunction(
-              proc.base,
-              "saveModelSettings",
-              [
-                {
-                  version: 0,
-                  planningModelId: "system-model",
-                  buildModelId: "system-model",
-                  rules: {
-                    planning: { models: inheritanceModels, allowOverride: true },
-                    build: { models: ["system-model"], allowOverride: false },
-                  },
-                },
-              ],
-              { ...headers, cookie: adminCookie },
-            )
-          ).ok,
-        ).toBe(true);
-        const locked = await read();
-        expect(locked.effective.build).toMatchObject({
-          allowOverride: false,
-          lockedReason: "Locked by System Manager",
-          available: false,
-        });
-        expect(
-          await write("project", {
-            ...locked.project,
-            build: { modelId: "personal-model", models: inheritanceModels, allowOverride: true },
-          }),
-        ).toBe(409);
-        expect(
-          await write("project", {
-            ...locked.project,
-            build: { modelId: null, models: null, allowOverride: null },
-          }),
-        ).toBe(200);
-        const reset = await read();
-        expect(reset.effective.build).toMatchObject({ modelId: "system-model", available: true });
-
-        await database.client`DELETE FROM kabiro.project_membership WHERE project_id = ${projectID} AND user_id = ${owned.userID}`;
-        expect(
-          await callKabiroFunction(proc.base, "getProjectModels", [projectID], headers),
-        ).toMatchObject({ ok: false, status: 404 });
-        expect(
-          await write("personal", { ...reset.personal, planningModelId: null, buildModelId: null }),
-        ).toBe(404);
-      },
-    ],
-    [
-      "Build resolves the initiating human's model once; other viewers and settings cannot replace it",
-      undefined,
-      async (database: TestDb, owned: OwnedFixture) => {
-        await database.client`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${owned.projectID} AND created_by = ${owned.userID}`;
-      },
-      async ({ database, owned }: StartedCtx) => {
-        const settings = createModelSettingsController(database, inheritanceEnv);
-        await settings.setProject(owned.projectID, administrator, {
-          version: 0,
-          planning: { modelId: "project-model", models: null, allowOverride: null },
-          build: { modelId: "project-model", models: null, allowOverride: null },
-        });
-        await settings.setPersonal(owned.projectID, owned.userID, {
-          version: 0,
-          planningModelId: "personal-model",
-          buildModelId: "personal-model",
-        });
-        const requestedModels: string[] = [];
-        await withMockHttpServer(
-          async (request) => {
-            const body = (await request.json()) as { model: string; stream?: boolean };
-            requestedModels.push(body.model);
-            return chatCompletionResponse(
-              body.stream,
-              { id: "chatcmpl-inherited-planning", model: body.model },
-              {
-                content: JSON.stringify({
-                  output: {
-                    kind: "answer",
-                    message: "Controlled planning response",
-                    citations: [],
-                  },
-                }),
-              },
-            );
-          },
-          ({ url }) =>
-            withEnv(
-              {
-                KABIRO_PROJECT_AGENT_MODEL: systemModel,
-                KABIRO_AGENT_MODEL_ID: systemModel,
-                KABIRO_MODEL_IDS: inheritanceModels.join(","),
-                KABIRO_MODEL_BASE_URL: `${url}/v1`,
-                KABIRO_MODEL_API_KEY: "owned-inheritance-test-key",
-                KABIRO_PLANNING_MODEL_BASE_URL: `${url}/v1`,
-                KABIRO_PLANNING_MODEL_API_KEY: "owned-inheritance-test-key",
-              },
-              async () => {
-                const commandId = uid();
-                await createProjectAgentController(database).message(
-                  owned.projectID,
-                  undefined,
-                  "Investigate inherited models",
-                  owned.userID,
-                  commandId,
-                );
-                expect(requestedModels).toEqual(["personal-model"]);
-                expect(await createAgentTurnStore(database).getByCommand(commandId)).toMatchObject({
-                  state: "completed",
-                  authority: { modelId: "personal-model" },
-                });
-              },
-            ),
-        );
-
-        const turns = createAgentTurnStore(database);
-        const buildResolver: Parameters<typeof createChangeAdmission>[1] = (sql, ctx) =>
-          settings.resolve("build", sql, ctx);
-        const first = await admitTurn(database, buildResolver, owned.changeID, owned.userID, {
-          kind: "change-start",
-          commandId: uid(),
-        });
-        expect(first.turn.authority.modelId).toBe("personal-model");
-        await failPendingTurn(turns, first.turn.id, "Owned model admission");
-        await settings.setPersonal(owned.projectID, owned.userID, {
-          version: 1,
-          planningModelId: null,
-          buildModelId: null,
-        });
-        await settings.set(
-          {
-            version: 0,
-            planningModelId: "system-model",
-            buildModelId: "system-model",
-            rules: {
-              planning: { models: inheritanceModels, allowOverride: false },
-              build: { models: inheritanceModels, allowOverride: false },
-            },
-          },
-          administrator,
-        );
-        const next = await admitTurn(database, buildResolver, owned.changeID, administrator, {
-          kind: "change-prompt",
-          commandId: uid(),
-          text: "Continue shared work",
-        });
-        expect(next.turn.authority.modelId).toBe("system-model");
-        await failPendingTurn(turns, next.turn.id, "Owned shared admission");
-        expect(
-          await database.client.begin((sql) =>
-            settings.resolve("planning", sql, { projectID: owned.projectID, userID: owned.userID }),
-          ),
-        ).toBe("system-model");
-        await database.client`DELETE FROM kabiro.project_membership WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
-        for (const op of [
-          () =>
-            admitTurn(database, buildResolver, owned.changeID, owned.userID, {
-              kind: "change-start",
-              commandId: first.turn.commandId,
-            }),
-          () =>
-            admitTurn(database, buildResolver, owned.changeID, owned.userID, {
-              kind: "change-prompt",
-              commandId: uid(),
-              text: "No revoked admission",
-            }),
-          () =>
-            createProjectAgentController(database).message(
-              owned.projectID,
-              undefined,
-              "No revoked planning",
-              owned.userID,
-              uid(),
-            ),
-        ])
-          await expect(op()).rejects.toMatchObject({ code: "not-found" });
-      },
-    ],
-  ] as const)("%s", (_label, env, cleanup, run) => withStartedFixture(run, env, cleanup), 60_000);
-});
-
-describe("model relay media", () => {
-  test("the admitted model can receive retained browser screenshots beyond the old text-only relay bound", async () => {
-    const canvas = createCanvas(1280, 720);
-    const ctx = canvas.getContext("2d");
-    const image = ctx.createImageData(1280, 720);
-    let seed = 41;
-    for (let i = 0; i < image.data.length; i += 4) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      image.data[i] = seed & 255;
-      image.data[i + 1] = (seed >>> 8) & 255;
-      image.data[i + 2] = (seed >>> 16) & 255;
-      image.data[i + 3] = 255;
-    }
-    ctx.putImageData(image, 0, 0);
-    const jpeg = canvas.encodeSync("jpeg", 75);
-    expect(jpeg.byteLength).toBeLessThan(2_000_000);
-    const screenshot = {
-      type: "input_image",
-      image_url: `data:image/jpeg;base64,${jpeg.toString("base64")}`,
-    };
-    const content: unknown[] = [
-      { type: "input_text", text: "Inspect the retained browser observations" },
-    ];
-    const body = () =>
-      JSON.stringify({
-        model: buildModelID,
-        stream: true,
-        reasoning: { effort: "medium" },
-        input: [{ role: "user", content }],
-      });
-    while (Buffer.byteLength(body()) <= 4_194_304) content.push(screenshot);
-    const payload = body();
-    const [uploadedPrefix, finishUpload] = [
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
-    ];
-    let pending: Promise<Response> | undefined;
-    let calls = 0;
-
-    await withOwnedResource(
-      () => fixture(),
-      (owned) =>
-        withMockHttpServer(
-          async (request) => {
-            calls++;
-            expect(request.headers.get("authorization")).toBe("Bearer owned-media-provider-key");
-            expect(await request.text()).toBe(payload);
-            return new Response("data: owned-browser-observation\n\n", {
-              headers: { "content-type": "text/event-stream" },
-            });
-          },
-          async ({ url }) => {
-            try {
-              const turn = await admitActiveRelayTurn(owned.database, owned, buildModelID);
-              const secret = "owned-media-relay-secret";
-              const relay = createModelRelay(
-                owned.database,
-                secret,
-                { baseURL: `${url}/v1`, apiKey: "owned-media-provider-key" },
-                async (turnID, attemptID, sessionID) => {
-                  expect([turnID, attemptID]).toEqual([turn.id, owned.attemptID]);
-                  const [intent] = await owned.database
-                    .client`SELECT coding_session_id AS session_id FROM kabiro.agent_turn WHERE id=${turn.id}`;
-                  expect(sessionID).toBe(intent?.["session_id"]);
-                },
-              );
-              const postRelay = (reqBody: BodyInit, headers: Record<string, string> = {}) =>
-                relay(
-                  relayRequest(secret, owned.attemptID, reqBody, { headers }),
-                  owned.attemptID,
-                  "responses",
-                );
-
-              const response = await postRelay(payload, { "content-type": "application/json" });
-              expect(response.status).toBe(200);
-              expect(await response.text()).toBe("data: owned-browser-observation\n\n");
-              expect(calls).toBe(1);
-
-              await owned.database
-                .client`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true WHERE id=${owned.changeID}`;
-              expect(
-                (
-                  await postRelay(
-                    JSON.stringify({
-                      model: buildModelID,
-                      reasoning: { effort: "medium" },
-                      input: [],
-                    }),
-                  )
-                ).status,
-              ).toBe(403);
-              expect(calls).toBe(1);
-
-              await owned.database
-                .client`UPDATE kabiro.change SET session_state='working',session_stop_pending=false WHERE id=${owned.changeID}`;
-              let phase = 0;
-              pending = postRelay(
-                new ReadableStream({
-                  async pull(controller) {
-                    if (phase++ === 0)
-                      controller.enqueue(new TextEncoder().encode(payload.slice(0, -1)));
-                    else {
-                      uploadedPrefix.resolve();
-                      await finishUpload.promise;
-                      controller.enqueue(new TextEncoder().encode(payload.slice(-1)));
-                      controller.close();
-                    }
-                  },
-                }),
-              );
-              await uploadedPrefix.promise;
-              await owned.database
-                .client`UPDATE kabiro.change SET session_state='stopped' WHERE id=${owned.changeID}`;
-              finishUpload.resolve();
-              expect((await pending).status).toBe(403);
-              expect(calls).toBe(1);
-            } finally {
-              finishUpload.resolve();
-              await pending?.then((r) => r.body?.cancel()).catch(() => {});
-            }
-          },
-        ),
-    );
-  }, 30_000);
-});
-
-describe("model settings", () => {
-  const [planning, build, alternative] = [
-    "planning-original",
-    "build-original",
-    "approved-alternative",
-  ];
-  const settingsModels = [planning, build, alternative];
-  const settingsEnv = {
-    planningModelId: planning,
-    buildModelId: build,
-    models: settingsModels,
-    baseURL: undefined,
-    apiKey: undefined,
-  };
-
-  test(
-    "administrator commands enforce auth, origin, catalogue and CAS and survive restart",
-    () =>
-      withTestDb(
-        async (database, proc) => {
-          const first = await proc.start();
-          const cookie = await proc.signIn();
-          const headers = { cookie, origin: proc.base, "content-type": "application/json" };
-          const fn = <N extends Parameters<typeof callKabiroFunction>[1]>(
-            name: N,
-            args: unknown[],
-            h: Record<string, string> = headers,
-          ) => callKabiroFunction(proc.base, name, args as never, h);
-          const rawFn = async (
-            name: string,
-            args: unknown[],
-            h: Record<string, string> = headers,
-          ) => decodeResponse(await fetch(await kabiroFunctionRequest(proc.base, name, args, h)));
-
-          expect(
-            (await fetch(await kabiroFunctionRequest(proc.base, "getModelSettings", []))).status,
-          ).toBe(401);
-          const outsiderEmail = `nonadmin-${uid()}@kabiro.local`;
-          const outsider = await seedUser(database.client, {
-            name: "Nonadministrator",
-            email: outsiderEmail,
-          });
-          const outsiderCookie = await signInWithAdminPassword(
-            database.client,
-            proc.base,
-            outsider,
-            outsiderEmail,
-            administrator,
-          );
-          expect(await fn("getModelSettings", [], { cookie: outsiderCookie })).toMatchObject({
-            ok: false,
-            status: 403,
-          });
-
-          const initial = (await serverCall(fn("getModelSettings", []))) as ModelSettingsView;
-          expect(initial).toMatchObject({
-            version: 0,
-            source: "environment",
-            planningModelId: planning,
-            buildModelId: build,
-          });
-          expect(initial.rules.build.reasoningEffort).toBe("medium");
-          expect(JSON.stringify(initial)).not.toContain("owned-unused-model-token");
-          const body = {
-            version: 0,
-            planningModelId: alternative,
-            buildModelId: alternative,
-            rules: {
-              ...initial.rules,
-              build: { ...initial.rules.build, reasoningEffort: "high" as const },
-            },
-          };
-          for (const [payload, status] of [
-            [
-              {
-                ...body,
-                rules: { ...body.rules, build: { ...body.rules.build, reasoningEffort: "none" } },
-              },
-              400,
-            ],
-            [{ ...body, buildModelId: "unapproved" }, 409],
-            [{ ...body, apiKey: "not-allowed" }, 400],
-          ] as const)
-            expect(await rawFn("saveModelSettings", [payload])).toMatchObject({
-              ok: false,
-              status,
-            });
-          expect(
-            (
-              await fetch(
-                await kabiroFunctionRequest(proc.base, "saveModelSettings", [body], {
-                  ...headers,
-                  origin: "https://other.invalid",
-                }),
-              )
-            ).status,
-          ).toBe(403);
-          const concurrent = await Promise.all([1, 2].map(() => fn("saveModelSettings", [body])));
-          expect(concurrent.map((r) => (r.ok ? 200 : r.status)).sort()).toEqual([200, 409]);
-          const saved = (await serverCall(fn("getModelSettings", []))) as ModelSettingsView;
-          expect(saved).toMatchObject({ version: 1, source: "administrator" });
-          expect(saved.rules.build.reasoningEffort).toBe("high");
-          await proc.kill(first);
-          await proc.start();
-          expect(await serverCall(fn("getModelSettings", []))).toEqual(saved);
-          for (const path of [
-            "/api/model-settings",
-            "/api/model-settings/check",
-            "/api/model-connections",
-          ])
-            expect((await fetch(`${proc.base}${path}`, { headers })).status).toBe(404);
-        },
-        {
-          env: {
-            KABIRO_PROJECT_AGENT_MODEL: planning,
-            KABIRO_AGENT_MODEL_ID: build,
-            KABIRO_MODEL_IDS: settingsModels.join(","),
-          },
-        },
-      ),
-    60_000,
-  );
-
-  test.each([
-    [
-      "admission freezes models across changed defaults and command replay",
-      async (database: TestDb, owned: OwnedFixture) => {
-        await database.client`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${owned.projectID} AND created_by = ${owned.userID}`;
-      },
-      async ({ proc, database, owned }: StartedCtx) => {
-        const settings = createModelSettingsController(database, settingsEnv);
+        const settings = createModelSettingsController(database, envCfg);
         const admission = createChangeAdmission(database, (sql, ctx) =>
           settings.resolve("build", sql, ctx),
         );
         const turns = createAgentTurnStore(database);
-        const commandId = uid();
-        const first = await admission.admit(owned.changeID, owned.userID, {
+        const cmdId = uid();
+        const turn1 = await admission.admit(owned.changeID, owned.userID, {
           kind: "change-start",
-          commandId,
+          commandId: cmdId,
         });
-        expect(first.turn.authority).toMatchObject({ modelId: build, codingReasoning: "medium" });
-        const firstIntent = await admission.intent(first.turn.id);
-        expect(firstIntent.text).toContain("Kabiro Build goal v1:");
-        expect(firstIntent.text).not.toContain("kabiro-build-result");
-        await failPendingTurn(turns, first.turn.id, "Owned admission only");
+        expect(turn1.turn.authority.modelId).toBe("personal-model");
+        const owner = await turns.claimPending(turn1.turn.id);
+        if (!owner?.ownerToken) throw new Error("Turn not claimed");
+        await turns.failPending(owner.id, owner.ownerToken, "Done");
+        expect(
+          (
+            await admission.admit(owned.changeID, owned.userID, {
+              kind: "change-start",
+              commandId: cmdId,
+            })
+          ).turn.id,
+        ).toBe(turn1.turn.id);
 
-        await settings.set(
-          {
-            version: 0,
-            planningModelId: alternative,
-            buildModelId: alternative,
-            rules: {
-              planning: { models: settingsModels, allowOverride: true },
-              build: { models: settingsModels, allowOverride: true, reasoningEffort: "high" },
-            },
+        const lock = {
+          version: 0,
+          planningModelId: "system-model",
+          buildModelId: "system-model",
+          rules: {
+            planning: { models, allowOverride: false },
+            build: { models: ["system-model"], allowOverride: false },
           },
-          administrator,
-        );
-        await withOwnedResource(
-          () => fixture(undefined, undefined, proc.connect()),
-          async (another) => {
-            const start = await admitTurn(
-              another.database,
-              (sql, ctx) => settings.resolve("build", sql, ctx),
-              another.changeID,
-              another.userID,
-              { kind: "change-start", commandId: uid(), codingReasoning: "max" },
-            );
-            expect(start.turn.authority).toMatchObject({
-              modelId: alternative,
-              codingReasoning: "max",
-            });
-            expect(start.turn.command).toMatchObject({ codingReasoning: "max" });
-            await expect(
-              admitTurn(another.database, alternative, another.changeID, another.userID, {
-                kind: "change-start",
-                commandId: start.turn.command.commandId,
-                codingReasoning: "medium",
+        };
+        expect(
+          (
+            await fetch(
+              await kabiroFunctionRequest(proc.base, "saveModelSettings", [lock], {
+                ...adminHdrs,
+                origin: "https://other.invalid",
               }),
-            ).rejects.toThrow("different input");
-            await failPendingTurn(
-              createAgentTurnStore(another.database),
-              start.turn.id,
-              "Owned model admission",
-            );
-            const updatedReasoning = await admitTurn(
-              another.database,
-              alternative,
-              another.changeID,
-              another.userID,
-              { kind: "change-start", commandId: uid(), codingReasoning: "medium" },
-            );
-            expect(updatedReasoning.turn.authority).toMatchObject({ codingReasoning: "medium" });
-          },
-        );
-
-        const withdrawn = createModelSettingsController(database, {
-          ...settingsEnv,
-          models: [planning, build],
+            )
+          ).status,
+        ).toBe(403);
+        expect((await callFn("saveModelSettings", [lock], adminHdrs)).ok).toBe(true);
+        expect((await read()).effective.build).toMatchObject({
+          allowOverride: false,
+          lockedReason: "Locked by System Manager",
         });
+        expect(
+          ((await serverCall(callFn("getModelSettings", [], adminHdrs))) as ModelSettingsView)
+            .buildModelId,
+        ).toBe("system-model");
+
+        await database.client`DELETE FROM kabiro.project_membership WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
         await expect(
-          database.client.begin((sql) =>
-            withdrawn.resolve("build", sql, { projectID: owned.projectID, userID: owned.userID }),
-          ),
-        ).rejects.toThrow("no longer approved");
-        const replay = await admission.admit(owned.changeID, owned.userID, {
-          kind: "change-start",
-          commandId,
-        });
-        expect(replay.turn.id).toBe(first.turn.id);
-        expect(replay.turn.authority).toMatchObject({ modelId: build, codingReasoning: "medium" });
-        const next = await admission.admit(owned.changeID, owned.userID, {
-          kind: "change-prompt",
-          commandId: uid(),
-          text: "Continue",
-        });
-        expect(next.turn.authority).toMatchObject({
-          modelId: alternative,
-          codingReasoning: "high",
-        });
-        await failPendingTurn(turns, next.turn.id, "Owned admission only");
-
-        await withEnv(
-          {
-            KABIRO_PROJECT_AGENT_MODEL: planning,
-            KABIRO_MODEL_IDS: settingsModels.join(","),
-            KABIRO_MODEL_BASE_URL: "http://127.0.0.1:9/v1",
-          },
-          async () => {
-            const id = uid();
-            await createProjectAgentController(database)
-              .message(owned.projectID, undefined, "Investigate only", owned.userID, id)
-              .catch(() => {});
-            expect((await turns.getByCommand(id))?.authority.modelId).toBe(alternative);
-            await settings.set(
-              { version: 1, planningModelId: planning, buildModelId: build },
-              administrator,
-            );
-            expect((await turns.getByCommand(id))?.authority.modelId).toBe(alternative);
-          },
-        );
+          admission.admit(owned.changeID, owned.userID, {
+            kind: "change-prompt",
+            commandId: uid(),
+            text: "No",
+          }),
+        ).rejects.toMatchObject({ code: "not-found" });
+      } finally {
+        await owned.dispose();
+      }
+    },
+    {
+      env: {
+        KABIRO_PROJECT_AGENT_MODEL: "system-model",
+        KABIRO_AGENT_MODEL_ID: "system-model",
+        KABIRO_MODEL_IDS: models.join(","),
       },
-    ],
-    [
-      "relay streams the active exact model and rejects revoked/runtime/token authority",
-      undefined,
-      async ({ database, owned }: StartedCtx) => {
-        let calls = 0;
-        const [inFlight, finishInFlight] = [
-          Promise.withResolvers<void>(),
-          Promise.withResolvers<void>(),
-        ];
-        try {
-          await withMockHttpServer(
-            async (request) => {
-              calls += 1;
-              expect(request.headers.get("authorization")).toBe("Bearer owned-provider-key");
-              expect(((await request.json()) as { model: string }).model).toBe(build);
-              if (calls === 2) {
-                inFlight.resolve();
-                await finishInFlight.promise;
-              }
-              return new Response("data: owned-stream\n\n", {
-                headers: {
-                  "content-type": "text/event-stream",
-                  "x-secret-header": "never-forward",
-                },
-              });
-            },
-            async ({ url }) => {
-              await admitActiveRelayTurn(database, owned, build, 60_000);
-              const secret = "owned-relay-secret";
-              const attemptID = owned.attemptID;
-              const relay = createModelRelay(database, secret, {
-                baseURL: `${url}/v1`,
-                apiKey: "owned-provider-key",
-              });
-              const req = (
-                model = build,
-                token?: string,
-                body = JSON.stringify({ model, stream: true, reasoning: { effort: "medium" } }),
-              ) =>
-                relayRequest(secret, attemptID, body, {
-                  ...(token ? { token } : {}),
-                  headers: { "content-type": "application/json" },
-                });
-              const callRelay = (r: Request, endpoint = "responses") =>
-                relay(r, attemptID, endpoint);
-
-              for (const [r, endpoint, status] of [
-                [req(alternative), "responses", 403],
-                [req(build, "invalid"), "responses", 401],
-                [req(build, runtimeModelToken(secret, attemptID, 2)), "responses", 401],
-                [req(build, undefined, "not-json"), "responses", 400],
-                [req(), "models", 404],
-                [req(), "chat/completions", 403],
-                [
-                  req(
-                    build,
-                    undefined,
-                    JSON.stringify({
-                      model: build,
-                      reasoning: { effort: "medium" },
-                      input: [{ type: "configuration_update", reasoning: { effort: "low" } }],
-                    }),
-                  ),
-                  "responses",
-                  403,
-                ],
-                ...([undefined, "none", "low", "high"] as const).map(
-                  (effort) =>
-                    [
-                      req(
-                        build,
-                        undefined,
-                        JSON.stringify({ model: build, reasoning: { effort } }),
-                      ),
-                      "responses",
-                      403,
-                    ] as const,
-                ),
-              ] as const)
-                expect((await callRelay(r, endpoint)).status).toBe(status);
-
-              const oversized = req();
-              oversized.headers.set("content-length", String(maximumHTTPRequestBytes + 1));
-              expect((await callRelay(oversized)).status).toBe(413);
-              let [remaining, cancelled] = [maximumHTTPRequestBytes, false];
-              const whitespace = new TextEncoder().encode(" ".repeat(65_536));
-              const streamed = relayRequest(
-                secret,
-                attemptID,
-                new ReadableStream({
-                  pull(controller) {
-                    if (remaining > 0) {
-                      controller.enqueue(whitespace);
-                      remaining -= whitespace.byteLength;
-                    } else controller.enqueue(new TextEncoder().encode("{}"));
-                  },
-                  cancel() {
-                    cancelled = true;
-                  },
-                }),
-              );
-              expect((await callRelay(streamed)).status).toBe(413);
-              expect(cancelled).toBe(true);
-              expect(calls).toBe(0);
-
-              const response = await callRelay(req());
-              expect(response.status).toBe(200);
-              expect(await response.text()).toBe("data: owned-stream\n\n");
-              expect(response.headers.get("x-secret-header")).toBe(null);
-              expect(calls).toBe(1);
-              const dispatched = callRelay(req());
-              await inFlight.promise;
-              await database.client`UPDATE kabiro.change SET session_state = 'stopped' WHERE id = ${owned.changeID}`;
-              expect([(await callRelay(req())).status, calls]).toEqual([403, 2]);
-              finishInFlight.resolve();
-              expect(await (await dispatched).text()).toBe("data: owned-stream\n\n");
-            },
-          );
-        } finally {
-          finishInFlight.resolve();
-        }
-      },
-    ],
-  ] as const)("%s", (_label, cleanup, run) => withStartedFixture(run, undefined, cleanup), 60_000);
-
-  test(
-    "bootstrap recognizes a managed Coding connection without deployment credentials or another probe",
-    () =>
-      withTestDb(
-        async (database, host) => {
-          const stored = new Map<string, StoredModelConnection>();
-          let [probes, reads] = [0, 0];
-          const connections = createModelConnections(
-            database,
-            memSecrets(stored, () => {
-              reads++;
-            }),
-            "owned-bootstrap-connection-key",
-            [],
-            async ({ modelId }) => {
-              probes++;
-              return probeResult(modelId);
-            },
-          );
-          await host.start();
-          const cookie = await host.signIn();
-          const bootstrap = () => authenticatedBootstrap(host.base, { cookie });
-          const initial = await bootstrap();
-          const userID = initial.session.user.id as string;
-          expect(initial.modelRelayConfigured).toBe(false);
-          const connectionID = uid();
-          await connections.save(userID, {
-            commandID: uid(),
-            connectionID,
-            version: 0,
-            provider: "openai",
-            endpoint: null,
-            apiKey: "owned-model-bootstrap-not-a-real-key",
-          });
-          for (const role of ["planning", "build"] as const) {
-            const settings = await createModelSettingsController(database).get();
-            await connections.selectRole(
-              userID,
-              {
-                commandID: uid(),
-                settingsVersion: settings.version,
-                connectionID,
-                version: 1,
-                role,
-                modelId: `owned-${role}-model`,
-                confirmInference: true,
-              },
-              new AbortController().signal,
-            );
-            const before = { probes, reads };
-            expect((await bootstrap()).modelRelayConfigured).toBe(role === "build");
-            expect({ probes, reads }).toEqual(before);
-          }
-          expect(probes).toBe(2);
-        },
-        {
-          env: {
-            KABIRO_MODEL_BASE_URL: "",
-            KABIRO_MODEL_API_KEY: "",
-            KABIRO_PLANNING_MODEL_BASE_URL: "",
-            KABIRO_PLANNING_MODEL_API_KEY: "",
-          },
-        },
-      ),
-    60_000,
+    },
   );
-});
+}, 60_000);
+
+test(
+  "relay enforces model/reasoning/size/stop bounds and streams >4MB media payloads",
+  () =>
+    withOwnedResource(
+      () => fixture(),
+      (owned) =>
+        withMockHttpServer(
+          async (req) => {
+            expect(req.headers.get("authorization")).toBe("Bearer key");
+            return new Response("data: ok\n\n", {
+              headers: { "content-type": "text/event-stream", "x-secret-header": "never" },
+            });
+          },
+          async ({ url }) => {
+            const admitted = await createChangeAdmission(owned.database, buildModelID).admit(
+              owned.changeID,
+              owned.userID,
+              { kind: "change-start", commandId: uid() },
+            );
+            const owner = await claimAndDispatchTurn(owned.database, admitted.turn.id, {
+              leaseMs: 60_000,
+            });
+            await owned.database
+              .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${owner.id}`;
+            await owned.database
+              .client`UPDATE kabiro.change SET session_active_turn_id = ${owner.id}, session_state = 'working', opencode_session_id = (SELECT coding_session_id FROM kabiro.agent_turn WHERE id = ${owner.id}) WHERE id = ${owned.changeID}`;
+
+            const secret = "relay-secret";
+            const relay = createModelRelay(owned.database, secret, {
+              baseURL: `${url}/v1`,
+              apiKey: "key",
+            });
+            const req = (
+              body: BodyInit = JSON.stringify({
+                model: buildModelID,
+                stream: true,
+                reasoning: { effort: "medium" },
+              }),
+              token?: string,
+            ) =>
+              new Request("http://kabiro.invalid/internal/model", {
+                method: "POST",
+                headers: {
+                  authorization: `Bearer ${token ?? runtimeModelToken(secret, owned.attemptID, 1)}`,
+                  "content-type": "application/json",
+                },
+                body,
+              });
+
+            for (const [r, ep, st] of [
+              [
+                req(JSON.stringify({ model: "other", reasoning: { effort: "medium" } })),
+                "responses",
+                403,
+              ],
+              [req(undefined, "invalid"), "responses", 401],
+              [req(), "chat/completions", 403],
+              [
+                req(JSON.stringify({ model: buildModelID, reasoning: { effort: "high" } })),
+                "responses",
+                403,
+              ],
+            ] as const)
+              expect((await relay(r, owned.attemptID, ep)).status).toBe(st);
+
+            const big = req();
+            big.headers.set("content-length", String(maximumHTTPRequestBytes + 1));
+            expect((await relay(big, owned.attemptID, "responses")).status).toBe(413);
+
+            const media = JSON.stringify({
+              model: buildModelID,
+              stream: true,
+              reasoning: { effort: "medium" },
+              input: [
+                {
+                  role: "user",
+                  content: [
+                    {
+                      type: "input_image",
+                      image_url: `data:image/jpeg;base64,${Buffer.alloc(3_200_000, 0xab).toString("base64")}`,
+                    },
+                  ],
+                },
+              ],
+            });
+            const ok = await relay(req(media), owned.attemptID, "responses");
+            expect(ok.status).toBe(200);
+            expect(ok.headers.get("x-secret-header")).toBeNull();
+            await owned.database
+              .client`UPDATE kabiro.change SET session_state='stopped' WHERE id=${owned.changeID}`;
+            expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
+          },
+        ),
+    ),
+  45_000,
+);

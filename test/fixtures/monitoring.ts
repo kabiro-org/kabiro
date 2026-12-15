@@ -2,84 +2,13 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { DatabaseTransaction } from "#db/client";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import {
-  decodeMCPTools,
-  mcpDigest,
-} from "../../apps/kabiro/src/integrations/mcp/controller-library";
+import { normalizeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
-import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
 import type { MonitoringRateLimiter } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import { seedProjectGraph, withMockHttpServer } from "./integration-helpers";
 import { eventually, kabiroProcess } from "./kabiro-process";
-
-// Exact synthetic authorization state for the existing native Build/reviewer
-// fixture. Transport/authentication itself uses monitoringFixture below.
-export async function seedMonitoringDelegation(
-  sql: DatabaseTransaction,
-  context: {
-    userID: string;
-    projectID: string;
-    ticketID: string;
-  },
-) {
-  const connectionID = crypto.randomUUID(),
-    revisionID = crypto.randomUUID();
-  const hookID = crypto.randomUUID(),
-    policyID = crypto.randomUUID(),
-    incidentID = crypto.randomUUID();
-  const epoch = crypto.randomUUID();
-  const content = {
-    name: "Owned delegated source",
-    description: "Synthetic source for delivery gates",
-    provider: "custom",
-    endpoint: "https://source.example/mcp",
-    authentication: "none",
-    roles: ["planning", "build"],
-  };
-  const tool = {
-    name: "read_issue",
-    description: "Read an owned issue",
-    inputSchema: { type: "object", properties: {} },
-    readOnlyHint: true,
-    digest: "b".repeat(64),
-  };
-  const assignment = {
-    connectionId: connectionID,
-    credentialEpoch: epoch,
-    revisionId: revisionID,
-    policyVersion: 1,
-    tools: [tool],
-    required: true,
-  };
-  await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${context.projectID} AND user_id=${context.userID}`;
-  await sql`INSERT INTO kabiro.library_item(
-      id,kind,scope,project_id,latest_revision,current_revision_id,current_content,
-      current_content_digest,current_created_by,current_created_at,
-      connection_revision_id,connection_state,connection_version,
-      credential_epoch,tools,allowed_tools,authorized_by)
-    VALUES(${connectionID},'mcp','project',${context.projectID},1,${revisionID},
-      ${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${context.userID},now(),
-      ${revisionID},'ready',1,${epoch},${JSON.stringify([tool])}::jsonb,
-      ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${context.userID})`;
-  const policySnapshot = {
-    delegatedBy: context.userID,
-    instructions: null,
-    captureOtelPayloads: false,
-    sourceIds: [connectionID],
-    sourceAssignments: [assignment],
-  };
-  await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,source_assignments)
-    VALUES(${hookID},${context.projectID},'Owned delegated Autofix',1,true,${monitoringDigest("owned-key")},${policyID},${context.userID},
-      ${JSON.stringify([assignment])}::jsonb)`;
-  await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,ticket_id,meta)
-    VALUES(${incidentID},${hookID},${context.projectID},${policyID},1,${monitoringDigest("owned-defect")},
-      'Owned delegated defect','prepared',${context.ticketID},
-      ${JSON.stringify({ policySnapshot, payloadDigest: monitoringDigest("owned-payload"), context: "Owned diagnostic context" })}::jsonb)`;
-  return { incidentID, policyID, hookID, connectionID };
-}
 
 export async function monitoringFixture(
   options: { readIssue?: (id: string) => string; rateLimiter?: MonitoringRateLimiter } = {},
@@ -167,7 +96,7 @@ export async function monitoringFixture(
       expectedVersion: 0,
     });
     const full = await database.client.begin((sql) => mcp.library.connectionIn(sql, id));
-    const tool = (await decodeMCPTools(full.tools))[0];
+    const tool = normalizeMCPTools(full.tools)[0];
     if (!tool) throw new Error("Owned source tool missing");
     await mcp.library.review(id, userId, full.version, [{ name: tool.name, digest: tool.digest }]);
     return { id, revisionId };

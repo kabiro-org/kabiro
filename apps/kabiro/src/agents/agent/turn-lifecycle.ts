@@ -1,13 +1,10 @@
-import { startLeaseRenewal } from "../turn-authority/api";
-import type {
-  AgentActivity,
-  AgentAdmission,
-  AgentBrowser,
-  RenewExecution,
-  readCurrentChange,
-} from "./controller-types";
-import { type createOpenCodeClient, syncOpenCodeInputGuidance } from "./opencode-adapter";
-import { connectOpenCodeBrowser, connectOpenCodeSources } from "./opencode-helpers";
+import type { AgentAdmission, AgentBrowser, readCurrentChange } from "./controller-types";
+import {
+  connectOpenCodeBrowser,
+  connectOpenCodeSources,
+  type createOpenCodeClient,
+  syncOpenCodeInputGuidance,
+} from "./opencode-adapter";
 
 export type AgentIntent = Awaited<ReturnType<AgentAdmission["intent"]>>;
 export type CurrentChange = Awaited<ReturnType<typeof readCurrentChange>>;
@@ -71,20 +68,6 @@ export function classifyAgentTurn(
     };
   }
   return { state: "pending" as const };
-}
-
-export function startExecutionRenewal(
-  activity: Pick<AgentActivity, "isClosed">,
-  renewExecution: RenewExecution,
-  turnID: string,
-  ownerToken: string,
-  intervalMS = 10_000,
-): () => Promise<void> {
-  return startLeaseRenewal({
-    renew: () => renewExecution(turnID, ownerToken),
-    intervalMS,
-    shouldSkip: () => activity.isClosed(),
-  });
 }
 
 export function assertOpenCodeSessionMatches(

@@ -1,20 +1,6 @@
-import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
-  agentTurn,
-  candidateReview,
-  change,
-  conversationEntry,
-  reviewFeedback,
-  ticket,
-  ticketConversation,
-  ticketRevision,
-  verification,
-} from "#db/schema";
-import {
-  ACTIVE_TURN_STATES,
   type AttentionSource,
-  asRecord,
-  CLOSED_TICKET_STATES,
   collectActivitySources,
   discussionTicketId,
   type InboxDatabase,
@@ -22,16 +8,15 @@ import {
   type InboxTicket,
   type InboxTransactionDB,
   LIMIT,
-  liveTicket,
+  LIVE_TK,
   makeAction,
   matchesOnly,
-  openTicket,
+  OPEN_TK,
   type ParsedInboxItemId,
   type ProjectScope,
   parseInboxItemId,
   parseSpace,
   scopeIDs,
-  str,
   uuidList,
 } from "./attention-queries";
 
@@ -48,427 +33,205 @@ export {
   uuidList,
 };
 
-// --- Action collectors (typed Drizzle) ---
-
-async function collectQuestionAndRequirementActions(
+async function collectQuestionAndRequirement(
   ctx: InboxQueryContext,
   devSet: ReadonlySet<string>,
   only?: ParsedInboxItemId,
 ): Promise<AttentionSource[]> {
-  let filterConvId: string | undefined;
-  if (only) {
-    const [entry] = await ctx.db
-      .select({ conversationId: conversationEntry.conversationId })
-      .from(conversationEntry)
-      .where(eq(conversationEntry.id, only.entityId))
-      .limit(1);
-    if (!entry) return [];
-    filterConvId = entry.conversationId;
-  }
-  const rows = await ctx.db
-    .select({
-      id: conversationEntry.id,
-      conversationId: conversationEntry.conversationId,
-      ordinal: conversationEntry.ordinal,
-      kind: conversationEntry.kind,
-      body: conversationEntry.body,
-      payload: conversationEntry.payload,
-      createdAt: conversationEntry.createdAt,
-      projectId: ticketConversation.projectId,
-      ticketId: ticketConversation.ticketId,
-      convCreatedBy: ticketConversation.createdBy,
-      space: ticketConversation.space,
-      ticketState: ticket.state,
-      ticketTrashedAt: ticket.trashedAt,
-      ticketConverted: ticket.convertedToEpicId,
-    })
-    .from(conversationEntry)
-    .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
-    .leftJoin(ticket, eq(ticket.id, ticketConversation.ticketId))
-    .where(
-      and(
-        inArray(ticketConversation.projectId, ctx.projectIDs),
-        filterConvId ? eq(conversationEntry.conversationId, filterConvId) : undefined,
-        or(isNotNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, ctx.userID)),
-        inArray(conversationEntry.kind, ["question", "requirement", "user-message"]),
-      ),
-    )
-    .orderBy(desc(conversationEntry.ordinal));
-
-  const latestByGroup = new Map<string, (typeof rows)[number]>();
-  for (const row of rows) {
-    if (
-      row.ticketId !== null &&
-      (row.ticketTrashedAt !== null ||
-        row.ticketConverted !== null ||
-        CLOSED_TICKET_STATES.includes(row.ticketState as "done" | "cancelled"))
-    )
-      continue;
-    const contextId = str(asRecord(row.payload)["contextId"]) ?? "";
-    const key = `${row.conversationId}:${contextId}`;
-    if (!latestByGroup.has(key)) latestByGroup.set(key, row);
-  }
-
-  const candidates = [...latestByGroup.values()].filter((r) => {
-    if (r.kind !== "question" && r.kind !== "requirement") return false;
-    if (only && (r.id !== only.entityId || r.kind !== only.prefix)) return false;
-    if (r.ticketId === null && r.kind !== "question") return false;
-    if (asRecord(r.payload)["visibility"] === "developer" && !devSet.has(r.projectId)) return false;
-    return true;
-  });
-  if (!candidates.length) return [];
-
-  const candidateIds = candidates.map((c) => c.id);
-  const [answered, proposed] = await Promise.all([
-    ctx.db
-      .select({ ref: conversationEntry.inReplyToEntryId })
-      .from(conversationEntry)
-      .where(
-        and(
-          inArray(conversationEntry.inReplyToEntryId, candidateIds),
-          eq(conversationEntry.kind, "answer"),
-        ),
-      ),
-    ctx.db
-      .select({ ref: ticketRevision.proposalEntryId })
-      .from(ticketRevision)
-      .where(
-        and(
-          inArray(ticketRevision.proposalEntryId, candidateIds),
-          eq(ticketRevision.kind, "document"),
-        ),
-      ),
-  ]);
-  const resolved = new Set([
-    ...answered.map((a) => a.ref).filter(Boolean),
-    ...proposed.map((p) => p.ref).filter(Boolean),
-  ]);
-
-  return candidates
-    .filter((c) => !resolved.has(c.id))
-    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-    .slice(0, LIMIT)
+  const rows = await ctx.db.execute<{
+    id: string;
+    kind: "question" | "requirement";
+    body: string;
+    createdAt: Date | string;
+    projectId: string;
+    ticketId: string | null;
+    convCreatedBy: string;
+    space: string | null;
+    contextId: string | null;
+    visibility: string | null;
+  }>(sql`
+    SELECT * FROM (
+      SELECT DISTINCT ON (ce.conversation_id, COALESCE(ce.payload->>'contextId',''))
+        ce.id, ce.kind, ce.body, ce.created_at AS "createdAt",
+        tc.project_id AS "projectId", tc.ticket_id AS "ticketId",
+        tc.created_by AS "convCreatedBy", tc.space,
+        ce.payload->>'contextId' AS "contextId", ce.payload->>'visibility' AS visibility
+      FROM kabiro.conversation_entry ce
+      JOIN kabiro.ticket_conversation tc ON tc.id=ce.conversation_id
+      LEFT JOIN kabiro.ticket tk ON tk.id=tc.ticket_id
+      WHERE tc.project_id=ANY(${uuidList(ctx.projectIDs)})
+        AND ${only ? sql`ce.conversation_id=(SELECT conversation_id FROM kabiro.conversation_entry WHERE id=${only.entityId}::uuid)` : sql`true`}
+        AND (tc.ticket_id IS NOT NULL OR tc.created_by=${ctx.userID}::uuid)
+        AND ce.kind IN ('question','requirement','user-message')
+        AND (tc.ticket_id IS NULL OR (${OPEN_TK}))
+      ORDER BY ce.conversation_id, COALESCE(ce.payload->>'contextId',''), ce.ordinal DESC
+    ) latest
+    WHERE latest.kind IN ('question','requirement')
+      AND (latest."ticketId" IS NOT NULL OR latest.kind='question')
+      AND ${only ? sql`latest.id=${only.entityId}::uuid AND latest.kind=${only.prefix}` : sql`true`}
+      AND NOT EXISTS(SELECT 1 FROM kabiro.conversation_entry a WHERE a.in_reply_to_entry_id=latest.id AND a.kind='answer')
+      AND NOT EXISTS(SELECT 1 FROM kabiro.ticket_revision tr WHERE tr.proposal_entry_id=latest.id AND tr.kind='document')
+    ORDER BY latest."createdAt" DESC LIMIT ${LIMIT}`);
+  return rows
+    .filter((r) => r.visibility !== "developer" || devSet.has(r.projectId))
     .map((c) =>
-      makeAction(c.kind as "question" | "requirement", {
+      makeAction(c.kind, {
         id: c.id,
         projectId: c.projectId,
         ticketId: c.ticketId,
         preview: c.body,
         createdAt: c.createdAt,
         targetId: c.id,
-        contextId: str(asRecord(c.payload)["contextId"]),
+        contextId: c.contextId,
         conversationSpace: parseSpace(c.space),
-        capability: asRecord(c.payload)["visibility"] === "developer" ? "develop" : "contribute",
+        capability: c.visibility === "developer" ? "develop" : "contribute",
         addressedTo: c.ticketId === null ? c.convCreatedBy : null,
       }),
     );
 }
 
-async function latestRequirementByTicket(db: InboxTransactionDB, ticketIds: string[]) {
-  if (!ticketIds.length) return new Map<string, string>();
-  const rows = await db
-    .select({ ticketId: ticketRevision.ticketId, id: ticketRevision.id })
-    .from(ticketRevision)
-    .where(and(inArray(ticketRevision.ticketId, ticketIds), eq(ticketRevision.kind, "requirement")))
-    .orderBy(desc(ticketRevision.ordinal));
-  const map = new Map<string, string>();
-  for (const r of rows) if (!map.has(r.ticketId)) map.set(r.ticketId, r.id);
-  return map;
-}
-
-async function activeTurnsByScope(
-  db: InboxTransactionDB,
-  column: typeof agentTurn.ticketId | typeof agentTurn.changeId,
-  ids: string[],
-) {
-  if (!ids.length) return new Set<string>();
-  const rows = await db
-    .select({ id: column })
-    .from(agentTurn)
-    .where(and(inArray(column, ids), inArray(agentTurn.state, [...ACTIVE_TURN_STATES])));
-  return new Set(rows.map((r) => r.id).filter((v): v is string => v !== null));
-}
-
-async function collectDesignActions(
+async function collectDesign(
   db: InboxTransactionDB,
   devIDs: string[],
   only?: ParsedInboxItemId,
 ): Promise<AttentionSource[]> {
-  let filterTicketId: string | undefined;
-  if (only) {
-    const [rev] = await db
-      .select({ ticketId: ticketRevision.ticketId })
-      .from(ticketRevision)
-      .where(eq(ticketRevision.id, only.entityId))
-      .limit(1);
-    if (!rev) return [];
-    filterTicketId = rev.ticketId;
-  }
-  const rows = await db
-    .select({
-      id: ticketRevision.id,
-      projectId: ticket.projectId,
-      ticketId: ticketRevision.ticketId,
-      createdAt: ticketRevision.createdAt,
-      reqId: ticketRevision.requirementRevisionId,
-      approvedDesignId: ticket.approvedTechnicalDesignRevisionId,
-    })
-    .from(ticketRevision)
-    .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
-    .where(
-      and(
-        eq(ticketRevision.kind, "technical_design"),
-        inArray(ticket.projectId, devIDs),
-        filterTicketId ? eq(ticketRevision.ticketId, filterTicketId) : undefined,
-        eq(ticket.state, "ready"),
-        liveTicket(),
-      ),
-    )
-    .orderBy(desc(ticketRevision.ordinal));
-
-  const latestByTicket = new Map<string, (typeof rows)[number]>();
-  for (const r of rows) if (!latestByTicket.has(r.ticketId)) latestByTicket.set(r.ticketId, r);
-  const candidates = [...latestByTicket.values()].filter(
-    (r) => r.approvedDesignId !== r.id && (!only || r.id === only.entityId),
-  );
-  if (!candidates.length) return [];
-  const tIds = candidates.map((c) => c.ticketId);
-  const [latestReqs, existingChanges, busyTickets] = await Promise.all([
-    latestRequirementByTicket(db, tIds),
-    db.select({ ticketId: change.ticketId }).from(change).where(inArray(change.ticketId, tIds)),
-    activeTurnsByScope(db, agentTurn.ticketId, tIds),
-  ]);
-  const hasChange = new Set(existingChanges.map((c) => c.ticketId));
-  return candidates
-    .filter(
-      (c) =>
-        c.reqId === latestReqs.get(c.ticketId) &&
-        !hasChange.has(c.ticketId) &&
-        !busyTickets.has(c.ticketId),
-    )
-    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-    .slice(0, LIMIT)
-    .map((c) =>
-      makeAction("design", {
-        id: c.id,
-        projectId: c.projectId,
-        ticketId: c.ticketId,
-        createdAt: c.createdAt,
-      }),
-    );
+  const rows = await db.execute<{
+    id: string;
+    projectId: string;
+    ticketId: string;
+    createdAt: Date | string;
+  }>(sql`
+    SELECT * FROM (
+      SELECT DISTINCT ON (tr.ticket_id)
+        tr.id, tk.project_id AS "projectId", tr.ticket_id AS "ticketId",
+        tr.created_at AS "createdAt", tr.requirement_revision_id AS "reqId",
+        tk.approved_technical_design_revision_id AS "approvedDesignId"
+      FROM kabiro.ticket_revision tr JOIN kabiro.ticket tk ON tk.id=tr.ticket_id
+      WHERE tr.kind='technical_design' AND tk.project_id=ANY(${uuidList(devIDs)})
+        AND ${only ? sql`tr.ticket_id=(SELECT ticket_id FROM kabiro.ticket_revision WHERE id=${only.entityId}::uuid)` : sql`true`}
+        AND tk.state='ready' AND ${LIVE_TK}
+      ORDER BY tr.ticket_id, tr.ordinal DESC
+    ) latest
+    WHERE latest."approvedDesignId" IS DISTINCT FROM latest.id
+      AND ${only ? sql`latest.id=${only.entityId}::uuid` : sql`true`}
+      AND latest."reqId"=(SELECT r.id FROM kabiro.ticket_revision r WHERE r.ticket_id=latest."ticketId" AND r.kind='requirement' ORDER BY r.ordinal DESC LIMIT 1)
+      AND NOT EXISTS(SELECT 1 FROM kabiro.change ch WHERE ch.ticket_id=latest."ticketId")
+      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn at WHERE at.ticket_id=latest."ticketId" AND at.state IN ('pending','dispatching','running'))
+    ORDER BY latest."createdAt" DESC LIMIT ${LIMIT}`);
+  return rows.map((c) => makeAction("design", c));
 }
 
-async function collectTurnActions(
+async function collectTurns(
   ctx: InboxQueryContext,
   only?: ParsedInboxItemId,
 ): Promise<AttentionSource[]> {
-  const rows = await ctx.db
-    .select({
-      id: agentTurn.id,
-      projectId: agentTurn.projectId,
-      ticketId: agentTurn.ticketId,
-      changeId: agentTurn.changeId,
-      conversationId: agentTurn.conversationId,
-      createdBy: agentTurn.createdBy,
-      outcomeSummary: agentTurn.outcomeSummary,
-      input: agentTurn.input,
-      authority: agentTurn.authority,
-      createdAt: agentTurn.createdAt,
-      updatedAt: agentTurn.updatedAt,
-      ticketState: ticket.state,
-      ticketTrashedAt: ticket.trashedAt,
-      ticketConverted: ticket.convertedToEpicId,
-    })
-    .from(agentTurn)
-    .leftJoin(ticket, eq(ticket.id, agentTurn.ticketId))
-    .where(
-      and(
-        inArray(agentTurn.projectId, ctx.projectIDs),
-        eq(agentTurn.state, "failed"),
-        only ? eq(agentTurn.id, only.entityId) : undefined,
-        or(isNotNull(agentTurn.ticketId), eq(agentTurn.createdBy, ctx.userID)),
-      ),
-    )
-    .orderBy(desc(agentTurn.updatedAt))
-    .limit(LIMIT * 2);
-
-  const openRows = rows.filter(
-    (r) =>
-      r.ticketId === null ||
-      (r.ticketTrashedAt === null &&
-        r.ticketConverted === null &&
-        !CLOSED_TICKET_STATES.includes(r.ticketState as "done" | "cancelled")),
+  const rows = await ctx.db.execute<{
+    id: string;
+    projectId: string;
+    ticketId: string | null;
+    createdBy: string;
+    outcomeSummary: string | null;
+    createdAt: Date | string;
+    contextId: string | null;
+    space: string | null;
+    isDev: boolean;
+  }>(sql`
+    SELECT at.id, at.project_id AS "projectId", at.ticket_id AS "ticketId",
+      at.created_by AS "createdBy", at.outcome_summary AS "outcomeSummary",
+      at.updated_at AS "createdAt", at.input->>'contextId' AS "contextId",
+      at.input->>'space' AS space,
+      (at.authority->>'mode'='build' OR at.authority->>'visibility'='developer'
+        OR at.input->>'intent' IN ('technical-planning','full-planning')) AS "isDev"
+    FROM kabiro.agent_turn at LEFT JOIN kabiro.ticket tk ON tk.id=at.ticket_id
+    WHERE at.project_id=ANY(${uuidList(ctx.projectIDs)}) AND at.state='failed'
+      AND ${only ? sql`at.id=${only.entityId}::uuid` : sql`true`}
+      AND (at.ticket_id IS NOT NULL OR at.created_by=${ctx.userID}::uuid)
+      AND (at.ticket_id IS NULL OR (${OPEN_TK}))
+      AND (at.change_id IS NULL OR (
+        NOT EXISTS(SELECT 1 FROM kabiro.change ch WHERE ch.id=at.change_id AND ch.state='failed')
+        AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=at.change_id AND (t.created_at, t.id) > (at.created_at, at.id))
+      ))
+      AND (at.change_id IS NOT NULL OR at.conversation_id IS NULL OR NOT EXISTS(
+        SELECT 1 FROM kabiro.agent_turn t
+        WHERE t.change_id IS NULL AND t.conversation_id=at.conversation_id
+          AND (t.input->>'contextId') IS NOT DISTINCT FROM (at.input->>'contextId')
+          AND (t.ticket_id IS NOT NULL OR t.created_by=${ctx.userID}::uuid)
+          AND (t.created_at, t.id) > (at.created_at, at.id)
+      ))
+    ORDER BY at.updated_at DESC LIMIT ${LIMIT}`);
+  return rows.map((r) =>
+    makeAction("turn", {
+      id: r.id,
+      projectId: r.projectId,
+      ticketId: r.ticketId,
+      preview: r.outcomeSummary,
+      createdAt: r.createdAt,
+      contextId: r.contextId,
+      conversationSpace: parseSpace(r.space),
+      capability: r.isDev ? "develop" : "contribute",
+      addressedTo: r.ticketId === null ? r.createdBy : null,
+    }),
   );
-  if (!openRows.length) return [];
-
-  const changeIds = [...new Set(openRows.map((r) => r.changeId).filter((v): v is string => !!v))];
-  const convIds = [
-    ...new Set(
-      openRows
-        .filter((r) => !r.changeId && r.conversationId)
-        .map((r) => r.conversationId as string),
-    ),
-  ];
-  const [failedChanges, changeTurns, convTurns] = await Promise.all([
-    changeIds.length
-      ? ctx.db
-          .select({ id: change.id })
-          .from(change)
-          .where(and(inArray(change.id, changeIds), eq(change.state, "failed")))
-      : Promise.resolve([]),
-    changeIds.length
-      ? ctx.db
-          .select({
-            id: agentTurn.id,
-            changeId: agentTurn.changeId,
-            createdAt: agentTurn.createdAt,
-          })
-          .from(agentTurn)
-          .where(inArray(agentTurn.changeId, changeIds))
-      : Promise.resolve([]),
-    convIds.length
-      ? ctx.db
-          .select({
-            id: agentTurn.id,
-            conversationId: agentTurn.conversationId,
-            ticketId: agentTurn.ticketId,
-            createdBy: agentTurn.createdBy,
-            input: agentTurn.input,
-            createdAt: agentTurn.createdAt,
-          })
-          .from(agentTurn)
-          .where(and(inArray(agentTurn.conversationId, convIds), isNull(agentTurn.changeId)))
-      : Promise.resolve([]),
-  ]);
-  const failedChangeSet = new Set(failedChanges.map((c) => c.id));
-  const isNewer = (a: { createdAt: Date; id: string }, b: { createdAt: Date; id: string }) =>
-    a.createdAt.getTime() > b.createdAt.getTime() ||
-    (a.createdAt.getTime() === b.createdAt.getTime() && a.id > b.id);
-
-  return openRows
-    .filter((r) => {
-      if (r.changeId) {
-        if (failedChangeSet.has(r.changeId)) return false;
-        return !changeTurns.some((t) => t.changeId === r.changeId && isNewer(t, r));
-      }
-      if (r.conversationId) {
-        const ctxId = str(asRecord(r.input)["contextId"]);
-        return !convTurns.some(
-          (t) =>
-            t.conversationId === r.conversationId &&
-            str(asRecord(t.input)["contextId"]) === ctxId &&
-            (t.ticketId !== null || t.createdBy === ctx.userID) &&
-            isNewer(t, r),
-        );
-      }
-      return true;
-    })
-    .slice(0, LIMIT)
-    .map((r) => {
-      const inp = asRecord(r.input);
-      const auth = asRecord(r.authority);
-      const isDev =
-        auth["mode"] === "build" ||
-        auth["visibility"] === "developer" ||
-        inp["intent"] === "technical-planning" ||
-        inp["intent"] === "full-planning";
-      return makeAction("turn", {
-        id: r.id,
-        projectId: r.projectId,
-        ticketId: r.ticketId,
-        preview: r.outcomeSummary,
-        createdAt: r.updatedAt,
-        contextId: str(inp["contextId"]),
-        conversationSpace: parseSpace(inp["space"]),
-        capability: isDev ? "develop" : "contribute",
-        addressedTo: r.ticketId === null ? r.createdBy : null,
-      });
-    });
 }
 
-async function collectChangeActions(
+async function collectChanges(
   db: InboxTransactionDB,
   devIDs: string[],
   only?: ParsedInboxItemId,
 ): Promise<AttentionSource[]> {
-  let filterTicketId: string | undefined;
-  if (only) {
-    const [ch] = await db
-      .select({ ticketId: change.ticketId })
-      .from(change)
-      .where(eq(change.id, only.entityId))
-      .limit(1);
-    if (!ch) return [];
-    filterTicketId = ch.ticketId;
-  }
-  const rows = await db
-    .select({
-      id: change.id,
-      projectId: change.projectId,
-      ticketId: change.ticketId,
-      version: change.version,
-      failure: change.failure,
-      createdAt: change.createdAt,
-      state: change.state,
-    })
-    .from(change)
-    .innerJoin(ticket, eq(ticket.id, change.ticketId))
-    .where(
-      and(
-        inArray(change.projectId, devIDs),
-        filterTicketId ? eq(change.ticketId, filterTicketId) : undefined,
-        openTicket(),
-      ),
-    )
-    .orderBy(desc(change.createdAt), desc(change.id));
-
-  const latestByTicket = new Map<string, (typeof rows)[number]>();
-  for (const r of rows) if (!latestByTicket.has(r.ticketId)) latestByTicket.set(r.ticketId, r);
-  return [...latestByTicket.values()]
-    .filter((r) => r.state === "failed" && (!only || r.id === only.entityId))
-    .slice(0, LIMIT)
-    .map((r) =>
-      makeAction("change", {
-        id: r.id,
-        eventId: `${r.id}:${r.version}`,
-        projectId: r.projectId,
-        ticketId: r.ticketId,
-        preview: r.failure,
-        createdAt: r.createdAt,
-      }),
-    );
+  const rows = await db.execute<{
+    id: string;
+    version: number;
+    projectId: string;
+    ticketId: string;
+    failure: string | null;
+    createdAt: Date | string;
+  }>(sql`
+    SELECT * FROM (
+      SELECT DISTINCT ON (ch.ticket_id)
+        ch.id, ch.version, ch.project_id AS "projectId", ch.ticket_id AS "ticketId",
+        ch.failure, ch.created_at AS "createdAt", ch.state
+      FROM kabiro.change ch JOIN kabiro.ticket tk ON tk.id=ch.ticket_id
+      WHERE ch.project_id=ANY(${uuidList(devIDs)}) AND ${OPEN_TK}
+        AND ${only ? sql`ch.ticket_id=(SELECT ticket_id FROM kabiro.change WHERE id=${only.entityId}::uuid)` : sql`true`}
+      ORDER BY ch.ticket_id, ch.created_at DESC, ch.id DESC
+    ) latest
+    WHERE latest.state='failed' AND ${only ? sql`latest.id=${only.entityId}::uuid` : sql`true`}
+    ORDER BY latest."createdAt" DESC, latest.id DESC LIMIT ${LIMIT}`);
+  return rows.map((r) =>
+    makeAction("change", {
+      id: r.id,
+      eventId: `${r.id}:${r.version}`,
+      projectId: r.projectId,
+      ticketId: r.ticketId,
+      preview: r.failure,
+      createdAt: r.createdAt,
+    }),
+  );
 }
 
-async function collectRecheckActions(
+async function collectRecheck(
   ctx: InboxQueryContext,
   devSet: ReadonlySet<string>,
   only?: ParsedInboxItemId,
 ): Promise<AttentionSource[]> {
-  const rows = await ctx.db
-    .select({
-      id: reviewFeedback.id,
-      version: reviewFeedback.version,
-      projectId: change.projectId,
-      ticketId: change.ticketId,
-      createdAt: reviewFeedback.createdAt,
-      authorId: reviewFeedback.authorId,
-    })
-    .from(reviewFeedback)
-    .innerJoin(change, eq(change.id, reviewFeedback.changeId))
-    .innerJoin(ticket, eq(ticket.id, change.ticketId))
-    .where(
-      and(
-        inArray(change.projectId, ctx.projectIDs),
-        only ? eq(reviewFeedback.id, only.entityId) : undefined,
-        openTicket(),
-        eq(reviewFeedback.kind, "thread"),
-        eq(reviewFeedback.state, "implemented"),
-        notInArray(change.state, ["cancelled", "delivered"]),
-      ),
-    )
-    .orderBy(desc(reviewFeedback.createdAt))
-    .limit(LIMIT);
-
+  const rows = await ctx.db.execute<{
+    id: string;
+    version: number;
+    projectId: string;
+    ticketId: string;
+    createdAt: Date | string;
+    authorId: string;
+  }>(sql`
+    SELECT rf.id, rf.version, ch.project_id AS "projectId", ch.ticket_id AS "ticketId",
+      rf.created_at AS "createdAt", rf.author_id AS "authorId"
+    FROM kabiro.review_feedback rf
+    JOIN kabiro.change ch ON ch.id=rf.change_id
+    JOIN kabiro.ticket tk ON tk.id=ch.ticket_id
+    WHERE ch.project_id=ANY(${uuidList(ctx.projectIDs)}) AND ${OPEN_TK}
+      AND ${only ? sql`rf.id=${only.entityId}::uuid` : sql`true`}
+      AND rf.kind='thread' AND rf.state='implemented' AND ch.state NOT IN ('cancelled','delivered')
+    ORDER BY rf.created_at DESC LIMIT ${LIMIT}`);
   return rows
     .filter((r) => devSet.has(r.projectId) || r.authorId === ctx.userID)
     .map((r) =>
@@ -484,7 +247,7 @@ async function collectRecheckActions(
     );
 }
 
-async function collectDeliveryAndReviewActions(
+async function collectDeliveryAndReview(
   ctx: InboxQueryContext,
   devSet: ReadonlySet<string>,
   only?: ParsedInboxItemId,
@@ -492,204 +255,118 @@ async function collectDeliveryAndReviewActions(
   const wantDelivery = matchesOnly(only, ["delivery"]) && devSet.size > 0;
   const wantReview = matchesOnly(only, ["review"]);
   if (!wantDelivery && !wantReview) return [];
-
-  let filterVerId: string | undefined;
-  if (only) {
-    const [cr] = await ctx.db
-      .select({ verificationId: candidateReview.verificationId })
-      .from(candidateReview)
-      .where(eq(candidateReview.id, only.entityId))
-      .limit(1);
-    if (!cr) return [];
-    filterVerId = cr.verificationId;
-  }
-
-  const rows = await ctx.db
-    .select({
-      id: candidateReview.id,
-      verificationId: candidateReview.verificationId,
-      ordinal: candidateReview.ordinal,
-      state: candidateReview.state,
-      result: candidateReview.result,
-      createdAt: candidateReview.createdAt,
-      completedAt: candidateReview.completedAt,
-      reviewCommitSha: candidateReview.commitSha,
-      changeId: change.id,
-      projectId: change.projectId,
-      ticketId: change.ticketId,
-      headSha: change.headSha,
-      cancelRequestedAt: change.cancelRequestedAt,
-      sessionState: change.sessionState,
-      sessionStopPending: change.sessionStopPending,
-      deliveryApproval: change.deliveryApproval,
-      changeApprovedReqId: change.approvedRequirementRevisionId,
-      ticketApprovedReqId: ticket.approvedRequirementRevisionId,
-      verState: verification.state,
-      verCommitSha: verification.commitSha,
-    })
-    .from(candidateReview)
-    .innerJoin(change, eq(change.id, candidateReview.changeId))
-    .innerJoin(ticket, eq(ticket.id, change.ticketId))
-    .leftJoin(verification, eq(verification.id, candidateReview.verificationId))
-    .where(
-      and(
-        inArray(change.projectId, ctx.projectIDs),
-        eq(change.state, "active"),
-        filterVerId ? eq(candidateReview.verificationId, filterVerId) : undefined,
-        openTicket(),
-      ),
-    )
-    .orderBy(desc(candidateReview.ordinal));
-
-  const latestByVer = new Map<string, (typeof rows)[number]>();
-  for (const r of rows)
-    if (!latestByVer.has(r.verificationId)) latestByVer.set(r.verificationId, r);
-  const latest = [...latestByVer.values()];
-  if (!latest.length) return [];
-
-  const changeIds = [...new Set(latest.map((r) => r.changeId))];
-  const ticketIds = [...new Set(latest.map((r) => r.ticketId))];
-  const [busyChanges, openThreads, latestReqs] = await Promise.all([
-    activeTurnsByScope(ctx.db, agentTurn.changeId, changeIds),
-    wantDelivery
-      ? ctx.db
-          .select({ changeId: reviewFeedback.changeId })
-          .from(reviewFeedback)
-          .where(
-            and(
-              inArray(reviewFeedback.changeId, changeIds),
-              eq(reviewFeedback.kind, "thread"),
-              ne(reviewFeedback.state, "resolved"),
-            ),
-          )
-      : Promise.resolve([]),
-    wantDelivery ? latestRequirementByTicket(ctx.db, ticketIds) : Promise.resolve(new Map()),
-  ]);
-  const threadedChanges = new Set(openThreads.map((t) => t.changeId));
+  const rows = await ctx.db.execute<{
+    id: string;
+    state: string;
+    summary: string | null;
+    createdAt: Date | string;
+    projectId: string;
+    ticketId: string;
+    deliveryReady: boolean;
+    reviewIncomplete: boolean;
+  }>(sql`
+    SELECT latest.id, latest.state, latest.summary, latest."createdAt",
+      latest."projectId", latest."ticketId",
+      (latest.state='passed' AND latest."verState"='succeeded' AND latest."verCommitSha"=latest."headSha"
+        AND latest."cancelRequestedAt" IS NULL AND latest."sessionState"='committed'
+        AND NOT latest."sessionStopPending"
+        AND latest."approvalVerId" IS DISTINCT FROM latest."verificationId"::text
+        AND latest."ticketApprovedReqId"=latest."changeApprovedReqId"
+        AND latest."ticketApprovedReqId"=(SELECT tr.id FROM kabiro.ticket_revision tr WHERE tr.ticket_id=latest."ticketId" AND tr.kind='requirement' ORDER BY tr.ordinal DESC LIMIT 1)
+        AND NOT EXISTS(SELECT 1 FROM kabiro.review_feedback rf WHERE rf.change_id=latest."changeId" AND rf.kind='thread' AND rf.state<>'resolved')
+      ) AS "deliveryReady",
+      (latest.state='incomplete' AND latest."reviewCommitSha"=latest."headSha") AS "reviewIncomplete"
+    FROM (
+      SELECT DISTINCT ON (cr.verification_id)
+        cr.id, cr.verification_id AS "verificationId", cr.state, cr.result->>'summary' AS summary,
+        COALESCE(cr.completed_at, cr.created_at) AS "createdAt", cr.commit_sha AS "reviewCommitSha",
+        ch.id AS "changeId", ch.project_id AS "projectId", ch.ticket_id AS "ticketId",
+        ch.head_sha AS "headSha", ch.cancel_requested_at AS "cancelRequestedAt",
+        ch.session_state AS "sessionState", ch.session_stop_pending AS "sessionStopPending",
+        ch.delivery_approval->>'verificationId' AS "approvalVerId",
+        ch.approved_requirement_revision_id AS "changeApprovedReqId",
+        tk.approved_requirement_revision_id AS "ticketApprovedReqId",
+        v.state AS "verState", v.commit_sha AS "verCommitSha"
+      FROM kabiro.candidate_review cr
+      JOIN kabiro.change ch ON ch.id=cr.change_id
+      JOIN kabiro.ticket tk ON tk.id=ch.ticket_id
+      LEFT JOIN kabiro.verification v ON v.id=cr.verification_id
+      WHERE ch.project_id=ANY(${uuidList(ctx.projectIDs)}) AND ch.state='active' AND ${OPEN_TK}
+        AND ${only ? sql`cr.verification_id=(SELECT verification_id FROM kabiro.candidate_review WHERE id=${only.entityId}::uuid)` : sql`true`}
+      ORDER BY cr.verification_id, cr.ordinal DESC
+    ) latest
+    WHERE NOT EXISTS(SELECT 1 FROM kabiro.agent_turn at WHERE at.change_id=latest."changeId" AND at.state IN ('pending','dispatching','running'))
+      AND (
+        (latest.state = 'passed' AND latest."verState" = 'succeeded' AND latest."verCommitSha" = latest."headSha"
+          AND latest."approvalVerId" IS DISTINCT FROM latest."verificationId"::text)
+        OR (latest.state = 'incomplete' AND latest."reviewCommitSha" = latest."headSha")
+      )
+    ORDER BY latest."createdAt" DESC LIMIT ${LIMIT}`);
   const out: AttentionSource[] = [];
-
-  const isDeliveryReady = (r: (typeof latest)[number]) =>
-    wantDelivery &&
-    r.state === "passed" &&
-    devSet.has(r.projectId) &&
-    r.verState === "succeeded" &&
-    r.verCommitSha === r.headSha &&
-    r.cancelRequestedAt === null &&
-    r.sessionState === "committed" &&
-    !r.sessionStopPending &&
-    r.deliveryApproval?.verificationId !== r.verificationId &&
-    r.ticketApprovedReqId === r.changeApprovedReqId &&
-    r.ticketApprovedReqId === latestReqs.get(r.ticketId) &&
-    !threadedChanges.has(r.changeId) &&
-    (!only || (only.prefix === "delivery" && r.id === only.entityId));
-
-  const isReviewIncomplete = (r: (typeof latest)[number]) =>
-    wantReview &&
-    r.state === "incomplete" &&
-    r.reviewCommitSha === r.headSha &&
-    (!only || (only.prefix === "review" && r.id === only.entityId));
-
-  for (const r of latest) {
-    if (busyChanges.has(r.changeId)) continue;
-    const summary = str(asRecord(r.result)["summary"]);
-    if (isDeliveryReady(r)) {
-      out.push(
-        makeAction("delivery", {
-          id: r.id,
-          projectId: r.projectId,
-          ticketId: r.ticketId,
-          preview: summary,
-          createdAt: r.completedAt ?? r.createdAt,
-        }),
-      );
-    }
-    if (isReviewIncomplete(r)) {
-      out.push(
-        makeAction("review", {
-          id: r.id,
-          projectId: r.projectId,
-          ticketId: r.ticketId,
-          preview: summary,
-          createdAt: r.completedAt ?? r.createdAt,
-          capability: "contribute",
-        }),
-      );
-    }
+  for (const r of rows) {
+    const base = {
+      id: r.id,
+      projectId: r.projectId,
+      ticketId: r.ticketId,
+      preview: r.summary,
+      createdAt: r.createdAt,
+    };
+    if (
+      wantDelivery &&
+      r.deliveryReady &&
+      devSet.has(r.projectId) &&
+      (!only || (only.prefix === "delivery" && r.id === only.entityId))
+    )
+      out.push(makeAction("delivery", base));
+    if (
+      wantReview &&
+      r.reviewIncomplete &&
+      (!only || (only.prefix === "review" && r.id === only.entityId))
+    )
+      out.push(makeAction("review", { ...base, capability: "contribute" }));
   }
   return out.slice(0, LIMIT);
 }
 
-async function collectVerificationActions(
+async function collectVerification(
   db: InboxTransactionDB,
   devIDs: string[],
   only?: ParsedInboxItemId,
 ): Promise<AttentionSource[]> {
-  let filterChangeId: string | undefined;
-  if (only) {
-    const [vf] = await db
-      .select({ changeId: verification.changeId })
-      .from(verification)
-      .where(eq(verification.id, only.entityId))
-      .limit(1);
-    if (!vf) return [];
-    filterChangeId = vf.changeId;
-  }
-  const rows = await db
-    .select({
-      id: verification.id,
-      changeId: verification.changeId,
-      projectId: change.projectId,
-      ticketId: change.ticketId,
-      state: verification.state,
-      summary: verification.summary,
-      updatedAt: verification.updatedAt,
-      commitSha: verification.commitSha,
-      headSha: change.headSha,
-      meta: verification.meta,
-    })
-    .from(verification)
-    .innerJoin(change, eq(change.id, verification.changeId))
-    .innerJoin(ticket, eq(ticket.id, change.ticketId))
-    .where(
-      and(
-        inArray(change.projectId, devIDs),
-        eq(change.state, "active"),
-        filterChangeId ? eq(verification.changeId, filterChangeId) : undefined,
-        openTicket(),
-      ),
-    )
-    .orderBy(desc(verification.createdAt), desc(verification.id));
-
-  const latestByChange = new Map<string, (typeof rows)[number]>();
-  for (const r of rows) if (!latestByChange.has(r.changeId)) latestByChange.set(r.changeId, r);
-  const candidates = [...latestByChange.values()].filter(
-    (r) =>
-      r.state === "failed" &&
-      r.commitSha === r.headSha &&
-      str(asRecord(r.meta)["repairPromptedAt"]) !== null &&
-      (!only || r.id === only.entityId),
+  const rows = await db.execute<{
+    id: string;
+    projectId: string;
+    ticketId: string;
+    summary: string | null;
+    createdAt: Date | string;
+  }>(sql`
+    SELECT * FROM (
+      SELECT DISTINCT ON (v.change_id)
+        v.id, v.change_id AS "changeId", ch.project_id AS "projectId", ch.ticket_id AS "ticketId",
+        v.state, v.summary, v.updated_at AS "createdAt", v.commit_sha AS "commitSha",
+        ch.head_sha AS "headSha", v.meta->>'repairPromptedAt' AS "repairPromptedAt"
+      FROM kabiro.verification v
+      JOIN kabiro.change ch ON ch.id=v.change_id
+      JOIN kabiro.ticket tk ON tk.id=ch.ticket_id
+      WHERE ch.project_id=ANY(${uuidList(devIDs)}) AND ch.state='active' AND ${OPEN_TK}
+        AND ${only ? sql`v.change_id=(SELECT change_id FROM kabiro.verification WHERE id=${only.entityId}::uuid)` : sql`true`}
+      ORDER BY v.change_id, v.created_at DESC, v.id DESC
+    ) latest
+    WHERE latest.state='failed' AND latest."commitSha"=latest."headSha"
+      AND latest."repairPromptedAt" IS NOT NULL
+      AND ${only ? sql`latest.id=${only.entityId}::uuid` : sql`true`}
+      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn at WHERE at.change_id=latest."changeId" AND at.state IN ('pending','dispatching','running'))
+    ORDER BY latest."createdAt" DESC LIMIT ${LIMIT}`);
+  return rows.map((c) =>
+    makeAction("verification", {
+      id: c.id,
+      projectId: c.projectId,
+      ticketId: c.ticketId,
+      preview: c.summary,
+      createdAt: c.createdAt,
+    }),
   );
-  if (!candidates.length) return [];
-  const busyChanges = await activeTurnsByScope(
-    db,
-    agentTurn.changeId,
-    candidates.map((c) => c.changeId),
-  );
-  return candidates
-    .filter((c) => !busyChanges.has(c.changeId))
-    .slice(0, LIMIT)
-    .map((c) =>
-      makeAction("verification", {
-        id: c.id,
-        projectId: c.projectId,
-        ticketId: c.ticketId,
-        preview: c.summary,
-        createdAt: c.updatedAt,
-      }),
-    );
 }
-
-// --- Public collectors ---
 
 export async function collectActionSources(
   ctx: InboxQueryContext,
@@ -697,24 +374,23 @@ export async function collectActionSources(
 ): Promise<AttentionSource[]> {
   const devIDs = scopeIDs(ctx.scopes, "develop");
   const devSet = new Set(devIDs);
-  const groups = await Promise.all([
-    matchesOnly(only, ["question", "requirement"])
-      ? collectQuestionAndRequirementActions(ctx, devSet, only)
-      : Promise.resolve([]),
-    devIDs.length > 0 && matchesOnly(only, ["design"])
-      ? collectDesignActions(ctx.db, devIDs, only)
-      : Promise.resolve([]),
-    matchesOnly(only, ["turn"]) ? collectTurnActions(ctx, only) : Promise.resolve([]),
-    devIDs.length > 0 && matchesOnly(only, ["change"])
-      ? collectChangeActions(ctx.db, devIDs, only)
-      : Promise.resolve([]),
-    matchesOnly(only, ["recheck"]) ? collectRecheckActions(ctx, devSet, only) : Promise.resolve([]),
-    collectDeliveryAndReviewActions(ctx, devSet, only),
-    devIDs.length > 0 && matchesOnly(only, ["verification"])
-      ? collectVerificationActions(ctx.db, devIDs, only)
-      : Promise.resolve([]),
-  ]);
-  return groups.flat();
+  return (
+    await Promise.all([
+      matchesOnly(only, ["question", "requirement"])
+        ? collectQuestionAndRequirement(ctx, devSet, only)
+        : [],
+      devIDs.length > 0 && matchesOnly(only, ["design"]) ? collectDesign(ctx.db, devIDs, only) : [],
+      matchesOnly(only, ["turn"]) ? collectTurns(ctx, only) : [],
+      devIDs.length > 0 && matchesOnly(only, ["change"])
+        ? collectChanges(ctx.db, devIDs, only)
+        : [],
+      matchesOnly(only, ["recheck"]) ? collectRecheck(ctx, devSet, only) : [],
+      collectDeliveryAndReview(ctx, devSet, only),
+      devIDs.length > 0 && matchesOnly(only, ["verification"])
+        ? collectVerification(ctx.db, devIDs, only)
+        : [],
+    ])
+  ).flat();
 }
 
 export async function collectSingleSource(

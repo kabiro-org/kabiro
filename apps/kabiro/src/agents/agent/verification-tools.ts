@@ -10,10 +10,10 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import {
+  boundForgeRepositoryFromURL,
   createEnvForgeClient,
   forgeRepositoryFromURL,
   readForgeEnvBinding,
-  boundForgeRepositoryFromURL,
 } from "./candidate-review-tools";
 
 export function createVerificationTools(

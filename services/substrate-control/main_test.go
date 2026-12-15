@@ -393,3 +393,98 @@ func TestConnCacheRotationDefersCloseUntilReleased(t *testing.T) {
 		t.Fatalf("expected active connection Shutdown after cache.close, got %v", conn2.GetState())
 	}
 }
+
+func TestConnCacheCoexistsMultipleKeysAndCachesTokens(t *testing.T) {
+	c1, _ := startTestControlServer(t, nil)
+	c2, _ := startTestControlServer(t, nil)
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	reads := 0
+	cache := &connCache{
+		now: func() time.Time { return now },
+		readFile: func(path string) ([]byte, error) {
+			reads++
+			return os.ReadFile(path)
+		},
+	}
+	defer cache.close()
+
+	conn1A, rel1A, err := cache.acquire(c1.Endpoint, c1.ServerName, c1.CAFile)
+	if err != nil {
+		t.Fatalf("acquire c1 first: %v", err)
+	}
+	rel1A()
+
+	conn2A, rel2A, err := cache.acquire(c2.Endpoint, c2.ServerName, c2.CAFile)
+	if err != nil {
+		t.Fatalf("acquire c2 first: %v", err)
+	}
+	rel2A()
+
+	if conn1A == conn2A {
+		t.Fatal("distinct endpoints unexpectedly shared a gRPC connection")
+	}
+	if conn1A.GetState() == connectivity.Shutdown {
+		t.Fatal("acquiring second key retired the first connection")
+	}
+
+	// Alternating back and forth must reuse both cached connections without re-reading CAs.
+	readsBeforeAlt := reads
+	conn1B, rel1B, err := cache.acquire(c1.Endpoint, c1.ServerName, c1.CAFile)
+	if err != nil {
+		t.Fatalf("acquire c1 second: %v", err)
+	}
+	rel1B()
+	conn2B, rel2B, err := cache.acquire(c2.Endpoint, c2.ServerName, c2.CAFile)
+	if err != nil {
+		t.Fatalf("acquire c2 second: %v", err)
+	}
+	rel2B()
+	if conn1B != conn1A || conn2B != conn2A {
+		t.Fatal("alternating endpoints did not reuse cached connections")
+	}
+	if reads != readsBeforeAlt {
+		t.Fatalf("expected 0 CA re-reads on cache hit, got %d", reads-readsBeforeAlt)
+	}
+
+	// Token caching: repeated reads hit cache; file update invalidates immediately; TTL forces refresh.
+	tokenReadsBefore := reads
+	tok1, err := cache.readToken(c1.TokenFile)
+	if err != nil || tok1 != "rotated-api-audience-token" {
+		t.Fatalf("first readToken: %q %v", tok1, err)
+	}
+	tok2, err := cache.readToken(c1.TokenFile)
+	if err != nil || tok2 != tok1 {
+		t.Fatalf("second readToken: %q %v", tok2, err)
+	}
+	if reads-tokenReadsBefore != 1 {
+		t.Fatalf("expected 1 disk read for repeated unchanged token, got %d", reads-tokenReadsBefore)
+	}
+
+	// Updating the token file immediately invalidates the cache.
+	if err := os.WriteFile(c1.TokenFile, []byte("updated-token-value"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tok3, err := cache.readToken(c1.TokenFile)
+	if err != nil || tok3 != "updated-token-value" {
+		t.Fatalf("updated readToken: %q %v", tok3, err)
+	}
+	if reads-tokenReadsBefore != 2 {
+		t.Fatalf("expected disk read after token update, got %d total", reads-tokenReadsBefore)
+	}
+
+	// Advancing past fileCacheTTL triggers a fresh read from disk.
+	now = now.Add(fileCacheTTL + time.Second)
+	tok4, err := cache.readToken(c1.TokenFile)
+	if err != nil || tok4 != "updated-token-value" {
+		t.Fatalf("post-TTL readToken: %q %v", tok4, err)
+	}
+	if reads-tokenReadsBefore != 3 {
+		t.Fatalf("expected disk read after TTL expiry, got %d total", reads-tokenReadsBefore)
+	}
+
+	cache.close()
+	if conn1A.GetState() != connectivity.Shutdown || conn2A.GetState() != connectivity.Shutdown {
+		t.Fatalf("cache.close did not shut down both connections: %v / %v", conn1A.GetState(), conn2A.GetState())
+	}
+}

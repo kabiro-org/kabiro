@@ -13,23 +13,12 @@ export interface KabiroRuntimeState {
 }
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-const PREPARING = new Set([
-  "loading",
-  "create-intended",
-  "starting",
-  "reconnecting",
-  "pausing",
-  "resuming",
-  "stopping",
-]);
-export const UNAVAILABLE_RUNTIME_STATES = new Set([
-  "failed",
-  "stopped",
-  "paused",
-  "pausing",
-  "resuming",
-  "pause-uncertain",
-]);
+const PREPARING = new Set(
+  "loading create-intended starting reconnecting pausing resuming stopping".split(" "),
+);
+export const UNAVAILABLE_RUNTIME_STATES = new Set(
+  "failed stopped paused pausing resuming pause-uncertain".split(" "),
+);
 const PAUSE_UNCONFIRMED = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
 
 export function kabiroWorkspaceRuntimePath(workspaceID: string, href = window.location.href) {
@@ -61,10 +50,10 @@ export const kabiroTerminalClosePath = (
   href = window.location.href,
 ) => kabiroRuntimePath(rt, `terminals/${encodeURIComponent(id)}`, href);
 export const readyRuntime = (
-  value: KabiroRuntimeState | undefined,
+  v: KabiroRuntimeState | undefined,
 ): KabiroRuntimeReference | undefined =>
-  value?.state === "ready" && value.attemptID
-    ? { workspaceID: value.workspaceID, attemptID: value.attemptID }
+  v?.state === "ready" && v.attemptID
+    ? { workspaceID: v.workspaceID, attemptID: v.attemptID }
     : undefined;
 
 function boundedFailure(failure: string, limit = 240) {
@@ -108,13 +97,13 @@ export function createReconnectTimer(options: {
       cancel();
       attempts = 0;
     },
-    schedule(callback: () => void) {
+    schedule(cb: () => void) {
       if (options.maxAttempts !== undefined && attempts >= options.maxAttempts) return null;
       cancel();
       const delay = Math.min(options.baseMs * 2 ** Math.min(attempts++, 10), options.maxMs);
       timer = setTimeout(() => {
         timer = undefined;
-        callback();
+        cb();
       }, delay);
       return delay;
     },
@@ -138,11 +127,11 @@ export class KabiroRuntimeContext {
       input: RequestInfo | URL,
       init?: RequestInit,
     ) => Promise<Response> = (...a) => fetch(...a),
-    prepareTimerOptions: {
-      baseMs: number;
-      maxMs: number;
-      maxAttempts?: number;
-    } = { baseMs: 1_000, maxMs: 5_000, maxAttempts: 40 },
+    prepareTimerOptions: { baseMs: number; maxMs: number; maxAttempts?: number } = {
+      baseMs: 1_000,
+      maxMs: 5_000,
+      maxAttempts: 40,
+    },
   ) {
     this.#prepareTimer = createReconnectTimer(prepareTimerOptions);
   }
@@ -153,7 +142,6 @@ export class KabiroRuntimeContext {
     this.#cancel = undefined;
     this.#listeners.clear();
   }
-
   get value() {
     return this.#value;
   }
@@ -193,7 +181,11 @@ export class KabiroRuntimeContext {
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/activity`,
-        { method: "POST", credentials: "same-origin", signal: this.#cancel?.signal ?? null },
+        {
+          method: "POST",
+          credentials: "same-origin",
+          signal: this.#cancel?.signal ?? null,
+        },
       );
       if (res.status === 409 && this.#value?.workspaceID === cur.workspaceID) await this.observe();
     } catch {}
@@ -241,16 +233,19 @@ export class KabiroRuntimeContext {
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/pause`,
-        { method: "POST", credentials: "same-origin", signal },
+        {
+          method: "POST",
+          credentials: "same-origin",
+          signal,
+        },
       );
-      const result: unknown = await res.json().catch(() => null);
+      const r = (await res.json().catch(() => null)) as { state?: unknown } | null;
       if (
         !res.ok ||
-        typeof result !== "object" ||
-        result === null ||
-        !("state" in result) ||
-        typeof result.state !== "string" ||
-        result.state === "uncertain"
+        !r ||
+        typeof r !== "object" ||
+        typeof r.state !== "string" ||
+        r.state === "uncertain"
       )
         throw new Error(PAUSE_UNCONFIRMED);
       if (!signal.aborted && selection === this.#selection)
@@ -272,13 +267,11 @@ export class KabiroRuntimeContext {
       window.parent === window &&
       PREPARING.has(state.state) &&
       !state.failure
-    ) {
+    )
       this.#prepareTimer.schedule(() => {
         if (!signal.aborted && selection === this.#selection) void this.observe();
       });
-    } else {
-      this.#prepareTimer.reset();
-    }
+    else this.#prepareTimer.reset();
   }
   async #fetch(workspaceID: string, selection: number, signal: AbortSignal) {
     try {
@@ -290,16 +283,21 @@ export class KabiroRuntimeContext {
   async #request(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {
     const res = await this.fetcher(
       `${kabiroWorkspaceRuntimePath(workspaceID, this.href())}${prepare ? "/ensure" : ""}`,
-      { method: prepare ? "POST" : "GET", credentials: "same-origin", cache: "no-store", signal },
+      {
+        method: prepare ? "POST" : "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+      },
     );
     const val: unknown = await res.json().catch(() => null);
+    const v = val as Record<string, unknown> | null;
     if (!res.ok)
       throw new Error(
-        typeof val === "object" && val !== null && "error" in val && typeof val.error === "string"
-          ? val.error
+        v && typeof v === "object" && typeof v["error"] === "string"
+          ? v["error"]
           : "Workspace compute is unavailable",
       );
-    const v = val as Record<string, unknown> | null;
     if (
       !v ||
       typeof v !== "object" ||

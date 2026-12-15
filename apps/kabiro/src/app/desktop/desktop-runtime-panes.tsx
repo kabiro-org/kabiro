@@ -1,26 +1,263 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, lazy, Show } from "solid-js";
+import type { AgentMessage } from "../../agents/agent/contracts";
+import { retryableMainPreview } from "../../coding/runtime/client";
 import type { RuntimeDockTarget } from "../../coding/runtime/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
+import {
+  ensureChangeSource,
+  ensurePersonalSource,
+  ensureStaging,
+  ensureWorkspaceSource,
+} from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type WorkspaceTab, workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
-import { t } from "../i18n/client";
+import { ensureI18nNamespaces, t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
-import {
-  LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
-  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
-} from "./desktop-space-actions";
 import {
   type RuntimeContextOption,
   type RuntimeContextStatusTone,
   type RuntimeContextSubOption,
   type SplitPaneSlot,
   setActiveIDEFile,
+  useDesktopWorkspace,
 } from "./desktop-space-state";
-import { useDesktopWorkspace } from "./kabiro-view-models";
+import type { KabiroWorkspaceCommandsDependencies } from "./kabiro-workspace-commands";
 import { RuntimeContextPicker } from "./runtime-context-picker";
 import { WindowHeader } from "./window-header";
+
+export const LazyRuntimeWorkspaceTabs = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("workspace"),
+    import("../../coding/runtime/runtime-workspace"),
+  ]);
+  return { default: mod.RuntimeWorkspaceTabs };
+});
+const LazyDeveloperIDEWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("workspace"),
+    import("../../coding/workspace/developer-ide-workspace"),
+  ]);
+  return { default: mod.DeveloperIDEWorkspace };
+});
+const DeveloperIDEWorkspace = LazyDeveloperIDEWorkspace;
+const RuntimeWorkspaceTabs = LazyRuntimeWorkspaceTabs;
+
+export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDependencies) {
+  const { signals, workspaces, windowState, permissions, mutate } = dependencies.core;
+  const { agentState, presentation } = dependencies;
+  const { workspaceActions, reads } = dependencies.controllers;
+  const preparingPreviews = new Set<string>();
+
+  async function openIDETarget(target: RuntimeDockTarget, options?: { activate?: boolean }) {
+    const projectID = signals.selectedProjectID();
+    if (!permissions.canDevelopProject() || !projectID) return;
+    const tabID = `ide:${target.id}`;
+    const change = target.changeId
+      ? signals.changes().find((c) => c.id === target.changeId)
+      : undefined;
+    const workspaceID =
+      workspaces.tabs().find((tab) => tab.id === tabID)?.workspaceID ?? target.workspaceId;
+    const baseTab = {
+      id: tabID,
+      view: "ide" as const,
+      label: t("desktop.ideTabLabel", { label: target.label }),
+      ...(target.attemptId ? { attemptID: target.attemptId } : {}),
+      ...(target.changeId ? { changeID: target.changeId } : {}),
+      ...(change ? { ticketID: change.ticketId } : {}),
+    };
+    const opening: WorkspaceTab = { ...baseTab, ...(workspaceID ? { workspaceID } : {}) };
+    if (options?.activate === false) workspaceActions.upsertBackgroundTab(opening);
+    else workspaceActions.openWorkspaceTab(opening);
+    await mutate(
+      async () => {
+        const source = await (target.workspaceId
+          ? ensureWorkspaceSource({ data: [target.workspaceId] })
+          : target.changeId
+            ? ensureChangeSource({ data: [target.changeId] })
+            : ensurePersonalSource({ data: [projectID] })
+        ).catch((cause: unknown) => {
+          workspaces.update(
+            {
+              ...opening,
+              preparationFailure:
+                cause instanceof Error
+                  ? plainErrorMessage(cause.message)
+                  : t("desktop.errWorkspaceFilesFailed"),
+            },
+            projectID,
+          );
+          throw cause;
+        });
+        workspaces.update({ ...baseTab, workspaceID: source.workspaceID }, projectID);
+        if (source.workspaceID !== workspaceID) await reads.refreshServerState();
+      },
+      () => signals.selectedProjectID() === projectID,
+      `runtime:${tabID}`,
+    );
+  }
+
+  async function openPreviewTarget(target: RuntimeDockTarget, options?: { activate?: boolean }) {
+    const activate = options?.activate !== false;
+    const existing = workspaces
+      .tabs()
+      .find(
+        (tab) =>
+          tab.view === "preview" &&
+          (tab.id === `preview:${target.id}` ||
+            Boolean(
+              target.attemptId &&
+                tab.attemptID === target.attemptId &&
+                tab.appChannel === target.appChannel,
+            )),
+      );
+    const readyOrPreparing =
+      existing &&
+      (preparingPreviews.has(existing.id) ||
+        (target.attemptId
+          ? existing.attemptID === target.attemptId
+          : Boolean(existing.attemptID) || (!target.projectId && Boolean(existing.appChannel))));
+    if (existing && readyOrPreparing) {
+      if (activate) workspaceActions.activateWorkspaceTab(existing);
+      return;
+    }
+    const projectID = signals.selectedProjectID();
+    const tabID = `preview:${target.id}`;
+    const previewTab: WorkspaceTab = {
+      id: tabID,
+      view: "preview",
+      label: t("desktop.previewTabLabel", { label: target.label }),
+      ...(target.attemptId ? { attemptID: target.attemptId } : {}),
+      ...(target.appChannel ? { appChannel: target.appChannel } : {}),
+    };
+    if (activate) workspaceActions.openWorkspaceTab(previewTab);
+    else workspaceActions.upsertBackgroundTab(previewTab);
+    if (target.attemptId || !target.projectId) return;
+    const stagingProjectID = target.projectId;
+    preparingPreviews.add(tabID);
+    try {
+      await mutate(
+        async () => {
+          const attempt = await ensureStaging({ data: [stagingProjectID] });
+          workspaces.update({ ...previewTab, attemptID: attempt.id }, projectID);
+          await reads.refreshServerState();
+        },
+        () => signals.selectedProjectID() === projectID,
+        `runtime:${tabID}`,
+      );
+    } finally {
+      preparingPreviews.delete(tabID);
+    }
+  }
+
+  return {
+    openIDETarget,
+    async openIDEFile(filePath: string, line?: number) {
+      const projectID = signals.selectedProjectID();
+      const target =
+        agentState.ideTargets().find((entry) => !entry.changeId) ?? agentState.ideTargets()[0];
+      if (!permissions.canDevelopProject() || !projectID || !target) return;
+      await openIDETarget(target);
+      const tab = workspaces.tabs().find((c) => c.id === `ide:${target.id}`);
+      const normalizedPath = filePath.replace(/^\/+/, "").trim();
+      if (signals.selectedProjectID() !== projectID || !tab?.workspaceID || !normalizedPath) return;
+      signals.setIDENavigation({
+        id: crypto.randomUUID(),
+        workspaceID: tab.workspaceID,
+        path: normalizedPath,
+        kind: "file",
+        ...(line && line > 0 ? { line } : {}),
+      });
+    },
+    async openChatActivity(message: AgentMessage, kind: "file" | "diff") {
+      const navigation = message.activity?.navigation;
+      const projectID = signals.selectedProjectID();
+      const changeID = presentation.selectedChange()?.id;
+      const target = agentState.ideTargets().find((c) => c.changeId === changeID);
+      if (!navigation || !projectID || !changeID || !target || !permissions.canDevelopProject())
+        return;
+      if (windowState.activeWorkspaceTab()?.view === "ticket") {
+        if (windowState.agentOpen()) windowState.openBeside("chat", "ide");
+        else windowState.openSolo("ide");
+        if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
+        await openIDETarget(target, { activate: false });
+      } else await openIDETarget(target);
+      const tab = workspaces.tabs().find((c) => c.view === "ide" && c.changeID === changeID);
+      if (signals.selectedProjectID() !== projectID || !tab?.workspaceID) return;
+      signals.setIDENavigation({
+        id: crypto.randomUUID(),
+        workspaceID: tab.workspaceID,
+        path: navigation.path,
+        kind,
+        ...(navigation.diff ? { diff: navigation.diff } : {}),
+        ...(navigation.truncated ? { truncated: true } : {}),
+      });
+    },
+    openPreviewTarget,
+    async retryMainPreview(tab: WorkspaceTab) {
+      const projectID = signals.selectedProjectID();
+      if (!projectID || preparingPreviews.has(tab.id)) return;
+      const original = signals
+        .attempts()
+        .find((a) => a.id === tab.attemptID && a.projectId === projectID);
+      if (tab.view !== "preview" || !retryableMainPreview(original, projectID))
+        throw new Error(t("desktop.errMainPreviewNotSettled"));
+      preparingPreviews.add(tab.id);
+      try {
+        const attempt = await ensureStaging({ data: [projectID] });
+        workspaces.update({ ...tab, attemptID: attempt.id }, projectID);
+        await reads.refreshServerState();
+      } finally {
+        preparingPreviews.delete(tab.id);
+      }
+    },
+    ticketPreviewTarget(changeID: string | undefined) {
+      if (!changeID) return undefined;
+      const owned = new Set(
+        signals
+          .attempts()
+          .filter(
+            (a) =>
+              a.projectId === signals.selectedProjectID() &&
+              a.changeId === changeID &&
+              a.state === "ready",
+          )
+          .map((a) => a.id),
+      );
+      return agentState
+        .previewTargets()
+        .find((target) => target.attemptId && owned.has(target.attemptId) && target.appChannel);
+    },
+    openDevelopmentPreview(
+      attemptID: string,
+      process: string,
+      label: string,
+      options?: { activate?: boolean },
+    ): string | undefined {
+      const attempt = signals
+        .attempts()
+        .find(
+          (c) =>
+            c.id === attemptID &&
+            c.projectId === signals.selectedProjectID() &&
+            c.state === "ready" &&
+            c.workspaceId !== null,
+        );
+      if (!attempt) return undefined;
+      const tab = {
+        id: `preview:workspace:${attempt.workspaceId}:${process}`,
+        view: "preview" as const,
+        label: t("desktop.developmentTabLabel", { label }),
+        attemptID,
+        appChannel: process,
+      };
+      if (options?.activate === false) workspaceActions.upsertBackgroundTab(tab);
+      else workspaceActions.openWorkspaceTab(tab);
+      return tab.id;
+    },
+  };
+}
 
 function splitChannelLabel(label: string): { channel?: string; title: string } {
   const separator = label.indexOf(" · ");

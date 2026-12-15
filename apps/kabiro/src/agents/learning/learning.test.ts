@@ -3,7 +3,12 @@ import { LearningResultRejected, validateLearningResult } from "#domain/learning
 import { runtimeLearningMcpToken } from "#domain/runtime";
 import { sampleWorkCases, sampleWorkResult } from "../../../../../test/fixtures/learning";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { buildRepoAuditPrompt, buildWorkReviewPrompt, createLearningMcpEndpoint } from "./runner";
+import {
+  buildRepoAuditPrompt,
+  buildWorkReviewPrompt,
+  createLearningMcpEndpoint,
+  createOpenCodeLearningRunner,
+} from "./runner";
 import { learningRejectionReason } from "./support";
 
 const must = <T>(v: T | undefined) => fixtureValue(v, "fixture");
@@ -111,6 +116,174 @@ describe("OpenCode learning runner & MCP endpoint", () => {
     expect(auditPrompt).toContain("Missing CancellationToken forwarding");
     expect(auditPrompt).toContain("Already dismissed rule");
   });
+
+  test("learning runner cleans up AbortSignal listeners per tick and fails fast on crashed sessions", async () => {
+    const secret = "test-learning-runner-secret";
+    const attemptID = "10000000-0000-4000-8000-000000000077";
+    const reviewId = "10000000-0000-4000-8000-000000000088";
+    const projectId = "10000000-0000-4000-8000-000000000001";
+    const validResult = { cases: [], findings: [], proposals: [] };
+    const jsonResp = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    const runScenario = (onActive: () => Promise<Response> | Response) => {
+      const mcp = createLearningMcpEndpoint(secret);
+      const fakeDatabase = {
+        db: {
+          select: () => ({
+            from: () => ({
+              where: async () => [{ state: "ready", failure: null }],
+            }),
+          }),
+        },
+      } as unknown as Parameters<typeof createOpenCodeLearningRunner>[0]["database"];
+      const runner = createOpenCodeLearningRunner({
+        database: fakeDatabase,
+        runtime: {
+          startLearning: async () => ({ id: attemptID, generation: 1, state: "ready" }),
+          stop: async () => {},
+        },
+        hub: {
+          connected: () => true,
+          waitForUpdate: async () => {},
+          request: async (_id, _channel, req, path) => {
+            const pathname = new URL(`http://opencode.runtime${path ?? ""}`).pathname;
+            if (pathname === "/api/model") return jsonResp({ data: [{ id: "m1" }] });
+            if (pathname === "/api/location")
+              return jsonResp({ directory: "/workspace", project: { directory: "/workspace" } });
+            if (pathname === "/api/experimental/mcp/kabiro_learning" && req.method === "PUT")
+              return new Response(null, { status: 204 });
+            if (pathname === "/api/mcp")
+              return jsonResp({
+                data: [{ name: "kabiro_learning", status: { status: "connected" } }],
+              });
+            if (pathname === "/api/session" && req.method === "POST")
+              return jsonResp({ id: `ses_kabiro_learning_${reviewId.replaceAll("-", "")}` });
+            if (pathname.endsWith("/prompt") && req.method === "POST") return jsonResp({});
+            if (pathname === "/api/session/active") return await onActive();
+            throw new Error(`Unexpected OpenCode request: ${req.method} ${pathname}`);
+          },
+        },
+        mcp,
+        usage: {
+          preparePersonal: async () => {},
+          settlePersonal: async () => {},
+        } as unknown as Parameters<typeof createOpenCodeLearningRunner>[0]["usage"],
+        signingKey: secret,
+        connectorURL: "wss://kabiro.internal/internal/runtime-connect",
+        pollIntervalMs: 5,
+      });
+      return {
+        mcp,
+        run: () =>
+          runner({
+            reviewId,
+            projectId,
+            actorId: "10000000-0000-4000-8000-000000000002",
+            kind: "repo-audit",
+            commitSha: "abc1234567890",
+            modelId: "m1",
+            modelConnection: null,
+            cases: [],
+            priorProposals: [],
+            auditContext: {
+              lastAuditCommitSha: null,
+              lastAuditAt: null,
+              mergedSinceLastAudit: 10,
+              signals: [],
+              priorProposals: [],
+            },
+            signal: new AbortController().signal,
+          }),
+      };
+    };
+
+    // 1. Multiple ticks + transient probe failure recovery: abort listeners never accumulate and report resolves cleanly
+    let probeCount = 0;
+    const listenerCounts = new Map<AbortSignal, { added: number; removed: number }>();
+    const origAdd = AbortSignal.prototype.addEventListener;
+    const origRemove = AbortSignal.prototype.removeEventListener;
+    const { mcp, run } = runScenario(async () => {
+      probeCount += 1;
+      if (probeCount === 2) throw new Error("transient network blip");
+      if (probeCount === 4) {
+        const token = runtimeLearningMcpToken(secret, attemptID, 1);
+        await mcp.handle(
+          mcpPost(
+            `https://kabiro.internal/internal/learning/${attemptID}`,
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "learning_report", arguments: validResult },
+            },
+            { authorization: `Bearer ${token}` },
+          ),
+          attemptID,
+        );
+      }
+      return jsonResp({
+        data:
+          probeCount >= 5
+            ? {}
+            : { [`ses_kabiro_learning_${reviewId.replaceAll("-", "")}`]: { type: "running" } },
+      });
+    });
+    AbortSignal.prototype.addEventListener = function (
+      this: AbortSignal,
+      ...args: Parameters<AbortSignal["addEventListener"]>
+    ) {
+      if (args[0] === "abort") {
+        const entry = listenerCounts.get(this) ?? { added: 0, removed: 0 };
+        entry.added += 1;
+        listenerCounts.set(this, entry);
+      }
+      return origAdd.apply(this, args);
+    };
+    AbortSignal.prototype.removeEventListener = function (
+      this: AbortSignal,
+      ...args: Parameters<AbortSignal["removeEventListener"]>
+    ) {
+      if (args[0] === "abort") {
+        const entry = listenerCounts.get(this) ?? { added: 0, removed: 0 };
+        entry.removed += 1;
+        listenerCounts.set(this, entry);
+      }
+      return origRemove.apply(this, args);
+    };
+    try {
+      const result = await run();
+      expect(result).toEqual(validResult);
+      expect(probeCount).toBeGreaterThanOrEqual(4);
+      const pollSignal = [...listenerCounts.values()].find((entry) => entry.added >= 4);
+      expect(pollSignal).toBeDefined();
+      expect(pollSignal?.removed).toBe(pollSignal?.added);
+    } finally {
+      AbortSignal.prototype.addEventListener = origAdd;
+      AbortSignal.prototype.removeEventListener = origRemove;
+    }
+
+    // 2. Three consecutive probe failures fail fast instead of spinning until timeout
+    let failCount = 0;
+    const crashing = runScenario(() => {
+      failCount += 1;
+      throw new Error("connection refused");
+    });
+    await expect(crashing.run()).rejects.toThrow(/unreachable/i);
+    expect(failCount).toBe(3);
+
+    // 3. Terminal 404 fails immediately on first probe
+    let notFoundCount = 0;
+    const notFound = runScenario(() => {
+      notFoundCount += 1;
+      return jsonResp({ error: "session not found" }, 404);
+    });
+    await expect(notFound.run()).rejects.toThrow(/unreachable/i);
+    expect(notFoundCount).toBe(1);
+  });
 });
 
 describe("learningRejectionReason", () => {
@@ -126,6 +299,8 @@ describe("learningRejectionReason", () => {
     "An improvement edit must change its declared target",
     "An improvement edit must name an observed exact revision and text",
     "Repository audit must not emit work-case verdicts",
+    "Repository audit findings and proposals must not reference work cases",
+    "Repository audit must cite valid repository paths or structured evidence IDs",
     "Repository audit proposals cannot attach direct settings edits",
     "The learning agent finished without calling learning_report",
   ])("retains allowed predicate: %s", (msg) => {

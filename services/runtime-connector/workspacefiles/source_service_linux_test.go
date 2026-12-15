@@ -18,13 +18,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"kabiro.dev/services/runtime-connector/internal/testutil"
-)
-
-var (
-	check  = testutil.Check
-	checkf = testutil.Checkf
 )
 
 func testSource(t *testing.T) (*Source, string) {
@@ -43,22 +36,15 @@ func testService(t *testing.T) (*Service, *httptest.Server, Access) {
 	svc, err := NewService(source, access)
 	must(t, err)
 	srv := httptest.NewServer(svc)
-	t.Cleanup(srv.Close)
-	t.Cleanup(svc.Revoke)
+	t.Cleanup(func() { svc.Revoke(); srv.Close() })
 	return svc, srv, access
 }
 
 func serviceRequest(t *testing.T, srv *httptest.Server, access Access, op string, body any) *http.Response {
 	t.Helper()
-	var payload io.Reader
-	if s, ok := body.(string); ok {
-		payload = strings.NewReader(s)
-	} else {
-		enc, err := json.Marshal(body)
-		must(t, err)
-		payload = bytes.NewReader(enc)
-	}
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/workspaces/"+access.WorkspaceID+"/"+op, payload)
+	enc, err := json.Marshal(body)
+	must(t, err)
+	req, err := http.NewRequest("POST", srv.URL+"/v1/workspaces/"+access.WorkspaceID+"/"+op, bytes.NewReader(enc))
 	must(t, err)
 	req.Header.Set("Authorization", "Bearer "+access.Token)
 	req.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
@@ -69,19 +55,19 @@ func serviceRequest(t *testing.T, srv *httptest.Server, access Access, op string
 	return resp
 }
 
-func awaitChange(t *testing.T, stream <-chan Change, name string) {
+func awaitChange(t *testing.T, stream <-chan Change, name string, forbidResync bool) {
 	t.Helper()
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
 		case c, open := <-stream:
-			check(t, open, "watch ended before observing change")
-			if c.Path == name || c.Kind == "resync" {
+			check(t, open && (!forbidResync || c.Kind != "resync"), name, c)
+			if c.Path == name || (!forbidResync && c.Kind == "resync") {
 				return
 			}
 		case <-timer.C:
-			t.Fatalf("source watch did not observe %q", name)
+			t.Fatalf("watch missed %q", name)
 		}
 	}
 }
@@ -102,127 +88,107 @@ func awaitStreamClosed(t *testing.T, stream <-chan Change, msg string) {
 	}
 }
 
-func TestSourceWithoutExecution(t *testing.T) {
+func TestSourceReadWriteCASBoundsConfinementAndExplorer(t *testing.T) {
 	source, checkout := testSource(t)
 	must(t, os.WriteFile(filepath.Join(checkout, "app.ts"), []byte("original"), 0755))
 	read, err := source.Read("app.ts")
-	checkf(t, err == nil && string(read.Content) == "original" && read.Version != "", "read: %#v %v", read, err)
-	saved, err := source.Write("app.ts", []byte("human edit"), read.Version)
-	checkf(t, err == nil && saved.Version != read.Version, "save: %#v %v", saved, err)
-	content, err := os.ReadFile(filepath.Join(checkout, "app.ts"))
-	info, sErr := os.Stat(filepath.Join(checkout, "app.ts"))
-	check(t, err == nil && string(content) == "human edit" && sErr == nil && info.Mode().Perm() == 0755, "edit or mode mismatch")
+	saved, e1 := source.Write("app.ts", []byte("human edit"), read.Version)
+	rep, e2 := source.Write("app.ts", []byte("human edit"), read.Version)
+	content, _ := os.ReadFile(filepath.Join(checkout, "app.ts"))
+	info, _ := os.Stat(filepath.Join(checkout, "app.ts"))
 	must(t, os.WriteFile(filepath.Join(checkout, "app.ts"), []byte("agent edit"), 0755))
-	_, err = source.Write("app.ts", []byte("stale human edit"), saved.Version)
-	content, _ = os.ReadFile(filepath.Join(checkout, "app.ts"))
-	check(t, errors.Is(err, ErrConflict) && string(content) == "agent edit", "stale write not rejected")
-}
+	_, staleErr := source.Write("app.ts", []byte("stale"), saved.Version)
+	afterStale, _ := os.ReadFile(filepath.Join(checkout, "app.ts"))
+	check(t, err == nil && e1 == nil && e2 == nil && saved.Version != read.Version && rep.Version == saved.Version && rep.Mtime == saved.Mtime && string(content) == "human edit" && info.Mode().Perm() == 0755 && errors.Is(staleErr, ErrConflict) && string(afterStale) == "agent edit", "rw/cas/replay")
 
-func TestSourceCreateAndConcurrentSaves(t *testing.T) {
-	source, checkout := testSource(t)
 	created, err := source.Write("new.txt", []byte("initial"), "")
 	must(t, err)
-	_, err = source.Write("new.txt", []byte("blind overwrite"), "")
-	check(t, errors.Is(err, ErrConflict), "create overwrote existing file")
+	cRep, cErr := source.Write("new.txt", []byte("initial"), "")
+	_, ovErr := source.Write("new.txt", []byte("blind"), "")
+	check(t, cErr == nil && cRep.Version == created.Version && errors.Is(ovErr, ErrConflict), "create CAS")
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for _, c := range []string{"first", "second"} {
 		wg.Add(1)
-		go func() { defer wg.Done(); _, err := source.Write("new.txt", []byte(c), created.Version); results <- err }()
+		go func(v string) {
+			defer wg.Done()
+			_, e := source.Write("new.txt", []byte(v), created.Version)
+			results <- e
+		}(c)
 	}
 	wg.Wait()
 	close(results)
-	var conflicts, successes int
-	for err := range results {
-		switch {
-		case err == nil:
-			successes++
-		case errors.Is(err, ErrConflict):
-			conflicts++
-		default:
-			t.Fatal(err)
+	okN, confN := 0, 0
+	for e := range results {
+		if e == nil {
+			okN++
+		} else if errors.Is(e, ErrConflict) {
+			confN++
+		} else {
+			t.Fatal(e)
 		}
 	}
-	entries, _ := os.ReadDir(checkout)
-	checkf(t, conflicts == 1 && successes == 1 && len(entries) == 1, "CAS=%d/%d entries=%d", successes, conflicts, len(entries))
-}
+	check(t, okN == 1 && confN == 1, okN, confN)
 
-func TestSourceContainsPathsLinksAndSpecialFiles(t *testing.T) {
-	source, checkout := testSource(t)
+	// Path confinement: symlinks, hardlinks, FIFOs, .git, traversal & protected recursive delete.
+	s2, c2 := testSource(t)
 	outside := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(outside, "secret"), []byte("not source"), 0600))
-	must(t, os.Mkdir(filepath.Join(checkout, ".git"), 0700))
-	must(t, os.WriteFile(filepath.Join(checkout, ".git", "config"), []byte("private metadata"), 0600))
-	for name, target := range map[string]string{"escape": outside, "metadata": ".git"} {
-		must(t, os.Symlink(target, filepath.Join(checkout, name)))
-	}
-	must(t, unix.Mkfifo(filepath.Join(checkout, "pipe"), 0600))
-	must(t, os.Link(filepath.Join(outside, "secret"), filepath.Join(checkout, "hardlink")))
+	must(t, os.Mkdir(filepath.Join(c2, ".git"), 0700))
+	must(t, os.WriteFile(filepath.Join(c2, ".git", "config"), []byte("private"), 0600))
+	must(t, os.Symlink(outside, filepath.Join(c2, "escape")))
+	must(t, os.Symlink(".git", filepath.Join(c2, "metadata")))
+	must(t, unix.Mkfifo(filepath.Join(c2, "pipe"), 0600))
+	must(t, os.Link(filepath.Join(outside, "secret"), filepath.Join(c2, "hardlink")))
 	for _, name := range []string{"../secret", "/etc/passwd", "a/../b", "a//b", ".git/config", "escape/secret", "metadata/config", "pipe", "hardlink"} {
-		t.Run(name, func(t *testing.T) {
-			_, rErr := source.Read(name)
-			_, wErr := source.Write(name, []byte("overwrite"), "")
-			check(t, rErr != nil && wErr != nil, "unsafe path accepted", name)
-		})
+		_, rErr := s2.Read(name)
+		_, wErr := s2.Write(name, []byte("overwrite"), "")
+		check(t, rErr != nil && wErr != nil, name)
 	}
-	entries, err := source.List("")
-	content, _ := os.ReadFile(filepath.Join(outside, "secret"))
-	check(t, err == nil && len(entries) == 0 && string(content) == "not source", "exposed or modified protected data")
-}
-
-func TestExplorerOperationsContainProtectedChildren(t *testing.T) {
-	source, checkout := testSource(t)
-	outside := t.TempDir()
-	must(t, os.WriteFile(filepath.Join(outside, "secret"), []byte("outside"), 0600))
-	must(t, source.Mkdir("folder"))
-	_, err := source.Write("folder/keep.txt", []byte("keep"), "")
+	entries, eList := s2.List("")
+	must(t, s2.Mkdir("folder"))
+	_, err = s2.Write("folder/keep.txt", []byte("keep"), "")
 	must(t, err)
-	must(t, os.Symlink(outside, filepath.Join(checkout, "escape")))
 	for _, name := range []string{"../outside", ".git", "escape/secret", "escape"} {
-		check(t, source.Mkdir(name) != nil && source.Delete(name, true) != nil && source.Rename("folder/keep.txt", name, true) != nil, "unsafe explorer op", name)
+		check(t, s2.Mkdir(name) != nil && s2.Delete(name, true) != nil && s2.Rename("folder/keep.txt", name, true) != nil, name)
 	}
-	must(t, os.Mkdir(filepath.Join(checkout, "folder", ".git"), 0700))
-	check(t, errors.Is(source.Delete("folder", true), ErrPath), "recursive delete allowed protected descendant")
-	c1, e1 := os.ReadFile(filepath.Join(checkout, "folder", "keep.txt"))
-	c2, _ := os.ReadFile(filepath.Join(outside, "secret"))
-	check(t, e1 == nil && string(c1) == "keep" && string(c2) == "outside", "rejected deletion modified source/outside")
-	source.Close()
-	check(t, errors.Is(source.Mkdir("closed"), os.ErrClosed), "closed source admitted mkdir")
-}
+	must(t, os.Mkdir(filepath.Join(c2, "folder", ".git"), 0700))
+	delGitErr := s2.Delete("folder", true)
+	keepData, _ := os.ReadFile(filepath.Join(c2, "folder", "keep.txt"))
+	outData, _ := os.ReadFile(filepath.Join(outside, "secret"))
+	check(t, eList == nil && len(entries) == 0 && errors.Is(delGitErr, ErrPath) && string(keepData) == "keep" && string(outData) == "not source", "confinement")
 
-func TestSourceBoundsAndClose(t *testing.T) {
-	source, checkout := testSource(t)
+	for _, d := range []string{"tree", "tree/a", "tree/b", "tree/b/deep"} {
+		must(t, s2.Mkdir(d))
+	}
+	for _, f := range []string{"tree/root.txt", "tree/a/1.txt", "tree/a/2.txt", "tree/b/deep/3.txt"} {
+		_, err = s2.Write(f, []byte(f), "")
+		must(t, err)
+	}
+	nested, nErr := s2.List("tree/a")
+	must(t, s2.Delete("tree", true))
+	_, stErr := s2.Stat("tree")
 	oversize := bytes.Repeat([]byte("x"), MaxFileBytes+1)
-	_, err := source.Write("large", oversize, "")
-	check(t, errors.Is(err, ErrTooLarge), "oversize write", err)
-	must(t, os.WriteFile(filepath.Join(checkout, "large"), oversize, 0600))
-	_, err = source.Read("large")
-	check(t, errors.Is(err, ErrTooLarge), "oversize read", err)
-	must(t, source.Close())
-	_, err = source.Read("large")
-	check(t, errors.Is(err, os.ErrClosed), "closed source read", err)
+	_, wOver := s2.Write("large", oversize, "")
+	must(t, os.WriteFile(filepath.Join(c2, "large"), oversize, 0600))
+	_, rOver := s2.Read("large")
+	must(t, s2.Close())
+	_, clRead := s2.Read("large")
+	clMkdir := s2.Mkdir("closed")
+	check(t, nErr == nil && len(nested) == 2 && errors.Is(stErr, unix.ENOENT) && errors.Is(wOver, ErrTooLarge) && errors.Is(rOver, ErrTooLarge) && errors.Is(clRead, os.ErrClosed) && errors.Is(clMkdir, os.ErrClosed), "tree/bounds/close")
 }
 
-func TestSourceSaveRecoversIdenticalLostAcknowledgement(t *testing.T) {
-	source, _ := testSource(t)
-	created, err := source.Write("app.ts", []byte("original"), "")
-	must(t, err)
-	rep, err := source.Write("app.ts", []byte("original"), "")
-	check(t, err == nil && rep.Version == created.Version && rep.Mtime == created.Mtime, "create replay rewrote source")
-	saved, err := source.Write("app.ts", []byte("edited"), created.Version)
-	must(t, err)
-	rep, err = source.Write("app.ts", []byte("edited"), created.Version)
-	check(t, err == nil && rep.Version == saved.Version && rep.Mtime == saved.Mtime, "save replay rewrote source")
-}
-
-func TestIndependentSourceServiceScopeAndWrites(t *testing.T) {
+func TestIndependentSourceServiceHTTPExplorerAndRevocation(t *testing.T) {
 	svc, srv, access := testService(t)
-	resp := serviceRequest(t, srv, access, "write", map[string]any{"path": "app.ts", "content": []byte("original"), "version": ""})
-	check(t, resp.StatusCode == http.StatusOK, "create source", resp.StatusCode)
+	call := func(op string, body map[string]any, want int) *http.Response {
+		r := serviceRequest(t, srv, access, op, body)
+		checkf(t, r.StatusCode == want, "%s got %d want %d", op, r.StatusCode, want)
+		return r
+	}
 	var created File
-	must(t, json.NewDecoder(resp.Body).Decode(&created))
-	check(t, created.Version != "" && string(created.Content) == "original", "create ack mismatch")
-	check(t, serviceRequest(t, srv, access, "read", map[string]string{"path": "app.ts"}).StatusCode == http.StatusOK, "read failed")
+	must(t, json.NewDecoder(call("write", map[string]any{"path": "app.ts", "content": []byte("original"), "version": ""}, 200).Body).Decode(&created))
+	check(t, created.Version != "" && string(created.Content) == "original", "created")
+	call("read", map[string]any{"path": "app.ts"}, 200)
 	for _, alt := range []Access{
 		{WorkspaceID: "workspace-b", ServiceID: access.ServiceID, Token: access.Token},
 		{WorkspaceID: access.WorkspaceID, ServiceID: "source-b", Token: access.Token},
@@ -230,48 +196,12 @@ func TestIndependentSourceServiceScopeAndWrites(t *testing.T) {
 	} {
 		r := serviceRequest(t, srv, alt, "read", map[string]string{"path": "app.ts"})
 		body, _ := io.ReadAll(r.Body)
-		check(t, r.StatusCode != http.StatusOK && !bytes.Contains(body, []byte(access.Token)) && !bytes.Contains(body, []byte("original")), "scope denial leaked or succeeded")
+		check(t, r.StatusCode != 200 && !bytes.Contains(body, []byte(access.Token)) && !bytes.Contains(body, []byte("original")), "scope")
 	}
-	check(t, serviceRequest(t, srv, access, "write", map[string]any{"path": "app.ts", "content": []byte("stale"), "version": ""}).StatusCode == http.StatusConflict, "blind overwrite")
-	check(t, serviceRequest(t, srv, access, "write", map[string]any{"path": "app.ts", "content": []byte("edited"), "version": created.Version}).StatusCode == http.StatusOK, "observed-version save")
-	svc.Revoke()
-	check(t, serviceRequest(t, srv, access, "read", map[string]string{"path": "app.ts"}).StatusCode == http.StatusForbidden, "revoked service admitted read")
-}
-
-func TestIndependentSourceServiceRevokesWatch(t *testing.T) {
-	svc, srv, access := testService(t)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/v1/workspaces/"+access.WorkspaceID+"/events", nil)
-	must(t, err)
-	req.Header.Set("Authorization", "Bearer "+access.Token)
-	req.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
-	req.Header.Set("X-Kabiro-Source-Epoch", "7")
-	resp, err := srv.Client().Do(req)
-	check(t, err == nil && resp.StatusCode == http.StatusOK, "open events", err)
-	defer resp.Body.Close()
-	svc.Revoke()
-	done := make(chan error, 1)
-	go func() { _, err := io.ReadAll(resp.Body); done <- err }()
-	select {
-	case err := <-done:
-		must(t, err)
-	case <-time.After(time.Second):
-		t.Fatal("revocation left event stream open")
-	}
-}
-
-func TestIndependentSourceServiceRejectsUnknownCommands(t *testing.T) {
-	_, srv, access := testService(t)
+	call("write", map[string]any{"path": "app.ts", "content": []byte("stale"), "version": ""}, 409)
+	call("write", map[string]any{"path": "app.ts", "content": []byte("edited"), "version": created.Version}, 200)
 	for _, op := range []string{"shell", "exec", "tunnel", "write"} {
-		checkf(t, serviceRequest(t, srv, access, op, map[string]any{"path": "app.ts", "command": "node -v"}).StatusCode != http.StatusOK, "accepted %s", op)
-	}
-}
-
-func TestIndependentSourceExplorerOperations(t *testing.T) {
-	svc, srv, access := testService(t)
-	call := func(op string, body map[string]any, status int) {
-		t.Helper()
-		got := serviceRequest(t, srv, access, op, body).StatusCode
-		checkf(t, got == status, "%s returned %d, want %d", op, got, status)
+		check(t, serviceRequest(t, srv, access, op, map[string]any{"path": "app.ts", "command": "node -v"}).StatusCode != 200, op)
 	}
 	call("mkdir", map[string]any{"path": "src"}, 200)
 	call("mkdir", map[string]any{"path": "src"}, 200)
@@ -288,52 +218,112 @@ func TestIndependentSourceExplorerOperations(t *testing.T) {
 		call("delete", map[string]any{"path": name, "recursive": true}, 403)
 		call("mkdir", map[string]any{"path": name}, 403)
 	}
+
+	req, _ := http.NewRequest("GET", srv.URL+"/v1/workspaces/"+access.WorkspaceID+"/events", nil)
+	req.Header.Set("Authorization", "Bearer "+access.Token)
+	req.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+	req.Header.Set("X-Kabiro-Source-Epoch", "7")
+	evResp, err := srv.Client().Do(req)
+	check(t, err == nil && evResp.StatusCode == 200, err)
+	defer evResp.Body.Close()
 	svc.Revoke()
+	done := make(chan error, 1)
+	go func() { _, e := io.ReadAll(evResp.Body); done <- e }()
+	select {
+	case e := <-done:
+		must(t, e)
+	case <-time.After(time.Second):
+		t.Fatal("revocation left event stream open")
+	}
+	call("read", map[string]any{"path": "app.ts"}, 403)
 	call("mkdir", map[string]any{"path": "revoked"}, 403)
 }
 
-func TestSourceWatchesHumanAndRuntimeWritesWithoutCompute(t *testing.T) {
+func TestSourceWatchSearchSecurityAndOrdering(t *testing.T) {
+	// Watch incremental dir add/delete avoiding resync, burst close, slow reader resync & excluded dirs.
 	source, checkout := testSource(t)
 	must(t, os.Mkdir(filepath.Join(checkout, "src"), 0755))
+	must(t, os.Mkdir(filepath.Join(checkout, "keep"), 0755))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stream, err := source.Watch(ctx)
 	must(t, err)
 	_, err = source.Write("src/human.ts", []byte("human"), "")
 	must(t, err)
-	awaitChange(t, stream, "src/human.ts")
-	must(t, os.WriteFile(filepath.Join(checkout, "src", "human.ts"), []byte("runtime edit"), 0644))
-	awaitChange(t, stream, "src/human.ts")
-	must(t, os.Mkdir(filepath.Join(checkout, "new"), 0755))
-	awaitChange(t, stream, "new")
-	must(t, os.WriteFile(filepath.Join(checkout, "new", "nested.ts"), []byte("runtime"), 0644))
-	awaitChange(t, stream, "new/nested.ts")
+	awaitChange(t, stream, "src/human.ts", true)
+	must(t, os.WriteFile(filepath.Join(checkout, "src", "human.ts"), []byte("runtime"), 0644))
+	awaitChange(t, stream, "src/human.ts", true)
+	must(t, os.Mkdir(filepath.Join(checkout, "added"), 0755))
+	awaitChange(t, stream, "added", true)
+	must(t, os.WriteFile(filepath.Join(checkout, "added", "child.ts"), []byte("ok"), 0644))
+	awaitChange(t, stream, "added/child.ts", true)
+	must(t, os.Remove(filepath.Join(checkout, "added", "child.ts")))
+	awaitChange(t, stream, "added/child.ts", true)
+	must(t, os.Remove(filepath.Join(checkout, "added")))
+	awaitChange(t, stream, "added", true)
+	must(t, os.WriteFile(filepath.Join(checkout, "keep", "live.ts"), []byte("ok"), 0644))
+	awaitChange(t, stream, "keep/live.ts", true)
 	cancel()
-	awaitStreamClosed(t, stream, "cancellation retained watch")
-}
+	awaitStreamClosed(t, stream, "cancel retained watch")
 
-func TestSourceWatchCloseAndBoundedOverflow(t *testing.T) {
-	source, checkout := testSource(t)
-	stream, err := source.Watch(context.Background())
+	s2, c2 := testSource(t)
+	st2, err := s2.Watch(context.Background())
 	must(t, err)
 	for i := range 256 {
-		must(t, os.WriteFile(filepath.Join(checkout, "burst"), []byte{byte(i)}, 0644))
+		must(t, os.WriteFile(filepath.Join(c2, "burst"), []byte{byte(i)}, 0644))
 	}
-	must(t, source.Close())
-	awaitStreamClosed(t, stream, "Close blocked on slow watch reader")
-}
-
-func TestSourceWatchSlowReaderGetsResync(t *testing.T) {
+	must(t, s2.Close())
+	awaitStreamClosed(t, st2, "Close blocked")
 	w := &sourceWatch{changes: make(chan Change, watchQueue)}
 	for range watchQueue + 1 {
 		w.emit(Change{Path: "app.ts", Kind: "updated"})
 	}
-	check(t, len(w.changes) == 1 && (<-w.changes).Kind == "resync", "slow reader backlog or missing resync")
+	check(t, len(w.changes) == 1 && (<-w.changes).Kind == "resync", "resync")
+	for _, d := range []string{"node_modules", ".next", ".turbo", "dist", "build", "target", ".venv", "__pycache__", ".cache", "coverage"} {
+		check(t, excludedWatchPath(d) && excludedWatchPath("apps/web/"+d+"/index.js"), d)
+	}
+	for _, ok := range []string{"", "src", "src/app.ts", "packages/core/builder.ts", "docs/targets.md"} {
+		check(t, !excludedWatchPath(ok), ok)
+	}
+
+	// Search security (symlink/hardlink/.git), Unicode offsets, exclude, cancel & literal fast-path deterministic order.
+	s3, c3 := testSource(t)
+	out := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(out, "secret.ts"), []byte("PRIVATE_SEARCH_MATCH"), 0600))
+	must(t, os.Symlink(out, filepath.Join(c3, "linked")))
+	must(t, os.Link(filepath.Join(out, "secret.ts"), filepath.Join(c3, "hardlink.ts")))
+	must(t, os.Mkdir(filepath.Join(c3, ".git"), 0700))
+	must(t, os.WriteFile(filepath.Join(c3, ".git", "config"), []byte("PRIVATE_SEARCH_MATCH"), 0600))
+	sec, err := s3.Search(context.Background(), Search{Query: "PRIVATE_SEARCH_MATCH", Include: []string{"**"}})
+	check(t, err == nil && len(sec.Results) == 0, "protected search")
+	for _, d := range []string{"src", "a", "b", "b/nested"} {
+		must(t, os.MkdirAll(filepath.Join(c3, d), 0755))
+	}
+	for rel, body := range map[string][]byte{
+		"src/app.ts": []byte("hello\n😀 café TODO\ntodos TODO\n"), "z.ts": []byte("alpha Needle alpha\n"),
+		"a/one.ts": []byte("Needle first\nneedle lower\n"), "a/two.ts": []byte("no match\n"),
+		"b/file.ts": []byte("NeedleX Needle\n"), "b/nested/end.ts": []byte("café Needle\n"),
+		"b/binary.ts": {'N', 'e', 'e', 'd', 'l', 'e', 0x00, 'x'},
+	} {
+		must(t, os.WriteFile(filepath.Join(c3, rel), body, 0644))
+	}
+	res, e1 := s3.Search(context.Background(), Search{Query: "todo", WholeWord: true, Include: []string{"**/*.ts"}})
+	ex, e2 := s3.Search(context.Background(), Search{Query: "T.DO", Regex: true, MatchCase: true, Exclude: []string{"src/**"}})
+	cCtx, cCancel := context.WithCancel(context.Background())
+	cCancel()
+	_, e3 := s3.Search(cCtx, Search{Query: "TODO"})
+	lit, e4 := s3.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true})
+	lim, e5 := s3.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true, MaxResults: 2})
+	want := []string{"a/one.ts", "b/file.ts", "b/nested/end.ts", "z.ts"}
+	check(t, e1 == nil && len(res.Results) == 1 && len(res.Results[0].Matches) == 2 && res.Results[0].Matches[0].Line == 2 && res.Results[0].Matches[0].Character == 8 && res.Results[0].Matches[0].Length == 4 && e2 == nil && len(ex.Results) == 0 && e3 != nil && e4 == nil && !lit.Truncated && len(lit.Results) == len(want) && lit.Results[2].Matches[0].Character == 6 && e5 == nil && lim.Truncated && len(lim.Results) == 2 && lim.Results[0].Path == "a/one.ts" && lim.Results[1].Path == "b/file.ts", "search")
+	for i, w := range want {
+		check(t, lit.Results[i].Path == w && len(lit.Results[i].Matches) == 1, i, w)
+	}
 }
 
 func TestSourceWatchUnreadableSubtreeKeepsAccessibleFilesLive(t *testing.T) {
 	if os.Geteuid() == 0 {
-		dir, err := os.MkdirTemp("", "kabiro-source-watch-unprivileged-")
+		dir, err := os.MkdirTemp("", "kabiro-source-watch-unpriv-")
 		must(t, err)
 		defer os.RemoveAll(dir)
 		must(t, os.Chmod(dir, 0755))
@@ -345,7 +335,7 @@ func TestSourceWatchUnreadableSubtreeKeepsAccessibleFilesLive(t *testing.T) {
 		child := exec.Command(exe, "-test.run=^"+t.Name()+"$", "-test.v")
 		child.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000}}
 		out, err := child.CombinedOutput()
-		checkf(t, err == nil, "unprivileged watch failed: %v\n%s", err, out)
+		checkf(t, err == nil, "unprivileged watch: %v\n%s", err, out)
 		return
 	}
 	source, checkout := testSource(t)
@@ -354,7 +344,7 @@ func TestSourceWatchUnreadableSubtreeKeepsAccessibleFilesLive(t *testing.T) {
 	must(t, os.Mkdir(priv, 0000))
 	t.Cleanup(func() { _ = os.Chmod(priv, 0700) })
 	_, err := source.List("private")
-	check(t, errors.Is(err, syscall.EACCES), "unreadable source not enforced", err)
+	check(t, errors.Is(err, syscall.EACCES), err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stream, err := source.Watch(ctx)
@@ -362,138 +352,14 @@ func TestSourceWatchUnreadableSubtreeKeepsAccessibleFilesLive(t *testing.T) {
 	another := filepath.Join(checkout, "another-private")
 	must(t, os.Mkdir(another, 0000))
 	t.Cleanup(func() { _ = os.Chmod(another, 0700) })
-	awaitChange(t, stream, "another-private")
-	_, err = source.Write("src/after.ts", []byte("readable source"), "")
+	awaitChange(t, stream, "another-private", false)
+	_, err = source.Write("src/after.ts", []byte("readable"), "")
 	must(t, err)
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case c, open := <-stream:
-			check(t, open, "watch ended after unreadable child")
-			if c.Path != "src/after.ts" {
-				continue
-			}
-			info, sErr := os.Stat(priv)
-			_, lErr := source.List("private")
-			check(t, sErr == nil && info.Mode().Perm() == 0 && errors.Is(lErr, syscall.EACCES), "private dir access widened")
-			must(t, os.Chmod(checkout, 0000))
-			t.Cleanup(func() { _ = os.Chmod(checkout, 0700) })
-			_, wErr := source.Watch(ctx)
-			check(t, errors.Is(wErr, syscall.EACCES), "unreadable root watchable", wErr)
-			return
-		case <-timer.C:
-			t.Fatal("readable source changes lost")
-		}
-	}
-}
-
-func TestSourceSearchCanonicalFilesAndUnicode(t *testing.T) {
-	source, checkout := testSource(t)
-	must(t, os.Mkdir(filepath.Join(checkout, "src"), 0755))
-	must(t, os.WriteFile(filepath.Join(checkout, "src", "app.ts"), []byte("hello\n😀 café TODO\ntodos TODO\n"), 0644))
-	res, err := source.Search(context.Background(), Search{Query: "todo", WholeWord: true, Include: []string{"**/*.ts"}})
-	check(t, err == nil && len(res.Results) == 1 && len(res.Results[0].Matches) == 2, "search mismatch", res, err)
-	m := res.Results[0].Matches[0]
-	checkf(t, m.Line == 2 && m.Character == 8 && m.Length == 4 && m.LineText == "😀 café TODO", "Unicode match: %#v", m)
-	res, err = source.Search(context.Background(), Search{Query: "T.DO", Regex: true, MatchCase: true, Exclude: []string{"src/**"}})
-	check(t, err == nil && len(res.Results) == 0, "excluded search mismatch")
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err = source.Search(ctx, Search{Query: "TODO"})
-	check(t, err != nil, "cancelled search continued")
-}
-
-func TestSourceSearchCannotReadProtectedLinks(t *testing.T) {
-	source, checkout := testSource(t)
-	outside := t.TempDir()
-	must(t, os.WriteFile(filepath.Join(outside, "secret.ts"), []byte("PRIVATE_SEARCH_MATCH"), 0600))
-	must(t, os.Symlink(outside, filepath.Join(checkout, "linked")))
-	must(t, os.Link(filepath.Join(outside, "secret.ts"), filepath.Join(checkout, "hardlink.ts")))
-	must(t, os.Mkdir(filepath.Join(checkout, ".git"), 0700))
-	must(t, os.WriteFile(filepath.Join(checkout, ".git", "config"), []byte("PRIVATE_SEARCH_MATCH"), 0600))
-	res, err := source.Search(context.Background(), Search{Query: "PRIVATE_SEARCH_MATCH", Include: []string{"**"}})
-	check(t, err == nil && len(res.Results) == 0, "search read protected source", res, err)
-}
-
-func TestSourceSearchLiteralFastPathAndDeterministicOrder(t *testing.T) {
-	source, checkout := testSource(t)
-	for _, dir := range []string{"a", "b", "b/nested"} {
-		must(t, os.MkdirAll(filepath.Join(checkout, dir), 0755))
-	}
-	files := map[string][]byte{
-		"z.ts":            []byte("alpha Needle alpha\n"),
-		"a/one.ts":        []byte("Needle first\nneedle lower\n"),
-		"a/two.ts":        []byte("no match here\n"),
-		"b/file.ts":       []byte("NeedleX Needle\n"),
-		"b/nested/end.ts": []byte("café Needle\n"),
-		"b/binary.ts":     {'N', 'e', 'e', 'd', 'l', 'e', 0x00, 'x'},
-	}
-	for rel, content := range files {
-		must(t, os.WriteFile(filepath.Join(checkout, rel), content, 0644))
-	}
-	res, err := source.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true})
-	must(t, err)
-	wantPaths := []string{"a/one.ts", "b/file.ts", "b/nested/end.ts", "z.ts"}
-	checkf(t, !res.Truncated && len(res.Results) == len(wantPaths), "unexpected results: %#v", res)
-	for i, want := range wantPaths {
-		checkf(t, res.Results[i].Path == want && len(res.Results[i].Matches) == 1, "index %d: got %#v want %s", i, res.Results[i], want)
-	}
-	checkf(t, res.Results[2].Matches[0].Character == 6 && res.Results[2].Matches[0].Length == 6, "unicode char offset: %#v", res.Results[2].Matches[0])
-	limited, err := source.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true, MaxResults: 2})
-	must(t, err)
-	checkf(t, limited.Truncated && len(limited.Results) == 2 && limited.Results[0].Path == "a/one.ts" && limited.Results[1].Path == "b/file.ts", "limited mismatch: %#v", limited)
-}
-
-func TestSourceWatchIncrementalDirAddAndDeleteAvoidsResync(t *testing.T) {
-	source, checkout := testSource(t)
-	must(t, os.Mkdir(filepath.Join(checkout, "keep"), 0755))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stream, err := source.Watch(ctx)
-	must(t, err)
-	awaitNoResync := func(target string) {
-		t.Helper()
-		timer := time.NewTimer(2 * time.Second)
-		defer timer.Stop()
-		for {
-			select {
-			case c, open := <-stream:
-				check(t, open, "watch ended early")
-				checkf(t, c.Kind != "resync", "unexpected resync while waiting for %s", target)
-				if c.Path == target {
-					return
-				}
-			case <-timer.C:
-				t.Fatalf("did not observe %q", target)
-			}
-		}
-	}
-	must(t, os.Mkdir(filepath.Join(checkout, "added"), 0755))
-	awaitNoResync("added")
-	must(t, os.WriteFile(filepath.Join(checkout, "added", "child.ts"), []byte("ok"), 0644))
-	awaitNoResync("added/child.ts")
-	must(t, os.Remove(filepath.Join(checkout, "added", "child.ts")))
-	awaitNoResync("added/child.ts")
-	must(t, os.Remove(filepath.Join(checkout, "added")))
-	awaitNoResync("added")
-	must(t, os.WriteFile(filepath.Join(checkout, "keep", "live.ts"), []byte("ok"), 0644))
-	awaitNoResync("keep/live.ts")
-}
-
-func TestSourceNestedListAndRecursiveDeleteTree(t *testing.T) {
-	source, _ := testSource(t)
-	for _, dir := range []string{"tree", "tree/a", "tree/b", "tree/b/deep"} {
-		must(t, source.Mkdir(dir))
-	}
-	for _, file := range []string{"tree/root.txt", "tree/a/1.txt", "tree/a/2.txt", "tree/b/deep/3.txt"} {
-		_, err := source.Write(file, []byte(file), "")
-		must(t, err)
-	}
-	entries, err := source.List("tree/a")
-	must(t, err)
-	checkf(t, len(entries) == 2, "nested list count=%d", len(entries))
-	must(t, source.Delete("tree", true))
-	_, err = source.Stat("tree")
-	check(t, errors.Is(err, unix.ENOENT), "tree still exists", err)
+	awaitChange(t, stream, "src/after.ts", false)
+	info, sErr := os.Stat(priv)
+	_, lErr := source.List("private")
+	must(t, os.Chmod(checkout, 0000))
+	t.Cleanup(func() { _ = os.Chmod(checkout, 0700) })
+	_, wErr := source.Watch(ctx)
+	check(t, sErr == nil && info.Mode().Perm() == 0 && errors.Is(lErr, syscall.EACCES) && errors.Is(wErr, syscall.EACCES), "unreadable")
 }

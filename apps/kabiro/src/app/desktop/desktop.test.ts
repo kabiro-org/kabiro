@@ -15,9 +15,11 @@ import {
   closePane,
   countRuntimeContextChoices,
   createInitialDesktopLayout,
+  DesktopWorkspaceContext,
   defaultStageSlot,
   desktopSpaceLabel,
   dockChat,
+  isRunningProjectChange,
   isSplitSwappable,
   openBeside,
   openSolo,
@@ -31,14 +33,10 @@ import {
   resolvePersonalDraftOpen,
   resolveSelectedRuntimeContext,
   resolveTimelineItemChapter,
-  swapPanes,
-} from "./desktop-space-state";
-import {
-  DesktopWorkspaceContext,
-  isRunningProjectChange,
   selectOpenTicketPills,
+  swapPanes,
   useDesktopWorkspace,
-} from "./kabiro-view-models";
+} from "./desktop-space-state";
 import {
   createDesktopCommandState,
   createDesktopLifecycleGuard,
@@ -81,9 +79,8 @@ function makeWindowState(
     currentWorkspaceState: () => undefined,
     selectedProjectID: projectID,
     selectedProject: () => undefined,
-    setProjectMenuOpen: noop as never,
     canManageProject: () => true,
-    planningStore: {} as never,
+    saveDesktopBackground: async () => undefined,
     setError: noop as never,
     ...overrides,
   });
@@ -485,20 +482,14 @@ describe("window-state, command-state, board-projection, and localStorage persis
   test("window state menus, deferEffect, and lifecycle guard", () => {
     withRoot(() => {
       const [projectID] = createSignal<string | undefined>("p1");
-      let projectMenuSynced = false;
-      const win = makeWindowState(projectID, {
-        setProjectMenuOpen: ((v: boolean) => {
-          projectMenuSynced = v;
-          return v;
-        }) as never,
-      });
+      const win = makeWindowState(projectID);
       expect(untrack(win.activeMenu)).toBe("none");
       win.toggleMenu("project-menu");
       expect(untrack(win.activeMenu)).toBe("project-menu");
-      expect(projectMenuSynced).toBe(true);
+      expect(untrack(win.projectMenuOpen)).toBe(true);
       win.toggleMenu("profile-menu");
       expect(untrack(win.activeMenu)).toBe("profile-menu");
-      expect(projectMenuSynced).toBe(false);
+      expect(untrack(win.projectMenuOpen)).toBe(false);
       win.closeMenus();
       expect(untrack(win.activeMenu)).toBe("none");
     });

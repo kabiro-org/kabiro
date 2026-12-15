@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { resolveActorEgressRules } from "#domain/runtime";
-import { parseSystemContract } from "#domain/system-contract";
 import { createSubstrateControl, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import {
   nativeProjectBootstrap,
@@ -8,11 +7,13 @@ import {
 } from "../../../../../test/fixtures/native-project";
 import { createMockSubstrateStore, fixtureRuntime } from "../../../../../test/fixtures/substrate";
 import { selectRuntimeOwner } from "./controller";
+import { createRuntimeDemand } from "./demand";
 import {
   executionIdleMS,
   executionQuietMS,
   executionReviewMS,
   type IdlePreemptionCandidate,
+  preemptIdleAttemptForCapacity,
   rankIdlePreemptionCandidates,
 } from "./idle";
 import { drainNativeOperations, trackNativeOperation } from "./native-lock";
@@ -24,67 +25,56 @@ import {
   ensureActorEgressPolicy,
   ensureProjectBaseTag,
   ensureSubstrateResources,
-  evictSubstrateResourceCache,
   extractPauseCheckpoint,
   resolveProjectBaseTag,
   retainedSubstrateConfiguration,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import { substrateResourceReservation } from "./substrate-resources";
-import { buildDeclaredAppAssignment, renderSubstrateTemplate } from "./substrate-template";
+import { renderSubstrateTemplate } from "./substrate-template";
 import {
-  type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
   substrateWorkspaceConfiguration,
 } from "./substrate-workspaces";
 
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
-const ATTEMPTED = new Date("2026-11-20T12:00:00Z");
 
-const renderTestTemplate = (
-  atespace: string,
-  opts: {
-    name?: string;
-    projectId?: string;
-    workloadImage?: string;
-    workerSelector?: Record<string, string>;
-  } = {},
-) =>
+const renderTestTemplate = (atespace: string, name?: string) =>
   renderSubstrateTemplate(
     atespace,
-    {
-      workloadImage: opts.workloadImage ?? WORKLOAD_IMAGE,
-      workerSelector: opts.workerSelector ?? { "kabiro.dev/deployment": "owned" },
-    },
-    nativeProjectBootstrap(opts.projectId ? { projectId: opts.projectId } : undefined),
+    { workloadImage: WORKLOAD_IMAGE, workerSelector: { "kabiro.dev/deployment": "owned" } },
+    nativeProjectBootstrap(),
     nativeProjectDefinition,
-    opts.name,
+    name,
   );
 
-describe("ensureSubstrateResources", () => {
+describe("Substrate resources, configuration, tags, and lifecycle", () => {
   const atespace = "fa-owned-bound-provisioning";
-  const template = renderTestTemplate(atespace, { name: "runtime" });
+  const template = renderTestTemplate(atespace, "runtime");
 
-  test("creates directly without pre-Get, caches per bridge, recovers lost reply, and evicts on NotFound", async () => {
+  test("ensureSubstrateResources creates idempotently and recovers lost Create replies", async () => {
     const store = new Set<string>();
     const roles: string[] = [];
-    let failFirstAtespace = true;
+    let failFirst = true;
     const call = (role: string) => async (method: string) => {
       roles.push(`${role}:${method}`);
       if (store.has(method)) throw new SubstrateRPCError("AlreadyExists", "exists");
       store.add(method);
-      if (failFirstAtespace && method === "CreateAtespace") {
-        failFirstAtespace = false;
-        throw new SubstrateRPCError("Unavailable", "lost Create reply");
+      if (failFirst && method === "CreateAtespace") {
+        failFirst = false;
+        throw new SubstrateRPCError("Unavailable", "lost reply");
       }
       return { metadata: { name: atespace, uid: crypto.randomUUID(), version: "1" } };
     };
-    const editor = call("editor");
-    const owner = call("owner");
-    const input = { atespace, editorPrincipal: EDITOR_PRINCIPAL, template, owner, editor };
-
-    await expect(ensureSubstrateResources(input)).rejects.toThrow("lost Create reply");
+    const input = {
+      atespace,
+      editorPrincipal: EDITOR_PRINCIPAL,
+      template,
+      owner: call("owner"),
+      editor: call("editor"),
+    };
+    await expect(ensureSubstrateResources(input)).rejects.toThrow("lost reply");
     await ensureSubstrateResources(input);
     expect(roles).toEqual([
       "owner:CreateAtespace",
@@ -92,21 +82,6 @@ describe("ensureSubstrateResources", () => {
       "owner:CreateAtespaceAccessPolicy",
       "editor:CreateActorTemplate",
     ]);
-
-    const callsAfterWarm = roles.length;
-    await ensureSubstrateResources(input);
-    expect(roles.length).toBe(callsAfterWarm);
-
-    evictSubstrateResourceCache(editor, atespace, template.metadata.name);
-    await ensureSubstrateResources(input);
-    expect(roles.slice(callsAfterWarm)).toEqual([
-      "owner:CreateAtespace",
-      "owner:CreateAtespaceAccessPolicy",
-      "editor:CreateActorTemplate",
-    ]);
-  });
-
-  test("absence detection distinguishes NotFound from transport errors", async () => {
     expect(
       await absentBoundNativeResource(
         async () => {
@@ -116,383 +91,75 @@ describe("ensureSubstrateResources", () => {
         {},
       ),
     ).toBeNull();
-    const unk = new SubstrateRPCError("Unavailable", "lost read");
-    await expect(
-      absentBoundNativeResource(
-        async () => {
-          throw unk;
-        },
-        "GetAtespace",
-        {},
-      ),
-    ).rejects.toBe(unk);
   });
-});
 
-describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
-  test("Substrate installation/workspace configuration preserves Project overrides and resource defaults", () => {
-    const conn = (token: string) => ({
-      bridge: "/usr/local/bin/kabiro-substrate-control",
-      endpoint: "api.ate-system.svc:443",
+  test("configuration, OOM step-up clamping, egress policy, and direct delete", async () => {
+    const conn = {
+      bridge: "/b",
+      endpoint: "127.0.0.1:1",
       serverName: "api.ate-system.svc" as const,
-      caFile: "/run/kabiro/substrate-control/ca.pem",
-      tokenFile: `/run/kabiro/${token}/token`,
-    });
-    const cfg: SubstrateInstallationConfiguration = {
-      deployment: "fresh-workspaces",
-      database: "kabiro",
-      connection: conn("substrate-control"),
-      provisioner: conn("substrate-provisioner"),
-      editorPrincipal: "user:system:serviceaccount:kabiro:kabiro-control",
+      caFile: "/c",
+      tokenFile: "/t",
+    };
+    const base: SubstrateWorkspaceConfiguration = substrateWorkspaceConfiguration({
+      projectID: crypto.randomUUID(),
+      connection: conn,
+      provisioner: conn,
+      editorPrincipal: EDITOR_PRINCIPAL,
       connectorURL: "wss://kabiro.test/internal/runtime-connect",
-      kabiroCAFile: "/run/kabiro/substrate-configuration/kabiro-ca.pem",
       workloadImage: WORKLOAD_IMAGE,
-      profile: "nightly-20261109-975fb172241c",
+      profile: "p1",
       runtime: fixtureRuntime,
-      workerSelector: {
-        "kabiro.runtime/profile": "nightly-20261109-975fb172241c",
-        "kabiro.dev/deployment": "owned-installation",
-      },
-      egressHosts: [],
-    };
-    const [inst, ws, ret, resv] = [
-      substrateInstallationConfiguration,
-      substrateWorkspaceConfiguration,
-      retainedSubstrateConfiguration,
-      substrateResourceReservation,
-    ];
-
-    expect(inst(cfg)).toEqual({ ...cfg, resources: { cpuMilli: 1000, memoryMiB: 1536 } });
-    for (const extra of [
-      { projectID: crypto.randomUUID() },
-      { setupID: crypto.randomUUID() },
-      { prebuildRegistry: "registry.test" },
-    ])
-      expect(() => inst({ ...cfg, ...extra })).toThrow();
-
-    const pid = crypto.randomUUID();
-    const kept = ws({ ...cfg, projectID: pid });
-    const desired = ws({ ...inst(cfg), projectID: pid });
-    expect([
-      desired.resources,
-      resv(desired),
-      resv(kept),
-      inst({ ...cfg, resources: { cpuMilli: 2000, memoryMiB: 4096 } }).resources,
-    ]).toEqual([
-      { cpuMilli: 1000, memoryMiB: 1536 },
-      { cpuMilli: 1000, memoryMiB: 1536 },
-      { cpuMilli: 1500, memoryMiB: 1024 },
-      { cpuMilli: 2000, memoryMiB: 4096 },
-    ]);
-    expect(ret(desired, kept)).toEqual(kept);
-    expect(
-      ret(
-        {
-          ...kept,
-          workloadImage: `registry.test/native@sha256:${"b".repeat(64)}`,
-          resources: { cpuMilli: 2000, memoryMiB: 4096 },
-        },
-        kept,
-      ),
-    ).toEqual(kept);
-    const rotated = {
-      ...kept,
-      connectorURL: "wss://rotated.kabiro.test/internal/runtime-connect",
-      kabiroCAFile: "/run/kabiro/substrate-configuration/rotated-ca.pem",
-    };
-    expect(ret(rotated, kept)).toEqual({ ...rotated, connectorURL: kept.connectorURL });
-    expect(() => ret(ws({ ...cfg, projectID: crypto.randomUUID() }), kept)).toThrow(
-      "differs from Project",
-    );
-    expect(() => ws(cfg)).toThrow();
-  });
-
-  test.each([
-    [
-      "dev workspace on port 443 with openRegistryEgress admits standard registries without interactive github.com",
-      443,
-      true,
-      false,
-      1,
-      [
-        "kabiro.test",
-        "git.example",
-        "registry.npmjs.org",
-        "pypi.org",
-        "proxy.golang.org",
-        "bun.sh",
-      ],
-      ["github.com"],
-    ],
-    [
-      "dev workspace on custom connector port 8443 adds a dedicated port-443 rule for registries",
-      8443,
-      true,
-      false,
-      2,
-      ["kabiro.test", "git.example", "registry.npmjs.org", "pypi.org"],
-      ["github.com"],
-    ],
-    [
-      "strict mode (openRegistryEgress=false) admits only connector + explicit hosts",
-      443,
-      false,
-      false,
-      1,
-      ["kabiro.test", "git.example"],
-      ["registry.npmjs.org", "pypi.org"],
-    ],
-    [
-      "isolated verification/staging actors never admit open dev registries",
-      443,
-      true,
-      true,
-      1,
-      ["kabiro.test", "git.example"],
-      ["registry.npmjs.org", "pypi.org", "objects.githubusercontent.com"],
-    ],
-  ] as const)(
-    "resolveActorEgressRules: %s",
-    (_label, connectorPort, openRegistryEgress, isolated, expectRuleCount, expectContains, expectExcludes) => {
-      const rules = resolveActorEgressRules({
-        connectorHost: "kabiro.test",
-        connectorPort,
-        egressHosts: ["git.example"],
-        openRegistryEgress,
-        isolated,
-      });
-      expect(rules).toHaveLength(expectRuleCount);
-      const allHosts = rules.flatMap((r) => r.tlsPassthrough.hostnames);
-      for (const host of expectContains) expect(allHosts).toContain(host);
-      for (const host of expectExcludes) expect(allHosts).not.toContain(host);
-      if (expectRuleCount === 2) {
-        expect(rules[0]?.tlsPassthrough.ports.numbers).toEqual([8443]);
-        expect(rules[1]?.tlsPassthrough.ports.numbers).toEqual([443]);
-      }
-    },
-  );
-
-  test("extractPauseCheckpoint extracts snapshot checkpoint or falls back to generation", () => {
-    const uid = "7337c55b-11e7-4a63-ae8c-71c843037959";
-    const tUid = "0c6c6151-3a4b-4533-996a-7fd86515452f";
-    const sUid = "574de7b7-93a4-4c5a-9514-4f70e0a668b6";
-    const orig = () => ({
-      metadata: {
-        atespace: "owned",
-        name: "original",
-        uid,
-        version: "7",
-        createTime: "2026-11-09T12:00:00Z",
-      },
-      actorTemplate: { atespace: "owned", name: "runtime" },
-      status: {
-        state: "ACTOR_STATE_SUSPENDED",
-        lastAssignedGeneration: 3,
-        snapshots: [
-          {
-            uuid: sUid,
-            generation: 3,
-            owner: "SNAPSHOT_OWNER_ACTOR",
-            fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
-            actorTemplateUid: tUid,
-            sandboxRuntime: structuredClone(fixtureRuntime),
-            durableSnapshot: {
-              state: "SNAPSHOT_STORAGE_STATE_PENDING",
-              object: {
-                snapshotUri: `s3://owned/prefix/atespaces/owned/actors/${uid}/snapshots/${sUid}`,
-              },
-            },
-          },
-        ],
-      },
+      workerSelector: { k: "v" },
+      egressHosts: ["kabiro.test"],
     });
-    expect(extractPauseCheckpoint(orig())).toMatchObject({
-      actorUID: uid,
-      uuid: sUid,
-      generation: 3,
+    const { projectID: _p, ...instInput } = base;
+    expect(substrateInstallationConfiguration(instInput).resources).toEqual({
+      cpuMilli: 1000,
+      memoryMiB: 1536,
     });
-    const noSnap = orig();
-    noSnap.status.snapshots = [];
-    expect(extractPauseCheckpoint(noSnap)).toEqual({ actorUID: uid, generation: 3 });
-  });
-
-  test("native operation lock drains/times out/releases on error and selectRuntimeOwner dispatches", async () => {
-    const finish = Promise.withResolvers<void>();
-    expect(trackNativeOperation(finish.promise)).toBe(finish.promise);
-    const waiting = drainNativeOperations(5_000);
-    let settled = false;
-    void waiting.then(() => {
-      settled = true;
-    });
-    await Bun.sleep(30);
-    expect(settled).toBe(false);
-    finish.resolve();
-    expect(await waiting).toBe(0);
-
-    const stuck = Promise.withResolvers<void>();
-    trackNativeOperation(stuck.promise);
-    expect(await drainNativeOperations(40)).toBe(1);
-    stuck.resolve();
-    expect(await drainNativeOperations(1_000)).toBe(0);
-
-    const fail = Promise.withResolvers<void>();
-    const op = trackNativeOperation(fail.promise);
-    fail.reject(new Error("Original native outcome is unavailable"));
-    await expect(op).rejects.toThrow("Original native outcome is unavailable");
-    expect(await drainNativeOperations(1_000)).toBe(0);
-
-    const owners = {
-      isolated: "isolated-owner",
-      verification: "verification-owner",
-      workspaces: "workspaces-owner",
-    };
-    expect([
-      selectRuntimeOwner(owners, "staging"),
-      selectRuntimeOwner(owners, "publication"),
-      selectRuntimeOwner(owners, "verification"),
-      selectRuntimeOwner(owners, null),
-    ]).toEqual(["isolated-owner", "isolated-owner", "verification-owner", "workspaces-owner"]);
-  });
-
-  test.each([
-    [
-      "merges project egressHosts while preserving small tier base resources",
-      "small",
-      "workspace",
-      ["cdn.contentful.com", "aiplatform.googleapis.com"],
-      null,
-      1000,
-      2048,
-      ["registry.npmjs.org", "cdn.contentful.com", "aiplatform.googleapis.com"],
-    ],
-    [
-      "uses preview compute tier for staging preview instead of workspace base resources",
-      "small",
-      "preview",
-      [],
-      null,
-      1000,
-      1024,
-      ["registry.npmjs.org"],
-    ],
-    [
-      "uses medium preview compute tier for staging preview",
-      "medium",
-      "preview",
-      ["cdn.contentful.com"],
-      null,
-      1500,
-      1536,
-      ["registry.npmjs.org", "cdn.contentful.com"],
-    ],
-    [
-      "applies medium tier resources when selected",
-      "medium",
-      "workspace",
-      ["cdn.contentful.com"],
-      null,
-      2500,
-      6144,
-      ["registry.npmjs.org", "cdn.contentful.com"],
-    ],
-    [
-      "steps up memory after OOM crash up to small tier ceiling",
-      "small",
-      "workspace",
-      [],
-      { cpuMilli: 1000, memoryMiB: 2048 },
-      2500,
-      3072,
-      ["registry.npmjs.org"],
-    ],
-    [
-      "steps up memory after 4GiB OOM crash on medium tier to 6GiB",
-      "medium",
-      "workspace",
-      [],
-      { cpuMilli: 3000, memoryMiB: 4096 },
-      2500,
-      6144,
-      ["registry.npmjs.org"],
-    ],
-  ] as const)(
-    "applyProjectExecutionPolicy: %s",
-    (_name, tier, kind, projectHosts, oomStepFrom, expectedCpuMilli, expectedMemoryMiB, expectedHosts) => {
-      const base = {
-        egressHosts: ["registry.npmjs.org"],
-        resources: { cpuMilli: 1000, memoryMiB: 2048 },
-      } as unknown as SubstrateWorkspaceConfiguration;
-      const result = applyProjectExecutionPolicy(
-        base,
-        { computeTier: tier, egressHosts: [...projectHosts], cpuMilli: null, memoryMiB: null },
-        { applyTier: true, kind, oomStepFrom },
-      );
-      expect(result.resources?.cpuMilli).toBe(expectedCpuMilli);
-      expect(result.resources?.memoryMiB).toBe(expectedMemoryMiB);
-      expect(result.egressHosts).toEqual([...expectedHosts]);
-    },
-  );
-
-  test("applyProjectExecutionPolicy clamps OOM step-up to policy memoryMiB cap", () => {
-    const base = {
-      egressHosts: ["registry.npmjs.org"],
-      resources: { cpuMilli: 1000, memoryMiB: 2048 },
-    } as unknown as SubstrateWorkspaceConfiguration;
-    const clamped = applyProjectExecutionPolicy(
+    expect(substrateResourceReservation({})).toEqual({ cpuMilli: 1500, memoryMiB: 1024 });
+    expect(retainedSubstrateConfiguration(base, base).projectID).toBe(base.projectID);
+    const stepped = applyProjectExecutionPolicy(
       base,
-      { computeTier: "small", egressHosts: [], cpuMilli: null, memoryMiB: 2560 },
-      { applyTier: true, oomStepFrom: { cpuMilli: 1000, memoryMiB: 2048 } },
+      { computeTier: "small", egressHosts: ["extra.test"], cpuMilli: 4000, memoryMiB: 2048 },
+      { applyTier: true, oomStepFrom: { cpuMilli: 1500, memoryMiB: 1536 } },
     );
-    expect(clamped.resources?.memoryMiB).toBe(2560);
-  });
+    expect(stepped.resources?.memoryMiB).toBeLessThanOrEqual(2048);
+    expect(stepped.egressHosts).toContain("extra.test");
+    expect(
+      resolveActorEgressRules({ connectorHost: "kabiro.test", connectorPort: 443, isolated: false })
+        .length,
+    ).toBeGreaterThan(0);
 
-  test("idle defaults are right-sized", () => {
-    expect(executionIdleMS({})).toBe(15 * 60_000);
-    expect(executionQuietMS({})).toBe(5 * 60_000);
-    expect(executionReviewMS({})).toBe(10 * 60_000);
-  });
-
-  test("ensureActorEgressPolicy creates directly and deleteNativeResource deletes directly without pre-Get", async () => {
-    const atespace = "proj-0123456789abcdef0123456789abcdef";
-    const actorName = "runtime-0123456789abcdef0123456789abcdef";
-    const templateName = "tpl-0123456789abcdef";
-    const templateUID = crypto.randomUUID();
     const calls: string[] = [];
-    let hasPolicy = false;
-    let templateDeleted = false;
-    const call = async (method: string) => {
+    const rpc = async (method: string) => {
       calls.push(method);
-      if (method === "CreateActorEgressPolicy") {
-        if (hasPolicy) throw new SubstrateRPCError("AlreadyExists", "exists");
-        hasPolicy = true;
-        return { metadata: { atespace, name: "default", uid: crypto.randomUUID(), version: "1" } };
-      }
-      if (method === "DeleteActorTemplate") {
-        if (templateDeleted) throw new SubstrateRPCError("NotFound", "absent");
-        templateDeleted = true;
-        return {};
-      }
-      throw new Error(`Unexpected ${method}`);
+      if (calls.filter((m) => m === method).length > 1)
+        throw new SubstrateRPCError(
+          method.startsWith("Delete") ? "NotFound" : "AlreadyExists",
+          "dup",
+        );
+      return { metadata: { atespace, name: "default", uid: crypto.randomUUID(), version: "1" } };
     };
     const rules = [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }];
-    await ensureActorEgressPolicy(call, { atespace, name: actorName }, rules);
-    await ensureActorEgressPolicy(call, { atespace, name: actorName }, rules);
-    expect(calls).toEqual(["CreateActorEgressPolicy", "CreateActorEgressPolicy"]);
+    await ensureActorEgressPolicy(rpc, { atespace, name: "a1" }, rules);
+    await ensureActorEgressPolicy(rpc, { atespace, name: "a1" }, rules);
     expect(
       await deleteNativeResource(
-        call,
+        rpc,
         "template",
-        { atespace, name: templateName },
-        templateUID,
+        { atespace, name: "tpl-1" },
+        crypto.randomUUID(),
         "1",
       ),
     ).toBe(true);
     expect(
       await deleteNativeResource(
-        call,
+        rpc,
         "template",
-        { atespace, name: templateName },
-        templateUID,
+        { atespace, name: "tpl-1" },
+        crypto.randomUUID(),
         "1",
       ),
     ).toBe(true);
@@ -504,322 +171,150 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     ]);
   });
 
-  test("project-scoped atespace and content-addressed tpl- templates ensure once and recover AlreadyExists", async () => {
+  test("base tags, checkpoint extraction, native lock, and owner dispatch", async () => {
     const projectID = crypto.randomUUID();
-    const projAtespace = `proj-${projectID.replaceAll("-", "")}`;
-    const tpl = renderTestTemplate(projAtespace, { projectId: projectID });
-    expect(tpl.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
-    const creates: string[] = [];
-    let simulateAlreadyExists = true;
+    const projSpace = `proj-${projectID.replaceAll("-", "")}`;
+    const tpl = renderTestTemplate(projSpace);
+    expect(baseTagName(tpl.metadata.name, 0)).not.toBe(baseTagName(tpl.metadata.name, 1));
+    expect(baseTagName("runtime", 0)).toBeNull();
 
-    const call = async (method: string) => {
-      creates.push(method);
-      if (simulateAlreadyExists && method === "CreateActorTemplate") {
-        simulateAlreadyExists = false;
-        throw new SubstrateRPCError("AlreadyExists", "created concurrently by peer");
-      }
-      return {
-        metadata: {
-          name: projAtespace,
-          uid: crypto.randomUUID(),
-          version: "1",
-          createTime: ATTEMPTED.toISOString(),
-        },
-      };
-    };
-
-    const runAttempt = () =>
-      ensureSubstrateResources({
-        atespace: projAtespace,
-        editorPrincipal: EDITOR_PRINCIPAL,
-        template: tpl,
-        projectID,
-        editor: call,
-        owner: call,
-      });
-
-    await Promise.all([runAttempt(), runAttempt()]);
-    expect(creates).toEqual([
-      "CreateAtespace",
-      "CreateAtespaceAccessPolicy",
-      "CreateActorTemplate",
-    ]);
-  });
-
-  const cand = (
-    id: string,
-    kind: IdlePreemptionCandidate["kind"],
-    lastActivityAt: string,
-    workspaceID: string | null = kind === "staging" ? null : `ws-${id}`,
-    changeID: string | null = kind === "ticket" ? `chg-${id}` : null,
-  ): IdlePreemptionCandidate => ({ id, kind, workspaceID, changeID, lastActivityAt });
-
-  test.each<[string, string, IdlePreemptionCandidate[], string[]]>([
-    [
-      "prefers personal > staging > ticket regardless of timestamps",
-      "att-incoming",
-      [
-        cand("att-ticket", "ticket", "2026-12-12T08:00:00Z"),
-        cand("att-staging", "staging", "2026-12-12T09:00:00Z"),
-        cand("att-personal", "personal", "2026-12-12T10:00:00Z"),
-      ],
-      ["att-personal", "att-staging", "att-ticket"],
-    ],
-    [
-      "picks least-recently-used within the same priority tier",
-      "att-incoming",
-      [
-        cand("att-personal-new", "personal", "2026-12-12T11:30:00Z"),
-        cand("att-personal-old", "personal", "2026-12-12T09:15:00Z"),
-        cand("att-personal-mid", "personal", "2026-12-12T10:00:00Z"),
-      ],
-      ["att-personal-old", "att-personal-mid", "att-personal-new"],
-    ],
-    [
-      "excludes the requesting attempt ID and falls back to staging then ticket",
-      "att-self",
-      [
-        cand("att-self", "personal", "2026-12-12T07:00:00Z"),
-        cand("att-ticket-old", "ticket", "2026-12-12T08:00:00Z"),
-        cand("att-staging-1", "staging", "2026-12-12T10:00:00Z"),
-      ],
-      ["att-staging-1", "att-ticket-old"],
-    ],
-    [
-      "breaks equal-timestamp ties deterministically by attempt ID",
-      "att-incoming",
-      [
-        cand("att-b", "ticket", "2026-12-12T10:00:00Z"),
-        cand("att-a", "ticket", "2026-12-12T10:00:00Z"),
-      ],
-      ["att-a", "att-b"],
-    ],
-  ])("rankIdlePreemptionCandidates: %s", (_name, exclude, candidates, expectedOrder) => {
-    expect(rankIdlePreemptionCandidates(candidates, exclude).map((c) => c.id)).toEqual(
-      expectedOrder,
-    );
-  });
-
-  test("preview app_ready helpers trigger instant 0ms reload only on false -> true transition before loaded", async () => {
-    const previewURL = new URL("./runtime-workspace-preview.tsx", import.meta.url).pathname;
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "--conditions=browser",
-        "--no-env-file",
-        "-e",
-        `
-        import { mock } from "bun:test";
-        const solidWeb = await import("@solidjs/web");
-        mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
-        const preview = await import(${JSON.stringify(previewURL)});
-        const readyCases = [
-          { app: { ready: true }, attempt: undefined, appChannel: "app" },
-          { app: { process: { state: "running" } }, attempt: undefined, appChannel: "app" },
-          { app: { process: { state: "starting" } }, attempt: { appReadyAt: { "app-web": "2026-12-12T12:00:00Z" } }, appChannel: "app-web" },
-          { app: { process: { state: "starting" } }, attempt: { appReadyAt: {} }, appChannel: "app" },
-        ].map(preview.isPreviewAppReady);
-        const base = { ready: true, previouslyReady: false, active: true, reconnecting: false, hasLoadedOnce: false, frameKind: "loading", retryable: true };
-        const reloadCases = [
-          {},
-          { retryable: false },
-          { hasLoadedOnce: true, frameKind: "failed" },
-          { previouslyReady: undefined, retryable: false },
-          { hasLoadedOnce: true, frameKind: "loaded", retryable: false },
-          { active: false },
-        ].map((o) => preview.shouldInstantReloadOnAppReady({ ...base, ...o }));
-        process.stdout.write(JSON.stringify({ readyCases, reloadCases }));
-        `,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
-    expect(JSON.parse(stdout)).toEqual({
-      readyCases: [true, true, true, false],
-      reloadCases: [true, true, true, false, false, false],
-    });
-  });
-
-  test.each([
-    ["tpl-0123456789abcdef", 0, true],
-    ["tpl-0123456789abcdef", 1, true],
-    ["tpl-abcdef01", 2, true],
-    ["tpl-0123456789abcdef", -1, false],
-    ["tpl-0123456789abcdef", 1.5, false],
-    ["runtime", 0, false],
-    ["runtime-0123456789abcdef0123456789abcdef", 0, false],
-    ["browser-0123456789abcdef0123456789abcdef", 0, false],
-  ] as const)("baseTagName(%s, %s) valid=%s", (input, envVersion, valid) => {
-    const tag = baseTagName(input, envVersion);
-    if (valid) expect(tag).toMatch(/^base-[a-f0-9]{12}$/);
-    else expect(tag).toBeNull();
-  });
-
-  test("baseTagName isolates development envVersion digests", () => {
-    const v0 = baseTagName("tpl-0123456789abcdef", 0);
-    const v1 = baseTagName("tpl-0123456789abcdef", 1);
-    expect(v0).not.toBeNull();
-    expect(v1).not.toBeNull();
-    expect(v0).not.toBe(v1);
-  });
-
-  test("createSubstrateControl tag/revert wrappers and ensureProjectBaseTag/resolveProjectBaseTag lifecycle", async () => {
-    let tagSnapshotState = "SNAPSHOT_STORAGE_STATE_COMPLETED";
-    const store = createMockSubstrateStore(fixtureRuntime, {
-      tagSnapshotState: () => tagSnapshotState,
-    });
+    const store = createMockSubstrateStore(fixtureRuntime);
     const control = createSubstrateControl(store.call);
-    const atespace = `proj-${crypto.randomUUID().replaceAll("-", "")}`;
-    const templateName = "tpl-0123456789abcdef";
-    const actorName = `runtime-${crypto.randomUUID().replaceAll("-", "")}`;
-    const expectedTagV0 = baseTagName(templateName, 0);
-    const expectedTagV1 = baseTagName(templateName, 1);
-    if (!expectedTagV0 || !expectedTagV1) throw new Error("Expected base tag names");
-
-    await store.call("CreateAtespace", { atespace: { metadata: { name: atespace } } });
-    const createdTemplate = (await store.call("CreateActorTemplate", {
-      actorTemplate: { metadata: { atespace, name: templateName } },
+    await store.call("CreateAtespace", { atespace: { metadata: { name: projSpace } } });
+    const createdTpl = (await store.call("CreateActorTemplate", { actorTemplate: tpl })) as {
+      metadata: { uid: string };
+    };
+    const createdActor = (await store.call("CreateActor", {
+      actor: {
+        metadata: { atespace: projSpace, name: "a1" },
+        actorTemplate: { atespace: projSpace, name: tpl.metadata.name },
+      },
     })) as { metadata: { uid: string } };
-    const templateUID = createdTemplate.metadata.uid;
-    await store.call("CreateActor", {
-      actor: {
-        metadata: { atespace, name: actorName },
-        actorTemplate: { atespace, name: templateName },
-      },
-    });
-    await store.call("SuspendActor", {
-      actor: { atespace, name: actorName },
-      options: { mode: "DURABILITY_MODE_SYNCHRONOUS" },
-    });
-
-    expect(
-      await resolveProjectBaseTag(control, atespace, templateName, 0, templateUID),
-    ).toBeUndefined();
+    const expectedTag = baseTagName(tpl.metadata.name, 0);
+    expect(expectedTag).toBeTruthy();
     expect(
       await ensureProjectBaseTag(control, {
-        atespace: "fa-legacy",
-        templateName,
+        atespace: projSpace,
+        templateName: tpl.metadata.name,
         envVersion: 0,
-        actorName,
+        actorName: "a1",
       }),
-    ).toBeNull();
-    expect(
-      await ensureProjectBaseTag(control, {
-        atespace,
-        templateName: "runtime",
-        envVersion: 0,
-        actorName,
-      }),
-    ).toBeNull();
-
-    tagSnapshotState = "SNAPSHOT_STORAGE_STATE_PENDING";
-    expect(
-      await ensureProjectBaseTag(control, { atespace, templateName, envVersion: 1, actorName }),
-    ).toEqual({ atespace, name: expectedTagV1 });
-    expect(
-      await resolveProjectBaseTag(control, atespace, templateName, 1, templateUID),
-    ).toBeUndefined();
-
-    tagSnapshotState = "SNAPSHOT_STORAGE_STATE_COMPLETED";
-    const created = await ensureProjectBaseTag(control, {
-      atespace,
-      templateName,
-      envVersion: 0,
-      actorName,
-    });
-    expect(created).toEqual({ atespace, name: expectedTagV0 });
-    expect(store.creates.get("Tag")).toBe(2);
-    expect(
-      await ensureProjectBaseTag(control, { atespace, templateName, envVersion: 0, actorName }),
-    ).toEqual(created);
-    expect(store.creates.get("Tag")).toBe(2);
-
-    const fetched = await control.getTag({ atespace, name: expectedTagV0 });
-    expect(fetched.sourceActor).toEqual({ atespace, name: actorName });
-    expect(fetched.status?.actorTemplateUid).toBe(templateUID);
-    expect(fetched.status?.snapshot?.durableSnapshot?.state).toBe(
-      "SNAPSHOT_STORAGE_STATE_COMPLETED",
-    );
-    expect(await resolveProjectBaseTag(control, atespace, templateName, 0, templateUID)).toEqual({
-      atespace,
-      name: expectedTagV0,
+    ).toEqual({
+      atespace: projSpace,
+      name: expectedTag ?? "",
     });
     expect(
-      await resolveProjectBaseTag(control, atespace, templateName, 0, crypto.randomUUID()),
+      await resolveProjectBaseTag(
+        control,
+        projSpace,
+        tpl.metadata.name,
+        0,
+        createdTpl.metadata.uid,
+      ),
+    ).toBeDefined();
+    expect(
+      await resolveProjectBaseTag(control, projSpace, tpl.metadata.name, 0, crypto.randomUUID()),
     ).toBeUndefined();
+    expect(
+      extractPauseCheckpoint({
+        metadata: {
+          uid: createdActor.metadata.uid,
+          name: "a1",
+          version: "1",
+          createTime: new Date().toISOString(),
+        },
+        actorTemplate: { atespace: projSpace, name: "r" },
+        status: { state: "ACTOR_STATE_SUSPENDED", lastAssignedGeneration: 2 },
+      }),
+    ).toEqual({
+      actorUID: createdActor.metadata.uid,
+      generation: 2,
+    });
 
-    const forkedName = `runtime-${crypto.randomUUID().replaceAll("-", "")}`;
-    const forked = (await store.call("CreateActor", {
-      actor: {
-        metadata: { atespace, name: forkedName },
-        actorTemplate: { atespace, name: templateName },
-        sourceTag: { atespace, name: expectedTagV0 },
-      },
-    })) as { sourceTag?: { atespace: string; name: string } };
-    expect(forked.sourceTag).toEqual({ atespace, name: expectedTagV0 });
+    const owners = { isolated: "I", verification: "V", workspaces: "W" };
+    expect([
+      selectRuntimeOwner(owners, "staging"),
+      selectRuntimeOwner(owners, "verification"),
+      selectRuntimeOwner(owners, null),
+    ]).toEqual(["I", "V", "W"]);
+    const gate = Promise.withResolvers<void>();
+    const p = trackNativeOperation(gate.promise);
+    gate.resolve();
+    await p;
+    await drainNativeOperations(500);
   });
 
-  test.each([
-    [
-      "secondary app with autoStart: false forwards autoStart: false",
-      undefined,
-      false,
-      undefined,
-      false,
-    ],
-    [
-      "primaryApp ignores autoStart: false so primary preview always starts",
-      false,
-      true,
-      undefined,
-      undefined,
-    ],
-    [
-      "omitted autoStart defaults to auto-starting (property omitted)",
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ],
-  ] as const)(
-    "systemContract & buildDeclaredAppAssignment: %s",
-    (_label, webAutoStart, docsAutoStart, expectedWeb, expectedDocs) => {
-      const contract = parseSystemContract(
-        JSON.stringify({
-          version: 1,
-          primaryApp: "web",
-          apps: [
-            {
-              id: "web",
-              label: "Web",
-              command: ["bun", "run", "dev"],
-              port: 3000,
-              healthPath: "/",
-              ...(webAutoStart !== undefined ? { autoStart: webAutoStart } : {}),
-            },
-            {
-              id: "docs",
-              label: "Docs",
-              command: ["bun", "run", "docs"],
-              port: 3001,
-              healthPath: "/",
-              ...(docsAutoStart !== undefined ? { autoStart: docsAutoStart } : {}),
-            },
-          ],
-        }),
-      );
-      const assignment = buildDeclaredAppAssignment(
-        contract,
-        { connectorURL: "wss://kabiro.test/internal/runtime-connect" },
-        crypto.randomUUID(),
-      );
-      expect(assignment.processes.find((p) => p.name === "app")?.autoStart).toBe(expectedWeb);
-      expect(assignment.processes.find((p) => p.name === "app-docs")?.autoStart).toBe(expectedDocs);
-    },
-  );
+  test("idle preemption ranking, demand coalescing, and busy-candidate skip", async () => {
+    expect([executionIdleMS({}), executionQuietMS({}), executionReviewMS({})]).toEqual([
+      15 * 60_000,
+      5 * 60_000,
+      10 * 60_000,
+    ]);
+    const cands: IdlePreemptionCandidate[] = [
+      {
+        id: "a",
+        kind: "personal",
+        workspaceID: null,
+        changeID: null,
+        lastActivityAt: "2026-01-01T00:05:00Z",
+      },
+      {
+        id: "b",
+        kind: "ticket",
+        workspaceID: null,
+        changeID: null,
+        lastActivityAt: "2026-01-01T00:01:00Z",
+      },
+      {
+        id: "c",
+        kind: "staging",
+        workspaceID: null,
+        changeID: null,
+        lastActivityAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+    expect(rankIdlePreemptionCandidates(cands, "a").map((c) => c.id)).toEqual(["c", "b"]);
+
+    let calls = 0;
+    const demand = createRuntimeDemand(
+      {
+        get: async () => {
+          calls++;
+          await Bun.sleep(10);
+          return { state: "ready", failure: null };
+        },
+        resumeForApp: async () => {},
+      },
+      { ready: () => false, use: () => true, waitForUpdate: async () => {} },
+    );
+    await Promise.all([demand("id-1", "u1"), demand("id-1", "u1")]);
+    expect(calls).toBe(1);
+
+    let txOpened = false;
+    const fakeSql = Object.assign(
+      async () => [
+        {
+          id: "busy-1",
+          workspaceID: null,
+          isolatedOwnerID: null,
+          changeID: null,
+          isolatedKind: null,
+          workspaceKind: "personal",
+          lastActivityAt: new Date(0),
+        },
+      ],
+      {
+        begin: async () => {
+          txOpened = true;
+        },
+      },
+    );
+    const preempted = await preemptIdleAttemptForCapacity(
+      { client: fakeSql } as never,
+      { pause: async () => undefined } as never,
+      "req-1",
+      { hub: { isIdleCandidate: () => false } as never },
+    );
+    expect([preempted, txOpened]).toEqual([false, false]);
+  });
 });

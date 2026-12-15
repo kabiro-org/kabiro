@@ -543,9 +543,8 @@ func (peer *nativeBrowserPeer) openAppSocket(request *http.Request, app string) 
 				if request.Context().Err() != nil || peer.ctx.Err() != nil || pending.lastErr() != nil {
 					return
 				}
-				data, _ := base64.StdEncoding.DecodeString(frame.Data)
 				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if conn.WriteMessage(frame.MessageType, data) != nil {
+				if conn.WriteMessage(frame.MessageType, frame.RawData) != nil {
 					return
 				}
 			}
@@ -557,7 +556,7 @@ func (peer *nativeBrowserPeer) openAppSocket(request *http.Request, app string) 
 			}
 			if peer.sendContext(request.Context(), nativeBrowserFrame{
 				Type: "app-socket-message", ID: first.ID, Scope: &peer.scope,
-				MessageType: kind, Data: base64.StdEncoding.EncodeToString(data),
+				MessageType: kind, RawData: data,
 			}) != nil {
 				break
 			}

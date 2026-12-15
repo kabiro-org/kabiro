@@ -1,4 +1,4 @@
-export type BridgePin = {
+type BridgePin = {
   id: string;
   selector: string;
   label: string;
@@ -20,7 +20,7 @@ type BridgePhase =
 
 type BridgeSession = ReturnType<typeof createBridgeSession>;
 
-// Self-contained kabiro serialized into the isolated App origin bridge script.
+// Self-contained session state serialized into the isolated App origin bridge script.
 // Must not reference any outer module bindings.
 export function createBridgeSession(initialPage: string) {
   const state = {
@@ -87,8 +87,7 @@ export function createBridgeSession(initialPage: string) {
     applyTheme(raw: unknown) {
       if (!raw || typeof raw !== "object") return false;
       const theme = raw as Record<string, unknown>;
-      const validColor = (value: unknown): value is string =>
-        strMax(value, 80) && CSS.supports("color", value);
+      const validColor = (v: unknown): v is string => strMax(v, 80) && CSS.supports("color", v);
       if (validColor(theme["accent"])) state.theme.accent = theme["accent"];
       if (validColor(theme["foreground"])) state.theme.foreground = theme["foreground"];
       if (strMax(theme["fontFamily"], 256) && CSS.supports("font-family", theme["fontFamily"]))
@@ -132,16 +131,26 @@ export function createBridgeSession(initialPage: string) {
   };
 }
 
-type BridgeDom = ReturnType<typeof createBridgeDom>;
+let serializedBridgeParts: { readonly prefix: string; readonly suffix: string } | undefined;
 
 // Runs on the isolated App origin, without Kabiro credentials or decision authority.
 export function previewBridge(origin: string) {
-  return `(${installPreviewBridge.toString()})(${JSON.stringify(origin)}, ${createBridgeSession.toString()}, ${createBridgeDom.toString()})`;
+  if (serializedBridgeParts === undefined) {
+    serializedBridgeParts = {
+      prefix: `(${installPreviewBridge.toString()})(`,
+      suffix: `, ${createBridgeSession.toString()})`,
+    };
+  }
+  return `${serializedBridgeParts.prefix}${JSON.stringify(origin)}${serializedBridgeParts.suffix}`;
 }
 
-// Self-contained DOM overlay helper serialized into the isolated App origin bridge script.
-// Must not reference any outer module bindings.
-function createBridgeDom() {
+function installPreviewBridge(
+  kabiroOrigin: string,
+  createSession: (initialPage: string) => BridgeSession,
+) {
+  const scriptSource = (document.currentScript as HTMLScriptElement | null)?.src;
+  const session = createSession(location.pathname);
+
   const mkDiv = (styles?: Partial<CSSStyleDeclaration>) => {
     const el = document.createElement("div");
     if (styles) Object.assign(el.style, styles);
@@ -149,8 +158,6 @@ function createBridgeDom() {
   };
   const decoration = mkDiv();
   decoration.dataset["kabiroReview"] = "";
-  decoration.tabIndex = -1;
-
   const outline = mkDiv({
     position: "fixed",
     pointerEvents: "none",
@@ -162,33 +169,22 @@ function createBridgeDom() {
     borderRadius: "4px",
   });
   outline.setAttribute("aria-hidden", "true");
-
-  const announcement = mkDiv({
-    position: "fixed",
-    width: "1px",
-    height: "1px",
-    overflow: "hidden",
-    clipPath: "inset(50%)",
-  });
-  announcement.setAttribute("role", "status");
-  announcement.setAttribute("aria-live", "polite");
-
   const pinLayer = mkDiv();
-  decoration.append(outline, announcement, pinLayer);
+  decoration.append(outline, pinLayer);
 
-  function label(node: Element) {
-    const referenced = (node.getAttribute("aria-labelledby") ?? "")
-      .split(/\s+/)
-      .slice(0, 5)
-      .map((id) => document.getElementById(id)?.textContent ?? "")
-      .join(" ");
+  const label = (node: Element) => {
     const field =
       node instanceof HTMLInputElement ||
       node instanceof HTMLSelectElement ||
       node instanceof HTMLTextAreaElement;
     const name = (
       node.getAttribute("aria-label") ||
-      referenced.trim() ||
+      (node.getAttribute("aria-labelledby") ?? "")
+        .split(/\s+/)
+        .slice(0, 5)
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" ")
+        .trim() ||
       (field ? [...(node.labels ?? [])].map((item) => item.textContent).join(" ") : "") ||
       node.getAttribute("alt") ||
       node.textContent ||
@@ -206,9 +202,9 @@ function createBridgeDom() {
           ? "link"
           : "";
     return (name ? `${name}${role ? ` ${role}` : ""}` : "Selected area").trim().slice(0, 1_000);
-  }
+  };
 
-  function selector(node: Element) {
+  const selector = (node: Element) => {
     const path: string[] = [];
     for (let cur: Element | null = node; cur && path.length < 12; cur = cur.parentElement) {
       if (cur === document.documentElement) {
@@ -226,111 +222,24 @@ function createBridgeDom() {
     }
     const value = path.join(" > ");
     return value.length <= 1_000 ? value : undefined;
-  }
-
-  return {
-    label,
-    selector,
-    contains: (node: Node) => decoration.contains(node),
-    isPinButton: (node: Element): node is HTMLButtonElement =>
-      node instanceof HTMLButtonElement && pinLayer.contains(node),
-    isOwned: (node: Node) =>
-      decoration.contains(node) ||
-      (node instanceof Element && Boolean(node.closest("[data-kabiro-review]"))),
-    ensureAttached() {
-      if (!decoration.isConnected) document.documentElement.append(decoration);
-    },
-    focusDecoration: () => decoration.focus({ preventScroll: true }),
-    announce(text: string) {
-      announcement.textContent = text;
-    },
-    applyTheme(theme: BridgeTheme) {
-      outline.style.borderColor = theme.accent;
-      outline.style.backgroundColor = `color-mix(in srgb, ${theme.accent} 8%, transparent)`;
-    },
-    showOutline(node: Element) {
-      const rect = node.getBoundingClientRect();
-      Object.assign(outline.style, {
-        display: "block",
-        left: `${rect.x}px`,
-        top: `${rect.y}px`,
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-      });
-    },
-    hideOutline() {
-      outline.style.display = "none";
-    },
-    clearPins: () => pinLayer.replaceChildren(),
-    findPinButton: (feedbackId: unknown) =>
-      [...pinLayer.querySelectorAll("button")].find(
-        (node) => node.dataset["feedbackId"] === feedbackId,
-      ),
-    targets() {
-      return [
-        ...document.querySelectorAll(
-          "h1,h2,h3,p,label,button,a,input,select,textarea,[role=button],[tabindex]",
-        ),
-      ]
-        .filter((node) => {
-          if (decoration.contains(node)) return false;
-          const r = node.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        })
-        .slice(0, 2_000)
-        .concat([...pinLayer.querySelectorAll("button")]);
-    },
-    drawPins(pins: readonly BridgePin[], theme: BridgeTheme, onOpen: (id: string) => void) {
-      pinLayer.replaceChildren();
-      for (const pin of pins) {
-        let node: Element | null = null;
-        try {
-          node = document.querySelector(pin.selector);
-        } catch {
-          /* No arbitrary script evaluation. */
-        }
-        if (!node || decoration.contains(node) || label(node) !== pin.element) continue;
-        const rect = node.getBoundingClientRect();
-        if (rect.bottom < 0 || rect.top > innerHeight || !rect.width || !rect.height) continue;
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = pin.label;
-        button.dataset["feedbackId"] = pin.id;
-        button.setAttribute("aria-label", `Open feedback ${pin.label}`);
-        Object.assign(button.style, {
-          position: "fixed",
-          left: `${Math.min(innerWidth - 32, Math.max(0, rect.right - 14))}px`,
-          top: `${Math.max(0, rect.top - 14)}px`,
-          width: "32px",
-          height: "32px",
-          border: `2px solid ${theme.foreground}`,
-          borderRadius: "50% 50% 50% 3px",
-          background: theme.accent,
-          color: theme.foreground,
-          fontFamily: theme.fontFamily,
-          fontSize: theme.fontSize,
-          zIndex: "2147483647",
-          cursor: "pointer",
-        });
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          onOpen(pin.id);
-        });
-        pinLayer.append(button);
-      }
-    },
   };
-}
 
-function installPreviewBridge(
-  kabiroOrigin: string,
-  createSession: (initialPage: string) => BridgeSession,
-  createDom: () => BridgeDom,
-) {
-  const scriptSource = (document.currentScript as HTMLScriptElement | null)?.src;
-  const session = createSession(location.pathname);
-  const dom = createDom();
+  const showOutline = (node: Element) => {
+    const rect = node.getBoundingClientRect();
+    Object.assign(outline.style, {
+      display: "block",
+      left: `${rect.x}px`,
+      top: `${rect.y}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    });
+  };
+
+  const send = (data: Record<string, unknown>) =>
+    parent.postMessage(
+      { ...data, token: session.token(), documentId: session.documentId() },
+      kabiroOrigin,
+    );
 
   const reportUse = () => {
     if (document.hidden || !scriptSource || !session.claimActivity(Date.now())) return;
@@ -348,11 +257,14 @@ function installPreviewBridge(
       signal: AbortSignal.timeout(420_000),
     }).catch(() => undefined);
   };
-  const activity = (event: Event) => {
-    if (event.isTrusted) reportUse();
-  };
   for (const name of ["pointerdown", "wheel", "keydown"] as const) {
-    document.addEventListener(name, activity, name === "keydown" ? undefined : { passive: true });
+    document.addEventListener(
+      name,
+      (e) => {
+        if (e.isTrusted) reportUse();
+      },
+      name === "keydown" ? undefined : { passive: true },
+    );
   }
 
   const reportLocation = () =>
@@ -376,25 +288,55 @@ function installPreviewBridge(
     }
   }
 
-  const send = (data: Record<string, unknown>) =>
-    parent.postMessage(
-      { ...data, token: session.token(), documentId: session.documentId() },
-      kabiroOrigin,
-    );
-
   function invalidate() {
-    dom.hideOutline();
-    dom.clearPins();
+    outline.style.display = "none";
+    pinLayer.replaceChildren();
     if (session.invalidate(location.pathname))
       send({ type: "kabiro-review-ready", page: session.page() });
   }
 
   function drawPins() {
-    if (!session.isActive()) return dom.clearPins();
+    pinLayer.replaceChildren();
+    if (!session.isActive()) return;
     if (location.pathname !== session.page()) return invalidate();
-    dom.drawPins(session.pins(), session.theme(), (feedbackId) =>
-      send({ type: "kabiro-review-open-feedback", feedbackId }),
-    );
+    const theme = session.theme();
+    for (const pin of session.pins()) {
+      let node: Element | null = null;
+      try {
+        node = document.querySelector(pin.selector);
+      } catch {
+        /* Invalid selector. */
+      }
+      if (!node || decoration.contains(node) || label(node) !== pin.element) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > innerHeight || !rect.width || !rect.height) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = pin.label;
+      button.dataset["feedbackId"] = pin.id;
+      button.setAttribute("aria-label", `Open feedback ${pin.label}`);
+      Object.assign(button.style, {
+        position: "fixed",
+        left: `${Math.min(innerWidth - 32, Math.max(0, rect.right - 14))}px`,
+        top: `${Math.max(0, rect.top - 14)}px`,
+        width: "32px",
+        height: "32px",
+        border: `2px solid ${theme.foreground}`,
+        borderRadius: "50% 50% 50% 3px",
+        background: theme.accent,
+        color: theme.foreground,
+        fontFamily: theme.fontFamily,
+        fontSize: theme.fontSize,
+        zIndex: "2147483647",
+        cursor: "pointer",
+      });
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        send({ type: "kabiro-review-open-feedback", feedbackId: pin.id });
+      });
+      pinLayer.append(button);
+    }
   }
 
   function choose(node: Element) {
@@ -404,14 +346,13 @@ function installPreviewBridge(
     const y = Math.max(0, Math.min(innerHeight - 1, rect.y));
     const selectionId = crypto.randomUUID();
     session.choose(node, selectionId);
-    dom.showOutline(node);
-    dom.announce("");
+    showOutline(node);
     send({
       type: "kabiro-review-selection",
       selectionId,
       page: location.pathname,
-      element: dom.label(node),
-      selector: dom.selector(node),
+      element: label(node),
+      selector: selector(node),
       region: {
         x: x / innerWidth,
         y: y / innerHeight,
@@ -421,80 +362,73 @@ function installPreviewBridge(
     });
   }
 
-  function handleNavigateMessage(data: { action?: unknown; path?: unknown }) {
-    if (data.action === "back") history.back();
-    else if (data.action === "forward") history.forward();
-    else if (data.action === "reload") location.reload();
+  function handleNavigate(d: { action?: unknown; path?: unknown }) {
+    if (d.action === "back") history.back();
+    else if (d.action === "forward") history.forward();
+    else if (d.action === "reload") location.reload();
     else if (
-      data.action === "goto" &&
-      typeof data.path === "string" &&
-      data.path.startsWith("/") &&
-      !data.path.startsWith("//")
-    ) {
-      location.assign(data.path);
-    }
+      d.action === "goto" &&
+      typeof d.path === "string" &&
+      d.path.startsWith("/") &&
+      !d.path.startsWith("//")
+    )
+      location.assign(d.path);
   }
 
-  function handleSelectMessage(data: { token: string; mode?: string; theme?: unknown }) {
-    if (session.applyTheme(data.theme)) dom.applyTheme(session.theme());
-    dom.hideOutline();
-    dom.ensureAttached();
-    const initial = data.mode === "element" ? (dom.targets()[0] ?? document.body) : null;
-    const phase = session.enterSelect(data.token, data.mode, initial);
-    if (phase.kind === "waiting" && phase.selected) {
-      dom.showOutline(phase.selected);
-      dom.focusDecoration();
-      dom.announce("Comment mode. Tab changes element, Enter selects, Escape exits.");
-    } else {
-      dom.announce("");
+  function handleSelect(d: Record<string, unknown>, token: string) {
+    if (session.applyTheme(d["theme"])) {
+      outline.style.borderColor = session.theme().accent;
+      outline.style.backgroundColor = `color-mix(in srgb, ${session.theme().accent} 8%, transparent)`;
     }
+    outline.style.display = "none";
+    if (!decoration.isConnected) document.documentElement.append(decoration);
+    const phase = session.enterSelect(
+      token,
+      d["mode"],
+      d["mode"] === "element" ? document.body : null,
+    );
     drawPins();
     if (phase.kind === "waiting") send({ type: "kabiro-review-ready", page: location.pathname });
   }
 
-  function handleReviewMessage(data: {
-    type?: unknown;
-    token: string;
-    documentId?: unknown;
-    feedbackId?: unknown;
-    pins?: unknown;
-    mode?: string;
-    theme?: unknown;
-  }) {
-    if (data.type === "kabiro-review-focus-feedback") {
-      if (!session.matchesParent(data.token, data.documentId)) return;
-      const button = dom.findPinButton(data.feedbackId);
-      if (button) {
-        session.focusElement(button);
-        button.focus({ preventScroll: true });
+  function handleReviewMsg(d: Record<string, unknown>) {
+    const token = d["token"] as string;
+    if (d["type"] === "kabiro-review-select") return handleSelect(d, token);
+    if (!session.matchesParent(token, d["documentId"])) return;
+    if (d["type"] === "kabiro-review-focus-feedback") {
+      const btn = [...pinLayer.querySelectorAll("button")].find(
+        (n) => n.dataset["feedbackId"] === d["feedbackId"],
+      );
+      if (btn) {
+        session.focusElement(btn);
+        btn.focus({ preventScroll: true });
       }
-    } else if (data.type === "kabiro-review-pins") {
-      if (!session.matchesParent(data.token, data.documentId) || !Array.isArray(data.pins)) return;
-      session.setPins(data.pins);
+    } else if (d["type"] === "kabiro-review-pins" && Array.isArray(d["pins"])) {
+      session.setPins(d["pins"]);
       drawPins();
-    } else if (data.type === "kabiro-review-select") {
-      handleSelectMessage(data);
     }
   }
 
   window.addEventListener("message", (event) => {
     if (event.source !== parent || event.origin !== kabiroOrigin) return;
-    if (event.isTrusted && event.data?.type === "kabiro-runtime-use") {
+    const d = event.data;
+    if (event.isTrusted && d?.type === "kabiro-runtime-use") {
       reportUse();
       reportLocation();
-    } else if (event.isTrusted && event.data?.type === "kabiro-preview-navigate") {
-      handleNavigateMessage(event.data);
-    } else if (typeof event.data?.token === "string") {
-      handleReviewMessage(event.data);
-    }
+    } else if (event.isTrusted && d?.type === "kabiro-preview-navigate") handleNavigate(d);
+    else if (typeof d?.token === "string") handleReviewMsg(d);
   });
 
   window.addEventListener(
     "pointermove",
     (event) => {
-      if (session.isWaiting() && event.target instanceof Element && !dom.contains(event.target)) {
+      if (
+        session.isWaiting() &&
+        event.target instanceof Element &&
+        !decoration.contains(event.target)
+      ) {
         session.hover(event.target);
-        dom.showOutline(event.target);
+        showOutline(event.target);
       }
     },
     true,
@@ -504,7 +438,7 @@ function installPreviewBridge(
     window.addEventListener(
       name,
       (event) => {
-        if (!session.isActive() || dom.contains(event.target as Node)) return;
+        if (!session.isActive() || decoration.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (name === "click" && session.isWaiting() && event.target instanceof Element) {
@@ -516,40 +450,16 @@ function installPreviewBridge(
     );
   }
 
-  function stepFocusTarget(shiftKey: boolean) {
-    const nodes = dom.targets();
-    const current = session.selectedElement();
-    const index = current ? nodes.indexOf(current) : -1;
-    const next = nodes[(index + (shiftKey ? -1 : 1) + nodes.length) % nodes.length] ?? null;
-    session.hover(next);
-    if (!next) return;
-    next.scrollIntoView({ block: "nearest", inline: "nearest" });
-    dom.showOutline(next);
-    dom.announce(dom.label(next));
-  }
-
   window.addEventListener(
     "keydown",
     (event) => {
-      if (!session.isActive()) return;
+      if (!session.isActive() || event.key !== "Escape") return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (event.key === "Escape") {
-        session.cancel();
-        dom.hideOutline();
-        drawPins();
-        send({ type: "kabiro-review-cancel" });
-        return;
-      }
-      if (!session.isWaiting()) return;
-      if (event.key === "Tab") {
-        stepFocusTarget(event.shiftKey);
-      } else if (event.key === "Enter" || event.key === " ") {
-        const current = session.selectedElement();
-        if (!current) return;
-        if (dom.isPinButton(current)) current.click();
-        else choose(current);
-      }
+      session.cancel();
+      outline.style.display = "none";
+      drawPins();
+      send({ type: "kabiro-review-cancel" });
     },
     true,
   );
@@ -557,7 +467,7 @@ function installPreviewBridge(
   const reposition = () =>
     session.scheduleFrame(() => {
       const current = session.selectedElement();
-      if (current && session.isActive()) dom.showOutline(current);
+      if (current && session.isActive()) showOutline(current);
       drawPins();
     });
   const onRouteChange = () => {
@@ -566,8 +476,6 @@ function installPreviewBridge(
   };
   window.addEventListener("scroll", reposition, true);
   window.addEventListener("resize", reposition);
-  window.addEventListener("input", invalidate, true);
-  window.addEventListener("change", invalidate, true);
   window.addEventListener("popstate", onRouteChange);
   window.addEventListener("hashchange", onRouteChange);
   (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener(
@@ -575,29 +483,6 @@ function installPreviewBridge(
     onRouteChange,
   );
 
-  new MutationObserver((records) => {
-    if (!session.isActive()) return;
-    if (
-      records.some(
-        (record) =>
-          !dom.isOwned(record.target) &&
-          (record.type !== "childList" ||
-            [...record.addedNodes, ...record.removedNodes].some((node) => !dom.isOwned(node))),
-      )
-    )
-      invalidate();
-  }).observe(document.documentElement, {
-    childList: true,
-    characterData: true,
-    attributes: true,
-    subtree: true,
-  });
-
-  // Kabiro appends this script after the complete HTML document. Show that
-  // delivered content without waiting for deferred App modules to finish.
-  // This acknowledges document delivery, not App health or hydration.
-  // The status is the App's own HTTP answer for this document, so Kabiro can
-  // tell an App error page from a connection it failed to make.
   const documentTiming = performance.getEntriesByType("navigation")[0] as
     | { responseStatus?: number }
     | undefined;

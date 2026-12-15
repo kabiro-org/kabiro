@@ -5,8 +5,7 @@ import { deliveryViewSchema } from "./contracts";
 import { createDeliveryController } from "./controller";
 
 test("Delivery shutdown joins admitted observation, refuses new work, and validates PR numbers", async () => {
-  const entered = Promise.withResolvers<void>();
-  const finish = Promise.withResolvers<void>();
+  const [entered, finish] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   let queries = 0;
   const query = async () => {
     queries++;
@@ -43,7 +42,6 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
   finish.resolve();
   await Promise.all([work, closing]);
   expect(drained).toBe(true);
-
   for (const ok of [28, "28"])
     expect(deliveryViewSchema.parse({ pullRequestNumber: ok }).pullRequestNumber).toBe(28);
   for (const empty of [undefined, null])

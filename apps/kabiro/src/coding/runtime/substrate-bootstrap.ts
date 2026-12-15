@@ -32,27 +32,6 @@ import {
 
 type Database = ReturnType<typeof createDatabase>;
 type ProvisionConfig = { connectorURL: string; publicOrigin?: string; egressHosts?: string[] };
-type DynamicRuntimeAssignment = {
-  version: 1;
-  runtimeAttemptId: string;
-  generation: number;
-  workspaceFolder?: string;
-  repositoryUrl?: string;
-  repositoryIdentity?: string;
-  revision?: string;
-  actorTemplatePath?: string;
-  controlUrl: string;
-  connectorStateDir?: string;
-  channels?: SubstrateAssignmentChannel[];
-  processes?: Array<{
-    name: string;
-    label?: string;
-    command: string[];
-    env?: Record<string, string>;
-    autoStart?: boolean;
-  }>;
-  environmentVersion: number;
-};
 type AttemptRecord = {
   id: string;
   projectID: string;
@@ -83,6 +62,12 @@ const uuidSchema = z.uuid();
 const containerNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const noStoreText = (body: string, status: number) =>
   new Response(body, { status, headers: { "cache-control": "no-store" } });
+const AGENT_CHANNEL: SubstrateAssignmentChannel = {
+  name: "agent",
+  kind: "agent",
+  target: "http://127.0.0.1:4096",
+  healthPath: "/api/info",
+};
 
 export function parseActorAuthHeaders(
   request: Request,
@@ -116,8 +101,8 @@ export function parseActorAuthHeaders(
   return { projectID, actorUID, container };
 }
 
-function cleanProcesses(processes: readonly SubstrateAssignmentProcess[]) {
-  return processes.map((proc) => {
+const cleanProcesses = (processes: readonly SubstrateAssignmentProcess[]) =>
+  processes.map((proc) => {
     const cleanEnv = proc.env
       ? Object.fromEntries(
           Object.entries(proc.env).filter((e): e is [string, string] => typeof e[1] === "string"),
@@ -131,7 +116,64 @@ function cleanProcesses(processes: readonly SubstrateAssignmentProcess[]) {
       ...(proc.autoStart === false ? { autoStart: false } : {}),
     };
   });
+
+const agentEndpoints = (
+  secret: string,
+  attemptID: string,
+  generation: number,
+  binding: unknown,
+  withBrowser: boolean,
+) => ({
+  modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
+  modelToken: runtimeModelToken(secret, attemptID, generation),
+  browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
+  browserToken: withBrowser ? runtimeBuildBrowserToken(secret, attemptID, generation) : "",
+});
+
+async function loadLiveAttemptByActorIn(
+  sql: DatabaseTransaction,
+  projectID: string,
+  actorUID: string,
+  requireEnvironmentIntent: boolean,
+): Promise<AttemptRecord | undefined> {
+  const [row] = await sql<AttemptRecord[]>`
+    SELECT a.id, a.project_id AS "projectID", a.workspace_id AS "workspaceID", a.change_id AS "changeID",
+      a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind", a.isolated_owner_id AS "isolatedOwnerID",
+      a.generation::int AS generation, a.revision, a.state, p.repository_url AS repository,
+      a.provision_intent AS "provisionIntent", NULLIF(a.meta->'environmentIntent', 'null'::jsonb) AS "environmentPayload"
+    FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
+    WHERE a.project_id=${projectID} AND a.actor_uid=${actorUID} AND a.deleted_at IS NULL
+      AND a.state IN ('starting','ready') AND a.provision_intent IS NOT NULL
+      AND (${!requireEnvironmentIntent} OR NULLIF(a.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation)
+    LIMIT 1`;
+  return row?.provisionIntent ? row : undefined;
 }
+
+const buildAssignment = (
+  row: Pick<AttemptRecord, "id" | "projectID" | "generation" | "revision">,
+  workload: WorkloadResult,
+  repositoryURL: string,
+  paths?: { workspaceFolder: string; connectorStateDir: string },
+) => ({
+  version: 1 as const,
+  runtimeAttemptId: row.id,
+  generation: row.generation,
+  controlUrl: workload.config.connectorURL,
+  environmentVersion: workload.environmentVersion,
+  ...(paths
+    ? {
+        workspaceFolder: paths.workspaceFolder,
+        repositoryUrl: repositoryURL,
+        repositoryIdentity: row.projectID,
+        revision: row.revision,
+        actorTemplatePath: workload.actorTemplatePath,
+        connectorStateDir: paths.connectorStateDir,
+        channels: workload.channels,
+        processes: cleanProcesses(workload.processes),
+      }
+    : {}),
+});
 
 function parseFrozenTemplate(raw: unknown) {
   const t = raw as Partial<FrozenProjectTemplate> | null;
@@ -143,22 +185,20 @@ function parseFrozenTemplate(raw: unknown) {
   )
     return null;
   try {
-    const frozen: FrozenProjectTemplate = { path: t.path, content: t.content, sha256: t.sha256 };
+    const frozen = { path: t.path, content: t.content, sha256: t.sha256 };
     return { frozen, template: parseVerifiedProjectTemplate(frozen) };
   } catch {
     return null;
   }
 }
 
-async function agentConfigurationIn(
+async function workspaceAgentConfigIn(
   sql: DatabaseTransaction,
-  changeID: string | null,
+  row: AttemptRecord,
   secret: string,
-  attemptID: string,
-  generation: number,
-  binding: unknown,
+  config: ProvisionConfig,
 ) {
-  const [admitted] = changeID
+  const [admitted] = row.changeID
     ? await sql<
         {
           modelID: string | null;
@@ -171,102 +211,38 @@ async function agentConfigurationIn(
         LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
           AND m.connection_id::text=t.authority->'modelConnection'->>'connectionID'
           AND m.connection_version::text=t.authority->'modelConnection'->>'version'
-        WHERE t.change_id=${changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`
+        WHERE t.change_id=${row.changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`
     : [];
-  let personal:
-    | {
-        modelID?: string | undefined;
-        provider: ModelProvider;
-        reasoningEffort?: "medium" | "high" | "xhigh" | "max" | undefined;
-      }
-    | undefined;
-  if (!changeID) {
-    const [[roleConn], [defaults], reasoningEffort] = await Promise.all([
-      sql<{ provider: ModelProvider | null }[]>`
-        SELECT c.settings->>'provider' AS provider FROM kabiro.model_settings ms
-        LEFT JOIN kabiro.model_settings c ON c.scope_type='connection'
-          AND c.connection_id=ms.connection_id AND c.connection_version=ms.connection_version
-        WHERE ms.scope_type='role_connection' AND ms.scope_key='build' LIMIT 1`,
-      sql<{ buildModelId: string | null }[]>`
-        SELECT settings->>'buildModelId' AS "buildModelId" FROM kabiro.model_settings
-        WHERE scope_type='default' AND scope_key='default' LIMIT 1`,
-      codingReasoningIn(sql),
-    ]);
-    personal = {
-      modelID: defaults?.buildModelId?.trim() || undefined,
-      provider: roleConn?.provider ?? "openai",
-      reasoningEffort,
-    };
-  }
+  const personal = row.changeID
+    ? undefined
+    : await Promise.all([
+        sql<{ provider: ModelProvider | null }[]>`
+          SELECT c.settings->>'provider' AS provider FROM kabiro.model_settings ms
+          LEFT JOIN kabiro.model_settings c ON c.scope_type='connection' AND c.connection_id=ms.connection_id AND c.connection_version=ms.connection_version
+          WHERE ms.scope_type='role_connection' AND ms.scope_key='build' LIMIT 1`,
+        sql<{ buildModelId: string | null }[]>`
+          SELECT settings->>'buildModelId' AS "buildModelId" FROM kabiro.model_settings WHERE scope_type='default' AND scope_key='default' LIMIT 1`,
+        codingReasoningIn(sql),
+      ]).then(([[roleConn], [defaults], reasoningEffort]) => ({
+        modelID: defaults?.buildModelId?.trim() || undefined,
+        provider: roleConn?.provider ?? ("openai" as ModelProvider),
+        reasoningEffort,
+      }));
   const modelID =
     admitted?.modelID ??
     personal?.modelID ??
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
-  const provider = admitted?.provider ?? personal?.provider ?? "openai";
   const reasoningEffort = admitted?.reasoningEffort ?? personal?.reasoningEffort;
-  return {
-    modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
-    modelToken: runtimeModelToken(secret, attemptID, generation),
+  return runtimeAgentProcess({
+    ...agentEndpoints(secret, row.id, row.generation, config, true),
     modelID,
     modelIDs: admitted || personal?.modelID ? [modelID] : modelEnvironment().models,
-    provider,
+    provider: admitted?.provider ?? personal?.provider ?? "openai",
     ...(reasoningEffort ? { reasoningEffort } : {}),
-    browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
-    browserToken: runtimeBuildBrowserToken(secret, attemptID, generation),
-  };
+  });
 }
 
-async function loadLiveAttemptByActorIn(
-  sql: DatabaseTransaction,
-  projectID: string,
-  actorUID: string,
-  states: readonly ("starting" | "ready")[],
-  requireEnvironmentIntent: boolean,
-): Promise<AttemptRecord | undefined> {
-  const [row] = await sql<AttemptRecord[]>`
-    SELECT a.id, a.project_id AS "projectID", a.workspace_id AS "workspaceID", a.change_id AS "changeID",
-      a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind", a.isolated_owner_id AS "isolatedOwnerID",
-      a.generation::int AS generation, a.revision, a.state, p.repository_url AS repository,
-      a.provision_intent AS "provisionIntent", NULLIF(a.meta->'environmentIntent', 'null'::jsonb) AS "environmentPayload"
-    FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
-    WHERE a.project_id=${projectID} AND a.actor_uid=${actorUID} AND a.deleted_at IS NULL
-      AND a.state IN ${sql(states)} AND a.provision_intent IS NOT NULL
-      AND (${!requireEnvironmentIntent} OR NULLIF(a.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL)
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n
-        WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation)
-    LIMIT 1`;
-  return row?.provisionIntent ? row : undefined;
-}
-
-function buildAssignment(
-  row: Pick<AttemptRecord, "id" | "projectID" | "generation" | "revision">,
-  workload: WorkloadResult,
-  repositoryURL: string,
-  paths?: { workspaceFolder: string; connectorStateDir: string },
-): DynamicRuntimeAssignment {
-  const base: DynamicRuntimeAssignment = {
-    version: 1,
-    runtimeAttemptId: row.id,
-    generation: row.generation,
-    controlUrl: workload.config.connectorURL,
-    environmentVersion: workload.environmentVersion,
-  };
-  return paths
-    ? {
-        ...base,
-        workspaceFolder: paths.workspaceFolder,
-        repositoryUrl: repositoryURL,
-        repositoryIdentity: row.projectID,
-        revision: row.revision,
-        actorTemplatePath: workload.actorTemplatePath,
-        connectorStateDir: paths.connectorStateDir,
-        channels: workload.channels,
-        processes: cleanProcesses(workload.processes),
-      }
-    : base;
-}
-
-async function buildIsolatedRunnerWorkloadIn(
+async function buildRunnerWorkloadIn(
   sql: DatabaseTransaction,
   secret: string,
   row: AttemptRecord,
@@ -298,10 +274,8 @@ async function buildIsolatedRunnerWorkloadIn(
   if (row.isolatedKind === "publication" && row.isolatedOwnerID) {
     const [r] = await sql<
       { runnerUUID: string; runnerToken: string; jobHandle: string; version: string }[]
-    >`
-      SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
-      FROM kabiro.project_release
-      WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`;
+    >`SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
+      FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`;
     if (!r?.runnerUUID || !r.runnerToken || !r.jobHandle)
       throw new CommandError("forbidden", "Native publication runner credentials are unavailable");
     return {
@@ -331,33 +305,6 @@ async function buildIsolatedRunnerWorkloadIn(
     };
   }
   throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
-}
-
-async function learningAgentConfigurationIn(
-  sql: DatabaseTransaction,
-  reviewID: string,
-  secret: string,
-  attemptID: string,
-  generation: number,
-  binding: unknown,
-) {
-  const [review] = await sql<{ modelID: string; provider: ModelProvider | null }[]>`
-    SELECT r.model_id AS "modelID", m.settings->>'provider' AS provider
-    FROM kabiro.learning_review r
-    LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
-      AND m.connection_id::text=r.model_connection->>'connectionID'
-      AND m.connection_version::text=r.model_connection->>'version'
-    WHERE r.id=${reviewID} AND r.state='running'`;
-  if (!review) throw new CommandError("forbidden", "Active learning review is unavailable");
-  return {
-    modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
-    modelToken: runtimeModelToken(secret, attemptID, generation),
-    modelID: review.modelID,
-    modelIDs: [review.modelID],
-    provider: review.provider ?? "openai",
-    browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
-    browserToken: "",
-  };
 }
 
 async function buildWorkloadIn(
@@ -390,41 +337,39 @@ async function buildWorkloadIn(
     const appAssignment = parsedContract.success
       ? buildDeclaredAppAssignment(parsedContract.data, config, row.id)
       : undefined;
-    const agent = await agentConfigurationIn(
-      sql,
-      row.changeID,
-      secret,
-      row.id,
-      row.generation,
-      config,
-    );
     return {
       ...base,
       channels: [
         { name: "ide", kind: "ide", target: "", healthPath: "" },
         ...(appAssignment?.channels ?? []),
-        { name: "agent", kind: "agent", target: "http://127.0.0.1:4096", healthPath: "/api/info" },
+        AGENT_CHANNEL,
       ],
-      processes: [...(appAssignment?.processes ?? []), runtimeAgentProcess(agent)],
+      processes: [
+        ...(appAssignment?.processes ?? []),
+        await workspaceAgentConfigIn(sql, row, secret, config),
+      ],
       sourceWorkspaceID: row.workspaceID,
       branch: typeof intent["branch"] === "string" ? intent["branch"] : undefined,
     };
   }
   if (row.isolatedKind === "learning" && row.isolatedOwnerID) {
-    const agent = await learningAgentConfigurationIn(
-      sql,
-      row.isolatedOwnerID,
-      secret,
-      row.id,
-      row.generation,
-      config,
-    );
+    const [review] = await sql<{ modelID: string; provider: ModelProvider | null }[]>`
+      SELECT r.model_id AS "modelID", m.settings->>'provider' AS provider FROM kabiro.learning_review r
+      LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
+        AND m.connection_id::text=r.model_connection->>'connectionID' AND m.connection_version::text=r.model_connection->>'version'
+      WHERE r.id=${row.isolatedOwnerID} AND r.state='running'`;
+    if (!review) throw new CommandError("forbidden", "Active learning review is unavailable");
     return {
       ...base,
-      channels: [
-        { name: "agent", kind: "agent", target: "http://127.0.0.1:4096", healthPath: "/api/info" },
+      channels: [AGENT_CHANNEL],
+      processes: [
+        runtimeAgentProcess({
+          ...agentEndpoints(secret, row.id, row.generation, config, false),
+          modelID: review.modelID,
+          modelIDs: [review.modelID],
+          provider: review.provider ?? "openai",
+        }),
       ],
-      processes: [runtimeAgentProcess(agent)],
       sourceWorkspaceID: row.id,
       branch: undefined,
     };
@@ -436,7 +381,7 @@ async function buildWorkloadIn(
       : { channels: VERIFICATION_CHANNEL, processes: [] };
     return { ...base, ...appSpec, sourceWorkspaceID: row.id, branch: undefined };
   }
-  return buildIsolatedRunnerWorkloadIn(sql, secret, row, base);
+  return buildRunnerWorkloadIn(sql, secret, row, base);
 }
 
 export async function resolveActorEnvironmentEntryIn(
@@ -446,28 +391,15 @@ export async function resolveActorEnvironmentEntryIn(
   projectID: string,
   actorUID: string,
   container: string,
-): Promise<
-  | {
-      ok: true;
-      attemptID: string;
-      projectID: string;
-      generation: number;
-      verification: boolean;
-      environmentPayload: Record<string, unknown>;
-      assignment: DynamicRuntimeAssignment;
-      childToken?: string;
-    }
-  | { ok: false; status: 403 | 404 }
-> {
-  const row = await loadLiveAttemptByActorIn(sql, projectID, actorUID, ["starting", "ready"], true);
-  if (!row?.environmentPayload) return { ok: false, status: 404 };
+) {
+  const row = await loadLiveAttemptByActorIn(sql, projectID, actorUID, true);
+  if (!row?.environmentPayload) return { ok: false as const, status: 404 as const };
   const workload = await buildWorkloadIn(sql, secret, row);
-  if (!workload.projectTemplate.template.containers.some((entry) => entry.name === container))
-    return { ok: false, status: 403 };
-  const tokens = runtimeConnectorTokens(secret, row.id, row.generation);
+  if (!workload.projectTemplate.template.containers.some((e) => e.name === container))
+    return { ok: false as const, status: 403 as const };
   const isWork = container === "work";
   return {
-    ok: true,
+    ok: true as const,
     attemptID: row.id,
     projectID: row.projectID,
     generation: row.generation,
@@ -484,7 +416,7 @@ export async function resolveActorEnvironmentEntryIn(
           }
         : undefined,
     ),
-    ...(isWork ? { childToken: tokens.child } : {}),
+    ...(isWork ? { childToken: runtimeConnectorTokens(secret, row.id, row.generation).child } : {}),
   };
 }
 
@@ -494,26 +426,17 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
       runtimeProjectParentBootstrapToken(secret, pid),
     );
     if (!auth) return noStoreText("Unauthorized", 401);
-    const { projectID, actorUID } = auth;
-
     return database.client
       .begin(async (sql) => {
-        const row = await loadLiveAttemptByActorIn(
-          sql,
-          projectID,
-          actorUID,
-          ["starting", "ready"],
-          false,
-        );
+        const row = await loadLiveAttemptByActorIn(sql, auth.projectID, auth.actorUID, false);
         if (!row) return noStoreText("Not found", 404);
         const workload = await buildWorkloadIn(sql, secret, row);
-        const tokens = runtimeConnectorTokens(secret, row.id, row.generation);
         const repositoryURL = buildRuntimeSourceURL(workload.config.connectorURL, row.id);
         return json(
           {
             attemptId: row.id,
             generation: row.generation,
-            parentToken: tokens.parent,
+            parentToken: runtimeConnectorTokens(secret, row.id, row.generation).parent,
             assignment: buildAssignment(row, workload, repositoryURL, {
               workspaceFolder: "/var/lib/kabiro/source/project",
               connectorStateDir: "/var/lib/kabiro/control",

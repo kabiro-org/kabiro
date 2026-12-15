@@ -6,6 +6,7 @@ export {
 export type { createAgentController } from "./controller";
 export {
   createOpenCodeClient,
+  ensureOpenCodeSession as ensureNativeOpenCodeSession,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
 export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-lifecycle";

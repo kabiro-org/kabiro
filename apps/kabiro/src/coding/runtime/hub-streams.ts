@@ -88,7 +88,7 @@ export class RuntimeStreamManager {
     this.#channels = channels;
   }
 
-  #matches(socket: WS, entry: { attemptID: string; connector: WS }, role?: "child") {
+  #matches(socket: WS, entry: StreamBase, role?: "child") {
     return (
       socket.data.kind === "connector" &&
       (!role || socket.data.role === role) &&
@@ -237,15 +237,15 @@ export class RuntimeStreamManager {
   }
 
   checkBrowserApps(attemptID: string) {
-    for (const [id, entry] of this.#browsers) {
-      if (entry.kind !== "app" || entry.attemptID !== attemptID) continue;
+    for (const [id, e] of this.#browsers) {
       if (
-        this.#channels.connector(attemptID, "child") !== entry.connector ||
-        this.#channels.appTarget(attemptID, entry.channel) !== entry.target ||
-        this.#channels.isIdleClaimed(attemptID)
-      ) {
+        e.kind === "app" &&
+        e.attemptID === attemptID &&
+        (this.#channels.connector(attemptID, "child") !== e.connector ||
+          this.#channels.appTarget(attemptID, e.channel) !== e.target ||
+          this.#channels.isIdleClaimed(attemptID))
+      )
         this.#closeAppStream(id, "Browser App WebSocket execution changed");
-      }
     }
   }
 
@@ -304,8 +304,7 @@ export class RuntimeStreamManager {
     const unavailable = (body: string) =>
       new Response(body, { status: 503, headers: { "x-kabiro-runtime-unavailable": "1" } });
     if (this.#channels.isIdleClaimed(attemptID)) return unavailable("Runtime is stopping");
-    const role = channel === "source" ? "parent" : "child";
-    const child = this.#channels.connector(attemptID, role);
+    const child = this.#channels.connector(attemptID, channel === "source" ? "parent" : "child");
     if (!child) return unavailable("Runtime is not ready");
     if (channel === "source" && !this.#channels.sourceConnected(attemptID))
       return new Response("Native Source protocol is unavailable", { status: 503 });
@@ -331,7 +330,7 @@ export class RuntimeStreamManager {
         if (e) this.#releaseHTTP(streamId, e);
         sendStreamClose(child, streamId);
       },
-      { highWaterMark: 1 << 20, size: (chunk) => chunk?.byteLength ?? 0 },
+      { highWaterMark: 4 << 20, size: (chunk) => chunk?.byteLength ?? 0 },
     );
     const abort = () => {
       const e = this.#httpPending.get(streamId);
@@ -438,53 +437,10 @@ export class RuntimeStreamManager {
       data.byteLength > MAX_BROWSER_SOCKET_FRAME_BYTES ||
       entry.bytes + data.byteLength > 16 << 20 ||
       Math.max(1, data.byteLength) > (entry.controller.desiredSize ?? 0)
-    ) {
-      this.#closeAppStream(id, "Browser App WebSocket output exceeds its bound");
-      return;
-    }
+    )
+      return this.#closeAppStream(id, "Browser App WebSocket output exceeds its bound");
     entry.bytes += data.byteLength;
     entry.controller.enqueue({ messageType, data });
-  }
-
-  #handleAppMsg(id: string, entry: AppStream, msg: ConnectorMessage) {
-    try {
-      if (msg.type === "websocket-ready") {
-        if (entry.ready || (msg.protocol && msg.protocol !== entry.protocol))
-          throw new Error("Browser App WebSocket readiness changed");
-        entry.ready = true;
-        entry.finishReady(msg.protocol);
-      } else if (msg.type === "websocket-message") {
-        this.#deliverAppWS(
-          id,
-          entry,
-          msg.messageType,
-          decodeStrictBase64(
-            msg.data,
-            MAX_BROWSER_SOCKET_FRAME_BYTES,
-            "Browser App WebSocket output exceeds its bound",
-          ),
-        );
-      } else if (msg.type === "stream-close") this.#closeAppStream(id);
-      else if (msg.type === "stream-error") this.#closeAppStream(id, "Browser App WebSocket ended");
-    } catch {
-      this.#closeAppStream(id, "Browser App WebSocket output was not confirmed");
-    }
-  }
-
-  #handleSocketMsg(socket: WS, id: string, entry: SocketStream, msg: ConnectorMessage) {
-    if (msg.type === "websocket-ready") {
-      if (entry.ready) return;
-      entry.ready = true;
-      if (entry.socket.data.kind === "browser" && entry.socket.data.channel === "terminal")
-        entry.socket.send(JSON.stringify({ type: "terminal-ready" }));
-      for (const f of entry.pending)
-        socket.send(encodeBinaryWebSocketMessage(id, f.messageType, f.data));
-      entry.pending.length = 0;
-    } else if (msg.type === "websocket-message" && msg.data) {
-      const data = Buffer.from(msg.data, "base64");
-      entry.socket.send(msg.messageType === 1 ? wsTextDecoder.decode(data) : data);
-    } else if (msg.type === "stream-close" || msg.type === "stream-error")
-      entry.socket.close(msg.type === "stream-error" ? 1011 : 1000, msg.error);
   }
 
   handleBinaryFrame(socket: WS, frame: BinaryConnectorFrame) {
@@ -499,6 +455,47 @@ export class RuntimeStreamManager {
     if (e.kind === "app") this.#deliverAppWS(id, e, frame.messageType, frame.payload);
     else
       e.socket.send(frame.messageType === 1 ? wsTextDecoder.decode(frame.payload) : frame.payload);
+  }
+
+  #handleAppMsg(id: string, e: AppStream, msg: ConnectorMessage) {
+    try {
+      if (msg.type === "websocket-ready") {
+        if (e.ready || (msg.protocol && msg.protocol !== e.protocol))
+          throw new Error("Browser App WebSocket readiness changed");
+        e.ready = true;
+        e.finishReady(msg.protocol);
+      } else if (msg.type === "websocket-message") {
+        this.#deliverAppWS(
+          id,
+          e,
+          msg.messageType,
+          decodeStrictBase64(
+            msg.data,
+            MAX_BROWSER_SOCKET_FRAME_BYTES,
+            "Browser App WebSocket output exceeds its bound",
+          ),
+        );
+      } else if (msg.type === "stream-close") this.#closeAppStream(id);
+      else if (msg.type === "stream-error") this.#closeAppStream(id, "Browser App WebSocket ended");
+    } catch {
+      this.#closeAppStream(id, "Browser App WebSocket output was not confirmed");
+    }
+  }
+
+  #handleSocketMsg(socket: WS, id: string, e: SocketStream, msg: ConnectorMessage) {
+    if (msg.type === "websocket-ready") {
+      if (e.ready) return;
+      e.ready = true;
+      if (e.socket.data.kind === "browser" && e.socket.data.channel === "terminal")
+        e.socket.send(JSON.stringify({ type: "terminal-ready" }));
+      for (const f of e.pending)
+        socket.send(encodeBinaryWebSocketMessage(id, f.messageType, f.data));
+      e.pending.length = 0;
+    } else if (msg.type === "websocket-message" && msg.data) {
+      const data = Buffer.from(msg.data, "base64");
+      e.socket.send(msg.messageType === 1 ? wsTextDecoder.decode(data) : data);
+    } else if (msg.type === "stream-close" || msg.type === "stream-error")
+      e.socket.close(msg.type === "stream-error" ? 1011 : 1000, msg.error);
   }
 
   handleStreamMessage(socket: WS, msg: ConnectorMessage) {
@@ -543,7 +540,8 @@ export class RuntimeStreamManager {
   }
 
   attended = (id: string) =>
-    [...this.#browsers.values(), ...this.#httpPending.values()].some((e) => e.attemptID === id);
+    [...this.#browsers.values()].some((e) => e.attemptID === id) ||
+    [...this.#httpPending.values()].some((e) => e.attemptID === id);
   hasAwakeHTTP = (id: string) =>
     [...this.#httpPending.values()].some((e) => e.attemptID === id && e.keepsAwake);
 
@@ -575,7 +573,7 @@ export class RuntimeStreamManager {
       if (reason) e.controller.error(new Error(reason));
       else e.controller.close();
     } catch {
-      /* The consumer may already have cancelled its readable side. */
+      /* Consumer may already have cancelled. */
     }
     sendStreamClose(e.connector, id);
   }

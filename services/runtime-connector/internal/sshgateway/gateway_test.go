@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -76,17 +75,20 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 		}
 		wsWriteMu.Lock()
 		defer wsWriteMu.Unlock()
-		switch msg.Type {
-		case "websocket-message":
-			data, err := base64.StdEncoding.DecodeString(msg.Data)
-			if err != nil {
-				return err
-			}
-			return ws.WriteMessage(websocket.BinaryMessage, data)
-		case "stream-close", "websocket-close":
+		if msg.Type == "stream-close" || msg.Type == "websocket-close" {
 			return ws.Close()
 		}
 		return nil
+	}, func(_, _ byte, _ string, payload []byte) error {
+		wsMu.Lock()
+		ws := activeWS
+		wsMu.Unlock()
+		if ws == nil {
+			return nil
+		}
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		return ws.WriteMessage(websocket.BinaryMessage, payload)
 	})
 	must(t, err)
 
@@ -138,7 +140,7 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 				return
 			}
 			if mt == websocket.BinaryMessage {
-				_, _ = mgr.Write(protocol.Message{Type: "stream-data", StreamID: streamID, MessageType: websocket.BinaryMessage, Data: base64.StdEncoding.EncodeToString(data)})
+				_, _ = mgr.Write(protocol.Message{Type: "stream-data", StreamID: streamID, MessageType: websocket.BinaryMessage, RawData: data})
 			}
 		}
 	})

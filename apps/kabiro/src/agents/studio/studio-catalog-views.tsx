@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import type {
   AgentMcpServerSummary,
   RepoToolSummary,
@@ -230,8 +230,10 @@ export function ToolsAndFlowsCatalogView(props: {
   onOpenSettings?: ((category?: "environment") => void) | undefined;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
 }) {
-  const [tab, setTab] = createSignal<"workflows" | "tools" | "mcps">(() =>
-    props.initialWorkflowId || props.workflows.length > 0 ? "workflows" : "tools",
+  const [tab, setTab] = createSignal<"workflows" | "tools" | "mcps">((prev) =>
+    props.initialWorkflowId
+      ? "workflows"
+      : (prev ?? untrack(() => (props.workflows.length > 0 ? "workflows" : "tools"))),
   );
   const [selectedWorkflowId, setSelectedWorkflowId] = createSignal<string | undefined>(
     () => props.initialWorkflowId,

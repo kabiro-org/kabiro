@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { Sql, TransactionSql } from "postgres";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type InvalidationTarget, notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
   agentTurn,
   learningCase as caseRecord,
@@ -64,9 +65,24 @@ const semanticPredicates = new Set([
   "An improvement edit must change its declared target",
   "An improvement edit must name an observed exact revision and text",
   "Repository audit must not emit work-case verdicts",
+  "Repository audit findings and proposals must not reference work cases",
+  "Repository audit must cite valid repository paths or structured evidence IDs",
   "Repository audit proposals cannot attach direct settings edits",
   "The learning agent finished without calling learning_report",
 ]);
+
+export function notifyLearningInvalidation(
+  target: InvalidationTarget,
+  projectId: string,
+  options?: { readonly includeSystemUsage?: boolean },
+) {
+  return notifyInvalidation(target, [
+    { projectId, scope: "agents" },
+    ...(options?.includeSystemUsage
+      ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }]
+      : []),
+  ]);
+}
 
 export const learningRejectionReason = (cause: unknown, genericReason: string) =>
   cause instanceof LearningResultRejected && semanticPredicates.has(cause.message)
@@ -165,16 +181,10 @@ const proposalWithReviewQuery = (
       state: lockedProposal.state,
       application: lockedProposal.application,
       projectId: learningReview.projectId,
-      cases: learningReview.input,
     })
     .from(lockedProposal)
     .innerJoin(learningReview, eq(learningReview.id, lockedProposal.reviewId))
     .where(where(lockedProposal));
-
-export const readProposalWithReview = async (
-  db: ReturnType<typeof drizzleTransaction>,
-  where: (proposal: typeof lockedProposal) => SQL | undefined,
-) => (await proposalWithReviewQuery(db, where))[0];
 
 export const lockProposalsWithReview = (
   db: ReturnType<typeof drizzleTransaction>,

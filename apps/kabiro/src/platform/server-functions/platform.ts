@@ -28,9 +28,16 @@ import { registerSharedReads } from "./shared-reads";
 
 // --- Bootstrap ---
 
+const bootstrapArgs = z.union([z.tuple([]), z.tuple([z.string().max(2048)])]);
+
 export const getBootstrap = createServerFn({ method: "POST" })
-  .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.readBootstrap());
+  .validator((args: never[] | [string]): [] | [string] => bootstrapArgs.parse(args))
+  .handler(({ data, context: { kabiro } }) => {
+    const pathname = data[0];
+    return pathname !== undefined && typeof kabiro.bootstrap.withRoute === "function"
+      ? kabiro.bootstrap.withRoute({ pathname }, () => kabiro.readBootstrap())
+      : kabiro.readBootstrap();
+  });
 
 export const getModelAvailability = createServerFn({ method: "POST" })
   .validator(noArgs)
@@ -71,10 +78,7 @@ export const startSetupInspection = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), setupInspectionCommand))
   .handler(({ data: [projectID, command], context: { kabiro } }) =>
-    kabiro.setup.inspect(kabiro.actorID, projectID, command.id, {
-      ...(command.parentID ? { parentID: command.parentID } : {}),
-      answers: command.answers,
-    }),
+    kabiro.setup.inspect(kabiro.actorID, projectID, command.id),
   );
 
 export const getSetupReadiness = createServerFn({ method: "POST" })

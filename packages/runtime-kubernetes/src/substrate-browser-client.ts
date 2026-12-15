@@ -3,8 +3,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
   createPendingRpcMap,
+  decodeBinarySocketFrame,
+  decodeBinaryStreamFrame,
   decodeStrictBase64,
-  forEachBase64Chunk,
+  encodeBinarySocketFrame,
+  encodeBinaryStreamFrame,
   validateLocalAppPath,
 } from "./frame-transport";
 
@@ -12,6 +15,10 @@ const MAX_FRAME = 4 << 20;
 const PROTOCOL = "kabiro-native-browser-v1";
 const FORWARDABLE = new Set(["app-request", "inspection-request", "app-socket-open"]);
 const CONNECT_RETRY_DELAYS_MS = [50, 100, 200, 500] as const;
+const BIN_VNC_DATA = 0x01;
+const BIN_APP_DATA = 0x02;
+const BIN_APP_SOCKET = 0x03;
+const ID_ERR = "Native Browser binary stream ID is invalid";
 
 export class SubstrateBrowserOperationError extends Error {
   constructor(
@@ -21,7 +28,6 @@ export class SubstrateBrowserOperationError extends Error {
     super(message);
   }
 }
-
 class RetryableBrowserConnectError extends Error {}
 
 const NativeWebSocket = WebSocket as typeof WebSocket & {
@@ -157,13 +163,11 @@ export async function connectSubstrateBrowser(
   signal?: AbortSignal,
 ) {
   const config = configurationInput.parse(input);
-  const sessionHex = config.scope.sessionId.replaceAll("-", "");
   if (
-    config.actorName !== `browser-${sessionHex}` &&
+    config.actorName !== `browser-${config.scope.sessionId.replaceAll("-", "")}` &&
     !/^preview-browser-[a-f0-9]{32}$/.test(config.actorName)
-  ) {
+  )
     throw new Error("Native Browser name does not match its immutable Session");
-  }
   signal?.throwIfAborted();
   const [ca, credential] = await Promise.all([
     readFile(config.caFile),
@@ -175,8 +179,7 @@ export async function connectSubstrateBrowser(
     } catch (cause) {
       if (!(cause instanceof RetryableBrowserConnectError) || signal?.aborted) throw cause;
       if (attempt >= 5) throw new Error(cause.message);
-      const retryMS =
-        CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, CONNECT_RETRY_DELAYS_MS.length - 1)] ?? 500;
+      const retryMS = CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, 3)] ?? 500;
       await delay(retryMS, undefined, { signal }).catch(() => {
         throw new Error("Native Browser request was cancelled; do not replay unknown operations");
       });
@@ -208,6 +211,7 @@ async function openNativeBrowserSocket(
       serverName: "atenet-router.ate-system.svc",
     },
   });
+  socket.binaryType = "arraybuffer";
   let confirmed = false;
   let closed = false;
   let sawMessage = false;
@@ -256,20 +260,19 @@ async function openNativeBrowserSocket(
     end("Native Browser identity was not confirmed");
   }, 25_000);
 
-  const send = (frame: unknown) => {
-    const encoded = JSON.stringify(frame);
-    const bytes = Buffer.byteLength(encoded);
+  const transmit = (payload: string | Uint8Array) => {
+    const bytes = typeof payload === "string" ? Buffer.byteLength(payload) : payload.byteLength;
     if (
       closed ||
       !confirmed ||
       socket.readyState !== WebSocket.OPEN ||
       bytes > MAX_FRAME ||
       socket.bufferedAmount + bytes > MAX_FRAME
-    ) {
+    )
       throw new Error("Native Browser frame could not be sent");
-    }
-    socket.send(encoded);
+    socket.send(payload);
   };
+  const send = (frame: unknown) => transmit(JSON.stringify(frame));
 
   async function forwardAppSocket(
     frame: BrowserFrame,
@@ -297,12 +300,7 @@ async function openNativeBrowserSocket(
         (v) => {
           if (![1, 2].includes(v.messageType) || v.data.byteLength > 64 << 10)
             throw new Error("Native Browser App WebSocket output exceeds its bound");
-          send({
-            type: "app-socket-message",
-            id,
-            messageType: v.messageType,
-            data: Buffer.from(v.data).toString("base64"),
-          });
+          transmit(encodeBinarySocketFrame(BIN_APP_SOCKET, id, v.messageType, v.data, ID_ERR));
         },
       );
       controller.signal.throwIfAborted();
@@ -328,9 +326,8 @@ async function openNativeBrowserSocket(
       frame.headers?.["Upgrade"] ||
       frame.headers?.["upgrade"] ||
       !frame.path
-    ) {
+    )
       throw new Error("Native Browser App request is invalid");
-    }
     const target = validateLocalAppPath(frame.path, "Native Browser App path is invalid");
     const bytes = decodeStrictBase64(
       frame.data,
@@ -355,7 +352,12 @@ async function openNativeBrowserSocket(
         controller,
         (v) => v.byteLength,
         "Native Browser App response exceeds its bound",
-        (v) => forEachBase64Chunk(v, 32 << 10, (data) => send({ type: "app-data", id, data })),
+        (v) => {
+          for (let off = 0; off < v.byteLength; off += 32 << 10)
+            transmit(
+              encodeBinaryStreamFrame(BIN_APP_DATA, id, v.subarray(off, off + (32 << 10)), ID_ERR),
+            );
+        },
       );
     }
     controller.signal.throwIfAborted();
@@ -363,9 +365,8 @@ async function openNativeBrowserSocket(
   }
 
   async function forwardRelayFrame(frame: BrowserFrame) {
-    if (!frame.id || !frame.app || !config.apps.includes(frame.app) || active.size >= 32) {
+    if (!frame.id || !frame.app || !config.apps.includes(frame.app) || active.size >= 32)
       throw new Error("Native Browser relay scope is invalid");
-    }
     const { id, app } = frame;
     const controller = new AbortController();
     active.set(id, controller);
@@ -374,11 +375,9 @@ async function openNativeBrowserSocket(
         const context = await relay.inspect(app, controller.signal);
         controller.signal.throwIfAborted();
         send({ type: "inspection-context", id, context });
-      } else if (frame.type === "app-socket-open") {
+      } else if (frame.type === "app-socket-open")
         await forwardAppSocket(frame, id, app, controller);
-      } else {
-        await forwardAppRequest(frame, id, app, controller);
-      }
+      else await forwardAppRequest(frame, id, app, controller);
     } catch {
       if (!closed && !controller.signal.aborted) send({ type: "relay-error", id });
     } finally {
@@ -387,16 +386,11 @@ async function openNativeBrowserSocket(
     }
   }
 
-  function handleAppSocketMessage(frame: BrowserFrame, id: string) {
+  function handleAppSocketMessage(id: string, messageType: 1 | 2, data: Uint8Array) {
     const cur = appSockets.get(id);
     if (!cur) return;
-    if (!frame.messageType) throw new Error("Native Browser App WebSocket frame is invalid");
-    const data = decodeStrictBase64(
-      frame.data,
-      64 << 10,
-      "Native Browser App WebSocket frame is invalid",
-    );
-    const messageType = frame.messageType;
+    if (data.byteLength > 64 << 10)
+      throw new Error("Native Browser App WebSocket frame is invalid");
     cur.sending = cur.sending
       .then(async () => {
         cur.controller.signal.throwIfAborted();
@@ -413,49 +407,50 @@ async function openNativeBrowserSocket(
       });
   }
 
-  function handleOperationResponse(op: NonNullable<BrowserFrame["operation"]>) {
-    const entry = pending.take(op.operationId, (e) => e.meta.action === op.action);
-    if (!entry) return;
-    if (op.error) entry.reject(new SubstrateBrowserOperationError(op.action, op.error));
-    else entry.resolve(op.data === undefined ? {} : { data: op.data });
-  }
-
   function handleVncFrame(frame: BrowserFrame, id: string) {
     const stream = vncStreams.get(id);
     if (frame.type === "vnc-ready") stream?.ready.resolve();
-    else if (frame.type === "vnc-data" && stream && frame.data)
-      stream.onData(Buffer.from(frame.data, "base64"));
     else if (frame.type === "vnc-close" && stream) {
       vncStreams.delete(id);
       stream.ready.reject(new Error(frame.error ?? "VNC session closed"));
       stream.onClose(frame.error);
-    }
+    } else if (frame.type === "vnc-data")
+      throw new Error("Native Browser VNC data requires binary framing");
   }
 
   function dispatchConfirmedFrame(frame: BrowserFrame) {
     if (frame.type === "operation-response" && frame.operation) {
-      handleOperationResponse(frame.operation);
+      const op = frame.operation;
+      const entry = pending.take(op.operationId, (e) => e.meta.action === op.action);
+      if (!entry) return;
+      if (op.error) entry.reject(new SubstrateBrowserOperationError(op.action, op.error));
+      else entry.resolve(op.data === undefined ? {} : { data: op.data });
       return;
     }
     if (frame.type === "relay-cancel" && frame.id) {
       active.get(frame.id)?.abort("Original Browser request ended");
       return;
     }
-    if (frame.type === "app-socket-message" && frame.id) {
-      handleAppSocketMessage(frame, frame.id);
-      return;
-    }
-    if (frame.id && frame.type.startsWith("vnc-")) {
-      handleVncFrame(frame, frame.id);
-      return;
-    }
-    if (FORWARDABLE.has(frame.type)) {
-      void forwardRelayFrame(frame).catch(() =>
+    if (frame.id && frame.type.startsWith("vnc-")) return handleVncFrame(frame, frame.id);
+    if (FORWARDABLE.has(frame.type))
+      return void forwardRelayFrame(frame).catch(() =>
         end("Native Browser relay scope was not confirmed"),
       );
-      return;
-    }
     throw new Error("Unsupported Native Browser frame");
+  }
+
+  function handleBinaryEvent(data: ArrayBuffer | ArrayBufferView) {
+    const raw =
+      data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (!confirmed || raw.byteLength > MAX_FRAME)
+      throw new Error("Native Browser frame is invalid");
+    const vnc = decodeBinaryStreamFrame(raw, BIN_VNC_DATA);
+    if (vnc) return void vncStreams.get(vnc.id)?.onData(vnc.payload);
+    const sock = decodeBinarySocketFrame(raw, BIN_APP_SOCKET);
+    if (!sock) throw new Error("Native Browser frame is invalid");
+    handleAppSocketMessage(sock.id, sock.messageType, sock.payload);
   }
 
   socket.addEventListener("open", () => {
@@ -467,26 +462,19 @@ async function openNativeBrowserSocket(
   socket.addEventListener("message", (event) => {
     sawMessage = true;
     try {
-      if (typeof event.data !== "string" || Buffer.byteLength(event.data) > MAX_FRAME) {
+      if (event.data instanceof ArrayBuffer || ArrayBuffer.isView(event.data))
+        return handleBinaryEvent(event.data);
+      if (typeof event.data !== "string" || Buffer.byteLength(event.data) > MAX_FRAME)
         throw new Error("Native Browser frame is invalid");
-      }
-      const raw = JSON.parse(event.data) as Record<string, unknown>;
-      if (confirmed && raw?.["type"] === "vnc-data" && typeof raw["id"] === "string") {
-        const stream = vncStreams.get(raw["id"]);
-        if (stream && typeof raw["data"] === "string")
-          stream.onData(Buffer.from(raw["data"], "base64"));
-        return;
-      }
-      const frame = frameInput.parse(raw);
+      const frame = frameInput.parse(JSON.parse(event.data));
       if (!confirmed) {
         if (
           frame.type !== "browser-connected" ||
           frame.actorUID !== config.actorUID ||
           frame.sessionID !== config.scope.sessionId ||
           socket.protocol !== PROTOCOL
-        ) {
+        )
           throw new Error("Native Browser identity changed");
-        }
         confirmed = true;
         clearTimeout(connectTimer);
         ready.resolve();
@@ -509,9 +497,8 @@ async function openNativeBrowserSocket(
         operation.generation !== config.generation ||
         !z.uuid().safeParse(operation.operationId).success ||
         pending.has(operation.operationId)
-      ) {
+      )
         throw new Error("Native Browser operation does not match its execution");
-      }
       const entry = pending.add(
         operation.operationId,
         { action: operation.action },
@@ -555,7 +542,15 @@ async function openNativeBrowserSocket(
       return {
         send(chunk: Uint8Array) {
           if (closed || !vncStreams.has(id)) return;
-          forEachBase64Chunk(chunk, 48 << 10, (data) => send({ type: "vnc-data", id, data }));
+          for (let off = 0; off < chunk.byteLength; off += 48 << 10)
+            transmit(
+              encodeBinaryStreamFrame(
+                BIN_VNC_DATA,
+                id,
+                chunk.subarray(off, off + (48 << 10)),
+                ID_ERR,
+              ),
+            );
         },
         close() {
           if (!vncStreams.delete(id) || closed) return;

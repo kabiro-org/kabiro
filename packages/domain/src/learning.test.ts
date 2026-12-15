@@ -124,8 +124,87 @@ test("learning edits, work & repo-audit validation, 5% sampling, batching, and c
     L.validateLearningResult({ ...auditValid, cases: res.cases }, [], "repo-audit"),
   ).toThrow("must not emit work-case verdicts");
   expect(() =>
-    L.validateLearningResult({ ...auditValid, proposals: res.proposals }, [], "repo-audit"),
+    L.validateLearningResult(
+      mod(auditValid, (r) => {
+        fixtureValue(r.proposals[0], "p0").edit = edit;
+      }),
+      [],
+      "repo-audit",
+    ),
   ).toThrow("cannot attach direct settings edits");
+  expect(() =>
+    L.validateLearningResult(
+      mod(auditValid, (r) => {
+        fixtureValue(r.findings[0], "f0").caseIds = [c0.id];
+      }),
+      [],
+      "repo-audit",
+    ),
+  ).toThrow("must not reference work cases");
+  expect(() =>
+    L.validateLearningResult(
+      mod(auditValid, (r) => {
+        fixtureValue(r.proposals[0], "p0").caseIds = [c0.id];
+      }),
+      [],
+      "repo-audit",
+    ),
+  ).toThrow("must not reference work cases");
+
+  for (const validEvidence of [
+    "repo:src/Services/OrderService.cs:42",
+    "repo:src/Services/OrderService.cs:10-25",
+    "repo:.editorconfig:1",
+    "repo:Makefile",
+    "repo:apps/kabiro/src/routes/projects.$projectId.agents.tsx:4",
+    "git:abc1234",
+    "git:aaa1111..bbb2222",
+    "review:rev-1",
+    "feedback:10000000-0000-4000-8000-000000000001",
+    "src/client.ts:12",
+    ".editorconfig",
+    "package.json:1-5",
+  ]) {
+    expect(
+      L.validateLearningResult(
+        mod(auditValid, (r) => {
+          fixtureValue(r.proposals[0], "p0").evidenceIds = [validEvidence];
+        }),
+        [],
+        "repo-audit",
+      ).proposals[0]?.evidenceIds,
+    ).toEqual([validEvidence]);
+  }
+
+  for (const invalidEvidence of [
+    "arbitrary",
+    "trust-me",
+    "some random note",
+    "repo:",
+    "repo:../etc/passwd",
+    "repo:/etc/passwd",
+    "repo:src/a.ts:0",
+    "repo:src/a.ts:20-10",
+    "repo:src/a.ts:abc",
+    "git:not-a-sha",
+    "git:123",
+    "review:",
+    "feedback:",
+    "unknown:src/a.ts",
+    "/abs/path.ts",
+    "../escape.ts",
+    "https://example.com/a.ts",
+  ]) {
+    expect(() =>
+      L.validateLearningResult(
+        mod(auditValid, (r) => {
+          fixtureValue(r.proposals[0], "p0").evidenceIds = [invalidEvidence];
+        }),
+        [],
+        "repo-audit",
+      ),
+    ).toThrow("valid repository paths or structured evidence IDs");
+  }
 
   // 5% healthy baseline sampling (~50/1000) + 100% friction triggers
   const smp = Array.from({ length: 1000 }, (_, i) =>

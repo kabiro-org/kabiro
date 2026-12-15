@@ -30,11 +30,7 @@ import {
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
 import type { SubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import {
-  currentAuthorityIn,
-  LIVE_TURN_STATES,
-  toTurnRecord,
-} from "../../agents/turn-authority/api";
+import { LIVE_TURN_STATES } from "../../agents/turn-authority/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import {
   lockChangeIn,
@@ -132,8 +128,6 @@ export function substrateInstallationConfiguration(
 export const substrateWorkspaceConfiguration = (input: unknown) =>
   workspaceConfiguration.parse(input);
 
-type ControlResourceCache = { atespaces: Set<string>; templates: Set<string> };
-const controlResourceCaches = new WeakMap<SubstrateCall, ControlResourceCache>();
 const persistentControlCache = new Map<string, SubstrateCall>();
 
 export function cachedPersistentControl(
@@ -146,30 +140,6 @@ export function cachedPersistentControl(
     persistentControlCache.set(key, fn);
   }
   return fn;
-}
-
-function resourceCacheFor(call: SubstrateCall): ControlResourceCache {
-  let cache = controlResourceCaches.get(call);
-  if (!cache) {
-    cache = { atespaces: new Set(), templates: new Set() };
-    controlResourceCaches.set(call, cache);
-  }
-  return cache;
-}
-
-export function evictSubstrateResourceCache(
-  call: SubstrateCall,
-  atespace: string,
-  templateName?: string,
-) {
-  const cache = controlResourceCaches.get(call);
-  if (!cache) return;
-  cache.atespaces.delete(atespace);
-  if (templateName) cache.templates.delete(`${atespace}:${templateName}`);
-  else {
-    for (const key of cache.templates)
-      if (key.startsWith(`${atespace}:`)) cache.templates.delete(key);
-  }
 }
 
 export function createSubstrateControls(
@@ -346,6 +316,27 @@ export async function absentBoundNativeResource(
   }
 }
 
+export async function createOrGetNativeResource(
+  call: SubstrateCall,
+  kind: "Actor" | "ActorTemplate",
+  ref: { atespace: string; name: string },
+  createReq: unknown,
+) {
+  try {
+    return await call(`Create${kind}`, createReq);
+  } catch (error) {
+    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
+      const existing = await absentBoundNativeResource(
+        call,
+        `Get${kind}`,
+        kind === "Actor" ? { actor: ref } : { actorTemplate: ref },
+      );
+      if (existing) return existing;
+    }
+    throw error;
+  }
+}
+
 export function baseTagName(templateName: string, envVersion: number): string | null {
   if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName) || !Number.isInteger(envVersion) || envVersion < 0)
     return null;
@@ -427,38 +418,22 @@ export async function ensureSubstrateResources(input: {
   owner: SubstrateCall;
   projectID?: string;
 }): Promise<void> {
-  const cache = resourceCacheFor(input.editor);
   const { atespace, editorPrincipal, template } = input;
-  if (!cache.atespaces.has(atespace)) {
-    await withRuntimeSingleflight(`project-atespace:${input.projectID ?? atespace}`, async () => {
-      if (cache.atespaces.has(atespace)) return;
-      await createIdempotent(input.owner, "CreateAtespace", {
-        atespace: { metadata: { name: atespace } },
-      });
-      await createIdempotent(input.owner, "CreateAtespaceAccessPolicy", {
-        atespace: { name: atespace },
-        accessPolicy: {
-          metadata: { name: "default" },
-          bindings: [{ role: "editor", members: [editorPrincipal] }],
-        },
-      });
-      cache.atespaces.add(atespace);
+  await withRuntimeSingleflight(`project-atespace:${input.projectID ?? atespace}`, async () => {
+    await createIdempotent(input.owner, "CreateAtespace", {
+      atespace: { metadata: { name: atespace } },
     });
-  }
-  const templateKey = `${atespace}:${template.metadata.name}`;
-  if (!cache.templates.has(templateKey)) {
-    await withRuntimeSingleflight(`project-template:${templateKey}`, async () => {
-      if (cache.templates.has(templateKey)) return;
-      try {
-        await createIdempotent(input.editor, "CreateActorTemplate", { actorTemplate: template });
-      } catch (cause) {
-        if (cause instanceof SubstrateRPCError && cause.code === "NotFound")
-          evictSubstrateResourceCache(input.editor, atespace);
-        throw cause;
-      }
-      cache.templates.add(templateKey);
+    await createIdempotent(input.owner, "CreateAtespaceAccessPolicy", {
+      atespace: { name: atespace },
+      accessPolicy: {
+        metadata: { name: "default" },
+        bindings: [{ role: "editor", members: [editorPrincipal] }],
+      },
     });
-  }
+  });
+  await withRuntimeSingleflight(`project-template:${atespace}:${template.metadata.name}`, () =>
+    createIdempotent(input.editor, "CreateActorTemplate", { actorTemplate: template }),
+  );
 }
 
 export async function ensureActorEgressPolicy(
@@ -599,8 +574,6 @@ export async function renderOwnedProjectTemplate(opts: {
   };
 }
 
-// --- Native Actor observation & pause snapshot helpers ---
-
 const recordedPauseSnapshot = nativeSnapshot.extend({
   durableSnapshot: nativeSnapshot.shape.durableSnapshot.extend({
     state: z.enum(["SNAPSHOT_STORAGE_STATE_PENDING", "SNAPSHOT_STORAGE_STATE_COMPLETED"]),
@@ -653,8 +626,6 @@ export function toRuntimeActorObservation(actor: NativeActor): RuntimeActorObser
     ...(pauseSnapshot !== null ? { pauseSnapshot } : {}),
   };
 }
-
-// --- Command-boundary authority & SQL predicates ---
 
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
@@ -722,8 +693,7 @@ export async function substrateWorkspaceGrantIn(
 ) {
   const [ws] = await sql<
     { projectID: string; kind: string; ownerID: string | null; changeID: string | null }[]
-  >`
-    SELECT project_id AS "projectID", kind, owner_user_id AS "ownerID", change_id AS "changeID"
+  >`SELECT project_id AS "projectID", kind, owner_user_id AS "ownerID", change_id AS "changeID"
     FROM kabiro.development_workspace WHERE id=${workspaceID}`;
   if (!ws) throw new CommandError("forbidden", "Current native Workspace grant required");
   if (ws.kind === "personal") {
@@ -757,12 +727,7 @@ export async function substrateWorkspaceGrantIn(
     .limit(1);
   if (activeTurn) {
     await projectAuthorityIn(sql, userID, ws.projectID);
-    if (
-      activeTurn.row.createdBy !== userID ||
-      (newExecution &&
-        (!activeTurn.leaseLive ||
-          !(await currentAuthorityIn(sql, toTurnRecord(activeTurn.row), ws.changeID))))
-    )
+    if (activeTurn.row.createdBy !== userID || (newExecution && !activeTurn.leaseLive))
       throw new CommandError("forbidden", "Ticket execution requires its current admitted turn");
     return ws;
   }
@@ -900,11 +865,9 @@ export async function authorizeRuntimeSourceIn(
   attemptID: string,
 ): Promise<string> {
   const [a] = await sql<{ repository: string }[]>`
-    SELECT p.repository_url AS repository
-    FROM kabiro.runtime_attempt a
+    SELECT p.repository_url AS repository FROM kabiro.runtime_attempt a
     JOIN kabiro.project p ON p.id=a.project_id
-    LEFT JOIN kabiro.change c ON c.id=a.change_id
-    LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id
+    LEFT JOIN kabiro.change c ON c.id=a.change_id LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id
     WHERE a.id=${attemptID} AND a.provision_intent IS NOT NULL AND a.actor_uid IS NOT NULL
       AND a.state IN ('starting','ready') AND a.deleted_at IS NULL AND a.ready_at IS NULL
       AND (a.change_id IS NULL OR (c.id IS NOT NULL AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL))

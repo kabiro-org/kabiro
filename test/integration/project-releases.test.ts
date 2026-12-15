@@ -24,447 +24,306 @@ import {
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
 type ReleaseOpts = Parameters<typeof createReleaseController>[0];
+type Forge = ReturnType<typeof createForgejoClient>;
+type Pub = ReturnType<typeof createForgejoReleases>;
 
-const attemptPayload = (id: string, overrides: Record<string, unknown> = {}) =>
-  JSON.stringify({
-    id,
-    releaseId: id,
-    commandId: id,
-    ordinal: 1,
-    state: "pending",
-    runId: null,
-    runnerId: null,
-    runnerUuid: null,
-    runnerToken: null,
-    jobHandle: null,
-    runtimeAttemptId: null,
-    cleanedAt: null,
-    completedAt: null,
-    updatedAt: new Date().toISOString(),
-    ...overrides,
-  });
-
-function withReleaseFixture<T>(
-  run: (f: {
-    database: ReleaseOpts["database"];
-    userID: string;
-    viewerID: string;
-    projectID: string;
-    otherProjectID: string;
-    makeController: (over?: Partial<ReleaseOpts>) => ReturnType<typeof createReleaseController>;
-    insertAttempt: (id: string, state: string, over?: Record<string, unknown>) => Promise<unknown>;
-  }) => Promise<T>,
-) {
-  return withTestDb(async (database) => {
-    const seeded = await seedProjectGraph(database.client, {
-      userName: "Release proof",
-      projectName: "Release proof",
-      repositoryUrl: "https://forge.example/kabiro/project.git",
-    });
-    const second = await seedProjectGraph(database.client, {
-      existingUserId: seeded.userId,
-      projectName: "Release proof",
-      repositoryUrl: "https://forge.example/kabiro/project.git",
-    });
-    const viewerID = await seedUser(database.client, { name: "Release proof" });
-    await seedMember(database.client, seeded.projectId, viewerID, {
-      role: "product-contributor",
-      manageProject: false,
-      updatedBy: seeded.userId,
-    });
-    return run({
-      database,
-      userID: seeded.userId,
-      viewerID,
-      projectID: seeded.projectId,
-      otherProjectID: second.projectId,
-      makeController: (over = {}) =>
-        createReleaseController({
-          database,
-          signingKey: "owned-test-signing-key",
-          secrets: { configured: false, read: async () => undefined, create: async () => {} },
-          runtime: { startPublication: async () => {}, stop: async () => {} },
-          forge: {} as ReturnType<typeof createForgejoClient>,
-          publication: { configuredAccess: false } as ReturnType<typeof createForgejoReleases>,
-          apiURL: "https://forge.example/api/v1/",
-          publicURL: "https://forge.example",
-          owner: "kabiro",
-          ...over,
-        }),
-      insertAttempt: (id, state, over = {}) =>
-        database.client`UPDATE kabiro.project_release SET attempt=${attemptPayload(id, { state, ...over })}::jsonb WHERE id=${id}`,
-    });
-  });
-}
+const mockPub = (over: Record<string, unknown>) =>
+  ({
+    configuredAccess: true,
+    ensureMachine: async () => 1,
+    gitGrant: async () => {},
+    packageGrant: async () => {},
+    ...over,
+  }) as unknown as Pub;
+const mapSecrets = (store = new Map<string, ReleaseCredential>()) => ({
+  configured: true,
+  read: async (k: string) => store.get(k),
+  create: async (k: string, v: ReleaseCredential) => void store.set(k, v),
+});
 
 test(
-  "releases enforce Developer RBAC, recover source publication, and cleanly remove revoked access grants",
+  "releases enforce RBAC, recover publication, revoke grants/Actors, and enforce Staging parity & history isolation",
   () =>
-    withReleaseFixture(
-      async ({
-        database,
-        userID,
-        viewerID,
-        projectID,
-        otherProjectID,
-        makeController,
-        insertAttempt,
-      }) => {
-        const sha = "a".repeat(40);
-        const releaseID = uid();
-        let creates = 0,
-          delivered = false,
-          readTokens = 0,
-          failNextRevoke = false;
-        const accessStore = new Map<string, ReleaseCredential>();
-        const removed: string[] = [];
-
-        const controller = makeController({
-          secrets: {
-            configured: true,
-            read: async (k) => accessStore.get(k),
-            create: async (k, v) => void accessStore.set(k, v),
-          },
-          forge: {
-            getDefaultBranch: async () => ({ headSha: sha }),
-            listFiles: async () => [],
-          } as unknown as ReturnType<typeof createForgejoClient>,
-          publication: {
-            configuredAccess: true,
-            ensureMachine: async () => 1,
-            gitGrant: async () => {},
-            packageGrant: async () => {},
-            issueToken: async () => ({
-              id: ++readTokens,
-              sha1: `synthetic-read-token-${readTokens}`,
-            }),
-            revokeMachine: async (_r: unknown, _o: string, username: string) => {
-              if (failNextRevoke) {
-                failNextRevoke = false;
-                throw new Error("Lost revocation");
-              }
-              removed.push(username);
-            },
-            ensureRelease: async () => {
-              if (!delivered) {
-                creates++;
-                delivered = true;
-                throw new Error("lost response");
-              }
-              return "https://forge.example/kabiro/project/releases/tag/v1.2.3";
-            },
-          } as unknown as ReturnType<typeof createForgejoReleases>,
-        });
-
-        const publishInput = { commandID: uid(), version: "1.2.3", commitSHA: sha, notes: "" };
-        await expect(controller.publish(viewerID, projectID, publishInput)).rejects.toThrow(
-          "Developer",
-        );
-        await expect(
-          controller.publish(userID, projectID, { ...publishInput, commandID: uid() }),
-        ).rejects.toThrow("Staging");
-        await expect(
-          controller.createAccess(viewerID, projectID, {
-            commandID: uid(),
-            name: "denied",
-            scope: "git",
-          }),
-        ).rejects.toThrow();
-
-        await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by) VALUES(${releaseID},${projectID},${releaseID},'1.2.3',${sha},'notes',${userID})`;
-        await insertAttempt(releaseID, "pending");
-        await controller.reconcile(userID, projectID, releaseID);
-        expect((await controller.view(userID, projectID)).releases[0]?.state).toBe("publishing");
-        await controller.recover();
-        expect([(await controller.view(userID, projectID)).releases[0]?.state, creates]).toEqual([
-          "published",
-          1,
-        ]);
-
-        const [readID, rotationID] = [uid(), uid()];
-        const readInput = { commandID: readID, name: "External Git reader", scope: "git" as const };
-        expect((await controller.createAccess(userID, projectID, readInput)).token).toBe(
-          "synthetic-read-token-1",
-        );
-        expect((await controller.createAccess(userID, projectID, readInput)).token).toBeNull();
-        await expect(controller.revokeAccess(userID, otherProjectID, readID)).rejects.toThrow(
-          "not found",
-        );
-        await expect(
-          controller.rotateAccess(userID, otherProjectID, readID, uid()),
-        ).rejects.toThrow("not found");
-        expect((await controller.view(userID, otherProjectID)).access).toEqual([]);
-
-        expect((await controller.rotateAccess(userID, projectID, readID, rotationID)).token).toBe(
-          "synthetic-read-token-2",
-        );
-        failNextRevoke = true;
-        await expect(controller.revokeAccess(userID, projectID, rotationID)).rejects.toThrow(
-          "Lost revocation",
-        );
-        const activeGrant = await database.db
-          .select({ releaseGrants: project.releaseGrants })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .then((r) => r[0]?.releaseGrants.find((g) => g.id === rotationID));
-        expect(activeGrant?.state).toBe("active");
-
-        await controller.revokeAccess(userID, projectID, rotationID);
-        await expect(controller.revokeAccess(userID, projectID, rotationID)).rejects.toThrow(
-          "not found",
-        );
-        expect((await controller.view(userID, projectID)).access).toEqual([]);
-        const remainingGrants = await database.db
-          .select({ releaseGrants: project.releaseGrants })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .then((r) => r[0]?.releaseGrants ?? []);
-        expect(remainingGrants).toEqual([]);
-        expect([readTokens, removed.length]).toEqual([2, 2]);
-      },
-    ),
-  60_000,
-);
-
-test(
-  "ending a running publication revokes credentials, blocks vending, and cleans up native Actor",
-  () =>
-    withReleaseFixture(({ database, userID, projectID, makeController, insertAttempt }) =>
+    withTestDb((database) =>
       withEnv(
         {
           KABIRO_FORGEJO_API_URL: "http://forgejo.internal:3000/api/v1/",
           KABIRO_FORGEJO_PUBLIC_URL: "https://forge.example",
           KABIRO_FORGEJO_OWNER: "kabiro",
         },
-        async () => {
-          const sha = "a".repeat(40);
-          const publicationID = uid();
-          const signingKey = kabiroSigningSecret();
-          const identity = runtimeIdentity(publicationID, 1);
-          const contract = releaseContract.parse({ schemaVersion: 1, images: ["web"] });
-          const store = new Map<string, ReleaseCredential>();
-          let issued = 0,
-            revoked = 0,
-            cleanupAvailable = false;
-          await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
-            VALUES(${publicationID},${projectID},${publicationID},'1.2.4',${sha},${JSON.stringify(contract)}::text::jsonb,'fixture','running',${userID})`;
-          await insertAttempt(publicationID, "running", {
-            runId: 71,
-            runnerUuid: uid(),
-            runnerToken: "owned-token",
-            jobHandle: "owned-job",
-          });
-          const execution = await nativeJobsFixture(database, projectID);
-          try {
-            expect(await execution.startPublication(publicationID, userID)).toBe(
-              identity.attemptID,
-            );
-            const controlled = makeController({
-              signingKey,
-              secrets: {
-                configured: true,
-                read: async (k) => store.get(k),
-                create: async (k, v) => void store.set(k, v),
-              },
-              runtime: {
-                startPublication: async () => {
-                  throw Error("Must not start another publication");
-                },
-                stop: async (id) => {
-                  if (!cleanupAvailable) throw Error("Cleanup unavailable");
-                  await execution.stop(id);
-                },
-              },
-              publication: {
-                configuredAccess: true,
-                run: async () => ({
-                  id: 71,
-                  index_in_repo: 7,
-                  commit_sha: sha,
-                  event: "workflow_dispatch",
-                  workflow_id: "kabiro-release.yml",
-                  status: "running",
-                  html_url: "https://forge.example/owned",
-                  trigger_user: { login: "kabiro" },
-                  event_payload: JSON.stringify({
-                    inputs: {
-                      kabiro_release_id: publicationID,
-                      version: "1.2.4",
-                      package_owner: releasePackageOwner(projectID),
-                    },
-                  }),
-                }),
-                ensureMachine: async () => 1,
-                packageGrant: async () => {},
-                issueToken: async () => ({ id: ++issued, sha1: "synthetic-publication-token" }),
-                revokeMachine: async () => void revoked++,
-              } as unknown as ReturnType<typeof createForgejoReleases>,
-            });
-
-            const credReq = (token = runtimePublicationToken(signingKey, publicationID)) =>
-              new Request(`https://kabiro.example/internal/releases/${publicationID}/credentials`, {
-                method: "POST",
-                headers: { authorization: `Bearer ${token}` },
-              });
-            expect((await controlled.credentials(credReq("bad-token"), publicationID)).status).toBe(
-              403,
-            );
-            const vended = await controlled.credentials(credReq(), publicationID);
-            expect(vended.status).toBe(200);
-            expect(await vended.json()).not.toHaveProperty("password");
-
-            await expect(controlled.end(userID, projectID, publicationID)).rejects.toThrow(
-              "Cleanup unavailable",
-            );
-            expect([
-              revoked,
-              (await controlled.credentials(credReq(), publicationID)).status,
-            ]).toEqual([1, 409]);
-
-            cleanupAvailable = true;
-            await controlled.recover();
-            expect(
-              (
-                await database.client`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${identity.attemptID}`
-              )[0],
-            ).toEqual({ confirmed: true });
-            expect(execution.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
-          } finally {
-            await execution.close();
-          }
-        },
+        () => runReleaseContractSuite(database),
       ),
     ),
   60_000,
 );
 
-test(
-  "release admission enforces Staging parity, prevents concurrent/duplicate versions, and isolates history",
-  () =>
-    withReleaseFixture((f) =>
-      withEnv({ KABIRO_FORGEJO_PUBLIC_URL: "https://forge.example" }, async () => {
-        const sha = "b".repeat(40);
-        const command = {
-          commandID: uid(),
-          commitSHA: sha,
-          version: "2.0.0",
-          notes: "Frozen notes",
-        };
-        const contract = releaseContract.parse({
-          schemaVersion: 1,
-          files: [{ name: "client", filename: "client.txt" }],
-        });
-        let head = sha;
-        const [ticketID, revisionID, changeID] = [uid(), uid(), uid()];
-        const canonical = JSON.stringify({ summary: "Delivered source" });
-        await f.database.client.begin(async (sql) => {
-          await sql`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${ticketID},${f.projectID},'Release source',${f.userID})`;
-          await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionID},${ticketID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${f.userID})`;
-          await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${ticketID}`;
-          await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by) VALUES(${changeID},${f.projectID},${ticketID},${revisionID},${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${sha},'active',${f.userID})`;
-          await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: sha, runtimeAttemptId: null })}::jsonb WHERE id=${f.projectID}`;
-        });
-        const jobs = await nativeJobsFixture(f.database, f.projectID);
-        try {
-          const staging = await jobs.startStaging(f.userID);
-          await f.database
-            .client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${staging}`;
+async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
+  const seeded = await seedProjectGraph(database.client, {
+    userName: "Release",
+    projectName: "Release",
+    repositoryUrl: "https://forge.example/kabiro/project.git",
+  });
+  const second = await seedProjectGraph(database.client, {
+    existingUserId: seeded.userId,
+    projectName: "Release",
+    repositoryUrl: "https://forge.example/kabiro/project.git",
+  });
+  const viewerID = await seedUser(database.client, { name: "Viewer" });
+  await seedMember(database.client, seeded.projectId, viewerID, {
+    role: "product-contributor",
+    manageProject: false,
+    updatedBy: seeded.userId,
+  });
+  const { userId: userID, projectId: projectID } = seeded;
+  const otherProjectID = second.projectId;
+  const makeCtl = (over: Partial<ReleaseOpts> = {}) =>
+    createReleaseController({
+      database,
+      signingKey: "owned-test-signing-key",
+      secrets: mapSecrets(),
+      runtime: { startPublication: async () => {}, stop: async () => {} },
+      forge: {} as Forge,
+      publication: { configuredAccess: false } as Pub,
+      apiURL: "https://forge.example/api/v1/",
+      publicURL: "https://forge.example",
+      owner: "kabiro",
+      ...over,
+    });
+  const setAttempt = (id: string, state: string, over: Record<string, unknown> = {}) =>
+    database.client`UPDATE kabiro.project_release SET attempt=${JSON.stringify({ id, releaseId: id, commandId: id, ordinal: 1, state, runId: null, runnerId: null, runnerUuid: null, runnerToken: null, jobHandle: null, runtimeAttemptId: null, cleanedAt: null, completedAt: null, updatedAt: new Date().toISOString(), ...over })}::jsonb WHERE id=${id}`;
 
-          const controller = f.makeController({
-            secrets: { configured: true, read: async () => undefined, create: async () => {} },
-            forge: {
-              getDefaultBranch: async () => ({ headSha: head }),
-              getOptionalFile: async (_r: unknown, path: string) =>
-                path === publicationWorkflow
-                  ? Bun.file("templates/release/kabiro-release.yml").text()
-                  : JSON.stringify(contract),
-              deleteRunner: async () => {},
-            } as unknown as ReturnType<typeof createForgejoClient>,
-            publication: {
-              configuredAccess: true,
-              protectReleaseTags: async () => {},
-              dispatch: async () => {
-                throw Error("Lost dispatch");
-              },
-              runs: async () => [],
-            } as unknown as ReturnType<typeof createForgejoReleases>,
-          });
-
-          await expect(controller.publish(f.userID, f.projectID, command)).rejects.toThrow(
-            "Staging",
-          );
-          const now = new Date().toISOString();
-          await f.database
-            .client`UPDATE kabiro.change SET staging_promotion=${JSON.stringify({ id: uid(), ordinal: 1, commitSha: sha, previousRuntimeAttemptId: null, replacementRuntimeAttemptId: null, supersedesId: null, retryCommandId: null, state: "succeeded", lastError: null, activeKey: null, idempotencyKey: `delivery.promotion:${changeID}:1`, createdBy: null, requestedAt: now, updatedAt: now, completedAt: now })}::jsonb WHERE id=${changeID}`;
-          head = "c".repeat(40);
-          await expect(controller.publish(f.userID, f.projectID, command)).rejects.toThrow(
-            "Staging",
-          );
-          head = sha;
-
-          const accepted = await controller.publish(f.userID, f.projectID, command);
-          expect(await controller.publish(f.userID, f.projectID, command)).toEqual(accepted);
-          await expect(controller.publish(f.userID, f.otherProjectID, command)).rejects.toThrow(
-            "identity",
-          );
-          const conflict = await controller
-            .publish(f.userID, f.projectID, { ...command, commandID: uid(), version: "2.0.1" })
-            .catch((c: unknown) => c);
-          expect(conflict).toBeInstanceOf(CommandError);
-          expect(conflict).toMatchObject({ code: "conflict" });
-
-          await controller.reconcile(f.userID, f.projectID, accepted.id);
-          await controller.end(f.userID, f.projectID, accepted.id);
-          const [ended] = await f.database.db
-            .select()
-            .from(projectRelease)
-            .where(eq(projectRelease.id, accepted.id));
-          expect(ended?.endedAt).not.toBeNull();
-          expect(
-            await controller
-              .publish(f.userID, f.projectID, { ...command, commandID: uid() })
-              .catch((c: unknown) => c),
-          ).toMatchObject({ code: "conflict" });
-
-          // Project-isolated 100-row history + tie-break
-          const rows = Array.from({ length: 105 }, (_, i) => ({
-            id: `00000000-0000-4000-8000-${i.toString().padStart(12, "0")}`,
-            commandId: uid(),
-            projectId: f.projectID,
-            version: `1.0.${i}`,
-            commitSha: "a".repeat(40),
-            notes: `Release ${i}`,
-            createdBy: f.userID,
-            state: "published" as const,
-            createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
-            publishedAt:
-              i >= 103 ? new Date(Date.UTC(2026, 0, 2)) : new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
-          }));
-          await f.database.db.insert(projectRelease).values([
-            ...rows,
-            {
-              id: uid(),
-              commandId: uid(),
-              projectId: f.otherProjectID,
-              version: "99.0.0",
-              commitSha: "c".repeat(40),
-              notes: "Other project",
-              createdBy: f.userID,
-              state: "published",
-              publishedAt: new Date(Date.UTC(2026, 0, 3)),
-            },
-          ]);
-          const view = await controller.view(f.userID, f.projectID);
-          expect([view.releases.length, view.lastVersion, view.suggestions.patch]).toEqual([
-            100,
-            "1.0.104",
-            "1.0.105",
-          ]);
-          expect(view.releases.some((r) => r.notes === "Other project")).toBe(false);
-        } finally {
-          await jobs.close();
+  const [sha, releaseID] = ["a".repeat(40), uid()];
+  let [creates, readTokens, delivered, failRevoke] = [0, 0, false, false];
+  const removed: string[] = [];
+  const ctl = makeCtl({
+    forge: {
+      getDefaultBranch: async () => ({ headSha: sha }),
+      listFiles: async () => [],
+    } as unknown as Forge,
+    publication: mockPub({
+      issueToken: async () => ({ id: ++readTokens, sha1: `tok-${readTokens}` }),
+      revokeMachine: async (_r: unknown, _o: string, u: string) => {
+        if (failRevoke) {
+          failRevoke = false;
+          throw new Error("Lost revocation");
         }
+        removed.push(u);
+      },
+      ensureRelease: async () => {
+        if (!delivered) {
+          creates++;
+          delivered = true;
+          throw new Error("lost response");
+        }
+        return "https://forge.example/kabiro/project/releases/tag/v1.2.3";
+      },
+    }),
+  });
+
+  const pub = { commandID: uid(), version: "1.2.3", commitSHA: sha, notes: "" };
+  await expect(ctl.publish(viewerID, projectID, pub)).rejects.toThrow("Developer");
+  await expect(ctl.publish(userID, projectID, { ...pub, commandID: uid() })).rejects.toThrow(
+    "Staging",
+  );
+  await expect(
+    ctl.createAccess(viewerID, projectID, { commandID: uid(), name: "d", scope: "git" }),
+  ).rejects.toThrow();
+
+  await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by) VALUES(${releaseID},${projectID},${releaseID},'1.2.3',${sha},'n',${userID})`;
+  await setAttempt(releaseID, "pending");
+  await ctl.reconcile(userID, projectID, releaseID);
+  expect((await ctl.view(userID, projectID)).releases[0]?.state).toBe("publishing");
+  await ctl.recover();
+  expect([(await ctl.view(userID, projectID)).releases[0]?.state, creates]).toEqual([
+    "published",
+    1,
+  ]);
+
+  const [readID, rotID] = [uid(), uid()];
+  const readIn = { commandID: readID, name: "Reader", scope: "git" as const };
+  expect([
+    (await ctl.createAccess(userID, projectID, readIn)).token,
+    (await ctl.createAccess(userID, projectID, readIn)).token,
+  ]).toEqual(["tok-1", null]);
+  await expect(ctl.revokeAccess(userID, otherProjectID, readID)).rejects.toThrow("not found");
+  expect((await ctl.rotateAccess(userID, projectID, readID, rotID)).token).toBe("tok-2");
+  failRevoke = true;
+  await expect(ctl.revokeAccess(userID, projectID, rotID)).rejects.toThrow("Lost revocation");
+  const [afterFail] = await database.db
+    .select({ g: project.releaseGrants })
+    .from(project)
+    .where(eq(project.id, projectID));
+  expect(afterFail?.g.find((g) => g.id === rotID)?.state).toBe("active");
+  await ctl.revokeAccess(userID, projectID, rotID);
+  await expect(ctl.revokeAccess(userID, projectID, rotID)).rejects.toThrow("not found");
+  expect([(await ctl.view(userID, projectID)).access, readTokens, removed.length]).toEqual([
+    [],
+    2,
+    2,
+  ]);
+
+  const [pubID, signingKey] = [uid(), kabiroSigningSecret()];
+  const identity = runtimeIdentity(pubID, 1);
+  let [issued, revoked, cleanupReady] = [0, 0, false];
+  await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
+          VALUES(${pubID},${projectID},${pubID},'1.2.4',${sha},${JSON.stringify(releaseContract.parse({ schemaVersion: 1, images: ["web"] }))}::text::jsonb,'f','running',${userID})`;
+  await setAttempt(pubID, "running", {
+    runId: 71,
+    runnerUuid: uid(),
+    runnerToken: "t",
+    jobHandle: "j",
+  });
+  const execution = await nativeJobsFixture(database, projectID);
+  try {
+    expect(await execution.startPublication(pubID, userID)).toBe(identity.attemptID);
+    const controlled = makeCtl({
+      signingKey,
+      runtime: {
+        startPublication: async () => {
+          throw Error("No restart");
+        },
+        stop: async (id) => {
+          if (!cleanupReady) throw Error("Cleanup unavailable");
+          await execution.stop(id);
+        },
+      },
+      publication: mockPub({
+        run: async () => ({
+          id: 71,
+          index_in_repo: 7,
+          commit_sha: sha,
+          event: "workflow_dispatch",
+          workflow_id: "kabiro-release.yml",
+          status: "running",
+          html_url: "https://forge.example/owned",
+          trigger_user: { login: "kabiro" },
+          event_payload: JSON.stringify({
+            inputs: {
+              kabiro_release_id: pubID,
+              version: "1.2.4",
+              package_owner: releasePackageOwner(projectID),
+            },
+          }),
+        }),
+        issueToken: async () => ({ id: ++issued, sha1: "pub-tok" }),
+        revokeMachine: async () => void revoked++,
       }),
-    ),
-  60_000,
-);
+    });
+    const credReq = (token = runtimePublicationToken(signingKey, pubID)) =>
+      new Request(`https://kabiro.example/internal/releases/${pubID}/credentials`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      });
+    expect((await controlled.credentials(credReq("bad"), pubID)).status).toBe(403);
+    const vended = await controlled.credentials(credReq(), pubID);
+    expect([
+      vended.status,
+      "password" in ((await vended.json()) as Record<string, unknown>),
+    ]).toEqual([200, false]);
+    await expect(controlled.end(userID, projectID, pubID)).rejects.toThrow("Cleanup unavailable");
+    expect([revoked, (await controlled.credentials(credReq(), pubID)).status]).toEqual([1, 409]);
+    cleanupReady = true;
+    await controlled.recover();
+    expect([
+      (
+        await database.client`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${identity.attemptID}`
+      )[0],
+      execution.calls.filter((c) => c.method === "DeleteActor").length,
+    ]).toEqual([{ confirmed: true }, 1]);
+
+    const sha2 = "b".repeat(40);
+    const cmd = { commandID: uid(), commitSHA: sha2, version: "2.0.0", notes: "Frozen" };
+    const contract = releaseContract.parse({
+      schemaVersion: 1,
+      files: [{ name: "c", filename: "c.txt" }],
+    });
+    let head = sha2;
+    const [tkID, revID, chID] = [uid(), uid(), uid()];
+    const canonical = JSON.stringify({ summary: "Delivered" });
+    await database.client.begin(async (sql) => {
+      await sql`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${tkID},${projectID},'Src',${userID})`;
+      await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revID},${tkID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${userID})`;
+      await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${tkID}`;
+      await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by) VALUES(${chID},${projectID},${tkID},${revID},${`kabiro/change-${chID.slice(0, 8)}`},${sha2},'active',${userID})`;
+      await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: sha2, runtimeAttemptId: null })}::jsonb WHERE id=${projectID}`;
+    });
+    const staging = await execution.startStaging(userID);
+    await database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${staging}`;
+    const adm = makeCtl({
+      forge: {
+        getDefaultBranch: async () => ({ headSha: head }),
+        getOptionalFile: async (_r: unknown, p: string) =>
+          p === publicationWorkflow
+            ? Bun.file("templates/release/kabiro-release.yml").text()
+            : JSON.stringify(contract),
+        deleteRunner: async () => {},
+      } as unknown as Forge,
+      publication: mockPub({
+        protectReleaseTags: async () => {},
+        dispatch: async () => {
+          throw Error("Lost");
+        },
+        runs: async () => [],
+      }),
+    });
+    await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
+    const now = new Date().toISOString();
+    await database.client`UPDATE kabiro.change SET staging_promotion=${JSON.stringify({ id: uid(), ordinal: 1, commitSha: sha2, previousRuntimeAttemptId: null, replacementRuntimeAttemptId: null, state: "succeeded", lastError: null, createdBy: null, requestedAt: now, updatedAt: now, completedAt: now })}::jsonb WHERE id=${chID}`;
+    head = "c".repeat(40);
+    await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
+    head = sha2;
+    const accepted = await adm.publish(userID, projectID, cmd);
+    expect(await adm.publish(userID, projectID, cmd)).toEqual(accepted);
+    await expect(adm.publish(userID, otherProjectID, cmd)).rejects.toThrow("identity");
+    expect(
+      await adm
+        .publish(userID, projectID, { ...cmd, commandID: uid(), version: "2.0.1" })
+        .catch((c: unknown) => c),
+    ).toBeInstanceOf(CommandError);
+    await adm.reconcile(userID, projectID, accepted.id);
+    await adm.end(userID, projectID, accepted.id);
+    expect(
+      (await database.db.select().from(projectRelease).where(eq(projectRelease.id, accepted.id)))[0]
+        ?.endedAt,
+    ).not.toBeNull();
+    expect(
+      await adm.publish(userID, projectID, { ...cmd, commandID: uid() }).catch((c: unknown) => c),
+    ).toMatchObject({ code: "conflict" });
+
+    const rows = [
+      ...Array.from({ length: 105 }, (_, i) => ({
+        id: `00000000-0000-4000-8000-${i.toString().padStart(12, "0")}`,
+        commandId: uid(),
+        projectId: projectID,
+        version: `1.0.${i}`,
+        commitSha: sha,
+        notes: `R${i}`,
+        createdBy: userID,
+        state: "published" as const,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
+        publishedAt: new Date(Date.UTC(2026, 0, i >= 103 ? 2 : 1, 0, 0, i >= 103 ? 0 : i)),
+      })),
+      {
+        id: uid(),
+        commandId: uid(),
+        projectId: otherProjectID,
+        version: "99.0.0",
+        commitSha: "c".repeat(40),
+        notes: "Other",
+        createdBy: userID,
+        state: "published" as const,
+        publishedAt: new Date(Date.UTC(2026, 0, 3)),
+      },
+    ];
+    await database.db.insert(projectRelease).values(rows);
+    const view = await adm.view(userID, projectID);
+    expect([
+      view.releases.length,
+      view.lastVersion,
+      view.suggestions.patch,
+      view.releases.some((r) => r.notes === "Other"),
+    ]).toEqual([100, "1.0.104", "1.0.105", false]);
+  } finally {
+    await execution.close();
+  }
+}

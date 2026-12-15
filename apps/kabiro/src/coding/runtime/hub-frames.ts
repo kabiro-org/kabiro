@@ -1,4 +1,9 @@
-import { validateLocalAppPath } from "#runtime-kubernetes/frame-transport";
+import {
+  decodeBinarySocketFrame,
+  decodeBinaryStreamFrame,
+  encodeBinarySocketFrame,
+  validateLocalAppPath,
+} from "#runtime-kubernetes/frame-transport";
 import { kabiroRequestURL } from "../../platform/server/http";
 
 export { RuntimeParentOperationError } from "#domain/runtime";
@@ -13,9 +18,7 @@ export type RuntimeProcessSnapshot = {
 };
 
 type ProcessSub = { attemptID: string; accessToken: string; changed(): void; close(): void };
-
 const enc = new TextEncoder();
-const dec = new TextDecoder();
 
 export class RuntimeProcessEvents {
   readonly #subs = new Set<ProcessSub>();
@@ -37,8 +40,11 @@ export class RuntimeProcessEvents {
       timer = undefined;
       if (ended || !dirty || (ctrl.desiredSize ?? 0) <= 0) return;
       dirty = false;
-      const payload = JSON.stringify({ processes: this.read(attemptID).slice(0, 16) });
-      ctrl.enqueue(enc.encode(`event: snapshot\ndata: ${payload}\n\n`));
+      ctrl.enqueue(
+        enc.encode(
+          `event: snapshot\ndata: ${JSON.stringify({ processes: this.read(attemptID).slice(0, 16) })}\n\n`,
+        ),
+      );
     };
     const cleanup = () => {
       ended = true;
@@ -109,44 +115,24 @@ export type BinaryConnectorFrame =
       readonly payload: Uint8Array;
     };
 
-export function encodeBinaryWebSocketMessage(
+export const encodeBinaryWebSocketMessage = (
   streamId: string,
   messageType: 1 | 2,
   payload: Uint8Array,
-) {
-  const id = enc.encode(streamId);
-  if (!id.byteLength || id.byteLength > 255) throw new Error("Invalid binary stream ID");
-  const frame = new Uint8Array(3 + id.byteLength + payload.byteLength);
-  frame.set([0x02, messageType === 2 ? 1 : 0, id.byteLength]);
-  frame.set(id, 3);
-  frame.set(payload, 3 + id.byteLength);
-  return frame;
-}
+) => encodeBinarySocketFrame(0x02, streamId, messageType, payload);
 
 export function decodeBinaryFrame(raw: Uint8Array): BinaryConnectorFrame | null {
-  if (raw.byteLength < 2) return null;
-  if (raw[0] === 0x01) {
-    const n = raw[1] ?? 0;
-    return n > 0 && 2 + n <= raw.byteLength
-      ? {
-          type: "stream-data",
-          streamId: dec.decode(raw.subarray(2, 2 + n)),
-          payload: raw.subarray(2 + n),
-        }
-      : null;
-  }
-  if (raw[0] === 0x02 && raw.byteLength >= 3) {
-    const [flags, n] = [raw[1], raw[2] ?? 0];
-    return (flags === 0 || flags === 1) && n > 0 && 3 + n <= raw.byteLength
-      ? {
-          type: "websocket-message",
-          streamId: dec.decode(raw.subarray(3, 3 + n)),
-          messageType: flags === 1 ? 2 : 1,
-          payload: raw.subarray(3 + n),
-        }
-      : null;
-  }
-  return null;
+  const data = decodeBinaryStreamFrame(raw, 0x01);
+  if (data) return { type: "stream-data", streamId: data.id, payload: data.payload };
+  const ws = decodeBinarySocketFrame(raw, 0x02);
+  return ws
+    ? {
+        type: "websocket-message",
+        streamId: ws.id,
+        messageType: ws.messageType,
+        payload: ws.payload,
+      }
+    : null;
 }
 
 export type RuntimeSocketData =
@@ -206,15 +192,7 @@ export type ConnectorAuthority = {
 
 export function createControlledStream<T>(cancel: () => void, strategy: QueuingStrategy<T>) {
   let controller: ReadableStreamDefaultController<T> | undefined;
-  const stream = new ReadableStream<T>(
-    {
-      start: (v) => {
-        controller = v;
-      },
-      cancel,
-    },
-    strategy,
-  );
+  const stream = new ReadableStream<T>({ start: (v) => (controller = v), cancel }, strategy);
   if (!controller) throw new Error("ReadableStream controller was not initialized");
   return { stream, controller };
 }

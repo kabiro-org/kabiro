@@ -6,13 +6,19 @@ import {
   createAgentVoiceLiveHandler,
   MAX_AGENT_VOICE_SESSIONS_PER_USER,
 } from "../../integrations/voice/live";
+import { SANDBOX_CSP_META, withSandboxCsp } from "./agent-detail-helpers";
 import {
+  buildDevelopmentRuntimeAuthHeaders,
+  createWorkspaceAgentExecutor,
   parseWorkspaceAgentStdout,
+  readDevelopmentRuntimeEnvValue,
   resolveSystemAppChannel,
   type WorkspaceAgentExecutionResult,
 } from "./agent-workspace-exec";
 import { executeAgentTurn, type ProjectAgentsContext } from "./controller-views";
-import { SANDBOX_CSP_META, withSandboxCsp } from "./agent-detail-helpers";
+import { createProjectAgentRepoSync } from "./repo-sync";
+
+const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 
 function createFakeLiveSocket(userID: string, sessionID = "sess-1") {
   const sent: Array<string | Uint8Array> = [];
@@ -22,14 +28,14 @@ function createFakeLiveSocket(userID: string, sessionID = "sess-1") {
       kind: "agent-voice-live" as const,
       userID,
       sessionID,
-      projectID: "11111111-1111-4111-8111-111111111111",
+      projectID: PROJECT_ID,
       agentID: "support-agent",
     },
-    send(payload: string | Uint8Array) {
+    send: (payload: string | Uint8Array) => {
       sent.push(payload);
       return 1;
     },
-    close() {
+    close: () => {
       closed = true;
     },
   } as unknown as ServerWebSocket<AgentVoiceLiveSocketData>;
@@ -37,44 +43,54 @@ function createFakeLiveSocket(userID: string, sessionID = "sess-1") {
 }
 
 describe("Agent Studio thin Voice WebSocket Relay", () => {
-  test("authorizes valid target, enforces per-user cap, and revokes sessions cleanly", async () => {
+  test("authorizes targets, enforces per-user cap, rejects oversized frames, buffers early frames, and revokes cleanly", async () => {
     const closedUpstreams: number[] = [];
-    const hub = {
-      openAppSocket: async () => {
-        let ctrl: ReadableStreamDefaultController<{ messageType: 1 | 2; data: Uint8Array }> | null =
-          null;
-        const messages = new ReadableStream<{ messageType: 1 | 2; data: Uint8Array }>({
-          start(c) {
-            ctrl = c;
-          },
-        });
-        return {
-          protocol: "",
-          messages,
-          send: async () => undefined,
-          close: () => {
-            closedUpstreams.push(1);
-            try {
-              ctrl?.close();
-            } catch {
-              /* already closed */
-            }
-          },
-        };
-      },
-    };
+    const receivedFrames: Array<{ type: 1 | 2; text: string }> = [];
+    let resolveCalls = 0;
+    let releaseUpstream: (() => void) | undefined;
+
     const handler = createAgentVoiceLiveHandler({
-      runtimeHub: hub,
-      resolveVoiceTarget: async (userID) =>
-        userID === "outsider"
-          ? { ok: false, status: 403, error: "Forbidden" }
-          : {
-              ok: true,
-              attemptID: "att-1",
-              channel: "app-api",
-              path: "/voice/live",
-              headers: {},
+      runtimeHub: {
+        openAppSocket: async () => {
+          if (releaseUpstream)
+            await new Promise<void>((r) => {
+              const prev = releaseUpstream;
+              releaseUpstream = () => {
+                prev?.();
+                r();
+              };
+            });
+          let ctrl: ReadableStreamDefaultController<{
+            messageType: 1 | 2;
+            data: Uint8Array;
+          }> | null = null;
+          const messages = new ReadableStream<{ messageType: 1 | 2; data: Uint8Array }>({
+            start(c) {
+              ctrl = c;
             },
+          });
+          return {
+            protocol: "",
+            messages,
+            send: async (type, data) =>
+              void receivedFrames.push({ type, text: new TextDecoder().decode(data) }),
+            close: () => {
+              closedUpstreams.push(1);
+              try {
+                ctrl?.close();
+              } catch {
+                /* closed */
+              }
+            },
+          };
+        },
+      },
+      resolveVoiceTarget: async (userID) => {
+        resolveCalls += 1;
+        return userID === "outsider"
+          ? { ok: false, status: 403, error: "Forbidden" }
+          : { ok: true, attemptID: "att-1", channel: "app-api", path: "/voice/live", headers: {} };
+      },
     });
 
     expect(await handler.authorizeUpgrade("", "p1", "support-agent")).toMatchObject({
@@ -85,65 +101,148 @@ describe("Agent Studio thin Voice WebSocket Relay", () => {
       ok: false,
       status: 403,
     });
-    expect(await handler.authorizeUpgrade("u1", "p1", "support-agent")).toEqual({ ok: true });
 
+    // Reuse authorized target without double-resolving & buffer early client frames
+    resolveCalls = 0;
+    let gateResolve!: () => void;
+    const gate = new Promise<void>((r) => {
+      gateResolve = r;
+    });
+    const bufferedHandler = createAgentVoiceLiveHandler({
+      runtimeHub: {
+        openAppSocket: async () => {
+          await gate;
+          return {
+            protocol: "",
+            messages: new ReadableStream(),
+            send: async (type, data) =>
+              void receivedFrames.push({ type, text: new TextDecoder().decode(data) }),
+            close: () => undefined,
+          };
+        },
+      },
+      resolveVoiceTarget: async () => {
+        resolveCalls += 1;
+        return {
+          ok: true,
+          attemptID: "att-1",
+          channel: "app-api",
+          path: "/voice/live",
+          headers: {},
+        };
+      },
+    });
+    expect(await bufferedHandler.authorizeUpgrade("u1", PROJECT_ID, "support-agent")).toEqual({
+      ok: true,
+    });
+    const early = createFakeLiveSocket("u1", "s-early");
+    bufferedHandler.open(early.socket);
+    bufferedHandler.message(early.socket, '{"type":"session.start"}');
+    bufferedHandler.message(early.socket, '{"type":"audio.chunk","seq":1}');
+    gateResolve();
+    await Bun.sleep(20);
+    expect(resolveCalls).toBe(1);
+    expect(receivedFrames).toEqual([
+      { type: 1, text: '{"type":"session.start"}' },
+      { type: 1, text: '{"type":"audio.chunk","seq":1}' },
+    ]);
+    bufferedHandler.message(early.socket, "x".repeat(130 * 1024));
+    expect(early.isClosed()).toBe(true);
+
+    // Per-user cap & revocation
+    expect(await handler.authorizeUpgrade("u1", "p1", "support-agent")).toEqual({ ok: true });
     const sockets = Array.from({ length: MAX_AGENT_VOICE_SESSIONS_PER_USER }, (_, i) =>
       createFakeLiveSocket("u1", `s-${i}`),
     );
     for (const s of sockets) handler.open(s.socket);
     await Bun.sleep(15);
-
-    const capped = await handler.authorizeUpgrade("u1", "p1", "support-agent");
-    expect(capped).toMatchObject({ ok: false, status: 429 });
-
+    expect(await handler.authorizeUpgrade("u1", "p1", "support-agent")).toMatchObject({
+      ok: false,
+      status: 429,
+    });
     const extra = createFakeLiveSocket("u1", "s-extra");
     handler.open(extra.socket);
     expect(extra.isClosed()).toBe(true);
-
     handler.revokeUser("u1");
     expect(sockets.every((s) => s.isClosed())).toBe(true);
     expect(closedUpstreams.length).toBeGreaterThanOrEqual(1);
   });
-
-  test("rejects oversized frames (>128 KiB)", async () => {
-    const handler = createAgentVoiceLiveHandler({
-      runtimeHub: {
-        openAppSocket: async () => ({
-          protocol: "",
-          messages: new ReadableStream(),
-          send: async () => undefined,
-          close: () => undefined,
-        }),
-      },
-      resolveVoiceTarget: async () => ({
-        ok: true,
-        attemptID: "att-1",
-        channel: "app",
-        path: "/voice",
-        headers: {},
-      }),
-    });
-    const fake = createFakeLiveSocket("u1");
-    handler.open(fake.socket);
-    await Bun.sleep(10);
-    handler.message(fake.socket, "x".repeat(130 * 1024));
-    expect(fake.isClosed()).toBe(true);
-  });
 });
 
-describe("MCP App sandbox CSP & workspace execution parser", () => {
-  test("withSandboxCsp enforces network/navigation isolation while allowing HTTPS images", () => {
-    expect(SANDBOX_CSP_META).toContain("img-src data: blob: https:");
-    expect(SANDBOX_CSP_META).toContain("connect-src 'none'");
-    expect(SANDBOX_CSP_META).toContain("form-action 'none'");
-    expect(SANDBOX_CSP_META).toContain("navigate-to 'none'");
+describe("Development runtime secret isolation & sandbox CSP", () => {
+  test("reads only development runtime:true secrets and blocks main-preview and runtime:false secrets", async () => {
+    const readKeys: string[] = [];
+    const secrets = {
+      configured: true,
+      async read(key: string) {
+        readKeys.push(key);
+        if (key === "dev-key")
+          return {
+            bundle: {
+              variables: [
+                { name: "STUDIO_TOKEN", value: "dev-runtime-secret", runtime: true },
+                { name: "BUILD_ONLY_TOKEN", value: "non-runtime-secret", runtime: false },
+              ],
+            },
+          };
+        if (key === "preview-key")
+          return {
+            bundle: {
+              variables: [{ name: "PREVIEW_ONLY_TOKEN", value: "staging-secret", runtime: true }],
+            },
+          };
+        return undefined;
+      },
+    };
+    const db = {
+      db: {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => [
+                {
+                  environments: {
+                    development: { secretKey: "dev-key" },
+                    "main-preview": { secretKey: "preview-key" },
+                  },
+                },
+              ],
+            }),
+          }),
+        }),
+      },
+    } as unknown as Parameters<typeof readDevelopmentRuntimeEnvValue>[0];
 
-    const wrapped = withSandboxCsp("<!doctype html><html><head><title>Card</title></head></html>");
-    expect(wrapped).toContain(SANDBOX_CSP_META);
-    expect(wrapped.indexOf(SANDBOX_CSP_META)).toBeLessThan(wrapped.indexOf("<title>"));
+    expect(await readDevelopmentRuntimeEnvValue(db, secrets, "p1", "STUDIO_TOKEN")).toBe(
+      "dev-runtime-secret",
+    );
+    expect(
+      await buildDevelopmentRuntimeAuthHeaders(db, secrets, "p1", "STUDIO_TOKEN", undefined),
+    ).toEqual({ authorization: "Bearer dev-runtime-secret" });
+    expect(
+      await buildDevelopmentRuntimeAuthHeaders(db, secrets, "p1", "STUDIO_TOKEN", "x-api-key"),
+    ).toEqual({ "x-api-key": "dev-runtime-secret" });
+    expect(
+      await readDevelopmentRuntimeEnvValue(db, secrets, "p1", "BUILD_ONLY_TOKEN"),
+    ).toBeUndefined();
+    expect(
+      await buildDevelopmentRuntimeAuthHeaders(db, secrets, "p1", "BUILD_ONLY_TOKEN", undefined),
+    ).toEqual({});
+    expect(
+      await readDevelopmentRuntimeEnvValue(db, secrets, "p1", "PREVIEW_ONLY_TOKEN"),
+    ).toBeUndefined();
+    expect(readKeys).not.toContain("preview-key");
   });
 
-  test("resolveSystemAppChannel maps primaryApp to app and secondary apps to app-<id>", () => {
+  test("withSandboxCsp enforces strict network isolation and resolveSystemAppChannel maps primary/secondary apps", () => {
+    expect(SANDBOX_CSP_META).toContain("img-src data: blob:;");
+    expect(SANDBOX_CSP_META).not.toContain("https:");
+    expect(SANDBOX_CSP_META).toContain("connect-src 'none'");
+    expect(SANDBOX_CSP_META).toContain("form-action 'none'");
+    expect(SANDBOX_CSP_META).not.toContain("navigate-to");
+    const wrapped = withSandboxCsp("<!doctype html><html><head><title>Card</title></head></html>");
+    expect(wrapped.indexOf(SANDBOX_CSP_META)).toBeLessThan(wrapped.indexOf("<title>"));
+
     const sys = {
       version: 1 as const,
       primaryApp: "web",
@@ -152,17 +251,21 @@ describe("MCP App sandbox CSP & workspace execution parser", () => {
         { id: "api", label: "API", command: ["bun", "api"], port: 7071, healthPath: "/health" },
       ],
     };
-    expect(resolveSystemAppChannel("web", sys)).toBe("app");
-    expect(resolveSystemAppChannel("api", sys)).toBe("app-api");
-    expect(resolveSystemAppChannel("api", null)).toBe("app-api");
+    expect([
+      resolveSystemAppChannel("web", sys),
+      resolveSystemAppChannel("api", sys),
+      resolveSystemAppChannel("api", null),
+    ]).toEqual(["app", "app-api", "app-api"]);
   });
+});
 
-  const stdoutCases: Array<{
+describe("Workspace execution parser, eval commands, and repoSync safety", () => {
+  test.each<{
     label: string;
     stdout: string;
     stderr: string;
     expected: WorkspaceAgentExecutionResult;
-  }> = [
+  }>([
     {
       label: "valid Mastra harness payload",
       stdout:
@@ -192,13 +295,11 @@ describe("MCP App sandbox CSP & workspace execution parser", () => {
       stderr: "Cannot find module",
       expected: { executed: false, reason: "compile-error", error: "Cannot find module" },
     },
-  ];
-
-  test.each(stdoutCases)("parseWorkspaceAgentStdout: $label", ({ stdout, stderr, expected }) => {
+  ])("parseWorkspaceAgentStdout: $label", ({ stdout, stderr, expected }) => {
     expect(parseWorkspaceAgentStdout(stdout, stderr)).toEqual(expected);
   });
 
-  test("executeAgentTurn surfaces adapter/compile errors instead of silent fallback", async () => {
+  test("executeAgentTurn and runEvalCommand surface errors instead of silently succeeding", async () => {
     const agent: StudioAgentSummary = {
       slug: "support",
       id: "support",
@@ -229,7 +330,6 @@ describe("MCP App sandbox CSP & workspace execution parser", () => {
         runEvalCommand: async () => [],
       },
     } as unknown as ProjectAgentsContext;
-
     await expect(
       executeAgentTurn(ctx, {
         userID: "u1",
@@ -246,5 +346,201 @@ describe("MCP App sandbox CSP & workspace execution parser", () => {
         } as never,
       }),
     ).rejects.toThrow("HTTP 502 from app");
+
+    const fakeAwakeDb = {
+      db: {
+        select: () => ({
+          from: () => ({
+            innerJoin: () => ({
+              where: () => ({
+                orderBy: () => ({
+                  limit: async () => [{ workspaceId: "ws-1", attemptId: "att-1" }],
+                }),
+              }),
+            }),
+          }),
+        }),
+      },
+      client: { begin: async () => true },
+    } as never;
+    const makeExec = (read: () => Promise<unknown>) =>
+      createWorkspaceAgentExecutor({
+        database: fakeAwakeDb,
+        runtimeHub: {
+          connected: () => true,
+          hasAppChannel: () => false,
+          requestBrowserApp: async () => new Response("", { status: 404 }),
+        },
+        workspaceCommands: {
+          start: async () => undefined,
+          read,
+          cancel: async () => undefined,
+        } as never,
+      });
+
+    await expect(
+      makeExec(async () => ({
+        state: "exited",
+        exitCode: 1,
+        stdout: JSON.stringify([{ id: "c1", passed: true }]),
+        stderr: "Fatal crash",
+      })).runEvalCommand({ userID: "u1", projectID: "p1", command: ["bun", "run", "evals.ts"] }),
+    ).rejects.toThrow("exited with code 1");
+    await expect(
+      makeExec(async () => {
+        throw new Error("socket dropped");
+      }).runEvalCommand({ userID: "u1", projectID: "p1", command: ["bun", "run", "evals.ts"] }),
+    ).rejects.toThrow("read-error");
+  });
+
+  test("repoSync enforces requireFreshOverlay failures and reuses open suffixed suggestion PRs", async () => {
+    const wsRow = {
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+      attemptId: "33333333-3333-4333-8333-333333333333",
+      workspaceID: "22222222-2222-4222-8222-222222222222",
+      attemptID: "33333333-3333-4333-8333-333333333333",
+      kind: "personal",
+      branch: "main",
+      repositoryURL: "https://forge.example/kabiro/demo.git",
+    };
+    const makeFakeDb = (hangOverlayRead: boolean) => {
+      const chain = {
+        innerJoin: () => chain,
+        leftJoin: () =>
+          hangOverlayRead
+            ? {
+                leftJoin: () => ({
+                  leftJoin: () => ({
+                    where: () => ({
+                      orderBy: () => ({ limit: () => new Promise(() => undefined) }),
+                    }),
+                  }),
+                }),
+              }
+            : chain,
+        where: () => ({ orderBy: () => ({ limit: async () => [wsRow] }) }),
+      };
+      return {
+        db: { select: () => ({ from: () => chain }) },
+        client: { begin: () => Promise.resolve(true) },
+      } as never;
+    };
+    const hangHub = {
+      connected: () => true,
+      parentOperation: () => new Promise<never>(() => undefined),
+      childRequest: () => new Promise<never>(() => undefined),
+    };
+    await expect(
+      createProjectAgentRepoSync({
+        database: makeFakeDb(true),
+        overlayTimeoutMs: 25,
+        runtimeHub: hangHub,
+      }).inspectProjectRepository("p1", "u1", { fresh: true, requireFreshOverlay: true }),
+    ).rejects.toThrow("Timed out reading uncommitted files");
+    expect(
+      (
+        await createProjectAgentRepoSync({
+          database: makeFakeDb(true),
+          overlayTimeoutMs: 25,
+          runtimeHub: hangHub,
+        }).inspectProjectRepository("p1", "u1")
+      ).repoAgents,
+    ).toEqual([]);
+    await expect(
+      createProjectAgentRepoSync({
+        database: makeFakeDb(false),
+        overlayTimeoutMs: 25,
+        runtimeHub: {
+          connected: () => true,
+          parentOperation: async () => {
+            throw new Error("overlay error");
+          },
+          childRequest: async () => {
+            throw new Error("overlay error");
+          },
+        },
+      }).inspectProjectRepository("p1", "u1", { fresh: true, requireFreshOverlay: true }),
+    ).rejects.toThrow("Could not read uncommitted files");
+
+    const branches = new Map<string, string>([
+      ["main", "a".repeat(40)],
+      ["kabiro/agent-support", "b".repeat(40)],
+      ["kabiro/agent-support-2", "c".repeat(40)],
+    ]);
+    const upsertBranches: string[] = [];
+    const createdPrBranches: string[] = [];
+    const repoSync = createProjectAgentRepoSync({
+      database: {
+        db: {
+          select: () => ({
+            from: () => ({
+              where: async () => [{ repositoryUrl: "https://forge.example/kabiro/demo.git" }],
+            }),
+          }),
+          execute: async () => undefined,
+        },
+      } as never,
+      forgeOwner: "kabiro",
+      forge: {
+        getDefaultBranch: async () => ({ name: "main", headSha: "a".repeat(40) }),
+        getDefaultBranchCached: async () => ({ name: "main", headSha: "a".repeat(40) }),
+        getBranch: async (_r: unknown, name: string) =>
+          branches.has(name) ? { name, headSha: branches.get(name) } : null,
+        ensureBranch: async (_r: unknown, name: string, sha: string) =>
+          void branches.set(name, sha),
+        getPullRequest: async (_r: unknown, base: string, head: string) =>
+          head === "kabiro/agent-support"
+            ? {
+                number: 1,
+                url: "https://forge.example/pulls/1",
+                state: "closed",
+                merged: true,
+                baseBranch: base,
+                baseSha: "a".repeat(40),
+                headBranch: head,
+                headSha: "b".repeat(40),
+              }
+            : head === "kabiro/agent-support-2"
+              ? {
+                  number: 2,
+                  url: "https://forge.example/pulls/2",
+                  state: "open",
+                  merged: false,
+                  baseBranch: base,
+                  baseSha: "a".repeat(40),
+                  headBranch: head,
+                  headSha: branches.get(head) ?? "c".repeat(40),
+                }
+              : null,
+        getOptionalFile: async (_r: unknown, path: string, ref: string) =>
+          ref === "c".repeat(40) && path === "evals.json" ? '[{"id":"from-pr-2"}]' : null,
+        upsertFiles: async (input: { branch: string }) => {
+          upsertBranches.push(input.branch);
+          branches.set(input.branch, "d".repeat(40));
+          return { commitSha: "d".repeat(40) };
+        },
+        ensurePullRequest: async (input: { headBranch: string }) => {
+          createdPrBranches.push(input.headBranch);
+          return { url: "https://forge.example/pulls/2", number: 2 };
+        },
+      } as never,
+    });
+    expect(await repoSync.readSuggestionFile("p1", "support", "evals.json")).toBe(
+      '[{"id":"from-pr-2"}]',
+    );
+    const outcome = await repoSync.writeAgentContentFiles({
+      userID: "u1",
+      projectID: "p1",
+      agentSlug: "support",
+      canDevelop: false,
+      files: [{ path: "instructions.md", content: "Updated\n" }],
+      commitMessage: "Update instructions",
+      prTitle: "Agent instructions: Support",
+    });
+    expect(outcome).toMatchObject({ mode: "pull-request", branch: "kabiro/agent-support-2" });
+    expect({ upsertBranches, createdPrBranches }).toEqual({
+      upsertBranches: ["kabiro/agent-support-2"],
+      createdPrBranches: ["kabiro/agent-support-2"],
+    });
   });
 });

@@ -4,19 +4,16 @@ export interface KabiroGitFile {
   readonly path: string;
   readonly status: string;
 }
-
 interface KabiroGitCommit {
   readonly sha: string;
   readonly subject: string;
   readonly author: string;
   readonly relativeDate: string;
 }
-
 interface KabiroGitStash {
   readonly index: string;
   readonly message: string;
 }
-
 export interface KabiroGitStatus {
   readonly head: string;
   readonly branch: string;
@@ -29,7 +26,6 @@ export interface KabiroGitStatus {
   readonly commits?: ReadonlyArray<KabiroGitCommit>;
   readonly stashes?: ReadonlyArray<KabiroGitStash>;
 }
-
 type KabiroGitAction =
   | "status"
   | "diff"
@@ -46,12 +42,15 @@ type KabiroGitAction =
   | "stash-push"
   | "stash-pop";
 
+const asRec = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+
 export class KabiroGitClient {
   constructor(
     private readonly fetcher: (
       input: RequestInfo | URL,
       init?: RequestInit,
-    ) => Promise<Response> = (...args) => fetch(...args),
+    ) => Promise<Response> = (...a) => fetch(...a),
     private readonly href: () => string = () => window.location.href,
   ) {}
 
@@ -61,22 +60,22 @@ export class KabiroGitClient {
     body?: Record<string, unknown>,
   ): Promise<unknown> {
     const root = kabiroWorkspaceRuntimePath(workspaceID, this.href()).replace(/\/runtime$/, "");
-    const response = await this.fetcher(`${root}/git/${action}`, {
+    const res = await this.fetcher(`${root}/git/${action}`, {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
       headers: { "content-type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    const value: unknown = await response.json();
-    if (!response.ok) {
+    const val: unknown = await res.json();
+    const rec = asRec(val);
+    if (!res.ok)
       throw new Error(
-        value && typeof value === "object" && "error" in value && typeof value.error === "string"
-          ? value.error
+        typeof rec?.["error"] === "string"
+          ? rec["error"]
           : "Git is unavailable. Reopen your Workspace and refresh Git status.",
       );
-    }
-    return value;
+    return val;
   }
 
   async show(
@@ -84,46 +83,33 @@ export class KabiroGitClient {
     path: string,
     ref = "HEAD",
   ): Promise<{ content: string; exists: boolean }> {
-    const value = await this.request(workspaceID, "show", { path, ref });
-    if (
-      !value ||
-      typeof value !== "object" ||
-      !("content" in value) ||
-      typeof value.content !== "string" ||
-      !("exists" in value) ||
-      typeof value.exists !== "boolean"
-    ) {
+    const rec = asRec(await this.request(workspaceID, "show", { path, ref }));
+    if (typeof rec?.["content"] !== "string" || typeof rec?.["exists"] !== "boolean")
       throw new Error("Git file content is invalid");
-    }
-    return { content: value.content, exists: value.exists };
+    return { content: rec["content"], exists: rec["exists"] };
   }
 }
 
-function isFileEntry(file: unknown): file is KabiroGitFile {
+const isFileEntry = (f: unknown): f is KabiroGitFile => {
+  const r = asRec(f);
   return Boolean(
-    file &&
-      typeof file === "object" &&
-      "path" in file &&
-      typeof file.path === "string" &&
-      "status" in file &&
-      typeof file.status === "string" &&
-      file.status.length === 2,
+    r &&
+      typeof r["path"] === "string" &&
+      typeof r["status"] === "string" &&
+      r["status"].length === 2,
   );
-}
+};
 
 export function kabiroGitStatus(raw: unknown): KabiroGitStatus {
+  const r = asRec(raw);
   if (
-    !raw ||
-    typeof raw !== "object" ||
-    !("head" in raw) ||
-    typeof raw.head !== "string" ||
-    !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(raw.head) ||
-    !("branch" in raw) ||
-    typeof raw.branch !== "string" ||
-    !("files" in raw) ||
-    !Array.isArray(raw.files) ||
-    raw.files.length > 1000 ||
-    !raw.files.every(isFileEntry)
+    !r ||
+    typeof r["head"] !== "string" ||
+    !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(r["head"]) ||
+    typeof r["branch"] !== "string" ||
+    !Array.isArray(r["files"]) ||
+    r["files"].length > 1000 ||
+    !r["files"].every(isFileEntry)
   )
     throw new Error("Git status is invalid");
   return raw as KabiroGitStatus;

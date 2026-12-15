@@ -344,6 +344,33 @@ test("HTTP requests stream binary and base64 chunks, scope cookies, and cancel o
   );
   ac.abort();
   await expect(abortP).rejects.toThrow("cancelled");
+
+  // Streaming >1 MiB bundle (e.g. unminified Vite/Next dev chunk) buffers cleanly under 4 MiB highWaterMark
+  const bundleP = f.hub.request(
+    "attempt",
+    "app",
+    R(`https://kabiro.test/runtime/${AID}/app/assets/vendor.js`, {
+      headers: { "sec-fetch-mode": "navigate" },
+    }),
+    "/assets/vendor.js",
+  );
+  const bundleId = f.lastId("child");
+  expect(f.hub.attended("attempt")).toBe(true);
+  f.replyHTTP(f.child, bundleId, 200, { headers: { "content-type": "text/javascript" } }, false);
+  const chunkPayload = new Uint8Array(64 << 10).fill(0x61);
+  const chunkHeader = new Uint8Array([
+    0x01,
+    String(bundleId).length,
+    ...Buffer.from(String(bundleId)),
+  ]);
+  const chunkFrame = new Uint8Array(chunkHeader.byteLength + chunkPayload.byteLength);
+  chunkFrame.set(chunkHeader, 0);
+  chunkFrame.set(chunkPayload, chunkHeader.byteLength);
+  for (let i = 0; i < 32; i++) f.hub.message(f.child, chunkFrame); // 2 MiB buffered before reading
+  f.msg(f.child, { type: "stream-end", streamId: bundleId });
+  const bundleRes = await bundleP;
+  expect((await bundleRes.arrayBuffer()).byteLength).toBe(2 << 20);
+  expect(f.hub.attended("attempt")).toBe(false);
   f.hub.revoke("attempt");
 });
 

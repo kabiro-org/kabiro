@@ -11,6 +11,11 @@ import { RuntimeHub, type RuntimeSocketData } from "../../coding/runtime/hub";
 import { CommandError } from "../../shared/command-error";
 import { createApiProtocol } from "./api-protocol";
 import {
+  createReadInvalidationHub,
+  type ReadInvalidationEvent,
+  type UserAuthority,
+} from "./invalidation-hub";
+import {
   createInternalProtocol,
   createKabiroProtocols,
   type KabiroProtocolServices,
@@ -683,6 +688,164 @@ describe("internal and health protocols", () => {
       if (prevStateDir === undefined) delete process.env["KABIRO_STATE_DIRECTORY"];
       else process.env["KABIRO_STATE_DIRECTORY"] = prevStateDir;
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ReadInvalidationHub caches UserAuthority, fans out via project index with zero steady-state loads, refreshes on auth/reconnect, and dispatches setting listeners", async () => {
+    const projectA = crypto.randomUUID();
+    const projectB = crypto.randomUUID();
+    const alice = crypto.randomUUID();
+    const bob = crypto.randomUUID();
+    const admin = crypto.randomUUID();
+    let onNotify: ((payload: string) => void) | undefined;
+    let onListen: (() => void) | undefined;
+    let authorityLoads = 0;
+
+    const authorities = new Map<string, UserAuthority>([
+      [alice, { active: true, systemManager: false, projects: new Map([[projectA, "developer"]]) }],
+      [bob, { active: true, systemManager: false, projects: new Map([[projectB, "developer"]]) }],
+      [admin, { active: true, systemManager: true, projects: new Map() }],
+    ]);
+    const hub = createReadInvalidationHub(
+      {
+        client: {
+          async listen(_channel, notify, listen) {
+            onNotify = notify;
+            onListen = listen;
+            listen?.();
+            return { async unlisten() {} };
+          },
+        },
+      },
+      {
+        coalesceMs: 0,
+        loadAuthority: async (userID) => {
+          authorityLoads++;
+          return (
+            authorities.get(userID) ?? { active: false, systemManager: false, projects: new Map() }
+          );
+        },
+      },
+    );
+
+    const openStream = async (userID: string) => {
+      const controller = new AbortController();
+      const events: ReadInvalidationEvent[] = [];
+      let closed = false;
+      const res = await hub.handleRoute(
+        new Request("http://localhost/api/events/invalidation", { signal: controller.signal }),
+        userID,
+      );
+      expect(res?.status).toBe(200);
+      const reader = res?.body?.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      void (async () => {
+        if (!reader) return;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            for (let sep = buf.indexOf("\n\n"); sep >= 0; sep = buf.indexOf("\n\n")) {
+              const frame = buf.slice(0, sep);
+              buf = buf.slice(sep + 2);
+              let evName = "";
+              let data = "";
+              for (const line of frame.split("\n")) {
+                if (line.startsWith("event: ")) evName = line.slice(7);
+                else if (line.startsWith("data: ")) data = line.slice(6);
+              }
+              if (evName === "invalidate" && data) events.push(JSON.parse(data));
+            }
+          }
+        } finally {
+          closed = true;
+        }
+      })();
+      return {
+        events,
+        isClosed: () => closed,
+        stop: () => {
+          controller.abort();
+          void reader?.cancel().catch(() => {});
+        },
+      };
+    };
+
+    const settingEvents: string[] = [];
+    let reconnects = 0;
+    const offMaint = hub.onSettingChange("maintenance", () => settingEvents.push("maintenance"));
+    const offIdentity = hub.onSettingChange("identity_configuration", () =>
+      settingEvents.push("identity"),
+    );
+    const offReconnect = hub.onListenReconnect(() => reconnects++);
+
+    await hub.start();
+    const sAlice = await openStream(alice);
+    const sBob = await openStream(bob);
+    const sAdmin = await openStream(admin);
+    try {
+      expect(authorityLoads).toBe(3);
+
+      // 5 shared projectA events: delivered to alice + admin, NOT bob, with ZERO authority reloads.
+      for (let i = 0; i < 5; i++) {
+        onNotify?.(
+          JSON.stringify({
+            projectId: projectA,
+            scope: "planning",
+            resourceId: projectA,
+            audience: "shared",
+          }),
+        );
+      }
+      await Bun.sleep(15);
+      expect(sAlice.events).toHaveLength(5);
+      expect(sAdmin.events).toHaveLength(5);
+      expect(sBob.events).toHaveLength(0);
+      expect(authorityLoads).toBe(3);
+
+      // Membership removal: { kind: "auth" } followed immediately in same tick by projectA event.
+      authorities.set(alice, { active: true, systemManager: false, projects: new Map() });
+      onNotify?.(JSON.stringify({ kind: "auth", userId: alice }));
+      onNotify?.(
+        JSON.stringify({
+          projectId: projectA,
+          scope: "planning",
+          resourceId: projectA,
+          audience: "shared",
+        }),
+      );
+      await Bun.sleep(15);
+      expect(authorityLoads).toBe(4);
+      expect(sAlice.events).toHaveLength(5);
+      expect(sAdmin.events).toHaveLength(6);
+
+      // Account disablement via { kind: "auth" } closes bob's stream.
+      authorities.set(bob, { active: false, systemManager: false, projects: new Map() });
+      onNotify?.(JSON.stringify({ kind: "auth", userId: bob }));
+      await Bun.sleep(15);
+      expect(sBob.isClosed()).toBe(true);
+      expect(authorityLoads).toBe(5);
+
+      // Setting notifications dispatch only to matching key listeners.
+      onNotify?.(JSON.stringify({ kind: "setting", key: "maintenance" }));
+      expect(settingEvents).toEqual(["maintenance"]);
+
+      // LISTEN reconnect triggers onListenReconnect and refreshes remaining connected users (alice + admin).
+      const beforeReconnect = reconnects;
+      onListen?.();
+      await Bun.sleep(15);
+      expect(reconnects).toBe(beforeReconnect + 1);
+      expect(authorityLoads).toBe(7);
+    } finally {
+      offMaint();
+      offIdentity();
+      offReconnect();
+      sAlice.stop();
+      sBob.stop();
+      sAdmin.stop();
+      await hub.close();
     }
   });
 });

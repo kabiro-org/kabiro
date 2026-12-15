@@ -15,8 +15,11 @@ import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "..
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 import { desktopBackgrounds } from "./artworks";
-import type { SplitPaneSlot } from "./desktop-space-state";
-import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
+import {
+  type DesktopContext,
+  type SplitPaneSlot,
+  useDesktopWorkspace,
+} from "./desktop-space-state";
 import type { KabiroDesktopProps } from "./kabiro-workspace-state";
 
 export type DockDragPayload =
@@ -209,8 +212,6 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
                       aria-current={
                         signals.selectedProjectID() === project().id ? "true" : undefined
                       }
-                      onPointerEnter={() => planning.setPreloadProjectID(project().id)}
-                      onFocus={() => planning.setPreloadProjectID(project().id)}
                       onClick={() => {
                         windowState.closeMenus();
                         signals.setCrossProjectReturn(undefined);

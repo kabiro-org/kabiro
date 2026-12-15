@@ -44,12 +44,8 @@ export function createSetupService(options: {
       confirmed(await options.drafts.retry(userID, input)),
     reset: (userID: string, id?: string) => options.drafts.reset(userID, id),
     inspection: (userID: string, projectID: string) => options.inspection.view(projectID, userID),
-    inspect: async (
-      userID: string,
-      projectID: string,
-      id: string,
-      continuation: Parameters<typeof options.inspection.start>[3],
-    ) => confirmed(await options.inspection.start(projectID, userID, id, continuation)),
+    inspect: async (userID: string, projectID: string, id: string) =>
+      confirmed(await options.inspection.start(projectID, userID, id)),
     readiness: async (userID: string, projectID: string) =>
       setupReadiness.parse(await options.readiness.status(projectID, userID)),
     scanAdoption: scanRepositoryAdoption,

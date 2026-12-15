@@ -22,8 +22,7 @@ import {
   readOpenCodePageMessages,
 } from "./message-projection";
 import { bounded } from "./native-errors";
-import { readOpenCodeWorkspace } from "./opencode-adapter";
-import { observeOpenCodeUsage } from "./opencode-helpers";
+import { observeOpenCodeUsage, readOpenCodeWorkspace } from "./opencode-adapter";
 import {
   listOpenCodeSessionMessages,
   parseArchivedSessionFields,
@@ -80,72 +79,9 @@ function sanitizeFailureMessage(message: string | null | undefined): string | nu
       return prefix ? `${prefix} ${ZOD_FAILURE_REPLACEMENT}` : ZOD_FAILURE_REPLACEMENT;
     }
   } catch {
-    // Not a serialized ZodError array; preserve original message.
+    /* preserve non-JSON message */
   }
   return message;
-}
-
-function resolveViewState(
-  session: SessionRow,
-  turn: TurnObservation,
-  preparingNewTurn: boolean,
-  failed: boolean,
-) {
-  if (preparingNewTurn) return "starting" as const;
-  if (session.state === "stopped") return "stopped" as const;
-  if (failed) return "failed" as const;
-  return turn?.state === "pending" || turn?.state === "dispatching"
-    ? ("starting" as const)
-    : session.state;
-}
-
-function buildSessionView(
-  session: SessionRow,
-  turn: TurnObservation,
-  displayRuntimeState: string,
-  runtimeConnected: boolean,
-  computeWait: ComputeWaitReason,
-  messages: ReturnType<typeof projectMessages>,
-  admittedMessages: Array<{
-    id: string;
-    commandId: string;
-    role: "user";
-    text: string;
-    at: number;
-  }>,
-  todos: AgentTodoItem[],
-  messagesAvailable: boolean,
-  includeNavigation: boolean,
-) {
-  const failed = turn?.state === "failed";
-  const preparingNewTurn = Boolean(
-    turn &&
-      turn.id !== session.activeTurnID &&
-      (turn.state === "pending" || turn.state === "dispatching"),
-  );
-  const rawError = failed
-    ? (turn?.summary ?? session.lastError)
-    : preparingNewTurn
-      ? null
-      : session.lastError;
-  return {
-    computeWait,
-    state: resolveViewState(session, turn, preparingNewTurn, failed),
-    turn,
-    runtimeState: displayRuntimeState,
-    lastError: sanitizeFailureMessage(rawError),
-    commitSHA: session.headSHA,
-    messages: navigationMessages(messages, includeNavigation),
-    ...(admittedMessages.length ? { admittedMessages } : {}),
-    ...(todos.length ? { todos } : {}),
-    messagesAvailable,
-    sessionAvailable: Boolean(
-      session.implementationSessionID && session.implementationSessionConfirmed,
-    ),
-    runtimeConnected,
-    stopPending: !preparingNewTurn && session.stopPending,
-    stopId: !preparingNewTurn && session.stopPending ? session.stopID : null,
-  };
 }
 
 export function createAgentViews(deps: AgentViewsDeps) {
@@ -266,15 +202,14 @@ export function createAgentViews(deps: AgentViewsDeps) {
             ).catch(() => null)
           : Promise.resolve(null),
       ]);
-      let messages = primary.messages;
-      let todos = extractOpenCodeTodos(primary.page);
-      if (impl) {
-        messages = [...impl.messages, ...messages].sort((a, b) => a.at - b.at);
-        todos = extractOpenCodeTodos([
-          ...readOpenCodePageMessages(impl.page),
-          ...readOpenCodePageMessages(primary.page),
-        ]);
-      }
+      const messages = impl
+        ? [...impl.messages, ...primary.messages].sort((a, b) => a.at - b.at)
+        : primary.messages;
+      const todos = extractOpenCodeTodos(
+        impl
+          ? [...readOpenCodePageMessages(impl.page), ...readOpenCodePageMessages(primary.page)]
+          : primary.page,
+      );
       if (turn) {
         const intent = intents.find(
           (i) => i.sessionID === session.sessionID && i.turnID === turn.id,
@@ -323,6 +258,111 @@ export function createAgentViews(deps: AgentViewsDeps) {
       }
     }
     return { activityAttemptID, activityRuntimeState, displayRuntimeState };
+  }
+
+  async function resolveSessionMessages(
+    changeID: string,
+    history: boolean,
+    includeNavigation: boolean,
+    activityAttemptID: string,
+    activityRuntimeState: string,
+    session: SessionRow,
+    intents: TurnIntentRow[],
+    turn: TurnObservation,
+  ) {
+    const empty = {
+      messages: [] as ReturnType<typeof projectMessages>,
+      todos: [] as AgentTodoItem[],
+      messagesAvailable: false,
+    };
+    if (!history || !session.sessionConfirmed || !session.sessionID) return empty;
+    if (activityRuntimeState === "ready") {
+      const live = await loadLiveSessionMessages(
+        activityAttemptID,
+        { ...session, sessionID: session.sessionID },
+        intents,
+        turn,
+        includeNavigation,
+      );
+      if (live.messagesAvailable) return live;
+    }
+    if (turn?.state === "completed" && turn.id === session.activeTurnID) {
+      const retained = await archives
+        .retainedMessages({
+          changeID,
+          turnID: turn.id,
+          runtimeAttemptID: session.runtimeAttemptID,
+          sessionID: session.sessionID,
+        })
+        .catch(() => undefined);
+      if (retained) return { ...retained, todos: [] as AgentTodoItem[] };
+    }
+    return empty;
+  }
+
+  function resolveViewState(
+    session: SessionRow,
+    turn: TurnObservation,
+    preparingNewTurn: boolean,
+    failed: boolean,
+  ) {
+    if (preparingNewTurn) return "starting" as const;
+    if (session.state === "stopped") return "stopped" as const;
+    if (failed) return "failed" as const;
+    return turn?.state === "pending" || turn?.state === "dispatching"
+      ? ("starting" as const)
+      : session.state;
+  }
+
+  function buildSessionView(
+    session: SessionRow,
+    turn: TurnObservation,
+    displayRuntimeState: string,
+    runtimeConnected: boolean,
+    computeWait: ComputeWaitReason,
+    resolved: {
+      messages: ReturnType<typeof projectMessages>;
+      todos: AgentTodoItem[];
+      messagesAvailable: boolean;
+    },
+    admittedMessages: Array<{
+      id: string;
+      commandId: string;
+      role: "user";
+      text: string;
+      at: number;
+    }>,
+    includeNavigation: boolean,
+  ) {
+    const failed = turn?.state === "failed";
+    const preparingNewTurn = Boolean(
+      turn &&
+        turn.id !== session.activeTurnID &&
+        (turn.state === "pending" || turn.state === "dispatching"),
+    );
+    const rawError = failed
+      ? (turn?.summary ?? session.lastError)
+      : preparingNewTurn
+        ? null
+        : session.lastError;
+    return {
+      computeWait,
+      state: resolveViewState(session, turn, preparingNewTurn, failed),
+      turn,
+      runtimeState: displayRuntimeState,
+      lastError: sanitizeFailureMessage(rawError),
+      commitSHA: session.headSHA,
+      messages: navigationMessages(resolved.messages, includeNavigation),
+      ...(admittedMessages.length ? { admittedMessages } : {}),
+      ...(resolved.todos.length ? { todos: resolved.todos } : {}),
+      messagesAvailable: resolved.messagesAvailable,
+      sessionAvailable: Boolean(
+        session.implementationSessionID && session.implementationSessionConfirmed,
+      ),
+      runtimeConnected,
+      stopPending: !preparingNewTurn && session.stopPending,
+      stopId: !preparingNewTurn && session.stopPending ? session.stopID : null,
+    };
   }
 
   async function loadView(
@@ -451,10 +491,8 @@ export function createAgentViews(deps: AgentViewsDeps) {
       displayRuntimeState,
       hub.connected(activityAttemptID),
       computeWait,
-      resolved.messages,
+      resolved,
       admittedMessages,
-      resolved.todos,
-      resolved.messagesAvailable,
       includeNavigation,
     );
   }
@@ -469,46 +507,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
     });
     inFlightViews.set(key, pending);
     return pending;
-  }
-
-  async function resolveSessionMessages(
-    changeID: string,
-    history: boolean,
-    includeNavigation: boolean,
-    activityAttemptID: string,
-    activityRuntimeState: string,
-    session: SessionRow,
-    intents: TurnIntentRow[],
-    turn: TurnObservation,
-  ) {
-    const empty = {
-      messages: [] as ReturnType<typeof projectMessages>,
-      todos: [] as AgentTodoItem[],
-      messagesAvailable: false,
-    };
-    if (!history || !session.sessionConfirmed || !session.sessionID) return empty;
-    if (activityRuntimeState === "ready") {
-      const live = await loadLiveSessionMessages(
-        activityAttemptID,
-        { ...session, sessionID: session.sessionID },
-        intents,
-        turn,
-        includeNavigation,
-      );
-      if (live.messagesAvailable) return live;
-    }
-    if (turn?.state === "completed" && turn.id === session.activeTurnID) {
-      const retained = await archives
-        .retainedMessages({
-          changeID,
-          turnID: turn.id,
-          runtimeAttemptID: session.runtimeAttemptID,
-          sessionID: session.sessionID,
-        })
-        .catch(() => undefined);
-      if (retained) return { ...retained, todos: [] as AgentTodoItem[] };
-    }
-    return empty;
   }
 
   return {

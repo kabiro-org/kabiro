@@ -13,9 +13,9 @@ import {
   planSplitDrop,
   resolvePaneLayout,
   type SplitPaneSlot,
+  useDesktopWorkspace,
 } from "./desktop-space-state";
 import { DocumentWindowPanels } from "./document-window-panels";
-import { useDesktopWorkspace } from "./kabiro-view-models";
 import { ProjectBoard } from "./project-board";
 import { DOCK_DRAG_MIME, readDockDragPayload, writeDockDragPayload } from "./top-dock";
 import { TiledDesktopSplit, WindowHeader } from "./window-header";

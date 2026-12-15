@@ -76,10 +76,22 @@ function deploymentModelConnections(signingKey: string) {
   });
 }
 
-async function readCurrentConnection(
+function connectionDb(
+  target: DatabaseTransaction | ModelsDatabase["db"],
+): ModelsDatabase["db"] | ReturnType<typeof drizzleTransaction> {
+  return "select" in target ? target : drizzleTransaction(target);
+}
+
+async function readConnection(
   db: ModelsDatabase["db"] | ReturnType<typeof drizzleTransaction>,
   id: string,
+  version?: number,
 ) {
+  const conditions = [
+    eq(modelSettings.scopeType, "connection"),
+    eq(modelSettings.connectionId, id),
+  ];
+  if (version !== undefined) conditions.push(eq(modelSettings.connectionVersion, version));
   const [row] = await db
     .select({
       version: modelSettings.connectionVersion,
@@ -88,7 +100,7 @@ async function readCurrentConnection(
       secretKey: expression<string>`${modelSettings.settings}->>'secretKey'`,
     })
     .from(modelSettings)
-    .where(and(eq(modelSettings.scopeType, "connection"), eq(modelSettings.connectionId, id)))
+    .where(and(...conditions))
     .orderBy(desc(modelSettings.connectionVersion))
     .limit(1);
   return row && row.version !== null ? { ...row, version: row.version } : undefined;
@@ -204,23 +216,34 @@ export function createModelConnections(
   ];
   const resolvedCache = new Map<string, ResolvedModelConnection>();
 
+  function invalidateCachedConnection(connectionID: string) {
+    const prefix = `${connectionID}:`;
+    for (const key of resolvedCache.keys()) {
+      if (key.startsWith(prefix)) resolvedCache.delete(key);
+    }
+  }
+
   async function get(connectionID: string, userID: string): Promise<ModelConnectionView> {
     return database.client.begin(async (sql) => {
       await requireSystemManagerIn(sql, userID);
-      const row = await readCurrentConnection(drizzleTransaction(sql), connectionID);
+      const row = await readConnection(connectionDb(sql), connectionID);
       if (!row) throw new CommandError("not-found", "Model connection not found");
       return toConnectionView(connectionID, row);
     });
   }
 
-  async function resolve(
-    connectionID: string,
-    _version?: number,
-  ): Promise<ResolvedModelConnection> {
-    const cached = resolvedCache.get(connectionID);
+  async function resolve(connectionID: string, version?: number): Promise<ResolvedModelConnection> {
+    const cacheKey = `${connectionID}:${version ?? "latest"}`;
+    const cached = resolvedCache.get(cacheKey);
     if (cached) return { ...cached };
-    const row = await readCurrentConnection(database.db, connectionID);
-    if (!row || !row.provider || !row.endpoint || !row.secretKey)
+    const row = await readConnection(database.db, connectionID, version);
+    if (
+      !row ||
+      (version !== undefined && row.version !== version) ||
+      !row.provider ||
+      !row.endpoint ||
+      !row.secretKey
+    )
       throw new CommandError("unavailable", "The admitted model connection is unavailable");
     validateModelEndpoint({ provider: row.provider, endpoint: row.endpoint }, endpointOrigins);
     const stored = await secrets.read(row.secretKey);
@@ -235,7 +258,7 @@ export function createModelConnections(
       const oldest = resolvedCache.keys().next().value;
       if (oldest !== undefined) resolvedCache.delete(oldest);
     }
-    resolvedCache.set(connectionID, resolved);
+    resolvedCache.set(cacheKey, resolved);
     return { ...resolved };
   }
 
@@ -283,9 +306,9 @@ export function createModelConnections(
     ): Promise<ModelProbeResult> {
       const input = modelRoleConnectionInput.parse(value);
       const { reasoningEffort, connectionVersion } = await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
+        const db = connectionDb(sql);
         await requireSystemManagerIn(sql, userID);
-        const selected = await readCurrentConnection(db, input.connectionID);
+        const selected = await readConnection(db, input.connectionID);
         if (!selected) throw new CommandError("not-found", "Model connection not found");
         if (input.reasoningEffort && selected.provider !== "openai")
           throw new CommandError(
@@ -300,7 +323,7 @@ export function createModelConnections(
         return { reasoningEffort: effort, connectionVersion: selected.version };
       });
 
-      const connection = await resolve(input.connectionID);
+      const connection = await resolve(input.connectionID, connectionVersion);
       const result = await probe({
         connection,
         modelId: input.modelId,
@@ -389,9 +412,9 @@ export function createModelConnections(
         );
       }
       await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
+        const db = connectionDb(sql);
         await requireSystemManagerIn(sql, userID);
-        const active = await readCurrentConnection(db, input.connectionID);
+        const active = await readConnection(db, input.connectionID);
         if (active && active.provider !== input.provider)
           throw new CommandError(
             "conflict",
@@ -408,7 +431,7 @@ export function createModelConnections(
           updatedBy: userID,
         });
       });
-      resolvedCache.delete(input.connectionID);
+      invalidateCachedConnection(input.connectionID);
       return get(input.connectionID, userID);
     },
     async recover(): Promise<void> {

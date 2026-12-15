@@ -2,33 +2,134 @@ package gitops
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
+var (
+	nativeCacheLocksMu sync.Mutex
+	nativeCacheLocks   = map[string]*sync.Mutex{}
+)
+
+func nativeCacheRoot() string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("kabiro-native-remote-cache-%d", os.Geteuid()))
+}
+
+func nativeRemoteCacheDir(workspace string) string {
+	sum := sha256.Sum256([]byte(filepath.Clean(workspace)))
+	return filepath.Join(nativeCacheRoot(), hex.EncodeToString(sum[:16]))
+}
+
+func lockNativeCache(key string) func() {
+	nativeCacheLocksMu.Lock()
+	mu := nativeCacheLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		nativeCacheLocks[key] = mu
+	}
+	nativeCacheLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func ensurePrivateCacheRoot(root string) error {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("private native Git cache root is unsafe")
+	}
+	return os.Chmod(root, 0700)
+}
+
+func initNativeBareRepo(ctx context.Context, directory string) error {
+	if err := HardenedGitCommand(ctx, "", nil, "init", "--bare", "--", directory).Run(); err != nil {
+		return errors.New("private native Git repository could not be initialized")
+	}
+	if err := HardenedGitCommand(ctx, directory, nil, "config", "http.followRedirects", "false").Run(); err != nil {
+		return errors.New("private native Git destination fence could not be configured")
+	}
+	return nil
+}
+
+func isHealthyNativeBareRepo(directory string) bool {
+	info, err := os.Lstat(directory)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	for _, name := range []string{"HEAD", "objects", "refs"} {
+		if _, err := os.Lstat(filepath.Join(directory, name)); err != nil {
+			return false
+		}
+	}
+	cfg, err := os.ReadFile(filepath.Join(directory, "config"))
+	if err != nil {
+		return false
+	}
+	text := strings.ToLower(string(cfg))
+	return strings.Contains(text, "bare = true") &&
+		strings.Contains(text, "followredirects = false") &&
+		!strings.Contains(text, "[remote ") &&
+		!strings.Contains(text, "[credential") &&
+		!strings.Contains(text, "[url ")
+}
+
 // Network credentials never enter a process that reads Project Git config,
-// attributes, filters or hooks. Only this Parent-private ephemeral bare
-// repository receives them. It is not retained Source and contains no Project
-// configuration.
+// attributes, filters or hooks. Only this Parent-private bare repository
+// receives them. It is not retained Source and contains no Project config or
+// stored credentials.
 func nativeRemoteRepository(ctx context.Context) (string, func(), error) {
 	directory, err := os.MkdirTemp("", "kabiro-native-remote-*")
 	if err != nil {
 		return "", nil, errors.New("private native Git directory is unavailable")
 	}
 	cleanup := func() { _ = os.RemoveAll(directory) }
-	if err := HardenedGitCommand(ctx, "", nil, "init", "--bare", "--", directory).Run(); err != nil {
+	if err := initNativeBareRepo(ctx, directory); err != nil {
 		cleanup()
-		return "", nil, errors.New("private native Git repository could not be initialized")
-	}
-	if err := HardenedGitCommand(ctx, directory, nil, "config", "http.followRedirects", "false").Run(); err != nil {
-		cleanup()
-		return "", nil, errors.New("private native Git destination fence could not be configured")
+		return "", nil, err
 	}
 	return directory, cleanup, nil
+}
+
+// acquireNativeRemoteCache returns a per-workspace Parent-private bare object
+// cache serialized by workspace path so repeated pushes/fetches reuse objects
+// and negotiate deltas without ever storing credentials or Project Git config.
+func acquireNativeRemoteCache(ctx context.Context, workspace string) (string, func(), error) {
+	root := nativeCacheRoot()
+	if err := ensurePrivateCacheRoot(root); err != nil {
+		return "", nil, errors.New("private native Git directory is unavailable")
+	}
+	dir := nativeRemoteCacheDir(workspace)
+	unlock := lockNativeCache(dir)
+	if isHealthyNativeBareRepo(dir) {
+		return dir, unlock, nil
+	}
+	_ = os.RemoveAll(dir)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		unlock()
+		return "", nil, errors.New("private native Git directory is unavailable")
+	}
+	if err := initNativeBareRepo(ctx, dir); err != nil {
+		_ = os.RemoveAll(dir)
+		unlock()
+		return "", nil, err
+	}
+	return dir, unlock, nil
+}
+
+func nativeCacheBranchRef(branch string) string {
+	sum := sha256.Sum256([]byte(branch))
+	return "refs/kabiro/b/" + hex.EncodeToString(sum[:8])
 }
 
 func nativeTransferCommand(ctx context.Context, directory string, isWorkspace bool, args ...string) *exec.Cmd {
@@ -42,25 +143,69 @@ func hasNativeCommit(ctx context.Context, directory string, isWorkspace bool, sh
 	return nativeTransferCommand(ctx, directory, isWorkspace, "cat-file", "-e", sha+"^{commit}").Run() == nil
 }
 
-// Transfer one exact commit and its reachable objects, never config, refs,
-// credentials or working files. The process touching Source runs as its normal
-// development user. The Parent only interprets pack data in its private repo.
-func transferNativeCommit(ctx context.Context, workspace, private, sha string, intoSource bool) error {
-	if !protocol.ValidCommitSHA(sha) {
-		return errors.New("native Git transfer requires an exact commit")
-	}
-	src, srcIsWorkspace, dst, dstIsWorkspace := workspace, true, private, false
-	if intoSource {
-		src, srcIsWorkspace, dst, dstIsWorkspace = private, false, workspace, true
-	}
-	if hasNativeCommit(ctx, dst, dstIsWorkspace, sha) {
+func isShallowNativeRepo(ctx context.Context, directory string, isWorkspace bool) bool {
+	out, err := nativeTransferCommand(ctx, directory, isWorkspace, "rev-parse", "--is-shallow-repository").Output()
+	return err != nil || strings.TrimSpace(string(out)) == "true"
+}
+
+func collectNativeBoundaryRevs(ctx context.Context, src string, srcIsWorkspace bool, dst string, dstIsWorkspace bool, targetSHA string, hints []string) []string {
+	if isShallowNativeRepo(ctx, dst, dstIsWorkspace) {
 		return nil
 	}
+	seen := map[string]struct{}{targetSHA: {}}
+	candidates := make([]string, 0, 16)
+	addCandidate := func(sha string) {
+		if !protocol.ValidCommitSHA(sha) {
+			return
+		}
+		if _, dup := seen[sha]; dup {
+			return
+		}
+		seen[sha] = struct{}{}
+		candidates = append(candidates, sha)
+	}
+	if out, err := nativeTransferCommand(ctx, dst, dstIsWorkspace, "for-each-ref", "--sort=-committerdate", "--count=64", "--format=%(objecttype) %(objectname)").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if sha, ok := strings.CutPrefix(strings.TrimSpace(line), "commit "); ok {
+				addCandidate(sha)
+			}
+		}
+	}
+	if out, err := nativeTransferCommand(ctx, dst, dstIsWorkspace, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").Output(); err == nil {
+		addCandidate(strings.TrimSpace(string(out)))
+	}
+	for _, hint := range hints {
+		if protocol.ValidCommitSHA(hint) {
+			if _, dup := seen[hint]; !dup && hasNativeCommit(ctx, dst, dstIsWorkspace, hint) {
+				addCandidate(hint)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	check := nativeTransferCommand(ctx, src, srcIsWorkspace, "cat-file", "--batch-check=%(objecttype)")
+	check.Stdin = strings.NewReader(strings.Join(candidates, "\n") + "\n")
+	out, err := check.Output()
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	excludes := make([]string, 0, len(candidates))
+	for i := 0; i < len(candidates) && i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "commit" {
+			excludes = append(excludes, candidates[i])
+		}
+	}
+	return excludes
+}
+
+func pipeNativePack(ctx context.Context, src string, srcIsWorkspace bool, dst string, dstIsWorkspace bool, revsInput string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pack := nativeTransferCommand(ctx, src, srcIsWorkspace, "pack-objects", "--stdout", "--revs")
 	index := nativeTransferCommand(ctx, dst, dstIsWorkspace, "index-pack", "--stdin", "--strict")
-	pack.Stdin = strings.NewReader(sha + "\n")
+	pack.Stdin = strings.NewReader(revsInput)
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return errors.New("native Git transfer pipe is unavailable")
@@ -89,12 +234,46 @@ func transferNativeCommit(ctx context.Context, workspace, private, sha string, i
 	return nil
 }
 
+// Transfer one exact commit and its reachable objects, never config, refs,
+// credentials or working files. The process touching Source runs as its normal
+// development user. The Parent only interprets pack data in its private repo.
+func transferNativeCommit(ctx context.Context, workspace, private, sha string, intoSource bool) error {
+	return transferNativeCommitWithHints(ctx, workspace, private, sha, intoSource)
+}
+
+func transferNativeCommitWithHints(ctx context.Context, workspace, private, sha string, intoSource bool, hints ...string) error {
+	if !protocol.ValidCommitSHA(sha) {
+		return errors.New("native Git transfer requires an exact commit")
+	}
+	src, srcIsWorkspace, dst, dstIsWorkspace := workspace, true, private, false
+	if intoSource {
+		src, srcIsWorkspace, dst, dstIsWorkspace = private, false, workspace, true
+	}
+	if hasNativeCommit(ctx, dst, dstIsWorkspace, sha) {
+		return nil
+	}
+	if excludes := collectNativeBoundaryRevs(ctx, src, srcIsWorkspace, dst, dstIsWorkspace, sha, hints); len(excludes) > 0 {
+		var revs strings.Builder
+		revs.WriteString(sha)
+		revs.WriteByte('\n')
+		for _, ex := range excludes {
+			revs.WriteByte('^')
+			revs.WriteString(ex)
+			revs.WriteByte('\n')
+		}
+		if err := pipeNativePack(ctx, src, srcIsWorkspace, dst, dstIsWorkspace, revs.String()); err == nil {
+			return nil
+		}
+	}
+	return pipeNativePack(ctx, src, srcIsWorkspace, dst, dstIsWorkspace, sha+"\n")
+}
+
 func fetchNativeIntegration(ctx context.Context, workspace string, message protocol.Message) error {
-	private, cleanup, err := nativeRemoteRepository(ctx)
+	private, unlock, err := acquireNativeRemoteCache(ctx, workspace)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer unlock()
 	environment, cleanCredentials, err := commitGitEnvironment(message)
 	if err != nil {
 		return errors.New("private native Git credentials are unavailable")
@@ -105,7 +284,8 @@ func fetchNativeIntegration(ctx context.Context, workspace string, message proto
 	if err := fetch.Run(); err != nil {
 		return errors.New("integration source could not be fetched")
 	}
-	return transferNativeCommit(ctx, workspace, private, message.MergeParentSHA, true)
+	_ = HardenedGitCommand(ctx, private, nil, "update-ref", "refs/kabiro/fetch", message.MergeParentSHA).Run()
+	return transferNativeCommitWithHints(ctx, workspace, private, message.MergeParentSHA, true, message.ExpectedSHA)
 }
 
 func lsRemoteSHA(ctx context.Context, private string, environment []string, destination, ref string) (string, error) {
@@ -134,17 +314,18 @@ func porcelainPushConfirmed(output, ref string) bool {
 }
 
 func pushNativeCommit(ctx context.Context, workspace string, message protocol.Message) (string, error) {
-	private, cleanup, err := nativeRemoteRepository(ctx)
+	private, unlock, err := acquireNativeRemoteCache(ctx, workspace)
 	if err != nil {
 		return "", err
 	}
-	defer cleanup()
-	if err := transferNativeCommit(ctx, workspace, private, message.CommitSHA, false); err != nil {
+	defer unlock()
+	if err := transferNativeCommitWithHints(ctx, workspace, private, message.CommitSHA, false, message.ExpectedSHA); err != nil {
 		return "", err
 	}
 	if err := HardenedGitCommand(ctx, private, nil, "update-ref", "HEAD", message.CommitSHA).Run(); err != nil {
 		return "", errors.New("private native Git commit could not be selected")
 	}
+	_ = HardenedGitCommand(ctx, private, nil, "update-ref", nativeCacheBranchRef(message.Branch), message.CommitSHA).Run()
 	environment, cleanupCreds, err := commitGitEnvironment(message)
 	if err != nil {
 		return "", err

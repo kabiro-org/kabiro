@@ -1,5 +1,22 @@
 const cachedOriginByKey = new Map<string, Promise<string | undefined>>();
 
+function parseKabiroOrigin(raw: string): string {
+  const origin = new URL(raw);
+  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== raw)
+    throw new Error("Editor origin is invalid");
+  return origin.origin;
+}
+
+function readMetaKabiroOrigin(): string | undefined {
+  if (typeof document === "undefined" || typeof document.head?.querySelector !== "function")
+    return undefined;
+  const content = document.head
+    .querySelector('meta[name="kabiro-origin"]')
+    ?.getAttribute("content")
+    ?.trim();
+  return content ? parseKabiroOrigin(content) : undefined;
+}
+
 export async function authorizedKabiroOrigin(
   href: string,
   referrer: string,
@@ -8,6 +25,10 @@ export async function authorizedKabiroOrigin(
   const location = new URL(href);
   if (!location.pathname.startsWith("/editor/"))
     return referrer ? new URL(referrer).origin : undefined;
+  if (!fetcher) {
+    const metaOrigin = readMetaKabiroOrigin();
+    if (metaOrigin) return metaOrigin;
+  }
   const resolve = async (fetchImpl: (input: URL, init?: RequestInit) => Promise<Response>) => {
     // Grant redemption intentionally suppresses referrers. The authenticated edge owns this origin.
     const response = await fetchImpl(new URL("__kabiro/context", new URL("./", location)), {
@@ -23,10 +44,7 @@ export async function authorizedKabiroOrigin(
       typeof value.kabiroOrigin !== "string"
     )
       throw new Error("Editor context is invalid");
-    const origin = new URL(value.kabiroOrigin);
-    if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== value.kabiroOrigin)
-      throw new Error("Editor origin is invalid");
-    return origin.origin;
+    return parseKabiroOrigin(value.kabiroOrigin);
   };
   if (fetcher) return resolve(fetcher);
   const key = `${location.origin}${location.pathname}`;
@@ -48,19 +66,25 @@ export function listenKabiroParentMessages(
   let pending: Array<{ origin: string; data: unknown }> = [];
   let disposed = false;
 
-  void authorizedKabiroOrigin(window.location.href, document.referrer)
-    .then((origin) => {
-      if (disposed || !origin) return;
-      kabiroOrigin = origin;
-      const queued = pending;
-      pending = [];
-      for (const item of queued) {
-        if (item.origin === origin) onMessage(item.data, origin);
-      }
-    })
-    .catch(() => {
-      pending = [];
-    });
+  try {
+    if (window.location.pathname.startsWith("/editor/")) kabiroOrigin = readMetaKabiroOrigin();
+  } catch {}
+
+  if (!kabiroOrigin) {
+    void authorizedKabiroOrigin(window.location.href, document.referrer)
+      .then((origin) => {
+        if (disposed || !origin) return;
+        kabiroOrigin = origin;
+        const queued = pending;
+        pending = [];
+        for (const item of queued) {
+          if (item.origin === origin) onMessage(item.data, origin);
+        }
+      })
+      .catch(() => {
+        pending = [];
+      });
+  }
 
   const listener = (event: MessageEvent<unknown>) => {
     if (window.parent === window || event.source !== window.parent) return;

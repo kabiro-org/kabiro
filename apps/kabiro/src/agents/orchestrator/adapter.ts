@@ -5,7 +5,6 @@ import {
   attachmentReadInput,
   type attachmentToolCallInput,
   type ProjectAgentProgress,
-  projectAgentOutput,
   type ResponseLocale,
 } from "#domain/conversation";
 import type { TechnicalPlanningBase } from "#domain/requirement";
@@ -41,8 +40,6 @@ import {
   parseProjectAgentOutput,
   projectAgentProviderOutputFor,
 } from "./structured-output";
-
-export const projectAgentStructuredOutput = z.object({ output: projectAgentOutput }).strict();
 
 export function observeProjectUsage(steps: readonly { usage: unknown }[]): TurnUsage {
   const observations = steps.flatMap(({ usage }) => {

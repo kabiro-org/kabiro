@@ -9,11 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,16 +23,16 @@ import (
 )
 
 const (
-	browserRecordingFile        = "kabiro-review.webm"
-	browserRecordingPath        = "/tmp/" + browserRecordingFile
-	browserRecordingIndexedFile = "kabiro-review-indexed.webm"
-	browserRecordingLimit       = 96 << 20
-	browserRecordingChunk       = 48 << 10
-	browserRecordingMaxChunk    = 512 << 10
-	recordingFPS                = 15
-	recordingMaxStillFrames     = 9
-	recordingFrameBytes         = 1280 * 720 * 3 / 2
-	recordingMaxRawFrameBytes   = 8 << 20
+	browserRecordingFile      = "kabiro-review.webm"
+	browserRecordingPath      = "/tmp/" + browserRecordingFile
+	browserRecordingLimit     = 96 << 20
+	browserRecordingChunk     = 48 << 10
+	browserRecordingMaxChunk  = 512 << 10
+	recordingFPS              = 15
+	recordingMaxStillFrames   = 9
+	recordingFrameBytes       = 1280 * 720 * 3 / 2
+	recordingMaxRawFrameBytes = 8 << 20
+	recordingFinishSyncWait   = 500 * time.Millisecond
 )
 
 type desktopRecorder interface {
@@ -130,12 +128,22 @@ func compactRawRecordingWithDiff(
 			}
 			return err
 		}
-		if !hasPrevious || !bytes.Equal(current, previous) {
-			if hasPrevious && onDiff != nil && width > 0 && height > 0 {
+		changed := !hasPrevious
+		if hasPrevious {
+			if width > 0 && height > 0 {
 				if region, ratio := diffYUV420Frame(previous, current, width, height); region != nil {
-					onDiff(frames*1000/recordingFPS, region, ratio)
+					changed = true
+					if onDiff != nil {
+						onDiff(frames*1000/recordingFPS, region, ratio)
+					}
+				} else {
+					changed = !bytes.Equal(current, previous)
 				}
+			} else {
+				changed = !bytes.Equal(current, previous)
 			}
+		}
+		if changed {
 			previous, current, hasPrevious, repeated = current, previous, true, 0
 		}
 		repeated++
@@ -152,16 +160,38 @@ func compactRawRecordingWithDiff(
 	}
 }
 
+func recordingEncoderThreads() int {
+	return parseCgroupCPUThreads("/sys/fs/cgroup/cpu.max")
+}
+
+func parseCgroupCPUThreads(path string) int {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 2
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) < 2 || fields[0] == "max" {
+		return 2
+	}
+	quota, errQ := strconv.ParseInt(fields[0], 10, 64)
+	period, errP := strconv.ParseInt(fields[1], 10, 64)
+	if errQ != nil || errP != nil || quota <= 0 || period <= 0 {
+		return 2
+	}
+	return min(max(int((quota+period-1)/period), 1), 2)
+}
+
 func desktopX11CaptureArgs(display string, cpus int) ([]string, []string) {
-	threads := strconv.Itoa(min(max(cpus, 1), 4))
+	threads := strconv.Itoa(min(max(cpus, 1), 2))
 	return []string{
 			"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "x11grab", "-framerate", "15",
 			"-video_size", desktopGeometry, "-draw_mouse", "1", "-i", display + ".0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
 		}, []string{
-			"-threads", threads, "-filter_threads", threads,
-			"-hide_banner", "-loglevel", "error", "-y", "-framerate", "15", "-f", "rawvideo", "-pix_fmt", "yuv420p",
-			"-video_size", desktopGeometry, "-i", "pipe:0", "-an", "-vcodec", "libvpx", "-deadline", "realtime",
-			"-cpu-used", "8", "-lag-in-frames", "0", "-crf", "30", "-b:v", "1200k", "-pix_fmt", "yuv420p", "-f", "webm", "-threads", threads, browserRecordingPath,
+			"-hide_banner", "-loglevel", "error", "-y", "-filter_threads", threads, "-framerate", "15",
+			"-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size", desktopGeometry, "-i", "pipe:0",
+			"-an", "-vcodec", "libvpx", "-threads", threads, "-deadline", "realtime",
+			"-cpu-used", "8", "-static-thresh", "1000", "-lag-in-frames", "0", "-crf", "30", "-b:v", "1200k",
+			"-pix_fmt", "yuv420p", "-cues_to_front", "1", "-f", "webm", browserRecordingPath,
 		}
 }
 
@@ -171,7 +201,7 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	if r.grabber != nil {
 		return nil
 	}
-	grabArgs, encodeArgs := desktopX11CaptureArgs(r.display, runtime.NumCPU())
+	grabArgs, encodeArgs := desktopX11CaptureArgs(r.display, recordingEncoderThreads())
 	encodeArgs[len(encodeArgs)-1] = r.output
 	grab := exec.CommandContext(ctx, "/usr/bin/ffmpeg", grabArgs...)
 	if err := prepareDesktopProcess(grab); err != nil {
@@ -373,8 +403,6 @@ type browserRecordingFinalization struct {
 	err  error
 }
 
-type browserRecordingCommand func(context.Context, string, ...string) ([]byte, error)
-
 func (worker *nativeBrowserWorker) recordingDirectory() string {
 	if worker.recordingDir != "" {
 		return worker.recordingDir
@@ -405,24 +433,62 @@ func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action st
 			}()
 		}
 		worker.stateMu.Unlock()
+		wait := worker.recordingFinishWait
+		if wait <= 0 {
+			wait = recordingFinishSyncWait
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
 		select {
 		case <-finish.done:
 			return finish.data, finish.err
-		default:
+		case <-worker.ctx.Done():
+			return "", errors.New("recording browser authority ended")
+		case <-timer.C:
 			return `{"state":"pending"}`, nil
 		}
+	}
+	if action == "browser-recording-chunk" {
+		return worker.readRecordingChunk(scope)
 	}
 	return worker.runRecordingOperation(scope, action)
 }
 
+func (worker *nativeBrowserWorker) readRecordingChunk(scope RuntimeRequest) (string, error) {
+	var args struct{ Offset, Length int64 }
+	if json.Unmarshal(scope.Call.Arguments, &args) != nil || args.Length < 0 || args.Length > browserRecordingMaxChunk {
+		return "", errors.New("invalid recording chunk")
+	}
+	chunkSize := int64(browserRecordingChunk)
+	if args.Length > 0 {
+		chunkSize = args.Length
+	}
+	worker.recordingMu.RLock()
+	if worker.closed || worker.ctx.Err() != nil || worker.recordingFile == nil || worker.recordingBytes == 0 ||
+		args.Offset < 0 || args.Offset >= worker.recordingBytes {
+		worker.recordingMu.RUnlock()
+		return "", errors.New("invalid recording chunk")
+	}
+	buf := make([]byte, min(chunkSize, worker.recordingBytes-args.Offset))
+	n, err := worker.recordingFile.ReadAt(buf, args.Offset)
+	worker.recordingMu.RUnlock()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	data, _ := json.Marshal(map[string]any{"offset": args.Offset, "data": base64.StdEncoding.EncodeToString(buf[:n])})
+	return string(data), nil
+}
+
 func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, action string) (string, error) {
+	if action == "browser-recording-chunk" {
+		return worker.readRecordingChunk(scope)
+	}
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
 	if worker.closed || worker.ctx.Err() != nil || worker.process == nil || worker.pageID == 0 {
 		return "", errors.New("recording browser authority ended")
 	}
-	dir := worker.recordingDirectory()
-	recordingPath, indexedPath := filepath.Join(dir, browserRecordingFile), filepath.Join(dir, browserRecordingIndexedFile)
+	recordingPath := filepath.Join(worker.recordingDirectory(), browserRecordingFile)
 	switch action {
 	case "browser-recording-start":
 		if worker.recordingStarted.IsZero() {
@@ -456,64 +522,31 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			}
 			worker.desktopRecorder, worker.recordingEnded = nil, time.Now()
 		}
-		bounded, cancel := context.WithTimeout(worker.ctx, 15*time.Second)
-		defer cancel()
-		if _, err := statRecording(recordingPath); err != nil {
-			return "", err
-		}
-		if !worker.recordingIndexed {
-			if _, err := worker.command(bounded, "/usr/bin/ffmpeg",
-				"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", recordingPath,
-				"-map", "0:v:0", "-c:v", "copy", "-an", indexedPath); err != nil {
-				return "", errors.New("recording index publication unavailable")
-			}
-			worker.recordingIndexed = true
-		}
-		size, err := statRecording(indexedPath)
+		size, err := statRecording(recordingPath)
 		if err != nil {
 			return "", err
 		}
-		worker.recordingBytes = size
-		duration, probeErr := worker.command(bounded, "/usr/bin/ffprobe", "-v", "error",
-			"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", indexedPath)
-		seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(string(duration)), 64)
-		if probeErr != nil || parseErr != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 ||
-			seconds > worker.recordingEnded.Sub(worker.recordingStarted).Seconds()*2+2 {
-			return "", errors.New("recording duration/index unavailable")
-		}
-		if worker.recordingPosMS == nil || math.Abs(seconds*1000-float64(*worker.recordingPosMS)) > 250 {
+		maxDurationMS := int64((worker.recordingEnded.Sub(worker.recordingStarted).Seconds()*2 + 2) * 1000)
+		if worker.recordingPosMS == nil || *worker.recordingPosMS <= 0 || *worker.recordingPosMS > maxDurationMS {
 			return "", errors.New("recording presentation timeline unavailable")
 		}
-		durationMs := int64(seconds * 1000)
+		worker.recordingMu.Lock()
+		if worker.recordingFile == nil {
+			file, openErr := os.Open(recordingPath)
+			if openErr != nil {
+				worker.recordingMu.Unlock()
+				return "", openErr
+			}
+			worker.recordingFile = file
+		}
+		worker.recordingBytes = size
+		worker.recordingMu.Unlock()
+		durationMs := *worker.recordingPosMS
 		manifest := map[string]any{"bytes": size, "durationMs": durationMs, "note": "Unchanged frames shortened."}
 		if cues := mergeRecordingCues(worker.recordingCues, worker.recordingDiffCues, durationMs); len(cues) > 0 {
 			manifest["cues"] = cues
 		}
 		data, _ := json.Marshal(manifest)
-		return string(data), nil
-	case "browser-recording-chunk":
-		var args struct{ Offset, Length int64 }
-		if json.Unmarshal(scope.Call.Arguments, &args) != nil || args.Length < 0 || args.Length > browserRecordingMaxChunk ||
-			worker.recordingEnded.IsZero() || worker.recordingBytes == 0 || args.Offset < 0 || args.Offset >= worker.recordingBytes {
-			return "", errors.New("invalid recording chunk")
-		}
-		chunkSize := int64(browserRecordingChunk)
-		if args.Length > 0 {
-			chunkSize = args.Length
-		}
-		if worker.recordingFile == nil {
-			file, err := os.Open(indexedPath)
-			if err != nil {
-				return "", err
-			}
-			worker.recordingFile = file
-		}
-		buf := make([]byte, min(chunkSize, worker.recordingBytes-args.Offset))
-		n, err := worker.recordingFile.ReadAt(buf, args.Offset)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", err
-		}
-		data, _ := json.Marshal(map[string]any{"offset": args.Offset, "data": base64.StdEncoding.EncodeToString(buf[:n])})
 		return string(data), nil
 	}
 	return "", errors.New("unsupported recording operation")

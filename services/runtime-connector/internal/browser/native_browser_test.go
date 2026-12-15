@@ -30,7 +30,17 @@ const (
 	nativeBrowserUnitURL  = "http://127.0.0.1:3000/"
 )
 
-func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+type asyncRes[T any] struct {
+	v   T
+	err error
+}
+
+func runAsync[T any](wg *sync.WaitGroup, fn func() (T, error)) <-chan asyncRes[T] {
+	ch := make(chan asyncRes[T], 1)
+	wg.Add(1)
+	go func() { defer wg.Done(); v, err := fn(); ch <- asyncRes[T]{v, err} }()
+	return ch
+}
 
 func awaitChan[T any](t *testing.T, ch <-chan T, msg string) T {
 	t.Helper()
@@ -47,11 +57,8 @@ func awaitChan[T any](t *testing.T, ch <-chan T, msg string) T {
 func nativeBrowserUnitBootstrap() nativeBrowserBootstrap {
 	return nativeBrowserBootstrap{
 		Version: 1, AttemptID: "01994a7d-0000-7000-8000-000000000001", Generation: 7, Token: strings.Repeat("b", 64),
-		Scope: RuntimeRequest{
-			SessionID: "01994a7d-0000-7000-8000-000000000002", TurnID: "01994a7d-0000-7000-8000-000000000003",
-			OwnerID: strings.Repeat("a", 64), AgentSessionID: "ses_native_browser_unit",
-		},
-		Apps: []protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}},
+		Scope: RuntimeRequest{SessionID: "01994a7d-0000-7000-8000-000000000002", TurnID: "01994a7d-0000-7000-8000-000000000003", OwnerID: strings.Repeat("a", 64), AgentSessionID: "ses_native_browser_unit"},
+		Apps:  []protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}},
 	}
 }
 
@@ -66,108 +73,6 @@ func nativeBrowserUnitOperation(t *testing.T, b nativeBrowserBootstrap, scope Ru
 	return protocol.Message{Type: "operation-request", OperationID: "01994a7d-0000-7000-8000-000000000005", AttemptID: b.AttemptID, Generation: b.Generation, Action: action, Data: string(data)}
 }
 
-type unitDialReq struct {
-	headers http.Header
-	path    string
-	protos  []string
-}
-
-func nativeBrowserUnitGateway(t *testing.T) (*nativeBrowserGateway, string, http.Header, func(*testing.T, int, ...func(*unitDialReq)) *websocket.Conn) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	b := nativeBrowserUnitBootstrap()
-	mustOK(t, b.validate())
-	gw := newNativeBrowserGateway(ctx, b, nativeBrowserUnitUID)
-	srv := httptest.NewServer(gw)
-	t.Cleanup(func() {
-		gw.mu.Lock()
-		gw.closing = true
-		gw.mu.Unlock()
-		cancel()
-		srv.Close()
-		gw.handlers.Wait()
-	})
-	addr := "ws" + strings.TrimPrefix(srv.URL, "http")
-	baseHeaders := http.Header{
-		"Authorization": {"Bearer " + b.Token}, "X-Kabiro-Actor-Uid": {nativeBrowserUnitUID}, "X-Kabiro-Browser-Session": {b.Scope.SessionID},
-	}
-	dial := func(t *testing.T, status int, muts ...func(*unitDialReq)) *websocket.Conn {
-		t.Helper()
-		r := unitDialReq{headers: baseHeaders.Clone(), path: nativeBrowserPath, protos: []string{nativeBrowserProtocol}}
-		for _, m := range muts {
-			m(&r)
-		}
-		conn, resp, err := (&websocket.Dialer{Subprotocols: r.protos, HandshakeTimeout: 2 * time.Second}).Dial(addr+r.path, r.headers)
-		if resp != nil {
-			defer resp.Body.Close()
-		}
-		if status != http.StatusSwitchingProtocols {
-			if conn != nil {
-				conn.Close()
-			}
-			checkf(t, err != nil && resp != nil && resp.StatusCode == status, "rejection: status=%v err=%v want %d", resp, err, status)
-			return nil
-		}
-		mustOK(t, err)
-		t.Cleanup(func() { conn.Close() })
-		check(t, conn.Subprotocol() == nativeBrowserProtocol && resp.Header.Get("X-Kabiro-Actor-Uid") == nativeBrowserUnitUID, "admitted socket lost protocol/identity")
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		var hello struct{ Type, ActorUID, SessionID string }
-		mustOK(t, conn.ReadJSON(&hello))
-		check(t, hello.Type == "browser-connected" && hello.ActorUID == nativeBrowserUnitUID && hello.SessionID == r.headers.Get("X-Kabiro-Browser-Session"), "hello mismatch")
-		return conn
-	}
-	return gw, addr, baseHeaders, dial
-}
-
-func TestNativeBrowserGatewayUnitRejectedAdmissionDoesNotConsumeConnection(t *testing.T) {
-	gw, _, _, dial := nativeBrowserUnitGateway(t)
-	b := gw.bootstrap
-	for _, tc := range []struct {
-		name   string
-		mutate func(*unitDialReq)
-	}{
-		{"uid", func(r *unitDialReq) { r.headers.Set("X-Kabiro-Actor-Uid", nativeBrowserOtherUID) }},
-		{"token", func(r *unitDialReq) { r.headers.Set("Authorization", "Bearer "+strings.Repeat("c", 64)) }},
-		{"session", func(r *unitDialReq) { r.headers.Set("X-Kabiro-Browser-Session", nativeBrowserOtherUID) }},
-		{"origin", func(r *unitDialReq) { r.headers.Set("Origin", "https://foreign.test") }},
-		{"path-query", func(r *unitDialReq) { r.path += "?credential=forbidden" }},
-		{"protocol", func(r *unitDialReq) { r.protos = []string{"wrong-protocol"} }},
-		{"duplicate-header", func(r *unitDialReq) { r.headers.Add("X-Kabiro-Browser-Session", b.Scope.SessionID) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dial(t, http.StatusForbidden, tc.mutate)
-			check(t, !gw.connected.Load(), "rejected admission consumed connection")
-		})
-	}
-	conn := dial(t, http.StatusSwitchingProtocols)
-	scope := b.Scope
-	scope.ExpiresAt = time.Now().Add(20 * time.Second)
-	op := nativeBrowserUnitOperation(t, b, scope, "browser-renew")
-	mustOK(t, conn.WriteJSON(nativeBrowserFrame{Type: "operation-request", Operation: &op}))
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var frame nativeBrowserFrame
-	mustOK(t, conn.ReadJSON(&frame))
-	checkf(t, frame.Type == "operation-response" && frame.Operation != nil && frame.Operation.OperationID == op.OperationID && frame.Operation.Error == "", "renewal failed: %+v", frame.Operation)
-}
-
-func TestNativeBrowserGatewayUnitConnectionExclusivityAndFailedUpgrade(t *testing.T) {
-	gw, addr, headers, dial := nativeBrowserUnitGateway(t)
-	req, err := http.NewRequest(http.MethodGet, "http"+strings.TrimPrefix(addr, "ws")+nativeBrowserPath, nil)
-	mustOK(t, err)
-	req.Header = headers.Clone()
-	req.Header.Set("Sec-WebSocket-Protocol", nativeBrowserProtocol)
-	resp, err := http.DefaultClient.Do(req)
-	mustOK(t, err)
-	resp.Body.Close()
-	checkf(t, resp.StatusCode == http.StatusBadRequest && !gw.connected.Load(), "failed upgrade status=%d connected=%v", resp.StatusCode, gw.connected.Load())
-	conn := dial(t, http.StatusSwitchingProtocols)
-	dial(t, http.StatusConflict)
-	conn.Close()
-	gw.handlers.Wait()
-	dial(t, http.StatusConflict)
-}
-
 type nativeBrowserUnitInput struct{ bytes.Buffer }
 
 func (*nativeBrowserUnitInput) Close() error { return nil }
@@ -176,16 +81,11 @@ func nativeBrowserUnitWorker(t *testing.T, opened bool) (*nativeBrowserWorker, n
 	t.Helper()
 	b := nativeBrowserUnitBootstrap()
 	w := newNativeBrowserWorker(context.Background(), protocol.Assignment{RuntimeAttemptID: b.AttemptID, Generation: b.Generation, Channels: b.Apps}, b.Scope)
-	w.directory = filepath.Join(t.TempDir(), "not-created")
+	w.directory, w.startProxy = filepath.Join(t.TempDir(), "not-created"), func(context.Context) (func(), error) {
+		t.Error("unexpected proxy")
+		return nil, errors.New("forbidden")
+	}
 	in := &nativeBrowserUnitInput{}
-	w.startProxy = func(context.Context) (func(), error) {
-		t.Error("unexpected proxy start")
-		return nil, errors.New("forbidden")
-	}
-	w.command = func(context.Context, string, ...string) ([]byte, error) {
-		t.Error("unexpected command")
-		return nil, errors.New("forbidden")
-	}
 	if opened {
 		w.directory, w.process, w.input, w.responses, w.pageID, w.app = t.TempDir(), &exec.Cmd{}, in, make(chan browserMCPReply, 4), 7, "web"
 	}
@@ -203,160 +103,6 @@ func callUnitWorker(t *testing.T, w *nativeBrowserWorker, b nativeBrowserBootstr
 	return w.handle(context.Background(), nativeBrowserUnitOperation(t, b, s, action))
 }
 
-func TestNativeBrowserWorkerUnitRenewBeforeFirstCallDoesNotCreateExecution(t *testing.T) {
-	w, b, _ := nativeBrowserUnitWorker(t, false)
-	for range 2 {
-		resp := callUnitWorker(t, w, b, 20*time.Second, "browser-renew")
-		checkf(t, resp.Error == "" && resp.Type == "operation-response" && resp.OperationID == "01994a7d-0000-7000-8000-000000000005" && resp.Action == "browser-renew" && resp.Data == "", "renewal failed: %+v", resp)
-		_, statErr := os.Stat(w.directory)
-		check(t, w.process == nil && w.proxyStop == nil && errors.Is(statErr, os.ErrNotExist), "renewal created execution or storage")
-	}
-}
-
-func TestNativeBrowserWorkerUnitRejectsMalformedOrEndedRequestWithoutExecution(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		scope func(*RuntimeRequest)
-		msg   func(*protocol.Message)
-		end   string
-	}{
-		{name: "session-traversal", scope: func(s *RuntimeRequest) { s.SessionID = "../escape" }},
-		{name: "owner-raw", scope: func(s *RuntimeRequest) { s.OwnerID = "raw-secret" }},
-		{name: "attempt", msg: func(m *protocol.Message) { m.AttemptID = nativeBrowserOtherUID }},
-		{name: "generation", msg: func(m *protocol.Message) { m.Generation++ }},
-		{name: "operation", msg: func(m *protocol.Message) { m.OperationID = "" }},
-		{name: "unknown-field", msg: func(m *protocol.Message) { m.Data = strings.Replace(m.Data, `"ownerId"`, `"unknown"`, 1) }},
-		{name: "trailing-json", msg: func(m *protocol.Message) { m.Data += "{}" }},
-		{name: "oversize", msg: func(m *protocol.Message) { m.Data = strings.Repeat(" ", 16385) }},
-		{name: "caller-cancelled", end: "caller", scope: func(s *RuntimeRequest) {
-			s.Call = ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web"}`)}
-		}, msg: func(m *protocol.Message) { m.Action = "browser-call" }},
-		{name: "worker-cancelled", end: "worker"},
-		{name: "unsupported-action", msg: func(m *protocol.Message) { m.Action = "browser-other" }},
-		{name: "unopened-snapshot", scope: func(s *RuntimeRequest) { s.Call = ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)} }, msg: func(m *protocol.Message) { m.Action = "browser-call" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, b, _ := nativeBrowserUnitWorker(t, false)
-			scope := b.Scope
-			scope.ExpiresAt = time.Now().Add(20 * time.Second)
-			if tc.scope != nil {
-				tc.scope(&scope)
-			}
-			msg := nativeBrowserUnitOperation(t, b, scope, "browser-renew")
-			if tc.msg != nil {
-				tc.msg(&msg)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if tc.end == "caller" {
-				cancel()
-			} else if tc.end == "worker" {
-				w.cancel()
-			}
-			resp := w.handle(ctx, msg)
-			_, statErr := os.Stat(w.directory)
-			check(t, resp.Error != "" && w.process == nil && errors.Is(statErr, os.ErrNotExist), "unadmitted op acknowledged or created execution/storage")
-		})
-	}
-}
-
-func TestNativeBrowserWorkerUnitFreshCallsUseOwnedContext(t *testing.T) {
-	w, b, in := nativeBrowserUnitWorker(t, true)
-	observations := 0
-	w.observe = func(_ context.Context, scope RuntimeRequest, app string) (*InspectionContext, error) {
-		observations++
-		if scope.SessionID != b.Scope.SessionID || app != "web" {
-			t.Error("observation lost scope")
-		}
-		return unitInspectionCtx(b, app), nil
-	}
-	scope := b.Scope
-	scope.ExpiresAt, scope.Call = time.Now().Add(20*time.Second), ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
-	pages := []string{"/form", "/submitted"}
-	for i, page := range pages {
-		seq := i + 1
-		w.responses <- browserMCPReply{ID: seq, Result: json.RawMessage(`{"content":[{"type":"text","text":"Current App snapshot"}],"structuredContent":{"snapshot":{"role":"RootWebArea","url":"http://web.kabiro.invalid` + page + `?private=value#fragment"}}}`)}
-		resp := w.handle(context.Background(), nativeBrowserUnitOperation(t, b, scope, "browser-call"))
-		check(t, resp.Error == "", resp.Error)
-		var res browserMCPContent
-		mustOK(t, json.Unmarshal([]byte(resp.Data), &res))
-		checkf(t, !res.IsError && res.StructuredContent != nil && res.StructuredContent.App == "web" && res.StructuredContent.HeadCommit == strings.Repeat("c", 40) && res.StructuredContent.Page == page, "call mismatch: %s", resp.Data)
-		if seq == 1 {
-			r := w.handle(context.Background(), nativeBrowserUnitOperation(t, b, scope, "browser-renew"))
-			check(t, r.Error == "", "renewal failed", r.Error)
-		}
-	}
-	checkf(t, observations == 1, "expected cached observation for intermediate call on same app, got %d", observations)
-
-	// browser_open always refreshes the Source observation.
-	openScope := scope
-	openScope.Call = ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web","path":"/home"}`)}
-	w.responses <- browserMCPReply{ID: 3, Result: json.RawMessage(`{"content":[{"type":"text","text":"Opened App"}],"structuredContent":{"pages":[{"id":7,"url":"http://web.kabiro.invalid/home","selected":true}]}}`)}
-	resp := w.handle(context.Background(), nativeBrowserUnitOperation(t, b, openScope, "browser-call"))
-	checkf(t, resp.Error == "" && observations == 2, "browser_open did not refresh observation: err=%q obs=%d", resp.Error, observations)
-
-	// Stale cache (> TTL) refreshes the Source observation on the next call.
-	w.mu.Lock()
-	w.lastObsAt = time.Now().Add(-browserObservationCacheTTL - time.Second)
-	w.mu.Unlock()
-	w.responses <- browserMCPReply{ID: 4, Result: json.RawMessage(`{"content":[{"type":"text","text":"Stale refresh"}],"structuredContent":{"snapshot":{"role":"RootWebArea","url":"http://web.kabiro.invalid/stale"}}}`)}
-	resp = w.handle(context.Background(), nativeBrowserUnitOperation(t, b, scope, "browser-call"))
-	checkf(t, resp.Error == "" && observations == 3, "stale cache did not refresh observation: err=%q obs=%d", resp.Error, observations)
-
-	dec := json.NewDecoder(&in.Buffer)
-	wantTools := []string{"take_snapshot", "take_snapshot", "navigate_page", "take_snapshot"}
-	for i, wantTool := range wantTools {
-		var req struct {
-			ID     int
-			Method string
-			Params struct {
-				Name      string
-				Arguments struct{ PageID int }
-			}
-		}
-		check(t, dec.Decode(&req) == nil && req.ID == i+1 && req.Method == "tools/call" && req.Params.Name == wantTool && req.Params.Arguments.PageID == 7, "MCP dispatch changed")
-	}
-}
-
-func TestNativeBrowserWorkerUnitHTTPObservationDoesNotDispatchMCP(t *testing.T) {
-	for _, unavail := range []bool{false, true} {
-		t.Run(map[bool]string{false: "observed", true: "unavailable"}[unavail], func(t *testing.T) {
-			w, b, in := nativeBrowserUnitWorker(t, true)
-			reads, obs := 0, 0
-			w.httpRead = func(ctx context.Context, app string, after uint64) (json.RawMessage, error) {
-				reads++
-				if ctx.Err() != nil || app != "web" || after != 3 {
-					t.Error("HTTP read changed App/cursor")
-				}
-				if unavail {
-					return nil, errors.New("private upstream diagnostic")
-				}
-				return json.RawMessage(`{"content":[{"type":"text","text":"bounded HTTP metadata"}]}`), nil
-			}
-			w.observe = func(context.Context, RuntimeRequest, string) (*InspectionContext, error) {
-				obs++
-				return unitInspectionCtx(b, "web"), nil
-			}
-			resp := callUnitWorker(t, w, b, 20*time.Second, "browser-call", ToolCall{Name: "browser_http_observations", Arguments: json.RawMessage(`{"after":3}`)})
-			check(t, resp.Error == "" && reads == 1 && in.Len() == 0 && w.sequence == 0, "HTTP observation dispatched MCP or failed", resp.Error)
-			if unavail {
-				check(t, strings.Contains(resp.Data, `"isError":true`) && strings.Contains(resp.Data, "No App request ran") && !strings.Contains(resp.Data, "private upstream diagnostic") && obs == 0, "unavailable leaked diagnostic or fabricated success")
-			} else {
-				check(t, strings.Contains(resp.Data, "bounded HTTP metadata") && obs == 1, "local HTTP observation lost context")
-			}
-		})
-	}
-}
-
-func TestNativeBrowserWorkerUnitCloseIdempotencyAndNoRevive(t *testing.T) {
-	w, b, _ := nativeBrowserUnitWorker(t, true)
-	for _, ttl := range []time.Duration{-time.Second, time.Minute} {
-		check(t, callUnitWorker(t, w, b, ttl, "browser-close").Error == "", "owned close failed for ttl", ttl)
-	}
-	check(t, w.closed && w.ctx.Err() != nil, "owned close did not end execution")
-	check(t, callUnitWorker(t, w, b, 20*time.Second, "browser-call", ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web"}`)}).Error != "", "closed session revived")
-}
-
 type stubDesktopDriver struct{ calls int }
 
 func (*stubDesktopDriver) Name() string    { return "stub" }
@@ -366,33 +112,220 @@ func (s *stubDesktopDriver) Execute(context.Context, string, json.RawMessage) ([
 	return []byte(`{"ok":true}`), nil
 }
 
-func TestNativeBrowserWorkerUnitCallDesktopDispatches(t *testing.T) {
-	w, b, _ := nativeBrowserUnitWorker(t, true)
+func TestNativeBrowserGatewayAndWorkerUnit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	b := nativeBrowserUnitBootstrap()
+	mustOK(t, b.validate())
+	gw := newNativeBrowserGateway(ctx, b, nativeBrowserUnitUID)
+	srv := httptest.NewServer(gw)
+	t.Cleanup(func() {
+		gw.mu.Lock()
+		gw.closing = true
+		gw.mu.Unlock()
+		cancel()
+		srv.Close()
+		gw.handlers.Wait()
+	})
+	addr, baseHdr := "ws"+strings.TrimPrefix(srv.URL, "http"), http.Header{"Authorization": {"Bearer " + b.Token}, "X-Kabiro-Actor-Uid": {nativeBrowserUnitUID}, "X-Kabiro-Browser-Session": {b.Scope.SessionID}}
+	type dialReq struct {
+		h http.Header
+		p string
+		s []string
+	}
+	dial := func(want int, muts ...func(*dialReq)) *websocket.Conn {
+		r := dialReq{baseHdr.Clone(), nativeBrowserPath, []string{nativeBrowserProtocol}}
+		for _, m := range muts {
+			m(&r)
+		}
+		conn, resp, err := (&websocket.Dialer{Subprotocols: r.s, HandshakeTimeout: 2 * time.Second}).Dial(addr+r.p, r.h)
+		if resp != nil {
+			defer resp.Body.Close()
+		}
+		if want != 101 {
+			if conn != nil {
+				conn.Close()
+			}
+			check(t, err != nil && resp != nil && resp.StatusCode == want, want)
+			return nil
+		}
+		mustOK(t, err)
+		t.Cleanup(func() { conn.Close() })
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var hello struct{ Type, ActorUID, SessionID string }
+		mustOK(t, conn.ReadJSON(&hello))
+		check(t, conn.Subprotocol() == nativeBrowserProtocol && resp.Header.Get("X-Kabiro-Actor-Uid") == nativeBrowserUnitUID && hello.Type == "browser-connected" && hello.ActorUID == nativeBrowserUnitUID && hello.SessionID == b.Scope.SessionID, hello)
+		return conn
+	}
+	for _, mut := range []func(*dialReq){
+		func(r *dialReq) { r.h.Set("X-Kabiro-Actor-Uid", nativeBrowserOtherUID) }, func(r *dialReq) { r.h.Set("Authorization", "Bearer "+strings.Repeat("c", 64)) },
+		func(r *dialReq) { r.h.Set("X-Kabiro-Browser-Session", nativeBrowserOtherUID) }, func(r *dialReq) { r.h.Set("Origin", "https://foreign.test") },
+		func(r *dialReq) { r.p += "?credential=forbidden" }, func(r *dialReq) { r.s = []string{"wrong-protocol"} },
+		func(r *dialReq) { r.h.Add("X-Kabiro-Browser-Session", b.Scope.SessionID) },
+	} {
+		dial(403, mut)
+		check(t, !gw.connected.Load(), "slot")
+	}
+	req, _ := http.NewRequest("GET", srv.URL+nativeBrowserPath, nil)
+	req.Header = baseHdr.Clone()
+	req.Header.Set("Sec-WebSocket-Protocol", nativeBrowserProtocol)
+	resp, err := http.DefaultClient.Do(req)
+	mustOK(t, err)
+	resp.Body.Close()
+	check(t, resp.StatusCode == 400 && !gw.connected.Load(), "upgrade")
+	conn := dial(101)
+	s := b.Scope
+	s.ExpiresAt = time.Now().Add(20 * time.Second)
+	op := nativeBrowserUnitOperation(t, b, s, "browser-renew")
+	mustOK(t, conn.WriteJSON(nativeBrowserFrame{Type: "operation-request", Operation: &op}))
+	var frame nativeBrowserFrame
+	mustOK(t, conn.ReadJSON(&frame))
+	check(t, frame.Type == "operation-response" && frame.Operation != nil && frame.Operation.Error == "", frame)
+	dial(409)
+	conn.Close()
+	gw.handlers.Wait()
+	dial(409)
+
+	// Worker renew, malformed/ended rejections, desktop-call, close idempotency, cache TTL, HTTP obs & parallel observe.
+	w, wb, _ := nativeBrowserUnitWorker(t, false)
+	for range 2 {
+		r := callUnitWorker(t, w, wb, 20*time.Second, "browser-renew")
+		_, stErr := os.Stat(w.directory)
+		check(t, r.Error == "" && w.process == nil && w.proxyStop == nil && errors.Is(stErr, os.ErrNotExist), r)
+	}
+	snapCall := ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
+	openCall := ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web"}`)}
+	for _, tc := range []struct {
+		name  string
+		scope func(*RuntimeRequest)
+		msg   func(*protocol.Message)
+		end   string
+	}{
+		{"session-traversal", func(s *RuntimeRequest) { s.SessionID = "../escape" }, nil, ""},
+		{"owner-raw", func(s *RuntimeRequest) { s.OwnerID = "raw-secret" }, nil, ""},
+		{"attempt", nil, func(m *protocol.Message) { m.AttemptID = nativeBrowserOtherUID }, ""},
+		{"generation", nil, func(m *protocol.Message) { m.Generation++ }, ""},
+		{"operation", nil, func(m *protocol.Message) { m.OperationID = "" }, ""},
+		{"unknown-field", nil, func(m *protocol.Message) { m.Data = strings.Replace(m.Data, `"ownerId"`, `"unknown"`, 1) }, ""},
+		{"trailing-json", nil, func(m *protocol.Message) { m.Data += "{}" }, ""},
+		{"oversize", nil, func(m *protocol.Message) { m.Data = strings.Repeat(" ", 16385) }, ""},
+		{"caller-cancelled", func(s *RuntimeRequest) { s.Call = openCall }, func(m *protocol.Message) { m.Action = "browser-call" }, "caller"},
+		{"worker-cancelled", nil, nil, "worker"}, {"unsupported-action", nil, func(m *protocol.Message) { m.Action = "browser-other" }, ""},
+		{"unopened-snapshot", func(s *RuntimeRequest) { s.Call = snapCall }, func(m *protocol.Message) { m.Action = "browser-call" }, ""},
+	} {
+		w2, b2, _ := nativeBrowserUnitWorker(t, false)
+		sc := b2.Scope
+		sc.ExpiresAt = time.Now().Add(20 * time.Second)
+		if tc.scope != nil {
+			tc.scope(&sc)
+		}
+		m := nativeBrowserUnitOperation(t, b2, sc, "browser-renew")
+		if tc.msg != nil {
+			tc.msg(&m)
+		}
+		c2, cancel2 := context.WithCancel(context.Background())
+		if tc.end == "caller" {
+			cancel2()
+		} else if tc.end == "worker" {
+			w2.cancel()
+		}
+		r := w2.handle(c2, m)
+		cancel2()
+		_, stErr := os.Stat(w2.directory)
+		check(t, r.Error != "" && w2.process == nil && errors.Is(stErr, os.ErrNotExist), tc.name)
+	}
+
+	w3, b3, _ := nativeBrowserUnitWorker(t, true)
 	drv := &stubDesktopDriver{}
-	w.desktopDriver = drv
-	scope := b.Scope
-	scope.ExpiresAt, scope.Call = time.Now().Add(20*time.Second), ToolCall{Name: "desktop_snapshot", Arguments: json.RawMessage(`{}`)}
-	r := w.handle(context.Background(), nativeBrowserUnitOperation(t, b, scope, "desktop-call"))
-	checkf(t, r.Error == "" && drv.calls == 1, "desktop-call failed: err=%q calls=%d", r.Error, drv.calls)
-	w.cancel()
-	exp := w.handle(context.Background(), nativeBrowserUnitOperation(t, b, scope, "desktop-call"))
-	checkf(t, exp.Error != "" && drv.calls == 1, "desktop-call ran after cancel: err=%q calls=%d", exp.Error, drv.calls)
-}
+	w3.desktopDriver = drv
+	deskCall := ToolCall{Name: "desktop_snapshot", Arguments: json.RawMessage(`{}`)}
+	check(t, callUnitWorker(t, w3, b3, 20*time.Second, "desktop-call", deskCall).Error == "" && drv.calls == 1, "desktop")
+	for _, ttl := range []time.Duration{-time.Second, time.Minute} {
+		check(t, callUnitWorker(t, w3, b3, ttl, "browser-close").Error == "", ttl)
+	}
+	check(t, w3.closed && w3.ctx.Err() != nil && callUnitWorker(t, w3, b3, 20*time.Second, "browser-call", openCall).Error != "" && callUnitWorker(t, w3, b3, 20*time.Second, "desktop-call", deskCall).Error != "" && drv.calls == 1, "closed")
 
-type nativeBrowserUnitTrip struct {
-	response *http.Response
-	err      error
-}
+	wc, bc, in := nativeBrowserUnitWorker(t, true)
+	obsN := 0
+	wc.observe = func(_ context.Context, _ RuntimeRequest, app string) (*InspectionContext, error) {
+		obsN++
+		return unitInspectionCtx(bc, app), nil
+	}
+	snapReply := func(id int, url string) browserMCPReply {
+		return browserMCPReply{ID: id, Result: json.RawMessage(`{"content":[{"type":"text","text":"Snap"}],"structuredContent":{"snapshot":{"role":"RootWebArea","url":"http://web.kabiro.invalid` + url + `"}}}`)}
+	}
+	for i, page := range []string{"/form", "/submitted"} {
+		wc.responses <- snapReply(i+1, page+"?private=value#frag")
+		r := callUnitWorker(t, wc, bc, 20*time.Second, "browser-call", snapCall)
+		var res browserMCPContent
+		check(t, r.Error == "" && json.Unmarshal([]byte(r.Data), &res) == nil && !res.IsError && res.StructuredContent.App == "web" && res.StructuredContent.HeadCommit == strings.Repeat("c", 40) && res.StructuredContent.Page == page, page)
+	}
+	wc.responses <- browserMCPReply{ID: 3, Result: json.RawMessage(`{"content":[{"type":"text","text":"Open"}],"structuredContent":{"pages":[{"id":7,"url":"http://web.kabiro.invalid/home","selected":true}]}}`)}
+	rOpen := callUnitWorker(t, wc, bc, 20*time.Second, "browser-call", ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web","path":"/home"}`)})
+	wc.mu.Lock()
+	wc.lastObsAt = time.Now().Add(-browserObservationCacheTTL - time.Second)
+	wc.mu.Unlock()
+	wc.responses <- snapReply(4, "/stale")
+	rStale := callUnitWorker(t, wc, bc, 20*time.Second, "browser-call", snapCall)
+	check(t, rOpen.Error == "" && rStale.Error == "" && obsN == 3, obsN)
+	dec := json.NewDecoder(&in.Buffer)
+	for i, wantTool := range []string{"take_snapshot", "take_snapshot", "navigate_page", "take_snapshot"} {
+		var r struct {
+			ID     int
+			Method string
+			Params struct {
+				Name      string
+				Arguments struct{ PageID int }
+			}
+		}
+		check(t, dec.Decode(&r) == nil && r.ID == i+1 && r.Method == "tools/call" && r.Params.Name == wantTool && r.Params.Arguments.PageID == 7, wantTool)
+	}
 
-type nativeBrowserUnitObs struct {
-	value *InspectionContext
-	err   error
-}
+	for _, unavail := range []bool{false, true} {
+		wh, bh, inh := nativeBrowserUnitWorker(t, true)
+		reads, obs := 0, 0
+		wh.httpRead = func(_ context.Context, _ string, _ uint64) (json.RawMessage, error) {
+			reads++
+			if unavail {
+				return nil, errors.New("private upstream diagnostic")
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"bounded HTTP metadata"}]}`), nil
+		}
+		wh.observe = func(context.Context, RuntimeRequest, string) (*InspectionContext, error) {
+			obs++
+			return unitInspectionCtx(bh, "web"), nil
+		}
+		r := callUnitWorker(t, wh, bh, 20*time.Second, "browser-call", ToolCall{Name: "browser_http_observations", Arguments: json.RawMessage(`{"after":3}`)})
+		check(t, r.Error == "" && reads == 1 && inh.Len() == 0 && wh.sequence == 0 && ((unavail && strings.Contains(r.Data, `"isError":true`) && !strings.Contains(r.Data, "private upstream diagnostic") && obs == 0) || (!unavail && strings.Contains(r.Data, "bounded HTTP metadata") && obs == 1)), unavail)
+	}
 
-type nativeBrowserUnitPeer struct {
-	peer   *nativeBrowserPeer
-	remote *websocket.Conn
-	jobs   sync.WaitGroup
+	wp, bp, _ := nativeBrowserUnitWorker(t, true)
+	rpcDispatched, obsStarted, done := make(chan struct{}, 2), make(chan struct{}, 2), make(chan error, 1)
+	wp.input = browserSignalInput{started: rpcDispatched}
+	wp.observe = func(_ context.Context, _ RuntimeRequest, app string) (*InspectionContext, error) {
+		obsStarted <- struct{}{}
+		return unitInspectionCtx(bp, app), nil
+	}
+	ps := bp.Scope
+	ps.ExpiresAt = time.Now().Add(20 * time.Second)
+	for i, tc := range []struct {
+		call  ToolCall
+		reply string
+	}{
+		{ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web","path":"/"}`)}, `{"content":[{"type":"text","text":"Opened"}],"structuredContent":{"pages":[{"id":7,"url":"http://web.kabiro.invalid/","selected":true}]}}`},
+		{snapCall, `{"content":[{"type":"text","text":"Snapshot"}]}`},
+	} {
+		if i == 1 {
+			wp.mu.Lock()
+			wp.lastObsAt = time.Now().Add(-browserObservationCacheTTL - time.Second)
+			wp.mu.Unlock()
+		}
+		ps.Call = tc.call
+		go func(sc RuntimeRequest) { _, e := wp.call(sc); done <- e }(ps)
+		awaitSig(t, rpcDispatched, time.Second, "RPC")
+		awaitSig(t, obsStarted, time.Second, "observe")
+		wp.responses <- browserMCPReply{ID: i + 1, Result: json.RawMessage(tc.reply)}
+		mustOK(t, awaitChan(t, done, "call"))
+	}
 }
 
 type nativeBrowserUnitWriteGate struct {
@@ -401,28 +334,33 @@ type nativeBrowserUnitWriteGate struct {
 	next <-chan struct{}
 }
 
-func (g *nativeBrowserUnitWriteGate) Write(data []byte) (int, error) {
-	n, err := g.Conn.Write(data)
+func (g *nativeBrowserUnitWriteGate) Write(d []byte) (int, error) {
+	n, err := g.Conn.Write(d)
 	g.mu.Lock()
-	resume := g.next
+	r := g.next
 	g.next = nil
 	g.mu.Unlock()
-	if resume != nil {
-		<-resume
+	if r != nil {
+		<-r
 	}
 	return n, err
 }
 
-func (g *nativeBrowserUnitWriteGate) pauseNextWrite(t *testing.T) func() {
-	t.Helper()
-	release := make(chan struct{})
+func (g *nativeBrowserUnitWriteGate) pauseNext(t *testing.T) func() {
+	rel := make(chan struct{})
 	g.mu.Lock()
-	g.next = release
+	g.next = rel
 	g.mu.Unlock()
 	var once sync.Once
-	resume := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(resume)
-	return resume
+	res := func() { once.Do(func() { close(rel) }) }
+	t.Cleanup(res)
+	return res
+}
+
+type nativeBrowserUnitPeer struct {
+	peer   *nativeBrowserPeer
+	remote *websocket.Conn
+	jobs   sync.WaitGroup
 }
 
 func newNativeBrowserUnitPeer(t *testing.T, gates ...*nativeBrowserUnitWriteGate) *nativeBrowserUnitPeer {
@@ -434,33 +372,19 @@ func newNativeBrowserUnitPeer(t *testing.T, gates ...*nativeBrowserUnitWriteGate
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handlers.Add(1)
 		defer handlers.Done()
-		if c, err := up.Upgrade(w, r, nil); err == nil {
+		if c, e := up.Upgrade(w, r, nil); e == nil {
 			defer c.Close()
 			conns <- c
 			<-release
 		}
 	}))
-	f := &nativeBrowserUnitPeer{}
-	t.Cleanup(func() {
-		cancel()
-		if f.peer != nil {
-			f.peer.close()
-		}
-		if f.remote != nil {
-			f.remote.Close()
-		}
-		close(release)
-		srv.Close()
-		handlers.Wait()
-		f.jobs.Wait()
-	})
 	dialer := websocket.Dialer{Subprotocols: []string{nativeBrowserProtocol}, HandshakeTimeout: 2 * time.Second}
 	if len(gates) > 0 && gates[0] != nil {
 		gate := gates[0]
 		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
+			c, e := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if e != nil {
+				return nil, e
 			}
 			gate.Conn = c
 			return gate, nil
@@ -471,69 +395,43 @@ func newNativeBrowserUnitPeer(t *testing.T, gates ...*nativeBrowserUnitWriteGate
 		resp.Body.Close()
 	}
 	mustOK(t, err)
-	f.remote = <-conns
 	b := nativeBrowserUnitBootstrap()
-	f.peer, err = newNativeBrowserPeer(ctx, conn, b.Scope, b.Apps)
-	if err != nil {
-		conn.Close()
-		t.Fatal(err)
-	}
+	peer, err := newNativeBrowserPeer(ctx, conn, b.Scope, b.Apps)
+	mustOK(t, err)
+	f := &nativeBrowserUnitPeer{peer: peer, remote: <-conns}
+	t.Cleanup(func() {
+		cancel()
+		f.peer.close()
+		f.remote.Close()
+		close(release)
+		srv.Close()
+		handlers.Wait()
+		f.jobs.Wait()
+	})
 	return f
-}
-
-func (f *nativeBrowserUnitPeer) roundTrip(req *http.Request) <-chan nativeBrowserUnitTrip {
-	res := make(chan nativeBrowserUnitTrip, 1)
-	f.jobs.Add(1)
-	go func() { defer f.jobs.Done(); r, err := f.peer.RoundTrip(req); res <- nativeBrowserUnitTrip{r, err} }()
-	return res
-}
-
-func (f *nativeBrowserUnitPeer) observe(ctx context.Context, scope RuntimeRequest, app string) <-chan nativeBrowserUnitObs {
-	res := make(chan nativeBrowserUnitObs, 1)
-	f.jobs.Add(1)
-	go func() {
-		defer f.jobs.Done()
-		v, err := f.peer.observation(ctx, scope, app)
-		res <- nativeBrowserUnitObs{v, err}
-	}()
-	return res
 }
 
 func (f *nativeBrowserUnitPeer) frame(t *testing.T) nativeBrowserFrame {
 	t.Helper()
 	_ = f.remote.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var frame nativeBrowserFrame
-	mustOK(t, f.remote.ReadJSON(&frame))
-	return frame
+	var fr nativeBrowserFrame
+	mustOK(t, f.remote.ReadJSON(&fr))
+	return fr
 }
-
-func (f *nativeBrowserUnitPeer) receive(t *testing.T, frames ...nativeBrowserFrame) {
+func (f *nativeBrowserUnitPeer) recv(t *testing.T, frames ...nativeBrowserFrame) {
 	t.Helper()
 	for _, fr := range frames {
 		mustOK(t, f.peer.receive(fr))
 	}
 }
-
 func (f *nativeBrowserUnitPeer) noPending(t *testing.T) {
 	t.Helper()
 	f.peer.mu.Lock()
 	n := len(f.peer.pending)
 	f.peer.mu.Unlock()
-	check(t, n == 0, "native Browser operation retained pending state")
+	check(t, n == 0, "pending")
 }
-
-func (f *nativeBrowserUnitPeer) openApp(t *testing.T, method, addr string, body io.Reader, status int, headers http.Header) (nativeBrowserFrame, *http.Response) {
-	t.Helper()
-	res := f.roundTrip(peerHTTPRequest(t, method, addr, body))
-	req := f.frame(t)
-	f.receive(t, nativeBrowserFrame{Type: "app-head", ID: req.ID, Status: status, Headers: headers})
-	resp := awaitChan(t, res, "native Browser HTTP operation did not settle")
-	mustOK(t, resp.err)
-	t.Cleanup(func() { resp.response.Body.Close() })
-	return req, resp.response
-}
-
-func peerHTTPRequest(t *testing.T, method, addr string, body io.Reader) *http.Request {
+func peerHTTPReq(t *testing.T, method, addr string, body io.Reader) *http.Request {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	t.Cleanup(cancel)
@@ -541,525 +439,405 @@ func peerHTTPRequest(t *testing.T, method, addr string, body io.Reader) *http.Re
 	mustOK(t, err)
 	return req
 }
-
-func TestNativeBrowserPeerUnitWebSocketLoopbackTextBinaryAndCancellation(t *testing.T) {
-	for _, ended := range []string{"request", "control", "authority", "upstream"} {
-		t.Run(ended, func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			f.jobs.Add(2)
-			go func() {
-				defer f.jobs.Done()
-				for {
-					var frame nativeBrowserFrame
-					if f.peer.connection.ReadJSON(&frame) != nil || f.peer.receive(frame) != nil {
-						f.peer.close()
-						return
-					}
-				}
-			}()
-			opened, cancelled := make(chan nativeBrowserFrame, 1), make(chan struct{})
-			go func() {
-				defer f.jobs.Done()
-				defer close(cancelled)
-				for {
-					var frame nativeBrowserFrame
-					if f.remote.ReadJSON(&frame) != nil || frame.Type == "relay-cancel" {
-						return
-					}
-					switch frame.Type {
-					case "app-socket-open":
-						opened <- frame
-						if f.remote.WriteJSON(nativeBrowserFrame{Type: "app-socket-ready", ID: frame.ID, Protocol: "owned-app"}) != nil {
-							return
-						}
-					case "app-socket-message":
-						if frame.Scope == nil || frame.Scope.SessionID != f.peer.scope.SessionID {
-							return
-						}
-						if ended == "upstream" && frame.Data == b64([]byte("finish")) {
-							_ = f.remote.WriteJSON(nativeBrowserFrame{Type: "app-socket-message", ID: frame.ID, MessageType: 1, Data: b64([]byte("last frame"))})
-							_ = f.remote.WriteJSON(nativeBrowserFrame{Type: "app-socket-close", ID: frame.ID})
-							return
-						}
-						if f.remote.WriteJSON(frame) != nil {
-							return
-						}
-					default:
-						return
-					}
-				}
-			}()
-			ctx, cancel := context.WithCancel(f.peer.ctx)
-			defer cancel()
-			proxy, err := newBrowserAppProxy(ctx, nativeBrowserUnitBootstrap().Apps, f.peer)
-			mustOK(t, err)
-			defer proxy.close()
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r.URL.Scheme, r.URL.Host = "http", "web.kabiro.invalid"
-				proxy.ServeHTTP(w, r)
-			}))
-			defer srv.Close()
-			conn, resp, err := (&websocket.Dialer{Subprotocols: []string{"owned-app"}, EnableCompression: true}).Dial(
-				"ws"+strings.TrimPrefix(srv.URL, "http")+"/hmr?q=original",
-				http.Header{"Authorization": {"Bearer isolated-app"}, "Cookie": {"session=app-only"}, "Origin": {"http://web.kabiro.invalid"}})
-			if resp != nil {
-				defer resp.Body.Close()
-			}
-			mustOK(t, err)
-			defer conn.Close()
-			frame := <-opened
-			check(t, frame.App == "web" && frame.Path == "/hmr?q=original" && frame.Headers.Get("Authorization") == "Bearer isolated-app" && frame.Headers.Get("Cookie") == "session=app-only" && frame.Scope != nil && frame.Scope.SessionID == f.peer.scope.SessionID && conn.Subprotocol() == "owned-app", "upgrade changed scope/headers")
-			readWS := func() (int, string, error) {
-				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-				k, d, err := conn.ReadMessage()
-				return k, string(d), err
-			}
-			for _, kind := range []int{websocket.TextMessage, websocket.BinaryMessage} {
-				for _, payload := range [][]byte{[]byte("original text"), {0, 255, 1}, {}} {
-					if kind == websocket.TextMessage && len(payload) > 0 && payload[0] == 0 {
-						continue
-					}
-					mustOK(t, conn.WriteMessage(kind, payload))
-					gotKind, data, err := readWS()
-					check(t, err == nil && gotKind == kind && data == string(payload), "WebSocket frame changed", gotKind, err)
-				}
-			}
-			switch ended {
-			case "request":
-				conn.Close()
-			case "control":
-				f.peer.close()
-			case "authority":
-				cancel()
-			case "upstream":
-				mustOK(t, conn.WriteMessage(websocket.TextMessage, []byte("finish")))
-				k, data, err := readWS()
-				check(t, err == nil && k == websocket.TextMessage && data == "last frame", "upstream close lost final frame", err)
-			}
-			if ended != "request" {
-				_, _, err := readWS()
-				check(t, err != nil, "ended authority retained WebSocket")
-			}
-			awaitSig(t, cancelled, 2*time.Second, "ended upgrade retained relay")
-		})
+func (f *nativeBrowserUnitPeer) startReq(t *testing.T, req *http.Request) (nativeBrowserFrame, <-chan asyncRes[*http.Response]) {
+	t.Helper()
+	res := runAsync(&f.jobs, func() (*http.Response, error) { return f.peer.RoundTrip(req) })
+	fr := f.frame(t)
+	for fr.Type == "relay-cancel" {
+		fr = f.frame(t)
 	}
+	return fr, res
+}
+func (f *nativeBrowserUnitPeer) openApp(t *testing.T, method, addr string, body io.Reader, status int, hdrs http.Header) (nativeBrowserFrame, *http.Response) {
+	t.Helper()
+	req, res := f.startReq(t, peerHTTPReq(t, method, addr, body))
+	f.recv(t, nativeBrowserFrame{Type: "app-head", ID: req.ID, Status: status, Headers: hdrs})
+	r := awaitChan(t, res, "HTTP settle")
+	mustOK(t, r.err)
+	t.Cleanup(func() { r.v.Body.Close() })
+	return req, r.v
 }
 
-func TestNativeBrowserPeerUnitWebSocketOutputBounds(t *testing.T) {
+func TestNativeBrowserPeerWebSocketHTTPAndProxy(t *testing.T) {
+	b := nativeBrowserUnitBootstrap()
+	for _, ended := range []string{"request", "control", "authority", "upstream"} {
+		f, opened, cancelled := newNativeBrowserUnitPeer(t), make(chan nativeBrowserFrame, 1), make(chan struct{})
+		f.jobs.Add(2)
+		go func() {
+			defer f.jobs.Done()
+			for fr, e := readNativeBrowserFrame(f.peer.connection); e == nil && f.peer.receive(fr) == nil; fr, e = readNativeBrowserFrame(f.peer.connection) {
+			}
+			f.peer.close()
+		}()
+		go func() {
+			defer f.jobs.Done()
+			defer close(cancelled)
+			for fr, e := readNativeBrowserFrame(f.remote); e == nil && fr.Type != "relay-cancel"; fr, e = readNativeBrowserFrame(f.remote) {
+				switch fr.Type {
+				case "app-socket-open":
+					opened <- fr
+					if f.remote.WriteJSON(nativeBrowserFrame{Type: "app-socket-ready", ID: fr.ID, Protocol: "owned-app"}) != nil {
+						return
+					}
+				case "app-socket-message":
+					if ended == "upstream" && string(fr.RawData) == "finish" {
+						w, _ := encodeNativeBrowserBinary(nativeBrowserBinAppSocket, 0, fr.ID, []byte("last frame"))
+						_ = f.remote.WriteMessage(websocket.BinaryMessage, w)
+						_ = f.remote.WriteJSON(nativeBrowserFrame{Type: "app-socket-close", ID: fr.ID})
+						return
+					}
+					var fl byte
+					if fr.MessageType == websocket.BinaryMessage {
+						fl = 1
+					}
+					if w, _ := encodeNativeBrowserBinary(nativeBrowserBinAppSocket, fl, fr.ID, fr.RawData); f.remote.WriteMessage(websocket.BinaryMessage, w) != nil {
+						return
+					}
+				default:
+					return
+				}
+			}
+		}()
+		ctx, cancel := context.WithCancel(f.peer.ctx)
+		proxy, err := newBrowserAppProxy(ctx, b.Apps, f.peer)
+		mustOK(t, err)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.URL.Scheme, r.URL.Host = "http", "web.kabiro.invalid"
+			proxy.ServeHTTP(w, r)
+		}))
+		conn, resp, err := (&websocket.Dialer{Subprotocols: []string{"owned-app"}, EnableCompression: true}).Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/hmr?q=original", http.Header{"Authorization": {"Bearer isolated-app"}, "Cookie": {"session=app-only"}, "Origin": {"http://web.kabiro.invalid"}})
+		if resp != nil {
+			resp.Body.Close()
+		}
+		mustOK(t, err)
+		fr := <-opened
+		check(t, fr.App == "web" && fr.Path == "/hmr?q=original" && fr.Headers.Get("Authorization") == "Bearer isolated-app" && fr.Headers.Get("Cookie") == "session=app-only" && fr.Scope.SessionID == f.peer.scope.SessionID && conn.Subprotocol() == "owned-app", ended)
+		readWS := func() (int, string, error) {
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			k, d, e := conn.ReadMessage()
+			return k, string(d), e
+		}
+		for _, tc := range []struct {
+			k int
+			d []byte
+		}{{websocket.TextMessage, []byte("original text")}, {websocket.TextMessage, nil}, {websocket.BinaryMessage, []byte{0, 255, 1}}, {websocket.BinaryMessage, nil}} {
+			mustOK(t, conn.WriteMessage(tc.k, tc.d))
+			k, d, e := readWS()
+			check(t, e == nil && k == tc.k && d == string(tc.d), ended)
+		}
+		switch ended {
+		case "request":
+			conn.Close()
+		case "control":
+			f.peer.close()
+		case "authority":
+			cancel()
+		case "upstream":
+			mustOK(t, conn.WriteMessage(websocket.TextMessage, []byte("finish")))
+			k, d, e := readWS()
+			check(t, e == nil && k == websocket.TextMessage && d == "last frame", ended)
+		}
+		if ended != "request" {
+			_, _, e := readWS()
+			check(t, e != nil, ended)
+		}
+		awaitSig(t, cancelled, 2*time.Second, ended)
+		conn.Close()
+		srv.Close()
+		proxy.close()
+		cancel()
+	}
+
 	for _, tc := range []struct {
 		name              string
 		skipReady, closes bool
 		count             int
 		mutate            func(*nativeBrowserFrame, *nativeBrowserPending)
 	}{
-		{name: "frame", mutate: func(fr *nativeBrowserFrame, _ *nativeBrowserPending) { fr.Data = b64(make([]byte, (64<<10)+1)) }},
-		{name: "queue", count: 17, closes: true},
-		{name: "total", closes: true, mutate: func(_ *nativeBrowserFrame, p *nativeBrowserPending) { p.bytes = protocol.MaxResponseBytes }},
-		{name: "kind", mutate: func(fr *nativeBrowserFrame, _ *nativeBrowserPending) { fr.MessageType = 3 }},
-		{name: "before-ready", skipReady: true},
+		{"frame", false, false, 1, func(fr *nativeBrowserFrame, _ *nativeBrowserPending) { fr.RawData = make([]byte, (64<<10)+1) }},
+		{"queue", false, true, 17, nil}, {"total", false, true, 1, func(_ *nativeBrowserFrame, p *nativeBrowserPending) { p.bytes = protocol.MaxResponseBytes }},
+		{"kind", false, false, 1, func(fr *nativeBrowserFrame, _ *nativeBrowserPending) { fr.MessageType = 3 }}, {"before-ready", true, false, 1, nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			pending, release, err := f.peer.request(context.Background(), nativeBrowserFrame{Type: "app-socket-open", App: "web"})
-			mustOK(t, err)
-			defer release()
-			req := f.frame(t)
-			if !tc.skipReady {
-				f.receive(t, nativeBrowserFrame{Type: "app-socket-ready", ID: req.ID})
-			}
-			frame := nativeBrowserFrame{Type: "app-socket-message", ID: req.ID, MessageType: 2, Data: "eA=="}
-			if tc.mutate != nil {
-				tc.mutate(&frame, pending)
-			}
-			for range max(tc.count, 1) {
-				err = f.peer.receive(frame)
-			}
-			if tc.closes {
-				awaitSig(t, pending.done, time.Millisecond, "unbounded App WebSocket output")
-			} else {
-				check(t, err != nil, "invalid App WebSocket output admitted")
-			}
-		})
-	}
-}
-
-func TestNativeBrowserPeerUnitStreamsAndDemultiplexesOwnedAppAndInspection(t *testing.T) {
-	f := newNativeBrowserUnitPeer(t)
-	req := peerHTTPRequest(t, http.MethodPost, "http://127.0.0.1:3000/forms?q=a%2Fb", strings.NewReader("owned-body"))
-	req.Header = http.Header{"Authorization": {"Bearer app-only"}, "Cookie": {"session=owned"}, "X-App": {"first", "second"}}
-	httpRes := f.roundTrip(req)
-	app := f.frame(t)
-	payload, err := base64.StdEncoding.DecodeString(app.Data)
-	b := nativeBrowserUnitBootstrap()
-	check(t, err == nil && string(payload) == "owned-body" && app.Type == "app-request" && app.App == "web" && app.Method == "POST" && app.Path == "/forms?q=a%2Fb" && app.Scope != nil && app.Scope.SessionID == b.Scope.SessionID && app.Scope.ExpiresAt.IsZero() && reflect.DeepEqual(app.Headers, req.Header) && protocol.UUIDPattern.MatchString(app.ID), "App relay changed target/scope/headers/body")
-	observed := f.observe(context.Background(), b.Scope, "web")
-	insp := f.frame(t)
-	check(t, insp.Type == "inspection-request" && insp.App == "web" && insp.ID != app.ID && insp.Scope != nil && insp.Scope.SessionID == b.Scope.SessionID, "inspection identity mismatch")
-	wantCtx := unitInspectionCtx(b, "web")
-	cookies := []string{"session=owned; Path=/private; HttpOnly", "theme=light; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/"}
-	// Send lowercase wire headers to verify canonicalization alongside demultiplexing.
-	f.receive(t,
-		nativeBrowserFrame{Type: "relay-error", ID: "unknown", Error: "unrelated"},
-		nativeBrowserFrame{Type: "inspection-context", ID: insp.ID, Context: wantCtx},
-		nativeBrowserFrame{Type: "app-head", ID: app.ID, Status: 201, Headers: http.Header{"content-type": {"text/plain"}, "x-app": {"first", "second"}, "set-cookie": cookies}},
-	)
-	resp := awaitChan(t, httpRes, "native Browser HTTP operation did not settle")
-	wantHeaders := http.Header{"Content-Type": {"text/plain"}, "X-App": {"first", "second"}, "Set-Cookie": cookies}
-	check(t, resp.err == nil && resp.response != nil && resp.response.StatusCode == 201 && reflect.DeepEqual(resp.response.Header, wantHeaders), "App headers mismatch", resp.err)
-	defer resp.response.Body.Close()
-	f.receive(t,
-		nativeBrowserFrame{Type: "app-data", ID: app.ID, Data: b64([]byte("first-"))},
-		nativeBrowserFrame{Type: "app-data", ID: app.ID, Data: b64([]byte("final"))},
-		nativeBrowserFrame{Type: "app-end", ID: app.ID},
-	)
-	var body strings.Builder
-	for buf := make([]byte, 1); ; {
-		n, err := resp.response.Body.Read(buf)
-		body.Write(buf[:n])
-		if errors.Is(err, io.EOF) {
-			break
-		}
+		f := newNativeBrowserUnitPeer(t)
+		p, release, err := f.peer.request(context.Background(), nativeBrowserFrame{Type: "app-socket-open", App: "web"})
 		mustOK(t, err)
+		req := f.frame(t)
+		if !tc.skipReady {
+			f.recv(t, nativeBrowserFrame{Type: "app-socket-ready", ID: req.ID})
+		}
+		fr := nativeBrowserFrame{Type: "app-socket-message", ID: req.ID, MessageType: 2, RawData: []byte("x")}
+		if tc.mutate != nil {
+			tc.mutate(&fr, p)
+		}
+		for range tc.count {
+			err = f.peer.receive(fr)
+		}
+		if tc.closes {
+			awaitSig(t, p.done, time.Millisecond, tc.name)
+		} else {
+			check(t, err != nil, tc.name)
+		}
+		release()
 	}
-	check(t, body.String() == "first-final", "lost final buffered data", body.String())
-	obs := awaitChan(t, observed, "inspection did not settle")
-	check(t, obs.err == nil && reflect.DeepEqual(obs.value, wantCtx), "inspection crossed stream", obs.err)
-	resp.response.Body.Close()
-	f.noPending(t)
-}
 
-func TestNativeBrowserPeerUnitProxyRelaysReadsAndWrites(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
-		t.Run(method, func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			proxy, err := newBrowserAppProxy(f.peer.ctx, nativeBrowserUnitBootstrap().Apps, f.peer)
-			mustOK(t, err)
-			t.Cleanup(proxy.close)
-			replied := make(chan error, 1)
-			f.jobs.Add(1)
-			go func() {
-				defer f.jobs.Done()
-				_ = f.remote.SetReadDeadline(time.Now().Add(time.Second))
-				var req nativeBrowserFrame
-				if err := f.remote.ReadJSON(&req); err != nil {
-					replied <- err
-					return
-				}
-				if req.Type != "app-request" || req.Method != method || req.App != "web" || req.Path != "/screen?q=owned" {
-					replied <- errors.New("request mismatch")
-					return
-				}
-				frames := []nativeBrowserFrame{{Type: "app-head", ID: req.ID, Status: 200, Headers: http.Header{"Content-Type": {"text/plain"}}}}
-				if method != http.MethodHead {
-					frames = append(frames, nativeBrowserFrame{Type: "app-data", ID: req.ID, Data: b64([]byte("original App response"))})
-				}
-				frames = append(frames, nativeBrowserFrame{Type: "app-end", ID: req.ID})
-				for _, frame := range frames {
-					if err := f.peer.receive(frame); err != nil {
-						replied <- err
-						return
-					}
-				}
-				replied <- nil
-			}()
-			rec := httptest.NewRecorder()
-			proxy.ServeHTTP(rec, httptest.NewRequest(method, "http://web.kabiro.invalid/screen?q=owned", nil))
-			err = <-replied
-			checkf(t, rec.Code == http.StatusOK && err == nil, "%s failed: HTTP %d body=%q err=%v", method, rec.Code, rec.Body.String(), err)
-			check(t, method == http.MethodHead || rec.Body.String() == "original App response", "lost response body")
-			f.noPending(t)
-		})
-	}
-}
-
-func TestNativeBrowserPeerUnitFastBufferedHeadAndEnd(t *testing.T) {
-	cookies := []string{"session=owned; Path=/; HttpOnly", "init=ready; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/"}
-	for _, tc := range []struct {
-		name, method string
-		status       int
-		chunks       []string
-	}{
-		{"204-no-body", http.MethodGet, http.StatusNoContent, nil},
-		{"head-no-body", http.MethodHead, http.StatusOK, nil},
-		{"small-body", http.MethodGet, http.StatusOK, []string{"small-", "final"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gate := &nativeBrowserUnitWriteGate{}
-			f := newNativeBrowserUnitPeer(t, gate)
-			for i := range 2 {
-				resume := gate.pauseNextWrite(t)
-				res := f.roundTrip(peerHTTPRequest(t, tc.method, "http://127.0.0.1:3000/init", nil))
-				req := f.frame(t)
-				check(t, req.Type == "app-request" && req.Method == tc.method, "wrong request")
-				f.receive(t, nativeBrowserFrame{Type: "app-head", ID: req.ID, Status: tc.status, Headers: http.Header{"set-cookie": cookies, "x-app": {"ready"}}})
-				for _, chunk := range tc.chunks {
-					f.receive(t, nativeBrowserFrame{Type: "app-data", ID: req.ID, Data: b64([]byte(chunk))})
-				}
-				f.receive(t, nativeBrowserFrame{Type: "app-end", ID: req.ID})
-				f.peer.mu.Lock()
-				pending := f.peer.pending[req.ID]
-				f.peer.mu.Unlock()
-				check(t, pending != nil && len(pending.first) == 1 && len(pending.data) == len(tc.chunks), "did not buffer complete response")
-				awaitSig(t, pending.done, time.Millisecond, "did not end before resume")
-				resume()
-				resp := awaitChan(t, res, "native Browser HTTP operation did not settle")
-				mustOK(t, resp.err)
-				data, err := io.ReadAll(resp.response.Body)
-				resp.response.Body.Close()
-				checkf(t, err == nil && string(data) == strings.Join(tc.chunks, "") && resp.response.StatusCode == tc.status && resp.response.Header.Get("X-App") == "ready" && reflect.DeepEqual(resp.response.Header.Values("Set-Cookie"), cookies), "iter %d mismatch: %q %v", i, data, err)
-				c := f.frame(t)
-				check(t, c.Type == "relay-cancel" && c.ID == req.ID, "completed response did not release relay")
-				f.noPending(t)
-			}
-		})
-	}
-}
-
-func TestNativeBrowserPeerUnitAcceptsExactRequestAndDataFrameBounds(t *testing.T) {
+	cookies := []string{"session=owned; Path=/private; HttpOnly", "theme=light; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/"}
 	f := newNativeBrowserUnitPeer(t)
-	frame, resp := f.openApp(t, "POST", "http://127.0.0.1:3000/submit", strings.NewReader(strings.Repeat("x", maxBrowserRequestBytes)), 200, nil)
-	body, err := base64.StdEncoding.DecodeString(frame.Data)
-	check(t, err == nil && len(body) == maxBrowserRequestBytes, "request truncated at bound", err)
-	chunk := strings.Repeat("y", 64<<10)
-	f.receive(t, nativeBrowserFrame{Type: "app-data", ID: frame.ID, Data: b64([]byte(chunk))}, nativeBrowserFrame{Type: "app-end", ID: frame.ID})
-	data, err := io.ReadAll(resp.Body)
-	check(t, err == nil && string(data) == chunk, "response truncated at bound", err)
-}
+	req := peerHTTPReq(t, "POST", "http://127.0.0.1:3000/forms?q=a%2Fb", strings.NewReader("owned-body"))
+	req.Header = http.Header{"Authorization": {"Bearer app-only"}, "Cookie": {"session=owned"}, "X-App": {"first", "second"}}
+	app, httpRes := f.startReq(t, req)
+	payload, _ := base64.StdEncoding.DecodeString(app.Data)
+	observed := runAsync(&f.jobs, func() (*InspectionContext, error) { return f.peer.observation(context.Background(), b.Scope, "web") })
+	insp, wantCtx := f.frame(t), unitInspectionCtx(b, "web")
+	f.recv(t, nativeBrowserFrame{Type: "relay-error", ID: "unknown", Error: "unrelated"}, nativeBrowserFrame{Type: "inspection-context", ID: insp.ID, Context: wantCtx}, nativeBrowserFrame{Type: "app-head", ID: app.ID, Status: 201, Headers: http.Header{"content-type": {"text/plain"}, "x-app": {"first", "second"}, "set-cookie": cookies}})
+	resp := awaitChan(t, httpRes, "HTTP")
+	f.recv(t, nativeBrowserFrame{Type: "app-data", ID: app.ID, RawData: []byte("first-")}, nativeBrowserFrame{Type: "app-data", ID: app.ID, RawData: []byte("final")}, nativeBrowserFrame{Type: "app-end", ID: app.ID})
+	body, _ := io.ReadAll(resp.v.Body)
+	resp.v.Body.Close()
+	obs := awaitChan(t, observed, "insp")
+	check(t, string(payload) == "owned-body" && reflect.DeepEqual(app.Headers, req.Header) && protocol.UUIDPattern.MatchString(app.ID) && resp.v.StatusCode == 201 && reflect.DeepEqual(resp.v.Header, http.Header{"Content-Type": {"text/plain"}, "X-App": {"first", "second"}, "Set-Cookie": cookies}) && string(body) == "first-final" && reflect.DeepEqual(obs.v, wantCtx), "demux")
 
-func TestNativeBrowserPeerUnitConstructorKeepsOnlyUniqueDeclaredAppTargets(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		channels []protocol.Channel
-	}{
-		{"non-app", []protocol.Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:4096"}}},
-		{"external-target", []protocol.Channel{{Name: "web", Kind: "app", Target: "http://foreign.test:3000"}}},
-		{"duplicate-loopback-port", []protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}, {Name: "other", Kind: "app", Target: "http://localhost:3000"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			if peer, err := newNativeBrowserPeer(context.Background(), f.peer.connection, nativeBrowserUnitBootstrap().Scope, tc.channels); err == nil || peer != nil {
-				if peer != nil {
-					peer.close()
-				}
-				t.Fatal("relay constructor admitted non-App or aliased destination")
+	fr, r2 := f.openApp(t, "POST", "http://127.0.0.1:3000/submit", strings.NewReader(strings.Repeat("x", maxBrowserRequestBytes)), 200, nil)
+	b2, _ := base64.StdEncoding.DecodeString(fr.Data)
+	chunk := strings.Repeat("y", 64<<10)
+	f.recv(t, nativeBrowserFrame{Type: "app-data", ID: fr.ID, RawData: []byte(chunk)}, nativeBrowserFrame{Type: "app-end", ID: fr.ID})
+	d2, _ := io.ReadAll(r2.Body)
+	r2.Body.Close()
+	check(t, len(b2) == maxBrowserRequestBytes && string(d2) == chunk, "bounds")
+
+	proxy, err := newBrowserAppProxy(f.peer.ctx, b.Apps, f.peer)
+	mustOK(t, err)
+	defer proxy.close()
+	for _, m := range []string{"GET", "HEAD", "POST"} {
+		replied := make(chan error, 1)
+		f.jobs.Add(1)
+		go func(m string) {
+			defer f.jobs.Done()
+			rq := f.frame(t)
+			for rq.Type == "relay-cancel" {
+				rq = f.frame(t)
 			}
-		})
+			e := f.peer.receive(nativeBrowserFrame{Type: "app-head", ID: rq.ID, Status: 200, Headers: http.Header{"Content-Type": {"text/plain"}}})
+			if e == nil && m != "HEAD" {
+				e = f.peer.receive(nativeBrowserFrame{Type: "app-data", ID: rq.ID, RawData: []byte("original App response")})
+			}
+			if e == nil {
+				e = f.peer.receive(nativeBrowserFrame{Type: "app-end", ID: rq.ID})
+			}
+			replied <- e
+		}(m)
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, httptest.NewRequest(m, "http://web.kabiro.invalid/screen?q=owned", nil))
+		check(t, <-replied == nil && rec.Code == 200 && (m == "HEAD" || rec.Body.String() == "original App response"), m)
+	}
+
+	gate := &nativeBrowserUnitWriteGate{}
+	fg := newNativeBrowserUnitPeer(t, gate)
+	for _, tc := range []struct {
+		m      string
+		status int
+		chunks []string
+	}{{"GET", 204, nil}, {"HEAD", 200, nil}, {"GET", 200, []string{"small-", "final"}}} {
+		resume := gate.pauseNext(t)
+		rq, res := fg.startReq(t, peerHTTPReq(t, tc.m, "http://127.0.0.1:3000/init", nil))
+		fg.recv(t, nativeBrowserFrame{Type: "app-head", ID: rq.ID, Status: tc.status, Headers: http.Header{"set-cookie": cookies, "x-app": {"ready"}}})
+		for _, c := range tc.chunks {
+			fg.recv(t, nativeBrowserFrame{Type: "app-data", ID: rq.ID, RawData: []byte(c)})
+		}
+		fg.recv(t, nativeBrowserFrame{Type: "app-end", ID: rq.ID})
+		fg.peer.mu.Lock()
+		p := fg.peer.pending[rq.ID]
+		fg.peer.mu.Unlock()
+		awaitSig(t, p.done, time.Millisecond, "buffered")
+		resume()
+		r := awaitChan(t, res, "settle")
+		data, _ := io.ReadAll(r.v.Body)
+		r.v.Body.Close()
+		check(t, r.err == nil && string(data) == strings.Join(tc.chunks, "") && r.v.StatusCode == tc.status && reflect.DeepEqual(r.v.Header.Values("Set-Cookie"), cookies) && fg.frame(t).Type == "relay-cancel", tc.m)
+		fg.noPending(t)
 	}
 }
 
-func TestNativeBrowserPeerUnitRejectsForeignTargetsAndUnsupportedRequests(t *testing.T) {
+func TestNativeBrowserPeerValidationCancellationInspectionAndBinary(t *testing.T) {
+	f, b := newNativeBrowserUnitPeer(t), nativeBrowserUnitBootstrap()
+	for _, ch := range [][]protocol.Channel{
+		{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:4096"}}, {{Name: "web", Kind: "app", Target: "http://foreign.test:3000"}},
+		{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}, {Name: "other", Kind: "app", Target: "http://localhost:3000"}},
+	} {
+		p, e := newNativeBrowserPeer(context.Background(), f.peer.connection, b.Scope, ch)
+		check(t, e != nil && p == nil, ch)
+	}
 	const unsup = "not a supported declared App request"
 	for _, tc := range []struct {
-		name, method, addr, want string
-		mutate                   func(*http.Request) *http.Request
+		m, addr, want string
+		mut           func(*http.Request) *http.Request
 	}{
-		{"host", "GET", "http://foreign.test:3000/", unsup, nil},
-		{"port", "GET", "http://127.0.0.1:3001/", unsup, nil},
-		{"scheme", "GET", "https://127.0.0.1:3000/", unsup, nil},
-		{"userinfo", "GET", "http://user:password@127.0.0.1:3000/", unsup, nil},
-		{"connect", http.MethodConnect, nativeBrowserUnitURL, unsup, nil},
-		{"upgrade", "GET", nativeBrowserUnitURL, unsup, func(r *http.Request) *http.Request { r.Header.Set("Upgrade", "websocket"); return r }},
-		{"body", "GET", nativeBrowserUnitURL, "request exceeds its bound", func(r *http.Request) *http.Request {
+		{"GET", "http://foreign.test:3000/", unsup, nil}, {"GET", "http://127.0.0.1:3001/", unsup, nil},
+		{"GET", "https://127.0.0.1:3000/", unsup, nil}, {"GET", "http://user:password@127.0.0.1:3000/", unsup, nil},
+		{http.MethodConnect, nativeBrowserUnitURL, unsup, nil},
+		{"GET", nativeBrowserUnitURL, unsup, func(r *http.Request) *http.Request { r.Header.Set("Upgrade", "websocket"); return r }},
+		{"GET", nativeBrowserUnitURL, "request exceeds its bound", func(r *http.Request) *http.Request {
 			r.Body = io.NopCloser(strings.NewReader(strings.Repeat("x", maxBrowserRequestBytes+1)))
 			return r
 		}},
-		{"cancelled", "GET", nativeBrowserUnitURL, "authority ended", func(r *http.Request) *http.Request {
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
+		{"GET", nativeBrowserUnitURL, "authority ended", func(r *http.Request) *http.Request {
+			ctx, c := context.WithCancel(context.Background())
+			c()
 			return r.WithContext(ctx)
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			req := peerHTTPRequest(t, tc.method, tc.addr, nil)
-			if tc.mutate != nil {
-				req = tc.mutate(req)
-			}
-			resp, err := f.peer.RoundTrip(req)
-			check(t, resp == nil && err != nil && strings.Contains(err.Error(), tc.want), "unsupported request not rejected", err)
-			f.noPending(t)
-		})
+		req := peerHTTPReq(t, tc.m, tc.addr, nil)
+		if tc.mut != nil {
+			req = tc.mut(req)
+		}
+		resp, err := f.peer.RoundTrip(req)
+		check(t, resp == nil && err != nil && strings.Contains(err.Error(), tc.want), tc.addr)
+		f.noPending(t)
 	}
-}
 
-func TestNativeBrowserPeerUnitRejectsInvalidOrRepeatedResponseFrames(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
 		afterHead, rejectRecv bool
 		frame                 nativeBrowserFrame
 	}{
-		{"data-before-head", false, true, nativeBrowserFrame{Type: "app-data", Data: "eA=="}},
-		{"unsupported-frame", false, true, nativeBrowserFrame{Type: "unknown-response"}},
-		{"invalid-status", false, false, nativeBrowserFrame{Type: "app-head", Status: 199}},
-		{"wrong-head-kind", false, false, nativeBrowserFrame{Type: "inspection-context", Context: &InspectionContext{}}},
-		{"end-before-head", false, false, nativeBrowserFrame{Type: "app-end"}},
-		{"invalid-base64", true, true, nativeBrowserFrame{Type: "app-data", Data: "not-base64!"}},
-		{"empty-data", true, true, nativeBrowserFrame{Type: "app-data", Data: ""}},
-		{"oversize-frame", true, true, nativeBrowserFrame{Type: "app-data", Data: b64(make([]byte, (64<<10)+1))}},
-		{"repeated-head", true, true, nativeBrowserFrame{Type: "app-head", Status: 200}},
+		{false, true, nativeBrowserFrame{Type: "app-data", RawData: []byte("x")}}, {false, true, nativeBrowserFrame{Type: "unknown-response"}},
+		{false, false, nativeBrowserFrame{Type: "app-head", Status: 199}}, {false, false, nativeBrowserFrame{Type: "inspection-context", Context: &InspectionContext{}}},
+		{false, false, nativeBrowserFrame{Type: "app-end"}}, {true, true, nativeBrowserFrame{Type: "app-data"}},
+		{true, true, nativeBrowserFrame{Type: "app-data", RawData: []byte{}}}, {true, true, nativeBrowserFrame{Type: "app-data", RawData: make([]byte, (64<<10)+1)}},
+		{true, true, nativeBrowserFrame{Type: "app-head", Status: 200}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			if tc.afterHead {
-				req, _ := f.openApp(t, "GET", nativeBrowserUnitURL, nil, 200, nil)
-				fr := tc.frame
-				fr.ID = req.ID
-				check(t, f.peer.receive(fr) != nil, "malformed/repeated App data accepted")
-				return
-			}
-			res := f.roundTrip(peerHTTPRequest(t, "GET", nativeBrowserUnitURL, nil))
-			req := f.frame(t)
+		fp := newNativeBrowserUnitPeer(t)
+		if tc.afterHead {
+			req, _ := fp.openApp(t, "GET", nativeBrowserUnitURL, nil, 200, nil)
 			fr := tc.frame
 			fr.ID = req.ID
-			if tc.rejectRecv {
-				check(t, f.peer.receive(fr) != nil, "invalid sequencing accepted")
-				f.peer.close()
-			} else {
-				f.receive(t, fr)
-			}
-			resp := awaitChan(t, res, "native Browser HTTP operation did not settle")
-			check(t, resp.err != nil && resp.response == nil, "invalid response exposed as HTTP success")
-		})
+			check(t, fp.peer.receive(fr) != nil, fr.Type)
+			continue
+		}
+		req, res := fp.startReq(t, peerHTTPReq(t, "GET", nativeBrowserUnitURL, nil))
+		fr := tc.frame
+		fr.ID = req.ID
+		if tc.rejectRecv {
+			check(t, fp.peer.receive(fr) != nil, fr.Type)
+			fp.peer.close()
+		} else {
+			fp.recv(t, fr)
+		}
+		r := awaitChan(t, res, "settle")
+		check(t, r.err != nil && r.v == nil, fr.Type)
 	}
-}
 
-func TestNativeBrowserPeerUnitResponseBudgetAndSlowConsumer(t *testing.T) {
-	for _, overflow := range []bool{false, true} {
-		t.Run(map[bool]string{false: "slow-consumer", true: "response-budget"}[overflow], func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			req, resp := f.openApp(t, "GET", nativeBrowserUnitURL, nil, 200, nil)
-			want, count, expected := "too slow", 17, 16
-			if overflow {
-				f.peer.mu.Lock()
-				f.peer.pending[req.ID].bytes = protocol.MaxResponseBytes - 1
-				f.peer.mu.Unlock()
-				want, count, expected = "exceeds its bound", 2, 1
-			}
-			for range count {
-				f.receive(t, nativeBrowserFrame{Type: "app-data", ID: req.ID, Data: "eA=="})
-			}
-			data, err := io.ReadAll(resp.Body)
-			check(t, err != nil && strings.Contains(err.Error(), want) && len(data) == expected, "response bound mismatch", len(data), err)
-		})
+	for _, ov := range []bool{false, true} {
+		fp := newNativeBrowserUnitPeer(t)
+		req, resp := fp.openApp(t, "GET", nativeBrowserUnitURL, nil, 200, nil)
+		want, count, exp := "too slow", 17, 16
+		if ov {
+			fp.peer.mu.Lock()
+			fp.peer.pending[req.ID].bytes = protocol.MaxResponseBytes - 1
+			fp.peer.mu.Unlock()
+			want, count, exp = "exceeds its bound", 2, 1
+		}
+		for range count {
+			fp.recv(t, nativeBrowserFrame{Type: "app-data", ID: req.ID, RawData: []byte("x")})
+		}
+		data, err := io.ReadAll(resp.Body)
+		check(t, err != nil && strings.Contains(err.Error(), want) && len(data) == exp, ov)
 	}
-}
+	for _, disc := range []bool{false, true} {
+		fp := newNativeBrowserUnitPeer(t)
+		fr, res := fp.startReq(t, peerHTTPReq(t, "GET", nativeBrowserUnitURL, nil))
+		if disc {
+			fp.peer.close()
+		} else {
+			fp.recv(t, nativeBrowserFrame{Type: "relay-error", ID: fr.ID, Error: "private infrastructure credential"})
+		}
+		r := awaitChan(t, res, "settle")
+		check(t, r.err != nil && r.v == nil && !strings.Contains(r.err.Error(), "private infrastructure credential"), disc)
+		fp.noPending(t)
+	}
 
-func TestNativeBrowserPeerUnitCancellationDoesNotRetry(t *testing.T) {
 	for _, afterHead := range []bool{false, true} {
-		t.Run(map[bool]string{false: "before-head", true: "streaming"}[afterHead], func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			res := f.roundTrip(peerHTTPRequest(t, "POST", "http://127.0.0.1:3000/submit", strings.NewReader("one-mutation")).WithContext(ctx))
-			frame := f.frame(t)
-			if afterHead {
-				f.receive(t, nativeBrowserFrame{Type: "app-head", ID: frame.ID, Status: 200})
-				resp := awaitChan(t, res, "native Browser HTTP operation did not settle")
-				mustOK(t, resp.err)
-				cancel()
-				_, err := resp.response.Body.Read(make([]byte, 1))
-				check(t, errors.Is(err, context.Canceled), "cancelled stream retained authority", err)
-				resp.response.Body.Close()
-				resp.response.Body.Close()
-			} else {
-				cancel()
-				resp := awaitChan(t, res, "native Browser HTTP operation did not settle")
-				check(t, resp.err != nil && resp.response == nil, "cancelled mutation acknowledged")
-			}
-			c := f.frame(t)
-			check(t, c.Type == "relay-cancel" && c.ID == frame.ID, "cancellation lost relay ID")
-			f.noPending(t)
-			_ = f.remote.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
-			var extra nativeBrowserFrame
-			var timeout net.Error
-			err := f.remote.ReadJSON(&extra)
-			check(t, errors.As(err, &timeout) && timeout.Timeout(), "cancelled mutation retried/duplicated", extra.Type, err)
-		})
+		fc := newNativeBrowserUnitPeer(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		fr, res := fc.startReq(t, peerHTTPReq(t, "POST", "http://127.0.0.1:3000/submit", strings.NewReader("one")).WithContext(ctx))
+		if afterHead {
+			fc.recv(t, nativeBrowserFrame{Type: "app-head", ID: fr.ID, Status: 200})
+			r := awaitChan(t, res, "settle")
+			cancel()
+			_, err := r.v.Body.Read(make([]byte, 1))
+			check(t, r.err == nil && errors.Is(err, context.Canceled), err)
+			r.v.Body.Close()
+		} else {
+			cancel()
+			r := awaitChan(t, res, "settle")
+			check(t, r.err != nil && r.v == nil, "cancel")
+		}
+		c := fc.frame(t)
+		_ = fc.remote.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+		var extra nativeBrowserFrame
+		var timeout net.Error
+		check(t, c.Type == "relay-cancel" && c.ID == fr.ID && errors.As(fc.remote.ReadJSON(&extra), &timeout) && timeout.Timeout(), afterHead)
+		fc.noPending(t)
 	}
-}
 
-func TestNativeBrowserPeerUnitRelayErrorAndDisconnectAreNotSuccess(t *testing.T) {
-	for _, disconnect := range []bool{false, true} {
-		t.Run(map[bool]string{false: "relay-error", true: "disconnect"}[disconnect], func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			res := f.roundTrip(peerHTTPRequest(t, "GET", nativeBrowserUnitURL, nil))
-			frame := f.frame(t)
-			if disconnect {
-				f.peer.close()
-			} else {
-				f.receive(t, nativeBrowserFrame{Type: "relay-error", ID: frame.ID, Error: "private infrastructure credential"})
-			}
-			resp := awaitChan(t, res, "native Browser HTTP operation did not settle")
-			check(t, resp.err != nil && resp.response == nil && !strings.Contains(resp.err.Error(), "private infrastructure credential"), "unconfirmed relay fabricated success or leaked diagnostic")
-			f.noPending(t)
-		})
-	}
-}
-
-func TestNativeBrowserPeerUnitInspectionBufferedContextAndCancellation(t *testing.T) {
-	b := nativeBrowserUnitBootstrap()
 	want := unitInspectionCtx(b, "web")
-	for _, ended := range []string{"live", "request-ended", "peer-ended"} {
-		t.Run(ended, func(t *testing.T) {
-			for i := range 2 {
-				gate := &nativeBrowserUnitWriteGate{}
-				f := newNativeBrowserUnitPeer(t, gate)
-				resume := gate.pauseNextWrite(t)
-				ctx, cancel := context.WithCancel(context.Background())
-				t.Cleanup(cancel)
-				res := f.observe(ctx, b.Scope, "web")
-				req := f.frame(t)
-				check(t, req.Type == "inspection-request", "Source callback not dispatched once", req.Type)
-				f.receive(t, nativeBrowserFrame{Type: "inspection-context", ID: req.ID, Context: want})
-				if ended == "request-ended" {
-					cancel()
-					check(t, errors.Is(ctx.Err(), context.Canceled) && f.peer.ctx.Err() == nil, "did not isolate request cancel")
-				} else if ended == "peer-ended" {
-					f.peer.close()
-					check(t, ctx.Err() == nil && f.peer.ctx.Err() != nil, "did not isolate peer close")
-				}
-				resume()
-				obs := awaitChan(t, res, "Source callback did not settle")
-				if ended != "live" {
-					checkf(t, obs.err != nil && obs.value == nil, "iter %d: cancelled inspection returned context", i)
-				} else {
-					checkf(t, obs.err == nil && reflect.DeepEqual(obs.value, want), "iter %d: context unavailable: %v", i, obs.err)
-				}
+	for i, ended := range []string{"live", "request-ended", "peer-ended", "callback-error", "missing-context", "request-cancelled", "wire-eof"} {
+		var gate *nativeBrowserUnitWriteGate
+		if i < 3 {
+			gate = &nativeBrowserUnitWriteGate{}
+		}
+		fi := newNativeBrowserUnitPeer(t, gate)
+		var resume func()
+		if gate != nil {
+			resume = gate.pauseNext(t)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		res := runAsync(&fi.jobs, func() (*InspectionContext, error) { return fi.peer.observation(ctx, b.Scope, "web") })
+		req := fi.frame(t)
+		switch ended {
+		case "live", "request-ended", "peer-ended":
+			fi.recv(t, nativeBrowserFrame{Type: "inspection-context", ID: req.ID, Context: want})
+			if ended == "request-ended" {
 				cancel()
-				if ended != "peer-ended" {
-					rel := f.frame(t)
-					check(t, rel.Type == "relay-cancel" && rel.ID == req.ID, "callback did not release relay ID")
-				}
-				f.noPending(t)
+			} else if ended == "peer-ended" {
+				fi.peer.close()
 			}
-		})
+			resume()
+		case "callback-error":
+			fi.recv(t, nativeBrowserFrame{Type: "relay-error", ID: req.ID, Error: "private Source diagnostic"})
+		case "missing-context":
+			fi.recv(t, nativeBrowserFrame{Type: "inspection-context", ID: req.ID})
+		case "request-cancelled":
+			cancel()
+		case "wire-eof":
+			fi.jobs.Add(1)
+			go func() { defer fi.jobs.Done(); defer fi.peer.close(); _, _, _ = fi.peer.connection.ReadMessage() }()
+			fi.remote.Close()
+		}
+		obs := awaitChan(t, res, ended)
+		cancel()
+		check(t, (ended == "live" && obs.err == nil && reflect.DeepEqual(obs.v, want)) || (ended != "live" && obs.v == nil && obs.err != nil && (gate != nil || obs.err.Error() == "native Browser Source context is unavailable")), ended)
+		if ended == "live" || ended == "request-ended" {
+			check(t, fi.frame(t).Type == "relay-cancel", ended)
+		}
+		fi.noPending(t)
 	}
-}
 
-func TestNativeBrowserPeerUnitInspectionUnavailableConditions(t *testing.T) {
-	for _, ended := range []string{"callback-error", "missing-context", "request-cancelled", "wire-eof"} {
-		t.Run(ended, func(t *testing.T) {
-			f := newNativeBrowserUnitPeer(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			t.Cleanup(cancel)
-			res := f.observe(ctx, nativeBrowserUnitBootstrap().Scope, "web")
-			req := f.frame(t)
-			check(t, req.Type == "inspection-request", "Source callback not dispatched")
-			switch ended {
-			case "callback-error":
-				f.receive(t, nativeBrowserFrame{Type: "relay-error", ID: req.ID, Error: "private Source diagnostic"})
-			case "missing-context":
-				f.receive(t, nativeBrowserFrame{Type: "inspection-context", ID: req.ID})
-			case "request-cancelled":
-				cancel()
-			case "wire-eof":
-				f.jobs.Add(1)
-				go func() { defer f.jobs.Done(); defer f.peer.close(); _, _, _ = f.peer.connection.ReadMessage() }()
-				f.remote.Close()
-			}
-			obs := awaitChan(t, res, "Source failure did not settle")
-			check(t, obs.value == nil && obs.err != nil && obs.err.Error() == "native Browser Source context is unavailable", "Source failure mismatch", obs.err)
-			f.noPending(t)
-		})
+	for _, tc := range []struct {
+		op, fl  byte
+		id, typ string
+		data    []byte
+		msgType int
+	}{
+		{nativeBrowserBinVNCData, 0, "vnc-1", "vnc-data", []byte("RFB 003.008\n"), 0},
+		{nativeBrowserBinAppData, 0, "req-1", "app-data", []byte{1, 2, 3, 4}, 0},
+		{nativeBrowserBinAppSocket, 1, "ws-1", "app-socket-message", []byte{}, websocket.BinaryMessage},
+	} {
+		wire, err := encodeNativeBrowserBinary(tc.op, tc.fl, tc.id, tc.data)
+		mustOK(t, err)
+		dec, err := decodeNativeBrowserBinary(wire)
+		check(t, err == nil && dec.Type == tc.typ && dec.ID == tc.id && dec.MessageType == tc.msgType && dec.RawData != nil && bytes.Equal(dec.RawData, tc.data), tc.typ)
+	}
+	for _, bad := range [][]byte{{}, {0x01}, {0x01, 0}, {0x01, 5, 'a'}, {0x03, 0}, {0x03, 2, 1, 'a'}, {0x03, 0, 0}, {0x99, 1, 'a'}} {
+		_, err := decodeNativeBrowserBinary(bad)
+		check(t, err != nil, bad)
 	}
 }

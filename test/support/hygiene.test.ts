@@ -2,706 +2,588 @@ import { describe, expect, test } from "bun:test";
 import * as h from "../../scripts/testing/hygiene";
 
 type Rule = (file: string, source: string) => string[];
-type Expected = number | null | string | { single: string };
-type Row = readonly [name: string, source: string, expected: Expected, file?: string];
+type Bad = readonly [src: string, want: number | string, file?: string];
+type Good = string | readonly [src: string, file: string];
+type Spec = readonly [
+  name: string,
+  rule: Rule,
+  file: string,
+  bad: readonly Bad[],
+  good: readonly Good[],
+];
 
-const cases: Array<{ name: string; run: () => void }> = [];
-
-function check(rule: Rule, defaultFile: string, rows: readonly Row[]) {
-  for (const [name, source, expected, file = defaultFile] of rows) {
-    cases.push({
-      name,
-      run() {
-        const violations = rule(file, source);
-        if (typeof expected === "number") expect(violations).toHaveLength(expected);
-        else if (expected === null) expect(violations).toEqual([]);
-        else if (typeof expected === "string")
-          expect(violations.some((v) => v.includes(expected))).toBe(true);
-        else {
-          expect(violations).toHaveLength(1);
-          expect(violations[0]).toContain(expected.single);
-        }
-      },
-    });
-  }
-}
-
-function checkBool(
-  fn: (source: string) => boolean,
-  rows: readonly (readonly [string, string, boolean])[],
-) {
-  for (const [name, source, expected] of rows) {
-    cases.push({ name, run: () => expect(fn(source)).toBe(expected) });
-  }
-}
-
-check(h.findTestContractViolations, "apps/kabiro/src/demo/demo.test.ts", [
+const specs: readonly Spec[] = [
   [
-    "rejects raw-SQL-string mock DB",
-    `const db = (q: string) => q.${"includes"}('SELECT * FROM kabiro.tickets');`,
-    "raw-SQL-string mock DB",
-  ],
-  [
-    "rejects prompt-substring mock LLM",
-    `const llm = (prompt: string) => prompt.${"includes"}("summarize") ? "ok" : "no";`,
-    "prompt-substring mock LLM",
-  ],
-  [
-    "rejects static CSS source-file grep test",
-    `const css = ${"readFileSync"}("apps/kabiro/src/app/styles/style.${"css"}", "utf8");`,
-    "static CSS/TSX source-file grep",
-  ],
-  ["allows real behavior test", `expect(formatTitle("hello")).toBe("Hello");`, null],
-]);
-
-checkBool(h.hasRawTextInputElement, [
-  ["flags raw text/search <input> elements", `<input type="search" placeholder="Filter" />`, true],
-  [
-    "allows file/checkbox/hidden <input> elements",
-    `<input type="file" /><input type="checkbox" /><input type="hidden" />`,
-    false,
-  ],
-  ["allows Kabiro wrapped <Input>", `<Input type="search" placeholder="Filter" />`, false],
-]);
-
-for (const [name, source, select, textarea] of [
-  ["flags raw <select>", `<select value="a"></select>`, true, false],
-  ["flags raw <textarea>", `<textarea rows={3} />`, false, true],
-  ["allows wrapped ChoiceSelect and Textarea", `<ChoiceSelect /><Textarea />`, false, false],
-] as const) {
-  cases.push({
-    name,
-    run() {
-      expect(h.hasRawSelectElement(source)).toBe(select);
-      expect(h.hasRawTextareaElement(source)).toBe(textarea);
-    },
-  });
-}
-
-checkBool(h.hasControlledInputOnInput, [
-  [
-    "flags <Input> with onInput instead of onValueChange",
-    `<Input value={x()} onInput={(e) => setX(e.currentTarget.value)} />`,
-    true,
-  ],
-  [
-    "flags <Textarea> with onInput instead of onValueChange",
-    `<Textarea value={x()} onInput={(e) => setX(e.currentTarget.value)} />`,
-    true,
-  ],
-  ["allows <Input> with onValueChange", `<Input value={x()} onValueChange={setX} />`, false],
-]);
-
-check(h.findFreshWriteAuthViolations, "apps/kabiro/src/platform/server-functions/models.ts", [
-  [
-    "flags sensitive server function using writeMiddleware instead of freshWriteMiddleware",
-    `export const saveModelConnection = createServerFn({ method: "POST" }).middleware([writeMiddleware]).handler(async ({ data }) => data);`,
-    1,
-  ],
-  [
-    "allows sensitive server function using freshWriteMiddleware",
-    `export const saveModelConnection = createServerFn({ method: "POST" }).middleware([freshWriteMiddleware]).handler(async ({ data }) => data);`,
-    0,
-  ],
-]);
-
-check(
-  h.findBrowserGatewayRootExecViolations,
-  "services/runtime-connector/internal/browser/desktop_driver.go",
-  [
+    "test contracts",
+    h.findTestContractViolations,
+    "apps/kabiro/src/demo/demo.test.ts",
     [
-      "flags browser gateway exec.Command without privilege drop",
-      `package browser\nfunc runUnsafe() {\n\tcmd := exec.Command("/bin/sh", "-c", "id")\n\t_ = cmd.Run()\n}\n`,
-      1,
+      [
+        `const db = (q: string) => q.${"includes"}('SELECT * FROM kabiro.tickets');`,
+        "raw-SQL-string mock DB",
+      ],
+      [
+        `const llm = (prompt: string) => prompt.${"includes"}("summarize") ? "ok" : "no";`,
+        "prompt-substring mock LLM",
+      ],
+      [
+        `const css = ${"readFileSync"}("apps/kabiro/src/app/styles/style.${"css"}", "utf8");`,
+        "static CSS/TSX source-file grep",
+      ],
+    ],
+    [`expect(formatTitle("hello")).toBe("Hello");`],
+  ],
+  [
+    "freshWriteMiddleware",
+    h.findFreshWriteAuthViolations,
+    "apps/kabiro/src/platform/server-functions/models.ts",
+    [
+      [
+        `export const saveModelConnection = createServerFn({ method: "POST" }).middleware([writeMiddleware]).handler(async ({ data }) => data);`,
+        1,
+      ],
     ],
     [
-      "allows browser gateway exec.Command with prepareNativeBrowserProcess",
+      `export const saveModelConnection = createServerFn({ method: "POST" }).middleware([freshWriteMiddleware]).handler(async ({ data }) => data);`,
+    ],
+  ],
+  [
+    "browser gateway root exec privilege drop",
+    h.findBrowserGatewayRootExecViolations,
+    "services/runtime-connector/internal/browser/desktop_driver.go",
+    [
+      [
+        `package browser\nfunc runUnsafe() {\n\tcmd := exec.Command("/bin/sh", "-c", "id")\n\t_ = cmd.Run()\n}\n`,
+        1,
+      ],
+      [
+        `package browser\nfunc (r *desktopX11Recorder) Start(ctx context.Context) error {\n\tgrab := exec.CommandContext(ctx, "/usr/bin/ffmpeg")\n\tencode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder")\n\t_ = prepareNativeBrowserProcess(grab)\n\treturn encode.Start()\n}\n`,
+        1,
+        "services/runtime-connector/internal/browser/desktop_recording.go",
+      ],
+    ],
+    [
       `package browser\nfunc runSafe() {\n\tcmd := exec.Command("/bin/sh", "-c", "id")\n\tprepareNativeBrowserProcess(cmd)\n\t_ = cmd.Run()\n}\n`,
-      0,
-    ],
-    [
-      "allows browser gateway exec.Command with prepareDesktopProcess",
       `package browser\nfunc runSafeDesktop() {\n\tcmd := exec.CommandContext(ctx, bin, args...)\n\tprepareDesktopProcess(cmd)\n\t_ = cmd.Run()\n}\n`,
-      0,
-    ],
-    [
-      "flags desktopX11Recorder exec.Command without privilege drop",
-      `package browser\nfunc (r *desktopX11Recorder) Start(ctx context.Context) error {\n\tgrab := exec.CommandContext(ctx, "/usr/bin/ffmpeg")\n\tencode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder")\n\t_ = prepareNativeBrowserProcess(grab)\n\treturn encode.Start()\n}\n`,
-      1,
-      "services/runtime-connector/internal/browser/desktop_recording.go",
-    ],
-    [
-      "allows desktopX11Recorder when every exec.Command drops privileges",
-      `package browser\nfunc (r *desktopX11Recorder) Start(ctx context.Context) error {\n\tgrab := exec.CommandContext(ctx, "/usr/bin/ffmpeg")\n\t_ = prepareNativeBrowserProcess(grab)\n\tencode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder")\n\t_ = prepareNativeBrowserProcess(encode)\n\treturn encode.Start()\n}\n`,
-      0,
-      "services/runtime-connector/internal/browser/desktop_recording.go",
+      [
+        `package browser\nfunc (r *desktopX11Recorder) Start(ctx context.Context) error {\n\tgrab := exec.CommandContext(ctx, "/usr/bin/ffmpeg")\n\t_ = prepareNativeBrowserProcess(grab)\n\tencode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder")\n\t_ = prepareNativeBrowserProcess(encode)\n\treturn encode.Start()\n}\n`,
+        "services/runtime-connector/internal/browser/desktop_recording.go",
+      ],
     ],
   ],
-);
-
-check(h.findSuppressionViolations, "apps/kabiro/src/demo/a.ts", [
-  ["flags @ts-ignore comment", `// @ts-ignore\nconst x = 1;`, 1],
   [
-    "flags biome-ignore without reason",
-    `// biome-ignore lint/a11y/useKeyWithClickEvents\nconst x = 1;`,
-    1,
-  ],
-  [
-    "allows biome-ignore with explicit reason",
-    `// biome-ignore lint/a11y/useKeyWithClickEvents: delegated to button\nconst x = 1;`,
-    0,
-  ],
-]);
-
-check(h.findGoPrivilegeHardeningViolations, "services/runtime-connector/internal/gitops/x.go", [
-  [
-    "flags thread-local unix.Prctl(PR_SET_NO_NEW_PRIVS)",
-    `if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil { return err }`,
-    1,
-  ],
-  [
-    "allows AllThreadsSyscall6 PR_SET_NO_NEW_PRIVS",
-    `if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 { return errno }`,
-    0,
-  ],
-  [
-    "flags syscall.Credential omitting Groups",
-    `cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000}`,
-    1,
-  ],
-  [
-    "allows syscall.Credential with explicit empty Groups",
-    `cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}`,
-    0,
-  ],
-]);
-
-check(h.findSolidErroredAccessorViolations, "apps/kabiro/src/app/ui/feedback.tsx", [
-  [
-    "flags Solid 2 <Errored> fallback passing accessor directly to isChunkLoadError/plainErrorFor",
-    `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause) ? "a" : plainErrorFor(cause)}</p>}><div /></Errored>; }`,
-    2,
-  ],
-  [
-    "flags Solid 2 <Errored> fallback using err.message, String(err), JSX child, template, instanceof, or non-accessor prop",
+    "suppressions (@ts-ignore / biome-ignore)",
+    h.findSuppressionViolations,
+    "apps/kabiro/src/demo/a.ts",
     [
-      `export function B() {`,
-      `  return (`,
-      `    <Errored fallback={(err) => (`,
-      `      <div>`,
-      `        <p>{err.message}</p>`,
-      `        <p>{String(err)}</p>`,
-      `        <p>{err}</p>`,
-      `        <p>{\`boom: \${err}\`}</p>`,
-      `        <p>{err instanceof Error ? "e" : "u"}</p>`,
-      `        <ErrorView error={err} />`,
-      `      </div>`,
-      `    )}><div /></Errored>`,
-      `  );`,
-      `}`,
-    ].join("\n"),
-    6,
+      [`// @ts-ignore\nconst x = 1;`, 1],
+      [`// biome-ignore lint/a11y/useKeyWithClickEvents\nconst x = 1;`, 1],
+    ],
+    [`// biome-ignore lint/a11y/useKeyWithClickEvents: delegated to button\nconst x = 1;`],
   ],
   [
-    "allows Solid 2 <Errored> fallback unwrapping cause()",
-    `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause()) ? "a" : plainErrorFor(cause())}</p>}><div /></Errored>; }`,
-    0,
-  ],
-  [
-    "allows Solid 2 <Errored> fallback forwarding accessor to same-file accessor-typed prop, reactive consumer, or shadowed param",
+    "Go privilege hardening",
+    h.findGoPrivilegeHardeningViolations,
+    "services/runtime-connector/internal/gitops/x.go",
     [
-      `export function Helper(props: { cause?: () => unknown }) { return <p>{String(props.cause?.())}</p>; }`,
-      `export function B() {`,
-      `  return (`,
-      `    <Errored fallback={(error) => {`,
-      `      createChangeEffect(error, (e) => console.error(e));`,
-      `      const fmt = (error: Error) => error.message;`,
-      `      return <><Helper cause={error} /><span>{fmt(new Error(String(error())))}</span></>;`,
-      `    }}><div /></Errored>`,
-      `  );`,
-      `}`,
-    ].join("\n"),
-    0,
-  ],
-]);
-
-check(h.findUnboundedFormDataViolations, "apps/kabiro/src/integrations/voice/routes.ts", [
-  ["flags direct request.formData()", `const form = await request.formData();`, 1],
-  ["flags direct request.json()", `const body = await request.json();`, 1],
-  [
-    "allows boundedRequest.formData() and readBoundedJSON()",
-    `const form = await boundedRequest.formData();\nconst body = await readBoundedJSON(request, { maxBytes: 16384 });`,
-    0,
-  ],
-]);
-
-check(h.findUnsafeTokenCompareViolations, "apps/kabiro/src/agents/models/relay.ts", [
-  [
-    "flags non-constant-time runtimeModelToken comparison",
-    `const token = runtimeModelToken(secret, id, gen);\nconst ok = request.headers.get("authorization") === \`Bearer \${token}\`;`,
-    1,
+      [`if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil { return err }`, 1],
+      [`cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000}`, 1],
+    ],
+    [
+      `if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 { return errno }`,
+      `cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}`,
+    ],
   ],
   [
-    "allows timingSafeEqual runtimeModelToken comparison",
-    `const token = runtimeModelToken(secret, id, gen);\nconst ok = timingSafeEqual(Buffer.from(auth), Buffer.from(token));`,
-    0,
-  ],
-]);
-
-check(h.findAdvisoryLock32BitViolations, "apps/kabiro/src/demo/controller.ts", [
-  [
-    "flags 32-bit hashtext() advisory lock",
-    `await sql\`SELECT pg_advisory_xact_lock(hashtext(\${key}))\`;`,
-    1,
-  ],
-  [
-    "allows 64-bit hashtextextended(key, 0) advisory lock",
-    `await sql\`SELECT pg_advisory_xact_lock(hashtextextended(\${key}, 0))\`;`,
-    0,
-  ],
-]);
-
-check(h.findLifecycleTimerSprawlViolations, "apps/kabiro/src/platform/server/lifecycle.ts", [
-  [
-    "flags lifecycle timer sprawl (>6 timers)",
-    Array.from({ length: 7 }, (_, i) => `jobs.every("f${i}", fn, 5000);`).join("\n"),
-    1,
+    "Go runtime.NumCPU ban",
+    h.findGoNumCPUViolations,
+    "services/runtime-connector/internal/browser/browser_recording.go",
+    [
+      [
+        `package browser\nimport "runtime"\nfunc n() int { return runtime.NumCPU() }`,
+        "runtime.NumCPU() is forbidden under services/runtime-connector/",
+      ],
+    ],
+    [
+      `package browser\n// Never call runtime.NumCPU()\nfunc n() int { return parseCgroupCPUThreads("/sys/fs/cgroup/cpu.max") }`,
+      `package browser\nfunc n() int { return recordingEncoderThreads() }`,
+      [
+        `package main\nimport "runtime"\nfunc n() int { return runtime.NumCPU() }`,
+        "services/other/main.go",
+      ],
+    ],
   ],
   [
-    "allows consolidated lifecycle lanes (<=6 timers)",
-    Array.from({ length: 4 }, () => `jobs.lane(5000, [], true);`).join("\n"),
-    0,
-  ],
-]);
-
-check(h.findBlobStoreInTransactionViolations, "apps/kabiro/src/demo/store.ts", [
-  [
-    "flags storeTextBlob inside sql.begin transaction callback",
-    `await sql.begin(async (tx) => { const ref = await storeTextBlob("notes", body); return ref; });`,
-    1,
-  ],
-  [
-    "flags storeJsonBlob inside database.client.begin",
-    `await database.client.begin(async (tx) => { await storeJsonBlob("a", x); });`,
-    1,
-  ],
-  [
-    "allows blob upload before opening database.client.begin",
-    `const ref = await storeTextBlob("notes", body);\nawait database.client.begin(async (tx) => { return ref; });`,
-    0,
-  ],
-]);
-
-check(h.findDuplicateBoundedCommandViolations, "apps/kabiro/src/demo/service.ts", [
-  [
-    "flags duplicate JSON byte-size guard regardless of variable name",
-    `const payload = JSON.stringify(raw);\nif (new TextEncoder().encode(payload).byteLength > 16_000) throw new Error("too large");`,
-    1,
+    "Solid 2 <Errored> accessor",
+    h.findSolidErroredAccessorViolations,
+    "apps/kabiro/src/app/ui/feedback.tsx",
+    [
+      [
+        `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause) ? "a" : plainErrorFor(cause)}</p>}><div /></Errored>; }`,
+        2,
+      ],
+      [
+        `export function B() { return <Errored fallback={(err) => (<div><p>{err.message}</p><p>{String(err)}</p><p>{err}</p><p>{\`boom: \${err}\`}</p><p>{err instanceof Error ? "e" : "u"}</p><ErrorView error={err} /></div>)}><div /></Errored>; }`,
+        6,
+      ],
+    ],
+    [
+      `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause()) ? "a" : plainErrorFor(cause())}</p>}><div /></Errored>; }`,
+      `export function Helper(props: { cause?: () => unknown }) { return <p>{String(props.cause?.())}</p>; }\nexport function B() { return <Errored fallback={(error) => { createChangeEffect(error, (e) => console.error(e)); const fmt = (error: Error) => error.message; return <><Helper cause={error} /><span>{fmt(new Error(String(error())))}</span></>; }}><div /></Errored>; }`,
+    ],
   ],
   [
-    "flags duplicate JSON byte-size guard across try/catch lines",
-    `let body: string;\ntry {\n  body = JSON.stringify(input);\n} catch {\n  throw new Error("bad");\n}\nif (new TextEncoder().encode(body).byteLength > 32_768) throw new Error("big");`,
-    1,
+    "unbounded request.formData/json",
+    h.findUnboundedFormDataViolations,
+    "apps/kabiro/src/integrations/voice/routes.ts",
+    [
+      [`const form = await request.formData();`, 1],
+      [`const body = await request.json();`, 1],
+    ],
+    [
+      `const form = await boundedRequest.formData();\nconst body = await readBoundedJSON(request, { maxBytes: 16384 });`,
+    ],
+  ],
+  [
+    "constant-time runtimeModelToken compare",
+    h.findUnsafeTokenCompareViolations,
+    "apps/kabiro/src/agents/models/relay.ts",
+    [
+      [
+        `const token = runtimeModelToken(secret, id, gen);\nconst ok = request.headers.get("authorization") === \`Bearer \${token}\`;`,
+        1,
+      ],
+    ],
+    [
+      `const token = runtimeModelToken(secret, id, gen);\nconst ok = timingSafeEqual(Buffer.from(auth), Buffer.from(token));`,
+    ],
+  ],
+  [
+    "64-bit advisory lock",
+    h.findAdvisoryLock32BitViolations,
     "apps/kabiro/src/demo/controller.ts",
+    [[`await sql\`SELECT pg_advisory_xact_lock(hashtext(\${key}))\`;`, 1]],
+    [`await sql\`SELECT pg_advisory_xact_lock(hashtextextended(\${key}, 0))\`;`],
   ],
   [
-    "allows canonical parseBoundedCommand in shared/command-error.ts",
-    `const serialized = JSON.stringify(raw);\nif (new TextEncoder().encode(serialized).byteLength > maxBytes) throw err;`,
-    0,
-    "apps/kabiro/src/shared/command-error.ts",
+    "lifecycle timer sprawl",
+    h.findLifecycleTimerSprawlViolations,
+    "apps/kabiro/src/platform/server/lifecycle.ts",
+    [[Array.from({ length: 7 }, (_, i) => `jobs.every("f${i}", fn, 5000);`).join("\n"), 1]],
+    [Array.from({ length: 4 }, () => `jobs.lane(5000, [], true);`).join("\n")],
   ],
   [
-    "allows plain text byte-length measurement without JSON.stringify",
-    `const bytes = new TextEncoder().encode(document.body).byteLength;`,
-    0,
-    "apps/kabiro/src/planning/knowledge/page-operations.ts",
-  ],
-]);
-
-check(h.findUnpinnedDockerfileFromViolations, "deploy/runtime-host/Dockerfile", [
-  [
-    "flags unpinned external FROM in Dockerfile",
-    `FROM docker.io/library/alpine:3.23 AS base\nFROM base AS final\n`,
-    1,
-  ],
-  [
-    "allows digest-pinned FROM, stage aliases, ARG images, and scratch",
+    "blob store inside DB transaction",
+    h.findBlobStoreInTransactionViolations,
+    "apps/kabiro/src/demo/store.ts",
     [
-      `FROM docker.io/library/alpine:3.23@sha256:${"a".repeat(64)} AS base`,
-      "FROM --platform=$BUILDPLATFORM base AS build",
-      "FROM $BASE_IMAGE AS dynamic",
-      "FROM scratch AS minimal",
-    ].join("\n"),
-    0,
-  ],
-]);
-
-check(h.findUnmemoizedSolidEffectViolations, "apps/kabiro/src/demo/panel.tsx", [
-  [
-    "flags inline array literal tuple in createEffect",
-    `createEffect(() => [a(), b()], ([x, y]) => { run(x, y); });`,
-    { single: "createChangeEffect" },
-  ],
-  [
-    "flags inline array literal with as const in createEffect",
-    `createEffect(() => [props.projectID, props.active] as const, ([id]) => { run(id); });`,
-    { single: "createChangeEffect" },
-  ],
-  [
-    "flags inline object literal in createEffect",
-    `createEffect(() => ({ id: id(), open: open() }), ({ id }) => { run(id); });`,
-    { single: "createChangeEffect" },
-  ],
-  [
-    "flags block body returning inline array literal in createEffect",
-    `createEffect(() => { if (!ready()) return null; return [a(), b()]; }, (v) => { run(v); });`,
-    { single: "createChangeEffect" },
-  ],
-  [
-    "flags unmemoized props.* property chain without previous value param",
-    `createEffect(() => props.projectID, (id) => { reset(id); });`,
-    { single: "createChangeEffect(() => props.projectID" },
-  ],
-  [
-    "flags unmemoized nested props.* optional chain without previous value param",
-    `createEffect(() => props.selected?.id, () => { reset(); });`,
-    { single: "createChangeEffect(() => props.selected?.id" },
-  ],
-  [
-    "allows props.* chain when effect callback reads previous value",
-    `createEffect(() => props.current.ticket.id, (id, prev) => { if (id !== prev) reset(id); });`,
-    null,
-  ],
-  [
-    "allows mount-only createEffect(() => undefined, ...)",
-    `createEffect(() => undefined, () => { mount(); });`,
-    null,
-  ],
-  [
-    "allows mount-only createEffect(() => true, ...)",
-    `createEffect(() => true, () => { attach(); });`,
-    null,
-  ],
-  [
-    "allows createEffect with memo/signal identifier",
-    `createEffect(selectedKey, (key) => { load(key); });`,
-    null,
-  ],
-  [
-    "allows createEffect with scalar signal call or boolean expression",
-    `createEffect(() => count(), (n) => { log(n); });\ncreateEffect(() => props.active && !props.locked, (ready) => { if (ready) focus(); });`,
-    null,
-  ],
-  [
-    "allows createChangeEffect with inline tuple or props.*",
-    `createChangeEffect(() => [a(), b()] as const, ([x]) => { run(x); });\ncreateChangeEffect(() => props.projectID, (id) => { reset(id); });`,
-    null,
-  ],
-]);
-
-check(h.findMissingStaleCacheKeyViolations, "apps/kabiro/src/demo/settings.tsx", [
-  [
-    "flags createLiveQuery missing staleCacheKey",
-    `const q = createLiveQuery({ scope: () => props.id, readSource: (id) => ({ projectId: id, scope: "ticket", resourceId: id }), fetch: load, fallbackError: "err" });`,
-    1,
-  ],
-  [
-    "flags generic createLiveQuery<View> missing staleCacheKey",
-    `const q = createLiveQuery<SystemData>({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err" });`,
-    1,
-  ],
-  [
-    "allows createLiveQuery with staleCacheKey function",
-    `const q = createLiveQuery<SystemData>({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err", staleCacheKey: (id) => \`sys:\${id}\` });`,
-    0,
-  ],
-  [
-    "allows createLiveQuery with explicit staleCacheKey opt-out",
-    `const q = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err", staleCacheKey: () => undefined });`,
-    0,
-  ],
-  [
-    "allows createLiveQuery with shorthand or method staleCacheKey",
-    `const q1 = createLiveQuery({ scope, readSource, fetch, fallbackError: "e", staleCacheKey });\nconst q2 = createLiveQuery({ scope, readSource, fetch, fallbackError: "e", staleCacheKey(s) { return s; } });`,
-    0,
-  ],
-]);
-
-check(h.findObjectKeyedShowViolations, "apps/kabiro/src/demo/view.tsx", [
-  [
-    "flags indexed lookup inside <Show when={...} keyed>",
-    `export function V() { return <Show when={model.epicProposals()[id()]} keyed>{(p) => <div>{p.title}</div>}</Show>; }`,
-    1,
-  ],
-  [
-    "flags object accessor calls draft()/proposal()/entry()/snapshot() inside <Show keyed>",
-    `export function V() { return <><Show keyed when={draft()}>{() => <div />}</Show><Show when={activeProposal()} keyed>{() => <div />}</Show><Show when={props.snapshot()} keyed>{() => <div />}</Show></>; }`,
-    3,
-  ],
-  [
-    "flags detail()/item()/view()/selected() inside <Show keyed>",
-    `export function V() { return <><Show when={detail()} keyed>{() => <div />}</Show><Show when={item()} keyed>{() => <div />}</Show><Show when={view()} keyed>{() => <div />}</Show><Show when={selected()} keyed>{() => <div />}</Show></>; }`,
-    4,
-  ],
-  [
-    "allows scalar ID/key/slug/template/typeof expressions in <Show keyed>",
-    `export function V() { return <><Show when={selectedProjectID()} keyed>{() => <div />}</Show><Show when={draftId()} keyed>{() => <div />}</Show><Show when={mountedKey()} keyed>{() => <div />}</Show><Show when={proposalSlug()} keyed>{() => <div />}</Show><Show when={state().selectedID} keyed>{() => <div />}</Show><Show when={workspaceView()} keyed>{() => <div />}</Show><Show when={\`\${a()}:\${b()}\`} keyed>{() => <div />}</Show><Show when={typeof x() === "string" ? x() : undefined} keyed>{() => <div />}</Show></>; }`,
-    0,
-  ],
-  [
-    "allows unkeyed <Show> and keyed={false} on data objects",
-    `export function V() { return <><Show when={draft()}>{() => <div />}</Show><Show when={draft()} keyed={false}>{() => <div />}</Show></>; }`,
-    0,
-  ],
-]);
-
-check(h.findRawServerCallReadInEffectViolations, "apps/kabiro/src/demo/panel.tsx", [
-  [
-    "flags serverCall(get*(...)) inside createEffect in .tsx",
-    `createEffect(() => props.id, (id) => { void serverCall(getTicketDetail({ data: [id] })); });`,
-    1,
-  ],
-  [
-    "flags serverCall(list*(...)) inside createEffect in .tsx",
-    `createEffect(() => props.id, (id) => { void serverCall(listProjectDeployTargets({ data: [id] })); });`,
-    1,
-  ],
-  [
-    "allows serverCall(get*(...)) inside createLiveQuery fetch",
-    `const q = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: (id) => serverCall(getTicketDetail({ data: [id] })), fallbackError: "e", staleCacheKey: (id) => id });`,
-    0,
-  ],
-  [
-    "allows serverCall(get*(...)) inside event handler outside createEffect",
-    `async function onRefresh() { return serverCall(getTicketDetail({ data: [id()] })); }`,
-    0,
-  ],
-  [
-    "allows mutation serverCall(save*(...)) inside createEffect",
-    `createEffect(draft, (value) => { void serverCall(saveDesktopState({ data: [value] })); });`,
-    0,
-  ],
-  [
-    "ignores non-.tsx files",
-    `createEffect(id, (v) => { void serverCall(getTicketDetail({ data: [v] })); });`,
-    0,
-    "apps/kabiro/src/demo/reads.ts",
-  ],
-  [
-    "flags direct imported platform/server-functions get*/list* read inside createEffect in .tsx",
-    [
-      `import { getTicketDetail, listProjects } from "../../platform/server-functions/planning";`,
-      `createEffect(() => props.id, (id) => { void getTicketDetail({ data: [id] }); void listProjects({ data: [] }); });`,
-    ].join("\n"),
-    2,
-  ],
-  [
-    "flags Starter server-functions read and useServerFn alias inside createEffect/createChangeEffect",
-    [
-      `import { useServerFn } from "@tanstack/solid-start";`,
-      `import { getSession } from "./server-functions/session.ts";`,
-      `const readSession = useServerFn(getSession);`,
-      `createChangeEffect(() => props.id, () => { void readSession(); });`,
-    ].join("\n"),
-    { single: "direct server-function read readSession(...)" },
-    "templates/starter-app/src/web.tsx",
-  ],
-  [
-    "allows direct imported server-function read inside createLiveQuery fetch, createMemo, or event handler",
-    [
-      `import { getTicketDetail, saveDesktopState } from "../../platform/server-functions/planning";`,
-      `const q = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: (id) => getTicketDetail({ data: [id] }), fallbackError: "e", staleCacheKey: (id) => id });`,
-      `const data = createMemo(() => getTicketDetail({ data: [props.id] }));`,
-      `async function onRefresh() { return getTicketDetail({ data: [props.id] }); }`,
-      `createEffect(draft, (value) => { void saveDesktopState({ data: [value] }); });`,
-    ].join("\n"),
-    0,
-  ],
-]);
-
-check(h.findOneShotSolidEffectViolations, "apps/kabiro/src/demo/panel.tsx", [
-  [
-    "flags one-shot createEffect(() => undefined, ...)",
-    `createEffect(() => undefined, () => { mount(); });`,
-    { single: "onSettled" },
-  ],
-  [
-    "flags one-shot createEffect(() => null|true|0|{}, ...)",
-    [
-      `createEffect(() => null, () => { a(); });`,
-      `createEffect(() => true, () => { b(); });`,
-      `createEffect(() => 0, () => { c(); });`,
-      `createEffect(() => {}, () => { d(); });`,
-      `createEffect(() => { return undefined; }, () => { e(); });`,
-    ].join("\n"),
-    5,
-  ],
-  [
-    "allows reactive createEffect and onSettled",
-    [
-      `createEffect(() => count(), (n) => { log(n); });`,
-      `createEffect(selectedKey, (key) => { load(key); });`,
-      `onSettled(() => { mount(); return () => unmount(); });`,
-    ].join("\n"),
-    0,
-  ],
-]);
-
-check(h.findSolidLegacyApiViolations, "apps/kabiro/src/demo/view.tsx", [
-  [
-    "flags Solid 1.x classList= and use:/on:/attr:/bool: JSX directives on native elements",
-    `export function V() { return <div classList={{ active: true }} use:tip={1} on:click={fn} attr:title="t" bool:hidden={true} />; }`,
-    5,
-  ],
-  [
-    "allows Solid 2.0 native JSX attributes and custom component props",
-    [
-      `import { createEffect, createSignal, Errored, For, Loading, onSettled, Show } from "solid-js";`,
-      `export function V() { return <button type="button" class="btn" data-state="open" onClick={() => {}}><Custom classList={{ a: true }} /></button>; }`,
-    ].join("\n"),
-    0,
-  ],
-]);
-
-check(h.findSolidPropsDestructuringViolations, "apps/kabiro/src/demo/view.tsx", [
-  [
-    "flags props destructuring in uppercase FunctionDeclaration returning JSX",
-    `export function Panel({ title, count }: { title: string; count: number }) { return <div>{title}: {count}</div>; }`,
-    { single: "props destructuring in Solid JSX component Panel" },
-  ],
-  [
-    "flags props destructuring in uppercase arrow/default component and route component callbacks",
-    [
-      `const Badge = ({ label }: { label: string }) => <span>{label}</span>;`,
-      `export default function ({ open }: { open: boolean }) { return <Show when={open}><div /></Show>; }`,
-      `export const Route = createFileRoute("/")({ errorComponent: ({ error }) => <p>{String(error)}</p> });`,
-    ].join("\n"),
-    3,
-  ],
-  [
-    "allows props parameter, non-JSX helpers, router data callbacks, and anonymous render props",
-    [
-      `export function Panel(props: { title: string }) { return <div>{props.title}</div>; }`,
-      `function formatUser({ first, last }: { first: string; last: string }) { return \`\${first} \${last}\`; }`,
-      `function BuildConfig({ id }: { id: string }) { return { id }; }`,
-      `export const Route = createFileRoute("/")({ loader: ({ params }) => load(params.id), beforeLoad: ({ context }) => context });`,
-      `export function Host() { return <Toolbar render={({ selectedText, dismiss }) => <button onClick={dismiss}>{selectedText}</button>} />; }`,
-    ].join("\n"),
-    0,
-  ],
-]);
-
-check(
-  h.findServerFunctionValidatorViolations,
-  "apps/kabiro/src/platform/server-functions/demo.ts",
-  [
-    [
-      "flags exported createServerFn missing .validator(...)",
-      `import { createServerFn } from "@tanstack/solid-start";\nexport const run = createServerFn({ method: "POST" }).middleware([writeMiddleware]).handler(async () => 1);`,
-      { single: "must declare .validator(...)" },
-    ],
-    [
-      "flags pass-through identity arrow .validator((args) => args) and cast/block variants",
       [
-        `import { createServerFn } from "@tanstack/solid-start";`,
-        `export const a = createServerFn({ method: "POST" }).validator((args) => args).handler(async () => 1);`,
-        `export const b = createServerFn({ method: "POST" }).validator((args: unknown) => args as string).handler(async () => 1);`,
-        `export const c = createServerFn({ method: "POST" }).validator((input) => { return input; }).handler(async () => 1);`,
-      ].join("\n"),
-      3,
+        `await sql.begin(async (tx) => { const ref = await storeTextBlob("notes", body); return ref; });`,
+        1,
+      ],
+      [`await database.client.begin(async (tx) => { await storeJsonBlob("a", x); });`, 1],
     ],
     [
-      "allows exported createServerFn with Zod validator and ignores non-serverFn exports",
+      `const ref = await storeTextBlob("notes", body);\nawait database.client.begin(async (tx) => { return ref; });`,
+    ],
+  ],
+  [
+    "duplicate bounded command guard",
+    h.findDuplicateBoundedCommandViolations,
+    "apps/kabiro/src/demo/service.ts",
+    [
       [
-        `import { createMiddleware, createServerFn } from "@tanstack/solid-start";`,
-        `export const sessionMiddleware = createMiddleware({ type: "function" }).server(({ next }) => next());`,
-        `export const getSession = createServerFn({ method: "POST" }).validator(emptyInputSchema).handler(async () => null);`,
-        `export const saveItem = createServerFn({ method: "POST" }).validator((args) => schema.parse(args)).handler(async ({ data }) => data);`,
-      ].join("\n"),
-      0,
-      "templates/starter-app/src/server-functions/session.ts",
+        `const payload = JSON.stringify(raw);\nif (new TextEncoder().encode(payload).byteLength > 16_000) throw new Error("too large");`,
+        1,
+      ],
+      [
+        `let body: string;\ntry {\n  body = JSON.stringify(input);\n} catch {\n  throw new Error("bad");\n}\nif (new TextEncoder().encode(body).byteLength > 32_768) throw new Error("big");`,
+        1,
+        "apps/kabiro/src/demo/controller.ts",
+      ],
+    ],
+    [
+      [
+        `const serialized = JSON.stringify(raw);\nif (new TextEncoder().encode(serialized).byteLength > maxBytes) throw err;`,
+        "apps/kabiro/src/shared/command-error.ts",
+      ],
+      [
+        `const bytes = new TextEncoder().encode(document.body).byteLength;`,
+        "apps/kabiro/src/planning/knowledge/page-operations.ts",
+      ],
     ],
   ],
-);
-
-check(h.findRawServerEndpointFetchViolations, "apps/kabiro/src/app/ui/view.tsx", [
   [
-    "flags raw fetch('/_server/...') and window/globalThis/URL/template variants",
+    "Dockerfile @sha256 pinning",
+    h.findUnpinnedDockerfileFromViolations,
+    "deploy/runtime-host/Dockerfile",
+    [[`FROM docker.io/library/alpine:3.23 AS base\nFROM base AS final\n`, 1]],
     [
-      `await fetch("/_server/data/getBootstrap", { method: "POST" });`,
-      `await window.fetch(\`/_server/\${id}\`);`,
-      `await globalThis.fetch(\`\${origin}/_server/data/\${id}\`);`,
-      `await fetch(new URL("/_server/fn", location.origin));`,
-    ].join("\n"),
-    4,
+      `FROM docker.io/library/alpine:3.23@sha256:${"a".repeat(64)} AS base\nFROM --platform=$BUILDPLATFORM base AS build\nFROM $BASE_IMAGE AS dynamic\nFROM scratch AS minimal`,
+    ],
   ],
   [
-    "allows normal API fetches and server-side pathname checks",
+    "unmemoized Solid createEffect",
+    h.findUnmemoizedSolidEffectViolations,
+    "apps/kabiro/src/demo/panel.tsx",
     [
-      `await fetch("/api/auth/sign-out", { method: "POST" });`,
-      `if (url.pathname.startsWith("/_server/")) return handle(request);`,
-    ].join("\n"),
-    0,
-    "templates/starter-app/src/server.ts",
-  ],
-]);
-
-check(h.findClientPollingLoopViolations, "apps/kabiro/src/demo/panel.tsx", [
-  [
-    "flags while loop awaiting serverCall in browser code",
-    `async function poll(id: string) { while (running()) { const v = await serverCall(getStatus({ data: [id] })); setV(v); } }`,
-    { single: "serverCall()" },
-  ],
-  [
-    "flags while loop awaiting fetch in browser code",
-    `async function poll() { while (Date.now() < deadline) { const r = await fetch("/api/health"); if (r.ok) break; } }`,
-    { single: "fetch()" },
-  ],
-  [
-    "flags do-while loop awaiting serverCall in browser code",
-    `async function poll() { do { await serverCall(getTicket({ data: ["1"] })); } while (dirty); }`,
-    { single: "serverCall()" },
-  ],
-  [
-    "allows SSE/chunk reader loop when fetch is outside the while loop",
-    `async function stream(url: string) {\n  const res = await fetch(url);\n  const reader = res.body!.getReader();\n  while (true) { const { done, value } = await reader.read(); if (done) break; handle(value); }\n}`,
-    0,
+      [`createEffect(() => [a(), b()], ([x, y]) => { run(x, y); });`, "createChangeEffect"],
+      [
+        `createEffect(() => [props.projectID, props.active] as const, ([id]) => { run(id); });`,
+        "createChangeEffect",
+      ],
+      [
+        `createEffect(() => ({ id: id(), open: open() }), ({ id }) => { run(id); });`,
+        "createChangeEffect",
+      ],
+      [
+        `createEffect(() => { if (!ready()) return null; return [a(), b()]; }, (v) => { run(v); });`,
+        "createChangeEffect",
+      ],
+      [
+        `createEffect(() => props.projectID, (id) => { reset(id); });`,
+        "createChangeEffect(() => props.projectID",
+      ],
+      [
+        `createEffect(() => props.selected?.id, () => { reset(); });`,
+        "createChangeEffect(() => props.selected?.id",
+      ],
+    ],
+    [
+      `createEffect(() => props.current.ticket.id, (id, prev) => { if (id !== prev) reset(id); });\ncreateEffect(() => undefined, () => { mount(); });\ncreateEffect(() => true, () => { attach(); });\ncreateEffect(selectedKey, (k) => { load(k); });\ncreateEffect(() => count(), (n) => { log(n); });\ncreateEffect(() => props.active && !props.locked, (r) => { if (r) focus(); });\ncreateChangeEffect(() => [a(), b()] as const, ([x]) => { run(x); });\ncreateChangeEffect(() => props.projectID, (id) => { reset(id); });`,
+    ],
   ],
   [
-    "allows while loop without serverCall or fetch",
-    `async function drain() { while (queue.length > 0) { await processNext(queue.shift()); } }`,
-    0,
-  ],
-]);
-
-check(h.findUnusedProcStartViolations, "test/integration/demo.test.ts", [
-  [
-    "flags kabiroProcess .start() when .base is never read",
-    `const proc = await kabiroProcess();\nawait proc.start();\nconst db = proc.connect();\nexpect(db).toBeDefined();`,
-    { single: "unused kabiroProcess proc.start()" },
-  ],
-  [
-    "flags withOwnedResource(kabiroProcess) .start() when .base is never read",
-    `await withOwnedResource(kabiroProcess, async (owned) => { await owned.start(); const db = owned.connect(); expect(db).toBeDefined(); });`,
-    { single: "unused kabiroProcess owned.start()" },
+    "createLiveQuery staleCacheKey",
+    h.findMissingStaleCacheKeyViolations,
+    "apps/kabiro/src/demo/settings.tsx",
+    [
+      [
+        `const q1 = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err" });\nconst q2 = createLiveQuery<SystemData>({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err" });`,
+        2,
+      ],
+    ],
+    [
+      `const q1 = createLiveQuery<SystemData>({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err", staleCacheKey: (id) => \`sys:\${id}\` });\nconst q2 = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err", staleCacheKey: () => undefined });\nconst q3 = createLiveQuery({ scope, readSource, fetch, fallbackError: "e", staleCacheKey });\nconst q4 = createLiveQuery({ scope, readSource, fetch, fallbackError: "e", staleCacheKey(s) { return s; } });`,
+    ],
   ],
   [
-    "allows kabiroProcess .start() when .base is read",
-    `const proc = await kabiroProcess();\nawait proc.start();\nconst res = await fetch(\`\${proc.base}/health\`);\nexpect(res.ok).toBe(true);`,
-    0,
+    "object-keyed <Show keyed>",
+    h.findObjectKeyedShowViolations,
+    "apps/kabiro/src/demo/view.tsx",
+    [
+      [
+        `export function V() { return <><Show when={model.epicProposals()[id()]} keyed>{() => <div />}</Show><Show keyed when={draft()}>{() => <div />}</Show><Show when={activeProposal()} keyed>{() => <div />}</Show><Show when={props.snapshot()} keyed>{() => <div />}</Show><Show when={detail()} keyed>{() => <div />}</Show><Show when={item()} keyed>{() => <div />}</Show><Show when={view()} keyed>{() => <div />}</Show><Show when={selected()} keyed>{() => <div />}</Show></>; }`,
+        8,
+      ],
+    ],
+    [
+      `export function V() { return <><Show when={selectedProjectID()} keyed>{() => <div />}</Show><Show when={draftId()} keyed>{() => <div />}</Show><Show when={mountedKey()} keyed>{() => <div />}</Show><Show when={proposalSlug()} keyed>{() => <div />}</Show><Show when={state().selectedID} keyed>{() => <div />}</Show><Show when={workspaceView()} keyed>{() => <div />}</Show><Show when={\`\${a()}:\${b()}\`} keyed>{() => <div />}</Show><Show when={typeof x() === "string" ? x() : undefined} keyed>{() => <div />}</Show><Show when={draft()}>{() => <div />}</Show><Show when={draft()} keyed={false}>{() => <div />}</Show></>; }`,
+    ],
   ],
   [
-    "allows kabiroProcess without calling .start()",
-    `const proc = await kabiroProcess();\nconst db = proc.connect();\nexpect(db).toBeDefined();`,
-    0,
+    "raw server-function read in createEffect",
+    h.findRawServerCallReadInEffectViolations,
+    "apps/kabiro/src/demo/panel.tsx",
+    [
+      [
+        `createEffect(() => props.id, (id) => { void serverCall(getTicketDetail({ data: [id] })); void serverCall(listProjectDeployTargets({ data: [id] })); });`,
+        2,
+      ],
+      [
+        `import { getTicketDetail, listProjects } from "../../platform/server-functions/planning";\ncreateEffect(() => props.id, (id) => { void getTicketDetail({ data: [id] }); void listProjects({ data: [] }); });`,
+        2,
+      ],
+      [
+        `import { useServerFn } from "@tanstack/solid-start";\nimport { getSession } from "./server-functions/session.ts";\nconst readSession = useServerFn(getSession);\ncreateChangeEffect(() => props.id, () => { void readSession(); });`,
+        "direct server-function read readSession(...)",
+        "templates/starter-app/src/web.tsx",
+      ],
+    ],
+    [
+      `import { getTicketDetail, saveDesktopState } from "../../platform/server-functions/planning";\nconst q = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: (id) => serverCall(getTicketDetail({ data: [id] })), fallbackError: "e", staleCacheKey: (id) => id });\nconst data = createMemo(() => getTicketDetail({ data: [props.id] }));\nasync function onRefresh() { return serverCall(getTicketDetail({ data: [props.id] })); }\ncreateEffect(draft, (v) => { void serverCall(saveDesktopState({ data: [v] })); void saveDesktopState({ data: [v] }); });`,
+      [
+        `createEffect(id, (v) => { void serverCall(getTicketDetail({ data: [v] })); });`,
+        "apps/kabiro/src/demo/reads.ts",
+      ],
+    ],
   ],
   [
-    "ignores non-kabiroProcess controller .start() calls",
-    `const proc = await kabiroProcess();\nconst ctrl = createController(proc.connect());\nawait ctrl.start("id");\nexpect(ctrl).toBeDefined();`,
-    0,
+    "one-shot createEffect",
+    h.findOneShotSolidEffectViolations,
+    "apps/kabiro/src/demo/panel.tsx",
+    [
+      [`createEffect(() => undefined, () => { mount(); });`, "onSettled"],
+      [
+        `createEffect(() => null, () => { a(); });\ncreateEffect(() => true, () => { b(); });\ncreateEffect(() => 0, () => { c(); });\ncreateEffect(() => {}, () => { d(); });\ncreateEffect(() => { return undefined; }, () => { e(); });`,
+        5,
+      ],
+    ],
+    [
+      `createEffect(() => count(), (n) => { log(n); });\ncreateEffect(selectedKey, (k) => { load(k); });\nonSettled(() => { mount(); return () => unmount(); });`,
+    ],
   ],
-]);
+  [
+    "Solid 1.x JSX directives & classList",
+    h.findSolidLegacyApiViolations,
+    "apps/kabiro/src/demo/view.tsx",
+    [
+      [
+        `export function V() { return <div classList={{ active: true }} use:tip={1} on:click={fn} attr:title="t" bool:hidden={true} />; }`,
+        5,
+      ],
+    ],
+    [
+      `import { createEffect, Errored, Loading, onSettled, Show } from "solid-js";\nexport function V() { return <button type="button" class="btn" data-state="open" onClick={() => {}}><Custom classList={{ a: true }} /></button>; }`,
+    ],
+  ],
+  [
+    "Solid props destructuring",
+    h.findSolidPropsDestructuringViolations,
+    "apps/kabiro/src/demo/view.tsx",
+    [
+      [
+        `export function Panel({ title, count }: { title: string; count: number }) { return <div>{title}: {count}</div>; }`,
+        "props destructuring in Solid JSX component Panel",
+      ],
+      [
+        `const Badge = ({ label }: { label: string }) => <span>{label}</span>;\nexport default function ({ open }: { open: boolean }) { return <Show when={open}><div /></Show>; }\nexport const Route = createFileRoute("/")({ errorComponent: ({ error }) => <p>{String(error)}</p> });`,
+        3,
+      ],
+    ],
+    [
+      `export function Panel(props: { title: string }) { return <div>{props.title}</div>; }\nfunction formatUser({ first, last }: { first: string; last: string }) { return \`\${first} \${last}\`; }\nfunction BuildConfig({ id }: { id: string }) { return { id }; }\nexport const Route = createFileRoute("/")({ loader: ({ params }) => load(params.id), beforeLoad: ({ context }) => context });\nexport function Host() { return <Toolbar render={({ selectedText, dismiss }) => <button onClick={dismiss}>{selectedText}</button>} />; }`,
+    ],
+  ],
+  [
+    "server function .validator()",
+    h.findServerFunctionValidatorViolations,
+    "apps/kabiro/src/platform/server-functions/demo.ts",
+    [
+      [
+        `import { createServerFn } from "@tanstack/solid-start";\nexport const run = createServerFn({ method: "POST" }).middleware([writeMiddleware]).handler(async () => 1);`,
+        "must declare .validator(...)",
+      ],
+      [
+        `import { createServerFn } from "@tanstack/solid-start";\nexport const a = createServerFn({ method: "POST" }).validator((args) => args).handler(async () => 1);\nexport const b = createServerFn({ method: "POST" }).validator((args: unknown) => args as string).handler(async () => 1);\nexport const c = createServerFn({ method: "POST" }).validator((input) => { return input; }).handler(async () => 1);`,
+        3,
+      ],
+    ],
+    [
+      [
+        `import { createMiddleware, createServerFn } from "@tanstack/solid-start";\nexport const sessionMiddleware = createMiddleware({ type: "function" }).server(({ next }) => next());\nexport const getSession = createServerFn({ method: "POST" }).validator(emptyInputSchema).handler(async () => null);\nexport const saveItem = createServerFn({ method: "POST" }).validator((args) => schema.parse(args)).handler(async ({ data }) => data);`,
+        "templates/starter-app/src/server-functions/session.ts",
+      ],
+    ],
+  ],
+  [
+    "raw fetch('/_server/...')",
+    h.findRawServerEndpointFetchViolations,
+    "apps/kabiro/src/app/ui/view.tsx",
+    [
+      [
+        `await fetch("/_server/data/getBootstrap", { method: "POST" });\nawait window.fetch(\`/_server/\${id}\`);\nawait globalThis.fetch(\`\${origin}/_server/data/\${id}\`);\nawait fetch(new URL("/_server/fn", location.origin));`,
+        4,
+      ],
+    ],
+    [
+      [
+        `await fetch("/api/auth/sign-out", { method: "POST" });\nif (url.pathname.startsWith("/_server/")) return handle(request);`,
+        "templates/starter-app/src/server.ts",
+      ],
+    ],
+  ],
+  [
+    "client while-loop polling",
+    h.findClientPollingLoopViolations,
+    "apps/kabiro/src/demo/panel.tsx",
+    [
+      [
+        `async function poll(id: string) { while (running()) { const v = await serverCall(getStatus({ data: [id] })); setV(v); } }`,
+        "serverCall()",
+      ],
+      [
+        `async function poll() { while (Date.now() < deadline) { const r = await fetch("/api/health"); if (r.ok) break; } }`,
+        "fetch()",
+      ],
+      [
+        `async function poll() { do { await serverCall(getTicket({ data: ["1"] })); } while (dirty); }`,
+        "serverCall()",
+      ],
+    ],
+    [
+      `async function stream(url: string) { const res = await fetch(url); const reader = res.body!.getReader(); while (true) { const { done, value } = await reader.read(); if (done) break; handle(value); } }\nasync function drain() { while (queue.length > 0) { await processNext(queue.shift()); } }`,
+    ],
+  ],
+  [
+    "unused kabiroProcess.start()",
+    h.findUnusedProcStartViolations,
+    "test/integration/demo.test.ts",
+    [
+      [
+        `const proc = await kabiroProcess();\nawait proc.start();\nconst db = proc.connect();`,
+        "unused kabiroProcess proc.start()",
+      ],
+      [
+        `await withOwnedResource(kabiroProcess, async (owned) => { await owned.start(); const db = owned.connect(); });`,
+        "unused kabiroProcess owned.start()",
+      ],
+    ],
+    [
+      `const proc = await kabiroProcess();\nawait proc.start();\nconst res = await fetch(\`\${proc.base}/health\`);\nconst ctrl = createController(proc.connect());\nawait ctrl.start("id");`,
+    ],
+  ],
+  [
+    "agents/studio main-preview secret isolation",
+    h.findStudioMainPreviewSecretViolations,
+    "apps/kabiro/src/agents/studio/controller.ts",
+    [
+      [
+        `for (const entry of [envs.development, envs["main-preview"]]) { read(entry); }`,
+        'reading "main-preview" staging environment secrets',
+      ],
+      [
+        `const staging = envs['main-preview'];`,
+        1,
+        "apps/kabiro/src/agents/studio/agent-workspace-exec.ts",
+      ],
+    ],
+    [
+      `const entry = envs.development;\nif (entry?.secretKey) await environmentSecrets.read(entry.secretKey);`,
+      [
+        `const staging = envs["main-preview"];`,
+        "apps/kabiro/src/coding/environments/controller.ts",
+      ],
+    ],
+  ],
+  [
+    "sandboxed CSP img-src beacon",
+    h.findSandboxedCspImgBeaconViolations,
+    "apps/kabiro/src/agents/studio/agent-detail-helpers.ts",
+    [
+      [
+        `export const SANDBOX_CSP_META = "<meta http-equiv=\\"Content-Security-Policy\\" content=\\"default-src 'none'; img-src data: blob: https:; connect-src 'none';\\">";`,
+        "must not allow external img-src",
+      ],
+      [
+        `const csp = ["default-src 'none'", "img-src data: *", "connect-src 'none'"].join("; ");`,
+        1,
+      ],
+    ],
+    [
+      `export const A = "default-src 'none'; img-src data: blob:; connect-src 'none';";`,
+      `const csp = "default-src 'self'; img-src 'self' data: https:; connect-src 'self';";`,
+    ],
+  ],
+  [
+    "controller module-level mutable Set/Map",
+    h.findControllerModuleMutableCollectionViolations,
+    "apps/kabiro/src/coding/delivery/controller.ts",
+    [
+      [
+        `const activeDeliveryProjects = new Set<string>();\nexport function createDeliveryController() { return {}; }`,
+        'module-level mutable Set "activeDeliveryProjects"',
+      ],
+      [
+        `const cache = new Map<string, number>();\nexport function createController() { return cache; }`,
+        'module-level mutable Map "cache"',
+      ],
+      [
+        `const s1 = new Set(["a"]);\nlet s2 = new Set(["active"]);\nexport function createController() { s1.add("b"); return s2; }`,
+        2,
+      ],
+    ],
+    [
+      `const EDITABLE_STATES = new Set(["active", "starting"]);\nexport function createController() { const running = new Map<string, Promise<void>>(); const dirty = new Set<string>(); return { has: (s: string) => EDITABLE_STATES.has(s), running, dirty }; }`,
+      [`const active = new Set<string>();`, "apps/kabiro/src/coding/delivery/state.ts"],
+    ],
+  ],
+  [
+    "Stage-2 & compatibility shims",
+    h.findStage2CompatibilityShimViolations,
+    "apps/kabiro/src/planning/inbox/service.ts",
+    [
+      [
+        `// Stage 2: callers can migrate directly.\n// Thin Stage-2 compatibility export.\n// TODO(stage2-remove): Optional legacy fields.\n/** Stage 2: no-op compatibility export. */`,
+        4,
+      ],
+      [
+        `// no-op compatibility helper for legacy callers\n/* compatibility shim kept for migration */`,
+        2,
+      ],
+      [
+        `export function invalidateInboxCache(_c: object | undefined): void {}\nexport const clearLegacyCache = (_id: string) => {};`,
+        2,
+      ],
+    ],
+    [
+      `// Keep inbox reads scoped.\nexport function loadInbox(userID: string) { return userID; }\nconst onClose = () => {};\nexport const label = "Stage 2 rollout guide";`,
+    ],
+  ],
+  [
+    "dead governance artifacts",
+    h.findDeadGovernanceArtifactViolations,
+    "packages/db/src/schema/runtime.ts",
+    [
+      [
+        `export type TurnMeta = { codingModelRequestEpoch?: number | null };`,
+        'deleted fake-governance/dead artifact "codingModelRequestEpoch"',
+        "packages/db/src/schema/coding.ts",
+      ],
+      [
+        `export type BrowserMeta = { cleanupIntendedAt?: string | null };\nindex("browser_session_cleanup_intended_idx").on(table.updatedAt);`,
+        2,
+      ],
+      [
+        `index("learning_proposal_decision_id_idx").on(table.decisionId);`,
+        'deleted fake-governance/dead artifact "learning_proposal_decision_id_idx"',
+        "packages/db/src/schema/learning.ts",
+      ],
+    ],
+    [
+      `export type BrowserMeta = { closedAt?: string | null };\nindex("browser_session_turn_id_idx").on(table.turnId);`,
+    ],
+  ],
+];
 
 describe("Kabiro hygiene checks", () => {
-  test.each(cases)("$name", ({ run }) => run());
+  test.each(specs)("%s", (_name, rule, defaultFile, bad, good) => {
+    for (const [src, want, file = defaultFile] of bad) {
+      const v = rule(file, src);
+      if (typeof want === "number") expect(v).toHaveLength(want);
+      else {
+        expect(v).toHaveLength(1);
+        expect(v[0]).toContain(want);
+      }
+    }
+    for (const item of good) {
+      const [src, file] = typeof item === "string" ? [item, defaultFile] : item;
+      expect(rule(file, src)).toEqual([]);
+    }
+  });
+
+  test("raw HTML form controls and controlled onInput checks", () => {
+    expect(h.hasRawTextInputElement(`<input type="search" placeholder="Filter" />`)).toBe(true);
+    expect(
+      h.hasRawTextInputElement(
+        `<input type="file" /><input type="checkbox" /><input type="hidden" />`,
+      ),
+    ).toBe(false);
+    expect(h.hasRawTextInputElement(`<Input type="search" placeholder="Filter" />`)).toBe(false);
+    expect(h.hasRawSelectElement(`<select value="a"></select>`)).toBe(true);
+    expect(h.hasRawSelectElement(`<ChoiceSelect />`)).toBe(false);
+    expect(h.hasRawTextareaElement(`<textarea rows={3} />`)).toBe(true);
+    expect(h.hasRawTextareaElement(`<Textarea />`)).toBe(false);
+    expect(
+      h.hasControlledInputOnInput(
+        `<Input value={x()} onInput={(e) => setX(e.currentTarget.value)} />`,
+      ),
+    ).toBe(true);
+    expect(
+      h.hasControlledInputOnInput(
+        `<Textarea value={x()} onInput={(e) => setX(e.currentTarget.value)} />`,
+      ),
+    ).toBe(true);
+    expect(h.hasControlledInputOnInput(`<Input value={x()} onValueChange={setX} />`)).toBe(false);
+  });
 });

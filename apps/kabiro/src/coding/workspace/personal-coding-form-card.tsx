@@ -1,9 +1,7 @@
 import { createMemo, createStore, For, Show, type StoreSetter, snapshot, untrack } from "solid-js";
-import type { StudioFocus } from "#domain/conversation";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
-import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import type {
   PersonalCodingDirtyFile,
@@ -13,7 +11,6 @@ import type {
 
 type AnswerValue = string | number | boolean | string[];
 export type PersonalCodingFormAnswer = Record<string, AnswerValue>;
-
 type FormState = {
   answers: PersonalCodingFormAnswer;
   customText: Record<string, string>;
@@ -37,15 +34,19 @@ const splitCustom = (raw: string) =>
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-const nonEmptyStrings = (value: unknown) =>
-  Array.isArray(value)
-    ? value.filter((e): e is string => typeof e === "string" && e.trim().length > 0)
+const nonEmptyStrings = (v: unknown) =>
+  Array.isArray(v)
+    ? v.filter((e): e is string => typeof e === "string" && e.trim().length > 0)
     : [];
 
-function initChoice(field: PersonalCodingFormField, mode: "single" | "multi", state: FormState) {
+function initChoiceField(
+  field: PersonalCodingFormField,
+  mode: "single" | "multi",
+  state: FormState,
+) {
   const options = field.options ?? [];
   if (mode === "single") {
-    if (typeof field.default === "string" && field.default.length > 0) {
+    if (typeof field.default === "string" && field.default) {
       if (options.some((o) => o.value === field.default)) {
         state.answers[field.key] = field.default;
         return;
@@ -75,7 +76,7 @@ function initChoice(field: PersonalCodingFormField, mode: "single" | "multi", st
 
 function initField(field: PersonalCodingFormField, state: FormState) {
   const mode = choiceModeOf(field);
-  if (mode) return initChoice(field, mode, state);
+  if (mode) return initChoiceField(field, mode, state);
   if (field.type === "boolean")
     state.answers[field.key] = typeof field.default === "boolean" ? field.default : false;
   else if (field.type === "multiselect")
@@ -89,12 +90,6 @@ function initField(field: PersonalCodingFormField, state: FormState) {
   )
     state.answers[field.key] = String(field.default);
   else state.answers[field.key] = typeof field.default === "string" ? field.default : "";
-}
-
-function buildInitialFormState(fields: readonly PersonalCodingFormField[]): FormState {
-  const state: FormState = { answers: {}, customText: {}, usingCustom: {} };
-  for (const field of fields) initField(field, state);
-  return state;
 }
 
 function isFieldValid(field: PersonalCodingFormField, state: FormState): boolean {
@@ -126,12 +121,19 @@ function isFieldValid(field: PersonalCodingFormField, state: FormState): boolean
   return !field.required || trimmed.length > 0;
 }
 
-function serializeScalar(field: PersonalCodingFormField, text: string): AnswerValue | undefined {
+function serializeScalarField(
+  field: PersonalCodingFormField,
+  raw: unknown,
+): AnswerValue | undefined {
+  const text = typeof raw === "string" ? raw : "";
   const trimmed = text.trim();
   if (field.type === "number" || field.type === "integer") {
     const parsed = trimmed ? Number(trimmed) : Number.NaN;
-    if (!Number.isFinite(parsed)) return undefined;
-    return field.type === "integer" ? Math.trunc(parsed) : parsed;
+    return Number.isFinite(parsed)
+      ? field.type === "integer"
+        ? Math.trunc(parsed)
+        : parsed
+      : undefined;
   }
   if (field.type === "multiselect") return [...new Set(splitCustom(text))];
   return trimmed || field.required ? trimmed : undefined;
@@ -153,31 +155,17 @@ function serializeField(field: PersonalCodingFormField, state: FormState): Answe
         ...(field.custom ? splitCustom(custom) : []),
       ]),
     ];
-  return serializeScalar(field, typeof raw === "string" ? raw : "");
+  return serializeScalarField(field, raw);
 }
 
-function buildAnswerPayload(
-  fields: readonly PersonalCodingFormField[],
-  state: FormState,
-): PersonalCodingFormAnswer {
-  const answer: PersonalCodingFormAnswer = {};
-  for (const field of fields) {
-    const value = serializeField(field, state);
-    if (value !== undefined) answer[field.key] = value;
-  }
-  return answer;
-}
-
-function OptionCopy(props: { label: string; description?: string | undefined }) {
-  return (
-    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-      <span class="text-xs font-medium leading-tight text-ink">{props.label}</span>
-      <Show when={props.description}>
-        {(desc) => <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>}
-      </Show>
-    </span>
-  );
-}
+const OptionCopy = (props: { label: string; description?: string | undefined }) => (
+  <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+    <span class="text-xs font-medium leading-tight text-ink">{props.label}</span>
+    <Show when={props.description}>
+      {(desc) => <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>}
+    </Show>
+  </span>
+);
 
 function FormChoiceList(props: {
   formId: string;
@@ -301,19 +289,19 @@ function FormChoiceList(props: {
   );
 }
 
-export type PersonalCodingFormCardProps = {
+export function PersonalCodingFormCard(props: {
   form: PersonalCodingPendingForm;
   submitting?: boolean | undefined;
   onReply: (answer: PersonalCodingFormAnswer) => void;
   onCancel: (message?: string) => void;
-};
-
-export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
+}) {
   const formID = createMemo(() => props.form.id);
   const [state, setState] = createStore<FormState>(
     () => {
       formID();
-      return buildInitialFormState(untrack(() => props.form.fields));
+      const next: FormState = { answers: {}, customText: {}, usingCustom: {} };
+      for (const field of untrack(() => props.form.fields)) initField(field, next);
+      return next;
     },
     { answers: {}, customText: {}, usingCustom: {} },
   );
@@ -325,8 +313,14 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
       draft.answers[key] = value;
     });
   const submitCurrent = () => {
-    if (!isSubmitting() && isValid())
-      props.onReply(buildAnswerPayload(props.form.fields, snapshot(state)));
+    if (isSubmitting() || !isValid()) return;
+    const snap = snapshot(state);
+    const answer: PersonalCodingFormAnswer = {};
+    for (const field of props.form.fields) {
+      const value = serializeField(field, snap);
+      if (value !== undefined) answer[field.key] = value;
+    }
+    props.onReply(answer);
   };
 
   return (
@@ -443,85 +437,8 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
   );
 }
 
-export type QueuedCodingPromptItem = {
-  readonly id: string;
-  readonly text: string;
-  readonly focus?: StudioFocus | undefined;
-};
-
-function queuedPromptLabel(item: QueuedCodingPromptItem): string {
-  const firstLine =
-    item.text
-      .split("\n")
-      .find((line) => line.trim())
-      ?.trim() ?? item.text.trim();
-  const combined =
-    item.focus?.label && firstLine
-      ? `${item.focus.label}: ${firstLine}`
-      : firstLine || item.focus?.label || "";
-  return combined.length > 56 ? `${combined.slice(0, 55)}…` : combined;
-}
-
 const dirtyFileMarker = (status: PersonalCodingDirtyFile["status"]) =>
   status === "untracked" || status === "added" ? "+" : status === "deleted" ? "-" : "~";
-
-export function PersonalCodingQueuedStrip(props: {
-  items: readonly QueuedCodingPromptItem[];
-  isAvailable: boolean;
-  paused?: boolean | undefined;
-  onRetry?: (() => void) | undefined;
-  onRemove: (id: string) => void;
-}) {
-  const queuedLabel = () => t("desktop.formQueuedCount", { count: props.items.length });
-  return (
-    <div
-      class="flex flex-col gap-1 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-accent)_32%,transparent)] px-3 py-1.5"
-      role="status"
-      aria-label={queuedLabel()}
-    >
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-sans text-[11px] font-medium text-river-deep">{queuedLabel()}</span>
-        <div class="flex items-center gap-2">
-          <Show when={!props.isAvailable}>
-            <span class="font-sans text-[11px] text-ink-faint">{t("desktop.workspaceWaking")}</span>
-          </Show>
-          <Show when={props.paused && props.onRetry}>
-            {(retry) => (
-              <Button
-                variant="quiet"
-                size="xs"
-                class="h-5 min-h-5 px-2 text-[10.5px]"
-                onClick={() => retry()()}
-              >
-                {t("common.retry")}
-              </Button>
-            )}
-          </Show>
-        </div>
-      </div>
-      <div class="flex flex-wrap gap-1">
-        <For each={props.items} keyed={(item) => item.id}>
-          {(item) => (
-            <span
-              class="inline-flex max-w-full items-center gap-1 rounded-pill border border-line-subtle bg-card/85 py-0.5 pl-2 pr-1 text-[11px] text-ink"
-              title={item().text}
-            >
-              <span class="min-w-0 max-w-[200px] truncate">{queuedPromptLabel(item())}</span>
-              <button
-                type="button"
-                class="inline-grid size-4 flex-none place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint cursor-pointer hover:bg-chrome-hover hover:text-ink [&_svg]:size-2.5"
-                aria-label={t("desktop.removeQueuedMessageAria")}
-                onClick={() => props.onRemove(item().id)}
-              >
-                <Icon name="close" />
-              </button>
-            </span>
-          )}
-        </For>
-      </div>
-    </div>
-  );
-}
 
 const diffLineClass = (line: string) =>
   line.startsWith("+") && !line.startsWith("+++")
@@ -548,15 +465,15 @@ export function PersonalCodingChangeReceipt(props: {
   onShipToReview: () => void;
 }) {
   const showInlineDiff = () => props.inlineDiff !== false;
-  const fileCountLabel = () =>
-    formatPlural(props.dirtyFiles.length, {
-      one: "common.attachmentFileOne",
-      other: "common.attachmentFileOther",
-    });
   const countBadge = () => (
     <>
       <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
-      <span>{fileCountLabel()}</span>
+      <span>
+        {formatPlural(props.dirtyFiles.length, {
+          one: "common.attachmentFileOne",
+          other: "common.attachmentFileOther",
+        })}
+      </span>
     </>
   );
 

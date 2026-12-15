@@ -6,8 +6,13 @@ function nativeToolShell() {
   return `unset BUN_OPTIONS BUN_INSPECT NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
 for kabiro_var in $(env | awk -F= '/^(BUN_INSPECT|BUN_CONFIG|LD_)[A-Za-z0-9_]*=/ {print $1}' 2>/dev/null); do unset "$kabiro_var"; done
 unset kabiro_var
+kabiro_order="glibc musl"
+for kabiro_musl in /lib/ld-musl-*.so.1; do
+  [ -e "$kabiro_musl" ] && kabiro_order="musl glibc" && break
+done
+unset kabiro_musl
 kabiro_runtime=
-for kabiro_libc in glibc musl; do
+for kabiro_libc in $kabiro_order; do
   kabiro_candidate="/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_libc/bun"
   if "$kabiro_candidate" --version >/dev/null 2>&1; then
     kabiro_runtime="$kabiro_candidate"
@@ -241,7 +246,7 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verif
         `      url: ${JSON.stringify(input.forgeURL)}`,
         `      uuid: ${JSON.stringify(input.runnerUUID)}`,
         `      token: ${JSON.stringify(input.runnerToken)}`,
-        "      fetch_interval: 1s",
+        "      fetch_interval: 250ms",
         "      labels:",
         `        - ${JSON.stringify(`${input.runnerLabel}:host`)}`,
         ...(publication

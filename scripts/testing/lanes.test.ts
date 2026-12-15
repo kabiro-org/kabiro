@@ -76,8 +76,7 @@ const grandchild = spawn("node", ["--input-type=module", "--eval", \`
 while (true) { try { await readFile(d + "/grandchild.json"); break; } catch {} await new Promise(r => setTimeout(r, 10)); }
 for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { writeFileSync(d + "/child-signal", s); process.exit(0); });
 await writeFile(d + "/ready.json", JSON.stringify({ pid: process.pid, grandchild: grandchild.pid }));
-setInterval(() => {}, 1000);
-`,
+setInterval(() => {}, 1000);`,
   );
   for (const [name, stage] of [
     ["mise", "runner"],
@@ -151,7 +150,7 @@ test.each(["success", "runner", "build", "database", "cleanup"] as const)(
 
 async function eventually<T>(read: () => Promise<T>, timeout = 4000): Promise<T> {
   const deadline = Date.now() + timeout;
-  while (true) {
+  for (;;) {
     try {
       return await read();
     } catch (cause) {
@@ -171,11 +170,11 @@ function alive(pid: number) {
   }
 }
 
-const sigCases = (["prerequisite", "build", "database", "runner"] as const).flatMap((p) =>
-  (["SIGINT", "SIGTERM"] as const).map((s) => [p, s] as const),
-);
-
-test.each(sigCases)(
+test.each(
+  (["prerequisite", "build", "database", "runner"] as const).flatMap((p) =>
+    (["SIGINT", "SIGTERM"] as const).map((s) => [p, s] as const),
+  ),
+)(
   "lane %s on %s reaps its tree, stops admissions and cleans owned output",
   async (phase, signal) => {
     const { directory: dir } = await laneFixture(phase);
@@ -246,7 +245,7 @@ test.each(sigCases)(
 );
 
 test("lane classification, database/build requirements, sharding, workers, batching, and timeouts", () => {
-  const laneMap: Array<[string, "native" | "controllers", boolean?, boolean?]> = [
+  for (const [name, lane, db, build] of [
     ["backup-runner.native", "native", false, false],
     ["project-environment", "controllers"],
     ["native-skill-loading", "native"],
@@ -263,8 +262,7 @@ test("lane classification, database/build requirements, sharding, workers, batch
     ["substrate-browser", "controllers", true, false],
     ["runtime-declared-apps", "controllers", false],
     ["example-feature.native", "native"],
-  ];
-  for (const [name, lane, db, build] of laneMap) {
+  ] as Array<[string, "native" | "controllers", boolean?, boolean?]>) {
     const p = intPath(name);
     expect(integrationLane(p), name).toBe(lane);
     if (db !== undefined) expect(controllerNeedsDatabase(p), name).toBe(db);
@@ -276,37 +274,25 @@ test("lane classification, database/build requirements, sharding, workers, batch
       integrationNeedsApplicationBuild,
     ),
   ).toBe(true);
+  expect(playwright.grepInvert).toBeInstanceOf(RegExp);
+  expect((playwright.grepInvert as RegExp).test("ticket journey real Luna @paid")).toBe(true);
+  expect((playwright.grepInvert as RegExp).test("ticket journey personal rich draft")).toBe(false);
 
-  const filter = playwright.grepInvert;
-  expect(filter).toBeInstanceOf(RegExp);
-  expect((filter as RegExp).test("ticket journey real Luna @paid")).toBe(true);
-  expect((filter as RegExp).test("ticket journey personal rich draft")).toBe(false);
-
-  const noDbNames = (
-    "attachments-store conversation-persistence schema-baseline " +
-    "native-project-entry server-function-knowledge " +
-    "server-function-workspaces server-function-attachments server-function-writer-review " +
-    "server-function-mcp-inputs server-function-setup server-function-skills server-function-settings " +
-    "example-baseline server-function-example"
-  ).split(" ");
-  for (const n of noDbNames) expect(controllerNeedsDatabase(intPath(n)), n).toBe(false);
+  for (const n of "attachments-store conversation-persistence schema-baseline native-project-entry server-function-knowledge server-function-workspaces server-function-attachments server-function-writer-review server-function-mcp-inputs server-function-setup server-function-skills server-function-settings example-baseline server-function-example".split(
+    " ",
+  ))
+    expect(controllerNeedsDatabase(intPath(n)), n).toBe(false);
   for (const n of "bootstrap project-setup project-registration-authority server-function-authority".split(
     " ",
   ))
     expect(controllerNeedsDatabase(intPath(n)), n).toBe(true);
-
-  const noBuildNames = (
-    "attachments-store conversation-persistence schema-baseline " +
-    "project-registration-authority example-baseline " +
-    "mcp-library agent-turn-store " +
-    "inbox usage-policy " +
-    "workspace-commands"
-  ).split(" ");
-  for (const n of noBuildNames) expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(false);
+  for (const n of "attachments-store conversation-persistence schema-baseline project-registration-authority example-baseline mcp-library agent-turn-store inbox usage-policy workspace-commands".split(
+    " ",
+  ))
+    expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(false);
   for (const n of ["server-function-runtime", "server-function-example"])
     expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(true);
 
-  // Sharding.
   expect(laneSelections(["test/integration/change-agent-turns.test.ts", "--shard=1/2"])).toEqual({
     filters: ["test/integration/change-agent-turns.test.ts"],
     flags: ["--shard=1/2"],
@@ -325,8 +311,7 @@ test("lane classification, database/build requirements, sharding, workers, batch
   ])
     expect(() => laneSelections(args)).toThrow();
 
-  // Workers.
-  const workerCases: Array<[number, Record<string, string>, number, number]> = [
+  for (const [fc, env, par, exp] of [
     [20, {}, 2, 2],
     [20, {}, 4, 2],
     [20, {}, 6, 3],
@@ -336,15 +321,13 @@ test("lane classification, database/build requirements, sharding, workers, batch
     [20, { KABIRO_CONTROLLER_WORKERS: "3" }, 16, 3],
     [20, { KABIRO_CONTROLLER_WORKERS: "1" }, 16, 1],
     [5, { KABIRO_CONTROLLER_WORKERS: "8" }, 16, 5],
-  ];
-  for (const [fc, env, par, exp] of workerCases)
+  ] as Array<[number, Record<string, string>, number, number]>)
     expect(resolveControllerWorkerCount(fc, env, par)).toBe(exp);
   for (const v of ["0", "-2", "four", "2.5"])
     expect(() => resolveControllerWorkerCount(20, { KABIRO_CONTROLLER_WORKERS: v }, 8)).toThrow(
       "KABIRO_CONTROLLER_WORKERS must be a positive integer",
     );
 
-  // Batches & timeouts.
   expect(
     planControllerBatches(
       "epics schema-baseline attachments substrate-workspaces bootstrap conversation-persistence inbox substrate-factory-e2e"

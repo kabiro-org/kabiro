@@ -69,8 +69,8 @@ export function createSubstrateVerification(
   return {
     forAttempt: (attemptID: string) => runtime.forAttempt(attemptID),
     recover: runtime.recover,
-    start(verificationID: string, userID: string) {
-      return withRuntimeSingleflight(`native-verification:${verificationID}`, () =>
+    start: (verificationID: string, userID: string) =>
+      withRuntimeSingleflight(`native-verification:${verificationID}`, () =>
         startOwnedSubstrateAttempt<
           VerificationIntent,
           Awaited<ReturnType<typeof substrateVerificationAuthorityIn>>
@@ -81,14 +81,14 @@ export function createSubstrateVerification(
           kind: "verification",
           editor: runtime.editor,
           owner: runtime.owner,
-          isReplaceable: async (prev) => {
-            const [hit] = await database.client`
-              SELECT v.id FROM kabiro.verification v JOIN kabiro.runtime_attempt a ON a.id=${prev.attemptID}
-              WHERE v.id=${verificationID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
-                AND a.verification_id=v.id AND a.state='stopped'
-                AND v.meta->>'retryablePredecessorAttemptId'=${prev.attemptID}`;
-            return Boolean(hit);
-          },
+          isReplaceable: async (prev) =>
+            (
+              await database.client`
+                  SELECT v.id FROM kabiro.verification v JOIN kabiro.runtime_attempt a ON a.id=${prev.attemptID}
+                  WHERE v.id=${verificationID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
+                    AND a.verification_id=v.id AND a.state='stopped'
+                    AND v.meta->>'retryablePredecessorAttemptId'=${prev.attemptID}`
+            ).length > 0,
           applyTier: () => true,
           authorizeIn: (tx, attemptID) =>
             substrateVerificationAuthorityIn(
@@ -131,7 +131,6 @@ export function createSubstrateVerification(
           },
           executionFor: runtime.execution,
         }),
-      );
-    },
+      ),
   };
 }

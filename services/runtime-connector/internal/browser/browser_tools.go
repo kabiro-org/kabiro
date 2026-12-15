@@ -2,6 +2,7 @@ package browser
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"image/jpeg"
 	"io"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -308,19 +310,27 @@ func (result browserMCPContent) MarshalJSON() ([]byte, error) {
 	}{result.IsError, content, result.StructuredContent})
 }
 
-func decodeBoundedJPEG(encoded string, maxBytes int) ([]byte, error) {
-	if len(encoded) > base64.StdEncoding.EncodedLen(maxBytes) {
-		return nil, errors.New("browser screenshot exceeds its image bound")
+func validateBoundedJPEG(encoded string, maxBytes int) error {
+	maxEncoded := base64.StdEncoding.EncodedLen(maxBytes)
+	if len(encoded) == 0 || len(encoded) > maxEncoded {
+		return errors.New("browser screenshot exceeds its image bound")
 	}
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(decoded) > maxBytes {
-		return nil, errors.New("browser screenshot encoding is invalid")
+	if len(encoded) == maxEncoded && maxBytes%3 != 0 {
+		pad := 0
+		if strings.HasSuffix(encoded, "==") {
+			pad = 2
+		} else if strings.HasSuffix(encoded, "=") {
+			pad = 1
+		}
+		if (len(encoded)/4)*3-pad > maxBytes {
+			return errors.New("browser screenshot exceeds its image bound")
+		}
 	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(decoded))
+	cfg, err := jpeg.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 1280 || cfg.Height > 720 {
-		return nil, errors.New("browser screenshot dimensions are invalid")
+		return errors.New("browser screenshot dimensions are invalid")
 	}
-	return decoded, nil
+	return nil
 }
 
 func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
@@ -362,7 +372,7 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 			if name != "browser_screenshot" || images > 1 || item.MimeType != "image/jpeg" || item.Text != "" {
 				return browserMCPContent{}, invalid
 			}
-			if _, err := decodeBoundedJPEG(item.Data, 2_000_000); err != nil {
+			if err := validateBoundedJPEG(item.Data, 2_000_000); err != nil {
 				return browserMCPContent{}, invalid
 			}
 		default:
@@ -370,6 +380,44 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 		}
 	}
 	return result, nil
+}
+
+type desktopDriver interface {
+	Name() string
+	Available() bool
+	Execute(ctx context.Context, tool string, args json.RawMessage) ([]byte, error)
+}
+
+type agentDesktopDriver struct {
+	binary, statePath string
+	state             desktopSessionState
+}
+
+func newAgentDesktopDriver(session string) *agentDesktopDriver {
+	return &agentDesktopDriver{
+		binary: "/usr/local/bin/agent-desktop",
+		state:  desktopSessionState{Display: desktopDisplay, AgentSessionID: session, RFBAddress: defaultVNCAddress},
+	}
+}
+
+func newAgentDesktopDriverFromState(state desktopSessionState) *agentDesktopDriver {
+	return &agentDesktopDriver{binary: "/usr/local/bin/agent-desktop", statePath: desktopReadyPath, state: state}
+}
+
+func (d *agentDesktopDriver) effectiveState() desktopSessionState {
+	if d.statePath != "" {
+		if latest, ok := readDesktopSessionState(d.statePath); ok {
+			return latest
+		}
+	}
+	return d.state
+}
+
+func (d *agentDesktopDriver) Name() string { return "agent-desktop" }
+
+func (d *agentDesktopDriver) Available() bool {
+	info, err := os.Stat(d.binary)
+	return err == nil && !info.IsDir() && info.Mode()&0111 != 0
 }
 
 func validDesktopArg(value string, maxLen int) bool {

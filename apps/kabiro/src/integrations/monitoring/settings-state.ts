@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
 import {
   type monitoringChange,
@@ -103,7 +103,7 @@ export function createMonitoringSettingsState(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => {
       const req = props.sourceRequest;
       return req &&

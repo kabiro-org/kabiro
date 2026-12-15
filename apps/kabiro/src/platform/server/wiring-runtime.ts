@@ -70,65 +70,92 @@ import { createAccessRevocation, createAccountRevocation } from "../access/revoc
 import { createProjectAppPreviews, createRuntimeAccess } from "../access/runtime";
 import { createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
+import { wireMaintenanceInvalidation } from "../installation/maintenance";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
 import { createUsageService } from "../usage/service";
 import type { ServerConfig } from "./config";
 import { logFailure, reportFailure } from "./failure-log";
 import { kabiroRequestURL } from "./http";
-import type { WiringHooks } from "./wiring-hooks";
+import { getReadInvalidationHub } from "./invalidation-hub";
 
-export type PlatformWiringInput = {
-  config: ServerConfig;
-  database: ReturnType<typeof createDatabase>;
-  runtimeSecret: string;
-  hooks?: WiringHooks;
+export type Database = ReturnType<typeof createDatabase>;
+
+export type AgentCycleHandlers = {
+  stopCoding: (changeID: string) => Promise<unknown>;
+  onRuntimeActivity: () => void;
+  onRuntimeReady: (attemptID: string) => Promise<void>;
 };
 
-/**
- * Wires foundational platform services: identity, access control, Forgejo
- * reconciliation, models, environments, skills, MCP, usage
- * and learning, running their startup bootstrap and recovery hooks in order.
- */
+export function createWiringRefs() {
+  let agent: AgentCycleHandlers | undefined;
+  let revokeVoice: ((userID: string) => void) | undefined;
+  const sessionInvalidators: Array<() => Promise<void>> = [];
+  return {
+    bindAgent(handlers: AgentCycleHandlers) {
+      if (agent) throw new Error('Kabiro wiring hook "agent" is already registered');
+      agent = handlers;
+    },
+    bindVoiceRevocation(fn: (userID: string) => void) {
+      if (revokeVoice)
+        throw new Error('Kabiro wiring hook "revokeVoiceUser" is already registered');
+      revokeVoice = fn;
+    },
+    onSessionInvalidation: (fn: () => Promise<void>) => void sessionInvalidators.push(fn),
+    onRuntimeActivity: () => agent?.onRuntimeActivity(),
+    onRuntimeReady: async (attemptID: string) => void (await agent?.onRuntimeReady(attemptID)),
+    async stopCoding(changeID: string, optional = false) {
+      if (!agent) {
+        if (optional) return undefined;
+        throw new CommandError("unavailable", "Coding Stop is not ready; compute was retained");
+      }
+      return agent.stopCoding(changeID);
+    },
+    revokeVoiceUser: (userID: string) => revokeVoice?.(userID),
+    onSessionsInvalidated: async () =>
+      void (await Promise.allSettled(sessionInvalidators.map((fn) => fn()))),
+  };
+}
+export type WiringRefs = ReturnType<typeof createWiringRefs>;
+
 export async function wirePlatform({
   config,
   database,
   runtimeSecret,
-  hooks,
-}: PlatformWiringInput) {
-  const { kabiroOrigin } = config;
-  const {
-    apiURL: forgeAPIURL,
-    owner: forgeOwner,
-    token: forgeToken,
-    adminToken: forgeAdminToken,
-    transportOrigin: forgeTransportOrigin,
-    publicOrigin: forgePublicOrigin,
-  } = config.forge;
-
-  const forgeClient = createForgejoClient({ apiURL: forgeAPIURL, token: forgeToken });
-
+  refs,
+}: {
+  config: ServerConfig;
+  database: Database;
+  runtimeSecret: string;
+  refs?: WiringRefs;
+}) {
+  const { apiURL, owner, token, adminToken, transportOrigin, publicOrigin } = config.forge;
+  const forgeClient = createForgejoClient({ apiURL, token });
+  const invalidationHub = getReadInvalidationHub(database);
   const kabiroAuth = createIdentityConfiguration(
     database,
     runtimeSecret,
     undefined,
     [...config.identityAllowedOrigins],
     {
-      onSessionsInvalidated: () => hooks?.onSessionsInvalidated(),
+      onSessionsInvalidated: () => refs?.onSessionsInvalidated(),
+      ...(invalidationHub ? { isCacheBacked: () => invalidationHub.isListening() } : {}),
     },
   );
+  if (invalidationHub) {
+    invalidationHub.onSettingChange("identity_configuration", () => kabiroAuth.invalidate());
+    invalidationHub.onListenReconnect(() => kabiroAuth.invalidate());
+    wireMaintenanceInvalidation(database, invalidationHub);
+  }
   await kabiroAuth.bootstrap();
 
   const accessController = createAccessController(database);
-  const forgeAccess = forgeAdminToken
+  const forgeAccess = adminToken
     ? createForgeAccessReconciliation({
         database,
-        forge: createForgejoAccess({
-          apiURL: forgeAPIURL,
-          token: forgeAdminToken,
-        }),
-        owner: forgeOwner,
-        origin: forgeTransportOrigin,
-        publicOrigin: forgePublicOrigin,
+        forge: createForgejoAccess({ apiURL, token: adminToken }),
+        owner,
+        origin: transportOrigin,
+        publicOrigin,
       })
     : undefined;
 
@@ -151,29 +178,21 @@ export async function wirePlatform({
     environmentSecrets,
     runtimeSecret,
   );
-
   const skillService = createSkillService(createSkillController(database), accessController);
   const mcpConnections = createMCPConnections(
     database,
     createMCPSecrets(),
     runtimeSecret,
-    kabiroOrigin,
+    config.kabiroOrigin,
   );
   const mcpOAuthCallback = createMCPOAuthCallback(mcpConnections);
   await modelConnections
     .recover()
     .catch(reportFailure("Model connection save recovery is unavailable"));
 
-  const usageService = createUsageService(database);
-  const learningService = createLearningService(database, accessController);
-
-  async function requireSession(request: Request) {
-    return kabiroAuth.session(request);
-  }
-
   return {
     kabiroAuth,
-    requireSession,
+    requireSession: (request: Request) => kabiroAuth.session(request),
     accessController,
     forgeClient,
     forgeAccess,
@@ -185,136 +204,102 @@ export async function wirePlatform({
     skillService,
     mcpConnections,
     mcpOAuthCallback,
-    usageService,
-    learningService,
+    usageService: createUsageService(database),
+    learningService: createLearningService(database, accessController),
   };
 }
-
 export type PlatformSubsystem = Awaited<ReturnType<typeof wirePlatform>>;
 
-export type RuntimeWiringInput = {
-  config: ServerConfig;
-  database: ReturnType<typeof createDatabase>;
-  runtimeSecret: string;
-  nativeSetup: SubstrateInstallationConfiguration;
-  platform: PlatformSubsystem;
-  hooks: WiringHooks;
-};
-
-/**
- * Wires native Substrate runtime hub, workspaces, sources, developer IDE,
- * build browser, media/attachments, releases and access revocation.
- */
 export async function wireRuntime({
   config,
   database,
   runtimeSecret,
   nativeSetup,
   platform,
-  hooks,
-}: RuntimeWiringInput) {
+  refs,
+}: {
+  config: ServerConfig;
+  database: Database;
+  runtimeSecret: string;
+  nativeSetup: SubstrateInstallationConfiguration;
+  platform: PlatformSubsystem;
+  refs: WiringRefs;
+}) {
   const { kabiroOrigin } = config;
-  const {
-    apiURL: forgeAPIURL,
-    owner: forgeOwner,
-    token: forgeToken,
-    adminToken: forgeAdminToken,
-    publicOrigin: forgePublicOrigin,
-    discoveryURL: forgeDiscoveryURL,
-  } = config.forge;
-  const {
-    kabiroAuth,
-    accessController,
-    forgeClient,
-    forgeAccess,
-    modelConnections,
-    environmentSecrets,
-    mcpConnections,
-  } = platform;
+  const { apiURL, owner, token, adminToken, publicOrigin, discoveryURL } = config.forge;
+  const { kabiroAuth, accessController, forgeClient, forgeAccess, modelConnections } = platform;
 
   let runtimeControllerRef: ReturnType<typeof createRuntimeController> | undefined;
   let buildBrowserControllerRef: ReturnType<typeof createBuildBrowserController> | undefined;
-
   const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
-    if (!runtimeControllerRef) {
+    if (!runtimeControllerRef)
       throw new Error("Kabiro runtime controller was invoked before wiring completed");
-    }
     await runtimeControllerRef.status(attemptID, phase, error);
     try {
-      hooks.onRuntimeActivity();
+      refs.onRuntimeActivity();
       if (phase === "ready") {
-        await hooks.onRuntimeReady(attemptID);
+        await refs.onRuntimeReady(attemptID);
         await buildBrowserControllerRef?.recover(attemptID);
       }
     } catch (cause) {
-      // Persistence succeeded. Dependent recovery must not reject that status
-      // and interrupt healthy compute. Pending admissions have their own drain.
       logFailure("Runtime work reconciliation needs another observation", cause, {
         component: "runtime-hub",
         attemptId: attemptID,
       });
     }
   });
-
-  // Bridge WebSocket connectivity transitions to SSE read invalidation so personal-coding
-  // panels wake immediately even when the DB attempt row was already 'ready' before the WS connected.
   runtimeHub.onConnectivityChange((attemptID, event) => {
-    if (event !== "connected" && event !== "disconnected") return;
-    if (!z.uuid().safeParse(attemptID).success) return;
+    if (
+      (event !== "connected" && event !== "disconnected") ||
+      !z.uuid().safeParse(attemptID).success
+    )
+      return;
     void notifyPersonalWorkspaceInvalidation(database.client, { attemptId: attemptID }).catch(
-      (cause) => {
+      (cause) =>
         logFailure("Runtime connectivity SSE invalidation failed", cause, {
           component: "runtime-hub",
           attemptId: attemptID,
-        });
-      },
+        }),
     );
   });
 
   const runtimeBootstrapEndpoint = createRuntimeBootstrapEndpoint(database, runtimeSecret);
   const runtimeEnvironmentByActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
     database,
-    environmentSecrets,
+    platform.environmentSecrets,
     runtimeSecret,
     runtimeHub,
   );
   const recordedOpenCodeUsage = createRecordedOpenCodeUsage(database);
-  const relayUsageDrainInFlight = new Set<string>();
+  const relayDrain = new Set<string>();
   const relayModel = createModelRelay(
     database,
     runtimeSecret,
     undefined,
     async (turnID, attemptID, sessionID) => {
-      if (relayUsageDrainInFlight.has(turnID)) return;
-      relayUsageDrainInFlight.add(turnID);
+      if (relayDrain.has(turnID)) return;
+      relayDrain.add(turnID);
       void recordedOpenCodeUsage
         .drain(
           turnID,
-          createOpenCodeClient((request, path) =>
-            runtimeHub.request(attemptID, "agent", request, path),
-          ),
+          createOpenCodeClient((req, path) => runtimeHub.request(attemptID, "agent", req, path)),
           sessionID,
         )
-        .catch((cause) => {
+        .catch((cause) =>
           logFailure("Background OpenCode usage drain failed", cause, {
             component: "model-relay",
             turnId: turnID,
             attemptId: attemptID,
-          });
-        })
-        .finally(() => {
-          relayUsageDrainInFlight.delete(turnID);
-        });
+          }),
+        )
+        .finally(() => relayDrain.delete(turnID));
     },
     modelConnections,
   );
 
   const reviewMedia = createReviewMedia(database);
-  const reviewMediaRoutes = createReviewMediaRoutes(reviewMedia);
   const attachmentStore = createAttachmentStore(database);
-  const attachmentRoutes = createAttachmentRoutes(attachmentStore);
   const visualReview = createVisualReviewController(database, reviewMedia.bytes);
-
   const substrateBrowsers = createSubstrateBrowsers(
     database,
     runtimeHub,
@@ -336,10 +321,9 @@ export async function wireRuntime({
     substrateBrowsers,
   );
   buildBrowserControllerRef = buildBrowserController;
-
   const mcpSourceEndpoint = createMCPSourceEndpoint(
     database,
-    mcpConnections,
+    platform.mcpConnections,
     buildBrowserController,
     projectResearchTools,
   );
@@ -352,14 +336,13 @@ export async function wireRuntime({
   );
 
   const identityPolicy = () => kabiroAuth.currentPolicy();
-  const runtimeAccess = createRuntimeAccess(database, (token) => runtimeHub.revokeAccess(token), {
+  const runtimeAccess = createRuntimeAccess(database, (t) => runtimeHub.revokeAccess(t), {
     policy: identityPolicy,
   });
   const workspaceSources = createWorkspaceSourceController(database, runtimeHub, {
     wakeForAccess: (workspaceID, userID, signal, write = true) => {
-      if (!runtimeControllerRef) {
+      if (!runtimeControllerRef)
         throw new Error("Kabiro runtime controller was invoked before wiring completed");
-      }
       return createWorkspaceComputeAccess(
         database,
         runtimeHub,
@@ -368,19 +351,12 @@ export async function wireRuntime({
       )(workspaceID, userID, write, undefined, signal, true);
     },
   });
-
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
-    stopCoding: async (changeID) => {
-      await hooks.stopCoding(changeID);
-    },
+    stopCoding: async (changeID) => void (await refs.stopCoding(changeID)),
     onAttemptDeactivated: cleanupAttemptDesktop,
     forge: forgeClient,
-    forgeConfig: {
-      apiURL: forgeAPIURL,
-      publicURL: forgePublicOrigin,
-      owner: forgeOwner,
-    },
+    forgeConfig: { apiURL, publicURL: publicOrigin, owner },
     access: accessController,
   });
   runtimeControllerRef = runtimeController;
@@ -399,15 +375,13 @@ export async function wireRuntime({
       connectorURL: nativeSetup.connectorURL,
     }),
   });
-
   const workspaceCommands = createWorkspaceCommands(database, runtimeHub, runtimeController);
   const workspaceFiles = createWorkspaceContainerFiles(database, runtimeHub, runtimeController);
-  const personalCoding = createPersonalCoding(database, runtimeHub);
   const workspaceSubmission = createWorkspaceSubmission(
     database,
     runtimeHub,
     forgeClient,
-    { username: forgeOwner, password: forgeToken },
+    { username: owner, password: token },
     {
       protect: async (changeID, writers) => {
         if (!forgeAccess)
@@ -416,11 +390,6 @@ export async function wireRuntime({
       },
     },
   );
-  const workspaceTransferRoutes = createWorkspaceTransferRoutes({
-    identity: kabiroAuth,
-    files: workspaceFiles,
-    origin: kabiroOrigin,
-  });
   const userSSHKeys = createUserSSHKeys(database);
   const workspaceSSHGateway = createWorkspaceSSHGateway({
     database,
@@ -432,7 +401,6 @@ export async function wireRuntime({
     policy: identityPolicy,
     hostKeySecret: runtimeSecret,
   });
-
   const releaseController = createReleaseController({
     database,
     signingKey: runtimeSecret,
@@ -440,41 +408,26 @@ export async function wireRuntime({
     runtime: runtimeController,
     forge: forgeClient,
     publication: createForgejoReleases({
-      apiURL: forgeAPIURL,
-      token: forgeToken,
-      ...(forgeAdminToken ? { adminToken: forgeAdminToken } : {}),
+      apiURL,
+      token,
+      ...(adminToken ? { adminToken } : {}),
     }),
-    apiURL: forgeAPIURL,
-    publicURL: forgePublicOrigin,
-    owner: forgeOwner,
+    apiURL,
+    publicURL: publicOrigin,
+    owner,
     access: accessController,
   });
-
-  const sourceProtocol = createWorkspaceSourceProtocol(workspaceSources);
   const projectAppPreviews = createProjectAppPreviews(
     database,
     (id) => runtimeHub.appChannels(id),
     (id, channel) => {
-      const process = runtimeHub.processes(id).find((candidate) => candidate.name === channel);
-      return process
-        ? {
-            state: process.state,
-            ...(process.exitCode === undefined ? {} : { exitCode: process.exitCode }),
-          }
+      const p = runtimeHub.processes(id).find((c) => c.name === channel);
+      return p
+        ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
         : undefined;
     },
     { forge: forgeClient },
   );
-  const idleCompute = createIdleCompute(
-    database,
-    runtimeHub,
-    runtimeController,
-    undefined,
-    undefined,
-    undefined,
-    () => substrateBrowsers.reconcilePreviewDesktops(),
-  );
-
   const developerEditors = createDeveloperIDEController(database, config.developerIDEURL);
   const developerIDEEdge = createDeveloperIDEEdge(
     database,
@@ -485,28 +438,24 @@ export async function wireRuntime({
     { policy: identityPolicy },
   );
 
-  async function isActiveSessionAuthorized(
-    userID: string,
-    sessionID: string | undefined,
-  ): Promise<boolean> {
-    if (!sessionID) return false;
-    return hasActivePolicySession(database.db, {
-      userId: userID,
-      sessionId: sessionID,
-      policy: await identityPolicy(),
-      requireAccountActive: true,
-    });
-  }
+  const isActiveSessionAuthorized = async (userID: string, sessionID: string | undefined) =>
+    sessionID
+      ? hasActivePolicySession(database.db, {
+          userId: userID,
+          sessionId: sessionID,
+          policy: await identityPolicy(),
+          requireAccountActive: true,
+        })
+      : false;
 
-  async function sweepDesktopVnc(): Promise<boolean> {
+  const sweepDesktopVnc = async (): Promise<boolean> => {
     let checked = 0;
     await desktopVncHandler.sweep(async (data) => {
       checked++;
       if (!(await isActiveSessionAuthorized(data.userID, data.sessionID))) return false;
       try {
-        if (data.attemptID) {
+        if (data.attemptID)
           await accessController.requireRuntime(data.userID, data.attemptID, "app");
-        }
         return true;
       } catch (cause) {
         if (cause instanceof CommandError) return false;
@@ -514,10 +463,14 @@ export async function wireRuntime({
       }
     });
     return checked > 0;
-  }
+  };
 
-  hooks.registerSessionInvalidation(async () => {
+  refs.onSessionInvalidation(async () => {
     await Promise.allSettled([runtimeAccess.sweep(), developerIDEEdge.sweep(), sweepDesktopVnc()]);
+  });
+  getReadInvalidationHub(database)?.onSettingChange("identity_configuration", () => {
+    runtimeAccess.invalidateVerification();
+    developerIDEEdge.invalidateVerification();
   });
 
   const revokeAccountAccess = createAccountRevocation({
@@ -527,26 +480,16 @@ export async function wireRuntime({
     reconcileSources: (userID) => workspaceSources.reconcileUserAccess(userID),
     revokeRealtime: (userID) => {
       desktopVncHandler.revokeUser(userID);
-      // Revokes both voiceStreamHandler and agentVoiceLiveHandler via wiring-services.
-      hooks.revokeVoiceUser(userID);
+      refs.revokeVoiceUser(userID);
     },
     stopRuntime: async (attemptID) => {
       await cleanupAttemptDesktop(attemptID);
       return runtimeController.stop(attemptID);
     },
-    stopAgent: (changeID) => hooks.stopCoding(changeID, true),
+    stopAgent: (changeID) => refs.stopCoding(changeID, true),
     reconcileForge: async (userID) => forgeAccess?.reconcile(userID),
   });
   const accessRevocation = createAccessRevocation(database, revokeAccountAccess);
-  const forgeIdentityRoutes = createForgeIdentityRoutes({
-    database,
-    identity: kabiroAuth,
-    forgeOrigin: forgePublicOrigin,
-    discoveryURL: forgeDiscoveryURL,
-    reconcile: async () => {
-      await accessRevocation.drain();
-    },
-  });
   const accessService = createAccessService({
     database,
     identity: kabiroAuth,
@@ -554,13 +497,13 @@ export async function wireRuntime({
       await runtimeAccess.revokeMember(projectID, userID);
       await workspaceSources.revokeMember(projectID, userID);
       await developerIDEEdge.revokeUser(userID);
-      hooks.revokeVoiceUser(userID);
+      refs.revokeVoiceUser(userID);
       await sweepDesktopVnc();
     },
     revokeAccount: revokeAccountAccess,
     onRevocationEnqueued: (userID) =>
       userID ? accessRevocation.drainUser(userID) : accessRevocation.wake(),
-    forgeOrigin: forgeAccess ? forgePublicOrigin : undefined,
+    forgeOrigin: forgeAccess ? publicOrigin : undefined,
     mcpAuthorization: kabiroAuth,
   });
 
@@ -571,35 +514,15 @@ export async function wireRuntime({
       .catch(reportFailure("Preview desktop cleanup recovery is unavailable")),
   ]);
 
-  function sameRuntimeOrigin(request: Request) {
-    const origin = request.headers.get("origin");
-    if (origin === null) return false;
-    try {
-      return new URL(origin).origin === kabiroRequestURL(request, kabiroOrigin).origin;
-    } catch {
-      return false;
-    }
-  }
-
-  async function runtimeReady(attemptID: string) {
-    const [attempt] = await database.db
-      .select({ state: runtimeAttempt.state })
-      .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.id, attemptID));
-    return attempt?.state === "ready";
-  }
-
-  const demandRuntime = createRuntimeDemand(runtimeController, runtimeHub);
-
   return {
     runtimeHub,
     runtimeBootstrapEndpoint,
     runtimeEnvironmentByActorEndpoint,
     relayModel,
     reviewMedia,
-    reviewMediaRoutes,
+    reviewMediaRoutes: createReviewMediaRoutes(reviewMedia),
     attachmentStore,
-    attachmentRoutes,
+    attachmentRoutes: createAttachmentRoutes(attachmentStore),
     visualReview,
     desktopVncHandler,
     isActiveSessionAuthorized,
@@ -614,25 +537,56 @@ export async function wireRuntime({
     learningWorker,
     workspaceCommands,
     workspaceFiles,
-    personalCoding,
+    personalCoding: createPersonalCoding(database, runtimeHub),
     workspaceSubmission,
-    workspaceTransferRoutes,
+    workspaceTransferRoutes: createWorkspaceTransferRoutes({
+      identity: kabiroAuth,
+      files: workspaceFiles,
+      origin: kabiroOrigin,
+    }),
     userSSHKeys,
     workspaceSSHGateway,
     releaseController,
-    sourceProtocol,
+    sourceProtocol: createWorkspaceSourceProtocol(workspaceSources),
     projectAppPreviews,
-    idleCompute,
+    idleCompute: createIdleCompute(
+      database,
+      runtimeHub,
+      runtimeController,
+      undefined,
+      undefined,
+      undefined,
+      () => substrateBrowsers.reconcilePreviewDesktops(),
+    ),
     developerEditors,
     developerIDEEdge,
     accessRevocation,
-    forgeIdentityRoutes,
+    forgeIdentityRoutes: createForgeIdentityRoutes({
+      database,
+      identity: kabiroAuth,
+      forgeOrigin: publicOrigin,
+      discoveryURL,
+      reconcile: async () => void (await accessRevocation.drain()),
+    }),
     accessService,
     observeRecoveredRuntimes,
-    sameRuntimeOrigin,
-    runtimeReady,
-    demandRuntime,
+    sameRuntimeOrigin(request: Request) {
+      const origin = request.headers.get("origin");
+      if (origin === null) return false;
+      try {
+        return new URL(origin).origin === kabiroRequestURL(request, kabiroOrigin).origin;
+      } catch {
+        return false;
+      }
+    },
+    async runtimeReady(attemptID: string) {
+      const [attempt] = await database.db
+        .select({ state: runtimeAttempt.state })
+        .from(runtimeAttempt)
+        .where(eq(runtimeAttempt.id, attemptID));
+      return attempt?.state === "ready";
+    },
+    demandRuntime: createRuntimeDemand(runtimeController, runtimeHub),
   };
 }
-
 export type RuntimeSubsystem = Awaited<ReturnType<typeof wireRuntime>>;

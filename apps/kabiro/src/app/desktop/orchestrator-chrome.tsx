@@ -14,8 +14,12 @@ import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
 import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import type { ChatTarget } from "./desktop-space-state";
-import { type DesktopContext, isRunningProjectChange } from "./kabiro-view-models";
+import {
+  type ChatTarget,
+  type DesktopContext,
+  isRunningProjectChange,
+  useDesktopWorkspace,
+} from "./desktop-space-state";
 import {
   type CodingSwitcherSessions,
   type FlatCodingThreadEntry,
@@ -42,11 +46,6 @@ export type OrchestratorTicketStage =
   | "ideas"
   | "done"
   | "cancelled";
-export interface OrchestratorTicketStageInfo {
-  readonly stage: OrchestratorTicketStage;
-  readonly label: string;
-  readonly status: string;
-}
 export interface RunningTaskEntry {
   readonly id: string;
   readonly kind: "ticket" | "coding";
@@ -58,26 +57,35 @@ export interface RunningTaskEntry {
   readonly summary: string;
 }
 
-export function resolveOrchestratorTicketStage(
-  ticket: Ticket,
-  reviewTicketID?: string,
-): OrchestratorTicketStageInfo {
+export function resolveOrchestratorTicketStage(ticket: Ticket, reviewTicketID?: string) {
   if (ticket.state === "done")
-    return { stage: "done", label: t("common.published"), status: t("common.published") };
+    return { stage: "done" as const, label: t("common.published"), status: t("common.published") };
   if (ticket.state === "cancelled")
-    return { stage: "cancelled", label: t("common.cancelled"), status: t("common.cancelled") };
+    return {
+      stage: "cancelled" as const,
+      label: t("common.cancelled"),
+      status: t("common.cancelled"),
+    };
   if (reviewTicketID && ticket.id === reviewTicketID)
     return {
-      stage: "review",
+      stage: "review" as const,
       label: t("common.review"),
       status: t("desktop.statusReadyForReview"),
     };
   if (ticket.state === "in-progress")
-    return { stage: "building", label: t("common.building"), status: t("common.building") };
+    return {
+      stage: "building" as const,
+      label: t("common.building"),
+      status: t("common.building"),
+    };
   if (ticket.state === "ready")
-    return { stage: "spec", label: t("common.specs"), status: t("desktop.stageReadyForBuild") };
+    return {
+      stage: "spec" as const,
+      label: t("common.specs"),
+      status: t("desktop.stageReadyForBuild"),
+    };
   return {
-    stage: "ideas",
+    stage: "ideas" as const,
     label: t("common.ideas"),
     status: ticketBoardStatus({ ticketState: ticket.state }),
   };
@@ -265,7 +273,7 @@ const SPACE_META: readonly {
 ];
 
 function useThreadListModel(
-  getDesktop: () => DesktopContext,
+  desktop: DesktopContext,
   getCodingSessions: () => CodingSwitcherSessions | undefined,
   getFrozenOrder: () => readonly string[],
 ) {
@@ -280,10 +288,9 @@ function useThreadListModel(
     );
 
   const runningBuilds = createMemo(() => {
-    const { signals, board } = getDesktop().core;
-    const projectID = signals.selectedProjectID();
-    const tickets = board.ticketList();
-    return signals
+    const projectID = desktop.core.signals.selectedProjectID();
+    const tickets = desktop.core.board.ticketList();
+    return desktop.core.signals
       .changes()
       .filter((c) => isRunningProjectChange(c, projectID))
       .map((change) => ({ change, ticket: tickets.find((c) => c.id === change.ticketId) }));
@@ -291,8 +298,8 @@ function useThreadListModel(
   const needsTicketIDs = createMemo(
     () =>
       new Set(
-        getDesktop()
-          .derived.needsYouItems()
+        desktop.derived
+          .needsYouItems()
           .map((i) => i.ticketId)
           .filter((id): id is string => Boolean(id)),
       ),
@@ -300,8 +307,8 @@ function useThreadListModel(
   const allTicketThreads = createMemo<Ticket[]>(() => {
     const runningIDs = new Set(runningBuilds().map((e) => e.change.ticketId));
     const needsIDs = needsTicketIDs();
-    const list = getDesktop()
-      .core.board.ticketList()
+    const list = desktop.core.board
+      .ticketList()
       .filter(
         (tk) =>
           !tk.trashedAt &&
@@ -317,9 +324,8 @@ function useThreadListModel(
     return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
   });
   const flatCodingThreads = createMemo<FlatCodingThreadEntry[]>(() => {
-    const { signals, permissions } = getDesktop().core;
-    if (!permissions.canDevelopProject()) return [];
-    const target = signals.chatTarget();
+    if (!desktop.core.permissions.canDevelopProject()) return [];
+    const target = desktop.core.signals.chatTarget();
     const coding = getCodingSessions();
     return resolveFlatCodingThreads({
       spaces: SPACE_META.map(({ space, labelKey, keywordsKey }) => ({
@@ -358,13 +364,13 @@ function useThreadListModel(
     activeCodingThreads: createMemo(() => flatCodingThreads().filter((e) => e.state === "working")),
     idleCodingThreads: createMemo(() => flatCodingThreads().filter((e) => e.state !== "working")),
     filteredReadyToReview: createMemo(() =>
-      filterInbox(getDesktop().derived.needsYouItems(), (i) => i.target === "review"),
+      filterInbox(desktop.derived.needsYouItems(), (i) => i.target === "review"),
     ),
     filteredNeedsYou: createMemo(() =>
-      filterInbox(getDesktop().derived.needsYouItems(), (i) => i.target !== "review"),
+      filterInbox(desktop.derived.needsYouItems(), (i) => i.target !== "review"),
     ),
     filteredOtherProjects: createMemo(() =>
-      filterInbox(getDesktop().derived.otherProjectsNeedsYouItems(), () => true, true),
+      filterInbox(desktop.derived.otherProjectsNeedsYouItems(), () => true, true),
     ),
     filteredRunning: createMemo(() => {
       const shownNeeds = needsTicketIDs();
@@ -382,7 +388,7 @@ function useThreadListModel(
     showFilter: createMemo(
       () =>
         flatCodingThreads().length +
-          getDesktop().derived.allNeedsYouItems().length +
+          desktop.derived.allNeedsYouItems().length +
           runningBuilds().length +
           allTicketThreads().length >
         4,
@@ -432,20 +438,16 @@ function ThreadFilterInput(props: {
 }
 
 export function OrchestratorThreadSwitcher(props: {
-  desktop: DesktopContext;
   codingSessions?: CodingSwitcherSessions | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   trigger: JSX.Element;
   triggerAriaLabel?: string | undefined;
 }) {
+  const desktop = useDesktopWorkspace();
   let filterRef: HTMLInputElement | undefined;
   const [frozenTicketOrder, setFrozenTicketOrder] = createSignal<readonly string[]>([]);
-  const model = useThreadListModel(
-    () => props.desktop,
-    () => props.codingSessions,
-    frozenTicketOrder,
-  );
+  const model = useThreadListModel(desktop, () => props.codingSessions, frozenTicketOrder);
   const handleOpenChange = (isOpen: boolean) => {
     if (isOpen) setFrozenTicketOrder(model.allTicketThreads().map((ticket) => ticket.id));
     else {
@@ -489,7 +491,6 @@ export function OrchestratorThreadSwitcher(props: {
           />
         </Show>
         <OrchestratorThreadSections
-          desktop={props.desktop}
           codingSessions={props.codingSessions}
           model={model}
           stayInFullChat={false}
@@ -501,11 +502,11 @@ export function OrchestratorThreadSwitcher(props: {
 }
 
 export function TelegramThreadsSidebar(props: {
-  desktop: DesktopContext;
   codingSessions?: CodingSwitcherSessions | undefined;
 }) {
+  const desktop = useDesktopWorkspace();
   const model = useThreadListModel(
-    () => props.desktop,
+    desktop,
     () => props.codingSessions,
     () => [],
   );
@@ -523,7 +524,6 @@ export function TelegramThreadsSidebar(props: {
       </div>
       <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1.5 pb-3 [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent] [&_.chat-thread-meta>small:empty]:hidden">
         <OrchestratorThreadSections
-          desktop={props.desktop}
           codingSessions={props.codingSessions}
           model={model}
           stayInFullChat
@@ -544,16 +544,14 @@ function inboxKindTag(item: InboxItem): string {
   return t(item.target === "conversation" ? "desktop.statusNeedsYourReply" : "common.actionNeeded");
 }
 
-function ThreadGroup(props: { label: string; children: JSX.Element }) {
-  return (
-    <div class="chat-thread-group mt-1 flex flex-col gap-0.5 border-t border-line-subtle/75 pt-1.5 first:mt-0 first:border-t-0 first:pt-0">
-      <div class="chat-thread-group-label px-2 py-0.5 font-sans text-[11px] font-medium leading-[1.2] text-ink-faint">
-        {props.label}
-      </div>
-      {props.children}
+const ThreadGroup = (props: { label: string; children: JSX.Element }) => (
+  <div class="chat-thread-group mt-1 flex flex-col gap-0.5 border-t border-line-subtle/75 pt-1.5 first:mt-0 first:border-t-0 first:pt-0">
+    <div class="chat-thread-group-label px-2 py-0.5 font-sans text-[11px] font-medium leading-[1.2] text-ink-faint">
+      {props.label}
     </div>
-  );
-}
+    {props.children}
+  </div>
+);
 
 function ThreadRowButton(props: {
   dotClass: string;
@@ -666,9 +664,8 @@ function InboxThreadRow(props: {
   const title = () => props.item.ticketTitle || props.item.title;
   const subtitle = () => {
     const preview = cleanPreviewSnippet(props.item.preview);
-    if (props.kind === "ready") {
+    if (props.kind === "ready")
       return preview ? `${t("desktop.readyToReview")} · ${preview}` : t("desktop.readyToReview");
-    }
     const detail = preview ?? inboxKindTag(props.item);
     return props.kind === "other" ? `${props.item.projectName} · ${detail}` : detail;
   };
@@ -705,16 +702,16 @@ function InboxThreadRow(props: {
 }
 
 function OrchestratorThreadSections(props: {
-  desktop: DesktopContext;
   codingSessions?: CodingSwitcherSessions | undefined;
   model: ThreadListModel;
   stayInFullChat: boolean;
   onClose: () => void;
 }) {
-  const { signals, board } = props.desktop.core;
-  const { inboxState } = props.desktop.controllers;
-  const { spaceActions } = props.desktop.commands;
-  const { derived } = props.desktop;
+  const desktop = useDesktopWorkspace();
+  const { signals, board } = desktop.core;
+  const { inboxState } = desktop.controllers;
+  const { spaceActions } = desktop.commands;
+  const { derived } = desktop;
 
   const selectTarget = (next: ChatTarget) => {
     void spaceActions.selectChatTarget(next, { openDock: !props.stayInFullChat });
@@ -786,7 +783,6 @@ function OrchestratorThreadSections(props: {
               />
             )}
           </For>
-
           <For each={props.model.filteredNeedsYou()} keyed={(item) => item.id}>
             {(item) => (
               <InboxThreadRow
@@ -814,7 +810,6 @@ function OrchestratorThreadSections(props: {
               />
             )}
           </For>
-
           <For each={props.model.filteredRunning()} keyed={(entry) => entry.change.id}>
             {(entry) => (
               <ThreadRowButton
@@ -828,7 +823,6 @@ function OrchestratorThreadSections(props: {
               />
             )}
           </For>
-
           <For each={props.model.activeCodingThreads()} keyed={(entry) => entry.id}>
             {(entry) => (
               <CodingSessionRow entry={entry()} onSelect={() => selectCodingEntry(entry())} />

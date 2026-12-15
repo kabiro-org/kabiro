@@ -8,11 +8,11 @@ import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/b
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
 import {
   confirmSettledOpenCodeInput,
+  connectOpenCodeBrowser,
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
   promptRecordedOpenCodeInput,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { connectOpenCodeBrowser } from "../../apps/kabiro/src/agents/agent/opencode-helpers";
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";

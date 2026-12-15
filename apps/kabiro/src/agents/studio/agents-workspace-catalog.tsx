@@ -79,13 +79,11 @@ export function AgentsCatalogHome(props: {
   onSelectAgent: (slug: string) => void;
   onCreatePreset: (input: { name: string; description: string; instructions: string }) => void;
 }) {
-  const [activePresetSeed, setActivePresetSeed] = createSignal<string | null>(() => {
-    void props.creating;
-    return null;
-  });
+  const [selectedPresetSeed, setSelectedPresetSeed] = createSignal<string | null>(null);
+  const activePresetSeed = () => (props.creating ? selectedPresetSeed() : null);
 
   function triggerPreset(preset: (typeof AGENT_STARTER_PRESETS)[number]) {
-    setActivePresetSeed(preset.seed);
+    setSelectedPresetSeed(preset.seed);
     props.onCreatePreset({
       name: t(preset.nameKey),
       description: t(preset.descKey),

@@ -6,15 +6,19 @@ import { TicketAttentionControls } from "../../planning/inbox/ticket-people";
 import { ticketReference } from "../../planning/projects/contracts";
 import { getKnowledgeSources } from "../../platform/server-functions/planning";
 import { t } from "../i18n/client";
+import {
+  optimisticMoveKnowledgePage,
+  updateKnowledgePageIcon as updateKnowledgePageIconOptimistic,
+} from "../realtime/planning-queries";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { KeepMounted, type StudioWindowChrome } from "../ui/workspace-chrome";
-import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./desktop-space-actions";
-import { latestAgentToolActivity } from "./kabiro-agent-state";
+import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./desktop-runtime-panes";
 import {
   type DesktopContext,
   resolveLocalConnectContext,
   useDesktopWorkspace,
-} from "./kabiro-view-models";
+} from "./desktop-space-state";
+import { latestAgentToolActivity } from "./kabiro-agent-state";
 
 const PANELS = {
   epicProposal: definePanel(
@@ -110,13 +114,17 @@ async function moveKnowledgePage(
   );
   const projectId = desktop.core.signals.selectedProjectID();
   if (!page || !projectId) throw new Error(t("desktop.wikiPageNotFound"));
-  await desktop.core.planningStore.mutate.knowledge.move({
-    projectId,
-    pageId: input.pageId,
-    parentId: input.parentId,
-    beforeId: input.beforeId,
-    expectedVersion: page.version,
-  });
+  await optimisticMoveKnowledgePage(
+    desktop.controllers.knowledge.outlineQuery,
+    desktop.controllers.knowledge.pageQuery,
+    {
+      projectId,
+      pageId: input.pageId,
+      parentId: input.parentId,
+      beforeId: input.beforeId,
+      expectedVersion: page.version,
+    },
+  );
 }
 
 async function updateKnowledgePageIcon(
@@ -125,12 +133,16 @@ async function updateKnowledgePageIcon(
 ) {
   const page = desktop.controllers.knowledge.page.data();
   if (!page) throw new Error(t("desktop.wikiPageNotFound"));
-  await desktop.core.planningStore.mutate.knowledge.setIcon({
-    projectId: page.projectId,
-    pageId: page.id,
-    expectedVersion: page.version,
-    icon,
-  });
+  await updateKnowledgePageIconOptimistic(
+    desktop.controllers.knowledge.outlineQuery,
+    desktop.controllers.knowledge.pageQuery,
+    {
+      projectId: page.projectId,
+      pageId: page.id,
+      expectedVersion: page.version,
+      icon,
+    },
+  );
 }
 
 function agentMatchesSelectedChange(desktop: DesktopContext, ticketID: string): boolean {

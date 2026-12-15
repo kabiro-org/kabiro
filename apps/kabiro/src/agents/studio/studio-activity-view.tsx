@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createStore, For, Show } from "solid-js";
 import {
   type AgentEvalView,
   type ProjectAgentRunStep,
@@ -18,6 +18,7 @@ import {
 } from "../../platform/server-functions/agents";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import {
+  errorText,
   formatDuration,
   formatScorePct,
   totalRunTokens,
@@ -46,32 +47,43 @@ export function ActivityCatalogView(props: {
   onInvestigateWithAI: (input: { title: string; prompt: string }) => void;
   onOpenSettings?: (() => void) | undefined;
 }) {
-  const [tab, setTab] = createSignal<"evals" | "traces">("evals");
-  const [runningTarget, setRunningTarget] = createSignal<string | null>(null);
-  const [runError, setRunError] = createSignal("");
+  const [state, setState] = createStore({
+    tab: "evals" as "evals" | "traces",
+    runningTarget: null as string | null,
+    runError: "",
+  });
   const agentNameBySlug = createMemo(() => new Map(props.agents.map((a) => [a.slug, a.name])));
 
   async function runEvals(item?: AgentEvalView) {
-    if (runningTarget() || (!item && props.evals.length === 0)) return;
-    setRunningTarget(item ? `${item.agentSlug}:${item.evalKey}` : "__all__");
-    setRunError("");
+    if (state.runningTarget || (!item && props.evals.length === 0)) return;
+    setState((s) => {
+      s.runningTarget = item ? `${item.agentSlug}:${item.evalKey}` : "__all__";
+      s.runError = "";
+    });
     try {
       if (item) {
         await runProjectAgentEvals({ data: [props.projectID, item.agentSlug, item.evalKey] });
       } else {
         const errors: string[] = [];
         for (const agentSlug of new Set(props.evals.map((e) => e.agentSlug))) {
-          await runProjectAgentEvals({ data: [props.projectID, agentSlug] }).catch((cause) => {
-            errors.push(`${agentSlug}: ${cause instanceof Error ? cause.message : String(cause)}`);
-          });
+          await runProjectAgentEvals({ data: [props.projectID, agentSlug] }).catch((cause) =>
+            errors.push(`${agentSlug}: ${errorText(cause)}`),
+          );
         }
-        if (errors.length > 0) setRunError(errors.join(" · "));
+        if (errors.length > 0)
+          setState((s) => {
+            s.runError = errors.join(" · ");
+          });
       }
       await props.onRefresh();
     } catch (cause) {
-      setRunError(cause instanceof Error ? cause.message : String(cause));
+      setState((s) => {
+        s.runError = errorText(cause);
+      });
     } finally {
-      setRunningTarget(null);
+      setState((s) => {
+        s.runningTarget = null;
+      });
     }
   }
 
@@ -80,7 +92,7 @@ export function ActivityCatalogView(props: {
       <header class="flex h-10 flex-none items-center justify-between gap-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_25%,transparent)] px-5">
         <SettingsScopeTabs
           label={t("desktop.agentsNavActivity")}
-          value={tab()}
+          value={state.tab}
           options={[
             { id: "evals", label: `${t("common.tests")} (${props.evals.length})` },
             {
@@ -88,18 +100,22 @@ export function ActivityCatalogView(props: {
               label: `${t("desktop.agentsTracesCatalogTitle")} (${props.runs.length})`,
             },
           ]}
-          onChange={setTab}
+          onChange={(next) =>
+            setState((s) => {
+              s.tab = next;
+            })
+          }
         />
-        <Show when={tab() === "evals" && props.evals.length > 0}>
+        <Show when={state.tab === "evals" && props.evals.length > 0}>
           <button
             type="button"
-            disabled={runningTarget() !== null}
+            disabled={state.runningTarget !== null}
             class="primary-button inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium disabled:opacity-50 [&_svg]:size-3"
             onClick={() => void runEvals()}
           >
             <Icon name="play" />
             <span>
-              {runningTarget() === "__all__"
+              {state.runningTarget === "__all__"
                 ? t("desktop.agentsEvalsRunning")
                 : `${t("desktop.agentsEvalsRunAll")} (${props.evals.length})`}
             </span>
@@ -107,7 +123,7 @@ export function ActivityCatalogView(props: {
         </Show>
       </header>
 
-      <Show when={runError()}>
+      <Show when={state.runError}>
         {(msg) => (
           <div
             class="border-b border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-5 py-2 text-xs text-ink"
@@ -120,7 +136,7 @@ export function ActivityCatalogView(props: {
 
       <div class="min-h-0 flex-1 overflow-y-auto">
         <Show
-          when={tab() === "evals"}
+          when={state.tab === "evals"}
           fallback={
             <div class="px-5 py-4">
               <TracesList
@@ -185,13 +201,13 @@ export function ActivityCatalogView(props: {
                         <button
                           type="button"
                           class={STUDIO_INLINE_BTN}
-                          disabled={runningTarget() !== null}
+                          disabled={state.runningTarget !== null}
                           onClick={() => void runEvals(item)}
                         >
                           <Icon name="play" />
                           <span>
                             {t(
-                              runningTarget() === rowKey()
+                              state.runningTarget === rowKey()
                                 ? "desktop.agentsEvalsRunning"
                                 : "desktop.agentsEvalsRunOne",
                             )}
@@ -610,12 +626,14 @@ export function TracesList(props: {
   onInvestigateWithAI?: ((input: { title: string; prompt: string }) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
 }) {
-  const [sourceFilter, setSourceFilter] = createSignal<"all" | "production" | "studio">("all");
-  const [versionFilter, setVersionFilter] = createSignal<string>("all");
-  const [promotedIds, setPromotedIds] = createSignal<Record<string, boolean>>({});
-  const [promotingId, setPromotingId] = createSignal<string | null>(null);
-  const [promoteError, setPromoteError] = createSignal("");
-  const [expandedRunId, setExpandedRunId] = createSignal<string | null>(null);
+  const [state, setState] = createStore({
+    sourceFilter: "all" as "all" | "production" | "studio",
+    versionFilter: "all",
+    promotedIds: {} as Record<string, boolean>,
+    promotingId: null as string | null,
+    promoteError: "",
+    expandedRunId: null as string | null,
+  });
 
   const prodCount = createMemo(() => props.runs.filter((r) => r.source === "production").length);
   const availableVersions = createMemo(() =>
@@ -624,11 +642,13 @@ export function TracesList(props: {
   const filteredRuns = createMemo(() =>
     props.runs.filter(
       (run) =>
-        matchesSourceFilter(run, sourceFilter()) &&
-        (versionFilter() === "all" || run.promptVersion === versionFilter()),
+        matchesSourceFilter(run, state.sourceFilter) &&
+        (state.versionFilter === "all" || run.promptVersion === state.versionFilter),
     ),
   );
-  const versionSummaries = createMemo(() => summarizePromptVersions(props.runs, sourceFilter()));
+  const versionSummaries = createMemo(() =>
+    summarizePromptVersions(props.runs, state.sourceFilter),
+  );
 
   function resolveEvalTargetSlug(run: ProjectAgentRunView): string | undefined {
     if (props.canContribute === false) return undefined;
@@ -637,9 +657,11 @@ export function TracesList(props: {
 
   async function promoteToEval(run: ProjectAgentRunView) {
     const targetSlug = resolveEvalTargetSlug(run);
-    if (!targetSlug || promotingId()) return;
-    setPromotingId(run.id);
-    setPromoteError("");
+    if (!targetSlug || state.promotingId) return;
+    setState((s) => {
+      s.promotingId = run.id;
+      s.promoteError = "";
+    });
     try {
       await upsertProjectAgentEval({
         data: [
@@ -657,18 +679,24 @@ export function TracesList(props: {
           },
         ],
       });
-      setPromotedIds((prev) => ({ ...prev, [run.id]: true }));
+      setState((s) => {
+        s.promotedIds[run.id] = true;
+      });
       await props.onCreatedEval?.();
     } catch (cause) {
-      setPromoteError(cause instanceof Error ? cause.message : String(cause));
+      setState((s) => {
+        s.promoteError = errorText(cause);
+      });
     } finally {
-      setPromotingId(null);
+      setState((s) => {
+        s.promotingId = null;
+      });
     }
   }
 
   return (
     <div class="grid gap-6">
-      <Show when={promoteError()}>
+      <Show when={state.promoteError}>
         {(msg) => (
           <div
             class="rounded-sm border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-2 text-xs text-ink"
@@ -699,7 +727,7 @@ export function TracesList(props: {
         <div class="flex flex-wrap items-center justify-between gap-3">
           <SettingsScopeTabs
             label={t("desktop.agentsTracesCatalogTitle")}
-            value={sourceFilter()}
+            value={state.sourceFilter}
             options={[
               { id: "all", label: `${t("common.all")} (${props.runs.length})` },
               {
@@ -711,18 +739,26 @@ export function TracesList(props: {
                 label: `${t("desktop.agentsTracesSourceStudio")} (${props.runs.length - prodCount()})`,
               },
             ]}
-            onChange={setSourceFilter}
+            onChange={(next) =>
+              setState((s) => {
+                s.sourceFilter = next;
+              })
+            }
           />
           <Show when={availableVersions().length > 0}>
             <ChoiceSelect
               aria-label={t("desktop.agentsTracesVersionFilter")}
               class="min-h-8 py-1 text-xs"
-              value={versionFilter()}
+              value={state.versionFilter}
               options={[
                 { value: "all", label: t("desktop.agentsTracesAllVersions") },
                 ...availableVersions().map((v) => ({ value: v, label: v })),
               ]}
-              onChange={setVersionFilter}
+              onChange={(next) =>
+                setState((s) => {
+                  s.versionFilter = next;
+                })
+              }
             />
           </Show>
         </div>
@@ -732,8 +768,12 @@ export function TracesList(props: {
         <VersionCompareTable
           summaries={versionSummaries()}
           hasScoreData={versionSummaries().some((row) => row.avgScorePct !== null)}
-          activeVersion={versionFilter()}
-          onSelectVersion={setVersionFilter}
+          activeVersion={state.versionFilter}
+          onSelectVersion={(next) =>
+            setState((s) => {
+              s.versionFilter = next;
+            })
+          }
         />
       </Show>
 
@@ -751,11 +791,13 @@ export function TracesList(props: {
               <TraceRunCard
                 run={run}
                 canPromote={Boolean(resolveEvalTargetSlug(run))}
-                expanded={expandedRunId() === run.id}
-                promoted={Boolean(promotedIds()[run.id])}
-                promoting={promotingId() === run.id}
+                expanded={state.expandedRunId === run.id}
+                promoted={Boolean(state.promotedIds[run.id])}
+                promoting={state.promotingId === run.id}
                 onToggleExpanded={() =>
-                  setExpandedRunId(expandedRunId() === run.id ? null : run.id)
+                  setState((s) => {
+                    s.expandedRunId = s.expandedRunId === run.id ? null : run.id;
+                  })
                 }
                 onPromoteToEval={() => void promoteToEval(run)}
                 onReplayInChat={props.onReplayInChat}

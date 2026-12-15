@@ -41,7 +41,6 @@ type AgentTurnMeta = {
   codingBootstrap?: boolean | null;
   codingSessionTitle?: string | null;
   codingSkillAttachments?: unknown[];
-  codingModelRequestEpoch?: number | null;
   codingTerminalOutcome?: Record<string, unknown> | null;
   codingIntentCreatedAt?: string | null;
   committedSha?: string | null;

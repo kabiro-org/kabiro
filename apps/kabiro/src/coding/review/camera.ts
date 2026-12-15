@@ -193,7 +193,7 @@ function closeOpenViewportShot(shots: CameraShot[], atMs: number): void {
   for (let j = shots.length - 1; j >= 0; j--) {
     const prev = shots[j];
     if (prev?.kind === "viewport") {
-      shots[j] = { ...prev, endMs: Math.max(prev.startMs, atMs) };
+      shots[j] = { ...prev, endMs: Math.max(prev.startMs, Math.min(prev.endMs, atMs)) };
       return;
     }
   }
@@ -280,11 +280,11 @@ function resolveProofFollowup(params: {
 }
 
 function mergeClusteredAction(
-  shots: CameraShot[],
+  shots: readonly CameraShot[],
   cueTimeMs: number,
   region: CameraRegion,
   startMs: number,
-): { region: CameraRegion; startMs: number } {
+): { region: CameraRegion; startMs: number; replaceIdx: number | undefined } {
   let prevIdx = -1;
   for (let i = shots.length - 1; i >= 0; i--) {
     if (shots[i]?.kind !== "viewport") {
@@ -298,15 +298,18 @@ function mergeClusteredAction(
     !prev.region ||
     cueTimeMs - prev.endMs > CLUSTER_GAP_MS - HOLD_MS
   ) {
-    return { region, startMs };
+    return { region, startMs, replaceIdx: undefined };
   }
   const a = regionCenter(prev.region);
   const b = regionCenter(region);
   if (Math.hypot(a.cx - b.cx, a.cy - b.cy) > CLUSTER_DISTANCE) {
-    return { region, startMs };
+    return { region, startMs, replaceIdx: undefined };
   }
-  shots.splice(prevIdx, 1);
-  return { region: unionRegions(prev.region, region), startMs: prev.startMs };
+  return {
+    region: unionRegions(prev.region, region),
+    startMs: prev.startMs,
+    replaceIdx: prevIdx,
+  };
 }
 
 function appendStandaloneDiffShot(
@@ -382,6 +385,9 @@ function planActionShot(params: {
     consumedDiffs,
   });
   if (endMs <= clustered.startMs) return;
+  if (clustered.replaceIdx !== undefined) {
+    shots.splice(clustered.replaceIdx, 1);
+  }
   trimForegroundShotsBefore(shots, clustered.startMs);
   shots.push({
     startMs: clustered.startMs,
@@ -406,7 +412,7 @@ export function planCameraShots(cues: readonly ReviewCue[], durationMs: number):
     if (!cue) continue;
 
     if (cue.kind === "viewport") {
-      closeOpenViewportShot(shots, cue.tMs);
+      closeOpenViewportShot(shots, clamp(cue.tMs, 0, durationMs));
       currentViewport = cue.region;
       const base = frameViewport(currentViewport);
       if (base.scale > 1.01 && currentViewport) {
@@ -459,21 +465,40 @@ export function planCameraShots(cues: readonly ReviewCue[], durationMs: number):
   return shots;
 }
 
+function easeBetween(
+  from: CameraTransform,
+  to: CameraTransform,
+  elapsedMs: number,
+): CameraTransform {
+  if (elapsedMs >= TRANSITION_MS) return to;
+  return lerpTransform(from, to, elapsedMs / TRANSITION_MS);
+}
+
 function baseTransformAt(shots: readonly CameraShot[], timeMs: number): CameraTransform {
   let prev = IDENTITY_TRANSFORM;
+  let prevEndMs = -Infinity;
+
   for (const shot of shots) {
     if (shot.kind !== "viewport") continue;
-    if (timeMs < shot.startMs) return prev;
-    if (timeMs <= shot.endMs) {
-      const elapsed = timeMs - shot.startMs;
-      if (elapsed < TRANSITION_MS) {
-        return lerpTransform(prev, shot.transform, elapsed / TRANSITION_MS);
-      }
-      return shot.transform;
+    if (timeMs < shot.startMs) {
+      return prevEndMs > -Infinity
+        ? easeBetween(prev, IDENTITY_TRANSFORM, timeMs - prevEndMs)
+        : prev;
     }
-    prev = shot.transform;
+    const from =
+      prevEndMs > -Infinity && shot.startMs > prevEndMs
+        ? easeBetween(prev, IDENTITY_TRANSFORM, shot.startMs - prevEndMs)
+        : prev;
+    if (timeMs <= shot.endMs) {
+      return easeBetween(from, shot.transform, timeMs - shot.startMs);
+    }
+    prev = easeBetween(from, shot.transform, shot.endMs - shot.startMs);
+    prevEndMs = shot.endMs;
   }
-  return IDENTITY_TRANSFORM;
+
+  return prevEndMs > -Infinity
+    ? easeBetween(prev, IDENTITY_TRANSFORM, timeMs - prevEndMs)
+    : IDENTITY_TRANSFORM;
 }
 
 function extractCueSignals(
@@ -482,39 +507,49 @@ function extractCueSignals(
   activeRegion: CameraRegion | undefined,
 ) {
   let activeCue: ReviewCue | undefined;
+  let activeTimeMs = -Infinity;
   let keyLabel: string | undefined;
+  let keyTimeMs = -Infinity;
   let ripple: CameraRipple | undefined;
+  let rippleTimeMs = -Infinity;
 
-  for (let i = cues.length - 1; i >= 0; i--) {
+  for (let i = 0; i < cues.length; i++) {
     const cue = cues[i];
     if (!cue) continue;
     const delta = timeMs - cue.tMs;
-    if (!ripple && cue.kind === "click" && delta >= 0 && delta <= RIPPLE_DURATION_MS) {
+    if (
+      cue.kind === "click" &&
+      delta >= 0 &&
+      delta <= RIPPLE_DURATION_MS &&
+      cue.tMs >= rippleTimeMs
+    ) {
       const target = cue.region ?? activeRegion;
       if (target) {
         const { cx, cy } = regionCenter(target);
         ripple = { cx, cy, progress: clamp(delta / RIPPLE_DURATION_MS, 0, 1) };
+        rippleTimeMs = cue.tMs;
       }
     }
     if (
-      !keyLabel &&
       cue.kind === "key" &&
       cue.label &&
       delta >= 0 &&
-      delta <= KEY_BADGE_DURATION_MS
+      delta <= KEY_BADGE_DURATION_MS &&
+      cue.tMs >= keyTimeMs
     ) {
       keyLabel = cue.label;
+      keyTimeMs = cue.tMs;
     }
     if (
-      !activeCue &&
       cue.kind !== "diff" &&
       cue.kind !== "viewport" &&
       delta >= -250 &&
-      delta <= 1600
+      delta <= 1600 &&
+      cue.tMs >= activeTimeMs
     ) {
       activeCue = cue;
+      activeTimeMs = cue.tMs;
     }
-    if (ripple && keyLabel && activeCue) break;
   }
   return { activeCue, keyLabel, ripple };
 }

@@ -19,6 +19,7 @@ import { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "../../a
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
+import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { prepareRuntimeRepository, resolveRepositoryRevision } from "./git-http";
@@ -37,6 +38,7 @@ import {
 } from "./substrate";
 import {
   applyActorEdgeConfiguration,
+  applyProjectExecutionPolicy,
   configuredSubstrateInstallation,
   createSubstrateControls,
   ensureSubstrateResources,
@@ -94,6 +96,32 @@ const resolveIntentTemplateName = (
   intent.templateName ??
   (intent.templateSHA256 ? `tpl-${intent.templateSHA256.slice(0, 16)}` : "runtime");
 
+async function prepareNativeBeforeCreate(opts: {
+  atespace: string;
+  projectID: string;
+  editorPrincipal: string;
+  template: ReturnType<typeof renderSubstrateTemplate>;
+  editor: SubstrateCall;
+  owner: SubstrateCall;
+  attemptID: string;
+  repository?: string | undefined;
+  revision?: string | undefined;
+}) {
+  await Promise.all([
+    ensureSubstrateResources({
+      atespace: opts.atespace,
+      projectID: opts.projectID,
+      editorPrincipal: opts.editorPrincipal,
+      template: opts.template,
+      editor: opts.editor,
+      owner: opts.owner,
+    }),
+    ...(opts.repository?.startsWith("file://") && opts.revision
+      ? [prepareRuntimeRepository(opts.attemptID, opts.repository, opts.revision)]
+      : []),
+  ]);
+}
+
 export function createSubstrateOwner<
   Intent extends ProvisionIntentBase,
   Bound extends SubstrateExecutionConfig,
@@ -146,10 +174,6 @@ export function createSubstrateOwner<
       .where(and(where, isNotNull(runtimeAttempt.provisionIntent)));
     const ownerId = raw?.workspaceId ?? raw?.verificationId ?? raw?.isolatedOwnerId ?? null;
     if (!raw || !ownerId || !raw.intent) return undefined;
-    const retained = retainedSubstrateConfiguration(
-      await resolveProjectSubstrateConfig(sql, config),
-      raw.intent.configuration,
-    );
     return {
       ownerId,
       kind: raw.isolatedKind ?? "workspace",
@@ -159,7 +183,10 @@ export function createSubstrateOwner<
       state: raw.state,
       actorUid: raw.actorUid,
       intent: raw.intent,
-      retained,
+      retained: retainedSubstrateConfiguration(
+        await resolveProjectSubstrateConfig(sql, config),
+        raw.intent.configuration,
+      ),
     };
   }
 
@@ -337,18 +364,18 @@ export async function startOwnedSubstrateAttempt<
   };
   return opts.executionFor(row).start(opts.userID, false, scope, {
     provisionIntent: plan.intent,
-    beforeCreate: async () => {
-      await ensureSubstrateResources({
+    beforeCreate: () =>
+      prepareNativeBeforeCreate({
         atespace: projectAtespaceName(selected.projectID),
         projectID: selected.projectID,
         editorPrincipal: selected.editorPrincipal,
         template: plan.template,
         editor: opts.editor,
         owner: opts.owner,
-      });
-      if (plan.repository?.startsWith("file://") && plan.revision)
-        await prepareRuntimeRepository(attemptID, plan.repository, plan.revision);
-    },
+        attemptID,
+        repository: plan.repository,
+        revision: plan.revision,
+      }),
   });
 }
 
@@ -433,7 +460,7 @@ export async function classifyWorkspaceProvisionPhase(options: {
     sourceOnly,
     recordStart,
   } = options;
-  const [[latest], resolvedDesired, [workspace]] = await Promise.all([
+  const [[latest], projectPolicy, [workspace]] = await Promise.all([
     sql<
       {
         generation: number;
@@ -443,17 +470,20 @@ export async function classifyWorkspaceProvisionPhase(options: {
         deletedAt: Date | null;
         intent: WorkspaceIntent;
       }[]
-    >`
-      SELECT generation::int AS generation, state, ready_at AS "readyAt", actor_uid AS "actorUID",
+    >`SELECT generation::int AS generation, state, ready_at AS "readyAt", actor_uid AS "actorUID",
         deleted_at AS "deletedAt", provision_intent AS intent
       FROM kabiro.runtime_attempt
       WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL
       ORDER BY generation DESC LIMIT 1`,
-    resolveProjectSubstrateConfig(sql, desiredConfiguration),
+    policyIn(sql, desiredConfiguration.projectID),
     sql<WorkspaceRecord[]>`
       SELECT owner_user_id AS owner, change_id AS "changeID", source_branch AS branch, kind
       FROM kabiro.development_workspace WHERE id=${workspaceID}`,
   ]);
+  const resolvedDesired = applyProjectExecutionPolicy(
+    desiredConfiguration,
+    projectPolicy.effective,
+  );
   const projectID = latest
     ? retainedSubstrateConfiguration(resolvedDesired, latest.intent.configuration).projectID
     : resolvedDesired.projectID;
@@ -503,7 +533,7 @@ export async function classifyWorkspaceProvisionPhase(options: {
   const attemptID = runtimeIdentity(workspaceID, generation).attemptID;
   const config = prior
     ? retainedSubstrateConfiguration(resolvedDesired, prior.intent.configuration)
-    : await resolveProjectSubstrateConfig(sql, desiredConfiguration, {
+    : applyProjectExecutionPolicy(desiredConfiguration, projectPolicy.effective, {
         applyTier: true,
         oomStepFrom:
           generation > 1 ? await previousCrashedOomResources(sql, workspaceID, "workspace") : null,
@@ -662,19 +692,21 @@ export function createSubstrateWorkspaces(
     projectID: string,
     changeID: string | undefined,
   ) {
-    const [ticket] = changeID
-      ? await sql<{ id: string; revision: string; branch: string }[]>`
-          SELECT c.ticket_id AS id, COALESCE(c.head_sha, c.base_sha) AS revision, c.branch_name AS branch
-          FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
-          WHERE c.id=${changeID} AND c.project_id=${projectID}
-            AND (c.state IN ('active','failed') OR (c.state='starting' AND c.runtime_attempt_id IS NOT NULL))
-            AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL`
-      : [];
+    const [[ticket], [proj]] = await Promise.all([
+      changeID
+        ? sql<{ id: string; revision: string; branch: string }[]>`
+            SELECT c.ticket_id AS id, COALESCE(c.head_sha, c.base_sha) AS revision, c.branch_name AS branch
+            FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
+            WHERE c.id=${changeID} AND c.project_id=${projectID}
+              AND (c.state IN ('active','failed') OR (c.state='starting' AND c.runtime_attempt_id IS NOT NULL))
+              AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL`
+        : Promise.resolve([]),
+      sql<{ repository: string; branch: string; actorTemplatePath: string }[]>`
+        SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath"
+        FROM kabiro.project WHERE id=${projectID}`,
+    ]);
     if (changeID && !ticket)
       throw new CommandError("conflict", "Approved Ticket branch is not ready");
-    const [proj] = await sql<{ repository: string; branch: string; actorTemplatePath: string }[]>`
-      SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath"
-      FROM kabiro.project WHERE id=${projectID}`;
     if (!proj) throw new CommandError("not-found", "Project not found");
     return { ticket, proj };
   }
@@ -693,10 +725,19 @@ export function createSubstrateWorkspaces(
   }) {
     const { sql, phase, workspaceID, userID, changeID, recordStart, sourceOnly } = opts;
     const prior = phase.phase === "resume-incomplete" ? phase.prior : undefined;
-    const { ticket, proj } = await loadProvisionContext(sql, phase.config.projectID, changeID);
-    const initialRevision = phase.workspace
-      ? await substrateWorkspaceRevisionIn(sql, workspaceID)
-      : (ticket?.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch)));
+    const [{ ticket, proj }, workspaceRevision, environment] = await Promise.all([
+      loadProvisionContext(sql, phase.config.projectID, changeID),
+      phase.workspace ? substrateWorkspaceRevisionIn(sql, workspaceID) : Promise.resolve(null),
+      prior?.intent.environment
+        ? Promise.resolve(prior.intent.environment)
+        : readProjectEnvironmentIn(sql, phase.config.projectID, "development").then(
+            (env) => env ?? { version: 0, secretKey: null },
+          ),
+    ]);
+    const initialRevision =
+      workspaceRevision ??
+      ticket?.revision ??
+      (await resolveRepositoryRevision(proj.repository, proj.branch));
     const branch = phase.workspace?.branch ?? ticket?.branch ?? proj.branch;
     const actorTemplatePath = prior?.intent.actorTemplatePath ?? proj.actorTemplatePath;
     const startup = await resolveStartupConfig(
@@ -709,11 +750,6 @@ export function createSubstrateWorkspaces(
       initialRevision,
       actorTemplatePath,
     );
-    const environment = prior?.intent.environment ??
-      (await readProjectEnvironmentIn(sql, phase.config.projectID, "development")) ?? {
-        version: 0,
-        secretKey: null,
-      };
     const template = renderBoundSubstrateTemplate({
       config: phase.config,
       secret,
@@ -779,7 +815,8 @@ export function createSubstrateWorkspaces(
               sourceBranch: branch,
               sourceRevision: startup.revision,
               createdBy: userID,
-            });
+            })
+            .onConflictDoNothing();
         }
         if (!phase.grant)
           await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, sourceOnly);
@@ -787,18 +824,18 @@ export function createSubstrateWorkspaces(
       afterInsertInTx: async (tx) => {
         if (recordStart && !phase.startRecorded) await recordStart(tx, workspaceID);
       },
-      beforeCreate: async () => {
-        await ensureSubstrateResources({
+      beforeCreate: () =>
+        prepareNativeBeforeCreate({
           atespace: phase.atespace,
           projectID: phase.config.projectID,
           editorPrincipal: phase.config.editorPrincipal,
           template,
           editor,
           owner,
-        });
-        if (proj.repository.startsWith("file://"))
-          await prepareRuntimeRepository(phase.attemptID, proj.repository, startup.revision);
-      },
+          attemptID: phase.attemptID,
+          repository: proj.repository,
+          revision: startup.revision,
+        }),
     });
   }
 

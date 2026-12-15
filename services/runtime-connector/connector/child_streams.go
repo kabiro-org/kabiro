@@ -103,7 +103,6 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 			runtime.sendError(message.StreamID, "terminal is unavailable")
 			return
 		}
-		mgrs.terminals.SetBinarySender(runtime.sendBinary)
 		mgrs.terminals.Attach(message)
 		return
 	}
@@ -112,7 +111,6 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 			runtime.sendError(message.StreamID, "SSH is only available in development Workspaces")
 			return
 		}
-		mgrs.ssh.SetBinarySender(runtime.sendBinary)
 		mgrs.ssh.Attach(message)
 		return
 	}
@@ -231,7 +229,6 @@ func (runtime *childRuntime) writeWebSocket(message protocol.Message) {
 	}
 	_, _, mgrs := runtime.snapshot()
 	if mgrs.languages != nil {
-		mgrs.languages.SetBinarySender(runtime.sendBinary)
 		if language, err := mgrs.languages.Write(message); language {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())

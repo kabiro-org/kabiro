@@ -381,7 +381,10 @@ function PlaygroundSandboxBar() {
     const rt = agent().runtime;
     if (ctx.detail.workspaceAwake && rt?.kind === "http") {
       const channels = ctx.detail.activeAppChannels ?? [];
-      const appReady = channels.includes(`app-${rt.app}`) || channels.includes("app");
+      const appReady =
+        rt.app === "app"
+          ? channels.includes("app") || channels.includes("app-app")
+          : channels.includes(`app-${rt.app}`);
       if (appReady) {
         return {
           pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",

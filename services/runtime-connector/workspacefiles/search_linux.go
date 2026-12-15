@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"path"
 	"regexp"
 	"runtime"
@@ -61,33 +62,33 @@ type searchOutcome struct {
 	err       error
 }
 
+type searchDirEntry struct {
+	name  string
+	isDir bool
+}
+
 func globMatches(pattern, name string) bool {
 	if !strings.Contains(pattern, "/") {
 		matched, _ := path.Match(pattern, path.Base(name))
 		return matched
 	}
 	patterns, names := strings.Split(pattern, "/"), strings.Split(name, "/")
-	memo := make(map[[2]int]bool)
-	var match func(int, int) bool
-	match = func(p, n int) bool {
-		key := [2]int{p, n}
-		if cached, ok := memo[key]; ok {
-			return cached
+	dp := make([]bool, len(names)+1)
+	dp[0] = true
+	for _, seg := range patterns {
+		if seg == "**" {
+			for j := 1; j <= len(names); j++ {
+				dp[j] = dp[j] || dp[j-1]
+			}
+			continue
 		}
-		var result bool
-		switch {
-		case p == len(patterns):
-			result = n == len(names)
-		case patterns[p] == "**":
-			result = match(p+1, n) || (n < len(names) && match(p, n+1))
-		case n < len(names):
-			matched, _ := path.Match(patterns[p], names[n])
-			result = matched && match(p+1, n+1)
+		for j := len(names); j >= 1; j-- {
+			matched, _ := path.Match(seg, names[j-1])
+			dp[j] = dp[j-1] && matched
 		}
-		memo[key] = result
-		return result
+		dp[0] = false
 	}
-	return match(0, 0)
+	return dp[len(names)]
 }
 
 func matchesAny(patterns []string, name string) bool {
@@ -109,50 +110,27 @@ func wholeWordBytes(line []byte, start, end int) bool {
 	return (start == 0 || !wordRune(previous)) && (end == len(line) || !wordRune(next))
 }
 
-func hasOverlongLine(content []byte) bool {
-	rest := content
-	for {
-		nl := bytes.IndexByte(rest, '\n')
-		if nl < 0 {
-			return len(rest) > maxSearchLineBytes
-		}
-		if nl > maxSearchLineBytes {
-			return true
-		}
-		rest = rest[nl+1:]
-	}
-}
-
 func scanSearchContent(content, needle []byte, needleRunes int, matcher *regexp.Regexp, wholeWord bool, maxMatches int) ([]SearchMatch, bool) {
-	if len(content) == 0 || bytes.IndexByte(content, 0) >= 0 {
+	if len(content) == 0 || bytes.IndexByte(content, 0) >= 0 || (matcher == nil && len(content) <= maxSearchLineBytes && !bytes.Contains(content, needle)) || !utf8.Valid(content) {
 		return nil, false
 	}
-	if matcher == nil && len(content) <= maxSearchLineBytes && !bytes.Contains(content, needle) {
-		return nil, false
-	}
-	if !utf8.Valid(content) {
-		return nil, false
-	}
-	if matcher == nil && !bytes.Contains(content, needle) {
-		return nil, hasOverlongLine(content)
-	}
+	noLiteralMatch := matcher == nil && !bytes.Contains(content, needle)
 	var found []SearchMatch
 	truncated := false
-	rest := content
-	for row := 0; ; row++ {
+	for row, rest := 0, content; ; row++ {
 		nl := bytes.IndexByte(rest, '\n')
-		var line []byte
+		line := rest
 		if nl >= 0 {
-			line = rest[:nl]
-			rest = rest[nl+1:]
-		} else {
-			line = rest
+			line, rest = rest[:nl], rest[nl+1:]
 		}
 		if len(line) > maxSearchLineBytes {
 			truncated = true
-		} else if len(line) > 0 {
+			if noLiteralMatch {
+				return nil, true
+			}
+		} else if !noLiteralMatch && len(line) > 0 {
 			var lineText string
-			recordMatch := func(start, end, length int) bool {
+			record := func(start, end, length int) bool {
 				if wholeWord && !wholeWordBytes(line, start, end) {
 					return false
 				}
@@ -173,13 +151,13 @@ func scanSearchContent(content, needle []byte, needleRunes int, matcher *regexp.
 					}
 					start, end := pos+idx, pos+idx+len(needle)
 					pos = end
-					if recordMatch(start, end, needleRunes) {
+					if record(start, end, needleRunes) {
 						return found, true
 					}
 				}
 			} else {
 				for _, span := range matcher.FindAllIndex(line, -1) {
-					if span[0] != span[1] && recordMatch(span[0], span[1], utf8.RuneCount(line[span[0]:span[1]])) {
+					if span[0] != span[1] && record(span[0], span[1], utf8.RuneCount(line[span[0]:span[1]])) {
 						return found, true
 					}
 				}
@@ -192,6 +170,44 @@ func scanSearchContent(content, needle []byte, needleRunes int, matcher *regexp.
 	return found, truncated
 }
 
+func (source *Source) listSearchDir(directory string) ([]searchDirEntry, error) {
+	source.life.RLock()
+	defer source.life.RUnlock()
+	file, stat, err := source.descriptor(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return nil, unix.ENOTDIR
+	}
+	entries, err := readDirBounded(file)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]searchDirEntry, 0, len(entries))
+	for _, entry := range entries {
+		entryName := entry.Name()
+		if !validEntryName(directory, entryName) {
+			continue
+		}
+		typ := entry.Type()
+		switch {
+		case typ&fs.ModeSymlink != 0:
+		case typ == fs.ModeDir:
+			result = append(result, searchDirEntry{name: entryName, isDir: true})
+		case typ == 0:
+			result = append(result, searchDirEntry{name: entryName})
+		default:
+			if childStat, statErr := source.statEntryAt(file, entryName); statErr == nil {
+				result = append(result, searchDirEntry{name: entryName, isDir: childStat.Mode&unix.S_IFMT == unix.S_IFDIR})
+			}
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].name < result[j].name })
+	return result, nil
+}
+
 func (source *Source) scanSearchFile(ctx context.Context, name string, needle []byte, needleRunes int, matcher *regexp.Regexp, wholeWord bool, maxMatches int) searchOutcome {
 	if err := ctx.Err(); err != nil {
 		return searchOutcome{err: err}
@@ -200,7 +216,7 @@ func (source *Source) scanSearchFile(ctx context.Context, name string, needle []
 	if errors.Is(err, ErrTooLarge) {
 		return searchOutcome{tooLarge: true}
 	}
-	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, ErrPath) {
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.EISDIR) || errors.Is(err, ErrPath) {
 		return searchOutcome{skipped: true}
 	}
 	if err != nil {
@@ -215,12 +231,14 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 	if len(input.Query) == 0 || len(input.Query) > 256 || len(input.Include)+len(input.Exclude) > 16 {
 		return result, ErrPath
 	}
-	for _, pattern := range append(append([]string{}, input.Include...), input.Exclude...) {
-		if len(pattern) > 256 || strings.ContainsRune(pattern, 0) {
-			return result, ErrPath
-		}
-		if _, err := path.Match(pattern, ""); err != nil {
-			return result, ErrPath
+	for _, list := range [][]string{input.Include, input.Exclude} {
+		for _, pattern := range list {
+			if len(pattern) > 256 || strings.ContainsRune(pattern, 0) {
+				return result, ErrPath
+			}
+			if _, err := path.Match(pattern, ""); err != nil {
+				return result, ErrPath
+			}
 		}
 	}
 	var (
@@ -240,8 +258,7 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 			query = "(?i)" + query
 		}
 		var err error
-		matcher, err = regexp.Compile(query)
-		if err != nil {
+		if matcher, err = regexp.Compile(query); err != nil {
 			return result, ErrPath
 		}
 	}
@@ -249,97 +266,37 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	var (
-		visited    int
-		candidates []string
-	)
-	var visit func(string, int) error
-	visit = func(directory string, depth int) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if visited >= maxSearchVisited || depth > 64 {
-			result.Truncated = true
+
+	workers := min(maxSearchWorkers, max(runtime.GOMAXPROCS(0), 1))
+	batch := make([]string, 0, searchBatchSize)
+	var visited, scanned, matches int
+	stopped := false
+
+	flush := func() error {
+		if len(batch) == 0 {
 			return nil
 		}
-		entries, err := source.List(directory)
-		if err != nil {
-			return err
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if visited >= maxSearchVisited {
-				result.Truncated = true
-				return nil
-			}
-			visited++
-			name := path.Join(directory, entry.Name)
-			if excludedWatchPath(name) || matchesAny(input.Exclude, name) {
-				continue
-			}
-			if entry.Kind == "directory" {
-				if err := visit(name, depth+1); err != nil && !errors.Is(err, unix.ENOENT) {
-					return err
-				}
-				continue
-			}
-			if len(input.Include) > 0 && !matchesAny(input.Include, name) {
-				continue
-			}
-			if entry.Size > MaxFileBytes {
-				result.Truncated = true
-				continue
-			}
-			candidates = append(candidates, name)
-		}
-		return nil
-	}
-	if err := visit("", 0); err != nil {
-		return result, err
-	}
-	sort.Strings(candidates)
-	workers := min(maxSearchWorkers, max(runtime.GOMAXPROCS(0), 1))
-	var scanned, matches int
-	for start := 0; start < len(candidates); start += searchBatchSize {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		if scanned >= maxSearchScannedBytes || matches >= limit {
-			result.Truncated = true
-			break
-		}
-		batch := candidates[start:min(len(candidates), start+searchBatchSize)]
 		outcomes := make([]searchOutcome, len(batch))
-		remainingLimit := limit - matches
-		if len(batch) == 1 || workers == 1 {
-			for i, name := range batch {
-				outcomes[i] = source.scanSearchFile(ctx, name, needle, needleRunes, matcher, input.WholeWord, remainingLimit)
-			}
-		} else {
-			var next atomic.Int64
-			var wg sync.WaitGroup
-			poolSize := min(workers, len(batch))
-			wg.Add(poolSize)
-			for range poolSize {
-				go func() {
-					defer wg.Done()
-					for {
-						idx := int(next.Add(1) - 1)
-						if idx >= len(batch) {
-							return
-						}
-						outcomes[idx] = source.scanSearchFile(ctx, batch[idx], needle, needleRunes, matcher, input.WholeWord, remainingLimit)
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		n := min(workers, len(batch))
+		wg.Add(n)
+		for range n {
+			go func() {
+				defer wg.Done()
+				for {
+					i := int(next.Add(1) - 1)
+					if i >= len(batch) {
+						return
 					}
-				}()
-			}
-			wg.Wait()
+					outcomes[i] = source.scanSearchFile(ctx, batch[i], needle, needleRunes, matcher, input.WholeWord, limit)
+				}
+			}()
 		}
+		wg.Wait()
 		for i, outcome := range outcomes {
 			if outcome.err != nil {
-				return result, outcome.err
+				return outcome.err
 			}
 			if outcome.skipped {
 				continue
@@ -349,8 +306,8 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 				continue
 			}
 			if scanned >= maxSearchScannedBytes || matches >= limit {
-				result.Truncated = true
-				return result, nil
+				result.Truncated, stopped = true, true
+				break
 			}
 			scanned += outcome.bytes
 			if outcome.truncated {
@@ -359,18 +316,82 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 			if len(outcome.matches) == 0 {
 				continue
 			}
-			remaining := limit - matches
 			found := outcome.matches
-			if len(found) >= remaining {
-				found = found[:remaining]
-				result.Truncated = true
+			if remaining := limit - matches; len(found) >= remaining {
+				found, result.Truncated = found[:remaining], true
 			}
 			result.Results = append(result.Results, SearchFile{Path: batch[i], Matches: found})
 			matches += len(found)
 			if matches >= limit {
-				return result, nil
+				stopped = true
+				break
 			}
 		}
+		batch = batch[:0]
+		return nil
+	}
+
+	var visit func(string, int) error
+	visit = func(directory string, depth int) error {
+		if stopped {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if visited >= maxSearchVisited || depth > 64 {
+			result.Truncated = true
+			return nil
+		}
+		entries, err := source.listSearchDir(directory)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if stopped {
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if visited >= maxSearchVisited {
+				result.Truncated = true
+				return nil
+			}
+			visited++
+			name := path.Join(directory, entry.name)
+			if excludedWatchPath(name) || matchesAny(input.Exclude, name) {
+				continue
+			}
+			if entry.isDir {
+				if err := visit(name, depth+1); err != nil && !errors.Is(err, unix.ENOENT) {
+					return err
+				}
+				continue
+			}
+			if len(input.Include) > 0 && !matchesAny(input.Include, name) {
+				continue
+			}
+			batch = append(batch, name)
+			if len(batch) >= searchBatchSize {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if err := visit("", 0); err != nil {
+		return result, err
+	}
+	if !stopped {
+		if err := flush(); err != nil {
+			return result, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	return result, nil
 }

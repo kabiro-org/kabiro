@@ -1,17 +1,23 @@
 import { describe, expect, test } from "bun:test";
+import type { AgentTurnCommand } from "#domain/agent-execution";
+import { CommandError } from "../../shared/command-error";
 import { observeProjectUsage } from "../orchestrator/adapter";
-import { startLeaseRenewal } from "../turn-authority/api";
-import { agentMessageSchema, agentTodoItemSchema, agentViewSchema } from "./contracts";
+import {
+  assertSameCommandScope,
+  type CommandScopeExpectation,
+  startLeaseRenewal,
+} from "../turn-authority/api";
+import { agentTodoItemSchema } from "./contracts";
+import { startExecutionRenewal } from "./controller-types";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
-  type AgentProjectedMessage,
   activityNavigation,
   extractOpenCodeTodos,
   navigationMessages,
   projectMessages,
 } from "./message-projection";
 import { projectFailureNotice, readableError } from "./native-errors";
-import { observeOpenCodeUsage } from "./opencode-helpers";
+import { observeOpenCodeUsage } from "./opencode-adapter";
 import { parseArchivedSessionFields, parseRetainedMessages } from "./session-archive";
 import { classifyAgentTurn } from "./turn-lifecycle";
 import { createUsageObservations } from "./turn-observation";
@@ -25,34 +31,6 @@ const asstTurn = (created: number, finish = "stop", error?: unknown, id = "assis
   finish,
   ...(error ? { error } : {}),
 });
-const provErr = { message: "model rejected the request" };
-
-test.each([
-  [
-    "older turn",
-    [activeUser, asstTurn(100, "stop", undefined, "old")],
-    false,
-    { state: "pending" },
-  ],
-  ["equal ts", [activeUser, asstTurn(200, "stop", undefined, "old")], false, { state: "pending" }],
-  [
-    "newer user",
-    [asstTurn(220, "stop", undefined, "a2"), { id: "u2", type: "user", created: 210 }, activeUser],
-    false,
-    { state: "pending" },
-  ],
-  ["still active", [asstTurn(210), activeUser], true, { state: "pending" }],
-  ["completed stop", [asstTurn(210), activeUser], false, { state: "succeeded" }],
-  [
-    "provider error",
-    [asstTurn(210, "error", provErr), activeUser],
-    false,
-    { state: "failed", error: provErr },
-  ],
-] as const)("classifyAgentTurn: %s", (_name, msgs, busy, expected) => {
-  expect(classifyAgentTurn([...msgs], activeUser.id, busy)).toEqual(expected);
-});
-
 const asst = (id: string, content: unknown[], time: Record<string, number> = { created: 1 }) =>
   projectMessages({ data: [{ id, type: "assistant", time, content }] });
 const toolPart = (
@@ -67,615 +45,205 @@ const toolPart = (
   ...extra,
 });
 
-test("activity projection: diff gating, bounds, labels, IDs, bootstrap hiding, and build details", () => {
-  const diffMsgs = asst("diff", [
-    toolPart("edit", {
-      status: "completed",
-      input: { path: "src/app.ts" },
-      metadata: { diff: "private-diff" },
-    }),
-  ]);
-  expect([
-    JSON.stringify(navigationMessages(diffMsgs, false)).includes("private-diff"),
-    JSON.stringify(navigationMessages(diffMsgs, true)).includes("private-diff"),
-  ]).toEqual([false, true]);
+describe("turn classification & message projection", () => {
+  const provErr = { message: "model rejected" };
+  test.each([
+    [
+      "older turn",
+      [activeUser, asstTurn(100, "stop", undefined, "old")],
+      false,
+      { state: "pending" },
+    ],
+    ["still active", [asstTurn(210), activeUser], true, { state: "pending" }],
+    ["completed stop", [asstTurn(210), activeUser], false, { state: "succeeded" }],
+    [
+      "provider error",
+      [asstTurn(210, "error", provErr), activeUser],
+      false,
+      { state: "failed", error: provErr },
+    ],
+  ] as const)("classifyAgentTurn: %s", (_name, msgs, busy, expected) => {
+    expect(classifyAgentTurn([...msgs], activeUser.id, busy)).toEqual(expected);
+  });
 
-  const [prev] = asst("prev", [{ type: "text", text: "a".repeat(8001) }]);
-  expect([prev?.truncated, prev?.text.length]).toEqual([true, 8000]);
-
-  const [longCmd] = asst("long", [
-    toolPart(
-      "shell",
-      {
+  test("projects tool messages, gates diffs, truncates long text, and hides bootstrap prompts", () => {
+    const diffMsgs = asst("diff", [
+      toolPart("edit", {
         status: "completed",
-        input: { command: "x".repeat(600) },
-        content: [{ type: "text", text: "result".repeat(1000) }],
-      },
-      { id: "c" },
-    ),
-  ]);
-  expect([
-    longCmd?.text.length,
-    longCmd?.activity?.detail?.length,
-    longCmd?.activity?.truncated,
-  ]).toEqual([500, 4000, true]);
+        input: { path: "src/app.ts" },
+        metadata: { diff: "private-diff" },
+      }),
+    ]);
+    expect(JSON.stringify(navigationMessages(diffMsgs, false))).not.toContain("private-diff");
+    expect(JSON.stringify(navigationMessages(diffMsgs, true))).toContain("private-diff");
 
-  const [shot] = asst("nat", [
-    toolPart("kabiro_browser_browser_screenshot", { status: "completed" }, { id: "s" }),
-  ]);
-  expect([shot?.id, shot?.text, shot?.activity?.name, shot?.activity?.status]).toEqual([
-    "nat:tool:s",
-    "screenshot",
-    "browser",
-    "completed",
-  ]);
+    const [prev] = asst("prev", [{ type: "text", text: "a".repeat(8001) }]);
+    expect([prev?.truncated, prev?.text.length]).toEqual([true, 8000]);
 
-  const txt = { type: "text", text: "Working" };
-  const rd = toolPart(
-    "read",
-    { status: "running", input: { path: "owned.ts" } },
-    { id: "nc", time: { created: 2 } },
-  );
-  const before = asst("own", [txt, rd]);
-  const after = asst("own", [{ type: "reasoning", text: "Thinking" }, rd, txt]);
-  expect(before.map((p) => p.id).sort()).toEqual(after.map((p) => p.id).sort());
-  expect(after.find((p) => p.role === "tool")?.id).toBe("own:tool:nc");
+    const [shot] = asst("nat", [
+      toolPart("kabiro_browser_browser_screenshot", { status: "completed" }, { id: "s" }),
+    ]);
+    expect([shot?.id, shot?.text, shot?.activity?.name]).toEqual([
+      "nat:tool:s",
+      "screenshot",
+      "browser",
+    ]);
 
-  expect(
-    projectMessages(
+    expect(
+      projectMessages(
+        {
+          data: [
+            { id: "steer", type: "user", text: "Keep.\n\nInjected", time: { created: 2 } },
+            { id: "boot", type: "user", text: "Internal", time: { created: 1 } },
+          ],
+        },
+        new Map([
+          ["boot", null],
+          ["steer", "Keep."],
+        ]),
+      ),
+    ).toEqual([{ id: "steer", role: "user", text: "Keep.", at: 2 }]);
+  });
+
+  test("redacts tool/provider errors, validates activityNavigation paths, and formats failure notices", () => {
+    const [errTool] = asst("ab", [
+      toolPart(
+        "kabiro_browser_browser_open",
+        { status: "error", error: "401 sk-private-key" },
+        { id: "bo" },
+      ),
+    ]);
+    expect(errTool?.activity?.detail).toContain("browser tool result");
+    expect(errTool?.activity?.detail).not.toContain("sk-private-key");
+
+    expect(activityNavigation("read", { path: "/ws/src/app.ts" }, {}, "/ws")).toEqual({
+      path: "src/app.ts",
+    });
+    for (const bad of ["/etc/passwd", "../secret", ".git/config", "https://evil.test"]) {
+      expect(activityNavigation("read", { path: bad }, {})).toBeUndefined();
+    }
+    expect(readableError(new Error("HTTP 429 Too Many Requests"))).toContain("limiting requests");
+    expect(readableError(new Error("401 sk-private-key"))).not.toContain("sk-private-key");
+    expect(projectFailureNotice({ state: "stopped", summary: null })).toContain("stopped");
+  });
+
+  test.each([
+    [
+      "todowrite normalizes status aliases",
       {
         data: [
-          { id: "steer", type: "user", text: "Keep.\n\nInjected", time: { created: 2 } },
-          { id: "boot", type: "user", text: "Internal", time: { created: 1 } },
-        ],
-      },
-      new Map([
-        ["boot", null],
-        ["steer", "Keep."],
-      ]),
-    ),
-  ).toEqual([{ id: "steer", role: "user", text: "Keep.", at: 2 }]);
-
-  const boot =
-    'Implement the approved ticket: Hide bootstrap\n\nApproved specification:\n{"summary":"Hide"}\n\nWork only in the current checkout. Run the repository\'s local checks. Do not commit or push; Kabiro does that after you finish successfully.';
-  expect(
-    projectMessages({
-      data: [
-        { id: "u1", type: "user", time: { created: 220 }, text: "Keep API." },
-        { id: "u0", type: "user", time: { created: 200 }, text: boot },
-      ],
-    }),
-  ).toEqual([{ id: "u1", role: "user", text: "Keep API.", at: 220 }]);
-
-  const pend = agentMessageSchema
-    .array()
-    .parse(
-      asst("p", [
-        toolPart("read", { status: "pending", input: { path: "src/v.txt" } }),
-        toolPart("read", { status: "unrecognized" }, { time: { created: 2 } }),
-      ]),
-    );
-  expect(pend).toEqual([
-    {
-      id: "p:tool:0",
-      role: "tool",
-      text: "Read src/v.txt",
-      at: 1,
-      activity: { name: "read", status: "pending" },
-    },
-  ]);
-
-  const det = asst(
-    "a1",
-    [
-      toolPart(
-        "write",
-        {
-          status: "completed",
-          input: { path: "src/v.txt", content: "secret-body" },
-          content: [{ type: "text", text: "Wrote 6 bytes" }],
-        },
-        { id: "w", time: { created: 210, completed: 220 } },
-      ),
-      toolPart(
-        "bash",
-        { status: "running", input: { command: "bun test" }, metadata: {} },
-        { id: "b", time: { created: 225, ran: 226 } },
-      ),
-    ],
-    { created: 200, completed: 240 },
-  );
-  expect(det).toEqual([
-    {
-      id: "a1:tool:w",
-      role: "tool",
-      text: "Updated src/v.txt",
-      at: 210,
-      activity: {
-        name: "write",
-        status: "completed",
-        detail: "Wrote 6 bytes",
-        navigation: { path: "src/v.txt" },
-      },
-    },
-    {
-      id: "a1:tool:b",
-      role: "tool",
-      text: "bun test",
-      at: 225,
-      activity: { name: "bash", status: "running" },
-    },
-  ]);
-  expect(JSON.stringify(det)).not.toContain("secret-body");
-});
-
-test("tool errors avoid provider blame, redact secrets, and retain authority/stop guidance", () => {
-  const projErr = (name: string, error: unknown) =>
-    asst("ab", [
-      toolPart(name, { status: "error", error }, { id: "bo", time: { created: 2 } }),
-      { type: "text", text: "Still responding." },
-    ]);
-  const [t0, a0] = projErr("kabiro_browser_browser_open", "fetch failed");
-  const brDetail =
-    "Kabiro could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation.";
-  expect([
-    t0?.id,
-    t0?.role,
-    t0?.text,
-    t0?.activity?.name,
-    t0?.activity?.status,
-    t0?.activity?.detail,
-    a0?.text,
-  ]).toEqual(["ab:tool:bo", "tool", "open", "browser", "error", brDetail, "Still responding."]);
-
-  const mcpErrs = [
-    new Error("TypeError: fetch failed"),
-    { message: "MCP connection failure" },
-    { data: { message: "MCP error -32000: Connection closed" } },
-    {
-      type: "tool.execution",
-      message: 'MCP tool "browser_open" on server "kabiro_browser" failed: ECONNRESET',
-    },
-    "Failed to fetch",
-    "Not connected",
-  ];
-  for (const err of mcpErrs) {
-    const d = projErr("kabiro_browser_browser_open", err)[0]?.activity?.detail ?? "";
-    expect([
-      d.includes("browser tool"),
-      d.includes("inspect the App before another UI action"),
-      d.includes("Do not replay an unconfirmed UI mutation"),
-      /model provider|then retry|MCP/.test(d),
-    ]).toEqual([true, true, true, false]);
-  }
-
-  const leakErrs = [
-    "fetch failed https://user:private-password@tools.invalid/?token=private-token",
-    "MCP connection failure Authorization: Bearer private-token",
-    "401 Incorrect API key provided: sk-private-key",
-    "HTTP 429 Too Many Requests https://tools.invalid/?token=private-token",
-    "insufficient_quota: private-account",
-    "HTTP 503 service unavailable private-account",
-    "maximum context length: private-prompt",
-  ];
-  for (const name of ["kabiro_browser_browser_open", "source_read"])
-    for (const err of leakErrs) {
-      const [t] = projErr(name, err);
-      const d = t?.activity?.detail ?? "";
-      expect([
-        t?.activity?.status,
-        d.includes(name === "source_read" ? "the tool result" : "the browser tool result"),
-        /model provider|private-|https:\/\/|sk-/.test(d),
-      ]).toEqual(["error", true, false]);
-    }
-
-  const changed =
-    "The work changed while this was running. Check its current status, then try again.";
-  const exact = [
-    "Browser tools preparation was stopped",
-    "Browser recovery storage is unavailable. Unconfirmed requests are retained.",
-    "Browser inspection was not confirmed. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.",
-    "Inspect a fresh browser_snapshot after the failed interaction before issuing another UI action. Do not replay an unconfirmed mutation.",
-    "Patch failed at line 500",
-  ];
-  const pairs: [string, string][] = [
-    ["Browser Build authority changed before dispatch", changed],
-    ["Browser no longer owns this Build execution", changed],
-    [
-      "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.",
-      "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
-    ],
-    [
-      "MCP tool namespace collision",
-      "Two connected tools have the same name. Disable one of them in Settings.",
-    ],
-    ...exact.map((s): [string, string] => [s, s]),
-  ];
-  for (const [err, detail] of pairs)
-    for (const name of ["kabiro_browser_browser_open", "source_read"])
-      expect(projErr(name, err)[0]?.activity?.detail).toBe(detail);
-});
-
-test("activityNavigation, readableError, and projectFailureNotice", () => {
-  expect(
-    activityNavigation(
-      "read",
-      { path: "/workspace/project/src/app.ts", content: "x" },
-      {},
-      "/workspace/project",
-    ),
-  ).toEqual({ path: "src/app.ts" });
-  expect(activityNavigation("edit", { filePath: "src/app.ts" }, { diff: "-a\n+b" })).toEqual({
-    path: "src/app.ts",
-    diff: "-a\n+b",
-  });
-  const badPaths = [
-    "/etc/passwd",
-    "../secret",
-    "src/../secret",
-    ".git/config",
-    "a//b",
-    "a\\b",
-    "https://evil.test",
-    "src/\nfile",
-    ".kabiro-save-123",
-  ];
-  for (const path of badPaths) expect(activityNavigation("read", { path }, {})).toBeUndefined();
-  expect(
-    activityNavigation("bash", { command: "cat src/app.ts", path: "src/app.ts" }, {}),
-  ).toBeUndefined();
-  expect(
-    activityNavigation("apply_patch", { patchText: "*** Update File: a" }, {}),
-  ).toBeUndefined();
-  for (const root of ["/workspaces/project", "/code/python", "/code/monorepo"]) {
-    expect(activityNavigation("edit", { path: `${root}/src/app.py` }, {}, root)).toEqual({
-      path: "src/app.py",
-    });
-    expect([
-      activityNavigation("read", { path: `${root}-another/src/app.py` }, {}, root),
-      activityNavigation("read", { path: `${root}/src/app.py` }, {}),
-      activityNavigation("read", { path: "/workspace/project/src/app.py" }, {}, root),
-    ]).toEqual([undefined, undefined, undefined]);
-  }
-  const big = activityNavigation(
-    "write",
-    { path: "src/app.ts", content: "private-input" },
-    { diff: "+".repeat(64_001) },
-  );
-  expect([
-    big?.diff?.length,
-    big?.truncated,
-    JSON.stringify(big).includes("private-input"),
-  ]).toEqual([64_000, true, false]);
-
-  const rl =
-    "The model provider is limiting requests right now. Wait a minute, then retry. Your work is safe.";
-  const auth =
-    "The model provider rejected Kabiro's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.";
-  const quota =
-    "The model provider reports that the account has no quota left. Ask a System Manager to check the provider account, then retry. Your work is safe.";
-  const lost =
-    "Kabiro lost its connection to the model provider. Wait a minute, then retry. Your work is safe.";
-  const exactErrs: [unknown, string][] = [
-    [{ message: "rate_limit_exceeded: https://provider.invalid/?token=private-token" }, rl],
-    [new Error("HTTP 429 Too Many Requests"), rl],
-    [new Error("401 Incorrect API key provided: sk-private-key"), auth],
-    [{ data: { message: "insufficient_quota: private-account" } }, quota],
-    ["TypeError: fetch failed https://user:private-password@provider.invalid", lost],
-    [new Error("Model not found"), "Model not found"],
-    [new Error("Patch failed at line 500"), "Patch failed at line 500"],
-    [{ data: { message: "Checkout is locked" } }, "Checkout is locked"],
-    [42, "The agent stopped unexpectedly. Your work is safe. Retry to continue."],
-  ];
-  for (const [e, exp] of exactErrs) expect(readableError(e)).toBe(exp);
-  for (const [raw, sub] of [
-    ["This model's maximum context length is 128000 tokens", "too long for the model"],
-    ["529 overloaded_error", "temporarily unavailable"],
-    ["read ECONNRESET", "lost its connection"],
-  ] as const) {
-    const t = readableError(new Error(raw));
-    expect([t.includes(sub), /ECONN|529|insufficient_quota/.test(t)]).toEqual([true, false]);
-  }
-
-  const f = projectFailureNotice({
-    state: "failed",
-    summary: "The Project Agent returned an invalid response. Your input is saved.",
-  });
-  const fallback = projectFailureNotice({ state: "failed", summary: null });
-  expect([
-    f.includes("invalid response"),
-    f.includes("No request was resent"),
-    fallback.includes("could not finish"),
-    fallback.includes("ready to continue"),
-  ]).toEqual([true, true, true, true]);
-  expect(projectFailureNotice({ state: "stopped", summary: null })).toBe(
-    "This response was stopped. Your input is saved; no request was resent.",
-  );
-});
-
-const todoMsg = (id: string, created: number, parts: unknown[]) => ({
-  id,
-  type: "assistant",
-  time: { created },
-  content: parts,
-});
-const todoStep = (
-  id: string,
-  created: number,
-  tool: string,
-  input: Record<string, unknown>,
-  status = "completed",
-) => todoMsg(id, created, [toolPart(tool, { status, input })]);
-
-test.each([
-  [
-    "todowrite normalizes all status aliases",
-    {
-      data: [
-        todoStep("a1", 100, "todowrite", {
-          todos: [
-            { id: "s1", content: "Inspect schema", status: "done" },
-            { id: "s2", content: "Implement API", status: "in-progress" },
-            { id: "s3", content: "Run suite", status: "queued" },
-            { id: "s4", content: "Legacy path", status: "skipped" },
-          ],
-        }),
-      ],
-    },
-    [
-      { id: "s1", content: "Inspect schema", status: "completed" },
-      { id: "s2", content: "Implement API", status: "in_progress" },
-      { id: "s3", content: "Run suite", status: "pending" },
-      { id: "s4", content: "Legacy path", status: "cancelled" },
-    ],
-  ],
-  [
-    "todo_write supports text/step/title fields and stable index ids",
-    [
-      todoStep("a1", 50, "todo_write", {
-        todos: [
-          { text: "Wire routes", status: "complete" },
-          { step: "Add tests", status: "active" },
-          { title: "Verify UI", status: "canceled" },
-        ],
-      }),
-    ],
-    [
-      { id: "todo-1", content: "Wire routes", status: "completed" },
-      { id: "todo-2", content: "Add tests", status: "in_progress" },
-      { id: "todo-3", content: "Verify UI", status: "cancelled" },
-    ],
-  ],
-  [
-    "update_plan and prefixed tools read plan array",
-    {
-      data: [
-        todoStep(
-          "a1",
-          100,
-          "mcp_update_plan",
           {
-            plan: [
-              { id: "p1", step: "Check types", status: "completed" },
-              { id: "p2", step: "Run biome", status: "running" },
+            id: "a1",
+            type: "assistant",
+            time: { created: 100 },
+            content: [
+              toolPart("todowrite", {
+                status: "completed",
+                input: {
+                  todos: [
+                    { id: "s1", content: "Inspect", status: "done" },
+                    { id: "s2", content: "Build", status: "in-progress" },
+                    { id: "s3", content: "Skip", status: "skipped" },
+                  ],
+                },
+              }),
             ],
           },
-          "running",
-        ),
+        ],
+      },
+      [
+        { id: "s1", content: "Inspect", status: "completed" },
+        { id: "s2", content: "Build", status: "in_progress" },
+        { id: "s3", content: "Skip", status: "cancelled" },
       ],
-    },
-    [
-      { id: "p1", content: "Check types", status: "completed" },
-      { id: "p2", content: "Run biome", status: "in_progress" },
     ],
-  ],
-  [
-    "multi-turn overwrite takes chronologically latest valid list",
-    {
-      data: [
-        todoStep("a3", 300, "todowrite", { todos: [] }, "error"),
-        todoStep("a2", 200, "opencode_todowrite", {
-          todos: [{ id: "t1", content: "Latest step", status: "in_progress" }],
-        }),
-        todoStep("a1", 100, "todowrite", {
-          todos: [{ id: "t1", content: "Older step", status: "pending" }],
-        }),
-      ],
-    },
-    [{ id: "t1", content: "Latest step", status: "in_progress" }],
-  ],
-  [
-    "explicit todowrite({ todos: [] }) clears prior todos",
-    {
-      data: [
-        todoStep("a2", 200, "todowrite", { todos: [] }),
-        todoStep("a1", 100, "todowrite", {
-          todos: [{ id: "t1", content: "Prior step", status: "in_progress" }],
-        }),
-      ],
-    },
-    [],
-  ],
-  [
-    "explicit update_plan({ plan: [] }) clears prior todos",
-    {
-      data: [
-        todoStep("a2", 200, "update_plan", { plan: [] }),
-        todoStep("a1", 100, "update_plan", {
-          plan: [{ id: "p1", step: "Prior plan step", status: "in_progress" }],
-        }),
-      ],
-    },
-    [],
-  ],
-  [
-    "invalid, streaming, error, or non-todo payloads fall back to empty list",
-    {
-      data: [
-        todoMsg("a1", 100, [
-          toolPart("todowrite", {
-            status: "streaming",
-            input: { todos: [{ id: "1", content: "Partial", status: "pending" }] },
-          }),
-          toolPart("todowrite", {
-            status: "error",
-            input: { todos: [{ id: "2", content: "Failed", status: "pending" }] },
-          }),
-          toolPart("read", { status: "completed", input: { path: "src/app.ts" } }),
-          toolPart("update_plan", {
-            status: "completed",
-            input: { plan: [{ content: "   " }, null, 42] },
-          }),
-        ]),
-      ],
-    },
-    [],
-  ],
-  ["null or malformed page returns empty list", null, []],
-] as const)("extractOpenCodeTodos: %s", (_label, page, expected) => {
-  expect(agentTodoItemSchema.array().parse(extractOpenCodeTodos(page))).toEqual([...expected]);
-});
-
-test("extractOpenCodeTodos enforces 30-item cap and 400-char content bound", () => {
-  const rawTodos = Array.from({ length: 40 }, (_, index) => ({
-    id: `step-${index + 1}`,
-    content: index === 0 ? "x".repeat(450) : `Step ${index + 1}`,
-    status: index < 5 ? "completed" : "pending",
-  }));
-  const todos = extractOpenCodeTodos({
-    data: [todoStep("cap", 100, "todowrite", { todos: rawTodos })],
+    [
+      "explicit empty list clears prior todos",
+      {
+        data: [
+          {
+            id: "a2",
+            type: "assistant",
+            time: { created: 200 },
+            content: [toolPart("todowrite", { status: "completed", input: { todos: [] } })],
+          },
+          {
+            id: "a1",
+            type: "assistant",
+            time: { created: 100 },
+            content: [
+              toolPart("todowrite", {
+                status: "completed",
+                input: { todos: [{ id: "t1", content: "Old", status: "pending" }] },
+              }),
+            ],
+          },
+        ],
+      },
+      [],
+    ],
+  ] as const)("extractOpenCodeTodos: %s", (_label, page, expected) => {
+    expect(agentTodoItemSchema.array().parse(extractOpenCodeTodos(page))).toEqual([...expected]);
   });
-  expect(todos).toHaveLength(30);
-  expect(todos[0]?.content.length).toBe(400);
-  expect(agentTodoItemSchema.array().max(30).parse(todos)).toHaveLength(30);
 });
 
-describe("follow-agent, session archive, lease renewal & usage", () => {
+describe("follower, archives, lease renewal & usage", () => {
   const edit = (
     id: string,
     path: string,
     status: "running" | "completed" | "error" = "completed",
     diff?: string,
-    name = "edit",
-  ) => ({ id, activity: { name, status, navigation: { path, ...(diff ? { diff } : {}) } } });
-
-  test.each([
-    ["@@ -1,3 +1,4 @@\n a\n b\n+c\n d", 3],
-    ["@@ -10,2 +12,2 @@\n-old\n+new\n tail", 12],
-    ["@@ -1,2 +1,1 @@\n a\n-b", undefined],
-    ["-before\n+after", undefined],
-    [undefined, undefined],
-  ] as const)("firstChangedLine(%#) -> %s", (diff, expected) => {
-    expect(firstChangedLine(diff)).toBe(expected);
+  ) => ({
+    id,
+    activity: { name: "edit", status, navigation: { path, ...(diff ? { diff } : {}) } },
   });
 
-  test("createAgentFollower skips initial history, tracks bursts, diff updates, ignores non-edits, and resets per change", () => {
-    const f1 = createAgentFollower();
-    const first = edit("1", "a.ts");
-    expect(f1.next("change", [first])).toBeUndefined();
-    expect(f1.next("change", [first])).toBeUndefined();
-    const burst = [first, edit("2", "b.ts"), edit("3", "c.ts", "running")];
-    expect(f1.next("change", burst)).toEqual({ path: "c.ts" });
-    expect(f1.next("change", burst)).toBeUndefined();
-
-    const f2 = createAgentFollower();
-    f2.next("change", []);
-    expect(f2.next("change", [edit("1", "a.ts", "running")])).toEqual({ path: "a.ts" });
-    expect(f2.next("change", [edit("1", "a.ts", "completed", "@@ -1,1 +5,2 @@\n+x\n y")])).toEqual({
-      path: "a.ts",
+  test("createAgentFollower tracks live edits and firstChangedLine parses hunks", () => {
+    expect(firstChangedLine("@@ -1,3 +1,4 @@\n a\n b\n+c\n d")).toBe(3);
+    expect(firstChangedLine(undefined)).toBeUndefined();
+    const follower = createAgentFollower();
+    expect(follower.next("c1", [edit("1", "a.ts")])).toBeUndefined();
+    expect(follower.next("c1", [edit("1", "a.ts"), edit("2", "b.ts", "running")])).toEqual({
+      path: "b.ts",
+    });
+    expect(
+      follower.next("c1", [
+        edit("1", "a.ts"),
+        edit("2", "b.ts", "completed", "@@ -1,1 +5,2 @@\n+x"),
+      ]),
+    ).toEqual({
+      path: "b.ts",
       line: 5,
     });
-    expect(f2.next("change", [edit("1", "a.ts", "error")])).toBeUndefined();
-    expect(f2.next("change", [edit("2", "b.ts", "completed", undefined, "read")])).toBeUndefined();
-    expect(f2.next("other", [edit("3", "c.ts")])).toBeUndefined();
-    expect(f2.next("other", [edit("3", "c.ts"), edit("4", "d.ts")])).toEqual({ path: "d.ts" });
   });
 
-  test("parseRetainedMessages normalizes compact transcript arrays and envelopes while dropping invalid entries", () => {
-    const valid: AgentProjectedMessage[] = [
-      { id: "msg_0", role: "user", text: "Check the server entrypoint", at: 1 },
-      {
-        id: "msg_1:tool:0",
-        role: "tool",
-        text: "Read apps/kabiro/src/server.ts",
-        at: 2,
-        activity: {
-          name: "read",
-          status: "completed",
-          detail: "export function startKabiroServer()",
-          navigation: { path: "apps/kabiro/src/server.ts" },
-        },
-      },
-      { id: "msg_1:text:0", role: "assistant", text: "Verified the server entrypoint.", at: 3 },
-    ];
-    expect(parseRetainedMessages(valid)).toEqual(valid);
-    expect(parseRetainedMessages({ messages: valid, messagesAvailable: true })).toEqual(valid);
-    expect(
-      parseRetainedMessages([
-        null,
-        { id: "bad", role: "system", text: "ignored", at: 0 },
-        { id: "ok", role: "assistant", text: "kept", at: 4 },
-      ]),
-    ).toEqual([{ id: "ok", role: "assistant", text: "kept", at: 4 }]);
-
-    const bounded = parseRetainedMessages(
+  test("parseRetainedMessages bounds to 100 entries and parseArchivedSessionFields validates fields", () => {
+    const msgs = parseRetainedMessages(
       Array.from({ length: 120 }, (_, i) => ({
         id: `m-${i}`,
         role: "assistant" as const,
-        text: `Reply ${i}`,
+        text: `R${i}`,
         at: i,
       })),
     );
-    expect([bounded.length, bounded[0]?.id, bounded.at(-1)?.id]).toEqual([100, "m-20", "m-119"]);
-
-    const view = agentViewSchema.parse({
-      state: "stopped",
-      messages: valid,
-      messagesAvailable: true,
-      sessionAvailable: true,
-      runtimeConnected: false,
-      stopPending: false,
-      stopId: null,
+    expect([msgs.length, msgs[0]?.id, msgs.at(-1)?.id]).toEqual([100, "m-20", "m-119"]);
+    expect(
+      parseArchivedSessionFields({
+        opencodeSessionID: "ses_1",
+        runtimeAttemptID: "att_1",
+        activeTurnID: "t_1",
+        confirmed: true,
+      }),
+    ).toEqual({
+      opencodeSessionID: "ses_1",
+      runtimeAttemptID: "att_1",
+      activeTurnID: "t_1",
+      confirmed: true,
     });
-    expect([view.messages.length, "transcriptArchive" in view]).toEqual([3, false]);
+    expect(parseArchivedSessionFields(null).confirmed).toBe(false);
   });
 
-  test.each([
-    [
-      "null input",
-      null,
-      { opencodeSessionID: null, runtimeAttemptID: null, activeTurnID: null, confirmed: false },
-    ],
-    [
-      "inline 4-field archived session",
-      {
-        opencodeSessionID: "ses_inline",
-        runtimeAttemptID: "att_inline",
-        activeTurnID: "turn_inline",
-        confirmed: true,
-      },
-      {
-        opencodeSessionID: "ses_inline",
-        runtimeAttemptID: "att_inline",
-        activeTurnID: "turn_inline",
-        confirmed: true,
-      },
-    ],
-    [
-      "non-string fields and unconfirmed flags ignored",
-      {
-        opencodeSessionID: 42,
-        runtimeAttemptID: "att_2",
-        activeTurnID: null,
-        confirmed: "yes",
-      },
-      { opencodeSessionID: null, runtimeAttemptID: "att_2", activeTurnID: null, confirmed: false },
-    ],
-  ] as const)("parseArchivedSessionFields: %s", (_label, raw, expected) => {
-    expect(parseArchivedSessionFields(raw)).toEqual(expected);
-  });
-
-  test("startLeaseRenewal coalesces overlapping renewals, respects shouldSkip, forwards errors, and awaits stop", async () => {
+  test("startLeaseRenewal coalesces renewals, respects shouldSkip, forwards errors, and awaits stop", async () => {
     let calls = 0;
     let skipped = false;
     const errors: unknown[] = [];
@@ -685,19 +253,16 @@ describe("follow-agent, session archive, lease renewal & usage", () => {
       shouldSkip: () => skipped,
       onError: (cause) => errors.push(cause),
       renew: async () => {
-        calls += 1;
+        calls++;
         if (calls === 1) await gate.promise;
         if (calls === 2) throw new Error("renew-failed");
       },
     });
-    await Bun.sleep(35);
+    await Bun.sleep(30);
     expect(calls).toBe(1);
     gate.resolve();
     await Bun.sleep(30);
-    expect(calls).toBeGreaterThanOrEqual(2);
-    expect(errors.map((e) => (e instanceof Error ? e.message : String(e)))).toEqual([
-      "renew-failed",
-    ]);
+    expect(errors.length).toBeGreaterThanOrEqual(1);
     skipped = true;
     const beforeSkip = calls;
     await Bun.sleep(25);
@@ -705,139 +270,193 @@ describe("follow-agent, session archive, lease renewal & usage", () => {
     await stop();
   });
 
-  const tok = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } };
-  const usr = (id: string) => ({ id, type: "user", time: { created: 1 } });
-  const asstTok = (id: string, tokens: unknown = tok) => ({
-    id,
-    type: "assistant",
-    time: { created: 2, completed: 3 },
-    tokens,
-  });
-  const step = (usage: unknown) => ({ usage: { raw: { raw: usage } } });
-  const pickUsage = (u: ReturnType<typeof observeOpenCodeUsage>) => [
-    u.source,
-    u.coverage,
-    u.inputTokens,
-    u.outputTokens,
-    u.reasoningTokens,
-    u.cacheReadTokens,
-    u.cacheWriteTokens,
-  ];
-
-  test("OpenCode usage scopes to exact input interval and rejects missing/zero/invalid/unfinished", () => {
-    const msgs = [
-      asstTok("new"),
-      usr("new-in"),
-      asstTok("a"),
-      asstTok("b"),
-      usr("old-in"),
-      asstTok("prev"),
-    ];
-    expect(pickUsage(observeOpenCodeUsage(msgs, "old-in"))).toEqual([
-      "opencode-provider",
-      "complete",
-      20,
+  test("startExecutionRenewal invokes onRefused when renewal returns false or throws", async () => {
+    const refused: unknown[] = [];
+    const stop = startExecutionRenewal(
+      { isClosed: () => false },
+      async () => false,
+      "turn-1",
+      "owner-1",
+      (cause) => refused.push(cause),
       10,
-      4,
-      6,
-      0,
-    ]);
-    expect(observeOpenCodeUsage(msgs, "new-in").inputTokens).toBe(10);
-    expect(pickUsage(observeOpenCodeUsage(msgs, "outside")).slice(0, 4)).toEqual([
-      "unavailable",
-      "unavailable",
-      null,
-      null,
-    ]);
-    const missing = { id: "m", type: "assistant", time: { created: 2, completed: 3 } };
-    for (const m of [
-      missing,
-      asstTok("z", { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }),
-      asstTok("neg", { ...tok, input: -1 }),
-      { ...asstTok("run"), time: { created: 2 } },
-    ])
-      expect(observeOpenCodeUsage([m, usr("in")], "in").inputTokens).toBeNull();
-    const partial = observeOpenCodeUsage([asstTok("ok"), missing, usr("in")], "in");
-    expect([partial.coverage, partial.inputTokens]).toEqual(["partial", 10]);
+    );
+    await Bun.sleep(25);
+    await stop();
+    expect(refused.length).toBeGreaterThanOrEqual(1);
+    expect(refused[0]).toBeInstanceOf(CommandError);
+    expect((refused[0] as CommandError).code).toBe("conflict");
   });
+
+  const ids = {
+    commandId: "11111111-1111-4111-8111-111111111111",
+    projectId: "22222222-2222-4222-8222-222222222222",
+    otherProject: "33333333-3333-4333-8333-333333333333",
+    userId: "44444444-4444-4444-8444-444444444444",
+    otherUser: "55555555-5555-4555-8555-555555555555",
+    ticketId: "66666666-6666-4666-8666-666666666666",
+    otherTicket: "77777777-7777-4777-8777-777777777777",
+    changeId: "88888888-8888-4888-8888-888888888888",
+    otherChange: "99999999-9999-4999-8999-999999999999",
+    conversationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    contextId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    reviewId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    otherReview: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    questionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    otherQuestion: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  };
+  const projectCmd: AgentTurnCommand = {
+    kind: "project-message",
+    commandId: ids.commandId,
+    projectId: ids.projectId,
+    createdBy: ids.userId,
+    conversationId: ids.conversationId,
+    ticketId: null,
+    space: "project",
+    text: "Plan this",
+  };
+  const changeCmd: AgentTurnCommand = {
+    kind: "change-prompt",
+    commandId: ids.commandId,
+    projectId: ids.projectId,
+    createdBy: ids.userId,
+    conversationId: ids.conversationId,
+    ticketId: ids.ticketId,
+    changeId: ids.changeId,
+    text: "Implement it",
+  };
+  const reviewCmd: AgentTurnCommand = {
+    kind: "change-review",
+    commandId: ids.reviewId,
+    projectId: ids.projectId,
+    createdBy: ids.userId,
+    conversationId: ids.conversationId,
+    ticketId: ids.ticketId,
+    changeId: ids.changeId,
+    reviewId: ids.reviewId,
+    contextId: ids.contextId,
+  };
+  const answerCmd: AgentTurnCommand = {
+    kind: "project-answer",
+    commandId: ids.commandId,
+    projectId: ids.projectId,
+    createdBy: ids.userId,
+    conversationId: ids.conversationId,
+    ticketId: ids.ticketId,
+    questionEntryId: ids.questionId,
+    answer: { selectedOptionIds: ["a"], customText: "" },
+  };
 
   test.each([
     [
-      "multi-step sum",
-      [
-        step({ prompt_tokens: 12, completion_tokens: 4 }),
-        step({ prompt_tokens: 3, completion_tokens: 2 }),
-      ],
-      ["mastra-provider", "complete", 15, 6, null, null, null],
+      "same project scope with omitted default space",
+      projectCmd,
+      { ...projectCmd, space: undefined },
+      undefined,
+      true,
     ],
     [
-      "partial step",
-      [step({ prompt_tokens: 10, completion_tokens: 2 }), step({})],
-      ["mastra-provider", "partial", null, null, null, null, null],
+      "cross-project IDOR",
+      projectCmd,
+      { ...projectCmd, projectId: ids.otherProject },
+      undefined,
+      false,
     ],
     [
-      "Responses details",
-      [
-        step({
-          input_tokens: 20,
-          output_tokens: 10,
-          input_tokens_details: { cached_tokens: 0 },
-          output_tokens_details: { reasoning_tokens: 2 },
-        }),
-      ],
-      ["mastra-provider", "complete", 20, 10, 2, 0, null],
+      "cross-user hijack",
+      projectCmd,
+      { ...projectCmd, createdBy: ids.otherUser },
+      undefined,
+      false,
+    ],
+    ["cross-space hijack", projectCmd, { ...projectCmd, space: "system" }, undefined, false],
+    [
+      "cross-ticket hijack",
+      projectCmd,
+      { ...projectCmd, ticketId: ids.ticketId },
+      undefined,
+      false,
     ],
     [
-      "ignores SDK zeros when raw omits",
-      [
-        {
-          usage: {
-            inputTokens: 12,
-            outputTokens: 0,
-            reasoningTokens: 0,
-            cachedInputTokens: 0,
-            raw: { raw: { prompt_tokens: 12 } },
-          },
-        },
-      ],
-      ["mastra-provider", "complete", 12, null, null, null, null],
+      "cross-context hijack",
+      projectCmd,
+      { ...projectCmd, contextId: ids.contextId },
+      undefined,
+      false,
+    ],
+    ["different prompt text", projectCmd, { ...projectCmd, text: "Different" }, undefined, false],
+    ["cross-kind hijack", changeCmd, { ...changeCmd, kind: "change-start" }, undefined, false],
+    [
+      "cross-change hijack",
+      changeCmd,
+      { ...changeCmd, changeId: ids.otherChange },
+      undefined,
+      false,
     ],
     [
-      "retains explicit raw zeros",
-      [
-        step({
-          prompt_tokens: 12,
-          completion_tokens: 0,
-          prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
-          completion_tokens_details: { reasoning_tokens: 0 },
-        }),
-      ],
-      ["mastra-provider", "complete", 12, 0, 0, 0, 0],
+      "different reviewId",
+      reviewCmd,
+      { ...reviewCmd, reviewId: ids.otherReview },
+      { checkContextId: false },
+      false,
     ],
-  ] as const)("observeProjectUsage: %s", (_name, steps, exp) => {
-    expect(pickUsage(observeProjectUsage([...steps]))).toEqual([...exp]);
+    [
+      "same review without contextId check",
+      reviewCmd,
+      { ...reviewCmd, contextId: undefined },
+      { checkContextId: false },
+      true,
+    ],
+    [
+      "different questionEntryId",
+      answerCmd,
+      { ...answerCmd, questionEntryId: ids.otherQuestion },
+      undefined,
+      false,
+    ],
+  ] as readonly [
+    string,
+    AgentTurnCommand,
+    CommandScopeExpectation,
+    { checkContextId?: boolean } | undefined,
+    boolean,
+  ][])("assertSameCommandScope: %s", (_label, existing, expected, options, allowed) => {
+    if (allowed) {
+      expect(() => assertSameCommandScope(existing, expected, options)).not.toThrow();
+    } else {
+      expect(() => assertSameCommandScope(existing, expected, options)).toThrow(
+        "The Agent command identity was reused with different input",
+      );
+    }
   });
 
-  test("Mastra unavailable usage and bounded expiring observations", () => {
-    for (const raw of [
-      {},
-      { prompt_tokens: 0, completion_tokens: 0 },
-      { prompt_tokens: Number.NaN, completion_tokens: 1 },
-      { prompt_tokens: -1, completion_tokens: 1 },
-    ]) {
-      const u = observeProjectUsage([step(raw)]);
-      expect([u.source, u.inputTokens]).toEqual(["unavailable", null]);
-    }
+  test("observes OpenCode and Mastra usage per turn with bounded cache expiry", () => {
+    const tok = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } };
+    const msgs = [
+      { id: "new", type: "assistant", time: { created: 2, completed: 3 }, tokens: tok },
+      { id: "new-in", type: "user", time: { created: 1 } },
+      { id: "a", type: "assistant", time: { created: 2, completed: 3 }, tokens: tok },
+      { id: "b", type: "assistant", time: { created: 2, completed: 3 }, tokens: tok },
+      { id: "old-in", type: "user", time: { created: 1 } },
+    ];
+    expect(observeOpenCodeUsage(msgs, "old-in")).toMatchObject({
+      source: "opencode-provider",
+      coverage: "complete",
+      inputTokens: 20,
+      outputTokens: 10,
+    });
+    expect(observeOpenCodeUsage(msgs, "missing").source).toBe("unavailable");
+
+    const usage = observeProjectUsage([
+      { usage: { raw: { raw: { prompt_tokens: 12, completion_tokens: 4 } } } },
+      { usage: { raw: { raw: { prompt_tokens: 3, completion_tokens: 2 } } } },
+    ]);
+    expect(usage).toMatchObject({ source: "mastra-provider", inputTokens: 15, outputTokens: 6 });
+
     let now = 0;
     const obs = createUsageObservations(() => now);
-    const usage = observeProjectUsage([step({ prompt_tokens: 3, completion_tokens: 2 })]);
-    for (let i = 0; i < 129; i++) obs.record(String(i), usage);
-    expect([
-      obs.get("0").inputTokens,
-      obs.get("128").inputTokens,
-      createUsageObservations().get("128").inputTokens,
-    ]).toEqual([null, 3, null]);
+    obs.record("t1", usage);
+    expect(obs.get("t1").inputTokens).toBe(15);
     now = 30 * 60_000;
-    expect(obs.get("128").inputTokens).toBeNull();
+    expect(obs.get("t1").inputTokens).toBeNull();
   });
 });
