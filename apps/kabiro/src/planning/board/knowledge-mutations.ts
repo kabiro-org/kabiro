@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -103,21 +103,19 @@ export async function setKnowledgePageIcon(
 ) {
   const args = knowledgePageIconInput.parse(rawArgs);
   await requireProjectAccess(db, userID, args.projectId);
-  const rows = await db.execute<{ id: string; icon: string; version: number }>(
-    sql`SELECT id,icon,version::float8 AS version FROM kabiro.knowledge_page WHERE id=${args.pageId}::uuid AND project_id=${args.projectId}::uuid AND state='active' FOR UPDATE`,
-  );
-  const page = rows[0];
-  if (!page || page.version !== args.expectedVersion) {
-    throw new CommandError("conflict", "Wiki page changed. Try again.");
-  }
-  if (page.icon !== args.icon) {
-    const nextVersion = page.version + 1;
-    await db
-      .update(knowledgePage)
-      .set({ icon: args.icon, version: nextVersion, updatedAt: sql`now()` })
-      .where(eq(knowledgePage.id, page.id));
+  const [updated] = await db
+    .update(knowledgePage)
+    .set({
+      icon: args.icon,
+      version: sql`CASE WHEN ${knowledgePage.icon} = ${args.icon} THEN ${knowledgePage.version} ELSE ${knowledgePage.version} + 1 END`,
+      updatedAt: sql`CASE WHEN ${knowledgePage.icon} = ${args.icon} THEN ${knowledgePage.updatedAt} ELSE now() END`,
+    })
+    .where(
+      sql`${knowledgePage.id} = ${args.pageId}::uuid AND ${knowledgePage.projectId} = ${args.projectId}::uuid AND ${knowledgePage.state} = 'active' AND ${knowledgePage.version} = ${args.expectedVersion}`,
+    )
+    .returning({ id: knowledgePage.id, icon: knowledgePage.icon, version: knowledgePage.version });
+  if (!updated) throw new CommandError("conflict", "Wiki page changed. Try again.");
+  if (updated.version !== args.expectedVersion)
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
-    return { pageId: page.id, icon: args.icon, version: nextVersion };
-  }
-  return { pageId: page.id, icon: args.icon, version: page.version };
+  return { pageId: updated.id, icon: updated.icon, version: updated.version };
 }

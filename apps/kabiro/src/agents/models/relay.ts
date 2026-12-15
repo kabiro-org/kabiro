@@ -230,6 +230,30 @@ async function fetchPersonalUpstream(params: {
   return forwardUpstreamResponse(response, context);
 }
 
+async function prepareRelayRequest(params: {
+  request: Request;
+  connections: RelayConnections;
+  fallbackConnection: RelayFallbackConnection;
+  modelConnection: ModelConnectionReference | null;
+  codingReasoning: string | null;
+}) {
+  const [parsed, resolvedOutcome] = await Promise.all([
+    parseRelayPayload(params.request, params.codingReasoning),
+    resolveRelayConnection(
+      params.connections,
+      params.fallbackConnection,
+      params.modelConnection,
+    ).then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    ),
+  ]);
+  if (!parsed.ok) return { ok: false as const, response: parsed.response };
+  if (!resolvedOutcome.ok)
+    return { ok: false as const, response: json({ error: "Model provider is unavailable" }, 502) };
+  return { ok: true as const, payload: parsed.payload, resolved: resolvedOutcome.value };
+}
+
 async function relayPersonalWorkspace(params: {
   database: RelayDatabase;
   connections: RelayConnections;
@@ -257,22 +281,16 @@ async function relayPersonalWorkspace(params: {
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(1);
   if (!personalSession) return json({ error: "No active Personal Workspace coding turn" }, 403);
-  const [parsed, resolvedOutcome] = await Promise.all([
-    parseRelayPayload(params.request, personalSession.codingReasoning),
-    resolveRelayConnection(
-      params.connections,
-      params.fallbackConnection,
-      personalSession.modelConnection as ModelConnectionReference | null,
-    ).then(
-      (value) => ({ ok: true as const, value }),
-      () => ({ ok: false as const }),
-    ),
-  ]);
-  if (!parsed.ok) return parsed.response;
-  const payload = parsed.payload;
+  const prepared = await prepareRelayRequest({
+    request: params.request,
+    connections: params.connections,
+    fallbackConnection: params.fallbackConnection,
+    modelConnection: personalSession.modelConnection as ModelConnectionReference | null,
+    codingReasoning: personalSession.codingReasoning,
+  });
+  if (!prepared.ok) return prepared.response;
+  const { payload, resolved } = prepared;
   try {
-    if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
-    const resolved = resolvedOutcome.value;
     if (!resolved.baseURL || !resolved.apiKey)
       return json({ error: "Kabiro model relay is not configured" }, 503);
     const googleModel = googleRelayModel(params.suffix);
@@ -375,21 +393,15 @@ async function relayBuildTurn(params: {
 }): Promise<Response> {
   const active = await loadActiveBuildTurn(params.database, params.attemptID);
   if (!active) return json({ error: "No active Build authority for model inference" }, 403);
-  const [parsed, resolvedOutcome] = await Promise.all([
-    parseRelayPayload(params.request, active.codingReasoning),
-    resolveRelayConnection(
-      params.connections,
-      params.fallbackConnection,
-      active.modelConnection,
-    ).then(
-      (value) => ({ ok: true as const, value }),
-      () => ({ ok: false as const }),
-    ),
-  ]);
-  if (!parsed.ok) return parsed.response;
-  if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
-  const payload = parsed.payload;
-  const resolved = resolvedOutcome.value;
+  const prepared = await prepareRelayRequest({
+    request: params.request,
+    connections: params.connections,
+    fallbackConnection: params.fallbackConnection,
+    modelConnection: active.modelConnection,
+    codingReasoning: active.codingReasoning,
+  });
+  if (!prepared.ok) return prepared.response;
+  const { payload, resolved } = prepared;
   const rejection = validateBuildTransport(active, payload, resolved.provider, params.suffix);
   if (rejection) return rejection;
   if (!resolved.baseURL || !resolved.apiKey)
@@ -431,21 +443,15 @@ async function relayLearningReview(params: {
       ),
     );
   if (!review) return json({ error: "No active Learning authority for model inference" }, 403);
-  const [parsed, resolvedOutcome] = await Promise.all([
-    parseRelayPayload(params.request, null),
-    resolveRelayConnection(
-      params.connections,
-      params.fallbackConnection,
-      review.modelConnection as ModelConnectionReference | null,
-    ).then(
-      (value) => ({ ok: true as const, value }),
-      () => ({ ok: false as const }),
-    ),
-  ]);
-  if (!parsed.ok) return parsed.response;
-  if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
-  const payload = parsed.payload;
-  const resolved = resolvedOutcome.value;
+  const prepared = await prepareRelayRequest({
+    request: params.request,
+    connections: params.connections,
+    fallbackConnection: params.fallbackConnection,
+    modelConnection: review.modelConnection as ModelConnectionReference | null,
+    codingReasoning: null,
+  });
+  if (!prepared.ok) return prepared.response;
+  const { payload, resolved } = prepared;
   if (!resolved.baseURL || !resolved.apiKey)
     return json({ error: "Kabiro model relay is not configured" }, 503);
   const googleModel = googleRelayModel(params.suffix);

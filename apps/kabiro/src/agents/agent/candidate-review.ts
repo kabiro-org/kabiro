@@ -41,8 +41,7 @@ async function loadMutableReviewScenariosIn(
       scenarios: candidateReview.scenarios,
     })
     .from(candidateReview)
-    .where(eq(candidateReview.id, reviewID))
-    .for("update");
+    .where(eq(candidateReview.id, reviewID));
   if (!review || review.result !== null || !["pending", "running"].includes(review.state)) {
     throw new CommandError(
       "conflict",

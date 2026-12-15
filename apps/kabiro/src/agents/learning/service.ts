@@ -42,21 +42,25 @@ async function setLearningPolicy(database: LearningDatabase, userId: string, raw
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await learningAuthorityIn(sql, userId, input.projectId);
-    const [row] = await db
-      .select({ learningPolicy: project.learningPolicy })
-      .from(project)
-      .where(eq(project.id, input.projectId))
-      .for("update");
-    if ((row?.learningPolicy?.["project"]?.version ?? 0) !== input.expectedVersion)
-      throw new CommandError("conflict", "Learning settings changed. Reload before saving.");
     const version = input.expectedVersion + 1;
-    await db
+    const [updated] = await db
       .update(project)
       .set({
         learningPolicy: typedSQL`jsonb_set(coalesce(${project.learningPolicy}, '{}'::jsonb), ARRAY['project']::text[], jsonb_build_object('enabled', ${input.enabled}::boolean, 'version', ${version}::int, 'updatedBy', ${userId}::text, 'updatedAt', to_jsonb(now())))`,
         updatedAt: typedSQL`now()`,
       })
-      .where(eq(project.id, input.projectId));
+      .where(
+        and(
+          eq(project.id, input.projectId),
+          eq(
+            typedSQL<number>`COALESCE((${project.learningPolicy}->'project'->>'version')::int, 0)`,
+            input.expectedVersion,
+          ),
+        ),
+      )
+      .returning({ id: project.id });
+    if (!updated)
+      throw new CommandError("conflict", "Learning settings changed. Reload before saving.");
     await notifyLearningInvalidation(db, input.projectId);
     return { version };
   });
