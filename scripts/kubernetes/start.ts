@@ -98,17 +98,6 @@ async function execute(args: readonly string[], input?: string) {
   return result.stdout.trim();
 }
 
-async function applySecret(namespace: string, name: string, manifest: Record<string, unknown>) {
-  const res = await inClusterKubernetesRequest(
-    "PATCH",
-    `/api/v1/namespaces/${encodeURIComponent(namespace)}/secrets/${encodeURIComponent(name)}?fieldManager=kabiro-bootstrap&force=true`,
-    manifest,
-    { contentType: "application/apply-patch+yaml" },
-  );
-  if (res.status < 200 || res.status >= 300)
-    throw new Error("Kubernetes bootstrap operation failed; sensitive diagnostics suppressed");
-}
-
 const forgeTokenSchema = z.object({
   mutation: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
   admin: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
@@ -256,31 +245,11 @@ async function startKubernetesInstallation() {
 
   const openbaoDirectory = resolve(directory, "openbao");
   const openbaoCAFile = required("KABIRO_OPENBAO_CA_FILE");
-  const openbaoTask = (async () => {
-    const bootstrapped = await bootstrapOpenBao({
-      directory: openbaoDirectory,
-      address: openbaoAddress,
-      caFile: openbaoCAFile,
-    });
-    const secretName = `${openbaoName.slice(0, -"-openbao".length)}-backup-openbao`;
-    await applySecret(namespace, secretName, {
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: {
-        name: secretName,
-        labels: {
-          "app.kubernetes.io/name": "kabiro",
-          "app.kubernetes.io/instance": release,
-          "app.kubernetes.io/component": "backup",
-        },
-      },
-      data: {
-        "role-id": Buffer.from(bootstrapped.backup.role_id).toString("base64"),
-        "secret-id": Buffer.from(bootstrapped.backup.secret_id).toString("base64"),
-      },
-    });
-    return bootstrapped;
-  })();
+  const openbaoTask = bootstrapOpenBao({
+    directory: openbaoDirectory,
+    address: openbaoAddress,
+    caFile: openbaoCAFile,
+  });
 
   const databaseTask = (async () => {
     await runMigrations();

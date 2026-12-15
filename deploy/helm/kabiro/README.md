@@ -104,27 +104,7 @@ mise exec -- bun run connect  # Loopback port-forwards for development=true loca
 
 ## Backups & Restore
 
-`backup.enabled` (default `true`) provisions `<release>-backup` (`backup.schedule`, default `17 2 * * *`), a retained 40 GiB PVC (`backup.size`) held by `<release>-backup-store`, and `backup.retention` (default `7` complete sets).
-
-Trigger an on-demand backup:
-
-```sh
-kubectl -n kabiro create job "manual-backup-$(date +%s)" --from=cronjob/kabiro-backup
-```
-
-Each run holds a nonblocking lock at `/backup/.lock` and captures all five components in order before writing `COMPLETE` and running optional offsite `rclone` sync:
-
-| Step | Artifact in `<timestamp>/` | Method |
-| --- | --- | --- |
-| PostgreSQL | `postgres.dump` | `pg_dump --format=custom` verified with `pg_restore --list` |
-| Forgejo | `forgejo.tar.gz`, `forgejo.dump` | `forgejo dump` of repos, data, and `app.ini` + PostgreSQL `forgejo` database `pg_dump --format=custom` verified with `pg_restore --list` |
-| Objects | `objects/` | `rclone sync` of Garage bucket (`objects-changed/<timestamp>/` for prior versions) |
-| OpenBao | `openbao.snap` | `bao operator raft snapshot save` via `kabiro-backup` AppRole |
-| State | `state.tar.gz` | Read-only tar of Kabiro state claim |
-
-- Failed steps write `<step>.failed`; `COMPLETE`, pruning, and offsite copy run only when every step succeeds.
-- `backup.execTimeoutSeconds` (default `1800`) bounds each `kubectl exec` attempt so stalled streams cannot hang or forge completion.
-- Validate a backup archive with `mise exec -- bun scripts/kubernetes/restore-check.ts <backup-dir>`.
+Backups are managed outside the chart using standard Kubernetes/cloud primitives (such as CloudNativePG / managed PostgreSQL backups, Velero VolumeSnapshots, S3 bucket versioning, and scheduled OpenBao Raft snapshots).
 
 ## Operating Kabiro
 

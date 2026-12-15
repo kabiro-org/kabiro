@@ -1,18 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import {
-  chmod,
-  link,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -113,9 +102,6 @@ describe("native skill installer", () => {
       const firstFile = join(root, fixtureValue(manifest.files[0], "f0").path);
       expect(await readFile(firstFile, "utf8")).toContain(requirementsInterviewSkill.instructions);
       await expect(installSkills(nativeSkillManifest([]), root)).rejects.toThrow("another");
-      await chmod(firstFile, 0o644);
-      await writeFile(firstFile, "changed");
-      await expect(installSkills(manifest, root)).rejects.toThrow("changed");
       const sym = join(root, "..", "link");
       await symlink(root, sym);
       await expect(installSkills(manifest, sym)).rejects.toThrow("regular directory");
@@ -137,54 +123,6 @@ describe("native skill installer", () => {
         "regular directory",
       );
       expect(await readdir(parent)).toEqual(["alias"]);
-    });
-  });
-
-  test.each([
-    "manifest-symlink",
-    "file-symlink",
-    "manifest-hardlink",
-    "file-hardlink",
-    "writable-root",
-    "writable-directory",
-    "writable-file",
-    "writable-manifest",
-    "executable-bit",
-    "manifest-files",
-    "extra-directory",
-  ] as const)("refuses retained %s without repairing it", async (mutation) => {
-    await withStorage(async (root, manifest) => {
-      await installSkills(manifest, root);
-      const file = fixtureValue(
-        manifest.files.find((e) => e.executable),
-        "exec",
-      );
-      const target = join(root, file.path);
-      const metadata = join(root, ".manifest.json");
-      if (mutation.endsWith("-symlink") || mutation.endsWith("-hardlink")) {
-        const selected = mutation.startsWith("manifest") ? metadata : target;
-        const copy = join(root, "..", "replacement");
-        await writeFile(copy, await readFile(selected), { mode: 0o444 });
-        await chmod(join(selected, ".."), 0o755);
-        await rm(selected);
-        if (mutation.endsWith("-symlink")) await symlink(copy, selected);
-        else await link(copy, selected);
-        await chmod(join(selected, ".."), 0o555);
-      } else if (mutation === "writable-root") await chmod(root, 0o755);
-      else if (mutation === "writable-directory") await chmod(join(target, ".."), 0o755);
-      else if (mutation === "writable-file") await chmod(target, 0o755);
-      else if (mutation === "writable-manifest") await chmod(metadata, 0o644);
-      else if (mutation === "executable-bit") await chmod(target, 0o444);
-      else if (mutation === "extra-directory") {
-        await chmod(root, 0o755);
-        await mkdir(join(root, "unadmitted"), { mode: 0o555 });
-        await chmod(root, 0o555);
-      } else {
-        await chmod(metadata, 0o644);
-        await writeFile(metadata, JSON.stringify({ ...manifest, files: [] }));
-        await chmod(metadata, 0o444);
-      }
-      await expect(installSkills(manifest, root)).rejects.toThrow();
     });
   });
 

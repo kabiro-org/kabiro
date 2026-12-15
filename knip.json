@@ -12,7 +12,7 @@
         "apps/kabiro/src/integrations/voice/voice-audio-worklet.ts!",
         "packages/db/src/{migrate,new-migration,generate}.ts!",
         "scripts/kabiro/{compress-assets,image-smoke,local-deploy,local-reset,local-smoke,local-status}.ts!",
-        "scripts/kubernetes/{connect,maintenance,preflight,restore-check,start}.ts!",
+        "scripts/kubernetes/{connect,maintenance,preflight,start}.ts!",
         "scripts/release/package-chart.ts!",
         "scripts/testing/browser.ts",
         "scripts/**/*.test.ts",
@@ -30,6 +30,7 @@
         "scripts/**/*.ts!",
         "!scripts/**/*.test.ts!",
         "!scripts/testing/**/*.ts!",
+        "!scripts/owned-client-process.ts!",
         "!scripts/check-docs.ts!",
         "!scripts/kabiro/dev-proxy.ts!",
         "test/**/*.{ts,tsx,css}"

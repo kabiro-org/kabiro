@@ -166,7 +166,7 @@ export async function runProcess(
   return { stdout, stderr, code };
 }
 
-export async function runBytes(command: string[], options: RunOptions = {}) {
+async function runBytes(command: string[], options: RunOptions = {}) {
   options.signal?.throwIfAborted();
   const child = Bun.spawn(command, {
     stdin:

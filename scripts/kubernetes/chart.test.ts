@@ -126,7 +126,7 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
   const found = workloads(all);
   expect(found.map(nameOf).sort()).toEqual(
     split(
-      "portable portable-backup portable-backup-store portable-developer-ide portable-edge portable-forgejo portable-maintenance portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
+      "portable portable-developer-ide portable-edge portable-forgejo portable-maintenance portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
     ),
   );
   const roots: string[] = [];
@@ -155,15 +155,13 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
     }
     for (const init of initsOf(w))
       caps.push(...(at<string[] | undefined>(init, "securityContext.capabilities.add") ?? []));
-    if (!["Job", "CronJob"].includes(String(w["kind"])) && nameOf(w) !== "portable-backup-store") {
+    if (!["Job", "CronJob"].includes(String(w["kind"]))) {
       expect(at(c0(w), "livenessProbe")).toBeDefined();
       expect(at(c0(w), "readinessProbe")).toBeDefined();
       expect(at(c0(w), "livenessProbe")).not.toEqual(at(c0(w), "readinessProbe"));
     }
   }
-  expect(roots.sort()).toEqual(
-    split("portable-backup/own-backup portable-openbao/own-data portable/own-state"),
-  );
+  expect(roots.sort()).toEqual(split("portable-openbao/own-data portable/own-state"));
   expect(new Set(caps)).toEqual(new Set(["CHOWN", "DAC_OVERRIDE", "FOWNER"]));
   for (const s of byKind(all, "StatefulSet"))
     expect(at(podOf(s), "automountServiceAccountToken")).toBe(false);
@@ -202,7 +200,7 @@ test.concurrent("RBAC is least-privilege and bespoke TLS renewal CronJob/RBAC is
     ["delete", "get"],
     ["create", "get"],
     ["get"],
-    ["create", "get", "patch"],
+    [],
   ]);
   for (const r of rules) {
     expect(r.apiGroups).not.toContain("ate.dev");
@@ -241,9 +239,9 @@ test.concurrent("NetworkPolicies enforce default-deny, component flows, and egre
     ["kabiro", ["kabiro", "forgejo"]],
     ["developer-ide", ["kabiro"]],
     ["forgejo", ["kabiro"]],
-    ["postgres", ["kabiro", "forgejo", "maintenance", "backup"]],
-    ["openbao", ["kabiro", "openbao", "backup"]],
-    ["objects", ["kabiro", "backup"]],
+    ["postgres", ["kabiro", "forgejo", "maintenance"]],
+    ["openbao", ["kabiro", "openbao"]],
+    ["objects", ["kabiro"]],
   ] as const)
     expect(sources(localPols.get(`portable-allow-${target}`))).toEqual([...expected]);
   expect(at(localPols.get("portable-restrict-backend-egress"), "spec.policyTypes")).toEqual([
@@ -376,7 +374,7 @@ test.each<[string, string | string[]]>([
     `${edgeSpec} tls.mode=secret tls.secretName=mkcert edge.serviceType=ClusterIP edge.hostPorts=true`,
   ],
   ["external PG & S3", extPgS3],
-  ["policies & backup off", "networkPolicy.enabled=false backup.enabled=false"],
+  ["policies off", "networkPolicy.enabled=false"],
 ])(
   "kubeconform validates %s",
   async (_name, extra) => {
@@ -411,9 +409,6 @@ test.concurrent.each<[string, string | string[], string]>([
     [...set(edgeSpec), ...setStr("developerIDE.image=reg/ide:latest")],
     "@sha256 digest",
   ],
-  ["backup.retention=0", "backup.retention=0", "backup.retention"],
-  ["remote.path alone", "backup.remote.path=offsite:b", "set together"],
-  ["empty schedule", "backup.schedule=", "backup.schedule"],
   ["bad domain", `raw:image=${appImg} development=false domain=https://bad.example`, "domain"],
   ["bad tls.mode", "edge:tls.mode=bogus", "tls.mode"],
   ["acme no email", "edge:tls.mode=acme tls.acme.dnsProvider=azuredns", "tls.acme.email"],
@@ -450,9 +445,6 @@ test.concurrent("external services, existingSecrets, and values.local.yaml overr
     find(extAll, "StatefulSet", "portable-postgres"),
     find(extAll, "StatefulSet", "portable-objects"),
   ]).toEqual([undefined, undefined]);
-  expect(at<Rule[]>(find(extAll, "Role", "portable-backup"), "rules")[0]?.resourceNames).toEqual([
-    "portable-forgejo-0",
-  ]);
 
   const owned = await allOf(
     "existingSecrets.credentials=c existingSecrets.objects=o existingSecrets.openbaoTLS=t existingSecrets.revision=7",

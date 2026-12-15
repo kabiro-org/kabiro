@@ -8,7 +8,7 @@ const nativeIntegrationExceptions = set(
   "build-browser native-enterprise-identity native-skill-loading openbao substrate-coding-stop",
 );
 const selfContainedIntegrationExceptions = set(
-  "attachments-store.test.ts backup-runner.native.test.ts browser-tools-package.native.test.ts conversation-persistence.test.ts native-project-entry.test.ts openbao.test.ts substrate-adapter.native.test.ts substrate-workspaces.test.ts workspace-commands.test.ts",
+  "attachments-store.test.ts browser-tools-package.native.test.ts conversation-persistence.test.ts native-project-entry.test.ts openbao.test.ts substrate-adapter.native.test.ts substrate-workspaces.test.ts workspace-commands.test.ts",
 );
 const serverFunctionDatabaseExceptions = new Set(["server-function-authority.test.ts"]);
 const noSharedDatabaseExceptions = set(
@@ -18,7 +18,7 @@ const noApplicationBuildExceptions = set(
   "agent-turn-store.test.ts inbox.test.ts mcp-library.test.ts project-registration-authority.test.ts substrate-browser.test.ts substrate-factory-e2e.test.ts usage-policy.test.ts",
 );
 export const heavyUnitFiles = set(
-  "scripts/kubernetes/backup.test.ts scripts/kubernetes/connect.test.ts scripts/testing/lanes.test.ts scripts/kubernetes/chart.test.ts",
+  "scripts/kubernetes/connect.test.ts scripts/testing/lanes.test.ts scripts/kubernetes/chart.test.ts",
 );
 
 export const laneExceptionSets = [

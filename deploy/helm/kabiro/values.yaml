@@ -86,38 +86,6 @@ existingSecrets:
   # renderer cannot `lookup` it (Argo CD). Helm and Flux roll them from the Secret contents.
   revision: ""
 
-# Scheduled backups into a dedicated claim, optionally copied to an operator-owned remote. See
-# the chart README for what each set contains and how to restore it.
-backup:
-  enabled: true
-  # Cron expression in the controller's time zone (normally UTC).
-  schedule: "17 2 * * *"
-  # Complete backup sets kept on the claim. Each holds a PostgreSQL dump, a Forgejo dump, the
-  # Kabiro state and an OpenBao snapshot. The object-store mirror is kept once beside them.
-  retention: 7
-  # Size for retention x (database + Forgejo + state) plus one copy of the object store.
-  size: 40Gi
-  # Wall-clock limit for each kubectl exec attempt, including stream/status completion.
-  # Increase for large dumps or validation. The whole Job still has a six-hour deadline.
-  execTimeoutSeconds: 1800
-  resources:
-    requests: {cpu: 50m, memory: 128Mi}
-    limits: {cpu: "1", memory: 512Mi}
-  openbao:
-    # Override. By default the Job logs in with the least-privilege AppRole that Kabiro creates
-    # and stores in the Secret `<release>-backup-openbao`. To use your own credential instead, set
-    # a Secret with a `token` key: `read` on sys/storage/raft/snapshot, `update` on
-    # auth/token/renew-self. Each run renews that token.
-    tokenSecret: ""
-    # Exclude openbao/bootstrap.json (the unseal key) from state.tar.gz so the unseal key is not
-    # uploaded alongside openbao.snap to the same remote. Back up the unseal key separately.
-    excludeUnsealKey: false
-  remote:
-    # Secret with an `rclone.conf` key that defines the remote named in `path`.
-    existingSecret: ""
-    # For example `backup:my-bucket/kabiro`. Empty keeps backups on the claim only.
-    path: ""
-
 # Default-deny ingress for this release's Pods plus the exact flows Kabiro and its built-in
 # edge proxy use. Requires a CNI that enforces NetworkPolicy; without one the objects are
 # accepted and ignored.

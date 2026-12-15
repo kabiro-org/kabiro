@@ -5,9 +5,9 @@ Ingress is denied for every Pod of this release, then each flow Kabiro uses is a
   Kabiro        <- Kabiro (MCP public keys), Forgejo (callbacks, OIDC discovery), Edge
   Developer IDE <- Kabiro
   Forgejo       <- Kabiro, Edge
-  PostgreSQL    <- Kabiro, Forgejo, the pre-upgrade maintenance Job, the backup Job
-  OpenBao       <- Kabiro, the backup Job
-  Garage        <- Kabiro, the backup Job
+  PostgreSQL    <- Kabiro, Forgejo, the pre-upgrade maintenance Job
+  OpenBao       <- Kabiro
+  Garage        <- Kabiro
 `kubectl port-forward` (kabiro:connect) enters through the Pod's own
 loopback and is not subject to these policies. Probes come from the kubelet on the node.
 Native Actors use their admitted public HTTPS/WSS origins through the TLS edge,
@@ -19,21 +19,16 @@ not an internal HTTP Forgejo route. Neither path may reach PostgreSQL, OpenBao o
 {{- $sshEnabled := include "kabiro.sshEnabled" . }}
 {{- $developerIDEEnabled := include "kabiro.developerIDEEnabled" . }}
 {{- $peers := dict }}
-{{- range $component := list "kabiro" "developer-ide" "forgejo" "postgres" "openbao" "objects" "voice" "maintenance" "backup" "edge" }}
+{{- range $component := list "kabiro" "developer-ide" "forgejo" "postgres" "openbao" "objects" "voice" "maintenance" "edge" }}
 {{- $_ := set $peers $component (dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/instance" $instance "app.kubernetes.io/component" $component))) }}
 {{- end }}
-{{- /*
-Pods created by a Job can be refused for a few seconds after they start, until the CNI programs
-their labels. The backup steps retry their connections for that reason.
-*/}}
-{{- $backup := ternary (list (get $peers "backup")) (list) .Values.backup.enabled }}
 {{- $edgePeer := ternary (list (get $peers "edge")) (list) (ne $edgeEnabled "") }}
 {{- $rules := list
   (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo")) $edgePeer))
   (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro")) $edgePeer))
-  (dict "component" "postgres" "port" 5432 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo") (get $peers "maintenance")) $backup))
-  (dict "component" "openbao" "port" 8200 "from" (concat (list (get $peers "kabiro") (get $peers "openbao")) $backup))
-  (dict "component" "objects" "port" 3900 "from" (concat (list (get $peers "kabiro")) $backup)) }}
+  (dict "component" "postgres" "port" 5432 "from" (list (get $peers "kabiro") (get $peers "forgejo") (get $peers "maintenance")))
+  (dict "component" "openbao" "port" 8200 "from" (list (get $peers "kabiro") (get $peers "openbao")))
+  (dict "component" "objects" "port" 3900 "from" (list (get $peers "kabiro"))) }}
 {{- if $developerIDEEnabled }}
 {{- $rules = append $rules (dict "component" "developer-ide" "port" 3000 "from" (list (get $peers "kabiro"))) }}
 {{- end }}

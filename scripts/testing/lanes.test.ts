@@ -246,7 +246,6 @@ test.each(
 
 test("lane classification, database/build requirements, sharding, workers, batching, and timeouts", () => {
   for (const [name, lane, db, build] of [
-    ["backup-runner.native", "native", false, false],
     ["project-environment", "controllers"],
     ["native-skill-loading", "native"],
     ["substrate-adapter.native", "native", false, false],
