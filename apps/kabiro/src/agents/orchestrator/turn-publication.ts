@@ -1,19 +1,11 @@
-import { and, desc, eq, exists, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  attachment,
-  attachmentReference,
-  conversationEntry,
-  epic,
-  knowledgePage,
-  ticket,
-} from "#db/schema";
+import { conversationEntry, ticket } from "#db/schema";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
-import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import {
@@ -30,11 +22,7 @@ import {
 } from "../models/execution-policy";
 import { ProjectContextLimitError } from "./context";
 import { ProjectAgentOutputError } from "./structured-output";
-import type {
-  ProjectAgentDatabase,
-  ProjectKnowledgeTools,
-  ProjectTurnExecutionDeps,
-} from "./turn-admission";
+import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-admission";
 import type { TurnObservationState } from "./turn-tools";
 
 function standardEntryFor(
@@ -289,120 +277,25 @@ export function stripUnsupportedCitationReferences(
   );
 }
 
-const citationKey = (c: Citation) =>
-  c.source === "code" ? `code:${c.id}:${c.commitSha}:${c.path}` : `${c.source}:${c.id}`;
-
-async function validateCitations(
-  database: ProjectAgentDatabase,
+function validateCitations(
   knowledge: ProjectKnowledgeTools | undefined,
   input: {
     projectID: string;
     citations: Citation[];
-    userID: string;
     readCodeSources: Set<string>;
     projectSources: Set<string>;
   },
 ) {
-  const { projectID, citations, userID, readCodeSources, projectSources } = input;
+  const { projectID, citations, readCodeSources, projectSources } = input;
   const parsed = citations.flatMap((v, idx) => {
     const res = sourceCitationInput.safeParse(v);
     return res.success ? [{ ...res.data, reference: res.data.reference ?? idx + 1 }] : [];
   });
-  if (!parsed.length) return [];
-
-  const idsFor = (src: "knowledge" | "ticket" | "epic") =>
-    parsed.filter((v) => v.source === src).map((v) => v.id);
-  const [knowledgeIDs, ticketIDs, epicIDs] = [
-    idsFor("knowledge"),
-    idsFor("ticket"),
-    idsFor("epic"),
-  ];
-  const rows =
-    knowledgeIDs.length || ticketIDs.length || epicIDs.length
-      ? await database.db
-          .select({ source: sql<string>`'knowledge'::text`, id: knowledgePage.id })
-          .from(knowledgePage)
-          .where(
-            and(
-              eq(knowledgePage.projectId, projectID),
-              eq(knowledgePage.state, "active"),
-              inArray(knowledgePage.id, knowledgeIDs),
-            ),
-          )
-          .unionAll(
-            database.db
-              .select({ source: sql<string>`'ticket'::text`, id: ticket.id })
-              .from(ticket)
-              .where(
-                and(
-                  eq(ticket.projectId, projectID),
-                  isNull(ticket.trashedAt),
-                  ne(ticket.state, "cancelled"),
-                  isNull(ticket.convertedToEpicId),
-                  inArray(ticket.id, ticketIDs),
-                ),
-              ),
-          )
-          .unionAll(
-            database.db
-              .select({ source: sql<string>`'epic'::text`, id: epic.id })
-              .from(epic)
-              .where(and(eq(epic.projectId, projectID), inArray(epic.id, epicIDs))),
-          )
-      : [];
-
-  const allowed = new Set(
-    rows.map((r) => `${r.source}:${r.id}`).filter((k) => projectSources.has(k)),
+  return parsed.filter((c) =>
+    c.source === "code"
+      ? c.id === projectID && Boolean(knowledge) && readCodeSources.has(`${c.commitSha}:${c.path}`)
+      : projectSources.has(`${c.source}:${c.id}`),
   );
-  const attachmentIDs = [
-    ...new Set(
-      parsed
-        .filter((c) => c.source === "attachment" && projectSources.has(`attachment:${c.id}`))
-        .map((c) => c.id),
-    ),
-  ];
-  if (attachmentIDs.length) {
-    const ready = await database.client.begin(async (tx) => {
-      await projectAuthorityIn(tx, userID, projectID);
-      const db = drizzleTransaction(tx);
-      return db
-        .select({ id: attachment.id })
-        .from(attachment)
-        .where(
-          and(
-            eq(attachment.projectId, projectID),
-            eq(attachment.state, "ready"),
-            inArray(attachment.id, attachmentIDs),
-            or(
-              eq(attachment.ownerId, userID),
-              exists(
-                db
-                  .select({ attachmentId: attachmentReference.attachmentId })
-                  .from(attachmentReference)
-                  .where(
-                    and(
-                      eq(attachmentReference.attachmentId, attachment.id),
-                      eq(attachmentReference.shared, true),
-                    ),
-                  ),
-              ),
-            ),
-          ),
-        );
-    });
-    for (const asset of ready) allowed.add(`attachment:${asset.id}`);
-  }
-  for (const c of parsed) {
-    if (
-      c.source === "code" &&
-      c.id === projectID &&
-      knowledge &&
-      readCodeSources.has(`${c.commitSha}:${c.path}`)
-    ) {
-      allowed.add(citationKey(c));
-    }
-  }
-  return parsed.filter((v) => allowed.has(citationKey(v)));
 }
 
 function authorityFailure(cause: unknown) {
@@ -485,14 +378,13 @@ export async function publishProjectOutput(
   technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
   fullPlanningSourceCommit?: string,
 ) {
-  const { database, turns, knowledge } = deps;
+  const { turns, knowledge } = deps;
   const { command } = owner;
   let step = "source validation";
   try {
-    output.citations = await validateCitations(database, knowledge, {
+    output.citations = validateCitations(knowledge, {
       projectID: command.projectId,
       citations: output.citations,
-      userID: command.createdBy,
       readCodeSources: state.readCodeSources,
       projectSources: state.projectSources,
     });

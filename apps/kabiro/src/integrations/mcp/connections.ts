@@ -1,11 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  type FetchLike,
-  ProtocolError,
-  SdkError,
-  SdkErrorCode,
-  UnauthorizedError,
-} from "@modelcontextprotocol/client";
+import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client";
 import { eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
@@ -38,34 +32,8 @@ import { evictCompiledMCPSchemas } from "./sources";
 
 const OAUTH_FLOW_TTL_MS = 10 * 60_000;
 const MAX_EPHEMERAL_ENTRIES = 1_000;
-const POOL_IDLE_TTL_MS = 60_000;
-const MAX_POOLED_CONNECTIONS = 64;
 
 type RemoteMCPClient = Awaited<ReturnType<typeof createRemoteConnection>>;
-type PooledMCP = { connectionId: string; client: RemoteMCPClient; lastUsed: number; inUse: number };
-
-const NON_RETRYABLE_SDK_CODES = new Set<SdkErrorCode>([
-  SdkErrorCode.RequestTimeout,
-  SdkErrorCode.InvalidResult,
-  SdkErrorCode.CapabilityNotSupported,
-  SdkErrorCode.UnsupportedResultType,
-  SdkErrorCode.ClientHttpAuthentication,
-  SdkErrorCode.ClientHttpForbidden,
-]);
-
-const isRetryableTransportError = (
-  cause: unknown,
-  callerSignal: AbortSignal,
-  timeoutSignal: AbortSignal,
-) =>
-  !callerSignal.aborted &&
-  !timeoutSignal.aborted &&
-  !(
-    cause instanceof CommandError ||
-    cause instanceof ProtocolError ||
-    cause instanceof UnauthorizedError
-  ) &&
-  !(cause instanceof SdkError && NON_RETRYABLE_SDK_CODES.has(cause.code));
 
 function pruneTimedMap<T extends { expiresAt: number }>(map: Map<string, T>, now: number) {
   for (const [key, value] of map) if (value.expiresAt <= now) map.delete(key);
@@ -241,101 +209,17 @@ export function createMCPConnections(
   now: () => number = Date.now,
 ) {
   const baseLibrary = createMCPLibrary(database);
-  const pool = new Map<string, PooledMCP>();
-  const evictions = new Map<string, number>();
-  const closeClient = (client: RemoteMCPClient) => void client.close().catch(() => {});
-
-  function evictKey(key: string, expected?: RemoteMCPClient) {
-    const entry = pool.get(key);
-    if (!entry || (expected && entry.client !== expected)) return;
-    pool.delete(key);
-    closeClient(entry.client);
-  }
-
-  function evictConnection(connectionId: string) {
-    evictCompiledMCPSchemas(connectionId);
-    if (!evictions.has(connectionId) && evictions.size >= MAX_EPHEMERAL_ENTRIES) {
-      const oldest = evictions.keys().next().value;
-      if (oldest !== undefined) evictions.delete(oldest);
-    }
-    evictions.set(connectionId, (evictions.get(connectionId) ?? 0) + 1);
-    for (const [key, entry] of [...pool]) if (entry.connectionId === connectionId) evictKey(key);
-  }
-
-  const insertIntoPool = (key: string, connectionId: string, remote: RemoteMCPClient) => {
-    if (pool.has(key)) return { key, client: remote, reused: false, pooled: false };
-    if (pool.size >= MAX_POOLED_CONNECTIONS) {
-      const oldest = [...pool].find(([, e]) => e.inUse === 0)?.[0];
-      if (oldest !== undefined) evictKey(oldest);
-    }
-    pool.set(key, { connectionId, client: remote, lastUsed: now(), inUse: 1 });
-    return { key, client: remote, reused: false, pooled: true };
-  };
-
-  const releaseAcquired = (
-    acquired: { key: string; client: RemoteMCPClient; pooled: boolean },
-    evictOnIdle: boolean,
-  ) => {
-    if (!acquired.pooled) return closeClient(acquired.client);
-    const entry = pool.get(acquired.key);
-    if (entry?.client !== acquired.client) return;
-    entry.inUse = Math.max(0, entry.inUse - 1);
-    if (evictOnIdle && entry.inUse === 0) evictKey(acquired.key, acquired.client);
-    else entry.lastUsed = now();
-  };
-
-  async function acquireClient(
-    connectionId: string,
-    signal: AbortSignal,
-  ): Promise<{ key: string; client: RemoteMCPClient; reused: boolean; pooled: boolean }> {
-    signal.throwIfAborted();
-    const ts = now();
-    for (const [k, e] of [...pool])
-      if (e.inUse === 0 && ts - e.lastUsed > POOL_IDLE_TTL_MS) evictKey(k);
-    const existing = pool.get(connectionId);
-    if (existing) {
-      pool.delete(connectionId);
-      pool.set(connectionId, existing);
-      existing.lastUsed = ts;
-      existing.inUse += 1;
-      return { key: connectionId, client: existing.client, reused: true, pooled: true };
-    }
-    const gen = evictions.get(connectionId) ?? 0;
-    const connectAbort = new AbortController();
-    const onAbort = () => connectAbort.abort(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    let remote: RemoteMCPClient | undefined;
-    try {
-      remote = await createRemoteConnection(ctx, connectionId, undefined, connectAbort.signal);
-      await remote.connect();
-    } catch (cause) {
-      if (remote) closeClient(remote);
-      throw cause;
-    } finally {
-      signal.removeEventListener("abort", onAbort);
-    }
-    if (connectAbort.signal.aborted || signal.aborted) {
-      closeClient(remote);
-      signal.throwIfAborted();
-      throw new CommandError("unavailable", "MCP connection aborted during startup");
-    }
-    if ((evictions.get(connectionId) ?? 0) !== gen) {
-      closeClient(remote);
-      throw new CommandError("unavailable", "MCP connection was closed");
-    }
-    return insertIntoPool(connectionId, connectionId, remote);
-  }
 
   const library: typeof baseLibrary = {
     ...baseLibrary,
     disconnect: async (id, userId) => {
       const result = await baseLibrary.disconnect(id, userId);
-      evictConnection(id);
+      evictCompiledMCPSchemas(id);
       return result;
     },
     review: async (id, userId, version, selected) => {
       const result = await baseLibrary.review(id, userId, version, selected);
-      evictConnection(id);
+      evictCompiledMCPSchemas(id);
       return result;
     },
   };
@@ -356,41 +240,22 @@ export function createMCPConnections(
     name: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
-    allowRetry: boolean,
-  ): Promise<Awaited<ReturnType<RemoteMCPClient["client"]["callTool"]>>> {
+  ) {
     signal.throwIfAborted();
-    let acquired: Awaited<ReturnType<typeof acquireClient>> | undefined;
-    const timeoutSignal = AbortSignal.timeout(30_000);
-    const callSignal = AbortSignal.any([signal, timeoutSignal]);
-    let onCallAbort: (() => void) | undefined;
+    const callSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    let remote: Awaited<ReturnType<typeof createRemoteConnection>> | undefined;
     try {
-      acquired = await acquireClient(assignment.connectionId, signal);
-      const current = acquired;
-      onCallAbort = () => {
-        if (!current.pooled) return closeClient(current.client);
-        const entry = pool.get(current.key);
-        if (entry?.client === current.client && entry.inUse <= 1)
-          evictKey(current.key, current.client);
-      };
-      callSignal.addEventListener("abort", onCallAbort, { once: true });
-      if (callSignal.aborted) onCallAbort();
-      const result = await current.client.client.callTool(
-        { name, arguments: args },
-        { signal: callSignal },
-      );
-      releaseAcquired(current, false);
-      return result;
+      remote = await createRemoteConnection(ctx, assignment.connectionId, undefined, callSignal);
+      await remote.connect();
+      return await remote.client.callTool({ name, arguments: args }, { signal: callSignal });
     } catch (cause) {
-      if (acquired) releaseAcquired(acquired, true);
-      if (allowRetry && acquired?.reused && isRetryableTransportError(cause, signal, timeoutSignal))
-        return invokeTool(assignment, name, args, signal, false);
       if (cause instanceof CommandError) throw cause;
       throw new CommandError(
         "unavailable",
         "MCP lookup failed. Check connection status in Settings",
       );
     } finally {
-      if (onCallAbort) callSignal.removeEventListener("abort", onCallAbort);
+      if (remote) void remote.close().catch(() => {});
     }
   }
 
@@ -404,13 +269,13 @@ export function createMCPConnections(
         return { name: revision.content.name };
       }),
     connect: async (id: string, userId: string, value: unknown) => {
-      evictConnection(id);
+      evictCompiledMCPSchemas(id);
       return connectMCP(ctx, id, userId, value);
     },
     callback: async (userId: string, params: URLSearchParams) => {
       const state = params.get("state");
       const flow = state ? ctx.oauthFlows.get(mcpDigest(state)) : undefined;
-      if (flow) evictConnection(flow.connectionId);
+      if (flow) evictCompiledMCPSchemas(flow.connectionId);
       return completeOAuthCallback(ctx, userId, params);
     },
     async call(
@@ -427,7 +292,7 @@ export function createMCPConnections(
       signal.throwIfAborted();
       await authorize();
       signal.throwIfAborted();
-      const result = await invokeTool(assignment, name, args, signal, true);
+      const result = await invokeTool(assignment, name, args, signal);
       const text = result.content
         .filter((part) => part.type === "text")
         .map((part) => part.text)

@@ -1,29 +1,8 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  gt,
-  isNotNull,
-  isNull,
-  ne,
-  notExists,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import {
-  accountAccess,
-  epic,
-  knowledgePage,
-  projectMembership,
-  ticket,
-  ticketDependency,
-  ticketRevision,
-} from "#db/schema";
+import { epic, knowledgePage, ticket, ticketDependency, ticketRevision } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import type { MCPSourceTool } from "../../integrations/mcp/api";
 import { codeReadInput } from "../../planning/knowledge/contracts";
@@ -261,29 +240,6 @@ export async function searchResearch(
       })
       .from(candidates)
       .crossJoin(input)
-      .where(
-        or(
-          exists(
-            db
-              .select({ id: accountAccess.userId })
-              .from(accountAccess)
-              .where(
-                and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
-              ),
-          ),
-          exists(
-            db
-              .select({ id: projectMembership.userId })
-              .from(projectMembership)
-              .where(
-                and(
-                  eq(projectMembership.projectId, projectID),
-                  eq(projectMembership.userId, userID),
-                ),
-              ),
-          ),
-        ),
-      )
       .orderBy(asc(candidates.source), asc(candidates.id), desc(rank)),
   );
   const searchInput = db.select({ q: input.q }).from(input);
