@@ -164,7 +164,7 @@ export function createWorkspaceSubmission(
     userID: string,
     expectedCloneURL: string,
   ) {
-    const locked = await lockChangeIn(sql, saved.changeID);
+    const locked = await lockChangeIn(sql, saved.changeID, false);
     await workspaceWriteAuthorityIn(sql, saved.workspaceID, userID);
     if (!locked.available)
       throw new CommandError("conflict", "Shared submission authority changed");
@@ -187,8 +187,7 @@ export function createWorkspaceSubmission(
           eq(attempt.state, "ready"),
           isNotNull(attempt.atespace),
         ),
-      )
-      .for("share", { of: [attempt, destination] });
+      );
     if (!active)
       throw new CommandError("conflict", "Submission dispatch no longer matches its saved intent");
     if (substrateRepositoryCloneURL(active.repositoryURL, active.nativeIntent) !== expectedCloneURL)

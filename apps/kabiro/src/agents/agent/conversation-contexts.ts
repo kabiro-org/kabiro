@@ -71,8 +71,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           AND NOT EXISTS(SELECT 1 FROM kabiro.candidate_review WHERE change_id=${changeID} AND state IN ('pending','running'))
           AND (SELECT turn.id::text FROM kabiro.agent_turn turn WHERE turn.change_id=${changeID}
             AND turn.input->>'contextId' IS NOT DISTINCT FROM ${expectedContextID}
-            ORDER BY turn.created_at DESC,turn.id DESC LIMIT 1) IS NOT DISTINCT FROM ${transcript.turn?.id ?? null}
-        FOR UPDATE`;
+            ORDER BY turn.created_at DESC,turn.id DESC LIMIT 1) IS NOT DISTINCT FROM ${transcript.turn?.id ?? null}`;
       if (!settled) {
         throw new CommandError(
           "conflict",

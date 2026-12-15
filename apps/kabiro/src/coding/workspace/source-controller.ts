@@ -85,8 +85,7 @@ async function ensureWorkspaceRecord(
               isNull(sourceChange.cancelRequestedAt),
               isNull(ticket.trashedAt),
             ),
-          )
-          .for("share", { of: sourceChange });
+          );
     if (!personal && !approved)
       throw new CommandError("unavailable", "Approved Ticket source is not ready");
     const projectID = personal ? selection.projectID : approved?.projectID;
@@ -95,8 +94,7 @@ async function ensureWorkspaceRecord(
     const [repository] = await db
       .select({ repositoryURL: project.repositoryUrl, branch: project.defaultBranch })
       .from(project)
-      .where(eq(project.id, projectID))
-      .for("share");
+      .where(eq(project.id, projectID));
     if (!repository) throw new CommandError("not-found", "Project not found");
     return { existing: false as const, projectID, repository, approved };
   };

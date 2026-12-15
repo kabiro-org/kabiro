@@ -250,13 +250,10 @@ export async function preemptIdleAttemptForCapacity(
           return !hub.isIdleCandidate || hub.isIdleCandidate(candidate.id, idleMS, quietMS);
         },
         claimInTx: async (tx) => {
-          const [locked] = await tx<{ id: string }[]>`
-            SELECT id FROM kabiro.runtime_attempt
-            WHERE id=${candidate.id} AND state='ready' AND deleted_at IS NULL FOR UPDATE SKIP LOCKED`;
-          if (!locked) return false;
           const [stillIdle] = await tx<{ id: string }[]>`
             SELECT a.id FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-            WHERE a.id=${candidate.id} AND ${idleAttemptSQL(tx, { includeStaging: true })}`;
+            WHERE a.id=${candidate.id} AND a.state='ready' AND a.deleted_at IS NULL
+              AND ${idleAttemptSQL(tx, { includeStaging: true })}`;
           return Boolean(stillIdle);
         },
         claimHub: () => {
@@ -298,14 +295,10 @@ export function createIdleCompute(
       hub,
       precheck: () => !hub.isIdleCandidate || hub.isIdleCandidate(attempt.id, idleMS, quietMS),
       claimInTx: async (tx) => {
-        const [locked] = await tx<{ id: string }[]>`
-          SELECT id FROM kabiro.runtime_attempt
-          WHERE id=${attempt.id} AND state='ready' FOR UPDATE`;
-        if (!locked) return false;
         const [idle] = await tx<{ id: string }[]>`
           SELECT a.id FROM kabiro.runtime_attempt a
           JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-          WHERE a.id=${attempt.id} AND ${idleAttemptSQL(tx, { includeStaging: false, reviewMS })}`;
+          WHERE a.id=${attempt.id} AND a.state='ready' AND ${idleAttemptSQL(tx, { includeStaging: false, reviewMS })}`;
         return Boolean(idle);
       },
       claimHub: () => {

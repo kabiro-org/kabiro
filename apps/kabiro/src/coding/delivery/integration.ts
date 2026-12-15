@@ -95,7 +95,7 @@ export function createChangeIntegration(
     repositoryURL: string,
   ) {
     await database.client.begin(async (sql) => {
-      const locked = await lockChangeIn(sql, changeID);
+      const locked = await lockChangeIn(sql, changeID, false);
       await projectAuthorityIn(sql, userID, locked.projectID);
       if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID)))
         throw new CommandError(

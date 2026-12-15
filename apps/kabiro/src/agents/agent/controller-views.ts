@@ -45,11 +45,7 @@ export type AgentViewsDeps = {
 
 type TurnObservation = Awaited<ReturnType<typeof readTurnObservation>>;
 type SessionRow = NonNullable<Awaited<ReturnType<typeof readAgentRow>>>;
-type ComputeWaitReason =
-  | "compute-capacity"
-  | "accounting-incomplete"
-  | "spending-budget-used"
-  | null;
+type ComputeWaitReason = "compute-capacity" | "accounting-incomplete" | null;
 type TurnIntentRow = {
   turnID: string;
   commandID: string;

@@ -15,7 +15,11 @@ const MAX_WALK_FILES = 3_000;
 const MAX_WALK_DIRS = 400;
 
 function parseListEntries(value: unknown): Array<{ name: string; kind: "file" | "directory" }> {
-  const entries = value && typeof value === "object" && "entries" in value ? value.entries : null;
+  const entries = Array.isArray(value)
+    ? value
+    : value && typeof value === "object" && "entries" in value
+      ? value.entries
+      : null;
   if (!Array.isArray(entries)) return [];
   return entries.flatMap((i: unknown) => {
     const r = i && typeof i === "object" ? (i as Record<string, unknown>) : null;

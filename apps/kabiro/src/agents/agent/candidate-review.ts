@@ -136,6 +136,7 @@ export function createCandidateReviewController(
     turnID: string,
     _ownerToken: string,
     use: (sql: DatabaseTransaction, scope: ReviewScope) => Promise<T>,
+    lock = true,
   ) {
     return database.client.begin(async (sql) => {
       const [row] = await sql<ReviewScope[]>`
@@ -157,7 +158,7 @@ export function createCandidateReviewController(
         WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
           AND turn.state IN ('dispatching','running')
           AND change.session_active_turn_id=turn.id
-        FOR UPDATE OF review`;
+        ${lock ? sql`FOR UPDATE OF review` : sql``}`;
       if (!row) throw new CommandError("conflict", "Independent review authority changed");
       return use(sql, row);
     });
@@ -411,7 +412,7 @@ export function createCandidateReviewController(
           "Case recorded. Continue with the actual observations; do not replay App actions.",
         );
       }
-      const scope = await authorized(turnID, ownerToken, async (_sql, current) => current);
+      const scope = await authorized(turnID, ownerToken, async (_sql, current) => current, false);
       if (scope.result && call.name !== "review_report") {
         throw new CommandError("conflict", "Review report is already recorded");
       }

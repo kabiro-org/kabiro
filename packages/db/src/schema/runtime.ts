@@ -24,10 +24,7 @@ type IsolatedRuntimeKind = "staging" | "verification" | "publication" | "learnin
 
 export type RuntimeAttemptState = "starting" | "ready" | "paused" | "stopped" | "failed";
 
-type RuntimeComputeWaitReason =
-  | "compute-capacity"
-  | "accounting-incomplete"
-  | "spending-budget-used";
+type RuntimeComputeWaitReason = "compute-capacity" | "accounting-incomplete";
 
 export type RuntimeActorObservation = {
   state: string;
