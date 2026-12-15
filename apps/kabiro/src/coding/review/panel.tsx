@@ -115,15 +115,22 @@ export function ReviewPanel(props: {
   livePreview?: (() => JSX.Element) | undefined;
   onActions?(actions: Accessor<ReviewActions | undefined> | undefined): void;
 }) {
-  const [busyAction, setBusyAction] = createSignal<ReviewBusyAction>(null);
-  const [composerPhase, setComposerPhase] = createSignal<ComposerPhase>({
-    kind: untrack(() => (props.compact ? "open" : "closed")),
-    position: { x: 12, y: 12 },
+  const viewKey = () =>
+    `${props.userID}:${props.changeID}:${props.compact ? (props.viewID ?? "preview") : "ticket"}`;
+  const [busyAction, setBusyAction] = createSignal<ReviewBusyAction>((): ReviewBusyAction => {
+    viewKey();
+    return null;
   });
-  const [draft, rawSetDraft] = createSignal<ReviewDraftState>({
-    body: "",
-    kind: "thread",
-    replies: {},
+  const [composerPhase, setComposerPhase] = createSignal<ComposerPhase>((): ComposerPhase => {
+    viewKey();
+    return {
+      kind: untrack(() => (props.compact ? "open" : "closed")),
+      position: { x: 12, y: 12 },
+    };
+  });
+  const [draft, rawSetDraft] = createSignal<ReviewDraftState>((): ReviewDraftState => {
+    viewKey();
+    return { body: "", kind: "thread", replies: {} };
   });
   let lastDraftDirty = false;
   const setDraft: typeof rawSetDraft = (next) => {
@@ -135,9 +142,18 @@ export function ReviewPanel(props: {
     }
     return updated;
   };
-  const [banner, setBanner] = createSignal<ReviewBannerState>({ error: "", notice: "" });
-  const [resolvedOpen, setResolvedOpen] = createSignal(false);
-  const [selectedScenario, setSelectedScenario] = createSignal("");
+  const [banner, setBanner] = createSignal<ReviewBannerState>((): ReviewBannerState => {
+    viewKey();
+    return { error: "", notice: "" };
+  });
+  const [resolvedOpen, setResolvedOpen] = createSignal(() => {
+    viewKey();
+    return false;
+  });
+  const [selectedScenario, setSelectedScenario] = createSignal(() => {
+    viewKey();
+    return "";
+  });
   let surface: HTMLElement | undefined;
   let stage: RecordingStageHandle | undefined;
   let inFlight = false;
@@ -178,8 +194,6 @@ export function ReviewPanel(props: {
   const busy = () => busyAction() !== null;
   const openThreadCount = (feedback: readonly ReviewFeedback[]) =>
     feedback.filter((item) => item.kind === "thread" && item.state !== "resolved").length;
-  const viewKey = () =>
-    `${props.userID}:${props.changeID}:${props.compact ? (props.viewID ?? "preview") : "ticket"}`;
   const readOnly = () => Boolean(props.readOnly || view()?.readOnly);
   const frameURL = createObjectURL(() => composerPhase().capture?.frame);
   const visibleFeedback = () =>
@@ -308,42 +322,40 @@ export function ReviewPanel(props: {
       setDraft((prev) => ({ ...prev, body: "" }));
   }
 
-  createChangeEffect(viewKey, (key) => {
+  const resetScope = (key: string) => {
     activeScope = key;
     inFlight = false;
     stage = undefined;
-    setResolvedOpen(false);
-    setDraft({ body: "", kind: "thread", replies: {} });
-    setComposerPhase({
-      kind: untrack(() => (props.compact ? "open" : "closed")),
-      position: { x: 12, y: 12 },
-    });
-    setSelectedScenario("");
-    setBusyAction(null);
-    setBanner({ error: "", notice: "" });
-    return () => {
-      activeScope = "";
-      stage?.pause();
-    };
-  });
+    if (lastDraftDirty) {
+      lastDraftDirty = false;
+      props.onDraftChange?.(false);
+    }
+  };
 
   createChangeEffect(
-    () => [reviewQuery.data(), props.capture, props.feedbackID, props.active] as const,
-    ([result, capture, feedbackID, active], prev) => {
-      if (result && (!prev || prev[0] !== result)) {
+    () => [viewKey(), reviewQuery.data(), props.capture, props.feedbackID, props.active] as const,
+    ([key, result, capture, feedbackID, active], prev) => {
+      if (!prev || prev[0] !== key) resetScope(key);
+      if (result && (!prev || prev[1] !== result)) {
         props.onThreadCount?.(openThreadCount(result.feedback));
         props.onFeedback?.(result.feedback, Boolean(result.readOnly));
       }
-      if (capture && (!prev || prev[1] !== capture)) {
+      if (capture && (!prev || prev[2] !== capture)) {
         setComposerPhase((p) => ({ kind: "open", position: p.position, capture }));
         setBanner((p) => ({ ...p, notice: "" }));
       }
-      if (!prev || prev[2] !== feedbackID) setBanner((p) => ({ ...p, notice: "" }));
-      if (!prev || prev[3] !== active) {
+      if (!prev || prev[3] !== feedbackID) setBanner((p) => ({ ...p, notice: "" }));
+      if (!prev || prev[4] !== active) {
         if (active === false) stage?.pause();
         else if (props.compact && !feedbackID)
           setComposerPhase((p) => ({ kind: "open", position: p.position, capture: p.capture }));
       }
+      return () => {
+        if (untrack(viewKey) !== key) {
+          activeScope = "";
+          stage?.pause();
+        }
+      };
     },
   );
 

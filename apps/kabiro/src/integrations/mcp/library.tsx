@@ -64,8 +64,13 @@ export function MCPLibrary(props: {
   const [draftState, setDraftState] = createSignal<MCPDraftState>(null);
   const action: SettingsAction = createSettingsAction({
     fallbackError: "The MCP action failed. Try again.",
+    scope: setupId,
   });
-  const [detail, setDetail] = createSignal(initialMCPDetailState());
+  const [detail, setDetail] = createSignal((prev?: ReturnType<typeof initialMCPDetailState>) => {
+    const id = setupId();
+    if (!id) return initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? []));
+    return prev ? { token: "", allowed: prev.allowed } : initialMCPDetailState();
+  });
 
   let lastSyncedView: MCPLibraryView | undefined;
   const libraryQuery = createLiveQuery<MCPLibraryView, string | null>({
@@ -132,7 +137,6 @@ export function MCPLibrary(props: {
   let detailHeading: HTMLHeadingElement | undefined;
   let addButton: HTMLButtonElement | undefined;
   let gallery: HTMLDivElement | undefined;
-  let setupHeading: HTMLHeadingElement | undefined;
   let scroll = 0;
 
   async function mutate(run: () => Promise<unknown>, notice: string) {
@@ -180,15 +184,6 @@ export function MCPLibrary(props: {
     nav.setWorkType("all");
   };
 
-  createChangeEffect(setupId, (id) => {
-    action.reset();
-    if (!id) {
-      setDetail(initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? [])));
-      return;
-    }
-    setDetail((prev) => ({ token: "", allowed: prev.allowed }));
-    requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
-  });
   createChangeEffect(
     () =>
       [
@@ -267,7 +262,7 @@ export function MCPLibrary(props: {
             <h2
               tabindex="-1"
               ref={(el) => {
-                setupHeading = el;
+                requestAnimationFrame(() => el.focus({ preventScroll: true }));
               }}
             >
               {t("settingsOps.mcpMonitoringSetupTitle", { project: setup().projectName })}

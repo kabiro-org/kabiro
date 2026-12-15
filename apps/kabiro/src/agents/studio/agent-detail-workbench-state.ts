@@ -5,7 +5,6 @@ import type {
   ProjectAgentChatMessage,
   StudioEvalUpsert,
 } from "#domain/project-agents";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { createDuplexAudioEngine, type DuplexAudioEngine } from "../../integrations/voice/client";
 import {
   compareProjectAgentPrompt,
@@ -173,6 +172,8 @@ export function useAgentWorkbenchState(
   );
   const initialRuns = untrack(() => agentChatRuns());
   const initialThread = buildChatThreads(initialRuns)[0];
+  const initialReplay = untrack(() => props.replayPrompt);
+  const hasReplay = Boolean(initialReplay?.id && initialReplay.text);
   const [wb, setWb] = createStore<{
     workbenchTab: DetailTab;
     qualitySubTab: QualitySubTab;
@@ -185,11 +186,11 @@ export function useAgentWorkbenchState(
     runningRepoSuite: boolean;
     liveVoiceSession: LiveVoiceSession | null;
   }>({
-    workbenchTab: "configure",
+    workbenchTab: hasReplay ? "chat" : "configure",
     qualitySubTab: "evals",
-    threadId: initialThread?.id ?? newChatThreadId(),
-    chatInput: "",
-    replayHintVisible: false,
+    threadId: hasReplay ? newChatThreadId() : (initialThread?.id ?? newChatThreadId()),
+    chatInput: hasReplay ? (initialReplay?.text ?? "") : "",
+    replayHintVisible: hasReplay,
     compareMode: false,
     sending: false,
     runningEvals: false,
@@ -197,7 +198,7 @@ export function useAgentWorkbenchState(
     liveVoiceSession: null,
   });
   const [turns, setTurns] = createStore<AgentStudioChatTurn[]>(
-    initialThread ? hydrateThreadTurns(initialRuns, initialThread.id) : [],
+    !hasReplay && initialThread ? hydrateThreadTurns(initialRuns, initialThread.id) : [],
   );
 
   let chatScrollRef: HTMLDivElement | undefined;
@@ -229,21 +230,6 @@ export function useAgentWorkbenchState(
     });
     setTurns(() => hydrateThreadTurns(agentChatRuns(), tid));
   };
-
-  createChangeEffect(
-    () => props.replayPrompt?.id,
-    (replayId) => {
-      if (!replayId || !props.replayPrompt?.text) return;
-      const text = props.replayPrompt.text;
-      setWb((s) => {
-        s.workbenchTab = "chat";
-        s.threadId = newChatThreadId();
-        s.chatInput = text;
-        s.replayHintVisible = true;
-      });
-      setTurns(() => []);
-    },
-  );
 
   const hasVoiceAdapter = () =>
     props.agent.runtime?.kind === "http" && Boolean(props.agent.runtime.voiceWsPath);
