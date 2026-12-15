@@ -132,7 +132,7 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     read: failRead,
     dispose: noop,
   });
-  const ro = FileSystemProviderCapabilities.Readonly;
+  const ro = FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.Readonly;
   const bindings: ReadonlyArray<readonly [unknown, unknown]> = [
     [FileSystemWatcherService, watcher],
     [FileSystemWatcherServer, watcher],

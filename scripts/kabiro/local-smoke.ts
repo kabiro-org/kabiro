@@ -172,17 +172,25 @@ async function verifyPersonalCodingReady(page: Page, timeoutMs = 45_000) {
   await page.waitForTimeout(500);
   const toggle = page
     .locator(
-      'button[aria-label*="Orchestrator" i], button[aria-label*="Chat" i], button[data-tip*="Orchestrator" i]',
+      'button[aria-label*="Assistant" i], button[aria-label*="Assistent" i], button[aria-label*="Orchestrator" i]',
     )
     .first();
   if (
     (await toggle.isVisible().catch(() => false)) &&
-    (await page.locator(".chat-unified-shell").count()) === 0
+    (await page.locator(".agent-panel.chat-surface").count()) === 0
   )
     await toggle.click();
   return pollUntil(
     async () => {
-      const shell = page.locator(".chat-unified-shell").first();
+      const shell = page.locator(".agent-panel.chat-surface").first();
+      if ((await shell.count()) === 0) return null;
+      const switchBtn = shell
+        .locator("button", { hasText: /Open System|Open IDE|Switch to .* chat|Zum .* wechseln/i })
+        .first();
+      if (await switchBtn.isVisible().catch(() => false)) {
+        await switchBtn.click();
+        return null;
+      }
       const mainVisible = await shell
         .locator("span")
         .filter({ hasText: /^\s*main\s*$/ })
@@ -197,7 +205,17 @@ async function verifyPersonalCodingReady(page: Page, timeoutMs = 45_000) {
     {
       timeoutMs,
       intervalMs: 500,
-      onTimeout: () => `Personal Coding panel not ready within ${timeoutMs}ms`,
+      onTimeout: async () => {
+        const count = await page.locator(".agent-panel.chat-surface").count();
+        const text = count
+          ? ((await page
+              .locator(".agent-panel.chat-surface")
+              .first()
+              .textContent()
+              .catch(() => "")) ?? "")
+          : "(no .agent-panel.chat-surface)";
+        return `Personal Coding panel not ready within ${timeoutMs}ms (shells=${count}): ${text.slice(0, 400)}`;
+      },
     },
   );
 }

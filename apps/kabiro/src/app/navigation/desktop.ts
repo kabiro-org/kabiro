@@ -38,7 +38,10 @@ export function createDesktopNavigation(options: {
   const routeKey = createMemo<string | undefined>((prev) => {
     if (!options.ready()) return prev;
     const path = options.navigation?.path();
-    return path ? `${path}\0${options.accessKey()}\0${retries()}` : undefined;
+    const loc = options.navigation?.location();
+    return path && loc
+      ? `${path}\0${JSON.stringify(loc)}\0${options.accessKey()}\0${retries()}`
+      : undefined;
   });
 
   createChangeEffect(routeKey, (key) => {
