@@ -23,50 +23,27 @@ type Category =
 
 const PANELS = {
   repositories: definePanel(
-    ["settingsCore", "settingsOps"],
     async () =>
       (await import("../../integrations/repository-mirrors/settings")).RepositoryMirrorSettings,
   ),
-  models: definePanel(
-    ["settingsCore"],
-    async () => (await import("../../agents/models/settings")).ModelSettings,
-  ),
-  skills: definePanel(
-    ["settingsCore", "settingsOps", "knowledge"],
-    async () => (await import("../../agents/skills/library")).SkillLibrary,
-  ),
-  mcp: definePanel(
-    ["settingsCore", "settingsOps", "knowledge"],
-    async () => (await import("../../integrations/mcp/library")).MCPLibrary,
-  ),
+  models: definePanel(async () => (await import("../../agents/models/settings")).ModelSettings),
+  skills: definePanel(async () => (await import("../../agents/skills/library")).SkillLibrary),
+  mcp: definePanel(async () => (await import("../../integrations/mcp/library")).MCPLibrary),
   monitoring: definePanel(
-    ["settingsCore", "settingsOps"],
     async () => (await import("../../integrations/monitoring/settings")).MonitoringSettings,
   ),
   security: definePanel(
-    ["settingsCore"],
     async () => (await import("../../platform/access/security-settings")).SecuritySettings,
   ),
-  usage: definePanel(
-    ["settingsCore", "knowledge"],
-    async () => (await import("../../agents/learning/settings")).LearningSettings,
-  ),
-  limits: definePanel(
-    ["settingsCore"],
-    async () => (await import("../../platform/usage/settings")).UsageSettings,
-  ),
+  usage: definePanel(async () => (await import("../../agents/learning/settings")).LearningSettings),
+  limits: definePanel(async () => (await import("../../platform/usage/settings")).UsageSettings),
   environment: definePanel(
-    ["settingsCore"],
     async () => (await import("../../coding/environments/settings")).EnvironmentSettings,
   ),
   setup: definePanel(
-    ["settingsCore"],
     async () => (await import("../../platform/setup/settings")).ProjectSetupSettings,
   ),
-  people: definePanel(
-    ["settingsCore"],
-    async () => (await import("../../platform/access/settings")).AccessSettings,
-  ),
+  people: definePanel(async () => (await import("../../platform/access/settings")).AccessSettings),
 };
 
 export function SettingsWorkspace(props: {

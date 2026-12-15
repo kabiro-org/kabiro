@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ReviewCue } from "#domain/review";
-import {
-  ensureI18nNamespaces,
-  loadLocaleDictionary,
-  setLocalePreference,
-  t,
-} from "../../app/i18n/client";
+import { loadLocaleDictionary, setLocalePreference, t } from "../../app/i18n/client";
 import {
   evaluateCameraAt,
   nextPlaybackSpeed,
@@ -99,7 +94,6 @@ describe("review panel state, preview bridge, and media routes", () => {
       for (const locale of ["en", "de"] as const) {
         await loadLocaleDictionary(locale);
         await setLocalePreference(locale);
-        await ensureI18nNamespaces("workspace");
         expect(resolveRecordingNotice(undefined)).toBeUndefined();
         expect(resolveRecordingNotice(mkRec({ state: "complete" }))).toBeUndefined();
         expect(resolveRecordingNotice(mkRec({ state: "deleted" }))).toBe(

@@ -22,37 +22,27 @@ import { latestAgentToolActivity } from "./kabiro-agent-state";
 
 const PANELS = {
   epicProposal: definePanel(
-    ["tickets"],
     async () =>
       (await import("../../planning/tickets/epic-proposal-workspace")).EpicProposalWorkspace,
   ),
   ticketDraft: definePanel(
-    ["tickets"],
     async () =>
       (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
   ),
   ticket: definePanel(
-    ["tickets", "knowledge", "workspace"],
     async () => (await import("../../planning/tickets/ticket-workspace")).TicketWorkspace,
   ),
   trash: definePanel(
-    ["tickets"],
     async () => (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
   ),
-  inbox: definePanel(
-    ["knowledge", "tickets"],
-    async () => (await import("../../planning/inbox/workspace")).InboxWorkspace,
-  ),
+  inbox: definePanel(async () => (await import("../../planning/inbox/workspace")).InboxWorkspace),
   knowledge: definePanel(
-    ["knowledge", "tickets"],
     async () => (await import("../../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
   ),
   agents: definePanel(
-    [],
     async () => (await import("../../agents/studio/agents-workspace")).AgentsWorkspace,
   ),
   system: definePanel(
-    ["settingsOps"],
     async () =>
       (await import("../../coding/system-topology/system-studio-workspace")).SystemStudioWorkspace,
   ),

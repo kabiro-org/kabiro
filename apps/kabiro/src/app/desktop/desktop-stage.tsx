@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, lazy, onSettled, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
-import { ensureI18nNamespaces, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
@@ -23,13 +23,9 @@ import { TiledDesktopSplit, WindowHeader } from "./window-header";
 const AssistantPanel = lazy(async () => ({
   default: (await import("./assistant-panel")).AssistantPanel,
 }));
-const SettingsWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("settingsCore", "settingsOps"),
-    import("./settings-workspace"),
-  ]);
-  return { default: mod.SettingsWorkspace };
-});
+const SettingsWorkspace = lazy(async () => ({
+  default: (await import("./settings-workspace")).SettingsWorkspace,
+}));
 
 const SPLIT_HYSTERESIS_PX = 32;
 const DRAG_LEAVE_GRACE_MS = 90;

@@ -71,11 +71,11 @@ export default defineConfig(() => ({
                 // `/sign-in` and `__root__` only load core primitives rather than dialogs/settings UI.
                 {
                   name: "i18n-en",
-                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/en\/(?:common|desktop|voice)\.ts$/,
+                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/en\/.*\.ts$/,
                 },
                 {
                   name: "i18n-de",
-                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/de\/(?:common|desktop|voice)\.ts$/,
+                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/de\/.*\.ts$/,
                 },
               ],
             },

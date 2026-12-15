@@ -10,7 +10,7 @@ import {
   Show,
 } from "solid-js";
 import { plainErrorFor } from "../../shared/command-error";
-import { ensureI18nNamespaces, type LazyI18nNamespace, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { Button } from "./button";
 import {
   createClipboardFeedback,
@@ -204,20 +204,8 @@ export function PaneBoundary(props: {
   );
 }
 
-/**
- * Shared lazy-panel factory that pairs a dynamic component import with its required i18n namespaces.
- */
-export function definePanel<P extends object>(
-  namespaces: readonly LazyI18nNamespace[],
-  load: () => Promise<Component<P>>,
-) {
-  return lazy(async () => {
-    const [, component] = await Promise.all([
-      namespaces.length > 0 ? ensureI18nNamespaces(...namespaces) : Promise.resolve(),
-      load(),
-    ]);
-    return { default: component };
-  });
+export function definePanel<P extends object>(load: () => Promise<Component<P>>) {
+  return lazy(async () => ({ default: await load() }));
 }
 
 export function NotificationBadge(props: {

@@ -1,11 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { documentationLanguage } from "#domain/knowledge";
 import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
-import {
-  ensureI18nNamespaces,
-  loadLocaleDictionary,
-  setLocalePreference,
-} from "../../app/i18n/client";
+import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
 import { knowledgeGenerationSchema } from "./contracts";
 import { localizeWikiGenerationFailure, wikiGenerationProgress } from "./draft";
 import * as support from "./generation-support";
@@ -98,7 +94,6 @@ test("page tidying, wikiLinkIssues, sourceExcerpt, snippets, language, progress,
 
   await loadLocaleDictionary("de");
   await setLocalePreference("de");
-  await ensureI18nNamespaces("knowledge");
   try {
     expect(
       localizeWikiGenerationFailure(

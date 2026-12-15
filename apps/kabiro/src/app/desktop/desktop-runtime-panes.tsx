@@ -12,7 +12,7 @@ import {
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type WorkspaceTab, workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
-import { ensureI18nNamespaces, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import {
@@ -27,20 +27,12 @@ import type { KabiroWorkspaceCommandsDependencies } from "./kabiro-workspace-com
 import { RuntimeContextPicker } from "./runtime-context-picker";
 import { WindowHeader } from "./window-header";
 
-export const LazyRuntimeWorkspaceTabs = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("workspace"),
-    import("../../coding/runtime/runtime-workspace"),
-  ]);
-  return { default: mod.RuntimeWorkspaceTabs };
-});
-const LazyDeveloperIDEWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("workspace"),
-    import("../../coding/workspace/developer-ide-workspace"),
-  ]);
-  return { default: mod.DeveloperIDEWorkspace };
-});
+export const LazyRuntimeWorkspaceTabs = lazy(async () => ({
+  default: (await import("../../coding/runtime/runtime-workspace")).RuntimeWorkspaceTabs,
+}));
+const LazyDeveloperIDEWorkspace = lazy(async () => ({
+  default: (await import("../../coding/workspace/developer-ide-workspace")).DeveloperIDEWorkspace,
+}));
 const DeveloperIDEWorkspace = LazyDeveloperIDEWorkspace;
 const RuntimeWorkspaceTabs = LazyRuntimeWorkspaceTabs;
 
