@@ -46,6 +46,7 @@ const MAX_UNIT_TEST_FILES = 80;
 const MAX_CREATE_EFFECT = 16;
 const MAX_CREATE_CHANGE_EFFECT = 68;
 const MAX_FOR_UPDATE_LOCKS = 52;
+const MAX_FOR_SHARE_LOCKS = 14;
 
 const REMOVED_SCHEMA_JSONB_COLUMNS = [
   "staging_promotions",
@@ -301,7 +302,7 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
   const browserIntervals = new Set<string>();
   const transitions: Array<{ file: string; name: string }> = [];
   const featureDirCounts = new Map<string, number>();
-  let [tinyProdFiles, createEffects, createChangeEffects, forUpdates] = [0, 0, 0, 0];
+  let [tinyProdFiles, createEffects, createChangeEffects, forUpdates, forShares] = [0, 0, 0, 0, 0];
 
   for (const e of prodFiles) {
     const { file, source, clean } = e;
@@ -336,6 +337,7 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
       createChangeEffects += source.match(/\bcreateChangeEffect\s*\(/g)?.length ?? 0;
       forUpdates +=
         source.match(/FOR\s+(?:NO\s+KEY\s+)?UPDATE|\.for\(\s*"(?:no key )?update"/g)?.length ?? 0;
+      forShares += source.match(/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/g)?.length ?? 0;
       if (/\bfirst(?:Scope|Active|Busy)\b/.test(source))
         violations.push(
           `${file}: manual firstScope/firstActive/firstBusy effect guard is banned — use createSettingsDraftStore or derived signals`,
@@ -388,6 +390,10 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
     violations.push(
       `apps/kabiro/src FOR UPDATE lock count exceeds ratchet ${MAX_FOR_UPDATE_LOCKS} (${forUpdates}) — authorize once at command boundaries and rely on atomic CAS/unique constraints`,
     );
+  if (forShares > MAX_FOR_SHARE_LOCKS)
+    violations.push(
+      `apps/kabiro/src FOR SHARE lock count exceeds ratchet ${MAX_FOR_SHARE_LOCKS} (${forShares}) — authorize once at command boundaries without redundant row share locks`,
+    );
 }
 
 async function checkStarterAndGoAndDocker(violations: string[]) {
@@ -418,6 +424,12 @@ async function checkStarterAndGoAndDocker(violations: string[]) {
       violations.push(...ast.findBrowserGatewayRootExecViolations(file, source));
     violations.push(...ast.findGoPrivilegeHardeningViolations(file, source));
     violations.push(...findGoNumCPUViolations(file, source));
+  }
+  for (const file of await loadGlob("deploy/theia-ide/kabiro-ide-extension/src/**/*.ts")) {
+    const source = await readFile(resolve(root, file), "utf8");
+    for (const state of ["create-intended", "pausing", "resuming", "pause-uncertain"])
+      if (new RegExp(`["']${state}["']`).test(source))
+        violations.push(`${file}: removed RuntimeAttemptState "${state}" is banned in Theia IDE`);
   }
   const dockerfiles = await loadGlob("deploy/**/Dockerfile");
   if (!dockerfiles.length) violations.push("Dockerfile pinning check scanned 0 Dockerfiles");

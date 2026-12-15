@@ -10,13 +10,10 @@ import {
   type AttentionSource,
   collectActionSources,
   collectActivitySources,
-  collectSingleSource,
-  discussionTicketId,
   type InboxDatabase,
   type InboxQueryContext,
   type InboxTransactionDB,
   type ProjectScope,
-  parseInboxItemId,
 } from "./attention-sources";
 import {
   type InboxItem,
@@ -251,61 +248,12 @@ async function validateReceiptItem(
   userID: string,
   input: z.output<typeof inboxReceiptInput>,
 ): Promise<void> {
-  const db = database.db;
-  const { scopes, projectIDs } = await loadViewerScopes(db, userID);
-  const parsed = parseInboxItemId(input.itemId);
-  if (!parsed || !projectIDs.length) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-
-  const isDiscussion =
-    parsed.prefix === "conversation" || parsed.prefix === "coding" || parsed.prefix === "feedback";
-  const discussionTicket = isDiscussion
-    ? await discussionTicketId(db, parsed).then((tid) =>
-        tid ? ticketsIn(db, userID, projectIDs, tid).then((rows) => rows[0]) : undefined,
-      )
-    : undefined;
-  if (isDiscussion && !discussionTicket) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-
-  const source = await collectSingleSource(
-    {
-      db,
-      userID,
-      projectIDs,
-      followedIDs: discussionTicket?.following ? [discussionTicket.id] : [],
-      scopes,
-      tickets: discussionTicket ? new Map([[discussionTicket.id, discussionTicket]]) : new Map(),
-    },
-    parsed,
-  );
-  const scope = source ? scopes.get(source.projectId) : undefined;
-  if (!source || !scope || source.eventId !== input.eventId) {
+  const view = await listPooled(database, userID);
+  const item = view.items.find((entry) => entry.id === input.itemId);
+  if (!item || item.eventId !== input.eventId) {
     throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
   }
-
-  const foundTicket =
-    discussionTicket ??
-    (source.ticketId
-      ? (await ticketsIn(db, userID, [scope.id], source.ticketId, false))[0]
-      : undefined);
-  if (source.ticketId && !foundTicket) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-
-  const responsibleByScope =
-    parsed.needsAction && foundTicket?.responsibleId
-      ? await responsibleMembersIn(db, [scope.id], [foundTicket.responsibleId])
-      : new Map<string, { id: string; develop: boolean; manage: boolean }>();
-
-  if (
-    !sourceIsVisibleToViewer({
-      source,
-      scope,
-      foundTicket,
-      needsAction: parsed.needsAction,
-      userID,
-      responsibleByScope,
-    })
-  ) {
-    throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-  }
-  if (parsed.needsAction && input.action === "archive") {
+  if (item.needsAction && input.action === "archive") {
     throw new CommandError("conflict", ACTION_ARCHIVE_MESSAGE);
   }
 }

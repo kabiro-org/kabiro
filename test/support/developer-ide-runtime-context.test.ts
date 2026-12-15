@@ -192,28 +192,12 @@ test.each([
     "Environment paused. Resume to use terminals or previews — you can still browse files.",
   ],
   [
-    { ...runtime, state: "pausing", failure: null },
-    "Pausing environment for everyone… Your files are saved.",
-  ],
-  [
     { ...runtime, state: "starting", failure: null },
     "Starting environment… Your open files stay intact.",
   ],
   [
-    { ...runtime, state: "resuming", failure: null },
-    "Starting environment… Your open files stay intact.",
-  ],
-  [
-    { ...runtime, state: "stopping", failure: null },
-    "Stopping environment… Your open files stay intact.",
-  ],
-  [
     { ...runtime, state: "failed", failure: "Dev Container build failed" },
     "Dev Container build failed",
-  ],
-  [
-    { ...runtime, state: "resuming", failure: `restore failed ${"criu log line ".repeat(60)}` },
-    "Could not confirm environment resume. Your files are safe — check status before retrying.",
   ],
 ] as const)("runtimePreparationCopy describes state %o honestly", (input, expected) => {
   expect(runtimePreparationCopy(input)).toBe(expected);
@@ -274,17 +258,12 @@ test("capacity-wait 503 on ensure stays visible across starting observations unt
   });
 });
 
-test("native failures and unconfirmed resumes settle in one fetch with no polling or Start fresh", async () => {
+test("native failures settle in one fetch with no polling or Start fresh", async () => {
   for (const [state, failure, expected] of [
     [
       "failed",
       "Native execution crashed; the original Actor was retained",
       "original Actor was retained",
-    ],
-    [
-      "resuming",
-      "Kabirobox resume outcome is unconfirmed: reply lost",
-      "Could not confirm environment resume",
     ],
   ] as const) {
     const calls: string[] = [];
@@ -332,16 +311,15 @@ test("Pause shows pending immediately, recovers after a lost response, and block
   // Observers cannot pause.
   await context.pause();
   expect(calls.filter((c) => c.path.endsWith("/pause"))).toHaveLength(0);
-  // Lost Pause surfaces pause-uncertain and allows retry.
+  // Lost Pause surfaces failed and allows retry.
   context.setWritable(runtime.workspaceID, true);
   failPause = true;
   await context.pause();
-  expect(context.value).toMatchObject({ ...runtime, state: "pause-uncertain" });
+  expect(context.value).toMatchObject({ ...runtime, state: "failed" });
   expect(context.value?.failure).toContain("Pause status could not be confirmed");
-  // Successful retry shows pending immediately and deduplicates concurrent calls.
+  // Successful retry deduplicates concurrent calls.
   failPause = false;
   const paused = context.pause();
-  expect(context.value).toMatchObject({ ...runtime, state: "pausing" });
   await context.pause();
   expect(calls.filter((c) => c.path.endsWith("/pause"))).toHaveLength(2);
   state = "paused";
@@ -383,9 +361,9 @@ test("standalone IDE tabs boundedly refresh preparing states, stop when settled 
     (globalThis as { window?: unknown }).window = win;
   };
   try {
-    // Standalone: "starting" -> "resuming" -> "ready" settles automatically and stops.
+    // Standalone: "starting" -> "starting" -> "ready" settles automatically and stops.
     setWindow(true);
-    const states = ["starting", "resuming", "ready"];
+    const states = ["starting", "starting", "ready"];
     let idx = 0;
     const standalone = new KabiroRuntimeContext(
       () => base,

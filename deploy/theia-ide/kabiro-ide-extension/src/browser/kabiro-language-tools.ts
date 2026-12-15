@@ -175,7 +175,7 @@ export class KabiroLanguageTools
       this.editors.onCurrentEditorChanged(() => this.#select()),
       rtCtx.kabiroRuntimeContext.subscribe((s) => {
         if (s && s.workspaceID === this.#workspaceID) {
-          if (["pausing", "paused", "pause-uncertain"].includes(s.state)) {
+          if (s.state === "paused") {
             this.#enabled.delete(s.workspaceID);
             this.#lastReadyAttemptID = undefined;
             this.#closeAll();

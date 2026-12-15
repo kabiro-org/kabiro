@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ParsedInboxItemId } from "./attention-queries";
-import { type InboxDatabase, parseInboxItemId } from "./attention-sources";
+import type { InboxDatabase } from "./attention-sources";
 import {
   type InboxItem,
   type InboxQueue,
@@ -77,49 +76,6 @@ test("next Inbox item respects the original section and Project without acknowle
   const before = JSON.stringify(items);
   expect(nextInboxQueueItem(queue, items)?.id).toBe("read");
   expect(JSON.stringify(items)).toBe(before);
-});
-
-const SAMPLE_UUID = "11111111-1111-4111-8111-111111111111";
-const SAMPLE_CTX = "22222222-2222-4222-8222-222222222222";
-
-const PARSE_CASES: ReadonlyArray<readonly [string, ParsedInboxItemId | null]> = [
-  [
-    `conversation:${SAMPLE_UUID}:original`,
-    { prefix: "conversation", entityId: SAMPLE_UUID, contextKey: "original", needsAction: false },
-  ],
-  [
-    `coding:${SAMPLE_UUID}:${SAMPLE_CTX}`,
-    { prefix: "coding", entityId: SAMPLE_UUID, contextKey: SAMPLE_CTX, needsAction: false },
-  ],
-  [`feedback:${SAMPLE_UUID}`, { prefix: "feedback", entityId: SAMPLE_UUID, needsAction: false }],
-  [
-    `responsibility:${SAMPLE_UUID}`,
-    { prefix: "responsibility", entityId: SAMPLE_UUID, needsAction: false },
-  ],
-  [`input:${SAMPLE_UUID}`, { prefix: "input", entityId: SAMPLE_UUID, needsAction: false }],
-  [`question:${SAMPLE_UUID}`, { prefix: "question", entityId: SAMPLE_UUID, needsAction: true }],
-  [
-    `requirement:${SAMPLE_UUID}`,
-    { prefix: "requirement", entityId: SAMPLE_UUID, needsAction: true },
-  ],
-  [`design:${SAMPLE_UUID}`, { prefix: "design", entityId: SAMPLE_UUID, needsAction: true }],
-  [`turn:${SAMPLE_UUID}`, { prefix: "turn", entityId: SAMPLE_UUID, needsAction: true }],
-  [`change:${SAMPLE_UUID}`, { prefix: "change", entityId: SAMPLE_UUID, needsAction: true }],
-  [`recheck:${SAMPLE_UUID}`, { prefix: "recheck", entityId: SAMPLE_UUID, needsAction: true }],
-  [`delivery:${SAMPLE_UUID}`, { prefix: "delivery", entityId: SAMPLE_UUID, needsAction: true }],
-  [`review:${SAMPLE_UUID}`, { prefix: "review", entityId: SAMPLE_UUID, needsAction: true }],
-  [
-    `verification:${SAMPLE_UUID}`,
-    { prefix: "verification", entityId: SAMPLE_UUID, needsAction: true },
-  ],
-  [`unknown:${SAMPLE_UUID}`, null],
-  [`conversation:${SAMPLE_UUID}:bad-ctx`, null],
-  [`question:${SAMPLE_UUID}:extra`, null],
-  ["question:not-a-uuid", null],
-];
-
-test.each(PARSE_CASES)("parseInboxItemId(%s)", (input, expected) => {
-  expect(parseInboxItemId(input)).toEqual(expected);
 });
 
 const USER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

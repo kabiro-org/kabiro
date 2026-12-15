@@ -13,12 +13,8 @@ export interface KabiroRuntimeState {
 }
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-const PREPARING = new Set(
-  "loading create-intended starting reconnecting pausing resuming stopping".split(" "),
-);
-export const UNAVAILABLE_RUNTIME_STATES = new Set(
-  "failed stopped paused pausing resuming pause-uncertain".split(" "),
-);
+const PREPARING = new Set(["loading", "starting", "reconnecting"]);
+export const UNAVAILABLE_RUNTIME_STATES = new Set(["failed", "stopped", "paused"]);
 const PAUSE_UNCONFIRMED = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
 
 export function kabiroWorkspaceRuntimePath(workspaceID: string, href = window.location.href) {
@@ -65,15 +61,10 @@ function boundedFailure(failure: string, limit = 240) {
 
 export function runtimePreparationCopy(v: KabiroRuntimeState | undefined) {
   if (!v) return "Select a Workspace to use its environment.";
-  if (v.state === "resuming" && v.failure)
-    return "Could not confirm environment resume. Your files are safe — check status before retrying.";
   if (v.failure) return boundedFailure(v.failure);
-  if (["loading", "create-intended", "starting", "reconnecting", "resuming"].includes(v.state))
-    return "Starting environment… Your open files stay intact.";
-  if (v.state === "pausing") return "Pausing environment for everyone… Your files are saved.";
+  if (PREPARING.has(v.state)) return "Starting environment… Your open files stay intact.";
   if (v.state === "paused")
     return "Environment paused. Resume to use terminals or previews — you can still browse files.";
-  if (v.state === "stopping") return "Stopping environment… Your open files stay intact.";
   return "Environment stopped. Start it when you need a terminal or preview.";
 }
 
@@ -201,18 +192,21 @@ export class KabiroRuntimeContext {
       this.#observing = false;
     }
   }
+  #pausing = false;
   async prepare() {
     const cur = this.#value;
     if (
       !cur ||
+      this.#pausing ||
       PREPARING.has(cur.state) ||
-      ["ready", "unavailable", "pause-uncertain"].includes(cur.state)
+      cur.state === "ready" ||
+      cur.state === "unavailable"
     )
       return;
     const selection = this.#selection;
     const signal = this.#resetCancel();
     this.#preparationFailure = undefined;
-    this.#set({ ...cur, state: cur.state === "paused" ? "resuming" : "starting", failure: null });
+    this.#set({ ...cur, state: "starting", failure: null });
     try {
       await this.#request(cur.workspaceID, selection, signal, true);
     } catch (cause) {
@@ -224,12 +218,17 @@ export class KabiroRuntimeContext {
   }
   async pause() {
     const cur = this.#value;
-    if (!cur?.attemptID || !this.#writable || !["ready", "pause-uncertain"].includes(cur.state))
+    if (
+      !cur?.attemptID ||
+      !this.#writable ||
+      this.#pausing ||
+      (cur.state !== "ready" && cur.state !== "failed")
+    )
       return;
     const selection = this.#selection;
     const signal = this.#resetCancel();
     this.#preparationFailure = undefined;
-    this.#set({ ...cur, state: "pausing", failure: null });
+    this.#pausing = true;
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/pause`,
@@ -240,19 +239,15 @@ export class KabiroRuntimeContext {
         },
       );
       const r = (await res.json().catch(() => null)) as { state?: unknown } | null;
-      if (
-        !res.ok ||
-        !r ||
-        typeof r !== "object" ||
-        typeof r.state !== "string" ||
-        r.state === "uncertain"
-      )
+      if (!res.ok || !r || typeof r !== "object" || typeof r.state !== "string")
         throw new Error(PAUSE_UNCONFIRMED);
       if (!signal.aborted && selection === this.#selection)
         await this.#fetch(cur.workspaceID, selection, signal);
     } catch {
       if (!signal.aborted && selection === this.#selection)
-        this.#set({ ...cur, state: "pause-uncertain", failure: PAUSE_UNCONFIRMED });
+        this.#set({ ...cur, state: "failed", failure: PAUSE_UNCONFIRMED });
+    } finally {
+      if (selection === this.#selection) this.#pausing = false;
     }
   }
   #resetCancel() {
@@ -315,7 +310,7 @@ export class KabiroRuntimeContext {
     const keepFailure =
       Boolean(this.#preparationFailure) &&
       !observed.failure &&
-      ["stopped", "paused", "create-intended", "starting", "resuming"].includes(observed.state);
+      ["stopped", "paused", "starting"].includes(observed.state);
     if (!keepFailure) this.#preparationFailure = undefined;
     const next =
       keepFailure && this.#preparationFailure
@@ -327,21 +322,12 @@ export class KabiroRuntimeContext {
   #fail(workspaceID: string, selection: number, signal: AbortSignal, cause: unknown) {
     if (signal.aborted || selection !== this.#selection) return;
     this.#prepareTimer.reset();
-    this.#set(
-      this.#value?.state === "pause-uncertain"
-        ? {
-            workspaceID,
-            attemptID: this.#value.attemptID,
-            state: "pause-uncertain",
-            failure: PAUSE_UNCONFIRMED,
-          }
-        : {
-            workspaceID,
-            attemptID: null,
-            state: "failed",
-            failure: cause instanceof Error ? cause.message : "Workspace compute is unavailable",
-          },
-    );
+    this.#set({
+      workspaceID,
+      attemptID: null,
+      state: "failed",
+      failure: cause instanceof Error ? cause.message : "Workspace compute is unavailable",
+    });
   }
   #set(value: KabiroRuntimeState) {
     if (
@@ -402,8 +388,7 @@ type ProcessHost = {
 };
 
 const LIFECYCLE_LABELS: Partial<Record<KabiroRuntimeState["state"], string>> = {
-  pausing: "Pausing workspace…",
-  resuming: "Resuming workspace…",
+  starting: "Starting workspace…",
   failed: "Retry workspace",
   paused: "Resume workspace",
 };
@@ -472,13 +457,10 @@ export function buildServiceActions(
 }
 
 export function computeLifecycleAction(state: KabiroRuntimeState, canWrite: boolean) {
-  const transitioning = state.state === "pausing" || state.state === "resuming";
-  const checking = state.state === "pause-uncertain" || (transitioning && Boolean(state.failure));
-  const pending = !checking && transitioning;
+  const pending = state.state === "starting" && !state.failure;
+  const checking = state.state === "starting" && Boolean(state.failure);
   const label = checking
-    ? state.state === "pause-uncertain"
-      ? "Check Pause status"
-      : "Check compute status"
+    ? "Check compute status"
     : (LIFECYCLE_LABELS[state.state] ?? "Start workspace");
   return {
     checking,
@@ -486,12 +468,7 @@ export function computeLifecycleAction(state: KabiroRuntimeState, canWrite: bool
     label,
     icon: checking ? "sync" : "play",
     disabled: pending || (label !== "Check compute status" && !canWrite),
-    run: () =>
-      void (checking
-        ? state.state === "pause-uncertain"
-          ? kabiroRuntimeContext.pause()
-          : kabiroRuntimeContext.observe()
-        : kabiroRuntimeContext.prepare()),
+    run: () => void (checking ? kabiroRuntimeContext.observe() : kabiroRuntimeContext.prepare()),
   };
 }
 

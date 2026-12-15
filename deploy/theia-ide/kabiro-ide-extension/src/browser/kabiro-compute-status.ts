@@ -26,11 +26,7 @@ const STATE_STATUS_COPY: Record<string, readonly [text: string, tooltip: string]
     "$(debug-pause) Paused",
     "Workspace compute is paused. Files and edits are preserved. Click to resume.",
   ],
-  pausing: ["$(loading~spin) Pausing…", "Pausing workspace compute…"],
   starting: ["$(loading~spin) Starting…", "Preparing workspace compute…"],
-  "create-intended": ["$(loading~spin) Starting…", "Preparing workspace compute…"],
-  resuming: ["$(loading~spin) Resuming…", "Preparing workspace compute…"],
-  "pause-uncertain": ["$(question) Pause uncertain", "Pause state is uncertain. Click to verify."],
   failed: ["$(error) Compute failed", "Workspace compute failed. Click to retry."],
   stopped: ["$(debug-stop) Stopped", "Workspace compute is stopped. Click to start."],
 };
