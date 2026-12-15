@@ -17,7 +17,11 @@ import { PlanningSyncStatus } from "../realtime/sync-status";
 import { selectNewInboxNotifications } from "../ui/client";
 import { KabiroToastHost, notify } from "../ui/toast";
 import { SmartTooltipHost } from "../ui/tooltip";
-import { resolveLocalConnectContext, useDesktopWorkspace } from "./desktop-space-state";
+import {
+  DESKTOP_SPACES,
+  resolveLocalConnectContext,
+  useDesktopWorkspace,
+} from "./desktop-space-state";
 import { DesktopStage } from "./desktop-stage";
 import { TopDock } from "./top-dock";
 
@@ -165,12 +169,9 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
       items: [
         [t("desktop.shortcutQuickJump"), [formatShortcut("mod+k")]],
         [t("desktop.shortcutToggleOrchestrator"), [formatShortcut("mod+j")]],
-        [t("desktop.shortcutGoHome"), ["G", "H"]],
-        [t("desktop.shortcutGoAgents"), ["G", "A"]],
-        [t("desktop.shortcutGoSystem"), ["G", "S"]],
-        [t("desktop.shortcutGoWiki"), ["G", "W"]],
-        [t("desktop.shortcutGoIde"), ["G", "I"]],
-        [t("desktop.shortcutGoPreview"), ["G", "P"]],
+        ...DESKTOP_SPACES.map(
+          (space) => [t(space.shortcutLabel), ["G", space.chordKey.toUpperCase()]] as const,
+        ),
         [t("desktop.shortcutOpenSettings"), [formatShortcut("mod+,")]],
       ] as const,
     },
@@ -439,38 +440,12 @@ export function KabiroDesktopShell(props: {
     },
     { allowInInput: false, when: () => navShortcutsEnabled() && !gChordActive() },
   );
-  const gChords: ReadonlyArray<readonly [string, () => void]> = [
-    ["h", () => spaceActions.openHome()],
-    ["a", () => board.selectedProject() && derived.openAgentsSpace(false)],
-    [
-      "s",
-      () =>
-        board.selectedProject() &&
-        (permissions.canDevelopProject() || permissions.canManageProject()) &&
-        derived.openSystemSpace(false),
-    ],
-    ["w", () => board.selectedProject() && void openWikiSpace(false)],
-    [
-      "i",
-      () =>
-        board.selectedProject() &&
-        permissions.canDevelopProject() &&
-        void spaceActions.openPersonalIDE(false),
-    ],
-    [
-      "p",
-      () =>
-        board.selectedProject() &&
-        spaceActions.mainPreviewTarget() &&
-        void spaceActions.openLiveApp(false),
-    ],
-  ];
-  for (const [key, run] of gChords) {
+  for (const space of DESKTOP_SPACES) {
     useShortcut(
-      key,
+      space.chordKey,
       () => {
         clearChord();
-        run();
+        if (space.isAvailable(desktop)) space.open(desktop, false);
       },
       { allowInInput: false, when: () => navShortcutsEnabled() && gChordActive() },
     );

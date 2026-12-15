@@ -5,10 +5,11 @@ import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
 import { ticketReference } from "../../planning/projects/contracts";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { t } from "../i18n/client";
+import { type TranslationKey, t } from "../i18n/client";
+import type { IconName } from "../ui/icon";
 import type { DesktopContext } from "./kabiro";
 import type { ComposerRequest } from "./kabiro-workspace-commands";
-import type { OpenTicketPill } from "./top-dock";
+import type { DockDragPayload, OpenTicketPill } from "./top-dock";
 
 export type { ComposerRequest, DesktopContext };
 
@@ -548,3 +549,116 @@ export function selectOpenTicketPills(params: {
             },
     );
 }
+
+export type DesktopSpaceDescriptor = {
+  readonly id: "home" | "agents" | "system" | "wiki" | "ide" | "preview";
+  readonly paletteId: string;
+  readonly label: TranslationKey;
+  readonly tooltip: TranslationKey;
+  readonly shortcutLabel: TranslationKey;
+  readonly keywords: TranslationKey;
+  readonly chordKey: string;
+  readonly kbd: string;
+  readonly icon: IconName;
+  readonly drag?: DockDragPayload;
+  readonly isActive: (d: DesktopContext) => boolean;
+  readonly isAvailable: (d: DesktopContext) => boolean;
+  readonly open: (d: DesktopContext, beside: boolean) => void;
+};
+
+export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
+  {
+    id: "home",
+    paletteId: "space:board",
+    label: "desktop.home",
+    tooltip: "desktop.homeBoard",
+    shortcutLabel: "desktop.shortcutGoHome",
+    keywords: "desktop.paletteKeywordsHome",
+    chordKey: "h",
+    kbd: "G,H",
+    icon: "home",
+    isActive: (d) => d.core.windowState.desktopSpace() === "board",
+    isAvailable: () => true,
+    open: (d) => d.commands.spaceActions.openHome(),
+  },
+  {
+    id: "agents",
+    paletteId: "space:agents",
+    label: "desktop.agents",
+    tooltip: "desktop.dockAgentsTooltip",
+    shortcutLabel: "desktop.shortcutGoAgents",
+    keywords: "desktop.paletteKeywordsAgents",
+    chordKey: "a",
+    kbd: "G,A",
+    icon: "agents",
+    drag: { kind: "agents" },
+    isActive: (d) => d.core.windowState.desktopSpace() === "agents",
+    isAvailable: (d) => Boolean(d.core.board.selectedProject()),
+    open: (d, beside) => d.derived.openAgentsSpace(beside),
+  },
+  {
+    id: "system",
+    paletteId: "space:system",
+    label: "common.system",
+    tooltip: "desktop.dockSystemTooltip",
+    shortcutLabel: "desktop.shortcutGoSystem",
+    keywords: "desktop.paletteKeywordsSystem",
+    chordKey: "s",
+    kbd: "G,S",
+    icon: "system",
+    drag: { kind: "system" },
+    isActive: (d) => d.core.windowState.desktopSpace() === "system",
+    isAvailable: (d) =>
+      Boolean(d.core.board.selectedProject()) &&
+      (d.core.permissions.canDevelopProject() || d.core.permissions.canManageProject()),
+    open: (d, beside) => d.derived.openSystemSpace(beside),
+  },
+  {
+    id: "wiki",
+    paletteId: "space:wiki",
+    label: "common.wiki",
+    tooltip: "desktop.dockWikiTooltip",
+    shortcutLabel: "desktop.shortcutGoWiki",
+    keywords: "desktop.paletteKeywordsWiki",
+    chordKey: "w",
+    kbd: "G,W",
+    icon: "knowledge",
+    drag: { kind: "wiki" },
+    isActive: (d) => d.core.windowState.desktopSpace() === "wiki",
+    isAvailable: (d) => Boolean(d.core.board.selectedProject()),
+    open: (d, beside) => void d.commands.openWikiSpace(beside),
+  },
+  {
+    id: "ide",
+    paletteId: "space:my-ide",
+    label: "desktop.ide",
+    tooltip: "desktop.dockIdeTooltip",
+    shortcutLabel: "desktop.shortcutGoIde",
+    keywords: "desktop.paletteKeywordsIde",
+    chordKey: "i",
+    kbd: "G,I",
+    icon: "ide",
+    drag: { kind: "ide" },
+    isActive: (d) => d.derived.activeSlots().includes("ide"),
+    isAvailable: (d) =>
+      Boolean(d.core.board.selectedProject()) && d.core.permissions.canDevelopProject(),
+    open: (d, beside) => void d.commands.spaceActions.openPersonalIDE(beside),
+  },
+  {
+    id: "preview",
+    paletteId: "space:live-app",
+    label: "common.preview",
+    tooltip: "desktop.dockPreviewTooltip",
+    shortcutLabel: "desktop.shortcutGoPreview",
+    keywords: "desktop.paletteKeywordsPreview",
+    chordKey: "p",
+    kbd: "G,P",
+    icon: "preview",
+    drag: { kind: "preview" },
+    isActive: (d) => d.derived.activeSlots().includes("preview"),
+    isAvailable: (d) =>
+      Boolean(d.core.board.selectedProject()) &&
+      Boolean(d.commands.spaceActions.mainPreviewTarget()),
+    open: (d, beside) => void d.commands.spaceActions.openLiveApp(beside),
+  },
+];

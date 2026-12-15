@@ -5,7 +5,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { getSignOutDestination } from "../../platform/server-functions/platform";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
-import { formatPlural, type TranslationKey, t } from "../i18n/client";
+import { formatPlural, t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { createClipboardFeedback } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
@@ -16,6 +16,7 @@ import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 import { desktopBackgrounds } from "./artworks";
 import {
+  DESKTOP_SPACES,
   type DesktopContext,
   type SplitPaneSlot,
   useDesktopWorkspace,
@@ -55,8 +56,6 @@ export function readDockDragPayload(event: DragEvent): DockDragPayload | undefin
     return undefined;
   }
 }
-
-type DockAppId = "home" | "agents" | "system" | "wiki" | "ide" | "preview";
 
 const PROJECT_OPTION_SELECTOR = "button[data-popover-option]:not(:disabled)";
 const ACCOUNT_ITEM_CLASS =
@@ -542,90 +541,6 @@ function DockProfileMenu(props: {
   );
 }
 
-function createDockApps(getDesktop: () => DesktopContext): ReadonlyArray<{
-  id: DockAppId;
-  label: TranslationKey;
-  tooltip: TranslationKey;
-  kbd: string;
-  icon: IconName;
-  active: () => boolean;
-  disabled: () => boolean;
-  drag?: DockDragPayload;
-  onClick: (beside: boolean) => void;
-}> {
-  const noProject = () => !getDesktop().core.board.selectedProject();
-  return [
-    {
-      id: "home",
-      label: "desktop.home",
-      tooltip: "desktop.homeBoard",
-      kbd: "G,H",
-      icon: "home",
-      active: () => getDesktop().core.windowState.desktopSpace() === "board",
-      disabled: () => false,
-      onClick: () => getDesktop().commands.spaceActions.openHome(),
-    },
-    {
-      id: "agents",
-      label: "desktop.agents",
-      tooltip: "desktop.dockAgentsTooltip",
-      kbd: "G,A",
-      icon: "agents",
-      active: () => getDesktop().core.windowState.desktopSpace() === "agents",
-      disabled: noProject,
-      drag: { kind: "agents" },
-      onClick: (beside) => getDesktop().derived.openAgentsSpace(beside),
-    },
-    {
-      id: "system",
-      label: "common.system",
-      tooltip: "desktop.dockSystemTooltip",
-      kbd: "G,S",
-      icon: "system",
-      active: () => getDesktop().core.windowState.desktopSpace() === "system",
-      disabled: () =>
-        noProject() ||
-        (!getDesktop().core.permissions.canDevelopProject() &&
-          !getDesktop().core.permissions.canManageProject()),
-      drag: { kind: "system" },
-      onClick: (beside) => getDesktop().derived.openSystemSpace(beside),
-    },
-    {
-      id: "wiki",
-      label: "common.wiki",
-      tooltip: "desktop.dockWikiTooltip",
-      kbd: "G,W",
-      icon: "knowledge",
-      active: () => getDesktop().core.windowState.desktopSpace() === "wiki",
-      disabled: noProject,
-      drag: { kind: "wiki" },
-      onClick: (beside) => void getDesktop().commands.openWikiSpace(beside),
-    },
-    {
-      id: "ide",
-      label: "desktop.ide",
-      tooltip: "desktop.dockIdeTooltip",
-      kbd: "G,I",
-      icon: "ide",
-      active: () => getDesktop().derived.activeSlots().includes("ide"),
-      disabled: () => noProject() || !getDesktop().core.permissions.canDevelopProject(),
-      drag: { kind: "ide" },
-      onClick: (beside) => void getDesktop().commands.spaceActions.openPersonalIDE(beside),
-    },
-    {
-      id: "preview",
-      label: "common.preview",
-      tooltip: "desktop.dockPreviewTooltip",
-      kbd: "G,P",
-      icon: "preview",
-      active: () => getDesktop().derived.activeSlots().includes("preview"),
-      disabled: () => noProject() || !getDesktop().commands.spaceActions.mainPreviewTarget(),
-      drag: { kind: "preview" },
-      onClick: (beside) => void getDesktop().commands.spaceActions.openLiveApp(beside),
-    },
-  ];
-}
-
 function ClosePillButton(props: { pill: OpenTicketPill; class?: string; onClose: () => void }) {
   return (
     <Button
@@ -798,7 +713,6 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
       setHoverLens((p) => (p.visible ? { ...p, visible: false } : p));
     }, 75);
   };
-  const dockApps = createDockApps(() => desktop);
   const needsYouCount = () => desktop.derived.allNeedsYouItems().length;
   const agentActive = () => desktop.core.windowState.agentOpen();
 
@@ -871,29 +785,33 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
               transform: `translate3d(${hoverLens().left}px, 0, 0)`,
             }}
           />
-          <For each={dockApps}>
-            {(app) => (
-              <Button
-                class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 motion-reduce:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] [&_svg]:size-[15px] [&_svg]:flex-none"
-                aria-label={t(app.label)}
-                aria-current={app.active() ? "page" : undefined}
-                data-active={app.active() ? "true" : "false"}
-                disabled={app.disabled()}
-                data-tip={t(app.tooltip)}
-                data-tip-kbd={app.kbd}
-                draggable={app.drag && !app.disabled() ? "true" : "false"}
-                onPointerEnter={(e) => {
-                  if (e.pointerType !== "touch") moveHoverLens(e.currentTarget);
-                }}
-                onDragStart={(e) => {
-                  if (app.drag) writeDockDragPayload(e, app.drag);
-                }}
-                onClick={(e) => app.onClick(e.altKey)}
-              >
-                <Icon name={app.icon} weight={app.active() ? "duotone" : "regular"} />
-                <span class="dock-app-label max-[820px]:hidden">{t(app.label)}</span>
-              </Button>
-            )}
+          <For each={DESKTOP_SPACES}>
+            {(app) => {
+              const active = () => app.isActive(desktop);
+              const disabled = () => !app.isAvailable(desktop);
+              return (
+                <Button
+                  class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 motion-reduce:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] [&_svg]:size-[15px] [&_svg]:flex-none"
+                  aria-label={t(app.label)}
+                  aria-current={active() ? "page" : undefined}
+                  data-active={active() ? "true" : "false"}
+                  disabled={disabled()}
+                  data-tip={t(app.tooltip)}
+                  data-tip-kbd={app.kbd}
+                  draggable={app.drag && !disabled() ? "true" : "false"}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType !== "touch") moveHoverLens(e.currentTarget);
+                  }}
+                  onDragStart={(e) => {
+                    if (app.drag) writeDockDragPayload(e, app.drag);
+                  }}
+                  onClick={(e) => app.open(desktop, e.altKey)}
+                >
+                  <Icon name={app.icon} weight={active() ? "duotone" : "regular"} />
+                  <span class="dock-app-label max-[820px]:hidden">{t(app.label)}</span>
+                </Button>
+              );
+            }}
           </For>
           <DockTicketPills desktop={desktop} onPointerEnter={hideHoverLens} />
         </div>

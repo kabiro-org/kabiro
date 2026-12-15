@@ -25,7 +25,7 @@ import {
 } from "../ui/dialog";
 import { Icon, type IconName } from "../ui/icon";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
-import { type DesktopContext, useDesktopWorkspace } from "./desktop-space-state";
+import { DESKTOP_SPACES, type DesktopContext, useDesktopWorkspace } from "./desktop-space-state";
 
 export type CommandPaletteEntry = {
   id: string;
@@ -95,8 +95,7 @@ function buildPaletteEntries(
 ): CommandPaletteEntry[] {
   const { signals, permissions, windowState, board, planning } = desktop.core;
   const { workspaceActions } = desktop.controllers;
-  const { projectCommands, spaceActions, openWikiSpace } = desktop.commands;
-  const { derived } = desktop;
+  const { projectCommands, spaceActions } = desktop.commands;
   const project = board.selectedProject();
   const prefEntries = buildAppearanceAndLanguageEntries();
   const entries: CommandPaletteEntry[] = [];
@@ -201,73 +200,16 @@ function buildPaletteEntries(
       });
     }
 
-    const spaceDefs: readonly [
-      string,
-      TranslationKey,
-      IconName,
-      TranslationKey,
-      () => void,
-      boolean,
-    ][] = [
-      [
-        "space:board",
-        "desktop.home",
-        "home",
-        "desktop.paletteKeywordsHome",
-        spaceActions.openHome,
-        true,
-      ],
-      [
-        "space:agents",
-        "desktop.agents",
-        "agents",
-        "desktop.paletteKeywordsAgents",
-        () => derived.openAgentsSpace(false),
-        true,
-      ],
-      [
-        "space:system",
-        "common.system",
-        "system",
-        "desktop.paletteKeywordsSystem",
-        () => derived.openSystemSpace(false),
-        canDev || permissions.canManageProject(),
-      ],
-      [
-        "space:wiki",
-        "common.wiki",
-        "knowledge",
-        "desktop.paletteKeywordsWiki",
-        () => void openWikiSpace(false),
-        true,
-      ],
-      [
-        "space:live-app",
-        "common.preview",
-        "preview",
-        "desktop.paletteKeywordsPreview",
-        () => void spaceActions.openLiveApp(false),
-        Boolean(spaceActions.mainPreviewTarget()),
-      ],
-      [
-        "space:my-ide",
-        "desktop.ide",
-        "ide",
-        "desktop.paletteKeywordsIde",
-        () => void spaceActions.openPersonalIDE(false),
-        canDev,
-      ],
-    ];
-    for (const [id, labelKey, icon, kwKey, run, enabled] of spaceDefs) {
-      if (!enabled) continue;
+    for (const space of DESKTOP_SPACES) {
+      if (!space.isAvailable(desktop)) continue;
       entries.push({
-        id,
+        id: space.paletteId,
         group: "Spaces",
-        label: t(labelKey),
+        label: t(space.label),
         meta: project.name,
-        icon,
-        keywords: t(kwKey),
-        run,
+        icon: space.icon,
+        keywords: t(space.keywords),
+        run: () => space.open(desktop, false),
       });
     }
   } else {
