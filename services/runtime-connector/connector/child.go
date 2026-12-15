@@ -14,7 +14,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/sshserver"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
-	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 var errActorForked = errors.New("native Actor identity changed")
@@ -32,7 +31,6 @@ type childManagers struct {
 	languages   *language.Manager
 	ssh         *sshserver.Manager
 	commands    *commands.Manager
-	files       *workspacefiles.ContainerManager
 }
 
 type childRuntime struct {
@@ -151,7 +149,6 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		defer close(agentDone)
 		runtime.forwardAgentRequests(ctx)
 	}()
-	var sweepDone chan struct{}
 	var watchDone chan struct{}
 	defer func() {
 		cancelChild()
@@ -163,12 +160,9 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		if watchDone != nil {
 			<-watchDone
 		}
-		if sweepDone != nil {
-			<-sweepDone
-		}
-		runtime.stopManagers(false, true)
+		runtime.stopManagers(false)
 	}()
-	if err := runtime.applyAssignmentManagers(ctx, assignment, &sweepDone); err != nil {
+	if err := runtime.applyAssignmentManagers(ctx, assignment); err != nil {
 		return fail(err)
 	}
 	watchDone = make(chan struct{})
@@ -178,7 +172,7 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 	}()
 	activeUID := assignment.NativeActorUID()
 	reconcileFork := func(newUID string) error {
-		runtime.stopManagers(true, false)
+		runtime.stopManagers(true)
 		var forkBackoff control.Backoff
 		for {
 			nextAssignment, nextToken, forkErr := opts.onFork(ctx, newUID)
@@ -187,7 +181,7 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 				token = nextToken
 				activeUID = newUID
 				procs.Reconfigure(assignment)
-				if err := runtime.applyAssignmentManagers(ctx, assignment, &sweepDone); err != nil {
+				if err := runtime.applyAssignmentManagers(ctx, assignment); err != nil {
 					return err
 				}
 				if err := procs.StartAll(); err != nil {
@@ -308,29 +302,7 @@ func (runtime *childRuntime) watchTerminals(ctx context.Context) {
 	}
 }
 
-func initContainerFiles(ctx context.Context) (*workspacefiles.ContainerManager, chan struct{}, error) {
-	files, err := workspacefiles.NewContainerManager("/")
-	if err != nil {
-		return nil, nil, errors.New("container file access could not initialize")
-	}
-	sweepDone := make(chan struct{})
-	go func() {
-		defer close(sweepDone)
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				files.Sweep()
-			}
-		}
-	}()
-	return files, sweepDone, nil
-}
-
-func (runtime *childRuntime) stopManagers(stopProcesses, closeFiles bool) {
+func (runtime *childRuntime) stopManagers(stopProcesses bool) {
 	runtime.disconnectStreams()
 	runtime.mu.Lock()
 	mgrs := runtime.managers
@@ -354,12 +326,9 @@ func (runtime *childRuntime) stopManagers(stopProcesses, closeFiles bool) {
 	if mgrs.ssh != nil {
 		mgrs.ssh.CloseAll()
 	}
-	if closeFiles && mgrs.files != nil {
-		mgrs.files.Close()
-	}
 }
 
-func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assignment protocol.Assignment, sweepDone *chan struct{}) error {
+func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assignment protocol.Assignment) error {
 	epochCtx, epochCancel := context.WithCancel(ctx)
 	epochSend := func(message protocol.Message) error {
 		if epochCtx.Err() != nil {
@@ -378,20 +347,7 @@ func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assign
 	languages := language.NewManager(epochCtx, assignment, epochSend, epochSendBinary)
 	_, _, cur := runtime.snapshot()
 	var ssh *sshserver.Manager
-	files := cur.files
 	if cur.processes != nil && cur.processes.Development() {
-		if files == nil {
-			var done chan struct{}
-			var err error
-			files, done, err = initContainerFiles(ctx)
-			if err != nil {
-				epochCancel()
-				return err
-			}
-			if sweepDone != nil {
-				*sweepDone = done
-			}
-		}
 		var err error
 		ssh, err = sshserver.NewManager(epochCtx, assignment, epochSend, epochSendBinary)
 		if err != nil {
@@ -409,7 +365,6 @@ func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assign
 		languages:   languages,
 		ssh:         ssh,
 		commands:    cmds,
-		files:       files,
 	}
 	runtime.mu.Unlock()
 	if previousCancel != nil {

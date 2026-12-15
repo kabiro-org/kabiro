@@ -22,7 +22,6 @@ const (
 	nativeBrowserDirectory      = "/kabiro/browser"
 	desktopDriverMaxStdoutBytes = nativeBrowserMaxFrame
 	desktopDriverMaxStderrBytes = 64 << 10
-	browserObservationCacheTTL  = 30 * time.Second
 )
 
 var errBrowserPagePending = errors.New("declared App navigation has not committed a page yet")
@@ -83,9 +82,6 @@ type nativeBrowserWorker struct {
 	snapshotLabels      map[string]string
 	recordingDir        string
 	recordingFile       *os.File
-	lastObs             *InspectionContext
-	lastObsApp          string
-	lastObsAt           time.Time
 	desktopRecorder     desktopRecorder
 	newRecorder         func(display, outputPath string) (desktopRecorder, error)
 	desktopDriver       desktopDriver
@@ -310,18 +306,7 @@ func (worker *nativeBrowserWorker) start() error {
 	return nil
 }
 
-func (worker *nativeBrowserWorker) cachedObservation(scope RuntimeRequest, app string) *InspectionContext {
-	if scope.Call.Name == "browser_open" || worker.lastObs == nil || worker.lastObsApp != app ||
-		worker.lastObs.SessionID != scope.SessionID || worker.lastObs.TurnID != scope.TurnID ||
-		time.Since(worker.lastObsAt) >= browserObservationCacheTTL {
-		return nil
-	}
-	cloned := *worker.lastObs
-	cloned.RecordingTimeMS, cloned.Page = nil, ""
-	return &cloned
-}
-
-func (worker *nativeBrowserWorker) validateAndCacheObservation(scope RuntimeRequest, obs *InspectionContext, err error) (*InspectionContext, error) {
+func (worker *nativeBrowserWorker) validateObservation(scope RuntimeRequest, obs *InspectionContext, err error) (*InspectionContext, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -330,18 +315,12 @@ func (worker *nativeBrowserWorker) validateAndCacheObservation(scope RuntimeRequ
 		obs.App != worker.app || !CommitPattern.MatchString(obs.HeadCommit) {
 		return nil, errors.New("Browser observation does not match this execution scope")
 	}
-	cached := *obs
-	cached.RecordingTimeMS, cached.Page = nil, ""
-	worker.lastObs, worker.lastObsApp, worker.lastObsAt = &cached, worker.app, time.Now()
 	return obs, nil
 }
 
 func (worker *nativeBrowserWorker) observationFor(ctx context.Context, scope RuntimeRequest) (*InspectionContext, error) {
-	if cached := worker.cachedObservation(scope, worker.app); cached != nil {
-		return cached, nil
-	}
 	obs, err := worker.observe(ctx, scope, worker.app)
-	return worker.validateAndCacheObservation(scope, obs, err)
+	return worker.validateObservation(scope, obs, err)
 }
 
 func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
@@ -408,7 +387,7 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if scope.Call.Name == "browser_open" {
 		obsTargetApp = dispatch.App
 	}
-	if dispatch.Name != "kabiro_http_observations" && obsTargetApp != "" && worker.observe != nil && worker.cachedObservation(scope, obsTargetApp) == nil {
+	if dispatch.Name != "kabiro_http_observations" && obsTargetApp != "" && worker.observe != nil {
 		obsCtx, obsCancel := context.WithCancel(bounded)
 		defer obsCancel()
 		obsCh = make(chan obsOutcome, 1)
@@ -466,7 +445,7 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	var obs *InspectionContext
 	if obsCh != nil {
 		outcome := <-obsCh
-		obs, err = worker.validateAndCacheObservation(scope, outcome.obs, outcome.err)
+		obs, err = worker.validateObservation(scope, outcome.obs, outcome.err)
 	} else {
 		obs, err = worker.observationFor(bounded, scope)
 	}

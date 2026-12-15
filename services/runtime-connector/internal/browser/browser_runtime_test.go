@@ -76,7 +76,7 @@ func TestBrowserNavigationRecoveryRecordingAndConfig(t *testing.T) {
 	mustOK(t, err)
 	awaitSig(t, obsCancelled, time.Second, "observe cancel")
 	var res browserMCPContent
-	check(t, json.Unmarshal([]byte(out), &res) == nil && res.IsError && res.StructuredContent == nil && w.pendingApp == "web" && w.pageID == 0 && w.app == "" && w.lastObs == nil, "failed nav")
+	check(t, json.Unmarshal([]byte(out), &res) == nil && res.IsError && res.StructuredContent == nil && w.pendingApp == "web" && w.pageID == 0 && w.app == "", "failed nav")
 	_, err = w.call(scope)
 	check(t, err != nil && strings.Contains(err.Error(), "browser_snapshot"), err)
 

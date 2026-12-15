@@ -99,7 +99,7 @@ export function createProjectAgentRepoSync(dependencies: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
-  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
+  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "request"> | undefined;
   overlayTimeoutMs?: number | undefined;
 }) {
   const { database, forge, forgeOwner, runtimeHub, overlayTimeoutMs } = dependencies;

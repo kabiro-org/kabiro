@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, desc, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
@@ -397,24 +396,28 @@ async function findConnectedPersonalWorkspace(
   return ws && hub.connected(ws.attemptID) ? ws : null;
 }
 
-async function resolveWorkspaceCheckoutRoot(
-  hub: Pick<RuntimeHub, "childRequest">,
-  attemptID: string,
-): Promise<string> {
-  const raw = await hub.childRequest(attemptID, {
-    operationId: crypto.randomUUID(),
-    action: "file-context",
-    data: "{}",
-  });
-  const ctx = JSON.parse(raw ?? "{}") as { checkoutFolder?: string; workspaceFolder?: string };
-  const root = (ctx.checkoutFolder || ctx.workspaceFolder || "/workspace").replace(/\/+$/, "");
-  return root.startsWith("/") ? root : `/${root}`;
+async function callWorkspaceSource(
+  hub: Pick<RuntimeHub, "request">,
+  ws: { workspaceID: string; attemptID: string },
+  operation: "read" | "write" | "mkdir" | "delete",
+  payload: Record<string, unknown>,
+) {
+  const path = `/v1/workspaces/${ws.workspaceID}/${operation}`;
+  return hub.request(
+    ws.attemptID,
+    "source",
+    new Request(`http://kabiro.internal${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+    path,
+  );
 }
 
 async function readWorkspaceFileBatch(
-  hub: Pick<RuntimeHub, "childRequest">,
+  hub: Pick<RuntimeHub, "request">,
   ws: { workspaceID: string; attemptID: string },
-  checkoutRoot: string,
   paths: readonly string[],
 ): Promise<Array<{ path: string; content: string }>> {
   const files: Array<{ path: string; content: string }> = [];
@@ -423,17 +426,9 @@ async function readWorkspaceFileBatch(
       paths.slice(i, i + 8).map(async (relPath) => {
         if (!isSafeRepoRelativePath(relPath)) return null;
         try {
-          const raw = await hub.childRequest(ws.attemptID, {
-            operationId: crypto.randomUUID(),
-            action: "file-read",
-            data: JSON.stringify({
-              workspaceID: ws.workspaceID,
-              path: `${checkoutRoot}/${relPath}`,
-              offset: 0,
-              limit: 150_000,
-            }),
-          });
-          const parsed = JSON.parse(raw ?? "null") as { content?: string } | null;
+          const res = await callWorkspaceSource(hub, ws, "read", { path: relPath });
+          if (!res.ok) return null;
+          const parsed = (await res.json()) as { content?: string } | null;
           if (typeof parsed?.content === "string") {
             return {
               path: relPath,
@@ -454,7 +449,7 @@ async function readWorkspaceFileBatch(
 /** Reads live uncommitted files from an already-connected Personal Workspace without waking compute. */
 export async function readPersonalWorkspaceOverlay(
   database: Database,
-  hub: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest">,
+  hub: Pick<RuntimeHub, "connected" | "parentOperation" | "request">,
   userID: string,
   projectID: string,
   shouldInclude: (path: string) => boolean,
@@ -467,16 +462,13 @@ export async function readPersonalWorkspaceOverlay(
   if (!ws) return null;
 
   try {
-    const [status, checkoutRoot] = await Promise.all([
-      createPersonalGit(database, hub).read(ws.workspaceID, userID),
-      resolveWorkspaceCheckoutRoot(hub, ws.attemptID),
-    ]);
+    const status = await createPersonalGit(database, hub).read(ws.workspaceID, userID);
     const statusFiles = "files" in status ? status.files : [];
     const deletedPaths = statusFiles.filter((c) => c.status.includes("D")).map((c) => c.path);
     const liveStatusPaths = statusFiles.filter((c) => !c.status.includes("D")).map((c) => c.path);
     const candidates = new Set(liveStatusPaths.filter((p) => shouldInclude(p)));
     const firstPaths = [...candidates].slice(0, 40);
-    const files = await readWorkspaceFileBatch(hub, ws, checkoutRoot, firstPaths);
+    const files = await readWorkspaceFileBatch(hub, ws, firstPaths);
 
     if (expandPaths) {
       const loadedMap = new Map(files.map((f) => [f.path, f.content]));
@@ -484,7 +476,7 @@ export async function readPersonalWorkspaceOverlay(
         .filter((p) => !loadedMap.has(p) && isSafeRepoRelativePath(p))
         .slice(0, 40);
       if (extra.length > 0) {
-        files.push(...(await readWorkspaceFileBatch(hub, ws, checkoutRoot, extra)));
+        files.push(...(await readWorkspaceFileBatch(hub, ws, extra)));
       }
     }
 
@@ -499,10 +491,41 @@ export async function readPersonalWorkspaceOverlay(
   }
 }
 
+async function ensureSourceDirectories(
+  hub: Pick<RuntimeHub, "request">,
+  ws: { workspaceID: string; attemptID: string },
+  cleanRel: string,
+  createdDirs: Set<string>,
+) {
+  const parts = cleanRel.split("/");
+  let cur = "";
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    cur = cur ? `${cur}/${parts[i]}` : (parts[i] ?? "");
+    if (!cur || createdDirs.has(cur)) continue;
+    createdDirs.add(cur);
+    await callWorkspaceSource(hub, ws, "mkdir", { path: cur }).catch(() => undefined);
+  }
+}
+
+async function readSourceVersion(
+  hub: Pick<RuntimeHub, "request">,
+  ws: { workspaceID: string; attemptID: string },
+  cleanRel: string,
+): Promise<string | undefined> {
+  try {
+    const probe = await callWorkspaceSource(hub, ws, "read", { path: cleanRel });
+    if (!probe.ok) return undefined;
+    const parsed = (await probe.json()) as { version?: string } | null;
+    return typeof parsed?.version === "string" && parsed.version ? parsed.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Writes files directly into an already-connected Personal Workspace (never wakes paused compute). */
 export async function writePersonalWorkspaceFiles(
   database: Database,
-  hub: Pick<RuntimeHub, "connected" | "childRequest">,
+  hub: Pick<RuntimeHub, "connected" | "request">,
   userID: string,
   projectID: string,
   files: ReadonlyArray<{ path: string; content: string }>,
@@ -515,82 +538,21 @@ export async function writePersonalWorkspaceFiles(
       throw new CommandError("invalid", `Invalid workspace file path: ${file.path}`);
     }
   }
-  const checkoutRoot = await resolveWorkspaceCheckoutRoot(hub, ws.attemptID);
   const createdDirs = new Set<string>();
   for (const file of files) {
     const cleanRel = file.path.replace(/^\/+/, "");
-    const parts = cleanRel.split("/");
-    let cur = checkoutRoot;
-    for (let i = 0; i < parts.length - 1; i += 1) {
-      cur = `${cur}/${parts[i]}`;
-      if (createdDirs.has(cur)) continue;
-      createdDirs.add(cur);
-      await hub
-        .childRequest(ws.attemptID, {
-          operationId: crypto.randomUUID(),
-          action: "file-mkdir",
-          data: JSON.stringify({ workspaceID: ws.workspaceID, path: cur }),
-        })
-        .catch(() => undefined);
-    }
-    const targetPath = `${checkoutRoot}/${cleanRel}`;
-    let existingVersion: string | undefined;
-    try {
-      const probeRaw = await hub.childRequest(ws.attemptID, {
-        operationId: crypto.randomUUID(),
-        action: "file-read",
-        data: JSON.stringify({
-          workspaceID: ws.workspaceID,
-          path: targetPath,
-          offset: 0,
-          limit: 1,
-        }),
-      });
-      const probe = JSON.parse(probeRaw ?? "null") as { version?: string } | null;
-      if (typeof probe?.version === "string" && probe.version) existingVersion = probe.version;
-    } catch {
-      /* file does not exist yet */
-    }
-    const buf = Buffer.from(file.content, "utf8");
-    const transferId = crypto.randomUUID();
-    await hub.childRequest(ws.attemptID, {
-      operationId: crypto.randomUUID(),
-      action: "file-upload-begin",
-      data: JSON.stringify({
-        id: transferId,
-        path: targetPath,
-        bytes: buf.byteLength,
-        sha256: createHash("sha256").update(buf).digest("hex"),
-        ...(existingVersion ? { version: existingVersion } : {}),
-      }),
+    await ensureSourceDirectories(hub, ws, cleanRel, createdDirs);
+    const existingVersion = await readSourceVersion(hub, ws, cleanRel);
+    const res = await callWorkspaceSource(hub, ws, "write", {
+      path: cleanRel,
+      content: Buffer.from(file.content, "utf8").toString("base64"),
+      ...(existingVersion ? { version: existingVersion } : {}),
     });
-    try {
-      const CHUNK = 512 * 1024;
-      for (let offset = 0; offset < buf.byteLength; offset += CHUNK) {
-        const slice = buf.subarray(offset, offset + CHUNK);
-        await hub.childRequest(ws.attemptID, {
-          operationId: crypto.randomUUID(),
-          action: "file-upload-chunk",
-          data: JSON.stringify({
-            id: transferId,
-            offset,
-            content: slice.toString("base64"),
-          }),
-        });
-      }
-      await hub.childRequest(ws.attemptID, {
-        operationId: crypto.randomUUID(),
-        action: "file-upload-commit",
-        data: JSON.stringify({ id: transferId }),
-      });
-    } finally {
-      await hub
-        .childRequest(ws.attemptID, {
-          operationId: crypto.randomUUID(),
-          action: "file-release",
-          data: JSON.stringify({ id: transferId }),
-        })
-        .catch(() => undefined);
+    if (!res.ok) {
+      throw new CommandError(
+        res.status === 409 ? "conflict" : "unavailable",
+        `Workspace write failed for ${cleanRel} (${res.status})`,
+      );
     }
   }
   return { written: true, workspaceID: ws.workspaceID };
@@ -599,7 +561,7 @@ export async function writePersonalWorkspaceFiles(
 /** Deletes a single file from an already-connected Personal Workspace (never wakes paused compute). */
 export async function deletePersonalWorkspaceFile(
   database: Database,
-  hub: Pick<RuntimeHub, "connected" | "childRequest">,
+  hub: Pick<RuntimeHub, "connected" | "request">,
   userID: string,
   projectID: string,
   relPath: string,
@@ -610,14 +572,13 @@ export async function deletePersonalWorkspaceFile(
   if (!isSafeRepoRelativePath(relPath)) {
     throw new CommandError("invalid", `Invalid workspace file path: ${relPath}`);
   }
-  const checkoutRoot = await resolveWorkspaceCheckoutRoot(hub, ws.attemptID);
-  await hub.childRequest(ws.attemptID, {
-    operationId: crypto.randomUUID(),
-    action: "file-delete",
-    data: JSON.stringify({
-      workspaceID: ws.workspaceID,
-      path: `${checkoutRoot}/${relPath.replace(/^\/+/, "")}`,
-    }),
-  });
+  const cleanRel = relPath.replace(/^\/+/, "");
+  const res = await callWorkspaceSource(hub, ws, "delete", { path: cleanRel, recursive: false });
+  if (!res.ok && res.status !== 404) {
+    throw new CommandError(
+      "unavailable",
+      `Workspace delete failed for ${cleanRel} (${res.status})`,
+    );
+  }
   return { deleted: true, workspaceID: ws.workspaceID };
 }

@@ -319,12 +319,8 @@ func TestDevelopmentChildEarlyChannelsAndTerminalSessions(t *testing.T) {
 	res := startChild(t, ctx, a, "owned-dev-token")
 	t.Cleanup(func() { cancel(); testutil.AwaitErr(t, res, 5*time.Second, "child stop") })
 	p := <-peers
-	op, ag := p.sendOp(t, "ctx", "file-context", "{}"), p.httpRequest(t, protocol.Message{StreamID: "ag", Channel: "agent", Method: "GET", Path: "/api/info"})
-	var obs struct {
-		WorkspaceFolder, CheckoutFolder string
-		UserID                          int
-	}
-	check(t, p.token == "Bearer owned-dev-token" && len(p.hello.Channels) == 3 && op.Error == "" && json.Unmarshal([]byte(op.Data), &obs) == nil && obs.WorkspaceFolder == ws && obs.CheckoutFolder == checkout && obs.UserID == os.Geteuid() && ag.status == 200 && ag.body == `{"version":"2.3.2"}`, "dev-child")
+	ag := p.httpRequest(t, protocol.Message{StreamID: "ag", Channel: "agent", Method: "GET", Path: "/api/info"})
+	check(t, p.token == "Bearer owned-dev-token" && len(p.hello.Channels) == 3 && ag.status == 200 && ag.body == `{"version":"2.3.2"}`, "dev-child")
 
 	p.send(t, protocol.Message{Type: "websocket-open", Channel: "terminal", StreamID: "pty", Path: "/owned-terminal"})
 	check(t, p.waitMsg(t, func(m protocol.Message) bool { return m.StreamID == "pty" }).Type == "websocket-ready", "pty")
@@ -640,7 +636,7 @@ func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
 	testutil.AwaitErr(t, done, 5*time.Second, "RunChild exit")
 	check(t, h.Role == "child" && h.AttemptID == a.RuntimeAttemptID, "hello")
 	nilRT := &childRuntime{streams: make(map[string]*wsStream)}
-	nilRT.stopManagers(false, true)
+	nilRT.stopManagers(false)
 	nilRT.disconnectStreams()
 	nilRT.writeWebSocket(protocol.Message{StreamID: "s1"})
 	nilRT.openWebSocket(context.Background(), protocol.Message{StreamID: "s1", Channel: "terminal"})

@@ -261,12 +261,9 @@ func TestNativeBrowserGatewayAndWorkerUnit(t *testing.T) {
 	}
 	wc.responses <- browserMCPReply{ID: 3, Result: json.RawMessage(`{"content":[{"type":"text","text":"Open"}],"structuredContent":{"pages":[{"id":7,"url":"http://web.kabiro.invalid/home","selected":true}]}}`)}
 	rOpen := callUnitWorker(t, wc, bc, 20*time.Second, "browser-call", ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web","path":"/home"}`)})
-	wc.mu.Lock()
-	wc.lastObsAt = time.Now().Add(-browserObservationCacheTTL - time.Second)
-	wc.mu.Unlock()
 	wc.responses <- snapReply(4, "/stale")
 	rStale := callUnitWorker(t, wc, bc, 20*time.Second, "browser-call", snapCall)
-	check(t, rOpen.Error == "" && rStale.Error == "" && obsN == 3, obsN)
+	check(t, rOpen.Error == "" && rStale.Error == "" && obsN == 4, obsN)
 	dec := json.NewDecoder(&in.Buffer)
 	for i, wantTool := range []string{"take_snapshot", "take_snapshot", "navigate_page", "take_snapshot"} {
 		var r struct {
@@ -314,11 +311,6 @@ func TestNativeBrowserGatewayAndWorkerUnit(t *testing.T) {
 		{ToolCall{Name: "browser_open", Arguments: json.RawMessage(`{"app":"web","path":"/"}`)}, `{"content":[{"type":"text","text":"Opened"}],"structuredContent":{"pages":[{"id":7,"url":"http://web.kabiro.invalid/","selected":true}]}}`},
 		{snapCall, `{"content":[{"type":"text","text":"Snapshot"}]}`},
 	} {
-		if i == 1 {
-			wp.mu.Lock()
-			wp.lastObsAt = time.Now().Add(-browserObservationCacheTTL - time.Second)
-			wp.mu.Unlock()
-		}
 		ps.Call = tc.call
 		go func(sc RuntimeRequest) { _, e := wp.call(sc); done <- e }(ps)
 		awaitSig(t, rpcDispatched, time.Second, "RPC")

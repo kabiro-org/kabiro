@@ -3,12 +3,10 @@ package connector
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"strings"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
-	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 func (runtime *childRuntime) handleOperation(message protocol.Message) {
@@ -36,9 +34,6 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 		} else {
 			response.Error = protocol.ErrorText(mgrs.terminals.Close(message.TerminalID))
 		}
-	case strings.HasPrefix(message.Action, "file-") && mgrs.files != nil && dev:
-		value, err := runtime.handleFileOperation(message)
-		encodeOperationResult(&response, value, err)
 	case strings.HasPrefix(message.Action, "pty-") && dev && mgrs.terminals != nil:
 		view, err := runtime.handlePTYOperation(message)
 		encodeOperationResult(&response, view, err)
@@ -49,40 +44,6 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 		response.Error = "unsupported child operation"
 	}
 	_ = runtime.send(response)
-}
-
-func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any, error) {
-	assignment, _, mgrs := runtime.snapshot()
-	if mgrs.files == nil {
-		return nil, errors.New("container file access is unavailable")
-	}
-	input, err := decodeOperationJSON[workspacefiles.ContainerRequest](message.Data)
-	if err != nil {
-		return nil, err
-	}
-	switch message.Action {
-	case "file-context":
-		fileContext := map[string]any{"workspaceFolder": assignment.WorkspaceFolder, "userID": os.Geteuid()}
-		if assignment.CheckoutFolder != "" {
-			fileContext["checkoutFolder"] = assignment.CheckoutFolder
-		}
-		return fileContext, nil
-	case "file-read":
-		return mgrs.files.Read(input)
-	case "file-mkdir", "file-delete":
-		return mgrs.files.Mutate(message.Action, input)
-	case "file-upload-begin":
-		return mgrs.files.BeginUpload(input)
-	case "file-upload-chunk":
-		return mgrs.files.Upload(input)
-	case "file-upload-commit":
-		return mgrs.files.CommitUpload(input)
-	case "file-release":
-		err := mgrs.files.Release(input)
-		return map[string]bool{"released": err == nil}, err
-	default:
-		return nil, errors.New("unsupported container file operation")
-	}
 }
 
 func (runtime *childRuntime) handlePTYOperation(message protocol.Message) (protocol.CommandView, error) {

@@ -29,7 +29,6 @@ import {
 } from "./controller-views";
 import type { RuntimeHub } from "./hub";
 import { type IdlePreemptHandler, preemptIdleAttemptForCapacity } from "./idle";
-import type { SuspendDurability } from "./substrate";
 import { createSubstrateIsolated } from "./substrate-isolated";
 import { createSubstrateVerification } from "./substrate-verification";
 import {
@@ -285,9 +284,9 @@ export function createRuntimeController(
       return resumeAttempt(attemptID, userID);
     },
     resumeForSource: (attemptID: string, userID: string) => resumeAttempt(attemptID, userID, true),
-    async pause(attemptID: string, pauseOptions?: { durability?: SuspendDurability }) {
+    async pause(attemptID: string) {
       await options.onAttemptDeactivated?.(attemptID);
-      await (await execution(attemptID)).suspend(pauseOptions);
+      await (await execution(attemptID)).suspend();
       return recordedAttempt(attemptID);
     },
     async stop(attemptID: string) {

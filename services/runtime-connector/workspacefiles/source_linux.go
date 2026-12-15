@@ -19,8 +19,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const MaxFileBytes = 2 << 20
-const savePrefix = ".kabiro-save-"
+const (
+	MaxFileBytes        = 2 << 20
+	maxPathBytes        = 4096
+	maxDirectoryEntries = 10_000
+	savePrefix          = ".kabiro-save-"
+)
+
+type fileStatKey struct {
+	dev, ino             uint64
+	size                 int64
+	mtimeNano, ctimeNano int64
+}
+
+func statKeyFromUnix(st unix.Stat_t) fileStatKey {
+	return fileStatKey{
+		dev: uint64(st.Dev), ino: uint64(st.Ino), size: st.Size,
+		mtimeNano: st.Mtim.Nano(), ctimeNano: st.Ctim.Nano(),
+	}
+}
 
 var openat2Unsupported atomic.Bool
 

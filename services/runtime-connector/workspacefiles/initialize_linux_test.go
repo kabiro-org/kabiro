@@ -17,6 +17,12 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
+var (
+	must   = testutil.Must
+	check  = testutil.Check
+	checkf = testutil.Checkf
+)
+
 func commitTestFiles(t *testing.T, repo string, files map[string]string, message string) string {
 	t.Helper()
 	ctx := context.Background()

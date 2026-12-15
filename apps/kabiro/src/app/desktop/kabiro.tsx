@@ -2,7 +2,6 @@ import type { Accessor, SourceAccessor } from "solid-js";
 import { createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import { epicProposalInput, type StudioFocus } from "#domain/conversation";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
-import { retryPersonalWorkspaceStart } from "../../coding/workspace/ide-handshake";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { repositoryBrowserURL } from "../../planning/knowledge/source-link";
@@ -132,14 +131,16 @@ export function createKabiroStudioState(dependencies: {
       const projectID = target?.[0];
       if (!projectID) return;
       const controller = new AbortController();
-      void retryPersonalWorkspaceStart(() => startPersonalWorkspace({ data: [projectID] }), {
-        signal: controller.signal,
-        onWorkspaceID: (workspaceID) => {
-          if (!controller.signal.aborted && untrack(selectedProjectID) === projectID) {
-            setStudioWorkspaceID(workspaceID);
-          }
-        },
-      });
+      void startPersonalWorkspace({ data: [projectID] })
+        .then((res) => {
+          if (
+            res.workspaceId &&
+            !controller.signal.aborted &&
+            untrack(selectedProjectID) === projectID
+          )
+            setStudioWorkspaceID(res.workspaceId);
+        })
+        .catch(() => {});
       return () => controller.abort();
     },
   );

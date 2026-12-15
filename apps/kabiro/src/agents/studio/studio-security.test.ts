@@ -420,7 +420,7 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
     const hangHub = {
       connected: () => true,
       parentOperation: () => new Promise<never>(() => undefined),
-      childRequest: () => new Promise<never>(() => undefined),
+      request: () => new Promise<never>(() => undefined),
     };
     await expect(
       createProjectAgentRepoSync({
@@ -447,7 +447,7 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
           parentOperation: async () => {
             throw new Error("overlay error");
           },
-          childRequest: async () => {
+          request: async () => {
             throw new Error("overlay error");
           },
         },

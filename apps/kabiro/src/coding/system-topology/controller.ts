@@ -40,7 +40,7 @@ export function createSystemTopologyController(dependencies: {
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
   mcpConnections?: ReturnType<typeof createMCPConnections> | undefined;
-  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
+  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "request"> | undefined;
 }) {
   const { database, forge, forgeOwner, mcpConnections, runtimeHub } = dependencies;
   const repoScanCache = new Map<string, RepoScanResult>();

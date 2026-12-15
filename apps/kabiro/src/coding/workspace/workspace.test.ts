@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
-import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { deriveWorkspaceID } from "./client";
-import { retryPersonalWorkspaceStart, scheduleWorkspaceSelectionHandshake } from "./ide-handshake";
 import {
   classifyWorkspaceSource,
   createDeveloperIDESession,
@@ -266,101 +264,6 @@ describe("workspace self-healing startup transitions", () => {
         "01994a7d-0000-7000-8000-000000000010",
       );
       expect(view.workspaceState).toBe(expected);
-    },
-  );
-
-  test.each([
-    {
-      name: "cancels immediately once workspace is selected",
-      cancelAfterSends: 2,
-      expectedSends: 2,
-      expectedStalled: 0,
-      expectedDelays: [500],
-    },
-    {
-      name: "retries with bounded backoff and fires onStalled once when handshake hangs",
-      cancelAfterSends: null,
-      expectedSends: 5,
-      expectedStalled: 1,
-      expectedDelays: [500, 1_500, 3_000, 5_000, 5_000],
-    },
-  ])(
-    "scheduleWorkspaceSelectionHandshake: $name",
-    ({ cancelAfterSends, expectedSends, expectedStalled, expectedDelays }) => {
-      let sends = 0;
-      let stalled = 0;
-      const recordedDelays: number[] = [];
-      const queue: Array<() => void> = [];
-      let cancel!: () => void;
-      cancel = scheduleWorkspaceSelectionHandshake({
-        send: () => {
-          sends++;
-          if (cancelAfterSends !== null && sends >= cancelAfterSends) cancel();
-        },
-        onStalled: () => {
-          stalled++;
-        },
-        timers: {
-          setTimeout: (cb, ms) => {
-            recordedDelays.push(ms);
-            queue.push(cb);
-            return queue.length as unknown as ReturnType<typeof setTimeout>;
-          },
-          clearTimeout: () => {},
-        },
-      });
-      while (queue.length > 0) queue.shift()?.();
-      expect({ sends, stalled, recordedDelays }).toEqual({
-        sends: expectedSends,
-        stalled: expectedStalled,
-        recordedDelays: [...expectedDelays],
-      });
-    },
-  );
-
-  test.each([
-    {
-      name: "succeeds on single call and reports workspace ID",
-      shouldFail: false,
-      preAborted: false,
-      expectedCalls: 1,
-      expectedWorkspaceID: "ws-ready",
-    },
-    {
-      name: "returns undefined on failure without manual client retry loops",
-      shouldFail: true,
-      preAborted: false,
-      expectedCalls: 1,
-      expectedWorkspaceID: undefined,
-    },
-    {
-      name: "skips invocation when already aborted",
-      shouldFail: false,
-      preAborted: true,
-      expectedCalls: 0,
-      expectedWorkspaceID: undefined,
-    },
-  ])(
-    "retryPersonalWorkspaceStart: $name",
-    async ({ shouldFail, preAborted, expectedCalls, expectedWorkspaceID }) => {
-      let calls = 0;
-      const discovered: string[] = [];
-      const controller = new AbortController();
-      if (preAborted) controller.abort();
-      const result = await retryPersonalWorkspaceStart(
-        async () => {
-          calls++;
-          if (shouldFail) throw new CommandError("unavailable", "Substrate warming");
-          return { workspaceId: "ws-ready" };
-        },
-        {
-          signal: controller.signal,
-          onWorkspaceID: (id) => discovered.push(id),
-        },
-      );
-      expect(calls).toBe(expectedCalls);
-      expect(result).toBe(expectedWorkspaceID);
-      expect(discovered).toEqual(expectedWorkspaceID ? [expectedWorkspaceID] : []);
     },
   );
 });

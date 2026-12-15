@@ -474,8 +474,6 @@ export function createWorkspaceSourceController(
       for (const [controller, stream] of streams)
         if (stream.userID === userID && stream.projectID === projectID) controller.abort();
     },
-    invalidateAttempt: (_attemptID: string) => {},
-    invalidateAll: () => {},
     revokeUser(userID: string) {
       for (const [controller, stream] of streams) if (stream.userID === userID) controller.abort();
     },

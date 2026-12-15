@@ -105,10 +105,6 @@ func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (prot
 	switch c.Method {
 	case "CreateAtespace":
 		return invokeRPC(ctx, c.Request, client.CreateAtespace)
-	case "GetAtespace":
-		return invokeRPC(ctx, c.Request, client.GetAtespace)
-	case "GetAtespaceAccessPolicy":
-		return invokeRPC(ctx, c.Request, client.GetAtespaceAccessPolicy)
 	case "CreateAtespaceAccessPolicy":
 		return invokeRPC(ctx, c.Request, client.CreateAtespaceAccessPolicy)
 	case "CreateActorTemplate":
@@ -127,8 +123,6 @@ func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (prot
 		return invokeRPC(ctx, c.Request, client.SuspendActor)
 	case "DeleteActor":
 		return invokeRPC(ctx, c.Request, client.DeleteActor)
-	case "GetActorEgressPolicy":
-		return invokeRPC(ctx, c.Request, client.GetActorEgressPolicy)
 	case "CreateActorEgressPolicy":
 		return invokeRPC(ctx, c.Request, client.CreateActorEgressPolicy)
 	case "CreateTag":

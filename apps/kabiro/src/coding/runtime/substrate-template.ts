@@ -485,7 +485,6 @@ export async function nativeProjectConfiguration(
   return { frozen, template: parseVerifiedProjectTemplate(frozen, path, false) };
 }
 
-export type SuspendDurability = "asynchronous" | "synchronous";
 export type PreauthorizedSubstrateGrant = {
   projectID: string;
   changeID: string | null;

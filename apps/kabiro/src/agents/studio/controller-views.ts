@@ -45,7 +45,7 @@ export type ProjectAgentsControllerDependencies = {
         RuntimeHub,
         | "connected"
         | "parentOperation"
-        | "childRequest"
+        | "request"
         | "requestBrowserApp"
         | "hasAppChannel"
         | "appChannels"

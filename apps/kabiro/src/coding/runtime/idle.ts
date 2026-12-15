@@ -179,10 +179,7 @@ export async function resumeWithIdlePreemption(
 }
 
 export type CapacityPreemptionController = {
-  pause(
-    attemptID: string,
-    options?: { durability?: "asynchronous" | "synchronous" },
-  ): Promise<unknown>;
+  pause(attemptID: string): Promise<unknown>;
 };
 export type CapacityPreemptionOptions = {
   hub?: IdleHub | undefined;
@@ -269,7 +266,7 @@ export async function preemptIdleAttemptForCapacity(
           const claimed = hub.claimIdle(candidate.id, idleMS, quietMS);
           return { allowed: claimed, claimed };
         },
-        executePause: () => controller.pause(candidate.id, { durability: "asynchronous" }),
+        executePause: () => controller.pause(candidate.id),
       });
       if (paused) return true;
     } catch (cause) {
