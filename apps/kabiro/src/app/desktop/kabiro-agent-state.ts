@@ -642,16 +642,12 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     return targets.length ? targets : [defaultStagingTarget(project.id, undefined)];
   });
 
-  let conversationScroll: ReturnType<typeof followConversation> | undefined;
-  onCleanup(() => conversationScroll?.dispose());
-
   let observedProposalContext = "";
   let observedProposalID: string | undefined;
   createChangeEffect(
     () => [conversationSelection.key(), signals.detail()?.proposal?.id] as const,
     ([key, proposal]) => {
       if (key !== observedProposalContext) {
-        conversationScroll?.reset();
         observedProposalContext = key;
         observedProposalID = proposal;
         return;
@@ -700,11 +696,5 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     deliveryBlockFor,
     ideTargets,
     previewTargets,
-    get conversationScroll() {
-      return conversationScroll;
-    },
-    set conversationScroll(value: ReturnType<typeof followConversation> | undefined) {
-      conversationScroll = value;
-    },
   };
 }

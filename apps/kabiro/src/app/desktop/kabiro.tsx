@@ -81,8 +81,40 @@ export function createKabiroStudioState(dependencies: {
     });
   const [activeStudioFocus, setActiveStudioFocus] = projectScoped<StudioFocus>();
   const [studioWorkspaceID, setStudioWorkspaceID] = projectScoped<string>();
-  const [studioQueuedPrompt, setStudioQueuedPrompt] = projectScoped<StudioQueuedPromptState>();
+  const [hasPendingPrompt, setHasPendingPrompt] = createSignal(() => {
+    selectedProjectID();
+    return false;
+  });
   const [wakeNonce, setWakeNonce] = createSignal(0);
+  let promptHandler: ((prompt: StudioQueuedPromptState) => boolean) | undefined;
+  let pendingPrompt: { projectID: string; prompt: StudioQueuedPromptState } | undefined;
+
+  function enqueuePrompt(prompt: StudioQueuedPromptState) {
+    const projectID = untrack(selectedProjectID);
+    if (!projectID) return;
+    if (promptHandler?.(prompt)) {
+      pendingPrompt = undefined;
+      setHasPendingPrompt(false);
+      return;
+    }
+    pendingPrompt = { projectID, prompt };
+    setHasPendingPrompt(true);
+  }
+
+  function registerPromptHandler(handler: (prompt: StudioQueuedPromptState) => boolean) {
+    promptHandler = handler;
+    if (
+      pendingPrompt &&
+      pendingPrompt.projectID === untrack(selectedProjectID) &&
+      handler(pendingPrompt.prompt)
+    ) {
+      pendingPrompt = undefined;
+      setHasPendingPrompt(false);
+    }
+    return () => {
+      if (promptHandler === handler) promptHandler = undefined;
+    };
+  }
 
   createChangeEffect(
     () => {
@@ -116,8 +148,9 @@ export function createKabiroStudioState(dependencies: {
     activeStudioFocus,
     setActiveStudioFocus,
     studioWorkspaceID,
-    studioQueuedPrompt,
-    setStudioQueuedPrompt,
+    hasPendingPrompt,
+    enqueuePrompt,
+    registerPromptHandler,
     wakePersonalWorkspace: () => setWakeNonce((n) => n + 1),
   };
 }
@@ -249,8 +282,7 @@ function createDesktopDerived(input: {
         Boolean(dest && "projectID" in dest && dest.projectID)
       );
     },
-    hasBackgroundStudioWork: () =>
-      Boolean(studio.studioQueuedPrompt() || studio.activeStudioFocus()),
+    hasBackgroundStudioWork: () => Boolean(studio.hasPendingPrompt() || studio.activeStudioFocus()),
     agentsInitialTarget,
     systemInitialTab,
     openAgentsSpace(
@@ -310,7 +342,7 @@ function createDesktopDerived(input: {
           { openDock: !req.background },
         );
         if (req.autoSend && trimmed) {
-          studio.setStudioQueuedPrompt({
+          studio.enqueuePrompt({
             text: trimmed,
             mode: req.mode ?? "build",
             focus: req.focus,

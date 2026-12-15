@@ -1,9 +1,10 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
+import { timingSafeEqualString } from "../../agents/turn-authority/api";
 
 const sourceRoot = "/tmp/kabiro-runtime-sources";
 
@@ -12,13 +13,8 @@ export const removeRuntimeRepository = (attemptID: string) =>
   rm(runtimeSourcePath(attemptID), { recursive: true, force: true });
 export const runtimeSourceCapability = (attemptID: string) =>
   createHmac("sha256", kabiroSigningSecret()).update(`runtime-source:${attemptID}`).digest("hex");
-export const validRuntimeSourceCapability = (attemptID: string, candidate: string) => {
-  const expected = runtimeSourceCapability(attemptID);
-  return (
-    candidate.length === expected.length &&
-    timingSafeEqual(Buffer.from(candidate), Buffer.from(expected))
-  );
-};
+export const validRuntimeSourceCapability = (attemptID: string, candidate: string) =>
+  timingSafeEqualString(candidate, runtimeSourceCapability(attemptID));
 
 export type RuntimeForgeConfig = {
   apiURL: string;

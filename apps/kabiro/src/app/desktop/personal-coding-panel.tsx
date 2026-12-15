@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, createStore, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, createStore, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import {
   ChangeAgentActivityGroup,
@@ -33,7 +33,7 @@ import {
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
-import { createChangeEffect, createLiveQuery } from "../realtime/reads";
+import { createLiveQuery } from "../realtime/reads";
 import { Icon } from "../ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import { buildPersonalThreadItems, type PersonalThreadDisplayItem } from "./assistant-presentation";
@@ -49,6 +49,7 @@ import {
   dictateIntoTextarea,
   QueuedMessagesStrip,
   resizeComposer,
+  setTextareaValue,
   UnifiedChatComposer,
 } from "./chat-primitives";
 import { type DesktopContext, useDesktopWorkspace } from "./desktop-space-state";
@@ -146,6 +147,10 @@ export function createPersonalCodingController(
     () => currentScopeKey() !== null && freshScopeKey() === currentScopeKey(),
   );
 
+  let autoWakeCount = 0;
+  let lastWakeProject = untrack(projectID);
+  let lastWokenWs: string | undefined;
+
   const viewQuery = createLiveQuery<
     PersonalCodingView,
     { workspaceID: string; space: PersonalCodingSpace }
@@ -180,6 +185,21 @@ export function createPersonalCodingController(
       setUi((s) => {
         s.actionError = next.lastError ?? "";
       });
+      const pid = untrack(projectID);
+      if (pid !== lastWakeProject) {
+        lastWakeProject = pid;
+        autoWakeCount = 0;
+        lastWokenWs = undefined;
+      }
+      if (!next.available && next.workspaceState === "stopped") {
+        if (autoWakeCount < 2 && scope.workspaceID !== lastWokenWs) {
+          lastWokenWs = scope.workspaceID;
+          autoWakeCount += 1;
+          studio.wakePersonalWorkspace();
+        }
+      } else {
+        lastWokenWs = undefined;
+      }
     },
   });
 
@@ -332,11 +352,7 @@ export function createPersonalCodingController(
       return sendPromptNow(item, () => {
         if (restoreToDraft && !untrack(draft).trim()) {
           setDraft(item.text);
-          const el = textareaElement();
-          if (el) {
-            el.value = item.text;
-            resizeComposer(el);
-          }
+          setTextareaValue(textareaElement(), item.text);
           return;
         }
         requeueFailed(item);
@@ -348,41 +364,14 @@ export function createPersonalCodingController(
     return Promise.resolve(true);
   };
 
-  let autoWakeCount = 0;
-  let lastWakeProject = untrack(projectID);
-  let lastWokenWs: string | undefined;
-  createChangeEffect(
-    () => {
-      const ws = wsID();
-      const cur = view();
-      return [
-        projectID() ?? "",
-        ws && cur && !cur.available && cur.workspaceState === "stopped" ? ws : "",
-      ] as const;
-    },
-    ([nextProject, ws]) => {
-      if (nextProject !== lastWakeProject) {
-        lastWakeProject = nextProject || undefined;
-        autoWakeCount = 0;
-        lastWokenWs = undefined;
-      }
-      if (!ws) {
-        lastWokenWs = undefined;
-        return;
-      }
-      if (autoWakeCount >= 2 || ws === lastWokenWs) return;
-      lastWokenWs = ws;
-      autoWakeCount += 1;
-      studio.wakePersonalWorkspace();
-    },
+  onCleanup(
+    studio.registerPromptHandler((incoming) => {
+      if (!untrack(activeSpace)) return false;
+      setMode(incoming.mode);
+      void dispatchOrQueue(incoming);
+      return true;
+    }),
   );
-
-  createEffect(studio.studioQueuedPrompt, (incoming) => {
-    if (!incoming || !activeSpace()) return;
-    studio.setStudioQueuedPrompt(undefined);
-    setMode(incoming.mode);
-    void dispatchOrQueue(incoming);
-  });
 
   return {
     space,
@@ -490,11 +479,7 @@ export function createPersonalCodingController(
       const text = draft().trim();
       if (!text) return;
       setDraft("");
-      const el = textareaElement();
-      if (el) {
-        el.value = "";
-        resizeComposer(el);
-      }
+      setTextareaValue(textareaElement(), "");
       const focus = studio.activeStudioFocus();
       await dispatchOrQueue({ text, mode: mode(), ...(focus ? { focus } : {}) }, true, forceQueue);
     },

@@ -391,9 +391,52 @@ describe("Workspace execution parser, eval commands, and repoSync safety", () =>
         throw new Error("socket dropped");
       }).runEvalCommand({ userID: "u1", projectID: "p1", command: ["bun", "run", "evals.ts"] }),
     ).rejects.toThrow("read-error");
+
+    let cmdListener: ((attemptID: string, data: string) => void) | undefined;
+    let readCount = 0;
+    const eventExec = createWorkspaceAgentExecutor({
+      database: fakeAwakeDb,
+      runtimeHub: {
+        connected: () => true,
+        hasAppChannel: () => false,
+        requestBrowserApp: async () => new Response("", { status: 404 }),
+        onCommandState: (listener) => {
+          cmdListener = listener;
+          return () => {
+            cmdListener = undefined;
+            return true;
+          };
+        },
+      },
+      workspaceCommands: {
+        start: async (_uid: string, req: { requestID: string }) => {
+          queueMicrotask(() =>
+            cmdListener?.("att-1", JSON.stringify({ id: req.requestID, state: "exited" })),
+          );
+        },
+        read: async () => {
+          readCount += 1;
+          return {
+            state: "exited",
+            exitCode: 0,
+            stdout: JSON.stringify([{ id: "c1", passed: true, score: 1 }]),
+            stderr: "",
+          };
+        },
+        cancel: async () => undefined,
+      } as never,
+    });
+    const outcomes = await eventExec.runEvalCommand({
+      userID: "u1",
+      projectID: "p1",
+      command: ["bun", "run", "evals.ts"],
+    });
+    expect(outcomes).toHaveLength(1);
+    expect(readCount).toBe(1);
+    expect(cmdListener).toBeUndefined();
   });
 
-  test("repoSync enforces requireFreshOverlay failures and reuses open suffixed suggestion PRs", async () => {
+  test("repoSync enforces requireFreshOverlay failures and allocates/reuses collision-free suggestion PRs", async () => {
     const wsRow = {
       workspaceId: "22222222-2222-4222-8222-222222222222",
       attemptId: "33333333-3333-4333-8333-333333333333",
@@ -465,8 +508,10 @@ describe("Workspace execution parser, eval commands, and repoSync safety", () =>
     const branches = new Map<string, string>([
       ["main", "a".repeat(40)],
       ["kabiro/agent-support", "b".repeat(40)],
-      ["kabiro/agent-support-2", "c".repeat(40)],
     ]);
+    const openPrs = new Map<string, { headSha: string; number: number; url: string }>();
+    const branchFiles = new Map<string, string>();
+    const probedBranches: string[] = [];
     const upsertBranches: string[] = [];
     const createdPrBranches: string[] = [];
     const repoSync = createProjectAgentRepoSync({
@@ -484,51 +529,85 @@ describe("Workspace execution parser, eval commands, and repoSync safety", () =>
       forge: {
         getDefaultBranch: async () => ({ name: "main", headSha: "a".repeat(40) }),
         getDefaultBranchCached: async () => ({ name: "main", headSha: "a".repeat(40) }),
-        getBranch: async (_r: unknown, name: string) =>
-          branches.has(name) ? { name, headSha: branches.get(name) } : null,
+        getBranch: async (_r: unknown, name: string) => {
+          probedBranches.push(name);
+          return branches.has(name) ? { name, headSha: branches.get(name) } : null;
+        },
         ensureBranch: async (_r: unknown, name: string, sha: string) =>
           void branches.set(name, sha),
-        getPullRequest: async (_r: unknown, base: string, head: string) =>
-          head === "kabiro/agent-support"
+        getPullRequest: async (_r: unknown, base: string, head: string) => {
+          if (head === "kabiro/agent-support") {
+            return {
+              number: 1,
+              url: "https://forge.example/pulls/1",
+              state: "closed",
+              merged: true,
+              baseBranch: base,
+              baseSha: "a".repeat(40),
+              headBranch: head,
+              headSha: "b".repeat(40),
+            };
+          }
+          const open = openPrs.get(head);
+          return open
             ? {
-                number: 1,
-                url: "https://forge.example/pulls/1",
-                state: "closed",
-                merged: true,
+                number: open.number,
+                url: open.url,
+                state: "open",
+                merged: false,
                 baseBranch: base,
                 baseSha: "a".repeat(40),
                 headBranch: head,
-                headSha: "b".repeat(40),
+                headSha: open.headSha,
               }
-            : head === "kabiro/agent-support-2"
-              ? {
-                  number: 2,
-                  url: "https://forge.example/pulls/2",
-                  state: "open",
-                  merged: false,
-                  baseBranch: base,
-                  baseSha: "a".repeat(40),
-                  headBranch: head,
-                  headSha: branches.get(head) ?? "c".repeat(40),
-                }
-              : null,
-        getOptionalFile: async (_r: unknown, path: string, ref: string) =>
-          ref === "c".repeat(40) && path === "evals.json" ? '[{"id":"from-pr-2"}]' : null,
-        upsertFiles: async (input: { branch: string }) => {
-          upsertBranches.push(input.branch);
-          branches.set(input.branch, "d".repeat(40));
-          return { commitSha: "d".repeat(40) };
+            : null;
         },
-        ensurePullRequest: async (input: { headBranch: string }) => {
+        getOptionalFile: async (_r: unknown, path: string, ref: string) =>
+          branchFiles.get(`${ref}:${path}`) ?? null,
+        upsertFiles: async (input: {
+          branch: string;
+          files: readonly ({ path: string; content: string } | { path: string; delete: true })[];
+        }) => {
+          upsertBranches.push(input.branch);
+          const nextSha = String(upsertBranches.length).padStart(40, "d");
+          branches.set(input.branch, nextSha);
+          for (const f of input.files) {
+            if ("content" in f) branchFiles.set(`${nextSha}:${f.path}`, f.content);
+          }
+          const existing = openPrs.get(input.branch);
+          if (existing) existing.headSha = nextSha;
+          return { commitSha: nextSha };
+        },
+        ensurePullRequest: async (input: { headBranch: string; expectedHeadSha: string }) => {
           createdPrBranches.push(input.headBranch);
-          return { url: "https://forge.example/pulls/2", number: 2 };
+          const existing = openPrs.get(input.headBranch);
+          if (existing) return { url: existing.url, number: existing.number };
+          const next = {
+            number: 2,
+            url: "https://forge.example/pulls/2",
+            headSha: input.expectedHeadSha,
+          };
+          openPrs.set(input.headBranch, next);
+          return { url: next.url, number: next.number };
         },
       } as never,
     });
+    const first = await repoSync.writeAgentContentFiles({
+      userID: "u1",
+      projectID: "p1",
+      agentSlug: "support",
+      canDevelop: false,
+      files: [{ path: "evals.json", content: '[{"id":"from-pr-2"}]' }],
+      commitMessage: "Add eval",
+      prTitle: "Agent evals: Support",
+    });
+    expect(first.mode).toBe("pull-request");
+    expect(first.branch).toMatch(/^kabiro\/agent-support-[0-9a-f]{6}$/);
+    expect(probedBranches).toEqual(["kabiro/agent-support"]);
     expect(await repoSync.readSuggestionFile("p1", "support", "evals.json")).toBe(
       '[{"id":"from-pr-2"}]',
     );
-    const outcome = await repoSync.writeAgentContentFiles({
+    const second = await repoSync.writeAgentContentFiles({
       userID: "u1",
       projectID: "p1",
       agentSlug: "support",
@@ -537,10 +616,11 @@ describe("Workspace execution parser, eval commands, and repoSync safety", () =>
       commitMessage: "Update instructions",
       prTitle: "Agent instructions: Support",
     });
-    expect(outcome).toMatchObject({ mode: "pull-request", branch: "kabiro/agent-support-2" });
+    const assignedBranch = first.branch ?? "";
+    expect(second).toMatchObject({ mode: "pull-request", branch: assignedBranch });
     expect({ upsertBranches, createdPrBranches }).toEqual({
-      upsertBranches: ["kabiro/agent-support-2"],
-      createdPrBranches: ["kabiro/agent-support-2"],
+      upsertBranches: [assignedBranch, assignedBranch],
+      createdPrBranches: [assignedBranch, assignedBranch],
     });
   });
 });

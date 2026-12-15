@@ -4,7 +4,7 @@ import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/b
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import type { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   candidateReviewFixture,

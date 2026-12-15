@@ -37,20 +37,12 @@ export type EvalResultRow = typeof projectAgentEvalResult.$inferSelect;
 export type RunRow = typeof projectAgentRun.$inferSelect;
 type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
 
-async function storeJsonColumn<T>(namespace: string, value: T): Promise<T> {
-  const stored: BlobRef | T = await storeJsonBlob(namespace, value);
-  return stored as unknown as T;
-}
-
-async function readJsonColumn<T>(stored: T | null | undefined, fallback: T): Promise<T> {
-  if (stored === null || stored === undefined) return fallback;
-  return readJsonBlob<T>(stored as BlobRef | T);
-}
-
 export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
   const [outputText, steps] = await Promise.all([
     readTextBlob(row.outputText),
-    readJsonColumn(row.steps, []),
+    row.steps
+      ? readJsonBlob<ProjectAgentRunStep[]>(row.steps as BlobRef | ProjectAgentRunStep[])
+      : [],
   ]);
   return { ...row, outputText, steps };
 }
@@ -75,7 +67,7 @@ export type ProjectAgentsControllerDependencies = {
     | undefined;
   workspaceCommands?: ReturnType<typeof createWorkspaceCommands> | undefined;
   runtimeHub?:
-    | Pick<
+    | (Pick<
         RuntimeHub,
         | "connected"
         | "parentOperation"
@@ -83,7 +75,8 @@ export type ProjectAgentsControllerDependencies = {
         | "requestBrowserApp"
         | "hasAppChannel"
         | "appChannels"
-      >
+      > &
+        Partial<Pick<RuntimeHub, "onCommandState">>)
     | undefined;
   environmentSecrets?: DevelopmentRuntimeSecrets | undefined;
 };
@@ -332,7 +325,7 @@ export async function recordAgentRun(
 ): Promise<RunRow | undefined> {
   const [storedOutputText, storedSteps] = await Promise.all([
     storeTextBlob("agent-run-output", values.outputText),
-    storeJsonColumn("agent-run-steps", values.steps),
+    storeJsonBlob("agent-run-steps", values.steps) as Promise<ProjectAgentRunStep[]>,
   ]);
   const [saved] = await db
     .insert(projectAgentRun)

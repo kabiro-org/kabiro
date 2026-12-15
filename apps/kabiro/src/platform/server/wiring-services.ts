@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { modelSettings, project as projectTable } from "#db/schema";
+import { project as projectTable } from "#db/schema";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { createAgentController } from "../../agents/agent/controller";
 import { createAgentService } from "../../agents/agent/service";
@@ -10,12 +10,16 @@ import {
   createOrchestratorTriggerRouter,
   ORCHESTRATOR_FORGE_EVENTS,
 } from "../../agents/agent/triggers";
-import { configureDefaultTurnMcpBinding, type TurnMcpBinding } from "../../agents/agent/turn-store";
+import { readRoleConnectionReference } from "../../agents/models/api";
 import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createConversationService } from "../../agents/orchestrator/service";
 import { createProjectAgentsController } from "../../agents/studio/controller";
 import { createProjectAgentRoutes } from "../../agents/studio/routes";
+import {
+  configureDefaultTurnMcpBinding,
+  type TurnMcpBinding,
+} from "../../agents/turn-authority/api";
 import { createBootstrapService, createInitialPlanningReader } from "../../app/bootstrap/service";
 import { createChangeController } from "../../coding/change/controller";
 import { createTicketDocumentController } from "../../coding/change/document";
@@ -158,6 +162,7 @@ export async function wireProductAndServices({
   const knowledgeController = createKnowledgeController(database, forgeClient, undefined, {
     access: accessController,
     forgeOrigin: { apiURL, publicURL: publicOrigin, owner },
+    modelConnections: platform.modelConnections,
   });
   await Promise.all([ticketTrash.recover(), knowledgeController.recover()]);
 
@@ -437,20 +442,9 @@ export async function wireProductAndServices({
   const bootstrapService = createBootstrapService({
     policy: () => platform.kabiroAuth.policy,
     forgeOrigins: { browser: publicOrigin, transport: transportOrigin },
-    modelAvailability: async () => {
-      if (config.fallbackModelConfigured) return true;
-      const [row] = await database.db
-        .select({
-          connectionID: modelSettings.connectionId,
-          version: modelSettings.connectionVersion,
-        })
-        .from(modelSettings)
-        .where(
-          and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, "build")),
-        )
-        .limit(1);
-      return Boolean(row?.connectionID && row.version !== null);
-    },
+    modelAvailability: async () =>
+      config.fallbackModelConfigured ||
+      Boolean(await readRoleConnectionReference(database.db, "build")),
     readInitialPlanning: createInitialPlanningReader(planningService),
   });
   const serverFunctions: typeof import("../../start-server") = await import(

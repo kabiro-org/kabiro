@@ -21,8 +21,8 @@ import {
   createPersistedQueueStorage,
   dictateIntoTextarea,
   QueuedMessagesStrip,
-  resizeComposer,
   type StoredQueuedItem,
+  setTextareaValue,
   UnifiedChatComposer,
 } from "./chat-primitives";
 import {
@@ -268,10 +268,8 @@ function dispatchBuildForm(input: {
   const text = textarea ? readAttachmentContent(textarea).trim() : "";
   if (!textarea || !text) return;
   enqueue({ id: crypto.randomUUID(), text });
-  textarea.value = "";
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  setTextareaValue(textarea, "", { dispatchInput: true });
   form.reset();
-  resizeComposer(textarea);
 }
 
 async function dispatchConversationForm(input: {
@@ -305,10 +303,7 @@ async function dispatchConversationForm(input: {
     const focus = studio.activeStudioFocus();
     enqueue({ id: crypto.randomUUID(), text, ...(focus ? { studioFocus: focus } : {}) });
     form.reset();
-    if (field) {
-      field.value = "";
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    setTextareaValue(field ?? undefined, "", { dispatchInput: true, resize: false });
     return;
   }
   await conversationCommands.sendConversationMessage(event);

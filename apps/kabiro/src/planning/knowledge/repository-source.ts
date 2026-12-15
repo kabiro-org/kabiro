@@ -147,26 +147,24 @@ export type ProjectKnowledgeState = {
 export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
   const value =
     raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  // Read single-object format; fall back seamlessly to legacy arrays if seeded by older fixtures.
-  const legacyGens = Array.isArray(value["generations"])
-    ? (value["generations"] as KnowledgeGenerationRecord[])
-    : [];
   const generation =
-    value["generation"] && typeof value["generation"] === "object"
+    value["generation"] &&
+    typeof value["generation"] === "object" &&
+    !Array.isArray(value["generation"])
       ? (value["generation"] as KnowledgeGenerationRecord)
-      : (legacyGens.at(-1) ?? null);
+      : null;
   const lastSucceededCommitSha =
     typeof value["lastSucceededCommitSha"] === "string"
       ? value["lastSucceededCommitSha"]
-      : (legacyGens.findLast((g) => g.state === "succeeded")?.sourceCommitSha ??
-        (generation?.state === "succeeded" ? generation.sourceCommitSha : null));
-  const legacyUpdates = Array.isArray(value["sourceUpdates"])
-    ? (value["sourceUpdates"] as KnowledgeSourceUpdateRecord[])
-    : [];
+      : generation?.state === "succeeded"
+        ? generation.sourceCommitSha
+        : null;
   const sourceUpdate =
-    value["sourceUpdate"] && typeof value["sourceUpdate"] === "object"
+    value["sourceUpdate"] &&
+    typeof value["sourceUpdate"] === "object" &&
+    !Array.isArray(value["sourceUpdate"])
       ? (value["sourceUpdate"] as KnowledgeSourceUpdateRecord)
-      : (legacyUpdates.at(-1) ?? null);
+      : null;
   return { generation, lastSucceededCommitSha, sourceUpdate };
 }
 
@@ -185,7 +183,7 @@ export async function readProjectKnowledgeState(
 
 export function settleWikiSetupReadiness(
   setupReadiness: Record<string, ProjectSetupReadinessEntry> | null | undefined,
-  generation: KnowledgeGenerationRecord | null | readonly KnowledgeGenerationRecord[],
+  generation: KnowledgeGenerationRecord | null,
   now: string,
 ): Record<string, ProjectSetupReadinessEntry> | null {
   const wiki = setupReadiness?.["wiki"];
@@ -193,13 +191,7 @@ export function settleWikiSetupReadiness(
     wiki?.state === "running" && typeof wiki.result?.["operationId"] === "string"
       ? wiki.result["operationId"]
       : null;
-  const gen = !opID
-    ? undefined
-    : Array.isArray(generation)
-      ? generation.find((e) => e.id === opID)
-      : generation && (generation as KnowledgeGenerationRecord).id === opID
-        ? (generation as KnowledgeGenerationRecord)
-        : undefined;
+  const gen = opID && generation?.id === opID ? generation : undefined;
   if (!wiki || !gen || (gen.state !== "succeeded" && gen.state !== "failed")) return null;
   return {
     ...setupReadiness,

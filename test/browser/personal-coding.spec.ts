@@ -4,9 +4,9 @@ import type {
   PersonalCodingMessage,
   PersonalCodingView,
 } from "../../apps/kabiro/src/coding/workspace/contracts";
-import { developerIDEOrigin } from "../../apps/kabiro/src/coding/workspace/developer-ide-origin";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
+import { developerIDEOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
 import { createBrowserSession, unavailableWorkspaceMocks } from "./support/browser-seed";

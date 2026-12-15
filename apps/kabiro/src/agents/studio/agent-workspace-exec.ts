@@ -12,8 +12,8 @@ import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
 import { workspaceAuthorityIn } from "../../platform/access/api";
 import {
-  WORKSPACE_MASTRA_HARNESS,
   WORKSPACE_RESULT_MARKER as RESULT_MARKER,
+  WORKSPACE_MASTRA_HARNESS,
 } from "./agent-workspace-harness";
 
 export type WorkspaceAgentExecutionResult =
@@ -111,7 +111,6 @@ export async function readDevelopmentRuntimeEnvValue(
   return trimmed || undefined;
 }
 
-/** Builds optional HTTP/WebSocket auth header from a `development` runtime-enabled secret. */
 export async function buildDevelopmentRuntimeAuthHeaders(
   database: ReturnType<typeof createDatabase>,
   environmentSecrets: DevelopmentRuntimeSecrets | undefined,
@@ -134,9 +133,7 @@ export async function buildDevelopmentRuntimeAuthHeaders(
 }
 
 function extractMarkedJson<T>(stdout: string, marker: string): T | null {
-  const lines = stdout.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i] ?? "";
+  for (const line of stdout.split(/\r?\n/).reverse()) {
     const idx = line.indexOf(marker);
     if (idx < 0) continue;
     try {
@@ -153,14 +150,13 @@ function parseBoundedStructuredContent(
 ): ProjectAgentRunStep["structuredContent"] | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   try {
-    const serialized = JSON.stringify(raw);
-    if (serialized && serialized.length <= 32_768) {
-      return JSON.parse(serialized) as ProjectAgentRunStep["structuredContent"];
-    }
+    const s = JSON.stringify(raw);
+    return s && s.length <= 32_768
+      ? (JSON.parse(s) as ProjectAgentRunStep["structuredContent"])
+      : undefined;
   } catch {
-    /* ignore */
+    return undefined;
   }
-  return undefined;
 }
 
 function sanitizeOneStep(item: unknown): ProjectAgentRunStep | null {
@@ -337,88 +333,158 @@ function appendBoundedTail(current: string, chunk: string, maxChars: number): st
   return combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined;
 }
 
-async function readCommandOutputPage(
-  workspaceCommands: ReturnType<typeof createWorkspaceCommands>,
-  userID: string,
-  commandID: string,
-  stdoutOffset: number,
-  stderrOffset: number,
-) {
-  try {
-    const page = await workspaceCommands.read(userID, {
-      commandID,
-      stdout: stdoutOffset,
-      stderr: stderrOffset,
-    });
-    return { page, error: null as string | null };
-  } catch (cause) {
-    return {
-      page: null,
-      error: cause instanceof Error ? cause.message : String(cause),
-    };
-  }
-}
-
-async function pollRawWorkspaceCommand(
-  workspaceCommands: ReturnType<typeof createWorkspaceCommands>,
-  userID: string,
-  commandID: string,
-  timeoutMs: number,
-  onStdoutLine?: ((line: string) => void) | undefined,
-  signal?: AbortSignal | undefined,
-): Promise<{
+type WorkspaceCommandOutcome = {
   stdout: string;
   stderr: string;
   exitCode: number | null;
   failureReason?: "aborted" | "read-error" | "timeout" | undefined;
-}> {
-  const deadline = Date.now() + timeoutMs;
-  let stdout = "";
-  let stderr = "";
-  let lineBuf = "";
-  let stdoutOffset = 0;
-  let stderrOffset = 0;
-  const fail = async (failureReason: "aborted" | "read-error" | "timeout", suffix: string) => {
+};
+
+const NON_STREAM_EVENT_FALLBACK_MS = 3_000;
+const STREAM_BACKOFF_MS = [150, 300, 500] as const;
+
+function createCommandWaiter(
+  onCommandState: RuntimeHub["onCommandState"] | undefined,
+  attemptID: string,
+  commandID: string,
+  signal: AbortSignal | undefined,
+) {
+  let signaledTerminal = false;
+  let wakeWaiter: (() => void) | undefined;
+  const wake = () => {
+    const fn = wakeWaiter;
+    wakeWaiter = undefined;
+    fn?.();
+  };
+  const unsubscribe = onCommandState?.((evAttemptID, raw) => {
+    if (evAttemptID !== attemptID || !raw.includes(commandID)) return;
+    try {
+      const ev = JSON.parse(raw) as { id?: unknown; state?: unknown };
+      if (ev.id === commandID && typeof ev.state === "string" && TERMINAL_STATES.has(ev.state)) {
+        signaledTerminal = true;
+        wake();
+      }
+    } catch {
+      /* ignore malformed event */
+    }
+  });
+  signal?.addEventListener("abort", wake, { once: true });
+  return {
+    isTerminal: () => signaledTerminal,
+    wait: (ms: number) =>
+      ms <= 0 || signaledTerminal || signal?.aborted
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              if (wakeWaiter === done) wakeWaiter = undefined;
+              resolve();
+            };
+            wakeWaiter = done;
+            const timer = setTimeout(done, ms);
+          }),
+    dispose: () => {
+      unsubscribe?.();
+      signal?.removeEventListener("abort", wake);
+    },
+  };
+}
+
+type CommandOutputState = {
+  stdout: string;
+  stderr: string;
+  lineBuf: string;
+  stdoutOffset: number;
+  stderrOffset: number;
+};
+
+function applyCommandOutputPage(
+  state: CommandOutputState,
+  page: Awaited<ReturnType<ReturnType<typeof createWorkspaceCommands>["read"]>>,
+  onStdoutLine: ((line: string) => void) | undefined,
+): boolean {
+  const gotStdout = Boolean(page.stdout);
+  if (page.stdout) {
+    state.stdout = appendBoundedTail(state.stdout, page.stdout, MAX_CAPTURED_STDOUT_BYTES);
+    state.lineBuf = flushLines(state.lineBuf + page.stdout, onStdoutLine).slice(-64_000);
+  }
+  if (page.stderr)
+    state.stderr = appendBoundedTail(state.stderr, page.stderr, MAX_CAPTURED_STDERR_BYTES);
+  if ("stdoutNext" in page && typeof page.stdoutNext === "number")
+    state.stdoutOffset = page.stdoutNext;
+  if ("stderrNext" in page && typeof page.stderrNext === "number")
+    state.stderrOffset = page.stderrNext;
+  return gotStdout;
+}
+
+async function waitForWorkspaceCommand(input: {
+  workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
+  onCommandState?: RuntimeHub["onCommandState"] | undefined;
+  attemptID: string;
+  userID: string;
+  commandID: string;
+  timeoutMs: number;
+  start: () => Promise<void>;
+  onStdoutLine?: ((line: string) => void) | undefined;
+  signal?: AbortSignal | undefined;
+}): Promise<WorkspaceCommandOutcome> {
+  const { workspaceCommands, attemptID, userID, commandID, timeoutMs, onStdoutLine, signal } =
+    input;
+  const waiter = createCommandWaiter(input.onCommandState, attemptID, commandID, signal);
+  const state: CommandOutputState = {
+    stdout: "",
+    stderr: "",
+    lineBuf: "",
+    stdoutOffset: 0,
+    stderrOffset: 0,
+  };
+  const fail = async (
+    failureReason: "aborted" | "read-error" | "timeout",
+    suffix: string,
+  ): Promise<WorkspaceCommandOutcome> => {
     await workspaceCommands.cancel(userID, commandID, "shell").catch(() => undefined);
     return {
-      stdout,
-      stderr: appendBoundedTail(stderr, suffix, MAX_CAPTURED_STDERR_BYTES),
+      stdout: state.stdout,
+      stderr: appendBoundedTail(state.stderr, suffix, MAX_CAPTURED_STDERR_BYTES),
       exitCode: null,
       failureReason,
     };
   };
 
-  while (Date.now() < deadline) {
-    if (signal?.aborted) return fail("aborted", "\nCommand aborted.");
-    const { page, error } = await readCommandOutputPage(
-      workspaceCommands,
-      userID,
-      commandID,
-      stdoutOffset,
-      stderrOffset,
-    );
-    if (!page) {
-      return fail(
-        "read-error",
-        error
-          ? `\nFailed to read workspace command output: ${error}`
-          : "\nFailed to read workspace command output.",
-      );
+  try {
+    await input.start();
+    const deadline = Date.now() + timeoutMs;
+    const eventDriven = Boolean(input.onCommandState) && !onStdoutLine;
+    let idlePolls = 0;
+
+    while (Date.now() < deadline) {
+      if (eventDriven && !waiter.isTerminal()) {
+        await waiter.wait(Math.min(NON_STREAM_EVENT_FALLBACK_MS, deadline - Date.now()));
+      }
+      if (signal?.aborted) return fail("aborted", "\nCommand aborted.");
+      const page = await workspaceCommands
+        .read(userID, { commandID, stdout: state.stdoutOffset, stderr: state.stderrOffset })
+        .catch((cause) => ({ error: cause instanceof Error ? cause.message : String(cause) }));
+      if ("error" in page) {
+        return fail(
+          "read-error",
+          `\nFailed to read workspace command output${page.error ? `: ${page.error}` : "."}`,
+        );
+      }
+      idlePolls = applyCommandOutputPage(state, page, onStdoutLine) ? 0 : idlePolls + 1;
+      if (TERMINAL_STATES.has(page.state)) {
+        if (onStdoutLine && state.lineBuf.trim()) onStdoutLine(state.lineBuf.trim());
+        return { stdout: state.stdout, stderr: state.stderr, exitCode: page.exitCode ?? null };
+      }
+      if (!eventDriven) {
+        const delayMs = STREAM_BACKOFF_MS[Math.min(idlePolls, STREAM_BACKOFF_MS.length - 1)] ?? 500;
+        await waiter.wait(Math.min(delayMs, deadline - Date.now()));
+      }
     }
-    if (page.stdout) {
-      stdout = appendBoundedTail(stdout, page.stdout, MAX_CAPTURED_STDOUT_BYTES);
-      lineBuf = flushLines(lineBuf + page.stdout, onStdoutLine).slice(-64_000);
-    }
-    if (page.stderr) stderr = appendBoundedTail(stderr, page.stderr, MAX_CAPTURED_STDERR_BYTES);
-    if ("stdoutNext" in page && typeof page.stdoutNext === "number") stdoutOffset = page.stdoutNext;
-    if ("stderrNext" in page && typeof page.stderrNext === "number") stderrOffset = page.stderrNext;
-    if (TERMINAL_STATES.has(page.state)) {
-      if (onStdoutLine && lineBuf.trim()) onStdoutLine(lineBuf.trim());
-      return { stdout, stderr, exitCode: page.exitCode ?? null };
-    }
-    await new Promise((r) => setTimeout(r, 150));
+    return fail("timeout", "\nCommand timed out.");
+  } finally {
+    waiter.dispose();
   }
-  return fail("timeout", "\nCommand timed out.");
 }
 
 function findJsonPayload(stdout: string): unknown {
@@ -504,6 +570,19 @@ type AdapterAccumulator = {
   error?: string | undefined;
 };
 
+type StreamCallbacks = {
+  onDelta?: ((text: string) => void) | undefined;
+  onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
+};
+
+const createAccumulator = (modelId: string): AdapterAccumulator => ({
+  steps: [],
+  outputText: "",
+  modelId,
+  inputTokens: null,
+  outputTokens: null,
+});
+
 function applyAdapterUsageAndMeta(acc: AdapterAccumulator, ev: Record<string, unknown>) {
   if (typeof ev["text"] === "string" && ev["text"].trim()) acc.outputText = ev["text"].trim();
   if (typeof ev["modelId"] === "string") acc.modelId = ev["modelId"];
@@ -514,13 +593,23 @@ function applyAdapterUsageAndMeta(acc: AdapterAccumulator, ev: Record<string, un
   if (typeof ev["blocked"] === "boolean") acc.blocked = ev["blocked"];
 }
 
+function applySingleJsonPayload(
+  acc: AdapterAccumulator,
+  payload: Record<string, unknown>,
+  callbacks: StreamCallbacks,
+) {
+  applyAdapterUsageAndMeta(acc, payload);
+  if (acc.outputText) callbacks.onDelta?.(acc.outputText);
+  for (const s of sanitizeWorkspaceSteps(payload["steps"])) {
+    acc.steps.push(s);
+    callbacks.onStep?.(s);
+  }
+}
+
 function applyStreamEvent(
   acc: AdapterAccumulator,
   ev: Record<string, unknown>,
-  callbacks: {
-    onDelta?: ((text: string) => void) | undefined;
-    onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
-  },
+  callbacks: StreamCallbacks,
 ) {
   if (ev["type"] === "delta" && typeof ev["text"] === "string") {
     acc.outputText += ev["text"];
@@ -540,51 +629,40 @@ function applyStreamEvent(
 
 const VALID_ADAPTER_EVENT_TYPES = new Set(["delta", "step", "done", "error"]);
 
-function processSseFrame(
-  frame: string,
-  acc: AdapterAccumulator,
-  callbacks: {
-    onDelta?: ((text: string) => void) | undefined;
-    onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
-  },
-) {
-  const rawData = frame
-    .split("\n")
-    .filter((l) => l.startsWith("data:"))
-    .map((l) => l.slice(5).trim())
-    .join("\n");
-  if (!rawData) return;
-  try {
-    applyStreamEvent(acc, JSON.parse(rawData) as Record<string, unknown>, callbacks);
-  } catch {
-    /* ignore malformed SSE frame */
-  }
-}
-
 async function consumeAdapterSse(
   body: ReadableStream<Uint8Array>,
   acc: AdapterAccumulator,
-  callbacks: {
-    onDelta?: ((text: string) => void) | undefined;
-    onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
-  },
+  callbacks: StreamCallbacks,
 ) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  const emitFrame = (frame: string) => {
+    const data = frame
+      .split("\n")
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim())
+      .join("\n");
+    if (!data) return;
+    try {
+      applyStreamEvent(acc, JSON.parse(data) as Record<string, unknown>, callbacks);
+    } catch {
+      /* ignore malformed SSE frame */
+    }
+  };
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
       for (let idx = buf.indexOf("\n\n"); idx !== -1; idx = buf.indexOf("\n\n")) {
-        processSseFrame(buf.slice(0, idx), acc, callbacks);
+        emitFrame(buf.slice(0, idx));
         buf = buf.slice(idx + 2);
         if (acc.error) return;
       }
     }
     buf += decoder.decode().replace(/\r\n/g, "\n");
-    if (buf.trim() && !acc.error) processSseFrame(buf, acc, callbacks);
+    if (buf.trim() && !acc.error) emitFrame(buf);
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -614,37 +692,50 @@ function toAdapterExecutionResult(
 export function createWorkspaceAgentExecutor(dependencies: {
   database: ReturnType<typeof createDatabase>;
   workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
-  runtimeHub: Pick<RuntimeHub, "connected" | "requestBrowserApp" | "hasAppChannel">;
+  runtimeHub: Pick<RuntimeHub, "connected" | "requestBrowserApp" | "hasAppChannel"> &
+    Partial<Pick<RuntimeHub, "onCommandState">>;
   environmentSecrets?: DevelopmentRuntimeSecrets | undefined;
 }): WorkspaceAgentExecutor {
   const { database, workspaceCommands, runtimeHub, environmentSecrets } = dependencies;
+  const onCommandState = runtimeHub.onCommandState
+    ? runtimeHub.onCommandState.bind(runtimeHub)
+    : undefined;
 
-  async function buildHttpHeaders(
-    projectID: string,
-    runtime: Extract<AgentRuntimeAdapter, { kind: "http" }>,
-  ): Promise<Record<string, string>> {
-    const authHeaders = await buildDevelopmentRuntimeAuthHeaders(
-      database,
-      environmentSecrets,
-      projectID,
-      runtime.authHeaderEnv,
-      runtime.authHeaderName,
-    );
-    return {
-      "content-type": "application/json",
-      accept: "text/event-stream, application/json",
-      ...authHeaders,
-    };
+  async function runShellInWorkspace(input: {
+    ws: { workspaceID: string; attemptID: string };
+    userID: string;
+    command: string;
+    env: Record<string, string>;
+    timeoutMs: number;
+    onStdoutLine?: ((line: string) => void) | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<WorkspaceCommandOutcome> {
+    const commandID = crypto.randomUUID();
+    return waitForWorkspaceCommand({
+      workspaceCommands,
+      onCommandState,
+      attemptID: input.ws.attemptID,
+      userID: input.userID,
+      commandID,
+      timeoutMs: input.timeoutMs,
+      onStdoutLine: input.onStdoutLine,
+      signal: input.signal,
+      start: async () => {
+        await workspaceCommands.start(input.userID, {
+          requestID: commandID,
+          workspaceID: input.ws.workspaceID,
+          command: input.command,
+          env: input.env,
+        });
+      },
+    });
   }
 
   async function parseHttpAdapterResponse(
     response: Response,
     app: string,
     startedAt: number,
-    callbacks: {
-      onDelta?: ((text: string) => void) | undefined;
-      onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
-    },
+    callbacks: StreamCallbacks,
   ): Promise<WorkspaceAgentExecutionResult> {
     if (!response.ok) {
       const errBody = await response.text().catch(() => "");
@@ -654,13 +745,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
         error: `HTTP agent adapter returned ${response.status}: ${errBody.slice(0, 400)}`,
       };
     }
-    const acc: AdapterAccumulator = {
-      steps: [],
-      outputText: "",
-      modelId: `http:${app}`,
-      inputTokens: null,
-      outputTokens: null,
-    };
+    const acc = createAccumulator(`http:${app}`);
     const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
     if (contentType.includes("text/event-stream") && response.body) {
       await consumeAdapterSse(response.body, acc, callbacks);
@@ -674,12 +759,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
         error: "HTTP agent adapter returned invalid JSON (expected { text }).",
       };
     }
-    applyAdapterUsageAndMeta(acc, payload);
-    if (acc.outputText) callbacks.onDelta?.(acc.outputText);
-    for (const s of sanitizeWorkspaceSteps(payload["steps"])) {
-      acc.steps.push(s);
-      callbacks.onStep?.(s);
-    }
+    applySingleJsonPayload(acc, payload, callbacks);
     return toAdapterExecutionResult(acc, "http", startedAt);
   }
 
@@ -700,14 +780,24 @@ export function createWorkspaceAgentExecutor(dependencies: {
   ): Promise<WorkspaceAgentExecutionResult> {
     const channel = resolveSystemAppChannel(runtime.app, input.systemContract);
     if (!runtimeHub.hasAppChannel(attemptID, channel)) return { executed: false };
-    const headers = await buildHttpHeaders(projectID, runtime);
+    const authHeaders = await buildDevelopmentRuntimeAuthHeaders(
+      database,
+      environmentSecrets,
+      projectID,
+      runtime.authHeaderEnv,
+      runtime.authHeaderName,
+    );
     const startedAt = Date.now();
     const signal = input.signal
       ? AbortSignal.any([input.signal, AbortSignal.timeout(RUN_TIMEOUT_MS)])
       : AbortSignal.timeout(RUN_TIMEOUT_MS);
     const req = new Request(`http://kabiro.internal${runtime.chatPath}`, {
       method: "POST",
-      headers,
+      headers: {
+        "content-type": "application/json",
+        accept: "text/event-stream, application/json",
+        ...authHeaders,
+      },
       body: JSON.stringify({
         agentId: input.agentSlug,
         sessionId: input.sessionId ?? crypto.randomUUID(),
@@ -734,7 +824,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
   }
 
   async function runCommandAdapter(
-    workspaceID: string,
+    ws: { workspaceID: string; attemptID: string },
     userID: string,
     command: readonly string[],
     input: {
@@ -754,65 +844,47 @@ export function createWorkspaceAgentExecutor(dependencies: {
       message: input.message.slice(0, 16_000),
       history: compactEnvHistory(input.history, 12),
     });
-    const commandID = crypto.randomUUID();
-    const cmdLine = `printf '%s' "$KABIRO_AGENT_REQUEST" | ${command.map(shellQuote).join(" ")}`;
+    const acc = createAccumulator("workspace-command");
+    let sawEvent = false;
+    let outcome: WorkspaceCommandOutcome;
     try {
-      await workspaceCommands.start(userID, {
-        requestID: commandID,
-        workspaceID,
-        command: cmdLine,
+      outcome = await runShellInWorkspace({
+        ws,
+        userID,
+        command: `printf '%s' "$KABIRO_AGENT_REQUEST" | ${command.map(shellQuote).join(" ")}`,
         env: { KABIRO_AGENT_REQUEST: requestPayload },
+        timeoutMs: RUN_TIMEOUT_MS,
+        signal: input.signal,
+        onStdoutLine: (line) => {
+          if (!line.startsWith("{")) return;
+          try {
+            const ev = JSON.parse(line) as Record<string, unknown>;
+            if (typeof ev["type"] === "string" && VALID_ADAPTER_EVENT_TYPES.has(ev["type"])) {
+              sawEvent = true;
+              applyStreamEvent(acc, ev, input);
+            }
+          } catch {
+            /* non-JSON log line */
+          }
+        },
       });
     } catch {
       return { executed: false };
     }
-
-    const acc: AdapterAccumulator = {
-      steps: [],
-      outputText: "",
-      modelId: "workspace-command",
-      inputTokens: null,
-      outputTokens: null,
-    };
-    let sawEvent = false;
-    const { stdout, stderr } = await pollRawWorkspaceCommand(
-      workspaceCommands,
-      userID,
-      commandID,
-      RUN_TIMEOUT_MS,
-      (line) => {
-        if (!line.startsWith("{")) return;
-        try {
-          const ev = JSON.parse(line) as Record<string, unknown>;
-          if (typeof ev["type"] === "string" && VALID_ADAPTER_EVENT_TYPES.has(ev["type"])) {
-            sawEvent = true;
-            applyStreamEvent(acc, ev, input);
-          }
-        } catch {
-          /* non-JSON log line */
-        }
-      },
-      input.signal,
-    );
     if (sawEvent) return toAdapterExecutionResult(acc, "command", startedAt);
-    const trimmedOut = stdout.trim();
+    const trimmedOut = outcome.stdout.trim();
     if (trimmedOut.startsWith("{")) {
       try {
         const single = JSON.parse(trimmedOut) as Record<string, unknown>;
         if (typeof single["text"] === "string") {
-          applyAdapterUsageAndMeta(acc, single);
-          if (acc.outputText) input.onDelta?.(acc.outputText);
-          for (const st of sanitizeWorkspaceSteps(single["steps"])) {
-            acc.steps.push(st);
-            input.onStep?.(st);
-          }
+          applySingleJsonPayload(acc, single, input);
           return toAdapterExecutionResult(acc, "command", startedAt);
         }
       } catch {
         /* fall through to marker parser */
       }
     }
-    return parseWorkspaceAgentStdout(stdout, stderr, "command");
+    return parseWorkspaceAgentStdout(outcome.stdout, outcome.stderr, "command");
   }
 
   return {
@@ -825,15 +897,15 @@ export function createWorkspaceAgentExecutor(dependencies: {
       }
 
       if (input.runtime?.kind === "command") {
-        return runCommandAdapter(ws.workspaceID, input.userID, input.runtime.command, input);
+        return runCommandAdapter(ws, input.userID, input.runtime.command, input);
       }
 
       if (!input.mastraRoot) return { executed: false };
-      const commandID = crypto.randomUUID();
+      let outcome: WorkspaceCommandOutcome;
       try {
-        await workspaceCommands.start(input.userID, {
-          requestID: commandID,
-          workspaceID: ws.workspaceID,
+        outcome = await runShellInWorkspace({
+          ws,
+          userID: input.userID,
           command: 'bun -e "$KABIRO_AGENT_HARNESS"',
           env: {
             KABIRO_AGENT_HARNESS: WORKSPACE_MASTRA_HARNESS,
@@ -843,19 +915,13 @@ export function createWorkspaceAgentExecutor(dependencies: {
             KABIRO_AGENT_HISTORY: JSON.stringify(compactEnvHistory(input.history, 12)),
             KABIRO_AGENT_SCORERS: JSON.stringify(input.scorerIds ?? []),
           },
+          timeoutMs: RUN_TIMEOUT_MS,
+          signal: input.signal,
         });
       } catch {
         return { executed: false };
       }
-      const { stdout, stderr } = await pollRawWorkspaceCommand(
-        workspaceCommands,
-        input.userID,
-        commandID,
-        RUN_TIMEOUT_MS,
-        undefined,
-        input.signal,
-      );
-      const res = parseWorkspaceAgentStdout(stdout, stderr, "mastra");
+      const res = parseWorkspaceAgentStdout(outcome.stdout, outcome.stderr, "mastra");
       if (res.executed) {
         for (const step of res.steps) input.onStep?.(step);
         if (res.outputText) input.onDelta?.(res.outputText);
@@ -866,35 +932,27 @@ export function createWorkspaceAgentExecutor(dependencies: {
     async runEvalCommand(input) {
       const ws = await findAwakeWorkspace(database, runtimeHub, input.projectID, input.userID);
       if (!ws) throw new Error("Start your Workspace first to run repository eval suites.");
-      const commandID = crypto.randomUUID();
-      await workspaceCommands.start(input.userID, {
-        requestID: commandID,
-        workspaceID: ws.workspaceID,
+      const { stdout, stderr, exitCode, failureReason } = await runShellInWorkspace({
+        ws,
+        userID: input.userID,
         command: input.command.map(shellQuote).join(" "),
         env: {},
+        timeoutMs: EVAL_CMD_TIMEOUT_MS,
       });
-      const { stdout, stderr, exitCode, failureReason } = await pollRawWorkspaceCommand(
-        workspaceCommands,
-        input.userID,
-        commandID,
-        EVAL_CMD_TIMEOUT_MS,
-      );
-      if (failureReason) {
+      const failDetail = stderr.trim().slice(0, 400);
+      if (failureReason)
         throw new Error(
-          `Repository eval command did not complete (${failureReason}). ${stderr.trim().slice(0, 400)}`.trim(),
+          `Repository eval command did not complete (${failureReason}). ${failDetail}`.trim(),
         );
-      }
-      if (exitCode !== 0) {
+      if (exitCode !== 0)
         throw new Error(
-          `Repository eval command exited with code ${exitCode ?? "unknown"}. ${stderr.trim().slice(0, 400)}`.trim(),
+          `Repository eval command exited with code ${exitCode ?? "unknown"}. ${failDetail}`.trim(),
         );
-      }
       const parsed = parseEvalCommandJson(stdout);
-      if (parsed.length === 0) {
+      if (parsed.length === 0)
         throw new Error(
-          `Repository eval command produced no parseable JSON outcomes. ${stderr.trim().slice(0, 400)}`.trim(),
+          `Repository eval command produced no parseable JSON outcomes. ${failDetail}`.trim(),
         );
-      }
       return parsed;
     },
   };

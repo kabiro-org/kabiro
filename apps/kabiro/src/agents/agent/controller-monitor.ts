@@ -25,6 +25,7 @@ import {
   recordNativeSkillLoads,
   startExecutionRenewal,
 } from "./controller-types";
+import { extractOpenCodeToolPart } from "./message-projection";
 import { bounded, readableError } from "./native-errors";
 import {
   createActivityWake,
@@ -65,14 +66,13 @@ const MONITOR_RENEW_INTERVAL_MS = 10_000;
 const MONITOR_WAKE_THROTTLE_MS = 250;
 
 function completedSkillToolID(block: unknown): string | null {
-  if (!block || typeof block !== "object") return null;
-  const tool = block as Record<string, unknown>;
-  if (tool["type"] !== "tool" || tool["name"] !== "skill") return null;
-  const state = tool["state"] as Record<string, unknown> | undefined;
-  const input = state?.["input"] as Record<string, unknown> | undefined;
-  return state?.["status"] === "completed" && typeof input?.["id"] === "string"
-    ? input["id"]
-    : null;
+  const tool = extractOpenCodeToolPart(block);
+  if (tool?.name !== "skill" || tool.status !== "completed") return null;
+  const input =
+    tool.input && typeof tool.input === "object"
+      ? (tool.input as Record<string, unknown>)
+      : undefined;
+  return typeof input?.["id"] === "string" ? input["id"] : null;
 }
 
 function skillLoadSignature(messages: readonly unknown[]): string {

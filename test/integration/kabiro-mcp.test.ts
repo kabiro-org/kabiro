@@ -5,12 +5,12 @@ import { kabiroMCPResource } from "#auth/mcp-registration";
 import { createKabiroAuth } from "#auth/server";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   projectResearchTools,
   readResearch,
   searchResearch,
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
 import { normalizeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import {

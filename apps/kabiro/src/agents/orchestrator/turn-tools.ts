@@ -11,8 +11,7 @@ import {
 } from "#db/schema";
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement";
-import { connectKabiroMCP, mcpSourceTools } from "../../integrations/mcp/api";
-import type { MCPSourceTool } from "../../integrations/mcp/source-tool-contract";
+import { connectKabiroMCP, type MCPSourceTool, mcpSourceTools } from "../../integrations/mcp/api";
 import { attachmentContextIn, createAttachmentTools } from "../../planning/attachments/api";
 import { codeReadInput } from "../../planning/knowledge/contracts";
 import { CommandError } from "../../shared/command-error";

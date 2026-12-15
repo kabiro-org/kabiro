@@ -455,18 +455,9 @@ async function collectTurnEvidence(
   return meta(op, { activity: String(input["kind"] ?? op.purpose) });
 }
 
-function extractGenerations(state: Rec | null | undefined) {
-  const seen = new Set<string>();
-  return [
-    state?.["generation"],
-    ...(Array.isArray(state?.["generations"]) ? state["generations"] : []),
-  ].filter((item): item is Rec => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-    const id = asOptStr((item as Rec)["id"]);
-    if (id && seen.has(id)) return false;
-    if (id) seen.add(id);
-    return true;
-  });
+function extractGeneration(state: Rec | null | undefined): Rec | null {
+  const item = state?.["generation"];
+  return item && typeof item === "object" && !Array.isArray(item) ? (item as Rec) : null;
 }
 
 async function queryDueWikiOps(db: LearningDrizzle) {
@@ -476,29 +467,28 @@ async function queryDueWikiOps(db: LearningDrizzle) {
     .where(
       and(
         typedSQL`COALESCE((${project.learningPolicy}->'project'->>'enabled')::boolean, true) <> false`,
-        typedSQL`((jsonb_typeof(${project.knowledgeState}->'generation')='object' AND (${project.knowledgeState}->'generation'->>'completedAt')::timestamptz > now()-interval '3 days')
-      OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${project.knowledgeState}->'generations')='array' THEN ${project.knowledgeState}->'generations' ELSE '[]'::jsonb END) AS gen WHERE (gen->>'completedAt')::timestamptz > now()-interval '3 days'))`,
+        typedSQL`jsonb_typeof(${project.knowledgeState}->'generation')='object' AND (${project.knowledgeState}->'generation'->>'completedAt')::timestamptz > now()-interval '3 days'`,
       ),
     );
   const cutoff = Date.now() - 3 * 86_400_000;
   const cands = projects
-    .flatMap((row) =>
-      extractGenerations(row.knowledgeState).flatMap((e) => {
-        const [genId, completedAt] = [asOptStr(e["id"]), asOptStr(e["completedAt"])];
-        const ms = completedAt ? Date.parse(completedAt) : Number.NaN;
-        return !genId || !completedAt || Number.isNaN(ms) || ms <= cutoff
-          ? []
-          : [
-              {
-                id: `wiki:${genId}`,
-                projectId: row.id,
-                userId: asOptStr(e["createdBy"]),
-                settledAt: new Date(ms),
-                cursorAt: completedAt,
-              },
-            ];
-      }),
-    )
+    .flatMap((row) => {
+      const e = extractGeneration(row.knowledgeState);
+      if (!e) return [];
+      const [genId, completedAt] = [asOptStr(e["id"]), asOptStr(e["completedAt"])];
+      const ms = completedAt ? Date.parse(completedAt) : Number.NaN;
+      return !genId || !completedAt || Number.isNaN(ms) || ms <= cutoff
+        ? []
+        : [
+            {
+              id: `wiki:${genId}`,
+              projectId: row.id,
+              userId: asOptStr(e["createdBy"]),
+              settledAt: new Date(ms),
+              cursorAt: completedAt,
+            },
+          ];
+    })
     .sort((a, b) => a.settledAt.getTime() - b.settledAt.getTime() || a.id.localeCompare(b.id));
   if (!cands.length) return [];
   const ids = [...new Set(cands.map((c) => c.id))];
@@ -653,10 +643,9 @@ async function collectWikiEvidence(
     .select({ knowledgeState: project.knowledgeState })
     .from(project)
     .where(eq(project.id, op.projectId));
-  const found = extractGenerations(proj?.knowledgeState).find(
-    (e) => e["id"] === generationId && typeof e["completedAt"] === "string",
-  );
-  if (!found || typeof found["completedAt"] !== "string") return null;
+  const found = extractGeneration(proj?.knowledgeState);
+  if (!found || found["id"] !== generationId || typeof found["completedAt"] !== "string")
+    return null;
   const gen = {
     state: asStr(found["state"]),
     commit: asStr(found["sourceCommitSha"]),

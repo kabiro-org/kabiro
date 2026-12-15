@@ -3,6 +3,7 @@ import type { ProjectAgentRunStep } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import {
   COMPOSER_FORM_CLASS,
+  COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
   resizeComposer,
@@ -65,14 +66,6 @@ function ComparisonPane(props: {
     </div>
   );
 }
-
-const PLAYGROUND_INPUT_SHELL_CLASS = [
-  "agent-input-shell pointer-events-auto mx-auto flex w-full max-w-2xl flex-col shrink-0",
-  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
-  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
-  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
-  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
-].join(" ");
 
 function ToolStepInspectorCard(props: {
   step: ProjectAgentRunStep;
@@ -342,7 +335,7 @@ export function AgentStudioChatPane() {
       </div>
 
       <div class="flex-none px-4 pt-1 pb-3.5">
-        <div class={PLAYGROUND_INPUT_SHELL_CLASS}>
+        <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} mx-auto w-full max-w-2xl`}>
           <form
             class={`agent-composer playground-composer ${COMPOSER_FORM_CLASS}`}
             onSubmit={(e) => {
@@ -392,10 +385,7 @@ export function AgentStudioChatPane() {
                 <button
                   type="button"
                   disabled={
-                    !wb().voiceReady() ||
-                    wb().sending() ||
-                    wb().startingLiveVoice() ||
-                    Boolean(wb().liveVoiceSession())
+                    !wb().voiceReady() || wb().sending() || Boolean(wb().liveVoiceSession())
                   }
                   title={
                     wb().voiceReady()
@@ -403,7 +393,7 @@ export function AgentStudioChatPane() {
                       : t("desktop.agentsVoiceNeedsWorkspace")
                   }
                   class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-river-deep/45 bg-accent px-2.5 text-[11px] font-semibold text-river-deep transition-colors hover:border-river-deep hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-50"
-                  onClick={() => void wb().startLiveVoice()}
+                  onClick={() => wb().startLiveVoice()}
                 >
                   <span class="size-2 rounded-full bg-river-deep" aria-hidden="true" />
                   <span>{t("desktop.agentsVoiceLiveBadge")}</span>

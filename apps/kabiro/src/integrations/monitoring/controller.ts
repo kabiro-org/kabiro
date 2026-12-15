@@ -1,7 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  isUniqueViolation,
+} from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { monitoringHook, monitoringIncident, project, projectAgentRun } from "#db/schema";
 import {
@@ -48,7 +53,7 @@ const monitoringScopes = (
   scopes: readonly ("inbox" | "agents" | "system" | "inputs")[],
 ) => scopes.map((scope) => ({ projectId, scope }));
 
-async function lockAuthenticatedHookIn(db: DrizzleTx, id: string, presented: string) {
+async function loadAuthenticatedHookIn(db: DrizzleTx, id: string, presented: string) {
   const [hook] = await db
     .select({
       projectId: monitoringHook.projectId,
@@ -62,8 +67,7 @@ async function lockAuthenticatedHookIn(db: DrizzleTx, id: string, presented: str
       sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringHook)
-    .where(eq(monitoringHook.id, id))
-    .for("update");
+    .where(eq(monitoringHook.id, id));
   if (!hook?.enabled || !matchesDigest(hook.digest, presented)) {
     throw new CommandError("not-found", "Webhook not found");
   }
@@ -203,7 +207,7 @@ function partitionIncidentSignals(
 
 async function ingestIncidentSignals(
   db: DrizzleTx,
-  hook: Awaited<ReturnType<typeof lockAuthenticatedHookIn>>,
+  hook: Awaited<ReturnType<typeof loadAuthenticatedHookIn>>,
   hookId: string,
   payloadDigest: string,
   signals: readonly MonitoringSignal[],
@@ -261,6 +265,7 @@ async function ingestIncidentSignals(
 
   await bumpExistingIncidentsIn(db, hookId, existingIncrements);
 
+  let accepted = 0;
   if (toInsert.length > 0) {
     const policySnapshot = {
       delegatedBy: hook.delegatedBy,
@@ -269,27 +274,40 @@ async function ingestIncidentSignals(
       sourceIds: hook.sourceAssignments.map((s) => s.connectionId),
       sourceAssignments: hook.sourceAssignments,
     };
-    await db.insert(monitoringIncident).values(
-      toInsert.map(({ signal, occurrences }) => ({
-        id: crypto.randomUUID(),
-        hookId,
-        projectId: hook.projectId,
-        policyId: hook.policyId,
-        hookVersion: hook.version,
-        fingerprint: signal.fingerprint,
-        title: signal.title,
-        reference: signal.reference,
-        occurrences,
-        meta: {
-          policySnapshot,
-          payloadDigest,
-          context: storedContexts.get(signal.fingerprint) ?? signal.context,
+    const rows = await db
+      .insert(monitoringIncident)
+      .values(
+        toInsert.map(({ signal, occurrences }) => ({
+          id: crypto.randomUUID(),
+          hookId,
+          projectId: hook.projectId,
+          policyId: hook.policyId,
+          hookVersion: hook.version,
+          fingerprint: signal.fingerprint,
+          title: signal.title,
+          reference: signal.reference,
+          occurrences,
+          meta: {
+            policySnapshot,
+            payloadDigest,
+            context: storedContexts.get(signal.fingerprint) ?? signal.context,
+          },
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [monitoringIncident.hookId, monitoringIncident.fingerprint],
+        set: {
+          occurrences: query<number>`${monitoringIncident.occurrences} + excluded.occurrences`,
+          lastSeenAt: query<Date>`now()`,
         },
-      })),
-    );
+      })
+      .returning({ inserted: query<boolean>`(xmax = 0)` });
+    for (const row of rows) {
+      if (row.inserted) accepted++;
+      else duplicates++;
+    }
   }
 
-  const accepted = toInsert.length;
   if (accepted > 0 || duplicates > 0) {
     await notifyInvalidation(db, monitoringScopes(hook.projectId, ["inbox", "system", "inputs"]));
   }
@@ -358,6 +376,56 @@ async function ingestProductionTraces(
     )`);
   await notifyInvalidation(db, monitoringScopes(projectId, ["agents", "system", "inputs"]));
   return rows.length;
+}
+
+async function upsertMonitoringHookIn(
+  db: DrizzleTx,
+  input: {
+    id: string;
+    projectId: string;
+    expectedVersion: number;
+    existing: boolean;
+    secretDigest: string;
+    fields: {
+      name: string;
+      enabled: boolean;
+      policyId: string;
+      delegatedBy: string;
+      instructions: string | null;
+      captureOtelPayloads: boolean;
+      sourceAssignments: Awaited<ReturnType<typeof inputAssignmentsIn>>;
+    };
+  },
+) {
+  if (input.existing) {
+    const [updated] = await db
+      .update(monitoringHook)
+      .set({ ...input.fields, version: query<number>`${monitoringHook.version}+1` })
+      .where(
+        and(
+          eq(monitoringHook.id, input.id),
+          eq(monitoringHook.projectId, input.projectId),
+          eq(monitoringHook.version, input.expectedVersion),
+        ),
+      )
+      .returning({ id: monitoringHook.id });
+    if (!updated) throw new CommandError("conflict", "Webhook changed. Reload before saving");
+    return;
+  }
+  try {
+    await db.insert(monitoringHook).values({
+      ...input.fields,
+      id: input.id,
+      projectId: input.projectId,
+      version: 1,
+      secretDigest: input.secretDigest,
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause)) {
+      throw new CommandError("conflict", "Webhook changed. Reload before saving");
+    }
+    throw cause;
+  }
 }
 
 export function createMonitoringController(
@@ -469,8 +537,7 @@ export function createMonitoringController(
         const [old] = await db
           .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
           .from(monitoringHook)
-          .where(eq(monitoringHook.id, input.id))
-          .for("update");
+          .where(eq(monitoringHook.id, input.id));
         if (old && old.projectId !== projectId) {
           throw new CommandError("not-found", "Webhook not found");
         }
@@ -484,29 +551,22 @@ export function createMonitoringController(
           projectId,
           userId,
         );
-        const hookFields = {
-          name: input.name,
-          enabled: input.enabled,
-          policyId: crypto.randomUUID(),
-          delegatedBy: userId,
-          instructions: input.instructions,
-          captureOtelPayloads: input.captureOtelPayloads,
-          sourceAssignments: assignments,
-        };
-        if (old) {
-          await db
-            .update(monitoringHook)
-            .set({ ...hookFields, version: query<number>`${monitoringHook.version}+1` })
-            .where(eq(monitoringHook.id, input.id));
-        } else {
-          await db.insert(monitoringHook).values({
-            ...hookFields,
-            id: input.id,
-            projectId,
-            version: 1,
-            secretDigest: monitoringDigest(hookKey(input.id, input.commandId)),
-          });
-        }
+        await upsertMonitoringHookIn(db, {
+          id: input.id,
+          projectId,
+          expectedVersion: input.expectedVersion,
+          existing: Boolean(old),
+          secretDigest: monitoringDigest(hookKey(input.id, input.commandId)),
+          fields: {
+            name: input.name,
+            enabled: input.enabled,
+            policyId: crypto.randomUUID(),
+            delegatedBy: userId,
+            instructions: input.instructions,
+            captureOtelPayloads: input.captureOtelPayloads,
+            sourceAssignments: assignments,
+          },
+        });
         await notifyInvalidation(
           sql,
           monitoringScopes(projectId, ["inbox", "agents", "system", "inputs"]),
@@ -526,24 +586,31 @@ export function createMonitoringController(
       return database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await projectAuthorityIn(sql, userId, projectId, true);
-        const [old] = await db
-          .select({ version: monitoringHook.version, digest: monitoringHook.secretDigest })
-          .from(monitoringHook)
-          .where(and(eq(monitoringHook.id, id), eq(monitoringHook.projectId, projectId)))
-          .for("update");
-        if (!old) throw new CommandError("not-found", "Webhook not found");
-        if (old.version !== input.expectedVersion) {
-          throw new CommandError("conflict", "Webhook changed. Reload before changing it");
-        }
-        await db
+        const [updated] = await db
           .update(monitoringHook)
           .set({
             enabled: false,
             version: query<number>`${monitoringHook.version}+1`,
-            secretDigest:
-              action === "rotate" ? monitoringDigest(hookKey(id, input.commandId)) : old.digest,
+            ...(action === "rotate"
+              ? { secretDigest: monitoringDigest(hookKey(id, input.commandId)) }
+              : {}),
           })
-          .where(eq(monitoringHook.id, id));
+          .where(
+            and(
+              eq(monitoringHook.id, id),
+              eq(monitoringHook.projectId, projectId),
+              eq(monitoringHook.version, input.expectedVersion),
+            ),
+          )
+          .returning({ id: monitoringHook.id });
+        if (!updated) {
+          const [existing] = await db
+            .select({ id: monitoringHook.id })
+            .from(monitoringHook)
+            .where(and(eq(monitoringHook.id, id), eq(monitoringHook.projectId, projectId)));
+          if (!existing) throw new CommandError("not-found", "Webhook not found");
+          throw new CommandError("conflict", "Webhook changed. Reload before changing it");
+        }
         await notifyInvalidation(
           sql,
           monitoringScopes(projectId, ["inbox", "agents", "system", "inputs"]),
@@ -567,7 +634,7 @@ export function createMonitoringController(
       const storedContexts = await prepareNewSignalContexts(database, id, signals);
       const result = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        const hook = await lockAuthenticatedHookIn(db, id, presented);
+        const hook = await loadAuthenticatedHookIn(db, id, presented);
         const counts = await ingestIncidentSignals(
           db,
           hook,
@@ -607,7 +674,7 @@ export function createMonitoringController(
       ]);
       const outcome = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        const hook = await lockAuthenticatedHookIn(db, id, presented);
+        const hook = await loadAuthenticatedHookIn(db, id, presented);
         const incidentCounts = await ingestIncidentSignals(
           db,
           hook,

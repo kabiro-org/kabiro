@@ -1,7 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
 import { type TranslationKey, t, tRich } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Feedback } from "../../app/ui/feedback";
 import { Input, Textarea } from "../../app/ui/input";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
@@ -47,7 +46,9 @@ function ReleasePublishPanel(props: {
   state: ReleaseSettingsState;
 }) {
   let versionInput: HTMLInputElement | undefined;
-  const [publishOpen, setPublishOpen] = createSignal(false);
+  const [publishOpen, setPublishOpen] = createSignal((prev = false) =>
+    props.state.notice().startsWith("Publication requested.") ? false : prev,
+  );
   const [selectedID, setSelectedID] = createSignal<string | undefined>();
 
   const confirmPublish = (): Extract<ReleaseDialog, { kind: "confirm-publish" }> | undefined => {
@@ -60,13 +61,6 @@ function ReleasePublishPanel(props: {
   };
   const selected = () =>
     selectedID() ? props.data.releases.find((r) => r.id === selectedID()) : undefined;
-
-  createChangeEffect(
-    () => props.state.notice(),
-    (notice) => {
-      if (notice.startsWith("Publication requested.")) setPublishOpen(false);
-    },
-  );
 
   return (
     <>
@@ -477,16 +471,10 @@ export function ReleaseSettings(props: {
   projectID: string;
   active: boolean;
   embedded?: boolean | undefined;
-  refreshTick?: number | undefined;
+  onRegisterRefresh?: ((refresh: () => void) => void) | undefined;
 }) {
   const state = createReleaseSettingsState(props);
-
-  createChangeEffect(
-    () => props.refreshTick,
-    (tick) => {
-      if (tick && tick > 0) state.refresh();
-    },
-  );
+  props.onRegisterRefresh?.(state.refresh);
 
   return (
     <section

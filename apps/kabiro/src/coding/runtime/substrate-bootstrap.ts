@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import type { ModelProvider } from "#domain/models";
@@ -17,7 +16,12 @@ import {
   type SubstrateProjectTemplate,
   substrateProjectSource,
 } from "#runtime-kubernetes/substrate-project-template";
-import { codingReasoningIn, modelEnvironment } from "../../agents/models/api";
+import {
+  codingReasoningIn,
+  modelEnvironment,
+  resolveRoleModelConnection,
+} from "../../agents/models/api";
+import { timingSafeEqualString } from "../../agents/turn-authority/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -92,12 +96,7 @@ export function parseActorAuthHeaders(
   } catch {
     return null;
   }
-  if (
-    !expected ||
-    token.length !== expected.length ||
-    !timingSafeEqual(Buffer.from(token), Buffer.from(expected))
-  )
-    return null;
+  if (!expected || !timingSafeEqualString(token, expected)) return null;
   return { projectID, actorUID, container };
 }
 
@@ -215,19 +214,13 @@ async function workspaceAgentConfigIn(
     : [];
   const personal = row.changeID
     ? undefined
-    : await Promise.all([
-        sql<{ provider: ModelProvider | null }[]>`
-          SELECT c.settings->>'provider' AS provider FROM kabiro.model_settings ms
-          LEFT JOIN kabiro.model_settings c ON c.scope_type='connection' AND c.connection_id=ms.connection_id AND c.connection_version=ms.connection_version
-          WHERE ms.scope_type='role_connection' AND ms.scope_key='build' LIMIT 1`,
-        sql<{ buildModelId: string | null }[]>`
-          SELECT settings->>'buildModelId' AS "buildModelId" FROM kabiro.model_settings WHERE scope_type='default' AND scope_key='default' LIMIT 1`,
-        codingReasoningIn(sql),
-      ]).then(([[roleConn], [defaults], reasoningEffort]) => ({
-        modelID: defaults?.buildModelId?.trim() || undefined,
-        provider: roleConn?.provider ?? ("openai" as ModelProvider),
-        reasoningEffort,
-      }));
+    : await Promise.all([resolveRoleModelConnection(sql, "build"), codingReasoningIn(sql)]).then(
+        ([roleModel, reasoningEffort]) => ({
+          modelID: roleModel.defaultModelId ?? undefined,
+          provider: roleModel.provider ?? ("openai" as ModelProvider),
+          reasoningEffort,
+        }),
+      );
   const modelID =
     admitted?.modelID ??
     personal?.modelID ??

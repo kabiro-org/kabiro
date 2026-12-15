@@ -5,8 +5,8 @@ import {
   notifyUserInboxInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";

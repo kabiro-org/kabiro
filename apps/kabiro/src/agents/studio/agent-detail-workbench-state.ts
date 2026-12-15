@@ -183,7 +183,6 @@ export function useAgentWorkbenchState(
     sending: boolean;
     runningEvals: boolean;
     runningRepoSuite: boolean;
-    startingLiveVoice: boolean;
     liveVoiceSession: LiveVoiceSession | null;
   }>({
     workbenchTab: "configure",
@@ -195,7 +194,6 @@ export function useAgentWorkbenchState(
     sending: false,
     runningEvals: false,
     runningRepoSuite: false,
-    startingLiveVoice: false,
     liveVoiceSession: null,
   });
   const [turns, setTurns] = createStore<AgentStudioChatTurn[]>(
@@ -203,8 +201,6 @@ export function useAgentWorkbenchState(
   );
 
   let chatScrollRef: HTMLDivElement | undefined;
-  let liveVoiceGeneration = 0;
-  let pendingLiveAudio: DuplexAudioEngine | undefined;
 
   const scrollChatBottom = () =>
     queueMicrotask(() => {
@@ -212,15 +208,12 @@ export function useAgentWorkbenchState(
     });
 
   const closeLiveVoice = () => {
-    liveVoiceGeneration += 1;
-    pendingLiveAudio?.destroy();
-    pendingLiveAudio = undefined;
     const current = wb.liveVoiceSession;
+    if (!current) return;
     setWb((s) => {
-      s.startingLiveVoice = false;
       s.liveVoiceSession = null;
     });
-    current?.audio.destroy();
+    current.audio.destroy();
   };
   onCleanup(closeLiveVoice);
 
@@ -257,13 +250,8 @@ export function useAgentWorkbenchState(
   const voiceReady = () => hasVoiceAdapter() && props.workspaceAwake;
   const compareMode = () => (props.agent.hasWorkspaceChanges ? wb.compareMode : false);
 
-  async function startLiveVoice() {
-    if (!voiceReady() || wb.startingLiveVoice || wb.liveVoiceSession) return;
-    closeLiveVoice();
-    const gen = liveVoiceGeneration;
-    setWb((s) => {
-      s.startingLiveVoice = true;
-    });
+  function startLiveVoice() {
+    if (!voiceReady() || wb.liveVoiceSession) return;
     instr.setError("");
     const onAudioEvent: LiveVoiceAudioEvents = {};
     const audio = createDuplexAudioEngine({
@@ -272,32 +260,14 @@ export function useAgentWorkbenchState(
       onAudioBlocked: (blocked) => onAudioEvent.onAudioBlocked?.(blocked),
       onTrackEnded: () => onAudioEvent.onTrackEnded?.(),
     });
-    pendingLiveAudio = audio;
-    try {
-      if (gen !== liveVoiceGeneration || wb.workbenchTab !== "chat" || !voiceReady()) {
-        if (pendingLiveAudio === audio) pendingLiveAudio = undefined;
-        audio.destroy();
-        return;
-      }
-      pendingLiveAudio = undefined;
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      setWb((s) => {
-        s.liveVoiceSession = {
-          wsUrl: `${proto}//${window.location.host}/api/project-agents/${encodeURIComponent(props.projectID)}/agents/${encodeURIComponent(props.agent.slug)}/voice/live`,
-          audio,
-          onAudioEvent,
-        };
-      });
-    } catch (cause) {
-      if (pendingLiveAudio === audio) pendingLiveAudio = undefined;
-      audio.destroy();
-      if (gen === liveVoiceGeneration) instr.setError(errorText(cause));
-    } finally {
-      if (gen === liveVoiceGeneration)
-        setWb((s) => {
-          s.startingLiveVoice = false;
-        });
-    }
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    setWb((s) => {
+      s.liveVoiceSession = {
+        wsUrl: `${proto}//${window.location.host}/api/project-agents/${encodeURIComponent(props.projectID)}/agents/${encodeURIComponent(props.agent.slug)}/voice/live`,
+        audio,
+        onAudioEvent,
+      };
+    });
   }
 
   async function sendChat(event?: Event) {
@@ -422,7 +392,6 @@ export function useAgentWorkbenchState(
     loadThreadTurns,
     hasVoiceAdapter,
     voiceReady,
-    startingLiveVoice: () => wb.startingLiveVoice,
     liveVoiceSession: () => wb.liveVoiceSession,
     closeLiveVoice,
     startLiveVoice,

@@ -10,8 +10,8 @@ import {
   getWorkspaceSource,
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
+import { developerIDEOrigin } from "../../shared/runtime-origins";
 import type { WorkspaceSourceView } from "./contracts";
-import { developerIDEOrigin } from "./developer-ide-origin";
 import {
   type ActivityNavigationRequest,
   classifyWorkspaceSource,

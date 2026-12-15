@@ -9,13 +9,13 @@ import {
 } from "../../platform/access/runtime";
 import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { developerIDEOrigin } from "../../shared/runtime-origins";
 import {
   scopeRuntimeEmbedding,
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "../runtime/api";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
-import { developerIDEOrigin } from "./developer-ide-origin";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
 import { boundedSourceBody, linkAbortSignal, trackStreamingResponse } from "./source-cache";
 import type { createWorkspaceSourceController } from "./source-controller";

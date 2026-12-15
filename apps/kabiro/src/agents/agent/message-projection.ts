@@ -34,18 +34,136 @@ type ProjectMessageContent = {
   state?: ProjectToolState;
   time?: { created: number; completed?: number; ran?: number };
 };
-type ProjectMessage = {
-  id: string;
+type ProjectMessage = Omit<RawOpenCodeMessage, "content"> & {
   type: string;
   time: { created: number; completed?: number; ran?: number };
-  text?: string;
-  metadata?: Record<string, unknown>;
   content?: ReadonlyArray<ProjectMessageContent>;
+};
+
+export type RawOpenCodeMessage = {
+  id: string;
+  type?: string;
+  role?: string;
+  text?: string;
+  time?: { created?: number; completed?: number; ran?: number };
+  error?: { message?: string; name?: string; data?: { message?: string } };
+  metadata?: Record<string, unknown>;
+  content?: ReadonlyArray<Record<string, unknown>>;
+  parts?: ReadonlyArray<Record<string, unknown>>;
   status?: string;
   exit?: number | string;
   output?: { output?: string };
   command?: string;
 };
+
+type ExtractedOpenCodeToolPart = {
+  id?: string | undefined;
+  name: string;
+  status: string;
+  input?: unknown;
+  filePath?: string | undefined;
+};
+
+type ExtractedOpenCodeMessageContent = {
+  role: "user" | "assistant";
+  textParts: string[];
+  reasoningParts: string[];
+  tools: ExtractedOpenCodeToolPart[];
+  errorText: string;
+};
+
+export const OPENCODE_TERMINAL_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "session.idle",
+  "session.failed",
+  "session.error",
+  "session.aborted",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+]);
+
+export const OPENCODE_FORM_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "form.created",
+  "form.replied",
+  "form.cancelled",
+]);
+
+export const OPENCODE_PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "message.part.updated",
+  "session.text.delta",
+  "session.text.ended",
+  "session.reasoning.delta",
+  "session.step.started",
+  "session.step.ended",
+  "session.step.failed",
+  "session.tool.called",
+  "session.tool.progress",
+  "session.tool.completed",
+  "session.tool.success",
+  "session.tool.failed",
+]);
+
+const asRecord = (v: unknown) =>
+  v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+const asString = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+export function openCodeEventMatchesSession(event: unknown, opencodeSessionID: string): boolean {
+  const data = asRecord(asRecord(event)?.["data"]);
+  if (!data) return true;
+  for (const candidate of [data, asRecord(data["form"]), asRecord(data["part"])]) {
+    const id = asString(candidate?.["sessionID"]);
+    if (id !== undefined) return id === opencodeSessionID;
+  }
+  return true;
+}
+
+export function extractOpenCodeToolPart(part: unknown): ExtractedOpenCodeToolPart | null {
+  const record = asRecord(part);
+  if (record?.["type"] !== "tool") return null;
+  const name = asString(record["name"]) ?? asString(record["tool"]);
+  if (!name) return null;
+  const stateObj = asRecord(record["state"]);
+  const input = stateObj?.["input"];
+  const inputObj = asRecord(input);
+  const filePath = asString(inputObj?.["filePath"]) ?? asString(inputObj?.["path"]);
+  const id = asString(record["id"]);
+  return {
+    ...(id ? { id } : {}),
+    name,
+    status: asString(stateObj?.["status"]) ?? "completed",
+    ...(input !== undefined ? { input } : {}),
+    ...(filePath ? { filePath } : {}),
+  };
+}
+
+export function extractOpenCodeMessageContent(
+  item: RawOpenCodeMessage,
+): ExtractedOpenCodeMessageContent | null {
+  const role = item.type ?? item.role;
+  if (role !== "user" && role !== "assistant") return null;
+  const textParts: string[] =
+    role === "user" && typeof item.text === "string" && item.text.trim() ? [item.text] : [];
+  const reasoningParts: string[] = [];
+  const tools: ExtractedOpenCodeToolPart[] = [];
+  for (const part of item.content ?? item.parts ?? []) {
+    const type = part["type"];
+    if (type === "text" && typeof part["text"] === "string") {
+      textParts.push(part["text"]);
+    } else if (type === "reasoning" && typeof part["text"] === "string") {
+      reasoningParts.push(part["text"]);
+    } else if (type === "tool") {
+      const tool = extractOpenCodeToolPart(part);
+      if (tool) tools.push(tool);
+    }
+  }
+  return {
+    role,
+    textParts,
+    reasoningParts,
+    tools,
+    errorText: item.error?.data?.message ?? item.error?.message ?? "",
+  };
+}
 
 const ACTIVITY_STATUSES = new Set<string>([
   "pending",
@@ -177,13 +295,10 @@ function parseTodoList(rawList: readonly unknown[]): AgentTodoItem[] {
 }
 
 function extractTodosFromToolPart(part: unknown): AgentTodoItem[] | null {
-  if (!part || typeof part !== "object") return null;
-  const tool = part as ProjectMessageContent;
-  if (tool.type !== "tool" || typeof tool.name !== "string" || !isTodoToolName(tool.name)) {
-    return null;
-  }
-  if (tool.state?.status === "streaming" || tool.state?.status === "error") return null;
-  const input = tool.state?.input;
+  const tool = extractOpenCodeToolPart(part);
+  if (!tool || !isTodoToolName(tool.name)) return null;
+  if (tool.status === "streaming" || tool.status === "error") return null;
+  const input = tool.input;
   if (!input || typeof input !== "object") return null;
   const rawList =
     "todos" in input && Array.isArray(input.todos)

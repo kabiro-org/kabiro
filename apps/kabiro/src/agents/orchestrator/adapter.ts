@@ -10,7 +10,7 @@ import {
 import type { TechnicalPlanningBase } from "#domain/requirement";
 import type { SkillRevision } from "#domain/skills-and-mcp";
 import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
-import type { MCPSourceTool } from "../../integrations/mcp/source-tool-contract";
+import type { MCPSourceTool } from "../../integrations/mcp/api";
 import { codeReadInput, type codeReadResult } from "../../planning/knowledge/contracts";
 import { createMastraUsage, type MastraUsageSink } from "../../platform/usage/api";
 import type { ConversationEntry } from "../conversations/api";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { NativeActor } from "#runtime-kubernetes/substrate-control";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { substrateActorSelector } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";

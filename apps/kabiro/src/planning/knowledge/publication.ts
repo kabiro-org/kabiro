@@ -1,5 +1,4 @@
 import { sql as query } from "drizzle-orm";
-import { kabiroSigningSecret } from "#auth/signing-secret";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -10,9 +9,9 @@ import {
   type WikiPageSnapshot,
 } from "#domain/knowledge";
 import {
-  createModelConnections,
+  createDefaultModelConnections,
+  type createModelConnections,
   type createModelSettingsController,
-  createOpenBaoModelSecrets,
 } from "../../agents/models/api";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -33,24 +32,6 @@ export type ModelConnectionsController = Pick<
 >;
 export class WikiPublicationConflict extends Error {}
 export type WikiPublicationSnapshot = WikiPageSnapshot & { generatedBody: string };
-
-const cachedConnections = new WeakMap<KnowledgeDatabase, ModelConnectionsController>();
-function getModelConnections(database: KnowledgeDatabase): ModelConnectionsController {
-  let cached = cachedConnections.get(database);
-  if (!cached) {
-    cached = createModelConnections(
-      database,
-      createOpenBaoModelSecrets(),
-      kabiroSigningSecret(),
-      (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"] ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
-    cachedConnections.set(database, cached);
-  }
-  return cached;
-}
 
 type ExpectedVer = { expectedVersion: number; expectedRevisionId: string | null };
 type PreparedBlobs =
@@ -130,7 +111,7 @@ export async function resolveGenerationConnection(
   generationID: string,
   attemptId: string,
   generation: { projectID: string; userID: string; modelId: string | null },
-  modelConnections: ModelConnectionsController = getModelConnections(database),
+  modelConnections: ModelConnectionsController = createDefaultModelConnections(database),
 ) {
   const settings = await models.getInherited(generation.projectID, generation.userID);
   const modelId = generation.modelId ?? settings.projectEffective.planning.modelId;

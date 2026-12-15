@@ -1245,6 +1245,7 @@ CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" USING b
 CREATE INDEX "monitoring_incident_project_seen_idx" ON "kabiro"."monitoring_incident" USING btree ("project_id","last_seen_at");
 CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" USING btree ("project_id","received_at","id") WHERE ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text]));
 CREATE UNIQUE INDEX "monitoring_ticket" ON "kabiro"."monitoring_incident" USING btree ("ticket_id") WHERE ("kabiro"."monitoring_incident"."ticket_id" IS NOT NULL);
+CREATE UNIQUE INDEX "monitoring_incident_project_diagnosing_idx" ON "kabiro"."monitoring_incident" USING btree ("project_id") WHERE ("kabiro"."monitoring_incident"."state" = 'diagnosing'::text);
 CREATE INDEX "oauthAccessToken_authorizationCodeId_idx" ON "auth"."oauthAccessToken" USING btree ("authorizationCodeId");
 CREATE INDEX "oauthAccessToken_clientId_idx" ON "auth"."oauthAccessToken" USING btree ("clientId");
 CREATE INDEX "oauthAccessToken_refreshId_idx" ON "auth"."oauthAccessToken" USING btree ("refreshId");
@@ -1337,5 +1338,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'b6d87c53472ebc18eec91c9ef77337a450789bed2b589237f7e6ad7a0ea8c83e');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'69a2835222480b7e4aad1933ed84a738b6f37e1ec16e4f8feef57374fe62fd27');
 COMMIT;

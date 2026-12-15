@@ -6,7 +6,6 @@ import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "
 import { DrizzleQueryError } from "drizzle-orm";
 import { z } from "zod";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { developerIDEOrigin } from "../../coding/workspace/developer-ide-origin";
 import { apiUpload, protocolRequest } from "../../shared/api-client";
 import {
   CommandError,
@@ -20,6 +19,7 @@ import {
 } from "../../shared/command-error";
 import {
   appRuntimeOrigin,
+  developerIDEOrigin,
   isolatedRuntimeOrigin,
   runtimeAppOriginRoute,
 } from "../../shared/runtime-origins";

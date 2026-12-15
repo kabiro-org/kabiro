@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
 import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
@@ -117,7 +117,7 @@ describe("mcp library", () => {
     await withMcpDb(async (db) => {
       const stored = new Map<string, MCPSecret>();
       let calls = 0;
-      let changed = false;
+      const changed = false;
       let onSecretCreate: (() => Promise<void>) | undefined;
       const handler = createMcpHandler(() => {
         const server = new McpServer({ name: "MCP fixture", version: "1.0.0" });

@@ -5,7 +5,7 @@ import { notifyRuntimeAttemptById } from "#db/invalidation";
 import type { BuildBrowserNativeState } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
 import type { SystemContract } from "#domain/system-contract";
-import { type ComputeSize, computeTierResources, nextOomStepUp } from "#domain/usage";
+import { type ComputeSize, nextOomStepUp } from "#domain/usage";
 import {
   connectSubstrateBrowser,
   type SubstrateBrowserOperation,
@@ -14,29 +14,90 @@ import {
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
-import { policyIn } from "../../platform/usage/api";
 import { admitComputeIn } from "../../platform/usage/compute";
 import { runBounded } from "../../shared/run-bounded";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
 import { type IdlePreemptHandler, resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import {
-  applyOomStepUp,
   cachedPersistentControl,
   createOrGetNativeResource,
   deleteNativeResource,
+  resolveBrowserComputeSize,
   type SubstrateInstallationConfiguration,
   substrateDigestImageSchema,
 } from "./substrate-configuration";
+import { lastOomSizeOf, maxComputeSize, readComputeSize } from "./substrate-resources";
 import {
   buildAppChannels,
   isOomOrMemoryCrash,
   renderSubstrateBrowserTemplate,
-  substrateBrowserResources,
-  substratePreviewDesktopResources,
 } from "./substrate-template";
 
 type BrowserDatabase = ReturnType<typeof createDatabase>;
+
+type NativeActorDeleteTarget = {
+  atespace: string;
+  actorName: string;
+  templateName?: string | undefined;
+  actorUid?: string | undefined;
+  templateUid?: string | undefined;
+  actorDone?: boolean | undefined;
+  templateDone?: boolean | undefined;
+};
+
+async function ensureNativeResourceUid(
+  call: SubstrateCall,
+  options: {
+    kind: "Actor" | "ActorTemplate";
+    ref: { atespace: string; name: string };
+    existing?: string | null | undefined;
+    createReq: unknown;
+    label: string;
+    signal?: AbortSignal | undefined;
+    onCreated?: ((uid: string) => Promise<void>) | undefined;
+  },
+): Promise<string> {
+  if (options.existing) return options.existing;
+  options.signal?.throwIfAborted();
+  const res = (await createOrGetNativeResource(
+    call,
+    options.kind,
+    options.ref,
+    options.createReq,
+  )) as {
+    metadata?: { uid?: string };
+  };
+  const uid = res.metadata?.uid ?? "";
+  if (!uid) throw new Error(`${options.label} ${options.kind} UID is missing`);
+  await options.onCreated?.(uid);
+  return uid;
+}
+
+async function deleteNativeActorAndTemplate(call: SubstrateCall, opts: NativeActorDeleteTarget) {
+  const { atespace, actorName, actorDone = false, templateDone = false } = opts;
+  const tpl = opts.templateName ?? actorName;
+  const actorGone =
+    actorDone ||
+    !atespace ||
+    !actorName ||
+    (await deleteNativeResource(call, "actor", { atespace, name: actorName }, opts.actorUid));
+  const templateGone =
+    templateDone ||
+    !atespace ||
+    !tpl ||
+    (actorGone &&
+      (await deleteNativeResource(call, "template", { atespace, name: tpl }, opts.templateUid)));
+  const now = new Date().toISOString();
+  return {
+    patch: {
+      ...(actorGone && !actorDone ? { actorDeletedAt: now } : {}),
+      ...(templateGone && !templateDone ? { templateDeletedAt: now } : {}),
+    } as Record<string, string>,
+    completed: actorGone && templateGone,
+    now,
+  };
+}
 type BrowserSQL = BrowserDatabase["client"] | DatabaseTransaction;
 type BrowserAppSpec = {
   name: string;
@@ -78,15 +139,6 @@ type SavedIntent = {
   apps: BrowserAppSpec[];
 };
 type Ref = { atespace: string; name: string };
-type DeleteTarget = {
-  atespace: string;
-  actorName: string;
-  templateName?: string | undefined;
-  actorUid?: string | undefined;
-  templateUid?: string | undefined;
-  actorDone?: boolean | undefined;
-  templateDone?: boolean | undefined;
-};
 type LiveClient = Awaited<ReturnType<typeof connectSubstrateBrowser>>;
 type BrowserActorSession = {
   scope: BrowserExecutionScope;
@@ -122,23 +174,7 @@ const wireScope = ({ id, turnID, agentSessionID, ownerID }: BrowserExecutionScop
   agentSessionId: agentSessionID,
   ownerId: ownerID,
 });
-const maxSize = (sizes: Array<ComputeSize | null>) =>
-  sizes.reduce<ComputeSize | null>(
-    (m, s) => (s && (!m || s.memoryMiB > m.memoryMiB) ? s : m),
-    null,
-  );
-const readSize = (v: unknown): ComputeSize | null => {
-  const { cpuMilli, memoryMiB } = (v ?? {}) as { cpuMilli?: unknown; memoryMiB?: unknown };
-  return typeof cpuMilli === "number" &&
-    cpuMilli > 0 &&
-    typeof memoryMiB === "number" &&
-    memoryMiB > 0
-    ? { cpuMilli, memoryMiB }
-    : null;
-};
-const lastOomSizeOf = (p: Record<string, unknown> | null) =>
-  p ? maxSize([readSize(p["lastOomSize"]), p["oomCrashed"] === true ? readSize(p) : null]) : null;
-const previewTarget = (p: Record<string, unknown>): DeleteTarget => ({
+const previewTarget = (p: Record<string, unknown>): NativeActorDeleteTarget => ({
   atespace: str(p, "atespace") ?? "",
   actorName: str(p, "actorName") ?? "",
   templateName: str(p, "templateName"),
@@ -165,29 +201,6 @@ const initialActorState = (
   templateDeletedAt: null,
   completedAt: null,
 });
-
-async function resolveComputeSize(
-  sql: BrowserSQL,
-  projectID: string,
-  kind: "browser" | "preview",
-  installation: SubstrateInstallationConfiguration,
-  stepped: ComputeSize | null,
-) {
-  const { effective } = await policyIn(sql, projectID);
-  const br = installation.browserResources;
-  const base: ComputeSize =
-    effective.computeTier !== "small"
-      ? computeTierResources(effective.computeTier, kind)
-      : kind === "preview"
-        ? br
-          ? {
-              cpuMilli: Math.min(br.cpuMilli, substratePreviewDesktopResources.cpuMilli),
-              memoryMiB: Math.min(br.memoryMiB, substratePreviewDesktopResources.memoryMiB),
-            }
-          : computeTierResources("small", "preview")
-        : (br ?? substrateBrowserResources);
-  return applyOomStepUp(base, stepped);
-}
 
 async function loadReadyParent(sql: BrowserSQL, hub: RuntimeHub, attemptID: string) {
   const [a] = await sql<
@@ -315,7 +328,7 @@ export function createSubstrateBrowsers(
     string,
     { scope: BrowserExecutionScope; actorUID: string; client: LiveClient }
   >();
-  const previewSessions = new Map<string, { sessionId: string; target: DeleteTarget }>();
+  const previewSessions = new Map<string, { sessionId: string; target: NativeActorDeleteTarget }>();
   const previewInFlight = new Map<
     string,
     { attemptID: string; promise: Promise<string | undefined> }
@@ -326,48 +339,6 @@ export function createSubstrateBrowsers(
     createHmac("sha256", secret).update(`kabiro-native-browser-v1:${id}`).digest("hex");
   const locked = <T>(id: string, work: () => Promise<T>) =>
     trackNativeOperation(withRuntimeSingleflight(`native-browser:${id}`, work));
-
-  async function deleteActorAndTemplate(opts: DeleteTarget) {
-    const { atespace, actorName, actorDone = false, templateDone = false } = opts;
-    const tpl = opts.templateName ?? actorName;
-    const actorGone =
-      actorDone ||
-      !atespace ||
-      !actorName ||
-      (await deleteNativeResource(call, "actor", { atespace, name: actorName }, opts.actorUid));
-    const templateGone =
-      templateDone ||
-      !atespace ||
-      !tpl ||
-      (actorGone &&
-        (await deleteNativeResource(call, "template", { atespace, name: tpl }, opts.templateUid)));
-    const now = new Date().toISOString();
-    return {
-      patch: {
-        ...(actorGone && !actorDone ? { actorDeletedAt: now } : {}),
-        ...(templateGone && !templateDone ? { templateDeletedAt: now } : {}),
-      } as Record<string, string>,
-      completed: actorGone && templateGone,
-      now,
-    };
-  }
-
-  async function ensureResource(
-    kind: "ActorTemplate" | "Actor",
-    ref: Ref,
-    existing: string | null | undefined,
-    createReq: unknown,
-    session: BrowserActorSession,
-    uidField: "templateUid" | "actorUid",
-  ) {
-    if (existing) return existing;
-    session.signal?.throwIfAborted();
-    const res = (await createOrGetNativeResource(call, kind, ref, createReq)) as NativeMeta;
-    const uid = res.metadata?.uid ?? "";
-    if (!uid) throw new Error(`Native Browser ${kind} UID is missing`);
-    await session.onPatch?.({ [uidField]: uid });
-    return uid;
-  }
 
   async function resumeBrowserActor(ref: Ref, session: BrowserActorSession) {
     if (session.existing?.resumed) return;
@@ -402,11 +373,13 @@ export function createSubstrateBrowsers(
     const ref: Ref = { atespace: session.atespace, name: session.actorName };
     const { image, ...transport } = session.installation;
     const { scope, atespace, actorName, workerSelector, resources, apps, signal } = session;
-    const templateUid = await ensureResource(
-      "ActorTemplate",
+    const templateUid = await ensureNativeResourceUid(call, {
+      kind: "ActorTemplate",
       ref,
-      session.existing?.templateUid,
-      {
+      existing: session.existing?.templateUid,
+      label: "Native Browser",
+      signal,
+      createReq: {
         actorTemplate: renderSubstrateBrowserTemplate({
           atespace,
           actorName,
@@ -420,23 +393,23 @@ export function createSubstrateBrowsers(
           apps,
         }),
       },
-      session,
-      "templateUid",
-    );
-    const actorUid = await ensureResource(
-      "Actor",
+      onCreated: (uid) => session.onPatch?.({ templateUid: uid }) ?? Promise.resolve(),
+    });
+    const actorUid = await ensureNativeResourceUid(call, {
+      kind: "Actor",
       ref,
-      session.existing?.actorUid,
-      {
+      existing: session.existing?.actorUid,
+      label: "Native Browser",
+      signal,
+      createReq: {
         actor: {
           metadata: ref,
           actorTemplate: ref,
           workerSelector: { matchLabels: workerSelector },
         },
       },
-      session,
-      "actorUid",
-    );
+      onCreated: (uid) => session.onPatch?.({ actorUid: uid }) ?? Promise.resolve(),
+    });
     await resumeBrowserActor(ref, session);
     await session.onPatch?.({ state: "active" });
     try {
@@ -482,7 +455,7 @@ export function createSubstrateBrowsers(
   async function cleanupPreview(
     attemptID: string,
     sessionId: string,
-    deleteOpts: DeleteTarget,
+    deleteOpts: NativeActorDeleteTarget,
     opts?: {
       extraPatch?: Record<string, unknown>;
       forceState?: string;
@@ -490,7 +463,7 @@ export function createSubstrateBrowsers(
       swallowUpdateError?: boolean;
     },
   ) {
-    const { patch, completed, now } = await deleteActorAndTemplate(deleteOpts);
+    const { patch, completed, now } = await deleteNativeActorAndTemplate(call, deleteOpts);
     if (!opts?.alwaysUpdate && !opts?.forceState && !Object.keys(patch).length && !completed)
       return;
     await patchState("preview", attemptID, sessionId, {
@@ -518,14 +491,16 @@ export function createSubstrateBrowsers(
         throw new Error("Native Browser requires the current declared App channels");
       const prior = await sql<{ native: BuildBrowserNativeState }[]>`
         SELECT native FROM kabiro.browser_session WHERE runtime_attempt_id=${scope.attemptID} AND native IS NOT NULL`;
-      const maxOom = maxSize(prior.map(({ native: n }) => (n.oomCrashed ? readSize(n) : null)));
+      const maxOom = maxComputeSize(
+        prior.map(({ native: n }) => (n.oomCrashed ? readComputeSize(n) : null)),
+      );
       const selected = browserInstallation.parse(options.browser ?? configuredBrowser());
-      const allocated = await resolveComputeSize(
+      const allocated = await resolveBrowserComputeSize(
         sql,
         a.projectID,
         "browser",
         installation,
-        maxOom ? nextOomStepUp(maxOom) : null,
+        maxOom,
       );
       const rendered = renderSubstrateBrowserTemplate({
         atespace: a.atespace,
@@ -561,7 +536,7 @@ export function createSubstrateBrowsers(
       SELECT native FROM kabiro.browser_session WHERE id=${scope.id} AND runtime_attempt_id=${scope.attemptID} LIMIT 1`;
     const n = row?.native;
     if (!n) return;
-    const { patch, completed, now } = await deleteActorAndTemplate({
+    const { patch, completed, now } = await deleteNativeActorAndTemplate(call, {
       atespace: n.atespace,
       actorName: n.actorName,
       actorUid: n.actorUid ?? undefined,
@@ -582,12 +557,12 @@ export function createSubstrateBrowsers(
     const { parent, channelsReady } = await loadReadyParent(database.client, hub, attemptID);
     if (!parent?.apps.length || !channelsReady) return undefined;
     let lastOom = lastOomSizeOf(parent.previewDesktop);
-    let allocated = await resolveComputeSize(
+    let allocated = await resolveBrowserComputeSize(
       database.client,
       parent.projectID,
       "preview",
       installation,
-      lastOom ? nextOomStepUp(lastOom) : null,
+      lastOom,
     );
     let steppedUpFrom: ComputeSize | null = null;
 
@@ -605,13 +580,13 @@ export function createSubstrateBrowsers(
           .update(`preview-desktop:${attemptID}:${userID}:${sessionId}`)
           .digest("hex"),
       };
-      let staleCleanup: DeleteTarget | undefined;
+      let staleCleanup: NativeActorDeleteTarget | undefined;
       await database.client.begin(async (sql) => {
         const [existing] = await sql<
           { p: Record<string, unknown> | null }[]
         >`SELECT preview_desktop AS p FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
         const prev = existing?.p ?? null;
-        lastOom = maxSize([lastOom, lastOomSizeOf(prev)]);
+        lastOom = maxComputeSize([lastOom, lastOomSizeOf(prev)]);
         if (prev) {
           const pt = previewTarget(prev);
           if (pt.atespace && pt.actorName && (!pt.actorDone || !pt.templateDone)) staleCleanup = pt;
@@ -631,7 +606,7 @@ export function createSubstrateBrowsers(
       });
       if (staleCleanup)
         void trackNativeOperation(
-          deleteActorAndTemplate(staleCleanup)
+          deleteNativeActorAndTemplate(call, staleCleanup)
             .then((r) => {
               if (!r.completed)
                 reportFailure("Preview cleanup incomplete", { attemptId: attemptID })(
@@ -640,7 +615,7 @@ export function createSubstrateBrowsers(
             })
             .catch(reportFailure("Preview cleanup failed", { attemptId: attemptID })),
         );
-      const target: DeleteTarget = { atespace: parent.atespace, actorName };
+      const target: NativeActorDeleteTarget = { atespace: parent.atespace, actorName };
       let client: LiveClient | undefined;
       try {
         const started = await launchBrowserActorSession({
@@ -669,7 +644,7 @@ export function createSubstrateBrowsers(
       } catch (cause) {
         client?.close();
         const oomFailure = isOomOrMemoryCrash(cause);
-        if (oomFailure) lastOom = maxSize([lastOom, size]);
+        if (oomFailure) lastOom = maxComputeSize([lastOom, size]);
         await cleanupPreview(attemptID, sessionId, target, {
           ...(oomFailure
             ? { extraPatch: { oomCrashed: true, ...(lastOom ? { lastOomSize: lastOom } : {}) } }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import { installationSetting } from "#db/schema";
-import type { createForgejoClient } from "#forge/forge";
+import { createForgejoClient } from "#forge/forge";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import {
   finishInstallationMaintenance,
@@ -488,21 +488,21 @@ describe("access profile contracts", () => {
 
   test.each([
     {
-      name: "static JS subresource within TTL hits 0 DB queries",
+      name: "static JS subresource while verified hits 0 DB queries",
       url: "https://runtime.test/assets/chunk-abc.js",
       method: "GET",
       headers: {},
       expectedDbCalls: 0,
     },
     {
-      name: "Vite module path within TTL hits 0 DB queries",
+      name: "Vite module path while verified hits 0 DB queries",
       url: "https://runtime.test/@vite/client",
       method: "GET",
       headers: {},
       expectedDbCalls: 0,
     },
     {
-      name: "review bridge asset within TTL hits 0 DB queries",
+      name: "review bridge asset while verified hits 0 DB queries",
       url: "https://runtime.test/__kabiro/review-bridge.js",
       method: "GET",
       headers: {},
@@ -583,14 +583,14 @@ describe("access profile contracts", () => {
       expect(await access.authorize(req, attemptID, "app")).toBe(token);
       expect(dbCalls).toBe(expectedDbCalls);
 
-      // After invalidateVerification() or TTL expiry, even static subresources re-verify.
+      // Event-driven invalidation forces re-verification without arbitrary TTL polling.
       if (expectedDbCalls === 0) {
+        nowMs += 10_000;
+        expect(await access.authorize(req, attemptID, "app")).toBe(token);
+        expect(dbCalls).toBe(0);
         access.invalidateVerification();
         expect(await access.authorize(req, attemptID, "app")).toBe(token);
         expect(dbCalls).toBe(1);
-        nowMs += 10_000;
-        expect(await access.authorize(req, attemptID, "app")).toBe(token);
-        expect(dbCalls).toBe(2);
         access.revokeAttempt(attemptID);
         expect(await access.authorize(req, attemptID, "app")).toBeUndefined();
       }
@@ -708,20 +708,20 @@ describe("access profile contracts", () => {
     }
   });
 
-  test("createProjectAppPreviews caches immutable 40-char commit SHA system.json and skips caching mutable branch refs", async () => {
+  test("createProjectAppPreviews delegates commit-SHA caching to the wired Forge client without reading KABIRO_FORGEJO_TOKEN", async () => {
     const projectID = "11111111-1111-4111-8111-111111111111";
     const userID = "22222222-2222-4222-8222-222222222222";
     const attemptID = "33333333-3333-4333-8333-333333333333";
     const sha = "a".repeat(40);
     let currentRevision = sha;
-    let getFileCalls = 0;
+    let fetchCalls = 0;
 
     const prevApi = process.env["KABIRO_FORGEJO_API_URL"];
     const prevOwner = process.env["KABIRO_FORGEJO_OWNER"];
     const prevToken = process.env["KABIRO_FORGEJO_TOKEN"];
     process.env["KABIRO_FORGEJO_API_URL"] = "https://forge.test/api/v1";
     process.env["KABIRO_FORGEJO_OWNER"] = "kabiro";
-    process.env["KABIRO_FORGEJO_TOKEN"] = "tok";
+    delete process.env["KABIRO_FORGEJO_TOKEN"];
 
     try {
       let queryIndex = 0;
@@ -776,39 +776,46 @@ describe("access profile contracts", () => {
           ]),
       };
 
-      const forge = {
-        getFile: async () => {
-          getFileCalls++;
-          return JSON.stringify({
-            version: 1,
-            primaryApp: "web",
-            apps: [
-              {
-                id: "web",
-                label: "Web App",
-                command: ["node", "app.js"],
-                port: 3000,
-                healthPath: "/",
-              },
-            ],
+      const contractJson = JSON.stringify({
+        version: 1,
+        primaryApp: "web",
+        apps: [
+          {
+            id: "web",
+            label: "Web App",
+            command: ["node", "app.js"],
+            port: 3000,
+            healthPath: "/",
+          },
+        ],
+      });
+      const forge = createForgejoClient({
+        apiURL: "https://forge.test/api/v1",
+        token: "tok",
+        fetch: async () => {
+          fetchCalls++;
+          return Response.json({
+            encoding: "base64",
+            sha: "b".repeat(40),
+            content: Buffer.from(contractJson).toString("base64"),
           });
         },
-      } as unknown as ReturnType<typeof createForgejoClient>;
+      });
 
       const previews = createProjectAppPreviews(database, () => ["app"], undefined, { forge });
 
-      // 40-char commit SHA is cached across calls.
+      // 40-char commit SHA is cached by the wired Forge client across calls.
       const first = await previews(projectID, userID);
       const second = await previews(projectID, userID);
       expect(first[0]?.label).toBe("Web App · Ticket");
       expect(second[0]?.label).toBe("Web App · Ticket");
-      expect(getFileCalls).toBe(1);
+      expect(fetchCalls).toBe(1);
 
       // Mutable branch ref is NOT cached across calls.
       currentRevision = "main";
       await previews(projectID, userID);
       await previews(projectID, userID);
-      expect(getFileCalls).toBe(3);
+      expect(fetchCalls).toBe(3);
     } finally {
       if (prevApi === undefined) delete process.env["KABIRO_FORGEJO_API_URL"];
       else process.env["KABIRO_FORGEJO_API_URL"] = prevApi;

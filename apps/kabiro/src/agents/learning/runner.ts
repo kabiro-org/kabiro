@@ -37,7 +37,12 @@ import { runtimeLearningMcpToken, substrateKabiroURL } from "#domain/runtime";
 import { json } from "../../platform/server/http";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
-import { createOpenCodeClient, readOpenCodeWorkspace } from "../agent/api";
+import {
+  connectOpenCodeRemoteMcp,
+  createOpenCodeClient,
+  openCodeActiveSessionsSchema,
+  readOpenCodeWorkspace,
+} from "../agent/api";
 import { timingSafeEqualString } from "../turn-authority/api";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -98,7 +103,6 @@ type ActiveMcpSession = {
 };
 
 const toIso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
-const activeSessionSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
 const withTimeout = (signal: AbortSignal, ms: number) =>
   AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 
@@ -517,7 +521,7 @@ async function probeActive(
   signal: AbortSignal,
 ) {
   try {
-    const parsed = activeSessionSchema.safeParse(
+    const parsed = openCodeActiveSessionsSchema.safeParse(
       await client.session.active({ signal: withTimeout(signal, 5_000) }),
     );
     return parsed.success
@@ -604,38 +608,23 @@ async function prepareOpenCodeSession(
     return false;
   });
   const { location } = await readOpenCodeWorkspace(oc);
-  await oc.experimental.mcp.add(
-    {
-      server: "kabiro_learning",
-      config: {
-        type: "remote",
-        url: substrateKabiroURL(`/internal/learning/${attemptID}`, {
-          connectorURL: deps.connectorURL,
-        }),
-        headers: {
-          Authorization: `Bearer ${runtimeLearningMcpToken(deps.signingKey, attemptID, generation)}`,
-        },
-        oauth: false,
-        codemode: false,
-        protocol: "legacy",
-        timeout: { startup: 10_000, catalog: 10_000, execution: 60_000 },
-      },
-    },
-    { signal: withTimeout(signal, 30_000) },
-  );
-  if (
-    !(await oc.mcp.list(undefined, { signal: withTimeout(signal, 5_000) })).data.some(
-      (e) => e.name === "kabiro_learning" && e.status.status === "connected",
-    )
-  )
-    throw new CommandError("unavailable", "Learning MCP facade did not connect");
+  const connected = await connectOpenCodeRemoteMcp(oc, {
+    server: "kabiro_learning",
+    url: substrateKabiroURL(`/internal/learning/${attemptID}`, {
+      connectorURL: deps.connectorURL,
+    }),
+    bearer: runtimeLearningMcpToken(deps.signingKey, attemptID, generation),
+    timeout: { startup: 10_000, catalog: 10_000, execution: 60_000 },
+    signal,
+  });
+  if (!connected) throw new CommandError("unavailable", "Learning MCP facade did not connect");
   return location;
 }
 
 async function drainSession(client: ReturnType<typeof createOpenCodeClient>, signal: AbortSignal) {
   const end = Date.now() + 8_000;
   while (Date.now() < end && !signal.aborted) {
-    const parsed = activeSessionSchema.safeParse(
+    const parsed = openCodeActiveSessionsSchema.safeParse(
       await client.session.active({ signal: AbortSignal.timeout(2_000) }).catch(() => null),
     );
     if (parsed.success && Object.keys(parsed.data).length === 0) break;

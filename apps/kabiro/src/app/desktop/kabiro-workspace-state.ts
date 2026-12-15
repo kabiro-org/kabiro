@@ -115,62 +115,43 @@ type PrimaryDesktopQueries = ReturnType<typeof createPrimaryDesktopQueries>;
 
 // Thin ergonomic facade over the single Solid 2.0 store + primary live queries (zero late-binding!).
 export function createKabiroWorkspaceSignals(
-  storePair: ReturnType<typeof createDesktopWorkspaceStore>,
+  [state, setState]: ReturnType<typeof createDesktopWorkspaceStore>,
   queries: PrimaryDesktopQueries,
 ) {
-  const [state, setState] = storePair;
-  const pair = <K extends keyof DesktopWorkspaceStore>(key: K) =>
-    [
-      () => state[key],
-      (
-        next:
-          | DesktopWorkspaceStore[K]
-          | ((prev: DesktopWorkspaceStore[K]) => DesktopWorkspaceStore[K]),
-      ) => {
-        const resolved =
-          typeof next === "function"
-            ? (next as (prev: DesktopWorkspaceStore[K]) => DesktopWorkspaceStore[K])(
-                untrack(() => state[key]),
-              )
-            : next;
-        setState((s) => {
-          s[key] = resolved;
-        });
-        return resolved;
-      },
-    ] as const;
-
-  const [selectedProjectID, setSelectedProjectID] = pair("selectedProjectID");
-  const [selectedTicketID, setSelectedTicketID] = pair("selectedTicketID");
-  const [chatTarget, setChatTarget] = pair("chatTarget");
-  const [chatHistory, setChatHistory] = pair("chatHistory");
-  const [crossProjectReturn, setCrossProjectReturn] = pair("crossProjectReturn");
-  const [epicProposals, setEpicProposals] = pair("epicProposals");
-  const [ideNavigation, setIDENavigation] = pair("ideNavigation");
-  const [pendingInterviewAnswer, setPendingInterviewAnswer] = pair("pendingInterviewAnswer");
-  const [syncError, setSyncError] = pair("syncError");
-  const [projectSearchQuery, setProjectSearchQuery] = pair("projectSearchQuery");
-  const [boardHistoryOpen, setBoardHistoryOpen] = pair("boardHistoryOpen");
-  const [correctionTarget, setCorrectionTarget] = pair("correctionTarget");
-  const [implementationPreparation, setImplementationPreparation] = pair(
-    "implementationPreparation",
-  );
+  const write =
+    <K extends keyof DesktopWorkspaceStore>(key: K) =>
+    (
+      next:
+        | DesktopWorkspaceStore[K]
+        | ((prev: DesktopWorkspaceStore[K]) => DesktopWorkspaceStore[K]),
+    ) => {
+      const value =
+        typeof next === "function"
+          ? (next as (prev: DesktopWorkspaceStore[K]) => DesktopWorkspaceStore[K])(
+              untrack(() => state[key]),
+            )
+          : next;
+      setState((s) => {
+        s[key] = value;
+      });
+      return value;
+    };
 
   return {
     state,
     setState,
-    selectedProjectID,
-    setSelectedProjectID,
-    selectedTicketID,
-    setSelectedTicketID,
-    chatTarget,
-    setChatTarget,
-    chatHistory,
-    setChatHistory,
-    crossProjectReturn,
-    setCrossProjectReturn,
-    epicProposals,
-    setEpicProposals,
+    selectedProjectID: () => state.selectedProjectID,
+    setSelectedProjectID: write("selectedProjectID"),
+    selectedTicketID: () => state.selectedTicketID,
+    setSelectedTicketID: write("selectedTicketID"),
+    chatTarget: () => state.chatTarget,
+    setChatTarget: write("chatTarget"),
+    chatHistory: () => state.chatHistory,
+    setChatHistory: write("chatHistory"),
+    crossProjectReturn: () => state.crossProjectReturn,
+    setCrossProjectReturn: write("crossProjectReturn"),
+    epicProposals: () => state.epicProposals,
+    setEpicProposals: write("epicProposals"),
     clarificationOrigins: new Set<string>(),
     assistantTicketID: () =>
       state.chatTarget.kind === "ticket" ? state.chatTarget.ticketID : undefined,
@@ -179,10 +160,10 @@ export function createKabiroWorkspaceSignals(
       (state.chatTarget.space === "system" || state.chatTarget.space === "agents")
         ? state.chatTarget.space
         : "project",
-    ideNavigation,
-    setIDENavigation,
-    pendingInterviewAnswer,
-    setPendingInterviewAnswer,
+    ideNavigation: () => state.ideNavigation,
+    setIDENavigation: write("ideNavigation"),
+    pendingInterviewAnswer: () => state.pendingInterviewAnswer,
+    setPendingInterviewAnswer: write("pendingInterviewAnswer"),
     detail: (): TicketDetail | undefined => queries.ticketDetailQuery.data(),
     setDetail: (next: TicketDetail | undefined) => queries.ticketDetailQuery.mutate(next),
     changes: (): Change[] => queries.lifecycleQuery.data()?.changes ?? [],
@@ -192,18 +173,18 @@ export function createKabiroWorkspaceSignals(
       queries.lifecycleQuery.data() ? state.selectedProjectID : undefined,
     delivery: (): DeliveryView | undefined => queries.deliveryQuery.data(),
     setDelivery: (next: DeliveryView | undefined) => queries.deliveryQuery.mutate(next),
-    syncError,
-    setSyncError,
+    syncError: () => state.syncError,
+    setSyncError: write("syncError"),
     ticketDrafts: new Map<string, TicketDraft>(),
     personalDrafts: new Map<string, PersonalTicketDraft>(),
-    projectSearchQuery,
-    setProjectSearchQuery,
-    boardHistoryOpen,
-    setBoardHistoryOpen,
-    correctionTarget,
-    setCorrectionTarget,
-    implementationPreparation,
-    setImplementationPreparation,
+    projectSearchQuery: () => state.projectSearchQuery,
+    setProjectSearchQuery: write("projectSearchQuery"),
+    boardHistoryOpen: () => state.boardHistoryOpen,
+    setBoardHistoryOpen: write("boardHistoryOpen"),
+    correctionTarget: () => state.correctionTarget,
+    setCorrectionTarget: write("correctionTarget"),
+    implementationPreparation: () => state.implementationPreparation,
+    setImplementationPreparation: write("implementationPreparation"),
   };
 }
 

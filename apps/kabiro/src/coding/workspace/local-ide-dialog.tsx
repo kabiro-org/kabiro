@@ -1,7 +1,8 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
+import { createClipboardFeedback } from "../../app/ui/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getSSHGatewayInfo } from "../../platform/server-functions/platform";
 
@@ -19,16 +20,13 @@ export function LocalIDEDialog(props: {
   target?: LocalConnectTarget | undefined;
   onClose: () => void;
 }) {
-  const [copied, setCopied] = createSignal<
-    { key: "prompt" | "url" | "ssh"; seq: number } | undefined
-  >(undefined);
-  const copiedKey = () => copied()?.key;
-
-  createEffect(copied, (current) => {
-    if (!current) return;
-    const timer = setTimeout(() => setCopied(undefined), 1800);
-    return () => clearTimeout(timer);
+  const [copiedKey, setCopiedKey] = createSignal<"prompt" | "url" | "ssh" | undefined>(() => {
+    props.open;
+    return undefined;
   });
+  const clipboard = createClipboardFeedback(() => `${props.open}:${copiedKey() ?? ""}`);
+  const isCopied = (key: "prompt" | "url" | "ssh") =>
+    copiedKey() === key && clipboard.state() === "success";
 
   const sshInfoQuery = createLiveQuery<{ enabled: boolean; host: string; port: number }, true>({
     scope: () => (props.open ? true : undefined),
@@ -42,13 +40,6 @@ export function LocalIDEDialog(props: {
       })),
     fallbackError: "",
   });
-
-  createChangeEffect(
-    () => props.open,
-    (open) => {
-      if (open) setCopied(undefined);
-    },
-  );
 
   const origin = () =>
     typeof window !== "undefined" ? window.location.origin : "https://kabiro.local";
@@ -82,8 +73,8 @@ export function LocalIDEDialog(props: {
 
   async function copy(key: "prompt" | "url" | "ssh", value: string) {
     if (!value || typeof navigator === "undefined" || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(value);
-    setCopied((prev) => ({ key, seq: (prev?.seq ?? 0) + 1 }));
+    setCopiedKey(key);
+    await clipboard.copy(value);
   }
 
   return (
@@ -109,7 +100,7 @@ export function LocalIDEDialog(props: {
             class="primary-button min-h-8 w-full justify-center rounded-pill px-4 py-1.5 text-xs font-medium"
             onClick={() => void copy("prompt", agentPrompt())}
           >
-            {copiedKey() === "prompt" ? t("common.copied") : t("workspace.localAgentCopyPrompt")}
+            {isCopied("prompt") ? t("common.copied") : t("workspace.localAgentCopyPrompt")}
           </button>
         </div>
 
@@ -122,7 +113,7 @@ export function LocalIDEDialog(props: {
               class="workspace-action min-h-7 flex-none rounded-pill border border-line-default bg-card px-3 py-0.5 text-xs font-medium text-ink hover:bg-card-hover"
               onClick={() => void copy("url", mcpURL())}
             >
-              {copiedKey() === "url" ? t("common.copied") : t("common.copyUrl")}
+              {isCopied("url") ? t("common.copied") : t("common.copyUrl")}
             </button>
           </div>
           <p class="m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
@@ -141,7 +132,7 @@ export function LocalIDEDialog(props: {
                   class="workspace-action min-h-7 flex-none rounded-pill border border-line-default bg-card px-3 py-0.5 text-xs font-medium text-ink hover:bg-card-hover"
                   onClick={() => void copy("ssh", command())}
                 >
-                  {copiedKey() === "ssh" ? t("common.copied") : t("workspace.localAgentCopySsh")}
+                  {isCopied("ssh") ? t("common.copied") : t("workspace.localAgentCopySsh")}
                 </button>
               </div>
               <p class="m-0 text-xs leading-[var(--leading-body)] text-ink-muted">

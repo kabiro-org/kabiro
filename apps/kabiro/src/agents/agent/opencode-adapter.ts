@@ -260,6 +260,11 @@ export async function ensureOpenCodeMessageBoundary(
   );
 }
 
+export const openCodeActiveSessionsSchema = z.record(
+  z.string(),
+  z.object({ type: z.literal("running") }),
+);
+
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
   const session = await client.session.get({ sessionID: root }, timeout5s());
   if (session.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
@@ -279,7 +284,7 @@ export async function observeOpenCodeWork(client: OpenCodeClient, root: string) 
       }),
     )
     .parse(rawShells.data);
-  const active = z.record(z.string(), z.object({ type: z.literal("running") })).parse(rawActive);
+  const active = openCodeActiveSessionsSchema.parse(rawActive);
   const ownedShells = shells.filter(
     (s) => s.metadata.sessionID && sessionIDs.has(s.metadata.sessionID),
   );
@@ -430,6 +435,43 @@ const facades = {
   },
 };
 
+export async function connectOpenCodeRemoteMcp(
+  client: OpenCodeClient,
+  options: {
+    server: string;
+    url: string;
+    bearer: string;
+    timeout: { startup: number; catalog: number; execution: number };
+    signal?: AbortSignal;
+  },
+): Promise<boolean> {
+  const addSignal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
+    : AbortSignal.timeout(30_000);
+  const listSignal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(5_000)])
+    : AbortSignal.timeout(5_000);
+  await client.experimental.mcp.add(
+    {
+      server: options.server,
+      config: {
+        type: "remote",
+        url: options.url,
+        headers: { Authorization: `Bearer ${options.bearer}` },
+        oauth: false,
+        codemode: false,
+        protocol: "legacy",
+        timeout: options.timeout,
+      },
+    },
+    { signal: addSignal },
+  );
+  const servers = await client.mcp.list(undefined, { signal: listSignal });
+  return servers.data.some(
+    (entry) => entry.name === options.server && entry.status.status === "connected",
+  );
+}
+
 async function registerOpenCodeFacade(
   client: OpenCodeClient,
   server: keyof typeof facades,
@@ -437,25 +479,13 @@ async function registerOpenCodeFacade(
   bearer: string,
 ) {
   const facade = facades[server];
-  await client.experimental.mcp.add(
-    {
-      server,
-      config: {
-        type: "remote",
-        url: endpoint,
-        headers: { Authorization: `Bearer ${bearer}` },
-        oauth: false,
-        codemode: false,
-        protocol: "legacy",
-        timeout: facade.timeout,
-      },
-    },
-    { signal: AbortSignal.timeout(30_000) },
-  );
-  const servers = await client.mcp.list(undefined, timeout5s());
-  if (!servers.data.some((entry) => entry.name === server && entry.status.status === "connected")) {
-    throw new Error(facade.failure);
-  }
+  const connected = await connectOpenCodeRemoteMcp(client, {
+    server,
+    url: endpoint,
+    bearer,
+    timeout: facade.timeout,
+  });
+  if (!connected) throw new Error(facade.failure);
 }
 
 export const connectOpenCodeBrowser = (client: OpenCodeClient, endpoint: string, bearer: string) =>

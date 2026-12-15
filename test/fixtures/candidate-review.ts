@@ -6,7 +6,7 @@ import {
   createReviewAdmission,
 } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import type { createSubstrateBrowsers, RuntimeHub } from "../../apps/kabiro/src/coding/runtime/api";
 import { buildModelID, fixture } from "./change-agent-turns";
 

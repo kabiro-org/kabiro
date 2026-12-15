@@ -322,6 +322,77 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     executeWorkspaceAgent,
   };
 
+  async function loadAgentForWrite(
+    userID: string,
+    projectID: string,
+    agentSlug: string,
+    checkedAuthority?: Awaited<ReturnType<typeof requireContributorOrHigherAuthority>>,
+  ) {
+    const authority =
+      checkedAuthority ??
+      (await requireContributorOrHigherAuthority(requireMember, userID, projectID));
+    const canDevelop = Boolean(authority.develop || authority.manage);
+    const repoInfo = await repoSync.inspectProjectRepository(
+      projectID,
+      canDevelop ? userID : undefined,
+      { fresh: true, requireFreshOverlay: canDevelop },
+    );
+    const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
+    if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
+    return { canDevelop, repoInfo, agent };
+  }
+
+  async function mutateAgentEvals(
+    userID: string,
+    projectID: string,
+    agentSlug: string,
+    mutation: Parameters<typeof patchEvalsJson>[1],
+    commitMessage: (agentName: string) => string,
+  ) {
+    const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
+    const canDevelop = Boolean(authority.develop || authority.manage);
+    const [repoInfo, awakeWs] = await Promise.all([
+      repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
+        fresh: true,
+        requireFreshOverlay: canDevelop,
+      }),
+      canDevelop
+        ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
+        : Promise.resolve(null),
+    ]);
+    const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
+    if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
+    if (!agent.evalsPath || !isSafeAgentContentPath(agent.evalsPath)) {
+      throw new CommandError(
+        "conflict",
+        "This agent does not define an evalsPath file in .kabiro/agents.json.",
+      );
+    }
+    const existingRaw = awakeWs
+      ? repoInfo.fileMap.get(agent.evalsPath)
+      : ((await repoSync.readSuggestionFile(projectID, agent.slug, agent.evalsPath)) ??
+        repoInfo.fileMap.get(agent.evalsPath));
+    let patched: ReturnType<typeof patchEvalsJson>;
+    try {
+      patched = patchEvalsJson(existingRaw, mutation);
+    } catch (cause) {
+      throw new CommandError(
+        "conflict",
+        cause instanceof Error ? cause.message : "Could not patch evals.json.",
+      );
+    }
+    const outcome = await repoSync.writeAgentContentFiles({
+      userID,
+      projectID,
+      agentSlug: agent.slug,
+      canDevelop,
+      files: [{ path: agent.evalsPath, content: patched.content }],
+      commitMessage: commitMessage(agent.name),
+      prTitle: `Agent evals: ${agent.name}`,
+    });
+    return { agent, outcome, evalKey: patched.evalKey };
+  }
+
   return {
     snapshot: (userID: string, projectID: string, options?: ProjectAgentsSnapshotOptions) =>
       buildSnapshotImpl(dependencies, ctx, userID, projectID, options),
@@ -387,16 +458,8 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentSlug: string,
       rawInstructions: string,
     ): Promise<ContentWriteOutcome> {
-      const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
       const { instructions } = studioSaveInstructionsInput.parse({ instructions: rawInstructions });
-      const canDevelop = Boolean(authority.develop || authority.manage);
-      const repoInfo = await repoSync.inspectProjectRepository(
-        projectID,
-        canDevelop ? userID : undefined,
-        { fresh: true, requireFreshOverlay: canDevelop },
-      );
-      const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
-      if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
+      const { canDevelop, agent } = await loadAgentForWrite(userID, projectID, agentSlug);
       if (!agent.instructionsPath || !isSafeAgentContentPath(agent.instructionsPath)) {
         throw new CommandError(
           "conflict",
@@ -437,14 +500,12 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       if (!extractedText) {
         throw new CommandError("conflict", "No readable text could be extracted from this file.");
       }
-      const canDevelop = Boolean(authority.develop || authority.manage);
-      const repoInfo = await repoSync.inspectProjectRepository(
+      const { canDevelop, agent } = await loadAgentForWrite(
+        userID,
         projectID,
-        canDevelop ? userID : undefined,
-        { fresh: true, requireFreshOverlay: canDevelop },
+        agentSlug,
+        authority,
       );
-      const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
-      if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
       if (!agent.knowledgeDir || !isSafeAgentContentPath(agent.knowledgeDir)) {
         throw new CommandError(
           "conflict",
@@ -480,15 +541,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentSlug: string,
       docPath: string,
     ): Promise<ContentWriteOutcome> {
-      const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
-      const canDevelop = Boolean(authority.develop || authority.manage);
-      const repoInfo = await repoSync.inspectProjectRepository(
-        projectID,
-        canDevelop ? userID : undefined,
-        { fresh: true, requireFreshOverlay: canDevelop },
-      );
-      const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
-      if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
+      const { canDevelop, agent } = await loadAgentForWrite(userID, projectID, agentSlug);
       const target = agent.knowledgeDocs.find((d) => d.path === docPath || d.name === docPath);
       if (!target || !isSafeAgentContentPath(target.path)) {
         throw new CommandError("not-found", "Knowledge file not found.");
@@ -510,49 +563,15 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentSlug: string,
       raw: StudioEvalUpsert,
     ): Promise<ContentWriteOutcome & { evalKey: string }> {
-      const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
       const entry = studioEvalUpsertInput.parse(raw);
-      const canDevelop = Boolean(authority.develop || authority.manage);
-      const [repoInfo, awakeWs] = await Promise.all([
-        repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
-          fresh: true,
-          requireFreshOverlay: canDevelop,
-        }),
-        canDevelop
-          ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
-          : Promise.resolve(null),
-      ]);
-      const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
-      if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
-      if (!agent.evalsPath || !isSafeAgentContentPath(agent.evalsPath)) {
-        throw new CommandError(
-          "conflict",
-          "This agent does not define an evalsPath file in .kabiro/agents.json.",
-        );
-      }
-      const existingRaw = awakeWs
-        ? repoInfo.fileMap.get(agent.evalsPath)
-        : ((await repoSync.readSuggestionFile(projectID, agent.slug, agent.evalsPath)) ??
-          repoInfo.fileMap.get(agent.evalsPath));
-      let patched: ReturnType<typeof patchEvalsJson>;
-      try {
-        patched = patchEvalsJson(existingRaw, { kind: "upsert", entry });
-      } catch (cause) {
-        throw new CommandError(
-          "conflict",
-          cause instanceof Error ? cause.message : "Could not patch evals.json.",
-        );
-      }
-      const outcome = await repoSync.writeAgentContentFiles({
+      const { outcome, evalKey } = await mutateAgentEvals(
         userID,
         projectID,
-        agentSlug: agent.slug,
-        canDevelop,
-        files: [{ path: agent.evalsPath, content: patched.content }],
-        commitMessage: `Update eval "${entry.name}" for ${agent.name}`,
-        prTitle: `Agent evals: ${agent.name}`,
-      });
-      return { ...outcome, evalKey: patched.evalKey };
+        agentSlug,
+        { kind: "upsert", entry },
+        (name) => `Update eval "${entry.name}" for ${name}`,
+      );
+      return { ...outcome, evalKey };
     },
 
     async upsertEvalBatch(
@@ -561,48 +580,14 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentSlug: string,
       raw: readonly StudioEvalUpsert[],
     ): Promise<ContentWriteOutcome & { count: number }> {
-      const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
       const entries = studioEvalBatchUpsertInput.parse(raw);
-      const canDevelop = Boolean(authority.develop || authority.manage);
-      const [repoInfo, awakeWs] = await Promise.all([
-        repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
-          fresh: true,
-          requireFreshOverlay: canDevelop,
-        }),
-        canDevelop
-          ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
-          : Promise.resolve(null),
-      ]);
-      const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
-      if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
-      if (!agent.evalsPath || !isSafeAgentContentPath(agent.evalsPath)) {
-        throw new CommandError(
-          "conflict",
-          "This agent does not define an evalsPath file in .kabiro/agents.json.",
-        );
-      }
-      const existingRaw = awakeWs
-        ? repoInfo.fileMap.get(agent.evalsPath)
-        : ((await repoSync.readSuggestionFile(projectID, agent.slug, agent.evalsPath)) ??
-          repoInfo.fileMap.get(agent.evalsPath));
-      let patched: ReturnType<typeof patchEvalsJson>;
-      try {
-        patched = patchEvalsJson(existingRaw, { kind: "upsertBatch", entries });
-      } catch (cause) {
-        throw new CommandError(
-          "conflict",
-          cause instanceof Error ? cause.message : "Could not patch evals.json.",
-        );
-      }
-      const outcome = await repoSync.writeAgentContentFiles({
+      const { outcome } = await mutateAgentEvals(
         userID,
         projectID,
-        agentSlug: agent.slug,
-        canDevelop,
-        files: [{ path: agent.evalsPath, content: patched.content }],
-        commitMessage: `Import ${entries.length} eval cases for ${agent.name}`,
-        prTitle: `Agent evals: ${agent.name}`,
-      });
+        agentSlug,
+        { kind: "upsertBatch", entries },
+        (name) => `Import ${entries.length} eval cases for ${name}`,
+      );
       return { ...outcome, count: entries.length };
     },
 
@@ -612,44 +597,13 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentSlug: string,
       evalKey: string,
     ): Promise<ContentWriteOutcome> {
-      const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
-      const canDevelop = Boolean(authority.develop || authority.manage);
-      const [repoInfo, awakeWs] = await Promise.all([
-        repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
-          fresh: true,
-          requireFreshOverlay: canDevelop,
-        }),
-        canDevelop
-          ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
-          : Promise.resolve(null),
-      ]);
-      const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
-      if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
-      if (!agent.evalsPath || !isSafeAgentContentPath(agent.evalsPath)) {
-        throw new CommandError("conflict", "This agent does not define an evalsPath file.");
-      }
-      const existingRaw = awakeWs
-        ? repoInfo.fileMap.get(agent.evalsPath)
-        : ((await repoSync.readSuggestionFile(projectID, agent.slug, agent.evalsPath)) ??
-          repoInfo.fileMap.get(agent.evalsPath));
-      let patched: ReturnType<typeof patchEvalsJson>;
-      try {
-        patched = patchEvalsJson(existingRaw, { kind: "delete", evalKey });
-      } catch (cause) {
-        throw new CommandError(
-          "conflict",
-          cause instanceof Error ? cause.message : "Could not patch evals.json.",
-        );
-      }
-      const outcome = await repoSync.writeAgentContentFiles({
+      const { agent, outcome } = await mutateAgentEvals(
         userID,
         projectID,
-        agentSlug: agent.slug,
-        canDevelop,
-        files: [{ path: agent.evalsPath, content: patched.content }],
-        commitMessage: `Remove eval "${evalKey}" from ${agent.name}`,
-        prTitle: `Agent evals: ${agent.name}`,
-      });
+        agentSlug,
+        { kind: "delete", evalKey },
+        (name) => `Remove eval "${evalKey}" from ${name}`,
+      );
       if (outcome.mode === "workspace") {
         await deleteEvalResultRow(database.db, projectID, agent.slug, evalKey);
       }

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { type SkillContent, skillRevisionInput } from "#domain/skills-and-mcp";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   appendConversationEntry,
   ensureConversationIn,
@@ -11,6 +10,7 @@ import {
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import type { ServerResult } from "../../apps/kabiro/src/platform/server-functions/result";
 import {
   fixture as buildFixture,

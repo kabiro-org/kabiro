@@ -11,7 +11,14 @@ import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "./connections";
 import { mcpDigest } from "./controller-library";
-import type { MCPSourceTool } from "./source-tool-contract";
+
+export type MCPSourceTool = {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  schemaKey?: string;
+  run(args: Record<string, unknown>): Promise<{ content: string; isError: boolean }>;
+};
 
 const MAX_COMPILED_SCHEMAS = 512;
 const compiledSchemas = new Map<string, ReturnType<typeof z.fromJSONSchema>>();

@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, notInArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   monitoringIncident,
@@ -80,13 +80,9 @@ const incidentInvalidations = (projectId: string) => [
   { projectId, scope: "inputs" as const },
 ];
 
-export async function lockMonitoringProjectIn(db: TransactionDb, projectId: string): Promise<void> {
-  await db
-    .select({ id: project.id })
-    .from(project)
-    .where(eq(project.id, projectId))
-    .for("no key update");
-}
+/** Exclusivity is enforced by monitoring_incident_project_diagnosing_idx; retained for worker.ts. */
+export const lockMonitoringProjectIn = (_db: TransactionDb, _projectId: string): Promise<void> =>
+  Promise.resolve();
 
 export async function hasBusyProjectIncidentIn(
   db: TransactionDb,
@@ -257,17 +253,16 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
     try {
       return await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        await lockMonitoringProjectIn(db, incident.projectId);
         if (await hasBusyProjectIncidentIn(db, incident.projectId)) return null;
         const authority = await monitoringAuthorityIn(database, sql, incident.id);
-        const [locked] = await db
+        const [queued] = await db
           .select({ id: monitoringIncident.id })
           .from(monitoringIncident)
           .where(
             and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
           )
-          .for("update");
-        if (!locked) return null;
+          .limit(1);
+        if (!queued) return null;
         const modelId = await deps.models.resolve("planning", sql, {
           projectID: incident.projectId,
           userID: authority.userId,
@@ -291,7 +286,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           loadMonitoringProjectContextIn(db, incident.projectId),
         ]);
         const skillAssignment = { ...assigned, projectContext, codeAccess };
-        await db
+        const [claimed] = await db
           .update(monitoringIncident)
           .set({
             state: "diagnosing",
@@ -304,11 +299,14 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           })
           .where(
             and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
-          );
+          )
+          .returning({ id: monitoringIncident.id });
+        if (!claimed) return null;
         await notifyInvalidation(sql, incidentInvalidations(incident.projectId));
         return { authority, modelId, reference, skillAssignment };
       });
     } catch (cause) {
+      if (isUniqueViolation(cause)) return null;
       if (cause instanceof CommandError) {
         await settleIncidentFailure(database, incident.id, cause.message);
         return null;

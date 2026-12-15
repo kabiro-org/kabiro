@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { ProjectAgentOutput } from "#domain/conversation";
 import { createOrchestratorTriggerRouter } from "../../apps/kabiro/src/agents/agent/triggers";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { streamConversation } from "../../apps/kabiro/src/agents/conversations/client";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import {
   chatCompletionResponse,
   createMockOpenAIServer,

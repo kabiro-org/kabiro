@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   appendConversationEntry,
   ensureConversationIn,
@@ -10,6 +9,7 @@ import { createProjectAgentController } from "../../apps/kabiro/src/agents/orche
 import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
 import { createSkillService } from "../../apps/kabiro/src/agents/skills/api";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";

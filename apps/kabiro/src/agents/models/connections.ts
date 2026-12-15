@@ -106,6 +106,53 @@ async function readConnection(
   return row && row.version !== null ? { ...row, version: row.version } : undefined;
 }
 
+export async function readRoleConnectionReference(
+  target: DatabaseTransaction | ModelsDatabase["db"],
+  role: "planning" | "build",
+): Promise<ModelConnectionReference | undefined> {
+  const [row] = await connectionDb(target)
+    .select({
+      connectionID: modelSettings.connectionId,
+      version: modelSettings.connectionVersion,
+    })
+    .from(modelSettings)
+    .where(and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, role)))
+    .limit(1);
+  return row?.connectionID && row.version !== null
+    ? { connectionID: row.connectionID, version: row.version }
+    : undefined;
+}
+
+export async function resolveRoleModelConnection(
+  target: DatabaseTransaction | ModelsDatabase["db"],
+  role: "planning" | "build",
+): Promise<{
+  reference: ModelConnectionReference | null;
+  provider: ModelProvider | null;
+  defaultModelId: string | null;
+}> {
+  const db = connectionDb(target);
+  const [ref, [defaults]] = await Promise.all([
+    readRoleConnectionReference(db, role),
+    db
+      .select({
+        modelId:
+          role === "planning"
+            ? expression<string | null>`${modelSettings.settings}->>'planningModelId'`
+            : expression<string | null>`${modelSettings.settings}->>'buildModelId'`,
+      })
+      .from(modelSettings)
+      .where(DEFAULT_SETTINGS_WHERE)
+      .limit(1),
+  ]);
+  const conn = ref ? await readConnection(db, ref.connectionID, ref.version) : undefined;
+  return {
+    reference: ref ?? null,
+    provider: conn?.provider ?? null,
+    defaultModelId: defaults?.modelId?.trim() || null,
+  };
+}
+
 const toConnectionView = (
   connectionID: string,
   row: { version: number; provider: ModelProvider; endpoint: string | null },
@@ -353,23 +400,10 @@ export function createModelConnections(
       );
       return result;
     },
-    async reference(
+    reference: (
       role: "planning" | "build",
       sql: DatabaseTransaction,
-    ): Promise<ModelConnectionReference | undefined> {
-      const [row] = await drizzleTransaction(sql)
-        .select({
-          connectionID: modelSettings.connectionId,
-          version: modelSettings.connectionVersion,
-        })
-        .from(modelSettings)
-        .where(
-          and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, role)),
-        );
-      return row?.connectionID && row.version !== null
-        ? { connectionID: row.connectionID, version: row.version }
-        : undefined;
-    },
+    ): Promise<ModelConnectionReference | undefined> => readRoleConnectionReference(sql, role),
     async list(userID: string): Promise<ModelConnectionView[]> {
       return database.client.begin(async (sql) => {
         await requireSystemManagerIn(sql, userID);

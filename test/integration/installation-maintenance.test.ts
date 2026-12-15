@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { drizzleTransaction } from "#db/client";
 import { unknownCounters } from "#domain/usage";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import {
   assertInstallationAdmittingIn,
   assertUntrashedTicketIn,
@@ -47,7 +47,7 @@ function setKnowledgeGeneration(
     updatedAt: now,
     completedAt: state === "failed" ? now : null,
   });
-  return sql`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generations', jsonb_build_array(${payload}::jsonb)) WHERE id = ${projectId}`;
+  return sql`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generation', ${payload}::jsonb) WHERE id = ${projectId}`;
 }
 
 test(
@@ -69,9 +69,9 @@ test(
       );
       expect(await installationInMaintenance(database)).toBe(false);
       const [retained] = await database.client<{ state: string }[]>`
-        SELECT gen->>'state' AS state
-        FROM kabiro.project p, jsonb_array_elements(COALESCE(p.knowledge_state->'generations', '[]'::jsonb)) AS gen
-        WHERE p.id = ${projectID} AND gen->>'id' = ${generationID}`;
+        SELECT p.knowledge_state->'generation'->>'state' AS state
+        FROM kabiro.project p
+        WHERE p.id = ${projectID} AND p.knowledge_state->'generation'->>'id' = ${generationID}`;
       expect(retained?.state).toBe("pending");
 
       await setKnowledgeGeneration(database.client, projectID, userID, generationID, "failed");

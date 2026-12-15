@@ -93,25 +93,7 @@ function collectManifestReferencedPaths(
 const OVERLAY_TIMEOUT = Symbol("overlay-timeout");
 const DEFAULT_READ_OVERLAY_TIMEOUT_MS = 1_200;
 const DEFAULT_WRITE_OVERLAY_TIMEOUT_MS = 5_000;
-const MAX_SEQUENTIAL_SUGGESTION_BRANCHES = 20;
-
-type OptionalPullRequestLister = {
-  listPullRequests?: (
-    repository: { owner: string; name: string },
-    options?: { state?: "open" | "closed" | "all"; base?: string },
-  ) => Promise<
-    readonly {
-      number: number;
-      url: string;
-      state: string;
-      merged: boolean;
-      baseBranch: string;
-      baseSha: string;
-      headBranch: string;
-      headSha: string;
-    }[]
-  >;
-};
+const MAX_ACTIVE_SUGGESTION_BRANCHES = 128;
 
 export function createProjectAgentRepoSync(dependencies: {
   database: ReturnType<typeof createDatabase>;
@@ -121,16 +103,15 @@ export function createProjectAgentRepoSync(dependencies: {
   overlayTimeoutMs?: number | undefined;
 }) {
   const { database, forge, forgeOwner, runtimeHub, overlayTimeoutMs } = dependencies;
-
-  const forgeFileCache = new Map<
-    string,
-    { headSha: string; paths: string[]; files: Map<string, string> }
-  >();
   const activeSuggestionBranches = new Map<string, string>();
-  const FORGE_CACHE_MAX = 32;
 
-  function invalidateRepoCache(projectID: string) {
-    forgeFileCache.delete(projectID);
+  function rememberSuggestionBranch(cacheKey: string, branch: string) {
+    activeSuggestionBranches.delete(cacheKey);
+    if (activeSuggestionBranches.size >= MAX_ACTIVE_SUGGESTION_BRANCHES) {
+      const oldest = activeSuggestionBranches.keys().next().value;
+      if (oldest !== undefined) activeSuggestionBranches.delete(oldest);
+    }
+    activeSuggestionBranches.set(cacheKey, branch);
   }
 
   async function loadForgeFiles(
@@ -146,10 +127,6 @@ export function createProjectAgentRepoSync(dependencies: {
       const defaultBranch = fresh
         ? await forge.getDefaultBranch(repository)
         : await forge.getDefaultBranchCached(repository);
-      const cached = forgeFileCache.get(projectID);
-      if (cached && cached.headSha === defaultBranch.headSha) {
-        return { paths: cached.paths, files: new Map(cached.files) };
-      }
       const entries = await forge.listFiles(repository, defaultBranch.headSha);
       const entryMap = new Map(entries.map((e) => [e.path, e]));
       const candidateEntries = entries
@@ -182,13 +159,7 @@ export function createProjectAgentRepoSync(dependencies: {
         }
       }
 
-      const paths = entries.map((entry) => entry.path);
-      if (forgeFileCache.size >= FORGE_CACHE_MAX) {
-        const oldest = forgeFileCache.keys().next().value;
-        if (oldest !== undefined) forgeFileCache.delete(oldest);
-      }
-      forgeFileCache.set(projectID, { headSha: defaultBranch.headSha, paths, files });
-      return { paths, files: new Map(files) };
+      return { paths: entries.map((entry) => entry.path), files };
     } catch {
       /* Repository may be initializing or unreachable; never block Studio. */
       return empty;
@@ -334,52 +305,6 @@ export function createProjectAgentRepoSync(dependencies: {
     };
   }
 
-  async function findListedOpenPr(
-    repository: { owner: string; name: string },
-    baseBranch: string,
-    baseBranchName: string,
-  ) {
-    const maybeList = (forge as unknown as OptionalPullRequestLister | undefined)?.listPullRequests;
-    if (typeof maybeList !== "function") return null;
-    try {
-      const listed = await maybeList(repository, { state: "open", base: baseBranch });
-      return (
-        listed.find(
-          (pr) =>
-            pr.state === "open" &&
-            pr.baseBranch === baseBranch &&
-            (pr.headBranch === baseBranchName || pr.headBranch.startsWith(`${baseBranchName}-`)),
-        ) ?? null
-      );
-    } catch {
-      return null;
-    }
-  }
-
-  async function probeSequentialSuggestionBranches(
-    repository: { owner: string; name: string },
-    baseBranch: string,
-    baseBranchName: string,
-    cacheKey: string,
-  ) {
-    if (!forge) return { openPr: null, nextAvailableBranch: baseBranchName };
-    for (let suffix = 2; suffix <= MAX_SEQUENTIAL_SUGGESTION_BRANCHES; suffix += 1) {
-      const candidate = `${baseBranchName}-${suffix}`;
-      const candidatePr = await forge.getPullRequest(repository, baseBranch, candidate);
-      if (candidatePr?.state === "open") {
-        activeSuggestionBranches.set(cacheKey, candidate);
-        return { openPr: candidatePr, nextAvailableBranch: candidate };
-      }
-      if (!(await forge.getBranch(repository, candidate))) {
-        return { openPr: null, nextAvailableBranch: candidate };
-      }
-    }
-    return {
-      openPr: null,
-      nextAvailableBranch: `${baseBranchName}-${crypto.randomUUID().slice(0, 6)}`,
-    };
-  }
-
   async function findOpenSuggestionPullRequest(
     repository: { owner: string; name: string },
     baseBranch: string,
@@ -390,11 +315,6 @@ export function createProjectAgentRepoSync(dependencies: {
     nextAvailableBranch: string;
   }> {
     if (!forge) return { openPr: null, nextAvailableBranch: baseBranchName };
-    const listedMatch = await findListedOpenPr(repository, baseBranch, baseBranchName);
-    if (listedMatch) {
-      activeSuggestionBranches.set(cacheKey, listedMatch.headBranch);
-      return { openPr: listedMatch, nextAvailableBranch: listedMatch.headBranch };
-    }
     const cachedBranch = activeSuggestionBranches.get(cacheKey);
     if (
       cachedBranch &&
@@ -408,13 +328,16 @@ export function createProjectAgentRepoSync(dependencies: {
     }
     const basePr = await forge.getPullRequest(repository, baseBranch, baseBranchName);
     if (basePr?.state === "open") {
-      activeSuggestionBranches.set(cacheKey, baseBranchName);
+      rememberSuggestionBranch(cacheKey, baseBranchName);
       return { openPr: basePr, nextAvailableBranch: baseBranchName };
     }
     if (!(await forge.getBranch(repository, baseBranchName))) {
       return { openPr: null, nextAvailableBranch: baseBranchName };
     }
-    return probeSequentialSuggestionBranches(repository, baseBranch, baseBranchName, cacheKey);
+    return {
+      openPr: null,
+      nextAvailableBranch: `${baseBranchName}-${crypto.randomUUID().slice(0, 6)}`,
+    };
   }
 
   async function readSuggestionFile(
@@ -479,14 +402,13 @@ export function createProjectAgentRepoSync(dependencies: {
     if (openPr?.state !== "open") {
       await forge.ensureBranch(repository, branchName, defaultBranch.headSha);
     }
-    activeSuggestionBranches.set(cacheKey, branchName);
+    rememberSuggestionBranch(cacheKey, branchName);
     const commit = await forge.upsertFiles({
       repository,
       branch: branchName,
       message: input.commitMessage,
       files: input.files,
     });
-    invalidateRepoCache(input.projectID);
     const pr = await forge.ensurePullRequest({
       repository,
       baseBranch: defaultBranch.name,
@@ -512,6 +434,14 @@ export function createProjectAgentRepoSync(dependencies: {
     };
   }
 
+  async function notifyWorkspaceWrite(projectID: string, workspaceID: string) {
+    await notifyInvalidation(database.db, [
+      { projectId: projectID, scope: "agents" },
+      { projectId: projectID, scope: "personal-coding", resourceId: workspaceID },
+      { projectId: projectID, scope: "system" },
+    ]);
+  }
+
   async function writeAgentContentFiles(input: {
     userID: string;
     projectID: string;
@@ -530,12 +460,7 @@ export function createProjectAgentRepoSync(dependencies: {
         input.files,
       );
       if (ws.written) {
-        invalidateRepoCache(input.projectID);
-        await notifyInvalidation(database.db, [
-          { projectId: input.projectID, scope: "agents" },
-          { projectId: input.projectID, scope: "personal-coding", resourceId: ws.workspaceID },
-          { projectId: input.projectID, scope: "system" },
-        ]);
+        await notifyWorkspaceWrite(input.projectID, ws.workspaceID);
         return { mode: "workspace", filesWritten: input.files.map((f) => f.path) };
       }
     }
@@ -566,12 +491,7 @@ export function createProjectAgentRepoSync(dependencies: {
         input.filePath,
       );
       if (ws.deleted) {
-        invalidateRepoCache(input.projectID);
-        await notifyInvalidation(database.db, [
-          { projectId: input.projectID, scope: "agents" },
-          { projectId: input.projectID, scope: "personal-coding", resourceId: ws.workspaceID },
-          { projectId: input.projectID, scope: "system" },
-        ]);
+        await notifyWorkspaceWrite(input.projectID, ws.workspaceID);
         return { mode: "workspace", filesWritten: [input.filePath] };
       }
     }
@@ -587,7 +507,6 @@ export function createProjectAgentRepoSync(dependencies: {
   return {
     inspectProjectRepository,
     findAgentBySlug,
-    invalidateRepoCache,
     readSuggestionFile,
     writeAgentContentFiles,
     deleteAgentContentFile,

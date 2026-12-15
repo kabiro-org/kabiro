@@ -25,7 +25,7 @@ import {
   ticketRevision,
 } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
-import type { MCPSourceTool } from "../../integrations/mcp/source-tool-contract";
+import type { MCPSourceTool } from "../../integrations/mcp/api";
 import { codeReadInput } from "../../planning/knowledge/contracts";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { identityConfiguration } from "#domain/identity";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createIdentityConfiguration } from "../../apps/kabiro/src/platform/access/identity-configuration";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/runtime";

@@ -1,17 +1,25 @@
 import type { FormField, FormOption } from "@opencode/client";
 import { and, desc, eq, ne, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
-import {
-  developmentWorkspace,
-  modelSettings as modelSettingsTable,
-  runtimeAttempt,
-  workspaceCodingSession,
-} from "#db/schema";
+import { developmentWorkspace, runtimeAttempt, workspaceCodingSession } from "#db/schema";
 import { type StudioFocus, studioFocusInput } from "#domain/conversation";
-import { type createOpenCodeClient, ensureNativeOpenCodeSession } from "../../agents/agent/api";
-import { codingReasoningIn, type createModelSettingsController } from "../../agents/models/api";
+import {
+  type createOpenCodeClient,
+  ensureNativeOpenCodeSession,
+  extractOpenCodeMessageContent,
+  OPENCODE_FORM_EVENT_TYPES,
+  OPENCODE_PROGRESS_EVENT_TYPES,
+  OPENCODE_TERMINAL_EVENT_TYPES,
+  openCodeEventMatchesSession,
+  type RawOpenCodeMessage,
+} from "../../agents/agent/api";
+import {
+  codingReasoningIn,
+  type createModelSettingsController,
+  readRoleConnectionReference,
+} from "../../agents/models/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type {
@@ -60,44 +68,8 @@ export const personalCodingFormCancelInput = z.object({
   message: z.string().max(400).optional(),
 });
 
-type RawOpenCodeMessage = {
-  id: string;
-  type?: string;
-  role?: string;
-  text?: string;
-  time?: { created?: number };
-  error?: { message?: string; name?: string; data?: { message?: string } };
-  content?: ReadonlyArray<Record<string, unknown>>;
-  parts?: ReadonlyArray<Record<string, unknown>>;
-};
-
 export const newSessionID = () => `ses_${crypto.randomUUID().replaceAll("-", "")}`;
 export const newPromptID = () => `msg_${crypto.randomUUID().replaceAll("-", "")}`;
-
-const TERMINAL_EVENT_TYPES = new Set([
-  "session.idle",
-  "session.failed",
-  "session.error",
-  "session.aborted",
-  "session.execution.succeeded",
-  "session.execution.failed",
-  "session.execution.interrupted",
-]);
-const FORM_EVENT_TYPES = new Set(["form.created", "form.replied", "form.cancelled"]);
-const PROGRESS_EVENT_TYPES = new Set([
-  "message.part.updated",
-  "session.text.delta",
-  "session.text.ended",
-  "session.reasoning.delta",
-  "session.step.started",
-  "session.step.ended",
-  "session.step.failed",
-  "session.tool.called",
-  "session.tool.progress",
-  "session.tool.completed",
-  "session.tool.success",
-  "session.tool.failed",
-]);
 
 export type WatcherScope = {
   workspaceID: string;
@@ -179,16 +151,6 @@ export async function readPendingForm(
   }
 }
 
-function eventMatchesSession(event: unknown, opencodeSessionID: string): boolean {
-  const data = asRecord(asRecord(event)?.["data"]);
-  if (!data) return true;
-  for (const candidate of [data, asRecord(data["form"]), asRecord(data["part"])]) {
-    const id = str(candidate?.["sessionID"]);
-    if (id !== undefined) return id === opencodeSessionID;
-  }
-  return true;
-}
-
 const safeInvalidate = (
   database: Database,
   events: Parameters<typeof notifyInvalidation>[1],
@@ -211,48 +173,27 @@ export const notifyPersonalCoding = (
     audience: userId,
   });
 
-function extractToolPart(
-  part: Record<string, unknown>,
-): PersonalCodingMessage["tools"][number] | null {
-  const name = str(part["name"]) ?? str(part["tool"]);
-  if (!name) return null;
-  const stateObj = asRecord(part["state"]);
-  const inputObj = asRecord(stateObj?.["input"]);
-  const filePath = str(inputObj?.["filePath"]) ?? str(inputObj?.["path"]);
-  return {
-    name,
-    status: str(stateObj?.["status"]) ?? "completed",
-    ...(filePath && { title: filePath, filePath }),
-  };
-}
-
 function projectMessage(
   item: RawOpenCodeMessage,
   focusByUserText: ReadonlyMap<string, StudioFocus>,
 ): PersonalCodingMessage | null {
-  const role = item.type ?? item.role;
-  if (role !== "user" && role !== "assistant") return null;
-  const textParts: string[] =
-    role === "user" && typeof item.text === "string" && item.text.trim() ? [item.text] : [];
-  const tools: PersonalCodingMessage["tools"] = [];
-  for (const part of item.content ?? item.parts ?? []) {
-    if (part["type"] === "text" && typeof part["text"] === "string") textParts.push(part["text"]);
-    else if (part["type"] === "tool") {
-      const tool = extractToolPart(part);
-      if (tool) tools.push(tool);
-    }
-  }
-  const rawText = textParts.join("\n").trim();
-  const err = item.error?.data?.message ?? item.error?.message ?? "";
+  const extracted = extractOpenCodeMessageContent(item);
+  if (!extracted) return null;
+  const tools: PersonalCodingMessage["tools"] = extracted.tools.map((tool) => ({
+    name: tool.name,
+    status: tool.status,
+    ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
+  }));
+  const rawText = extracted.textParts.join("\n").trim();
   const text =
-    role === "user"
+    extracted.role === "user"
       ? rawText.replace(/^\[Kabiro Focus:[^\]]+\]\n\n/, "").trim()
-      : rawText || (err ? `Error: ${err}` : "");
+      : rawText || (extracted.errorText ? `Error: ${extracted.errorText}` : "");
   if (!text && tools.length === 0) return null;
-  const focus = role === "user" ? focusByUserText.get(text) : undefined;
+  const focus = extracted.role === "user" ? focusByUserText.get(text) : undefined;
   return {
     id: item.id,
-    role,
+    role: extracted.role,
     text,
     ...(focus ? { studioFocus: focus } : {}),
     tools,
@@ -424,28 +365,9 @@ export async function resolveCodingModel(
       userID,
       personal: true,
     });
-    const [conn] = await drizzleTransaction(sql)
-      .select({
-        connectionID: modelSettingsTable.connectionId,
-        version: modelSettingsTable.connectionVersion,
-      })
-      .from(modelSettingsTable)
-      .where(
-        and(
-          eq(modelSettingsTable.scopeType, "role_connection"),
-          eq(modelSettingsTable.scopeKey, "build"),
-        ),
-      )
-      .limit(1);
+    const modelConnection = (await readRoleConnectionReference(sql, "build")) ?? null;
     const codingReasoning = await codingReasoningIn(sql);
-    return {
-      modelId,
-      codingReasoning,
-      modelConnection:
-        conn?.connectionID && conn.version != null
-          ? { connectionID: conn.connectionID, version: conn.version }
-          : null,
-    };
+    return { modelId, codingReasoning, modelConnection };
   });
   if (!resolved.modelConnection)
     throw new CommandError(
@@ -681,16 +603,16 @@ export function createPersonalCodingStream(
         await throttle("studio", 1_500, (s) => notifyStudio(s.projectID));
         return false;
       }
-      if (!eventMatchesSession(event, opencodeSessionID)) return false;
-      if (FORM_EVENT_TYPES.has(type)) {
+      if (!openCodeEventMatchesSession(event, opencodeSessionID)) return false;
+      if (OPENCODE_FORM_EVENT_TYPES.has(type)) {
         if (scope) await notifyCoding(scope);
         return false;
       }
-      if (PROGRESS_EVENT_TYPES.has(type)) {
+      if (OPENCODE_PROGRESS_EVENT_TYPES.has(type)) {
         await throttle("progress", 1_200, notifyCoding);
         return false;
       }
-      if (!TERMINAL_EVENT_TYPES.has(type)) return false;
+      if (!OPENCODE_TERMINAL_EVENT_TYPES.has(type)) return false;
       await settleTerminal();
       return true;
     };

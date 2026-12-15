@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { CommandError } from "../../shared/command-error";
+import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { deriveWorkspaceID } from "./client";
-import { developerIDEOrigin } from "./developer-ide-origin";
 import { retryPersonalWorkspaceStart, scheduleWorkspaceSelectionHandshake } from "./ide-handshake";
 import {
   classifyWorkspaceSource,

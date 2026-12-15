@@ -4,6 +4,7 @@ import {
   createSignal,
   createUniqueId,
   For,
+  onCleanup,
   onSettled,
   Repeat,
   Show,
@@ -11,7 +12,6 @@ import {
 } from "solid-js";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Input, Textarea } from "../../app/ui/input";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
@@ -92,16 +92,12 @@ function ArchitectureFigure(props: {
   diagram: TechnicalDesignContent["diagrams"][number];
   svg: string | null;
 }) {
-  const [url, setURL] = createSignal("");
-  createChangeEffect(
-    () => props.svg,
-    (svg) => {
-      if (!svg) return setURL("");
-      const value = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-      setURL(value);
-      return () => URL.revokeObjectURL(value);
-    },
-  );
+  const url = createMemo(() => {
+    if (!props.svg || typeof window === "undefined") return "";
+    const value = URL.createObjectURL(new Blob([props.svg], { type: "image/svg+xml" }));
+    onCleanup(() => URL.revokeObjectURL(value));
+    return value;
+  });
   return (
     <figure class="ticket-architecture-figure m-0 grid min-w-0 gap-2 [.ticket-architecture-figure+&]:mt-5 [.ticket-architecture-figure+&]:border-t [.ticket-architecture-figure+&]:border-line-subtle [.ticket-architecture-figure+&]:pt-4">
       <figcaption class="grid gap-1">
@@ -425,7 +421,11 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
     kind: "viewing",
   });
   const [confirmingCurrent, setConfirmingCurrent] = createSignal(false);
-  const [staleError, setStaleError] = createSignal("");
+  const [staleError, setStaleError] = createSignal(() => {
+    props.revision.id;
+    props.productRevisionID;
+    return "";
+  });
   const editing = () => editorState().kind !== "viewing";
   const saving = () => editorState().kind === "saving";
   const activeState = () => {
@@ -437,11 +437,6 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
     return (s.kind === "editing" ? s.error : undefined) || staleError();
   };
   const stale = () => technicalDesignStale(props.revision, props.productRevisionID);
-
-  createChangeEffect(
-    () => [props.revision.id, props.productRevisionID] as const,
-    () => setStaleError(""),
-  );
 
   onSettled(() => {
     const publish = untrack(() => props.onEditing);

@@ -34,10 +34,9 @@ type Grant = {
 };
 
 type StoredGrant = Grant & {
-  verifiedAt: number;
+  verified: boolean;
 };
 
-const SUBRESOURCE_VERIFY_TTL_MS = 10_000;
 const STATIC_SUBRESOURCE_EXT_RE =
   /\.(?:js|mjs|cjs|ts|tsx|jsx|css|scss|less|wasm|map|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm)$/i;
 const STATIC_SUBRESOURCE_PATH_RE =
@@ -260,7 +259,7 @@ export function createRuntimeAccess(
         throw new CommandError("forbidden", "Runtime access required");
       prune();
       const token = crypto.randomUUID();
-      grants.set(token, { ...grant, verifiedAt: now() });
+      grants.set(token, { ...grant, verified: true });
       return token;
     },
     async authorize(
@@ -278,18 +277,12 @@ export function createRuntimeAccess(
           revoke(token);
           continue;
         }
-        if (
-          subresource &&
-          grant.verifiedAt > 0 &&
-          currentNow - grant.verifiedAt < SUBRESOURCE_VERIFY_TTL_MS
-        ) {
-          return token;
-        }
+        if (subresource && grant.verified) return token;
         if (!(await isGrantValid(grant)) || grants.get(token) !== grant) {
           revoke(token);
           continue;
         }
-        grant.verifiedAt = now();
+        grant.verified = true;
         return token;
       }
       return undefined;
@@ -310,7 +303,7 @@ export function createRuntimeAccess(
       }
       grants.delete(token);
       const accessToken = crypto.randomUUID();
-      grants.set(accessToken, { ...grant, verifiedAt: now() });
+      grants.set(accessToken, { ...grant, verified: true });
       url.searchParams.delete("kabiro-grant");
       if (channel === "app" && cookiePath === "/")
         stripInternalAppPrefix(url, attemptID, appChannel);
@@ -335,12 +328,12 @@ export function createRuntimeAccess(
       const grant = grants.get(token);
       if (!grant || !(await isGrantValid(grant)) || grants.get(token) !== grant)
         throw new CommandError("forbidden", "Runtime access revoked");
-      grant.verifiedAt = now();
+      grant.verified = true;
       return grant.userID;
     },
     revoke,
     invalidateVerification() {
-      for (const grant of grants.values()) grant.verifiedAt = 0;
+      for (const grant of grants.values()) grant.verified = false;
     },
     revokeAttempt(attemptID: string) {
       for (const [token, grant] of [...grants]) {
@@ -370,7 +363,7 @@ export function createRuntimeAccess(
           }
           return;
         }
-        grant.verifiedAt = now();
+        grant.verified = true;
       });
       return revoked;
     },
@@ -380,8 +373,6 @@ export function createRuntimeAccess(
 export type PreviewProcess = { state: string; exitCode?: number };
 
 const declaredApps = z.array(z.string().regex(/^app(?:-[a-z][a-z0-9-]{0,26})?$/)).max(64);
-const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
-const MAX_CONTRACT_APP_CACHE = 500;
 type ContractApp = { channel: string; label: string; port: number };
 
 export function createProjectAppPreviews(
@@ -391,29 +382,32 @@ export function createProjectAppPreviews(
   options?: { forge?: ReturnType<typeof createForgejoClient> },
 ) {
   const access = createAccessController(database);
-  const commitContractCache = new Map<string, readonly ContractApp[]>();
-  const commitContractInFlight = new Map<string, Promise<readonly ContractApp[]>>();
+  let fallbackForge: { key: string; client: ReturnType<typeof createForgejoClient> } | undefined;
 
   function source(repositoryURL: string) {
     const apiURL = process.env["KABIRO_FORGEJO_API_URL"];
     const owner = process.env["KABIRO_FORGEJO_OWNER"];
+    if (!apiURL || !owner) throw new Error("Kabiro Forgejo is unavailable");
+    const repository = boundForgeRepositoryFromURL(
+      repositoryURL,
+      { apiURL, publicURL: process.env["KABIRO_FORGEJO_PUBLIC_URL"], owner },
+      () =>
+        new CommandError(
+          "forbidden",
+          "Project source must belong to the configured Kabiro Forgejo.",
+        ),
+    );
+    if (options?.forge) return { repository, forge: options.forge };
     const token = process.env["KABIRO_FORGEJO_TOKEN"];
-    if (!apiURL || !owner || !token) throw new Error("Kabiro Forgejo is unavailable");
-    return {
-      repository: boundForgeRepositoryFromURL(
-        repositoryURL,
-        { apiURL, publicURL: process.env["KABIRO_FORGEJO_PUBLIC_URL"], owner },
-        () =>
-          new CommandError(
-            "forbidden",
-            "Project source must belong to the configured Kabiro Forgejo.",
-          ),
-      ),
-      forge: options?.forge ?? createForgejoClient({ apiURL, token }),
-    };
+    if (!token) throw new Error("Kabiro Forgejo is unavailable");
+    const key = `${apiURL}\0${token}`;
+    if (fallbackForge?.key !== key) {
+      fallbackForge = { key, client: createForgejoClient({ apiURL, token }) };
+    }
+    return { repository, forge: fallbackForge.client };
   }
 
-  async function fetchContractApps(
+  async function contractApps(
     repositoryURL: string,
     revision: string,
   ): Promise<readonly ContractApp[]> {
@@ -426,33 +420,6 @@ export function createProjectAppPreviews(
       label: app.label,
       port: app.port,
     }));
-  }
-
-  function contractApps(repositoryURL: string, revision: string): Promise<readonly ContractApp[]> {
-    if (!COMMIT_SHA_RE.test(revision)) return fetchContractApps(repositoryURL, revision);
-    const key = `${repositoryURL}\0${revision.toLowerCase()}`;
-    const cached = commitContractCache.get(key);
-    if (cached) {
-      commitContractCache.delete(key);
-      commitContractCache.set(key, cached);
-      return Promise.resolve(cached);
-    }
-    const pending = commitContractInFlight.get(key);
-    if (pending) return pending;
-    const promise = fetchContractApps(repositoryURL, revision)
-      .then((apps) => {
-        if (commitContractCache.size >= MAX_CONTRACT_APP_CACHE) {
-          const oldest = commitContractCache.keys().next().value;
-          if (oldest !== undefined) commitContractCache.delete(oldest);
-        }
-        commitContractCache.set(key, apps);
-        return apps;
-      })
-      .finally(() => {
-        if (commitContractInFlight.get(key) === promise) commitContractInFlight.delete(key);
-      });
-    commitContractInFlight.set(key, promise);
-    return promise;
   }
 
   return async (projectID: string, userID: string) => {

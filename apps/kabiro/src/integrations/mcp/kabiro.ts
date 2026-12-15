@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, desc, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -21,9 +20,9 @@ import type {
   projectReadInput as orchestratorReadInput,
   projectSearchInput as orchestratorSearchInput,
 } from "../../agents/orchestrator/api";
-import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
+import { createAgentTurnAuthority, deterministicUuidV5 } from "../../agents/turn-authority/api";
 import { CommandError } from "../../shared/command-error";
-import type { MCPSourceTool } from "./source-tool-contract";
+import type { MCPSourceTool } from "./sources";
 
 const actionKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 const titleSchema = z.string().trim().min(1).max(200);
@@ -102,10 +101,6 @@ export type KabiroMCPInput = {
   observedTicket?(id: string): void;
 };
 
-const deterministicUUID = (seed: string) => {
-  const h = createHash("sha256").update(seed).digest("hex");
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
-};
 const escapeMarkdown = (text: string) => text.replace(/[\\`*_{}[\]<>]/g, "\\$&");
 const canCreateKabiroTicket = (turn: AgentTurnRecord) =>
   turn.authority.mode === "plan" &&
@@ -235,7 +230,7 @@ export function createKabiroTicketCommand(database: ReturnType<typeof createData
     forbidden: "Ticket creation requires an active personal Project chat.",
     async execute({ db, turn, input }) {
       const outcome = await createPlanningTicketIn(db, turn.command.createdBy, {
-        id: deterministicUUID(`kabiro-ticket:${turn.id}:${input.key}`),
+        id: deterministicUuidV5(`kabiro-ticket:${turn.id}:${input.key}`),
         projectId: turn.command.projectId,
         title: input.title,
         description: input.description,
@@ -446,7 +441,7 @@ function buildKabiroPlanningTools(input: KabiroMCPInput): MCPSourceTool[] {
             parentId,
             "Parent Epic not found in this Project.",
           );
-        const id = deterministicUUID(`kabiro-epic:${turn.id}:${args.key}`);
+        const id = deterministicUuidV5(`kabiro-epic:${turn.id}:${args.key}`);
         await db.insert(epic).values({
           id,
           projectId: turn.command.projectId,
@@ -603,7 +598,7 @@ function buildKabiroWorkerTools(input: KabiroMCPInput): MCPSourceTool[] {
               "Developer access is required to steer a build Worker.",
             );
           await input.requireDevelopment();
-          const commandId = deterministicUUID(`kabiro-route:${input.turn.id}:${parsed.key}`);
+          const commandId = deterministicUuidV5(`kabiro-route:${input.turn.id}:${parsed.key}`);
           await coordinator.promptWorker(
             activeChange.id,
             parsed.instruction,

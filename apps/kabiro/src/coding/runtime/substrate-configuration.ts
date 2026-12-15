@@ -40,7 +40,7 @@ import {
 import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { substrateResources } from "./substrate-resources";
+import { readComputeSize, substrateResources } from "./substrate-resources";
 import {
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
@@ -48,6 +48,8 @@ import {
   type ProjectConfigurationReader,
   renderSubstrateTemplate,
   substrateBootstrapCA,
+  substrateBrowserResources,
+  substratePreviewDesktopResources,
   substrateTemplateSHA256,
 } from "./substrate-template";
 
@@ -67,7 +69,7 @@ const isNotFoundRPC = (e: unknown) => e instanceof SubstrateRPCError && e.code =
 export const isSourceTagFallbackRPC = (e: unknown) =>
   e instanceof SubstrateRPCError &&
   ["NotFound", "FailedPrecondition", "InvalidArgument"].includes(e.code);
-export const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): ComputeSize =>
+const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): ComputeSize =>
   prior && prior.memoryMiB > base.memoryMiB
     ? { cpuMilli: Math.max(base.cpuMilli, prior.cpuMilli), memoryMiB: prior.memoryMiB }
     : base;
@@ -240,14 +242,36 @@ export async function previousCrashedOomResources(
           : sql`isolated_owner_id=${ownerID} AND isolated_kind=${kind}`
     }
     ORDER BY generation DESC LIMIT 1`;
-  if (!row?.resources?.memoryMiB || !row.resources.cpuMilli) return null;
+  const size = readComputeSize(row?.resources);
+  if (!size) return null;
   const isOom =
-    OOM_CRASH_PATTERN.test(row.failure ?? "") ||
-    row.observation?.state === "ACTOR_STATE_CRASHED" ||
-    OOM_CRASH_PATTERN.test(row.observation?.crashMessage ?? "");
-  return isOom
-    ? { cpuMilli: Number(row.resources.cpuMilli), memoryMiB: Number(row.resources.memoryMiB) }
-    : null;
+    OOM_CRASH_PATTERN.test(row?.failure ?? "") ||
+    row?.observation?.state === "ACTOR_STATE_CRASHED" ||
+    OOM_CRASH_PATTERN.test(row?.observation?.crashMessage ?? "");
+  return isOom ? size : null;
+}
+
+export async function resolveBrowserComputeSize(
+  sql: SubstrateSQL,
+  projectID: string,
+  kind: "browser" | "preview",
+  installation: SubstrateInstallationConfiguration,
+  lastOom: ComputeSize | null,
+): Promise<ComputeSize> {
+  const { effective } = await policyIn(sql, projectID);
+  const br = installation.browserResources;
+  const base: ComputeSize =
+    effective.computeTier !== "small"
+      ? computeTierResources(effective.computeTier, kind)
+      : kind === "preview"
+        ? br
+          ? {
+              cpuMilli: Math.min(br.cpuMilli, substratePreviewDesktopResources.cpuMilli),
+              memoryMiB: Math.min(br.memoryMiB, substratePreviewDesktopResources.memoryMiB),
+            }
+          : computeTierResources("small", "preview")
+        : (br ?? substrateBrowserResources);
+  return applyOomStepUp(base, lastOom ? nextOomStepUp(lastOom) : null);
 }
 
 export const resolveProjectSubstrateConfig = async (

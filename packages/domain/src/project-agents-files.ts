@@ -1,10 +1,13 @@
-import { isSafeRepoRelativePath, upsertAgentsManifestEntry } from "./agents-contract";
+import {
+  isSafeAgentContentPath,
+  isSafeRepoRelativePath,
+  upsertAgentsManifestEntry,
+} from "./agents-contract";
 import { slugifyAgentName } from "./project-agents";
 
 type GeneratedFile = { path: string; content: string };
 
 const FORBIDDEN_MASTRA_ROOT_SEGMENTS = new Set([".git", ".forgejo", ".kabiro"]);
-const SAFE_MASTRA_SEGMENT = /^[a-zA-Z0-9._-]+$/;
 
 /**
  * Validates and normalizes a repository-relative Mastra root path (e.g. `src/mastra` or
@@ -17,25 +20,14 @@ export function validateMastraRoot(raw: string | undefined): string {
   }
   const trimmed = raw.trim().replace(/^\/+|\/+$/g, "");
   if (!trimmed) return "src/mastra";
-  if (trimmed.length > 200) {
-    throw new Error("Invalid Mastra root path: path exceeds 200 characters.");
+  if (
+    trimmed.length > 200 ||
+    !isSafeAgentContentPath(trimmed) ||
+    trimmed.split("/").some((seg) => FORBIDDEN_MASTRA_ROOT_SEGMENTS.has(seg.toLowerCase()))
+  ) {
+    throw new Error(`Invalid Mastra root path: "${trimmed}".`);
   }
-  const segments = trimmed.split("/");
-  if (segments.length > 16) {
-    throw new Error("Invalid Mastra root path: too many path segments.");
-  }
-  for (const segment of segments) {
-    if (!segment || segment === "." || segment === ".." || /^\.{2,}$/.test(segment)) {
-      throw new Error(`Invalid Mastra root path segment: "${segment}".`);
-    }
-    if (!SAFE_MASTRA_SEGMENT.test(segment)) {
-      throw new Error(`Invalid Mastra root path segment: "${segment}".`);
-    }
-    if (FORBIDDEN_MASTRA_ROOT_SEGMENTS.has(segment.toLowerCase())) {
-      throw new Error(`Invalid Mastra root path: "${segment}" is a reserved directory.`);
-    }
-  }
-  return segments.join("/");
+  return trimmed;
 }
 
 function buildTelemetryFile(cleanRoot: string): GeneratedFile {

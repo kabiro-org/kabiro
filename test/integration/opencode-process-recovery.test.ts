@@ -14,7 +14,7 @@ import {
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { classifyAgentTurn } from "../../apps/kabiro/src/agents/agent/turn-lifecycle";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import upstream from "../../upstream.json";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";

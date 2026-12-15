@@ -469,9 +469,6 @@ export function AssistantThread(props: {
       itemCount={presentation.visibleConversation().length}
       ariaLive="polite"
       class="scroll-auto"
-      onScroller={(scroller) => {
-        agentState.conversationScroll = scroller;
-      }}
     >
       <For each={chapteredItems()} keyed={(entry) => entry.item.id}>
         {(entryItem) => {

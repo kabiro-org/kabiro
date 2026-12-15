@@ -1,9 +1,10 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { asc, eq, sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
+import { timingSafeEqualString } from "../../agents/turn-authority/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
@@ -260,8 +261,8 @@ export function createWikiSourceUpdates(options: {
       request.headers.get("x-forgejo-signature") ?? request.headers.get("x-gitea-signature") ?? "";
     const expected = createHmac("sha256", wikiHookSecret(options.signingKey, projectID))
       .update(body)
-      .digest();
-    if (!/^[a-f0-9]{64}$/i.test(sig) || !timingSafeEqual(Buffer.from(sig, "hex"), expected))
+      .digest("hex");
+    if (!/^[a-f0-9]{64}$/i.test(sig) || !timingSafeEqualString(sig.toLowerCase(), expected))
       return new Response(null, { status: 403 });
     let value: unknown;
     try {

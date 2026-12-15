@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { epic, ticket, ticketDependency } from "#db/schema";
@@ -15,6 +15,12 @@ import type {
 import { type PlanningTransaction, requireProjectAccess } from "./knowledge-mutations";
 import { dependencyFields, epicFields, mapDependency, mapEpic } from "./projections";
 
+async function lockEpicHierarchy(tx: PlanningTransaction, projectId: string) {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`epic-hierarchy:${projectId}`}, 0))`,
+  );
+}
+
 async function lockTicketForDependency(
   tx: PlanningTransaction,
   projectId: string,
@@ -24,13 +30,45 @@ async function lockTicketForDependency(
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket-dependencies:${projectId}`}, 0))`,
   );
-  const locked = await tx.execute<{ version: number }>(sql`
-    SELECT version::float8 AS version FROM kabiro.ticket
-    WHERE id = ${ticketId}::uuid AND project_id = ${projectId}::uuid AND trashed_at IS NULL AND converted_to_epic_id IS NULL FOR UPDATE
-  `);
-  if (locked[0]?.version !== expectedVersion) {
+  const [current] = await tx
+    .select({ version: ticket.version })
+    .from(ticket)
+    .where(
+      and(
+        eq(ticket.id, ticketId),
+        eq(ticket.projectId, projectId),
+        isNull(ticket.trashedAt),
+        isNull(ticket.convertedToEpicId),
+      ),
+    )
+    .limit(1);
+  if (current?.version !== expectedVersion) {
     throw new CommandError("conflict", "Ticket version conflict");
   }
+}
+
+async function bumpTicketVersionForDependency(
+  tx: PlanningTransaction,
+  projectId: string,
+  ticketId: string,
+  expectedVersion: number,
+): Promise<number> {
+  const nextVersion = expectedVersion + 1;
+  const [bumped] = await tx
+    .update(ticket)
+    .set({ version: nextVersion, updatedAt: new Date() })
+    .where(
+      and(
+        eq(ticket.id, ticketId),
+        eq(ticket.projectId, projectId),
+        isNull(ticket.trashedAt),
+        isNull(ticket.convertedToEpicId),
+        eq(ticket.version, expectedVersion),
+      ),
+    )
+    .returning({ id: ticket.id });
+  if (!bumped) throw new CommandError("conflict", "Ticket version conflict");
+  return nextVersion;
 }
 
 async function assertValidEpicParent(
@@ -57,11 +95,10 @@ export async function createEpic(
   args: z.output<typeof createEpicInput>,
 ): Promise<PlanningEpic> {
   await requireProjectAccess(tx, userID, args.projectId);
-  const lockedProject = await tx.execute(
-    sql`SELECT id FROM kabiro.project WHERE id = ${args.projectId}::uuid FOR UPDATE`,
-  );
-  if (!lockedProject.length) throw new CommandError("not-found", "Project not found");
-  if (args.parentId) await assertValidEpicParent(tx, args.projectId, null, args.parentId);
+  if (args.parentId) {
+    await lockEpicHierarchy(tx, args.projectId);
+    await assertValidEpicParent(tx, args.projectId, null, args.parentId);
+  }
   const [inserted] = await tx
     .insert(epic)
     .values({ ...args, createdBy: userID })
@@ -77,9 +114,9 @@ export async function updateEpic(
   args: z.output<typeof updateEpicInput>,
 ): Promise<PlanningEpic> {
   await requireProjectAccess(tx, userID, args.projectId);
-  await tx.execute(
-    sql`SELECT id FROM kabiro.project WHERE id = ${args.projectId}::uuid FOR UPDATE`,
-  );
+  if (args.parentId !== undefined) {
+    await lockEpicHierarchy(tx, args.projectId);
+  }
   const current = await tx.query.epic.findFirst({
     where: (row, { and: whereAnd, eq: whereEq }) =>
       whereAnd(whereEq(row.id, args.epicId), whereEq(row.projectId, args.projectId)),
@@ -168,11 +205,12 @@ export async function addTicketDependency(
     })
     .returning(dependencyFields);
   if (!inserted) throw new CommandError("conflict", "Dependency creation failed");
-  const nextVersion = args.expectedVersion + 1;
-  await tx
-    .update(ticket)
-    .set({ version: nextVersion, updatedAt: new Date() })
-    .where(eq(ticket.id, args.ticketId));
+  const nextVersion = await bumpTicketVersionForDependency(
+    tx,
+    args.projectId,
+    args.ticketId,
+    args.expectedVersion,
+  );
   await notifyInvalidation(
     tx,
     ticketInvalidationEvents({
@@ -203,11 +241,12 @@ export async function removeTicketDependency(
     )
     .returning({ ticketId: ticketDependency.ticketId });
   if (removed.length !== 1) throw new CommandError("not-found", "Prerequisite Ticket not found");
-  const nextVersion = args.expectedVersion + 1;
-  await tx
-    .update(ticket)
-    .set({ version: nextVersion, updatedAt: new Date() })
-    .where(eq(ticket.id, args.ticketId));
+  const nextVersion = await bumpTicketVersionForDependency(
+    tx,
+    args.projectId,
+    args.ticketId,
+    args.expectedVersion,
+  );
   await notifyInvalidation(
     tx,
     ticketInvalidationEvents({

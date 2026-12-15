@@ -1,5 +1,5 @@
 import { bindDrag } from "@ui-sdk/core";
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createSignal, onSettled, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 
 const minimum = 168;
@@ -22,9 +22,10 @@ export function WikiNavigationResize(props: {
   });
   let activeDrag: (() => void) | undefined;
 
-  createEffect(width, (value) => {
+  function syncWorkspaceWidth(value: number) {
     props.workspace()?.style.setProperty("--wiki-nav-width", `${value}px`);
-  });
+    return value;
+  }
 
   function update(value: number) {
     const next = bounded(value);
@@ -36,12 +37,16 @@ export function WikiNavigationResize(props: {
     }
   }
 
-  onSettled(() => () => activeDrag?.());
+  onSettled(() => {
+    syncWorkspaceWidth(untrack(width));
+    return () => activeDrag?.();
+  });
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: An adjustable window splitter is not a document rule.
     <div
       class="wiki-navigation-resize cursor-col-resize touch-none bg-transparent hover:bg-river-deep focus-visible:bg-river-deep max-[761px]:hidden"
+      style={{ "--wiki-nav-width": `${syncWorkspaceWidth(width())}px` }}
       role="separator"
       tabindex="0"
       aria-label={t("knowledge.wikiNavigationWidth")}

@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { and, desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction, isUniqueViolation } from "#db/client";
@@ -14,6 +13,7 @@ import {
 } from "#domain/project";
 import { runtimePublicationToken } from "#domain/runtime";
 import type { ForgeRepository } from "#forge/contracts";
+import { timingSafeEqualString } from "../../agents/turn-authority/api";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
@@ -525,14 +525,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     rotateAccess: grants.rotateAccess,
     revokeAccess: grants.revokeAccess,
     async credentials(request: Request, attemptID: string) {
-      const supplied = Buffer.from(
-        request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "",
-      );
-      const expected = Buffer.from(runtimePublicationToken(options.signingKey, attemptID));
+      const supplied = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? null;
       if (
         request.method !== "POST" ||
-        supplied.length !== expected.length ||
-        !timingSafeEqual(supplied, expected) ||
+        !timingSafeEqualString(supplied, runtimePublicationToken(options.signingKey, attemptID)) ||
         !z.uuid().safeParse(attemptID).success
       )
         return new Response(null, { status: 403 });

@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-j
 import type { StudioFocus } from "#domain/conversation";
 import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
 import { Icon, type IconName } from "../../app/ui/icon";
 import {
   KeepMounted,
@@ -54,15 +54,7 @@ const OTLP_REFRESH_COALESCE_MS = 1_500;
 
 export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(
-    untrack(() => props.initialTab ?? "topology"),
-  );
-
-  createChangeEffect(
-    () => props.initialTab,
-    (tab) => {
-      if (tab) setActiveTab(tab);
-    },
-    { defer: true },
+    (prev = "topology") => props.initialTab ?? prev,
   );
 
   const isActive = () => Boolean(props.projectID && props.active !== false);
@@ -78,18 +70,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   };
 
   onCleanup(clearPendingRefresh);
-
-  createChangeEffect(
-    () => (isActive() ? props.projectID : undefined),
-    (activeProjectID) => {
-      clearPendingRefresh();
-      if (!activeProjectID || activeProjectID !== lastFetchedProjectID) {
-        lastFetchedProjectID = "";
-        lastFetchAt = 0;
-      }
-    },
-    { defer: true },
-  );
 
   // SSE reactivity: updates when OTLP topology, releases, incidents, or agents change,
   // gated on active visibility and coalescing rapid OTLP refresh bursts cleanly.

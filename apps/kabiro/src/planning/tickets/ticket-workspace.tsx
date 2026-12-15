@@ -1,6 +1,5 @@
 import { createMemo, createSignal, For, flush, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import type { ReviewActions } from "../../coding/review/panel";
 import { TicketDocumentHeader } from "./ticket-document-header";
 import { documentChangedSinceImplementation } from "./ticket-section-state";
@@ -35,9 +34,18 @@ function TicketDocument(props: TicketWorkspaceProps) {
   const technical = createMemo(() => props.current.technicalDesigns?.[0]);
   const showTechnical = () => props.canDevelop && Boolean(technical());
 
-  const [openReviewThreads, setOpenReviewThreads] = createSignal<number>();
-  const [reviewActionSource, setReviewActionSource] =
-    createSignal<() => ReviewActions | undefined>();
+  const [openReviewThreads, setOpenReviewThreads] = createSignal<number | undefined>(() => {
+    props.current.ticket.id;
+    props.change?.id;
+    return undefined;
+  });
+  const [reviewActionSource, setReviewActionSource] = createSignal<
+    (() => ReviewActions | undefined) | undefined
+  >(() => {
+    props.current.ticket.id;
+    props.change?.id;
+    return undefined;
+  });
   const reviewActions = () => reviewActionSource()?.();
   const hasReviewView = createMemo(() =>
     Boolean(
@@ -50,13 +58,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
           hasRevisionThreads: Boolean(reviewActions()?.revision),
         }),
     ),
-  );
-  createChangeEffect(
-    () => [props.current.ticket.id, props.change?.id] as const,
-    () => {
-      setOpenReviewThreads(undefined);
-      setReviewActionSource(undefined);
-    },
   );
 
   const [historyOpen, setHistoryOpen] = createSignal(false);

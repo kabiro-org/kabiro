@@ -294,7 +294,9 @@ export function ReleaseAccessPanel(props: {
   data: ReleaseSettingsView;
   state: ReleaseSettingsState;
 }) {
-  const [createOpen, setCreateOpen] = createSignal(false);
+  const [createOpen, setCreateOpen] = createSignal((prev = false) =>
+    props.state.dialog().kind === "show-credential" ? false : prev,
+  );
   const credential = () => {
     const c = props.state.dialog();
     return c.kind === "show-credential" ? c : undefined;
@@ -305,13 +307,6 @@ export function ReleaseAccessPanel(props: {
       ? c
       : undefined;
   };
-
-  createChangeEffect(
-    () => props.state.dialog().kind,
-    (kind) => {
-      if (kind === "show-credential") setCreateOpen(false);
-    },
-  );
 
   return (
     <section class="settings-section grid gap-4! min-w-0" aria-labelledby="release-access-heading">

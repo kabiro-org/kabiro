@@ -232,15 +232,6 @@ export async function beginInstallationMaintenance(
         OR EXISTS(
           SELECT 1 FROM kabiro.project p
           WHERE p.knowledge_state->'generation'->>'state' IN ('pending','running')
-            OR EXISTS(
-              SELECT 1 FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(p.knowledge_state->'generations') = 'array'
-                  THEN p.knowledge_state->'generations'
-                  ELSE '[]'::jsonb
-                END
-              ) AS gen
-              WHERE gen->>'state' IN ('pending','running')
-            )
         )
         OR EXISTS(
           SELECT 1 FROM kabiro.project p

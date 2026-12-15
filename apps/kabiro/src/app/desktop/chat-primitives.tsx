@@ -45,7 +45,7 @@ import {
 import { StudioFocusChip } from "./studio-focus-chip";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 
-export { composerKeyDown, followConversation, resizeComposer };
+export { composerKeyDown, resizeComposer };
 
 const STOP_BTN_CLASS =
   "agent-control inline-flex items-center justify-center gap-1 border border-line-subtle text-ink-muted text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
@@ -111,7 +111,6 @@ export function ChatScrollViewport(props: {
   itemCount: number;
   ariaLive?: "polite" | "off" | undefined;
   class?: string | undefined;
-  onScroller?: ((scroller: ReturnType<typeof followConversation> | undefined) => void) | undefined;
   children: JSX.Element;
 }) {
   const resetKey = createMemo(() => props.resetKey);
@@ -130,7 +129,6 @@ export function ChatScrollViewport(props: {
   onSettled(() => () => {
     scroller?.dispose();
     scroller = undefined;
-    props.onScroller?.(undefined);
   });
 
   createChangeEffect(
@@ -161,7 +159,6 @@ export function ChatScrollViewport(props: {
               if (next) setUnread(0);
             },
           });
-          props.onScroller?.(scroller);
         }}
       >
         {props.children}
@@ -425,6 +422,18 @@ export function dictateIntoTextarea(
   return next;
 }
 
+export function setTextareaValue(
+  textarea: HTMLTextAreaElement | undefined,
+  value: string,
+  options?: { dispatchInput?: boolean; moveCaretToEnd?: boolean; resize?: boolean },
+) {
+  if (!textarea) return;
+  textarea.value = value;
+  if (options?.dispatchInput) textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  if (options?.moveCaretToEnd) textarea.setSelectionRange(value.length, value.length);
+  if (options?.resize !== false) resizeComposer(textarea);
+}
+
 export function bindComposerRequestSync(options: {
   request: () => ComposerRequest | undefined;
   consume: (nonce: number) => void;
@@ -448,9 +457,10 @@ export function bindComposerRequestSync(options: {
     if (req.text) {
       if (options.onApplyText) options.onApplyText(req.text, req, textarea);
       else if ((req.replace || !textarea.value.trim()) && (!disabled || !req.replace)) {
-        textarea.value = req.text;
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        if (req.replace) textarea.setSelectionRange(req.text.length, req.text.length);
+        setTextareaValue(textarea, req.text, {
+          dispatchInput: true,
+          moveCaretToEnd: Boolean(req.replace),
+        });
       }
     }
     if (req.focus && !disabled && !textarea.disabled) textarea.focus({ preventScroll: true });

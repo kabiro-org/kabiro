@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentTurnAuthority, AgentTurnCommand } from "#domain/agent-execution";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent-turns";
 import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";

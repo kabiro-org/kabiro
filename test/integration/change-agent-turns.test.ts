@@ -7,9 +7,9 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createChangeAgentTransport } from "../../apps/kabiro/src/agents/agent/transport";
 import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { createMemorySecrets, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";

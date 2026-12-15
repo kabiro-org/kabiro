@@ -1,9 +1,10 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { emergencyAdministratorID } from "#auth/policy";
 import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace";
+import { timingSafeEqualString } from "../../agents/turn-authority/api";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { logFailure } from "../../platform/server/failure-log";
@@ -146,11 +147,9 @@ export function createWorkspaceSSHGateway(services: {
       }
     }
   };
-  const hasValidSecret = (request: Request) => {
-    const left = Buffer.from(request.headers.get(GATEWAY_SECRET_HEADER) ?? "", "utf8");
-    const right = Buffer.from(gatewaySecret, "utf8");
-    return left.length > 0 && left.length === right.length && timingSafeEqual(left, right);
-  };
+  const hasValidSecret = (request: Request) =>
+    gatewaySecret.length > 0 &&
+    timingSafeEqualString(request.headers.get(GATEWAY_SECRET_HEADER), gatewaySecret);
 
   async function checkIdentityPolicy(userID: string): Promise<Response | null> {
     const currentPolicy = await services.policy?.();

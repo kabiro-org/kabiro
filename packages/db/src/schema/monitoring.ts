@@ -113,6 +113,9 @@ export const monitoringIncident = kabiroSchema.table(
     uniqueIndex("monitoring_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
       .where(sql`(${table.ticketId} IS NOT NULL)`),
+    uniqueIndex("monitoring_incident_project_diagnosing_idx")
+      .using("btree", table.projectId.asc().nullsLast())
+      .where(sql`(${table.state} = 'diagnosing'::text)`),
     foreignKey({
       columns: [table.hookId],
       foreignColumns: [monitoringHook.id],

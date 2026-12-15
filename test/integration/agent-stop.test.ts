@@ -475,7 +475,7 @@ describe("Retained Stop maintenance", () => {
             await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
 
             if (scenario === "active-knowledge")
-              await db`UPDATE kabiro.project SET knowledge_state=jsonb_build_object('generations', jsonb_build_array(${JSON.stringify({ id: uid(), projectId: f.projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb)) WHERE id=${f.projectID}`;
+              await db`UPDATE kabiro.project SET knowledge_state=jsonb_build_object('generation', ${JSON.stringify({ id: uid(), projectId: f.projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb) WHERE id=${f.projectID}`;
             if (scenario === "busy-workspace") {
               const [entered, release] = [
                 Promise.withResolvers<void>(),
