@@ -15,7 +15,6 @@ import {
 } from "#domain/skills-and-mcp";
 import { mcpGrantInput } from "../../integrations/mcp/commands";
 import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
-import { registerSharedReads } from "./shared-reads";
 
 // --- MCP ---
 
@@ -132,10 +131,3 @@ export const syncRepositoryMirrors = createServerFn({ method: "POST" })
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
     kabiro.repositoryMirrors.sync(kabiro.actorID, projectID, input.commandID),
   );
-
-registerSharedReads(
-  getMCPLibrary,
-  getProjectMonitoring,
-  getRepositoryMirrorProjects,
-  getRepositoryMirrors,
-);

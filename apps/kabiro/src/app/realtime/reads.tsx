@@ -10,7 +10,6 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { invalidateSharedReads } from "../../platform/server-functions/shared-reads";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
@@ -137,7 +136,7 @@ async function probeSessionAuth(
 
 function attachInvalidationStream(options: {
   observers: ReadonlySet<Observer>;
-  resyncAll(reason?: unknown): void;
+  resyncAll(): void;
   onConnectionChange(state: ReadConnectionState): void;
   isNeedsAuth(): boolean;
   onNeedsAuth(): void;
@@ -149,7 +148,6 @@ function attachInvalidationStream(options: {
   let delayMs = RECONNECT_MIN_MS;
   let closed = false;
   let everConnected = false;
-  let seq = 0;
   let lastWakeAt = 0;
 
   const open = () => typeof EventSource !== "undefined" && stream?.readyState === EventSource.OPEN;
@@ -217,7 +215,7 @@ function attachInvalidationStream(options: {
       options.onConnectionChange({ name: "connected" });
       skipConnectResync = everConnected;
       everConnected = true;
-      if (skipConnectResync) options.resyncAll("sse:reconnect");
+      if (skipConnectResync) options.resyncAll();
     });
     cur.addEventListener("resync", (ev) => {
       if (!active(cur)) return;
@@ -225,7 +223,7 @@ function attachInvalidationStream(options: {
         skipConnectResync &&
         parseJsonObject((ev as { data?: unknown }).data)?.["reason"] === "connect";
       skipConnectResync = false;
-      if (!skip) options.resyncAll("sse:resync");
+      if (!skip) options.resyncAll();
     });
     cur.addEventListener("invalidate", (ev) => {
       if (!active(cur) || !(ev instanceof MessageEvent)) return;
@@ -237,9 +235,7 @@ function attachInvalidationStream(options: {
         if (!obs.matches(payload)) continue;
         if (!matched) {
           matched = true;
-          invalidateSharedReads(
-            `${payload.scope}:${payload.projectId}:${payload.resourceId}:${++seq}`,
-          );
+          IN_FLIGHT.clear();
         }
         obs.invalidate();
       }
@@ -262,18 +258,18 @@ function attachInvalidationStream(options: {
       reconnectFresh();
       if (everConnected) return;
     }
-    options.resyncAll("online");
+    options.resyncAll();
   };
-  const wake = (ev: Event) => {
+  const wake = () => {
     if (!active() || document.hidden || open() || Date.now() - lastWakeAt < 2_000) return;
     lastWakeAt = Date.now();
     if (typeof EventSource !== "undefined") {
       reconnectFresh();
       if (everConnected) return;
     }
-    options.resyncAll(ev);
+    options.resyncAll();
   };
-  const onVisibility = (ev: Event) => (document.hidden ? clearTimers() : wake(ev));
+  const onVisibility = () => (document.hidden ? clearTimers() : wake());
 
   connect();
   ensureOnlineListeners();
@@ -308,16 +304,16 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
   let needsAuth = false;
   let controls: ReturnType<typeof attachInvalidationStream> | undefined;
 
-  const resyncAll = (reason?: unknown) => {
+  const resyncAll = () => {
     if (needsAuth) return;
-    invalidateSharedReads(Symbol(typeof reason === "string" ? reason : "resync"));
+    IN_FLIGHT.clear();
     for (const obs of observers) obs.resync();
   };
   const syncAuthIdentity = (userId: string | undefined) => {
     if (!userId) return;
     if (activeAuthIdentity !== undefined && activeAuthIdentity !== userId) {
       clearLiveQueryCache();
-      resyncAll("auth:user-change");
+      resyncAll();
     }
     activeAuthIdentity = userId;
   };
@@ -333,7 +329,7 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
   const reconnectNow = () => {
     if (needsAuth) return;
     controls?.reconnectNow();
-    resyncAll("manual:reconnect");
+    resyncAll();
   };
 
   onSettled(() => {
@@ -404,7 +400,7 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
       errors: () => Object.values(errors()),
       retry: () => {
         if (needsAuth) return;
-        invalidateSharedReads(Symbol("retry"));
+        IN_FLIGHT.clear();
         for (const fn of retries) fn();
       },
       connection,
@@ -501,8 +497,15 @@ const sameScope = <Scope,>(a: Scope, b: Scope): boolean =>
     b !== null &&
     JSON.stringify(a) === JSON.stringify(b));
 
+type InFlightEntry = {
+  promise: Promise<unknown>;
+  controller: AbortController;
+  waiters: number;
+};
+
 const STALE_CACHE = new Map<string, unknown>();
 const FRESH_UNTIL = new Map<string, number>();
+const IN_FLIGHT = new Map<string, InFlightEntry>();
 
 function setStaleCache(key: string, value: unknown): void {
   STALE_CACHE.delete(key);
@@ -539,6 +542,7 @@ export const deleteLiveQueryCache = (key: string): void => {
 export const clearLiveQueryCache = (): void => {
   STALE_CACHE.clear();
   FRESH_UNTIL.clear();
+  IN_FLIGHT.clear();
 };
 
 function consumeFreshCache<T>(key: string | undefined, allowFresh: boolean): T | undefined {
@@ -549,6 +553,41 @@ function consumeFreshCache<T>(key: string | undefined, allowFresh: boolean): T |
   return allowFresh && Date.now() <= until && STALE_CACHE.has(key)
     ? (STALE_CACHE.get(key) as T)
     : undefined;
+}
+
+function dedupedFetch<T>(
+  key: string | undefined,
+  allowFresh: boolean,
+  signal: AbortSignal,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (!key || !allowFresh) return run(signal);
+  let entry = IN_FLIGHT.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const created: InFlightEntry = {
+      controller,
+      waiters: 0,
+      promise: run(controller.signal).finally(() => {
+        if (IN_FLIGHT.get(key) === created) IN_FLIGHT.delete(key);
+      }),
+    };
+    IN_FLIGHT.set(key, created);
+    entry = created;
+  }
+  const active = entry;
+  active.waiters += 1;
+  const onAbort = () => {
+    active.waiters -= 1;
+    if (active.waiters <= 0) {
+      if (IN_FLIGHT.get(key) === active) IN_FLIGHT.delete(key);
+      active.controller.abort();
+    }
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  return (active.promise as Promise<T>).finally(() => {
+    signal.removeEventListener("abort", onAbort);
+  });
 }
 
 export function createLiveQuery<T, Scope = string>(
@@ -617,7 +656,9 @@ export function createLiveQuery<T, Scope = string>(
 
     if (!warmFromCache(target, cacheKey)) setLoading(true);
     try {
-      const value = await options.fetch(target, local.signal);
+      const value = await dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
+        options.fetch(target, sig),
+      );
       if (!isCurrent()) return;
       if (cacheKey) setStaleCache(cacheKey, value);
       setEntry({ scope: target, value });

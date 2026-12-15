@@ -1,17 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import {
-  configureServerFunctionsClient,
-  createServerReference,
-  invoke,
-} from "@solidjs/web/server-functions/client";
 import { z } from "zod";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { CommandError } from "../../shared/command-error";
-import { configureKabiroFunctionClient } from "./client-transport";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
 import { createServerFunctionEndpoint } from "./endpoint";
 import { serverCall } from "./result";
-import { addressFunctionID, createSharedReadTransport } from "./shared-reads";
 
 const origin = "https://kabiro.test";
 const usage = {} as KabiroFunctionContext["usage"];
@@ -218,125 +211,8 @@ describe("server function endpoint", () => {
   }, 10_000);
 });
 
-describe("shared-reads, result normalization, and client transport", () => {
-  function fakeServer() {
-    const requests: {
-      address: string;
-      body: unknown;
-      release(): void;
-      signal?: AbortSignal | undefined;
-    }[] = [];
-    const send = (address: string, init: RequestInit) =>
-      new Promise<Response>((resolve, reject) => {
-        requests.push({
-          address,
-          body: init.body,
-          signal: init.signal ?? undefined,
-          release: () => resolve(new Response(`answer-${requests.length}`)),
-        });
-        init.signal?.addEventListener("abort", () =>
-          reject(new DOMException("Aborted", "AbortError")),
-        );
-      });
-    return { requests, send };
-  }
-
-  const callRead = (
-    transport: { fetch: (address: string, init: RequestInit) => Promise<Response> | Response },
-    id: string,
-    body: string,
-    signal?: AbortSignal,
-  ) =>
-    Promise.resolve(
-      transport.fetch(`/_server/data/${id}`, {
-        method: "POST",
-        body,
-        ...(signal ? { signal } : {}),
-      }),
-    );
-
-  test("shared read transport deduplicates in-flight reads and clears across writes/invalidations", async () => {
-    expect(addressFunctionID("/_server/data/abc%2Fdef?args=1")).toBe("abc/def");
-    expect(addressFunctionID("/_server/xyz")).toBe("xyz");
-
-    const s1 = fakeServer();
-    const t1 = createSharedReadTransport({ isRead: (id) => id.startsWith("read"), send: s1.send });
-    const [r1, r2, r3, r4] = [
-      callRead(t1, "read-a", '["t1"]'),
-      callRead(t1, "read-a", '["t1"]'),
-      callRead(t1, "read-a", '["t2"]'),
-      callRead(t1, "read-b", '["t1"]'),
-    ];
-    expect(s1.requests).toHaveLength(3);
-    for (const r of s1.requests) r.release();
-    const [a, b] = await Promise.all([r1, r2]);
-    expect(a).not.toBe(b);
-    expect(await a.text()).toBe(await b.text());
-    await Promise.all([r3, r4]);
-    const later = callRead(t1, "read-a", '["t1"]');
-    expect(s1.requests).toHaveLength(4);
-    s1.requests[3]?.release();
-    await later;
-    expect(t1.pending()).toBe(0);
-
-    const s2 = fakeServer();
-    const t2 = createSharedReadTransport({ isRead: (id) => id.startsWith("read"), send: s2.send });
-    const [before, write, during, again] = [
-      callRead(t2, "read-a", "[]"),
-      callRead(t2, "save-a", "[]"),
-      callRead(t2, "read-a", "[]"),
-      callRead(t2, "save-a", "[]"),
-    ];
-    expect(s2.requests.map((r) => r.address.split("/").pop())).toEqual([
-      "read-a",
-      "save-a",
-      "read-a",
-      "save-a",
-    ]);
-    for (const r of s2.requests) r.release();
-    await Promise.all([before, write, during, again]);
-
-    const s3 = fakeServer();
-    const t3 = createSharedReadTransport({ isRead: () => true, send: s3.send });
-    const older = callRead(t3, "read-a", "[]");
-    t3.invalidate();
-    const newer = callRead(t3, "read-a", "[]");
-    const joined = callRead(t3, "read-a", "[]");
-    expect(s3.requests).toHaveLength(2);
-    for (const r of s3.requests) r.release();
-    await Promise.all([older, newer, joined]);
-
-    const sent: string[] = [];
-    const t4 = createSharedReadTransport({
-      isRead: () => true,
-      send: async (addr) => {
-        sent.push(addr);
-        throw new Error("offline");
-      },
-    });
-    const settled = await Promise.allSettled([
-      callRead(t4, "read-a", "[]"),
-      callRead(t4, "read-a", "[]"),
-    ]);
-    expect(settled.map((s) => s.status)).toEqual(["rejected", "rejected"]);
-    expect(sent).toHaveLength(1);
-    await expect(callRead(t4, "read-a", "[]")).rejects.toThrow("offline");
-    expect(sent).toHaveLength(2);
-
-    const s5 = fakeServer();
-    const t5 = createSharedReadTransport({ isRead: () => true, send: s5.send });
-    const c1 = new AbortController();
-    const c2 = new AbortController();
-    const abortedCaller = callRead(t5, "read-a", "[]", c1.signal);
-    c1.abort();
-    const survivingCaller = callRead(t5, "read-a", "[]", c2.signal);
-    expect(s5.requests).toHaveLength(1);
-    s5.requests[0]?.release();
-    await expect(abortedCaller).rejects.toThrow();
-    expect(await (await survivingCaller).text()).toBe("answer-1");
-  });
-
-  test("serverCall normalizes errors without replay and configureKabiroFunctionClient forwards signal", async () => {
+describe("result normalization", () => {
+  test("serverCall normalizes errors without replay", async () => {
     await expect(
       serverCall(Promise.resolve({ ok: false, status: 409, message: "Name is already used." })),
     ).rejects.toMatchObject({ status: 409, message: "Name is already used." });
@@ -390,31 +266,5 @@ describe("shared-reads, result normalization, and client transport", () => {
     ).rejects.toMatchObject({
       message: "Kabiro could not complete that action. Try again.",
     });
-
-    const sent: RequestInit[] = [];
-    const ordinary = createServerReference("owned-command");
-    const ctrl = new AbortController();
-    try {
-      configureKabiroFunctionClient();
-      configureServerFunctionsClient({
-        endpoint: "https://owned-functions.invalid/_server",
-        fetch: async (_addr, init) => {
-          sent.push(init);
-          throw new Error("Owned transport failure");
-        },
-      });
-      await expect(invoke(ordinary, { signal: ctrl.signal })).rejects.toThrow(
-        "Owned transport failure",
-      );
-      expect(sent).toHaveLength(1);
-      expect(sent[0]?.signal).toBe(ctrl.signal);
-      expect(sent[0]?.method).toBe("POST");
-    } finally {
-      configureServerFunctionsClient({
-        endpoint: "/_server",
-        fetch: null,
-        prepareRequest: (init) => init,
-      });
-    }
   });
 });

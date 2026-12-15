@@ -40,7 +40,6 @@ import {
 } from "../../agents/orchestrator/commands";
 import { repositorySkillImportInput, skillImportInput } from "../../agents/skills/commands";
 import { freshWriteMiddleware, idArg, noArgs, writeMiddleware, zodArgs } from "./context";
-import { registerSharedReads } from "./shared-reads";
 
 // --- Coding Agent ---
 
@@ -393,15 +392,3 @@ export const compareProjectAgentPrompt = createServerFn({ method: "POST" })
   .handler(({ data: [projectID, agentSlug, message], context: { kabiro } }) =>
     kabiro.projectAgents.comparePrompt(kabiro.actorID, projectID, agentSlug, message),
   );
-
-registerSharedReads(
-  getAgentView,
-  getConversation,
-  getLearning,
-  getModelSettings,
-  getProjectModels,
-  getModelConnections,
-  getSkillLibrary,
-  getSkillInvocations,
-  getProjectAgentsStudio,
-);

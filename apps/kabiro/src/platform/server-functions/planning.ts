@@ -24,7 +24,6 @@ import {
 } from "../../planning/board/contracts";
 import { inboxReceiptInput, responsibilityInput } from "../../planning/inbox/contracts";
 import { idArg, noArgs, twoIdArgs, writeMiddleware, zodArgs } from "./context";
-import { registerSharedReads } from "./shared-reads";
 
 const expectedVersion = z.number().int().positive();
 
@@ -291,22 +290,3 @@ export const implementTicket = createServerFn({ method: "POST" })
   .handler(({ data: [ticketID, input], context: { kabiro } }) =>
     kabiro.tickets.implement(kabiro.actorID, ticketID, input),
   );
-
-registerSharedReads(
-  getPlanningProjects,
-  getAttachmentMetadata,
-  getInbox,
-  getAttentionPeople,
-  getTicketAttention,
-  getPlanningKnowledgeOutline,
-  getPlanningKnowledgePage,
-  getKnowledgeGeneration,
-  getKnowledgeSources,
-  searchKnowledge,
-  getRepositoryDocuments,
-  getRepositoryDocument,
-  getPlanningBoard,
-  getPlanningTrash,
-  findPlanningTickets,
-  getTicketDetail,
-);

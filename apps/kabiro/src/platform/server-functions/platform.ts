@@ -24,7 +24,6 @@ import {
   writeMiddleware,
   zodArgs,
 } from "./context";
-import { registerSharedReads } from "./shared-reads";
 
 // --- Bootstrap ---
 
@@ -257,18 +256,3 @@ export const getSSHGatewayInfo = createServerFn({ method: "POST" })
     if (!kabiro.sshGateway) return { enabled: false, host: "", port: 2222 };
     return kabiro.sshGateway.publicConfig();
   });
-
-registerSharedReads(
-  getModelAvailability,
-  getSetupDraft,
-  getSetupInspection,
-  getSetupReadiness,
-  getUsage,
-  getSecurityPolicy,
-  getAuthenticationState,
-  getAccounts,
-  getProjectMembers,
-  getIdentityConfiguration,
-  listSSHKeys,
-  getSSHGatewayInfo,
-);

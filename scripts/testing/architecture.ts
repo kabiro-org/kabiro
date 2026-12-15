@@ -261,7 +261,6 @@ const publicFeatureEntries = new Set([
   "platform/secrets/openbao",
   "platform/storage/objects",
   "platform/server-functions/result",
-  "platform/server-functions/shared-reads",
   "app/ui/icon-glyphs",
   "app/ui/theme",
   "app/ui/wait-elapsed",

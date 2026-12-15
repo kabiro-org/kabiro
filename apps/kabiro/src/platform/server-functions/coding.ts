@@ -22,7 +22,6 @@ import {
   personalCodingViewInput,
 } from "../../coding/workspace/personal-coding";
 import { freshWriteMiddleware, idArg, twoIdArgs, writeMiddleware, zodArgs } from "./context";
-import { registerSharedReads } from "./shared-reads";
 
 const codingFilePath = z.string().min(1).max(500);
 const personalViewTuple = z.tuple([z.uuid(), personalCodingViewInput.optional()]);
@@ -342,15 +341,3 @@ export const getProjectSystemTopology = createServerFn({ method: "POST" })
   .handler(({ data: [projectID, options], context: { kabiro } }) =>
     kabiro.systemTopology.snapshot(kabiro.actorID, projectID, options),
   );
-
-registerSharedReads(
-  getDelivery,
-  getVisualReview,
-  getProjectLifecycle,
-  getWorkspaceSource,
-  listPersonalCodingSessions,
-  getPersonalCodingView,
-  getEnvironment,
-  getProjectReleases,
-  getProjectSystemTopology,
-);
