@@ -11,7 +11,7 @@ import { modelProvider } from "#domain/models";
 import { type TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import type { SkillRevision } from "#domain/skills-and-mcp";
 import { readPreviousTechnicalDesign } from "../../planning/technical-design/api";
-import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { createAgentTurnStore } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
@@ -372,7 +372,7 @@ export async function executeProjectTurn(
           observer?.progress?.(owner.id, val);
           streamRuntime?.publishProgress(owner.id, val).catch(() => {});
         },
-        usageSink: recordedMastraUsage(database, {
+        usageSink: recordedModelUsage(database, {
           id: `turn:${owner.id}`,
           projectID: command.projectId,
           userID: command.createdBy,

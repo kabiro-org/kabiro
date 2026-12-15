@@ -12,7 +12,7 @@ import type { SkillRevision } from "#domain/skills-and-mcp";
 import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
 import type { MCPSourceTool } from "../../integrations/mcp/api";
 import { codeReadInput, type codeReadResult } from "../../planning/knowledge/contracts";
-import { createMastraUsage, type MastraUsageSink } from "../../platform/usage/api";
+import { createModelUsage, type ModelUsageSink } from "../../platform/usage/api";
 import type { ConversationEntry } from "../conversations/api";
 import { type AiSdkStepSummary, type AiSdkToolDef, runAiSdkLoop } from "../models/execution-policy";
 import { asRecord, type ResolvedModelConnection } from "../models/inference-contracts";
@@ -126,7 +126,7 @@ type ProjectResponseInput = {
   requiredSkillRevisionIds?: string[];
   skillsLoaded?: (revisionIDs: string[]) => Promise<void>;
   usageObserved?: (usage: TurnUsage) => void;
-  usageSink?: MastraUsageSink;
+  usageSink?: ModelUsageSink;
   progress?: (value: ProjectAgentProgress) => void;
   answerText?: (text: string) => Promise<void>;
 };
@@ -510,7 +510,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     Boolean(input.technicalPlanning),
   );
   const providerOptions = modelProviderOptions(input.connection, input.modelId);
-  const usage = createMastraUsage(
+  const usage = createModelUsage(
     input.usageSink,
     input.connection.provider ?? "openai",
     input.signal,

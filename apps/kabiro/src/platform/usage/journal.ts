@@ -276,14 +276,26 @@ function mastraCounters(usage: unknown, provider: string): UsageCounters {
   });
 }
 
-export type MastraUsageSink = {
+export type ModelUsageSink = {
   begin(): Promise<void>;
   record(entry: UsageEntry): Promise<void>;
   settle(outcome: UsageEntry["outcome"]): Promise<void>;
 };
 
-export function createMastraUsage(
-  sink: MastraUsageSink | undefined,
+export function recordedModelUsage(
+  database: Database,
+  input: Omit<UsageOperation, "engine"> & { engine?: UsageOperation["engine"] },
+): ModelUsageSink {
+  const journal = createUsageJournal(database);
+  return {
+    begin: () => journal.begin({ ...input, engine: input.engine ?? "mastra" }),
+    record: (value) => journal.record(input.id, value),
+    settle: (outcome) => journal.settle(input.id, outcome),
+  };
+}
+
+export function createModelUsage(
+  sink: ModelUsageSink | undefined,
   provider: string,
   signal: AbortSignal,
 ) {

@@ -23,7 +23,7 @@ import type { createAccessController } from "../../platform/access/api";
 import { requireSystemManagerIn } from "../../platform/access/authority";
 import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
 import { createUsageJournal } from "../../platform/usage/api";
-import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { codingReasoningIn, createModelSettingsController, modelEnvironment } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
@@ -377,7 +377,7 @@ export function createModelConnections(
         signal,
         role: input.role,
         ...(input.role === "build" ? { reasoningEffort: reasoningEffort as CodingReasoning } : {}),
-        usageSink: recordedMastraUsage(database, {
+        usageSink: recordedModelUsage(database, {
           engine: input.role === "build" ? "opencode" : "mastra",
           id: `probe:${input.commandID}`,
           projectID: null,

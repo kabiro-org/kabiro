@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
 import {
-  createMastraUsage,
+  createModelUsage,
   createUsageJournal,
   drainOpenCodeUsage,
   openCodeUsageEntry,
@@ -95,7 +95,7 @@ describe("Mastra usage sink", () => {
       settle: async (outcome: UsageEntry["outcome"]) => void settled.push(outcome),
     };
 
-    const anthropic = createMastraUsage(sink, "anthropic", abort.signal);
+    const anthropic = createModelUsage(sink, "anthropic", abort.signal);
     await anthropic.begin();
     await anthropic.onStepFinish({
       finishReason: "stop",
@@ -120,7 +120,7 @@ describe("Mastra usage sink", () => {
     });
     expect(settled).toEqual(["completed"]);
 
-    const failed = createMastraUsage(sink, "openai", abort.signal);
+    const failed = createModelUsage(sink, "openai", abort.signal);
     await failed.begin();
     await failed.finish(true);
     expect(entries.at(-1)?.source).toBe("unobserved");

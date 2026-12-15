@@ -7,7 +7,7 @@ import { z } from "zod";
 import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
 import { unknownCounters, usageCounters } from "#domain/usage";
 import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
-import { createMastraUsage } from "../../platform/usage/api";
+import { createModelUsage } from "../../platform/usage/api";
 import { ModelExecutionBoundError, nativeInputSize, runAiSdkLoop } from "./execution-policy";
 import type { ModelProbeInput } from "./inference-contracts";
 import { createAiSdkModel, modelProviderOptions } from "./native";
@@ -145,13 +145,13 @@ async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<Mo
 
 export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResult> {
   if (input.role === "build") return probeBuildModel(input);
-  let usage: ReturnType<typeof createMastraUsage> | undefined;
+  let usage: ReturnType<typeof createModelUsage> | undefined;
   return runProbe(
     input.modelId,
     input.signal,
     15_000,
     async (signal, state) => {
-      usage = createMastraUsage(input.usageSink, input.connection.provider ?? "openai", signal);
+      usage = createModelUsage(input.usageSink, input.connection.provider ?? "openai", signal);
       const model = await createAiSdkModel(input.connection, input.modelId);
       const options = modelProviderOptions(input.connection, input.modelId);
       await usage.begin();

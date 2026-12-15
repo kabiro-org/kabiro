@@ -1,8 +1,9 @@
 export { ComputeCapacityError } from "./compute";
 export {
-  createMastraUsage,
+  createModelUsage,
   createUsageJournal,
   listOpenCodeSessionTree,
-  type MastraUsageSink,
+  type ModelUsageSink,
+  recordedModelUsage,
 } from "./journal";
 export { policyIn } from "./policy";

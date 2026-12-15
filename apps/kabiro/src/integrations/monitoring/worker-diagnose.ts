@@ -22,7 +22,7 @@ import { installationPlanningConnection } from "../../agents/models/resolver";
 import type { clarifyProjectInput, InputClarification } from "../../agents/orchestrator/api";
 import type { createSkillController } from "../../agents/skills/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
-import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "../mcp/api";
 import {
@@ -385,7 +385,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           skillAssignment: admitted.skillAssignment,
           signal: controller.signal,
           authorize: ensureLive,
-          usage: recordedMastraUsage(database, {
+          usage: recordedModelUsage(database, {
             id: monitoringUsageId(incident.id),
             projectID: incident.projectId,
             userID: authority.userId,

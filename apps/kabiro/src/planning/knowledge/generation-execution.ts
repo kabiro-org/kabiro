@@ -2,7 +2,7 @@ import { sql as expression } from "drizzle-orm";
 import { project } from "#db/schema";
 import { validateWikiGeneration, type WikiGenerationOutput } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { recordedModelUsage } from "../../platform/usage/api";
 import { wikiGenerationFailureMessage } from "./generation-support";
 import type { generateWiki, WikiGenerationInput } from "./generation-workflow";
 import {
@@ -179,7 +179,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
           signal,
           progress: recordProgress,
           usageSink: (callID) =>
-            recordedMastraUsage(database, {
+            recordedModelUsage(database, {
               id: `wiki:${generationID}:${attemptId}:${callID}`,
               projectID: generation.projectID,
               userID: generation.automatic ? null : generation.userID,

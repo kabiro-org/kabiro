@@ -21,7 +21,7 @@ import type {
 } from "../../agents/models/inference-contracts";
 import { createAiSdkModel, modelProviderOptions } from "../../agents/models/native";
 import { installationPlanningConnection } from "../../agents/models/resolver";
-import { createMastraUsage } from "../../platform/usage/api";
+import { createModelUsage } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
 import { findReadableCodePaths } from "./code-read";
 import * as support from "./generation-support";
@@ -342,7 +342,7 @@ async function invokeStage<T extends z.ZodType>(
   rounds: number,
   rt: AskRuntime,
 ) {
-  const usage = createMastraUsage(
+  const usage = createModelUsage(
     rt.usageSink?.(crypto.randomUUID()),
     rt.connection.provider ?? "openai",
     rt.signal,

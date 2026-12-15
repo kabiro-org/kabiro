@@ -10,7 +10,7 @@ import {
 } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import type { MastraUsageSink } from "../../platform/usage/api";
+import type { ModelUsageSink } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { generateProjectResponse } from "./adapter";
@@ -45,7 +45,7 @@ export async function clarifyProjectInput(input: {
   code: Pick<ReturnType<typeof createKnowledgeController>, "codePaths" | "code">;
   signal: AbortSignal;
   authorize(): Promise<void>;
-  usage: MastraUsageSink;
+  usage: ModelUsageSink;
   observe(value: {
     kind: string;
     digest: string;
