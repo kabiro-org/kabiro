@@ -163,8 +163,8 @@ export function KnowledgeWorkspace(props: {
         autosave.cancel();
         retainDraft();
         draftKey = key;
-        applyDraft(hydrateDraft(key, incoming));
         saveStatus.reset(submissions.get(key)?.kind === "save" ? "saving" : "idle");
+        applyDraft(hydrateDraft(key, incoming));
         setLinkNotice("");
         return;
       }
@@ -401,6 +401,7 @@ export function KnowledgeWorkspace(props: {
                 const snap = readyPageSnapshot(props.selectedPage);
                 const cur = draft();
                 if (!snap || !cur) return;
+                saveStatus.markIdle();
                 applyDraft({ ...cur, base: snap, conflict: false });
               }}
               onUseSavedPage={() => {

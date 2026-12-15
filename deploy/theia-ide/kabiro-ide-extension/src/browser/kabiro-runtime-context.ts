@@ -251,6 +251,7 @@ export class KabiroRuntimeContext {
     }
   }
   #resetCancel() {
+    this.#pausing = false;
     this.#prepareTimer.reset();
     this.#cancel?.abort();
     this.#cancel = new AbortController();
