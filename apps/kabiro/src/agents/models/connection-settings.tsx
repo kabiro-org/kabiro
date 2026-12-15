@@ -9,7 +9,7 @@ import {
   planningReasoningInput,
 } from "#domain/models";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -273,7 +273,7 @@ export function ModelConnectionSettings(props: {
   settingsError?: string | undefined;
   disabled: boolean;
   onChange: () => Promise<void>;
-  onBusy: (value: boolean) => void;
+  onBusyAccessor: (accessor: (() => boolean) | undefined) => void;
 }) {
   const connectionsQuery = createLiveQuery<Catalogue, "connections">({
     scope: () => "connections",
@@ -307,8 +307,9 @@ export function ModelConnectionSettings(props: {
   const isBusy = createMemo(() => action.busy() || state.probing !== null);
   const disabled = () => props.disabled || isBusy();
 
-  createChangeEffect(isBusy, (busy) => props.onBusy(busy), { defer: true });
+  props.onBusyAccessor(isBusy);
   onCleanup(() => {
+    props.onBusyAccessor(undefined);
     state.probing?.abort.abort();
     patchState({ draft: null });
   });

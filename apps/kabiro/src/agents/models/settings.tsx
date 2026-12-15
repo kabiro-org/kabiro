@@ -99,7 +99,10 @@ function SystemModelSettings(props: {
   active?: boolean;
   onModelsChanged?: (() => Promise<void>) | undefined;
 }) {
-  const [connectionBusy, setConnectionBusy] = createSignal(false);
+  const [connectionBusySource, setConnectionBusySource] = createSignal<
+    (() => boolean) | undefined
+  >();
+  const connectionBusy = () => connectionBusySource()?.() ?? false;
   const query = createLiveQuery<ModelSettingsView, "system">({
     scope: () => "system",
     readSource: () => null,
@@ -148,7 +151,7 @@ function SystemModelSettings(props: {
         settings={query.data()}
         settingsError={error()}
         disabled={action.busy() || form.dirty()}
-        onBusy={setConnectionBusy}
+        onBusyAccessor={(accessor) => setConnectionBusySource(() => accessor)}
         onChange={async () => {
           await query.reload();
           if (!action.disposed()) await props.onModelsChanged?.();

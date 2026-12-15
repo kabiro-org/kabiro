@@ -54,7 +54,6 @@ type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type MonitorState = {
   inactiveObservations: number;
   lastObservedAt: number;
-  lastRenewedAt: number;
   settled: boolean;
   needsSkillInspect: boolean;
   lastSkillSignature: string;
@@ -247,7 +246,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   async function verifyMonitorSession(
     changeID: string,
     turnID: string,
-    ownerToken: string,
     state: MonitorState,
     monitorSignal: AbortSignal,
   ): Promise<
@@ -256,14 +254,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     | { status: "observe"; session: AgentRow; sessionID: string }
   > {
     if (monitorSignal.aborted) return { status: "stop" };
-    const now = performance.now();
-    if (state.lastRenewedAt === 0 || now - state.lastRenewedAt >= MONITOR_RENEW_INTERVAL_MS) {
-      if (!(await renewExecution(turnID, ownerToken))) {
-        await handleRenewalRefusal(changeID, turnID, ownerToken);
-        return { status: "stop" };
-      }
-      state.lastRenewedAt = performance.now();
-    }
     const session = await readAgentRow(database, changeID);
     if (!session?.sessionID || session.activeTurnID !== turnID) return { status: "stop" };
     if (session.state === "stopped") {
@@ -439,7 +429,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   ) {
     while (!activity.isClosed() && !monitorSignal.aborted) {
       const rev = wake.revision();
-      const check = await verifyMonitorSession(changeID, turnID, ownerToken, state, monitorSignal);
+      const check = await verifyMonitorSession(changeID, turnID, state, monitorSignal);
       if (check.status === "stop") return;
       if (check.status === "wait") {
         await Bun.sleep(1_000);
@@ -460,11 +450,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       if (step === "continue") continue;
       if (step === "return") return;
       if (state.inactiveObservations) await Bun.sleep(1_000);
-      else
-        await wake.wait(
-          rev,
-          Math.max(0, MONITOR_RENEW_INTERVAL_MS - (performance.now() - state.lastRenewedAt)),
-        );
+      else await wake.wait(rev, MONITOR_RENEW_INTERVAL_MS);
       if (!activity.isClosed() && !monitorSignal.aborted) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
     }
   }
@@ -495,18 +481,13 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       const state: MonitorState = {
         inactiveObservations: 0,
         lastObservedAt: performance.now(),
-        lastRenewedAt: 0,
         settled: false,
         needsSkillInspect: false,
         lastSkillSignature: "",
       };
       stopLeaseRenewal = startExecutionRenewal(
         { isClosed: () => activity.isClosed() || monitorAbort.signal.aborted || state.settled },
-        async (id, tok) => {
-          const ok = await renewExecution(id, tok);
-          if (ok) state.lastRenewedAt = performance.now();
-          return ok;
-        },
+        renewExecution,
         turnID,
         ownerToken,
         async (cause) => {

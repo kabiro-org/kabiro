@@ -2,7 +2,6 @@ import { Portal } from "@solidjs/web";
 import { bindLayer } from "@ui-sdk/core";
 import { createEffect, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { getAttentionPeople } from "../../platform/server-functions/planning";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import { observeFloatingPosition } from "../editor/document-editor-popovers";
@@ -43,10 +42,19 @@ export function MentionSupport(props: {
   sharedTicket: boolean;
   loadPeople?: (id: string) => Promise<AttentionPerson[]>;
 }) {
-  const [options, setOptions] = createSignal<AttentionPerson[]>([]);
+  const [options, setOptions] = createSignal<AttentionPerson[]>(() => {
+    props.projectID;
+    return [];
+  });
   const [selected, setSelected] = createSignal(0);
-  const [open, setOpen] = createSignal(false);
-  const [loading, setLoading] = createSignal(false);
+  const [open, setOpen] = createSignal(() => {
+    props.projectID;
+    return false;
+  });
+  const [loading, setLoading] = createSignal(() => {
+    props.projectID;
+    return false;
+  });
   const [error, setError] = createSignal("");
   const [position, setPosition] = createSignal({ left: 8, top: 8, width: 280 });
   let input: HTMLTextAreaElement | undefined;
@@ -54,6 +62,7 @@ export function MentionSupport(props: {
     end = 0,
     generation = 0;
   let people: AttentionPerson[] = [];
+  let loadedProjectID: string | undefined;
   let popup: HTMLElement | undefined;
   const listID = `mention-options-${createUniqueId()}`;
   function close() {
@@ -85,7 +94,7 @@ export function MentionSupport(props: {
     target.focus();
   }
   async function ensurePeopleLoaded(projectID: string, read: number): Promise<boolean> {
-    if (people.length) return true;
+    if (loadedProjectID === projectID && people.length) return true;
     setLoading(true);
     try {
       const result = await (props.loadPeople ?? ((id) => getAttentionPeople({ data: [id] })))(
@@ -93,6 +102,7 @@ export function MentionSupport(props: {
       );
       if (read !== generation || props.projectID !== projectID) return false;
       people = result;
+      loadedProjectID = projectID;
       return true;
     } catch {
       if (read === generation) setError(t("knowledge.inboxMembersLoadFailed"));
@@ -154,14 +164,6 @@ export function MentionSupport(props: {
       if (person) choose(person);
     }
   }
-  createChangeEffect(
-    () => props.projectID,
-    () => {
-      people = [];
-      close();
-      setLoading(false);
-    },
-  );
   onSettled(() => {
     const onInput = (event: Event) => {
       if (event.target instanceof HTMLTextAreaElement) void update(event.target);

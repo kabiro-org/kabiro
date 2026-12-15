@@ -1,7 +1,6 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { pageSiblings } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { KnowledgePageOutline, RepositoryDocument } from "./contracts";
@@ -72,6 +71,16 @@ function computePageDropMove(
   };
 }
 
+function readStoredExpansion(id: string): string[] | undefined {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(`wiki-tree:${id}`) ?? "null");
+    if (Array.isArray(stored) && stored.every((k) => typeof k === "string")) return stored;
+  } catch {
+    /* Browser storage is optional. */
+  }
+  return undefined;
+}
+
 export function KnowledgeTree(props: {
   projectID: string;
   pages: KnowledgePageOutline[];
@@ -85,15 +94,46 @@ export function KnowledgeTree(props: {
   onLoadDocuments?: (() => Promise<void>) | undefined;
   onMove(move: PageMove): Promise<void>;
 }) {
-  const [expanded, setExpanded] = createSignal<Set<string>>(new Set(["wiki"]));
+  type ExpandedState = {
+    projectID: string;
+    keys: Set<string>;
+    customized: boolean;
+    hydratedDefaults: boolean;
+  };
+  const [expandedState, setExpandedState] = createSignal<ExpandedState>((prev) => {
+    const id = props.projectID;
+    const pages = props.pages;
+    if (!prev || prev.projectID !== id) {
+      const stored = readStoredExpansion(id);
+      if (stored !== undefined) {
+        return { projectID: id, keys: new Set(stored), customized: true, hydratedDefaults: true };
+      }
+      const keys = new Set(pages.length > 0 ? defaultExpandedKeys(pages) : ["wiki"]);
+      return {
+        projectID: id,
+        keys,
+        customized: false,
+        hydratedDefaults: pages.length > 0,
+      };
+    }
+    if (!prev.customized && !prev.hydratedDefaults && pages.length > 0) {
+      const defaults = defaultExpandedKeys(pages);
+      return {
+        projectID: id,
+        keys: defaults.length > 1 ? new Set([...prev.keys, ...defaults]) : prev.keys,
+        customized: false,
+        hydratedDefaults: true,
+      };
+    }
+    return prev;
+  });
+  const expanded = () => expandedState().keys;
   const [documentsLoading, setDocumentsLoading] = createSignal(false);
   const [documentsError, setDocumentsError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   const [rejected, setRejected] = createSignal("");
   const [dropTarget, setDropTarget] = createSignal("");
   const [dropPosition, setDropPosition] = createSignal<DropPosition>("inside");
-  let hasStoredExpansion = false;
-  let initializedProjectID: string | undefined;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let shakeTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -128,43 +168,17 @@ export function KnowledgeTree(props: {
     },
   );
 
-  createChangeEffect(
-    () => props.projectID,
-    (id) => {
-      let storedKeys: string[] | undefined;
-      try {
-        const stored: unknown = JSON.parse(localStorage.getItem(`wiki-tree:${id}`) ?? "null");
-        if (Array.isArray(stored) && stored.every((k) => typeof k === "string"))
-          storedKeys = stored;
-      } catch {
-        /* Browser storage is optional. */
-      }
-      hasStoredExpansion = storedKeys !== undefined;
-      initializedProjectID = hasStoredExpansion ? id : undefined;
-      setExpanded(new Set(storedKeys ?? ["wiki"]));
-    },
-  );
-
-  createChangeEffect(
-    () => ({ id: props.projectID, pages: props.pages }),
-    ({ id, pages }) => {
-      if (hasStoredExpansion || initializedProjectID === id || pages.length === 0) return;
-      initializedProjectID = id;
-      const defaults = defaultExpandedKeys(pages);
-      if (defaults.length > 1) setExpanded((cur) => new Set([...cur, ...defaults]));
-    },
-  );
-
   const isExpanded = (key: string) => expanded().has(key);
   function toggle(key: string) {
-    hasStoredExpansion = true;
-    initializedProjectID = props.projectID;
-    const keys = new Set(expanded());
-    if (keys.has(key)) keys.delete(key);
-    else keys.add(key);
-    setExpanded(keys);
+    const projectID = untrack(() => props.projectID);
+    const updated = setExpandedState((cur) => {
+      const keys = new Set(cur.keys);
+      if (keys.has(key)) keys.delete(key);
+      else keys.add(key);
+      return { projectID, keys, customized: true, hydratedDefaults: true };
+    });
     try {
-      localStorage.setItem(`wiki-tree:${props.projectID}`, JSON.stringify([...keys]));
+      localStorage.setItem(`wiki-tree:${projectID}`, JSON.stringify([...updated.keys]));
     } catch {
       /* Navigation works without storage. */
     }
@@ -253,7 +267,11 @@ export function KnowledgeTree(props: {
                   if (!pageId) return reject(page.id, t("knowledge.wikiOnlyProjectPages"));
                   if (pageId === page.id) return setDropTarget("");
                   const pos = pageDropPosition(e.clientY, e.currentTarget.getBoundingClientRect());
-                  if (pos === "inside") setExpanded(new Set([...expanded(), page.id]));
+                  if (pos === "inside")
+                    setExpandedState((cur) => ({
+                      ...cur,
+                      keys: new Set([...cur.keys, page.id]),
+                    }));
                   void move(computePageDropMove(pageId, page, props.pages, pos));
                 }}
               >
