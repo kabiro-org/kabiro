@@ -183,7 +183,15 @@ jobs:
               test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image_id"
               # The proven layers come from the build cache. Publish them with attestations
               # and refuse any result whose image configuration is not the proven one.
-              "${build[@]}" "${attest[@]}" --push --metadata-file "$RUNNER_TEMP/$role.json" .
+              pushed=0
+              for push_attempt in 1 2 3; do
+                if "${build[@]}" "${attest[@]}" --push --metadata-file "$RUNNER_TEMP/$role.json" .; then
+                  pushed=1
+                  break
+                fi
+                sleep $((push_attempt * 5))
+              done
+              test "$pushed" -eq 1
               # Attestations wrap the native image in an index. Resolve its native
               # child and compare the real OCI config descriptor, not optional metadata.
               native_child="$(docker buildx imagetools inspect "$image" --raw | jq -er --arg arch "$ARCH" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | if length == 1 then .[0].digest else error("unexpected published platform count") end')"
@@ -364,13 +372,21 @@ jobs:
             echo "Reusing Kabiro architecture image from an earlier attempt: $image"
           else
             docker buildx create --use --driver-opt "image=$BUILDKIT_IMAGE"
-            docker buildx build --platform "linux/$ARCH" \
-              --provenance=mode=max "--sbom=generator=$SBOM_GENERATOR" --push \
-              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-              --label "org.opencontainers.image.revision=$REVISION" \
-              --label "org.opencontainers.image.version=$RELEASE" \
-              --file deploy/kabiro/Dockerfile --build-arg KABIRO_RUNTIME_ARTIFACTS \
-              --tag "$image" .
+            pushed=0
+            for push_attempt in 1 2 3; do
+              if docker buildx build --platform "linux/$ARCH" \
+                --provenance=mode=max "--sbom=generator=$SBOM_GENERATOR" --push \
+                --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+                --label "org.opencontainers.image.revision=$REVISION" \
+                --label "org.opencontainers.image.version=$RELEASE" \
+                --file deploy/kabiro/Dockerfile --build-arg KABIRO_RUNTIME_ARTIFACTS \
+                --tag "$image" .; then
+                pushed=1
+                break
+              fi
+              sleep $((push_attempt * 5))
+            done
+            test "$pushed" -eq 1
           fi
           digest="$(release_digest "$image")"
           printf 'ref=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"

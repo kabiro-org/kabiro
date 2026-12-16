@@ -140,6 +140,7 @@
     "rimraf": {
       "glob": "14.0.6"
     },
+    "cross-spawn": "7.1.2",
     "marked": "18.2.1",
     "highlight.js": "11.12.0"
   }
