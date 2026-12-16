@@ -23,7 +23,7 @@ export function createAgentCommitTransport(
     attemptID: string,
     operation: Record<string, string> & {
       operationId: string;
-      action: "git-prepare-commit" | "git-push";
+      action: "git-prepare-commit" | "git-prepare-integration" | "git-push";
       expectedSha: string;
       commitSha?: string;
       branch?: string;

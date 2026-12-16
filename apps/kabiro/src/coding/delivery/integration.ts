@@ -6,7 +6,11 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { hasActiveCodingTurnIn, lockChangeIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
-import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
+import {
+  prepareAndPushChangeCommit,
+  type RuntimeHub,
+  RuntimeParentOperationError,
+} from "../runtime/api";
 import {
   type AgentController,
   type Database,
@@ -177,32 +181,25 @@ export function createChangeIntegration(
       try {
         const repositoryURL = substrateRepositoryCloneURL(row.repository, ready.nativeIntent);
         await authorizeIntegration(changeID, row.userID, ready.id, headSHA, repositoryURL);
-        const payload = {
-          operationId,
-          expectedSha: headSHA,
-          mergeParentSha: base,
-          commitMessage: "Integrate current main",
-          authorName: "Kabiro",
-          authorEmail: "kabiro@localhost",
-          repositoryURL,
-          branch: row.branch,
-          username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
-          password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
-        };
-        const prepared = await hub.parentOperation(ready.id, {
-          ...payload,
-          action: "git-prepare-integration",
-          commitSha: "",
-        });
-        const integratedSHA = prepared.commitSHA;
-        if (!integratedSHA) throw new Error("Integrated commit was not confirmed.");
-        const pushed = await hub.parentOperation(ready.id, {
-          ...payload,
-          action: "git-push",
-          commitSha: integratedSHA,
-        });
-        if (pushed.remoteSHA !== integratedSHA)
-          throw new Error("Integrated remote commit was not confirmed.");
+        const integratedSHA = await prepareAndPushChangeCommit(
+          (attemptID, op) => hub.parentOperation(attemptID, op),
+          {
+            attemptID: ready.id,
+            operationId,
+            prepareAction: "git-prepare-integration",
+            expectedPrepareSha: headSHA,
+            mergeParentSha: base,
+            commitMessage: "Integrate current main",
+            authorName: "Kabiro",
+            authorEmail: "kabiro@localhost",
+            branch: row.branch,
+            repositoryURL,
+            username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
+            password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
+            missingCommitError: "Integrated commit was not confirmed.",
+            unconfirmedPushError: "Integrated remote commit was not confirmed.",
+          },
+        );
         return await updateActiveChange(
           changeID,
           (sql) => sql<{ id: string }[]>`

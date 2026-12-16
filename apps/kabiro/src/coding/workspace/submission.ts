@@ -14,8 +14,12 @@ import {
 } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import type { RuntimeHub } from "../runtime/api";
-import { personalGitStatus } from "./personal-git";
+import {
+  NO_CHANGES_TO_COMMIT,
+  prepareAndPushChangeCommit,
+  readWorkspaceGitStatus,
+  type RuntimeHub,
+} from "../runtime/api";
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 export const workspaceSubmissionInput = z.strictObject({
@@ -51,7 +55,7 @@ type RecordedSubmission = {
 };
 
 const KNOWN_REJECTIONS = new Set([
-  "workspace has no changes to commit",
+  NO_CHANGES_TO_COMMIT,
   "workspace HEAD no longer matches the commit intent",
   "an ordinary commit cannot accept an unadmitted merge",
 ]);
@@ -194,44 +198,49 @@ export function createWorkspaceSubmission(
       throw new CommandError("conflict", "Submission destination changed before dispatch");
   }
 
-  async function pushPreparedCommit(
+  async function prepareAndPushSubmission(
     saved: Saved,
     input: z.infer<typeof workspaceSubmissionInput>,
     cloneURL: string,
-    commitSHA: string,
   ) {
     const repository = forgeRepositoryFromURL(cloneURL);
-    let remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
-    if (remoteHead !== commitSHA) {
-      if (remoteHead !== input.expectedRemoteHead)
-        throw new CommandError(
-          "conflict",
-          "Ticket branch changed outside this submission. Nothing was force-pushed.",
-        );
-      await writing.protect(saved.changeID, [credentials.username]);
-      const pushed = await hub.parentOperation(saved.attemptID, {
-        operationId: input.requestID,
-        action: "git-push",
-        expectedSha: input.expectedRemoteHead,
-        commitSha: commitSHA,
-        branch: saved.branch,
-        repositoryURL: cloneURL,
-        username: credentials.username,
-        password: credentials.password,
-        commitMessage: input.message,
-        authorName: saved.authorName,
-        authorEmail: saved.authorEmail,
-      });
-      remoteHead =
-        pushed.remoteSHA === commitSHA
-          ? pushed.remoteSHA
-          : (await forge.getBranch(repository, saved.branch))?.headSha;
-    }
-    if (remoteHead !== commitSHA)
-      throw new CommandError(
-        "unavailable",
-        "Exact submitted commit is not confirmed on the Ticket branch",
-      );
+    return prepareAndPushChangeCommit((attemptID, op) => hub.parentOperation(attemptID, op), {
+      attemptID: saved.attemptID,
+      operationId: input.requestID,
+      prepareAction: "git-prepare-commit",
+      expectedPrepareSha: input.expectedHead,
+      expectedPushSha: input.expectedRemoteHead,
+      commitMessage: input.message,
+      authorName: saved.authorName,
+      authorEmail: saved.authorEmail,
+      branch: saved.branch,
+      repositoryURL: cloneURL,
+      username: credentials.username,
+      password: credentials.password,
+      beforePush: async (commitSHA) => {
+        const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
+        if (remoteHead === commitSHA) return "already-pushed";
+        if (remoteHead !== input.expectedRemoteHead)
+          throw new CommandError(
+            "conflict",
+            "Ticket branch changed outside this submission. Nothing was force-pushed.",
+          );
+        await writing.protect(saved.changeID, [credentials.username]);
+        return "push";
+      },
+      confirmRemote: async (commitSHA, remoteSHA) => {
+        const remoteHead =
+          remoteSHA === commitSHA
+            ? remoteSHA
+            : (await forge.getBranch(repository, saved.branch))?.headSha;
+        if (remoteHead !== commitSHA)
+          throw new CommandError(
+            "unavailable",
+            "Exact submitted commit is not confirmed on the Ticket branch",
+          );
+        return true;
+      },
+    });
   }
 
   async function recordSubmissionSuccess(
@@ -356,16 +365,7 @@ export function createWorkspaceSubmission(
     }
     try {
       await database.client.begin((sql) => authorize(sql, saved, userID, cloneURL));
-      const prepared = await hub.parentOperation(saved.attemptID, {
-        operationId: input.requestID,
-        action: "git-prepare-commit",
-        expectedSha: input.expectedHead,
-        commitMessage: input.message,
-        authorName: saved.authorName,
-        authorEmail: saved.authorEmail,
-      });
-      const commitSHA = sha.parse(prepared.commitSHA);
-      await pushPreparedCommit(saved, input, cloneURL, commitSHA);
+      const commitSHA = await prepareAndPushSubmission(saved, input, cloneURL);
       await recordSubmissionSuccess(saved, userID, input, cloneURL, commitSHA);
       return {
         requestID: input.requestID,
@@ -388,12 +388,7 @@ export function createWorkspaceSubmission(
   return {
     async inspect(userID: string, workspaceID: string) {
       const saved = await scope(userID, z.uuid().parse(workspaceID));
-      const status = await hub.parentOperation(saved.attemptID, {
-        operationId: crypto.randomUUID(),
-        action: "workspace-git",
-        data: JSON.stringify({ action: "status", branch: saved.branch }),
-      });
-      const local = personalGitStatus.parse(JSON.parse(status.data ?? "null"));
+      const local = await readWorkspaceGitStatus(hub, saved.attemptID, saved.branch);
       if (local.branch !== saved.branch)
         throw new CommandError("conflict", "Checkout branch differs from the Ticket branch");
       const remote = await forge.getBranch(

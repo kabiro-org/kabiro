@@ -14,8 +14,6 @@ import {
   runtimeSourceCapability,
 } from "../runtime/api";
 
-export { personalGitStatus };
-
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 const workspaceGitStatus = personalGitStatus.extend({
   defaultBranch: z.string().optional(),

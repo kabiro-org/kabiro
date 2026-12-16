@@ -3,7 +3,11 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change, project, runtimeAttempt, ticket, ticketConversation } from "#db/schema";
 import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
-import type { RuntimeHub } from "../../coding/runtime/api";
+import {
+  NO_CHANGES_TO_COMMIT,
+  prepareAndPushChangeCommit,
+  type RuntimeHub,
+} from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore } from "../turn-authority/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
@@ -81,29 +85,20 @@ export function createAgentCandidates(
     const mergeParentSha = row.mergeParentSHA ?? "";
     const target = { id: row.id, changeID: row.changeID, attemptID: row.attemptID };
     try {
-      const prepared = await commitTransport(row.attemptID, {
+      const commitSHA = await prepareAndPushChangeCommit(commitTransport, {
+        attemptID: row.attemptID,
         operationId: row.id,
-        action: "git-prepare-commit",
-        expectedSha: expectedParentSHA,
+        prepareAction: "git-prepare-commit",
+        expectedPrepareSha: expectedParentSHA,
         mergeParentSha,
         commitMessage: row.ticketTitle,
         authorName: "Kabiro",
         authorEmail: "kabiro@localhost",
-      });
-      if (!prepared.commitSHA) throw new Error("Runtime returned no commit identity");
-      const commitSHA = prepared.commitSHA;
-      const pushed = await commitTransport(row.attemptID, {
-        operationId: row.id,
-        action: "git-push",
         branch: row.branchName,
-        expectedSha: expectedParentSHA,
-        mergeParentSha,
-        commitSha: commitSHA,
         repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent),
         username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
         password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
       });
-      if (pushed.remoteSHA !== commitSHA) throw new Error("Remote commit was not confirmed");
       await turns.observeCommit(row.id, async (tx, current) => {
         const db = drizzleTransaction(tx);
         await db
@@ -137,7 +132,7 @@ export function createAgentCandidates(
       const emptyCheckout =
         cause instanceof RuntimeParentOperationError &&
         cause.action === "git-prepare-commit" &&
-        cause.message === "workspace has no changes to commit";
+        cause.message === NO_CHANGES_TO_COMMIT;
       if (emptyCheckout) {
         const diagnostic = noChangesToSubmit + (row.headSHA ? earlierSubmissionUnchanged : "");
         await turns.observeCommit(row.id, async (tx) => {

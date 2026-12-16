@@ -16,7 +16,7 @@ import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
 import { candidateReviewPermissions } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
-import { personalGitStatus } from "#domain/workspace";
+import { readWorkspaceGitStatus } from "../../coding/runtime/api";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 import { createAgentCandidates } from "./candidate-agent";
@@ -213,12 +213,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     if (!runtime.processAction) {
       throw new CommandError("unavailable", "Review App preparation is not configured");
     }
-    const status = await hub.parentOperation(attemptID, {
-      operationId: crypto.randomUUID(),
-      action: "workspace-git",
-      data: JSON.stringify({ action: "status", branch: current.branchName }),
-    });
-    const checkout = personalGitStatus.parse(JSON.parse(status.data ?? "null"));
+    const checkout = await readWorkspaceGitStatus(hub, attemptID, current.branchName);
     if (
       checkout.head !== candidate ||
       checkout.branch !== current.branchName ||

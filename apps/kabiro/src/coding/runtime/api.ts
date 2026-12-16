@@ -1,3 +1,8 @@
+export {
+  NO_CHANGES_TO_COMMIT,
+  prepareAndPushChangeCommit,
+  readWorkspaceGitStatus,
+} from "./change-git";
 export { type createRuntimeController, createRuntimeService } from "./controller";
 export { ensureAttemptReady, waitForRuntimeCondition } from "./demand";
 export {
