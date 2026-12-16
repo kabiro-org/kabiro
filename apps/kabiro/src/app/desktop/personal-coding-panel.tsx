@@ -1,24 +1,12 @@
 import { createMemo, createSignal, createStore, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import {
-  ChangeAgentActivityGroup,
-  MARKDOWN_BODY_CLASS,
-} from "../../agents/conversations/conversation-components";
-import {
-  ASSISTANT_BUBBLE_BASE,
-  BUBBLE_TIME_CLASS,
-  formatChatClock,
-  MessageCopy,
-  USER_BUBBLE_BASE,
-  USER_BUBBLE_SURFACE,
-  USER_MARKDOWN_BODY_CLASS,
-} from "../../agents/conversations/conversation-message-parts";
+import { ChangeAgentActivityGroup } from "../../agents/conversations/conversation-components";
+import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
 import type { PersonalCodingSpace, PersonalCodingView } from "../../coding/workspace/contracts";
 import {
   PersonalCodingChangeReceipt,
   PersonalCodingFormCard,
 } from "../../coding/workspace/personal-coding-form-card";
-import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/client";
 import {
   cancelPersonalCodingForm,
   diffPersonalCodingFile,
@@ -53,7 +41,6 @@ import {
   UnifiedChatComposer,
 } from "./chat-primitives";
 import { type DesktopContext, useDesktopWorkspace } from "./desktop-space-state";
-import { StudioFocusChip } from "./studio-focus-chip";
 import {
   type CodingComposerMode,
   isCodingModeShortcut,
@@ -73,8 +60,6 @@ type QueuedCodingPrompt = StudioQueuedPrompt & { readonly id: string };
 
 const errorText = (cause: unknown) =>
   plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
-const formatEpochClock = (raw: number | undefined): string =>
-  raw ? formatChatClock(new Date(raw < 10_000_000_000 ? raw * 1_000 : raw).toISOString()) : "";
 
 const CODING_EMPTY_KEYS: Record<PersonalCodingSpace, readonly [TranslationKey, TranslationKey]> = {
   system: ["desktop.codingEmptySystemTitle", "desktop.codingEmptySystemBody"],
@@ -558,44 +543,21 @@ export function PersonalCodingThread(props: { controller: PersonalCodingControll
             >
               {(entry) => {
                 const msg = () => entry().message;
-                const html = createMemo(() =>
-                  c.isWorking() &&
-                  msg().role === "assistant" &&
-                  displayItems().at(-1)?.id === entry().id
-                    ? streamingMarkdownHTML(msg().text)
-                    : markdownHTML(msg().text),
-                );
-                const clock = () => formatEpochClock(msg().createdAt);
-                const isUser = () => msg().role === "user";
-                const timeBadge = () => (
-                  <Show when={clock()}>
-                    {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-                  </Show>
-                );
                 return (
-                  <article
-                    class={`${isUser() ? USER_BUBBLE_BASE : ASSISTANT_BUBBLE_BASE}${entry().grouped ? (isUser() ? " mt-0.5" : " mt-1") : " mt-2.5"}`}
-                    title={clock() || undefined}
-                  >
-                    <Show
-                      when={isUser()}
-                      fallback={
-                        <>
-                          <div class={MARKDOWN_BODY_CLASS} innerHTML={html()} />
-                          {timeBadge()}
-                        </>
-                      }
-                    >
-                      <div class={USER_BUBBLE_SURFACE}>
-                        <Show when={msg().studioFocus}>
-                          {(focus) => <StudioFocusChip focus={focus()} inline />}
-                        </Show>
-                        <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={html()} />
-                        {timeBadge()}
-                      </div>
-                    </Show>
-                    <MessageCopy text={msg().text} scope={msg().id} user={isUser()} />
-                  </article>
+                  <ChatMessageBubble
+                    sender={msg().role}
+                    text={msg().text}
+                    copyScope={msg().id}
+                    streaming={
+                      c.isWorking() &&
+                      msg().role === "assistant" &&
+                      displayItems().at(-1)?.id === entry().id
+                    }
+                    grouped={entry().grouped}
+                    groupedAssistantMargin="mt-1"
+                    timestamp={msg().createdAt}
+                    focus={msg().studioFocus}
+                  />
                 );
               }}
             </Show>

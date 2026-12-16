@@ -6,19 +6,14 @@ import {
   ChangeAgentActivityGroup,
   ChangeAgentMessage,
   ConversationEntryCard,
-  MARKDOWN_BODY_CLASS,
 } from "../../agents/conversations/conversation-components";
 import {
-  ASSISTANT_BUBBLE_BASE,
+  ChatMessageBubble,
   formatChatClock,
   InlineCodeText,
-  USER_BUBBLE_BASE,
-  USER_BUBBLE_SURFACE,
-  USER_MARKDOWN_BODY_CLASS,
 } from "../../agents/conversations/conversation-message-parts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Ticket } from "../../coding/change/contracts";
-import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/client";
 import { repositoryLink } from "../../planning/knowledge/source-link";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
@@ -399,10 +394,6 @@ export function AssistantThread(props: {
     ),
   );
   const provisionalUsers = () => conversationState.provisionalUserMessages();
-  const provisionalHTML = createMemo(() =>
-    streamingMarkdownHTML(conversationState.provisional()?.text ?? ""),
-  );
-
   const previousRequirementByEntryID = createMemo(() => {
     const map = new Map<string, SpecProposalSnapshot>();
     let prior: SpecProposalSnapshot | undefined;
@@ -689,21 +680,17 @@ export function AssistantThread(props: {
         }}
       </For>
       <For each={provisionalUsers()} keyed={(msg) => msg.commandId}>
-        {(msg) => {
-          const html = createMemo(() => markdownHTML(msg().text));
-          return (
-            <article
-              class={`${USER_BUBBLE_BASE} mt-2.5 first:mt-0 ${msg().state === "failed" ? "opacity-100" : "opacity-85"}`}
-              data-provisional="true"
-              data-provisional-state={msg().state}
-              aria-label={t("desktop.provisionalMessageAria")}
-              aria-busy={msg().state === "sending" ? "true" : undefined}
-            >
-              <div
-                class={`${USER_BUBBLE_SURFACE} ${msg().state === "failed" ? "border-line-danger" : ""}`}
-              >
-                <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={html()} />
-              </div>
+        {(msg) => (
+          <ChatMessageBubble
+            sender="user"
+            text={msg().text}
+            showCopy={false}
+            articleClass={`first:mt-0 ${msg().state === "failed" ? "opacity-100" : "opacity-85"}`}
+            surfaceClass={msg().state === "failed" ? "border-line-danger" : undefined}
+            provisionalState={msg().state}
+            ariaLabel={t("desktop.provisionalMessageAria")}
+            ariaBusy={msg().state === "sending" ? "true" : undefined}
+            footer={
               <span
                 class={`mt-0.5 block text-end font-sans text-[10.5px] font-medium leading-[1.2] ${
                   msg().state === "failed" ? "text-danger" : "text-ink-faint"
@@ -714,18 +701,21 @@ export function AssistantThread(props: {
                   msg().state === "failed" ? "desktop.messageSendFailed" : "desktop.messageSending",
                 )}
               </span>
-            </article>
-          );
-        }}
+            }
+          />
+        )}
       </For>
       <Show when={conversationState.provisional()}>
-        <article
-          class={`${ASSISTANT_BUBBLE_BASE} mt-2.5`}
-          aria-label={t("desktop.assistantStreamingAria")}
-          aria-busy="true"
-        >
-          <div class={MARKDOWN_BODY_CLASS} innerHTML={provisionalHTML()} />
-        </article>
+        {(prov) => (
+          <ChatMessageBubble
+            sender="assistant"
+            text={prov().text}
+            streaming
+            showCopy={false}
+            ariaLabel={t("desktop.assistantStreamingAria")}
+            ariaBusy="true"
+          />
+        )}
       </Show>
       <Show when={threadWorking()}>
         <ChatWorkingBubble label={workingLabel()} ariaLabel={t("desktop.assistantWorkingAria")} />

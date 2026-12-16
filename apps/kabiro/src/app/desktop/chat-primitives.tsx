@@ -78,18 +78,32 @@ export const ChatWorkingBubble = (props: { label: string; ariaLabel?: string | u
 );
 
 export const ChatEmptyState = (props: {
-  icon: IconName;
+  icon?: IconName | undefined;
+  visual?: JSX.Element | undefined;
   title?: string | undefined;
   body: string;
+  footer?: JSX.Element | undefined;
 }) => (
   <div class="agent-empty compact my-auto flex-1 flex! flex-col! items-center! justify-center! gap-2 py-6 px-4 text-center">
-    <span class="inline-grid size-9 place-items-center rounded-pill bg-accent text-river-deep [&_svg]:size-4">
-      <Icon name={props.icon} />
-    </span>
+    <Show
+      when={props.visual}
+      fallback={
+        <Show when={props.icon}>
+          {(icon) => (
+            <span class="inline-grid size-9 place-items-center rounded-pill bg-accent text-river-deep [&_svg]:size-4">
+              <Icon name={icon()} />
+            </span>
+          )}
+        </Show>
+      }
+    >
+      {props.visual}
+    </Show>
     <Show when={props.title}>
       {(title) => <h3 class="m-0 text-sm font-semibold text-ink">{title()}</h3>}
     </Show>
     <p class="m-0 max-w-[34ch] text-xs leading-relaxed text-ink-muted">{props.body}</p>
+    {props.footer}
   </div>
 );
 

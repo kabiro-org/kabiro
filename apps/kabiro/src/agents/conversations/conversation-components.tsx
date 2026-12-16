@@ -15,15 +15,12 @@ import {
 } from "./conversation-activity";
 import {
   ASSISTANT_BUBBLE_BASE,
-  BUBBLE_TIME_CLASS,
+  ChatMessageBubble,
   ConversationMessageBubble,
   formatChatClock,
   InlineCodeText,
   MARKDOWN_BODY_CLASS,
   MessageCopy,
-  USER_BUBBLE_BASE,
-  USER_BUBBLE_SURFACE,
-  USER_MARKDOWN_BODY_CLASS,
 } from "./conversation-message-parts";
 import {
   diffSpecProposals,
@@ -61,14 +58,6 @@ function activityStatusLabel(
   if (activityState === "error") return t("common.chatActivityFailed");
   if (activityState === "pending") return t("common.chatActivityQueued");
   return t("common.chatActivityRunning");
-}
-
-function messageBubbleClass(role: AgentMessage["role"]): string {
-  if (role === "user") return `${USER_BUBBLE_BASE} mt-2.5`;
-  if (role === "tool") {
-    return "agent-message tool group/msg relative min-w-0 shrink-0 max-w-full py-0.5 px-0 border-0 text-ink-muted bg-transparent animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
-  }
-  return `${ASSISTANT_BUBBLE_BASE} mt-2.5`;
 }
 
 function ActivityCollapsibleCard(props: {
@@ -151,80 +140,30 @@ function ActivityCollapsibleCard(props: {
   );
 }
 
-function MessageBubbleBody(props: {
-  bodyClass: string;
-  text: string;
-  truncated?: boolean | undefined;
-  clock: string;
-}) {
-  const text = createMemo(() => props.text);
-  const html = createMemo(() => markdownHTML(text()));
-  return (
-    <>
-      <div class={props.bodyClass} innerHTML={html()} />
-      <Show when={props.truncated}>
-        <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
-      </Show>
-      <Show when={props.clock}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
-    </>
-  );
-}
-
 export function ChangeAgentMessage(props: {
   message: AgentMessage;
   stopped?: boolean;
   onActivityToggle?: (open: boolean) => void;
   onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
 }) {
-  const clock = () => {
-    const raw = props.message.at;
-    if (!raw) return "";
-    const ms = raw < 10_000_000_000 ? raw * 1_000 : raw;
-    return formatChatClock(new Date(ms).toISOString());
-  };
   return (
     <Show
       when={props.message.activity}
       fallback={
-        <article
-          class={messageBubbleClass(props.message.role)}
+        <ChatMessageBubble
+          sender={props.message.role}
+          text={props.message.text}
           id={`coding-message-${props.message.id}`}
-          tabindex="-1"
-          title={clock() || undefined}
-        >
-          <small class="sr-only">
-            {props.message.role === "user"
+          copyScope={props.message.id}
+          timestamp={props.message.at}
+          showTime={props.message.role !== "tool"}
+          truncated={props.message.truncated}
+          actorLabel={
+            props.message.role === "user"
               ? t("common.chatActorYou")
-              : t("common.chatActorAssistant")}
-          </small>
-          <Show
-            when={props.message.role === "user"}
-            fallback={
-              <MessageBubbleBody
-                bodyClass={MARKDOWN_BODY_CLASS}
-                text={props.message.text}
-                truncated={props.message.truncated}
-                clock={props.message.role !== "tool" ? clock() : ""}
-              />
-            }
-          >
-            <div class={USER_BUBBLE_SURFACE}>
-              <MessageBubbleBody
-                bodyClass={USER_MARKDOWN_BODY_CLASS}
-                text={props.message.text}
-                truncated={props.message.truncated}
-                clock={clock()}
-              />
-            </div>
-          </Show>
-          <Show when={props.message.role !== "tool"}>
-            <MessageCopy
-              text={props.message.text}
-              scope={props.message.id}
-              user={props.message.role === "user"}
-            />
-          </Show>
-        </article>
+              : t("common.chatActorAssistant")
+          }
+        />
       }
     >
       {(activity) => (

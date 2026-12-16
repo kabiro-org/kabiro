@@ -201,13 +201,6 @@ export function useAgentWorkbenchState(
     !hasReplay && initialThread ? hydrateThreadTurns(initialRuns, initialThread.id) : [],
   );
 
-  let chatScrollRef: HTMLDivElement | undefined;
-
-  const scrollChatBottom = () =>
-    queueMicrotask(() => {
-      if (chatScrollRef) chatScrollRef.scrollTop = chatScrollRef.scrollHeight;
-    });
-
   const closeLiveVoice = () => {
     const current = wb.liveVoiceSession;
     if (!current) return;
@@ -279,7 +272,6 @@ export function useAgentWorkbenchState(
         { id: assistantTurnId, role: "assistant", content: "", steps: [] },
       );
     });
-    scrollChatBottom();
     let activeAssistantTurnId: string = assistantTurnId;
     try {
       if (compareMode()) {
@@ -303,7 +295,6 @@ export function useAgentWorkbenchState(
             patchTurn(activeAssistantTurnId, (item) => {
               item.content += text;
             });
-            scrollChatBottom();
           },
           onStep: (step) =>
             patchTurn(activeAssistantTurnId, (item) => {
@@ -333,7 +324,6 @@ export function useAgentWorkbenchState(
       setWb((s) => {
         s.sending = false;
       });
-      scrollChatBottom();
     }
   }
 
@@ -388,12 +378,8 @@ export function useAgentWorkbenchState(
         if (turn.assistantText)
           list.push({ id: crypto.randomUUID(), role: "assistant", content: turn.assistantText });
       });
-      scrollChatBottom();
     },
     sendChat,
-    setChatScrollRef: (el: HTMLDivElement) => {
-      chatScrollRef = el;
-    },
     runningEvals: () => wb.runningEvals,
     runningRepoSuite: () => wb.runningRepoSuite,
     upsertEval: async (item: StudioEvalUpsert) => {

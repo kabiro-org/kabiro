@@ -1,6 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ProjectAgentRunStep } from "#domain/project-agents";
 import {
+  ChatEmptyState,
+  ChatScrollViewport,
+  ChatWorkingBubble,
   dictateIntoTextarea,
   resizeComposer,
   UnifiedChatComposer,
@@ -10,6 +13,7 @@ import { COMPOSER_INPUT_SHELL_BASE_CLASS } from "../../app/ui/client";
 import { AgentVoiceOrb } from "../../integrations/voice/client";
 import { markdownHTML } from "../../planning/editor/client";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
+import { ChatMessageBubble } from "../conversations/conversation-message-parts";
 import { formatDuration, visibleRunSteps } from "./agent-detail-helpers";
 import { useAgentDetailContext } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
@@ -176,103 +180,92 @@ export function AgentStudioChatPane() {
         </div>
       </Show>
 
-      <div ref={wb().setChatScrollRef} class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+      <ChatScrollViewport
+        resetKey={wb().threadId() || agent().slug}
+        itemCount={wb().turns.length}
+        class="px-5 py-5"
+      >
         <Show
           when={wb().turns.length > 0}
           fallback={
-            <div class="mx-auto flex max-w-md flex-col items-center gap-3.5 py-16 text-center">
-              <AgentOrb seed={agent().slug} size={44} />
-              <div class="grid gap-1">
-                <h2 class="m-0 font-sans text-sm font-semibold text-ink">
-                  {t("desktop.agentsChatEmptyTitle", { name: agent().name })}
-                </h2>
-                <p class="m-0 text-xs leading-relaxed text-ink-muted">
-                  {t("desktop.agentsChatEmptyBody")}
-                </p>
-              </div>
-              <Show when={starterEvals().length > 0}>
-                <div class="mt-1 flex flex-wrap justify-center gap-1.5">
-                  <For each={starterEvals().slice(0, 3)}>
-                    {(sample) => (
-                      <button
-                        type="button"
-                        class="max-w-[260px] cursor-pointer truncate rounded-pill border border-line-subtle bg-card px-3 py-1.5 text-xs text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
-                        onClick={() => sendPrompt(sample.prompt)}
-                      >
-                        {sample.prompt}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
+            <ChatEmptyState
+              visual={<AgentOrb seed={agent().slug} size={44} />}
+              title={t("desktop.agentsChatEmptyTitle", { name: agent().name })}
+              body={t("desktop.agentsChatEmptyBody")}
+              footer={
+                <Show when={starterEvals().length > 0}>
+                  <div class="mt-1 flex flex-wrap justify-center gap-1.5">
+                    <For each={starterEvals().slice(0, 3)}>
+                      {(sample) => (
+                        <button
+                          type="button"
+                          class="max-w-[260px] cursor-pointer truncate rounded-pill border border-line-subtle bg-card px-3 py-1.5 text-xs text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
+                          onClick={() => sendPrompt(sample.prompt)}
+                        >
+                          {sample.prompt}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              }
+            />
           }
         >
-          <div class="mx-auto grid max-w-2xl gap-2.5">
+          <div class="mx-auto flex w-full max-w-2xl flex-col gap-0.5">
             <For each={wb().turns}>
               {(turn) => (
-                <div
-                  class={`grid gap-1 ${turn.role === "user" ? "justify-items-end" : "justify-items-start"}`}
-                >
-                  <div
-                    class={`max-w-[90%] px-3 py-2 text-sm leading-relaxed ${
-                      turn.role === "user"
-                        ? "rounded-[14px_14px_4px_14px] border border-line-default bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-card))] text-ink"
-                        : "rounded-[14px_14px_14px_4px] border border-line-subtle bg-window/90 text-ink"
-                    }`}
-                  >
-                    <Show
-                      when={turn.role === "assistant"}
-                      fallback={<p class="m-0 whitespace-pre-wrap">{turn.content}</p>}
-                    >
-                      <Show
-                        when={turn.comparison}
-                        fallback={
-                          <>
-                            <Show when={turn.content}>
-                              <div
-                                class={MARKDOWN_BODY_CLASS}
-                                innerHTML={markdownHTML(turn.content)}
-                              />
-                            </Show>
-                            <Show when={!turn.content && !turn.error && wb().sending()}>
-                              <span class="text-xs text-ink-muted">
-                                {t("desktop.agentsChatSending")}
-                              </span>
-                            </Show>
-                          </>
+                <>
+                  <Show
+                    when={
+                      turn.role === "assistant" &&
+                      !turn.content &&
+                      !turn.error &&
+                      !turn.comparison &&
+                      wb().sending()
+                    }
+                    fallback={
+                      <ChatMessageBubble
+                        sender={turn.role}
+                        text={turn.content}
+                        copyScope={turn.id}
+                        streaming={
+                          wb().sending() &&
+                          turn.role === "assistant" &&
+                          wb().turns.at(-1)?.id === turn.id
                         }
-                      >
-                        {(cmp) => (
-                          <div class="grid gap-3 sm:grid-cols-2">
-                            <ComparisonPane
-                              title={t("desktop.agentsChatComparePublished")}
-                              titleClass="text-ink-muted"
-                              data={cmp().published}
-                              divider
-                            />
-                            <ComparisonPane
-                              title={t("desktop.agentsChatCompareDraft")}
-                              titleClass="text-river-deep"
-                              data={cmp().draft}
-                            />
-                          </div>
-                        )}
-                      </Show>
-                    </Show>
-                    <Show when={turn.error}>
-                      {(err) => <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>}
-                    </Show>
-                  </div>
+                        error={turn.error}
+                        contentOverride={
+                          turn.comparison ? (
+                            <div class="grid gap-3 sm:grid-cols-2">
+                              <ComparisonPane
+                                title={t("desktop.agentsChatComparePublished")}
+                                titleClass="text-ink-muted"
+                                data={turn.comparison.published}
+                                divider
+                              />
+                              <ComparisonPane
+                                title={t("desktop.agentsChatCompareDraft")}
+                                titleClass="text-river-deep"
+                                data={turn.comparison.draft}
+                              />
+                            </div>
+                          ) : undefined
+                        }
+                      />
+                    }
+                  >
+                    <ChatWorkingBubble label={t("desktop.agentsChatSending")} />
+                  </Show>
                   <Show when={visibleRunSteps(turn.steps).length > 0}>
-                    <div class="grid w-full max-w-[92%] gap-1.5">
+                    <div class="mt-1 grid w-full max-w-[92%] gap-1.5 self-start">
                       <For each={visibleRunSteps(turn.steps)}>
                         {(step) => <ToolStepInspectorCard step={step} />}
                       </For>
                     </div>
                   </Show>
                   <Show when={turn.role === "assistant" && turn.durationMs !== undefined}>
-                    <div class="flex items-center gap-2 font-mono text-[10px] text-ink-faint">
+                    <div class="mt-0.5 flex items-center gap-2 self-start font-mono text-[10px] text-ink-faint">
                       <span>{formatDuration(turn.durationMs ?? 0)}</span>
                       <Show when={turn.tokens !== undefined}>
                         <span>
@@ -281,12 +274,12 @@ export function AgentStudioChatPane() {
                       </Show>
                     </div>
                   </Show>
-                </div>
+                </>
               )}
             </For>
           </div>
         </Show>
-      </div>
+      </ChatScrollViewport>
 
       <div class="flex-none px-4 pt-1 pb-3.5">
         <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} mx-auto w-full max-w-2xl`}>

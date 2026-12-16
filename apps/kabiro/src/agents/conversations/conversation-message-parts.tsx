@@ -1,10 +1,11 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, untrack } from "solid-js";
-import { type ConversationEntry, studioFocusInput } from "#domain/conversation";
+import { type ConversationEntry, type StudioFocus, studioFocusInput } from "#domain/conversation";
 import { StudioFocusChip } from "../../app/desktop/studio-focus-chip";
 import { formatTime, t } from "../../app/i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { CopyButton } from "../../app/ui/feedback";
-import { markdownHTML } from "../../planning/editor/client";
+import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/client";
 import { splitInlineCode } from "./conversation-proposal-diff";
 
 export const MARKDOWN_BODY_CLASS =
@@ -47,9 +48,19 @@ export function MessageCopy(props: { text: string; scope: string; user?: boolean
   );
 }
 
-export function formatChatClock(iso: string | undefined): string {
-  if (!iso) return "";
-  return formatTime(iso);
+const TOOL_BUBBLE_BASE =
+  "agent-message tool group/msg relative min-w-0 shrink-0 max-w-full py-0.5 px-0 border-0 text-ink-muted bg-transparent animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
+
+const TRUNCATION_NOTE_CLASS =
+  "activity-truncation mt-2 mb-0 mx-0 text-ink-muted text-xs leading-[var(--leading-body)]";
+
+export function formatChatClock(value: string | number | undefined): string {
+  if (value === undefined || value === "") return "";
+  if (typeof value === "number") {
+    const ms = value < 10_000_000_000 ? value * 1_000 : value;
+    return formatTime(new Date(ms).toISOString());
+  }
+  return formatTime(value);
 }
 
 export function conversationCitationRefs(citations: ConversationEntry["citations"]) {
@@ -72,6 +83,156 @@ export function delegateCitationClick(
   if (citation) onCitation(citation);
 }
 
+export function ChatMessageBubble(props: {
+  sender: "user" | "assistant" | "system" | "tool";
+  text: string;
+  id?: string | undefined;
+  copyScope?: string | undefined;
+  showCopy?: boolean | undefined;
+  streaming?: boolean | undefined;
+  grouped?: boolean | undefined;
+  groupedAssistantMargin?: string | undefined;
+  timestamp?: string | number | undefined;
+  showTime?: boolean | undefined;
+  actorLabel?: string | undefined;
+  focus?: StudioFocus | undefined;
+  truncated?: boolean | undefined;
+  citations?: ConversationEntry["citations"] | undefined;
+  onCitation?: ((citation: ConversationEntry["citations"][number]) => void) | undefined;
+  articleClass?: string | undefined;
+  surfaceClass?: string | undefined;
+  ariaLabel?: string | undefined;
+  ariaBusy?: "true" | undefined;
+  provisionalState?: string | undefined;
+  contentOverride?: JSX.Element | undefined;
+  error?: string | undefined;
+  footer?: JSX.Element | undefined;
+}) {
+  const isUser = () => props.sender === "user";
+  const citationKey = createMemo(() =>
+    (props.citations ?? [])
+      .map((citation, index) => `${citation.reference ?? index + 1}\0${citation.label}`)
+      .join("\x1f"),
+  );
+  const rendered = createMemo(() => {
+    if (props.contentOverride !== undefined) return "";
+    if (props.streaming) return streamingMarkdownHTML(props.text);
+    const key = citationKey();
+    return markdownHTML(
+      props.text,
+      false,
+      key ? conversationCitationRefs(untrack(() => props.citations ?? [])) : [],
+    );
+  });
+  const clock = () => (props.showTime === false ? "" : formatChatClock(props.timestamp));
+  const titleClock = () => formatChatClock(props.timestamp);
+  const baseClass = () => {
+    if (isUser()) {
+      return `${USER_BUBBLE_BASE}${props.grouped ? " is-grouped mt-0.5" : " mt-2.5"}${props.articleClass ? ` ${props.articleClass}` : ""}`;
+    }
+    if (props.sender === "tool") {
+      return `${TOOL_BUBBLE_BASE} mt-2.5${props.articleClass ? ` ${props.articleClass}` : ""}`;
+    }
+    const groupedMargin = props.groupedAssistantMargin ?? "is-grouped mt-0.5";
+    return `${ASSISTANT_BUBBLE_BASE}${props.grouped ? ` ${groupedMargin}` : " mt-2.5"}${props.articleClass ? ` ${props.articleClass}` : ""}`;
+  };
+  const showCopy = () =>
+    props.showCopy ??
+    (Boolean(props.copyScope) && props.sender !== "system" && props.sender !== "tool");
+  const citations = () => props.citations ?? [];
+
+  return (
+    <article
+      class={baseClass()}
+      id={props.id}
+      tabindex={props.id ? "-1" : undefined}
+      title={titleClock() || undefined}
+      data-provisional={props.provisionalState ? "true" : undefined}
+      data-provisional-state={props.provisionalState}
+      aria-label={props.ariaLabel}
+      aria-busy={props.ariaBusy}
+    >
+      <Show when={props.actorLabel}>{(label) => <small class="sr-only">{label()}</small>}</Show>
+      <Show
+        when={isUser()}
+        fallback={
+          <>
+            <Show
+              when={props.contentOverride !== undefined}
+              fallback={
+                <Show when={props.text}>
+                  {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */}
+                  <div
+                    class={MARKDOWN_BODY_CLASS}
+                    innerHTML={rendered()}
+                    onClick={(event) => {
+                      if (props.onCitation && citations().length)
+                        delegateCitationClick(event, citations(), props.onCitation);
+                    }}
+                  />
+                </Show>
+              }
+            >
+              {props.contentOverride}
+            </Show>
+            <Show when={props.truncated}>
+              <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
+            </Show>
+            <Show when={props.error}>
+              {(err) => <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>}
+            </Show>
+            <Show when={showCopy() && props.copyScope && props.text}>
+              <MessageCopy text={props.text} scope={props.copyScope ?? ""} user={false} />
+            </Show>
+            <Show
+              when={
+                citations().length &&
+                props.onCitation &&
+                !rendered().includes('class="inline-citation"')
+              }
+            >
+              <Collapsible class="conversation-sources mt-1 text-ink-muted text-xs">
+                <CollapsibleTrigger class="text-xs text-ink-muted">
+                  {t("common.chatSources")}
+                </CollapsibleTrigger>
+                <CollapsiblePanel>
+                  <For each={citations()}>
+                    {(citation) => (
+                      <button
+                        type="button"
+                        class="block mt-1 py-1 px-0 min-h-0 border-0 text-inherit bg-transparent text-left"
+                        title={citation.label}
+                        onClick={() => props.onCitation?.(citation)}
+                      >
+                        {citation.label}
+                      </button>
+                    )}
+                  </For>
+                </CollapsiblePanel>
+              </Collapsible>
+            </Show>
+            <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
+            {props.footer}
+          </>
+        }
+      >
+        <div class={`${USER_BUBBLE_SURFACE}${props.surfaceClass ? ` ${props.surfaceClass}` : ""}`}>
+          <Show when={props.focus}>{(focus) => <StudioFocusChip focus={focus()} inline />}</Show>
+          <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={rendered()} />
+          <Show when={props.truncated}>
+            <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
+          </Show>
+          <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
+        </div>
+        <Show when={showCopy() && props.copyScope && props.text}>
+          <MessageCopy text={props.text} scope={props.copyScope ?? ""} user />
+        </Show>
+        {props.footer}
+      </Show>
+    </article>
+  );
+}
+
 export function ConversationMessageBubble(props: {
   entry: ConversationEntry;
   grouped?: boolean | undefined;
@@ -79,92 +240,30 @@ export function ConversationMessageBubble(props: {
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
   const entry = () => props.entry;
-  const body = createMemo(() => entry().body);
-  const citationKey = createMemo(() =>
-    entry()
-      .citations.map((citation, index) => `${citation.reference ?? index + 1}\0${citation.label}`)
-      .join("\x1f"),
-  );
-  const rendered = createMemo(() => {
-    const currentBody = body();
-    const key = citationKey();
-    return markdownHTML(
-      currentBody,
-      false,
-      key ? conversationCitationRefs(untrack(() => entry().citations)) : [],
-    );
-  });
-  const clock = () => formatChatClock(entry().createdAt);
   const parsedFocus = createMemo(() =>
     studioFocusInput.safeParse(entry().payload?.["studioFocus"]),
   );
   return (
-    <Show
-      when={entry().actor === "user"}
-      fallback={
-        <article
-          class={`${ASSISTANT_BUBBLE_BASE}${props.grouped ? " is-grouped mt-0.5" : " mt-2.5"}`}
-          id={`conversation-entry-${entry().id}`}
-          tabindex="-1"
-          title={clock() || undefined}
-        >
-          <small class="sr-only">{t("common.chatActorAssistant")}</small>
-          {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */}
-          <div
-            class={MARKDOWN_BODY_CLASS}
-            innerHTML={rendered()}
-            onClick={(event) => delegateCitationClick(event, entry().citations, props.onCitation)}
-          />
-          <Show when={entry().actor !== "system"}>
-            <MessageCopy text={entry().body} scope={entry().id} user={false} />
-          </Show>
-          <Show when={entry().citations.length && !rendered().includes('class="inline-citation"')}>
-            <Collapsible class="conversation-sources mt-1 text-ink-muted text-xs">
-              <CollapsibleTrigger class="text-xs text-ink-muted">
-                {t("common.chatSources")}
-              </CollapsibleTrigger>
-              <CollapsiblePanel>
-                <For each={entry().citations}>
-                  {(citation) => (
-                    <button
-                      type="button"
-                      class="block mt-1 py-1 px-0 min-h-0 border-0 text-inherit bg-transparent text-left"
-                      title={citation.label}
-                      onClick={() => props.onCitation(citation)}
-                    >
-                      {citation.label}
-                    </button>
-                  )}
-                </For>
-              </CollapsiblePanel>
-            </Collapsible>
-          </Show>
-          <Show when={props.showTime !== false && clock()}>
-            {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-          </Show>
-        </article>
+    <ChatMessageBubble
+      sender={
+        entry().actor === "user" ? "user" : entry().actor === "system" ? "system" : "assistant"
       }
-    >
-      <article
-        class={`${USER_BUBBLE_BASE}${props.grouped ? " is-grouped mt-0.5" : " mt-2.5"}`}
-        id={`conversation-entry-${entry().id}`}
-        tabindex="-1"
-        title={clock() || undefined}
-      >
-        <small class="sr-only">
-          {entry().kind === "answer" ? t("common.chatYourAnswer") : t("common.chatActorYou")}
-        </small>
-        <div class={USER_BUBBLE_SURFACE}>
-          <Show when={parsedFocus().success ? parsedFocus().data : undefined}>
-            {(focus) => <StudioFocusChip focus={focus()} inline />}
-          </Show>
-          <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={rendered()} />
-          <Show when={props.showTime !== false && clock()}>
-            {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-          </Show>
-        </div>
-        <MessageCopy text={entry().body} scope={entry().id} user />
-      </article>
-    </Show>
+      text={entry().body}
+      id={`conversation-entry-${entry().id}`}
+      copyScope={entry().id}
+      grouped={props.grouped}
+      timestamp={entry().createdAt}
+      showTime={props.showTime}
+      actorLabel={
+        entry().actor === "user"
+          ? entry().kind === "answer"
+            ? t("common.chatYourAnswer")
+            : t("common.chatActorYou")
+          : t("common.chatActorAssistant")
+      }
+      focus={parsedFocus().success ? parsedFocus().data : undefined}
+      citations={entry().citations}
+      onCitation={props.onCitation}
+    />
   );
 }
