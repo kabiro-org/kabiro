@@ -1,27 +1,16 @@
 import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  authUser,
-  change,
-  developmentWorkspace,
-  project,
-  projectMembership,
-  runtimeAttempt,
-  ticket,
-} from "#db/schema";
+import { change, developmentWorkspace, project, ticket } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
-import { projectCapabilities } from "#domain/project";
 import type { WorkspaceSourceState } from "#domain/workspace";
-import { workspaceAuthorityIn } from "../../platform/access/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import {
-  latestWorkspaceAttemptWhere,
-  liveNativeActorWhere,
-  type RuntimeHub,
-  resolveRepositoryRevision,
-} from "../runtime/api";
+  resolveAuthorizedWorkspaceIn,
+  workspaceAuthorityIn,
+} from "../../platform/access/workspace";
+import { CommandError } from "../../shared/command-error";
+import { type RuntimeHub, resolveRepositoryRevision } from "../runtime/api";
 import { isRuntimeAsleepState, isRuntimePreparingState } from "../runtime/contracts";
 import {
   boundedSourceBody,
@@ -165,65 +154,11 @@ async function readAuthorizedNativeSourceRow(
   mutation: boolean,
   sql: SourceSQL,
 ): Promise<{ projectID: string; current: NativeSourceRow }> {
-  const activeCodingTurnExpr = mutation
-    ? expression<boolean>`(${developmentWorkspace.changeId} IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id = ${developmentWorkspace.changeId} AND t.state IN ('pending','dispatching','running')))`
-    : expression<boolean>`false`;
-  const [row] = await drizzleTransaction(sql)
-    .select({
-      workspaceID: developmentWorkspace.id,
-      projectID: developmentWorkspace.projectId,
-      projectName: project.name,
-      kind: developmentWorkspace.kind,
-      ownerID: developmentWorkspace.ownerUserId,
-      ticketTitle: ticket.title,
-      attemptID: runtimeAttempt.id,
-      runtimeState: runtimeAttempt.state,
-      generation: expression<string | null>`${runtimeAttempt.generation}::text`,
-      ready: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorWhere(runtimeAttempt)})`,
-      readable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorWhere(runtimeAttempt)})`,
-      accountUserID: authUser.id,
-      disabledAt: authUser.disabledAt,
-      directoryDisabledAt: authUser.directoryDisabledAt,
-      administratorSince: authUser.administratorSince,
-      role: projectMembership.role,
-      manageProject: projectMembership.manageProject,
-      hasActiveCodingTurn: activeCodingTurnExpr,
-    })
-    .from(developmentWorkspace)
-    .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
-    .leftJoin(authUser, eq(authUser.id, userID))
-    .leftJoin(
-      projectMembership,
-      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
-    )
-    .leftJoin(ticket, eq(ticket.id, developmentWorkspace.ticketId))
-    .leftJoin(
-      runtimeAttempt,
-      and(
-        eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        latestWorkspaceAttemptWhere(runtimeAttempt, developmentWorkspace.id),
-      ),
-    )
-    .where(eq(developmentWorkspace.id, workspaceID));
-  if (!row) throw new CommandError("not-found", "Workspace not found");
-  if (!row.accountUserID || row.disabledAt || row.directoryDisabledAt)
-    throw new CommandError("forbidden", "Account access is disabled");
-  const systemManager = Boolean(row.administratorSince);
-  if (!row.role && !systemManager) throw new CommandError("not-found", "Project not found");
-  if (
-    !projectCapabilities(
-      systemManager ? "system-manager" : (row.role ?? undefined),
-      row.manageProject ?? undefined,
-    ).develop
-  )
-    throw new CommandError("forbidden", "Developer access required");
-  if (row.kind === "personal" && row.ownerID !== userID)
-    throw new CommandError("not-found", "Workspace not found");
-  if (mutation && row.hasActiveCodingTurn)
-    throw new CommandError(
-      "conflict",
-      "Coding agent is working on this Ticket. Stop Coding before editing.",
-    );
+  const row = await resolveAuthorizedWorkspaceIn(
+    sql,
+    { workspaceID, userID },
+    { write: mutation, attempt: "latest" },
+  );
   return {
     projectID: row.projectID,
     current: {
@@ -232,10 +167,10 @@ async function readAuthorizedNativeSourceRow(
       kind: row.kind,
       ticketTitle: row.ticketTitle,
       attemptID: row.attemptID,
-      runtimeState: row.runtimeState,
-      generation: row.generation,
-      ready: row.ready,
-      readable: row.readable,
+      runtimeState: row.attemptState,
+      generation: row.attemptGeneration,
+      ready: row.attemptReady,
+      readable: row.attemptReadable,
     },
   };
 }

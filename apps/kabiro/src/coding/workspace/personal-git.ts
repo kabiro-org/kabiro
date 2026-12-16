@@ -1,11 +1,15 @@
-import { and, desc, eq, inArray, isNull, sql as query } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { authUser, change, developmentWorkspace, project, runtimeAttempt } from "#db/schema";
+import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import { isSafeRepoRelativePath } from "#domain/agents-contract";
 import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
-import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
+import {
+  resolveAuthorizedWorkspaceIn,
+  workspaceAuthorityIn,
+  workspaceWriteAuthorityIn,
+} from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import {
@@ -161,45 +165,14 @@ export function createPersonalGit(
   const queue = createKeyedQueue();
 
   async function source(workspaceID: string, userID: string, write: boolean): Promise<Source> {
-    const [row] = await database.db
-      .select({
-        kind: developmentWorkspace.kind,
-        branch: project.defaultBranch,
-        repositoryURL: project.repositoryUrl,
-        baseSha: change.baseSha,
-        attemptID: runtimeAttempt.id,
-        authorName: authUser.name,
-        authorEmail: authUser.email,
-        binding: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
-      })
-      .from(developmentWorkspace)
-      .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
-      .leftJoin(authUser, eq(authUser.id, userID))
-      .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
-      .leftJoin(
-        runtimeAttempt,
-        and(
-          eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-          eq(runtimeAttempt.state, "ready"),
-          isNull(runtimeAttempt.deletedAt),
-        ),
-      )
-      .where(
-        and(
-          eq(developmentWorkspace.id, workspaceID),
-          inArray(developmentWorkspace.kind, ["personal", "ticket"]),
-        ),
-      )
-      .orderBy(desc(runtimeAttempt.generation))
-      .limit(1);
-    if (!row || (row.kind !== "personal" && row.kind !== "ticket"))
+    const row = await resolveAuthorizedWorkspaceIn(
+      database.db,
+      { workspaceID, userID },
+      { write, attempt: "ready" },
+    );
+    if (row.kind !== "personal" && row.kind !== "ticket")
       throw new CommandError("not-found", "Workspace not found");
     if (!row.attemptID || !hub.connected(row.attemptID)) {
-      await database.client.begin((sql) =>
-        write
-          ? workspaceWriteAuthorityIn(sql, workspaceID, userID)
-          : workspaceAuthorityIn(sql, workspaceID, userID),
-      );
       throw new CommandError(
         row.attemptID ? "unavailable" : "conflict",
         row.attemptID
@@ -209,13 +182,13 @@ export function createPersonalGit(
     }
     return {
       kind: row.kind,
-      branch: row.branch,
+      branch: row.defaultBranch,
       repositoryURL: row.repositoryURL,
       baseSha: row.baseSha ?? null,
       attemptID: row.attemptID,
       authorName: row.authorName ?? "",
       authorEmail: row.authorEmail ?? "",
-      binding: row.binding,
+      binding: row.attemptBinding,
     };
   }
 
@@ -370,28 +343,23 @@ export async function findConnectedPersonalWorkspace(
   hub: Pick<RuntimeHub, "connected">,
   userID: string,
   projectID: string,
+  options?: { write?: boolean; throwOnForbidden?: boolean },
 ): Promise<{ workspaceID: string; attemptID: string } | null> {
-  const [ws] = await database.db
-    .select({ workspaceID: developmentWorkspace.id, attemptID: runtimeAttempt.id })
-    .from(developmentWorkspace)
-    .innerJoin(
-      runtimeAttempt,
-      and(
-        eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        eq(runtimeAttempt.state, "ready"),
-        isNull(runtimeAttempt.deletedAt),
-      ),
-    )
-    .where(
-      and(
-        eq(developmentWorkspace.projectId, projectID),
-        eq(developmentWorkspace.kind, "personal"),
-        eq(developmentWorkspace.ownerUserId, userID),
-      ),
-    )
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
-  return ws && hub.connected(ws.attemptID) ? ws : null;
+  try {
+    const row = await resolveAuthorizedWorkspaceIn(
+      database.db,
+      { projectID, userID, kind: "personal" },
+      { write: Boolean(options?.write), attempt: "ready" },
+    );
+    return row.attemptID && hub.connected(row.attemptID)
+      ? { workspaceID: row.workspaceID, attemptID: row.attemptID }
+      : null;
+  } catch (cause) {
+    if (cause instanceof CommandError) {
+      if (cause.code === "not-found" || !options?.throwOnForbidden) return null;
+    }
+    throw cause;
+  }
 }
 
 async function callWorkspaceSource(
@@ -528,9 +496,11 @@ export async function writePersonalWorkspaceFiles(
   projectID: string,
   files: ReadonlyArray<{ path: string; content: string }>,
 ): Promise<{ written: true; workspaceID: string } | { written: false }> {
-  const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID);
+  const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID, {
+    write: true,
+    throwOnForbidden: true,
+  });
   if (!ws) return { written: false };
-  await database.client.begin((sql) => workspaceWriteAuthorityIn(sql, ws.workspaceID, userID));
   for (const file of files) {
     if (!isSafeRepoRelativePath(file.path)) {
       throw new CommandError("invalid", `Invalid workspace file path: ${file.path}`);
@@ -564,9 +534,11 @@ export async function deletePersonalWorkspaceFile(
   projectID: string,
   relPath: string,
 ): Promise<{ deleted: true; workspaceID: string } | { deleted: false }> {
-  const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID);
+  const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID, {
+    write: true,
+    throwOnForbidden: true,
+  });
   if (!ws) return { deleted: false };
-  await database.client.begin((sql) => workspaceWriteAuthorityIn(sql, ws.workspaceID, userID));
   if (!isSafeRepoRelativePath(relPath)) {
     throw new CommandError("invalid", `Invalid workspace file path: ${relPath}`);
   }

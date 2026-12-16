@@ -296,20 +296,22 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
       }),
     ).rejects.toThrow("HTTP 502 from app");
 
+    const awakeRow = {
+      workspaceID: "ws-1",
+      projectID: "p1",
+      kind: "personal",
+      ownerID: "u1",
+      attemptID: "att-1",
+      accountUserID: "u1",
+      role: "developer",
+    };
+    const awakeChain = {
+      innerJoin: () => awakeChain,
+      leftJoin: () => awakeChain,
+      where: () => ({ orderBy: () => ({ limit: async () => [awakeRow] }) }),
+    };
     const fakeAwakeDb = {
-      db: {
-        select: () => ({
-          from: () => ({
-            innerJoin: () => ({
-              where: () => ({
-                orderBy: () => ({
-                  limit: async () => [{ workspaceId: "ws-1", attemptId: "att-1" }],
-                }),
-              }),
-            }),
-          }),
-        }),
-      },
+      db: { select: () => ({ from: () => awakeChain }) },
       client: { begin: async () => true },
     } as never;
     const makeExec = (read: () => Promise<unknown>) =>
@@ -387,30 +389,30 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
 
   test("repoSync enforces requireFreshOverlay failures and allocates/reuses collision-free suggestion PRs", async () => {
     const wsRow = {
-      workspaceId: "22222222-2222-4222-8222-222222222222",
-      attemptId: "33333333-3333-4333-8333-333333333333",
       workspaceID: "22222222-2222-4222-8222-222222222222",
+      projectID: "p1",
       attemptID: "33333333-3333-4333-8333-333333333333",
       kind: "personal",
-      branch: "main",
+      ownerID: "u1",
+      accountUserID: "u1",
+      role: "developer",
+      defaultBranch: "main",
       repositoryURL: "https://forge.example/kabiro/demo.git",
     };
     const makeFakeDb = (hangOverlayRead: boolean) => {
+      let calls = 0;
       const chain = {
         innerJoin: () => chain,
-        leftJoin: () =>
-          hangOverlayRead
-            ? {
-                leftJoin: () => ({
-                  leftJoin: () => ({
-                    where: () => ({
-                      orderBy: () => ({ limit: () => new Promise(() => undefined) }),
-                    }),
-                  }),
-                }),
-              }
-            : chain,
-        where: () => ({ orderBy: () => ({ limit: async () => [wsRow] }) }),
+        leftJoin: () => chain,
+        where: () => ({
+          orderBy: () => ({
+            limit: () => {
+              calls += 1;
+              if (hangOverlayRead && calls > 1) return new Promise(() => undefined);
+              return Promise.resolve([wsRow]);
+            },
+          }),
+        }),
       };
       return {
         db: { select: () => ({ from: () => chain }) },

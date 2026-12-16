@@ -21,11 +21,7 @@ export {
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "./hub";
-export {
-  authorizeRuntimeSourceIn,
-  latestWorkspaceAttemptWhere,
-  liveNativeActorWhere,
-} from "./substrate";
+export { authorizeRuntimeSourceIn } from "./substrate";
 export {
   createRuntimeBootstrapEndpoint,
   parseActorAuthHeaders,

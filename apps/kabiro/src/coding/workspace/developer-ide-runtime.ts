@@ -1,10 +1,12 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
-import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
+import type { createDatabase } from "#db/client";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import type { createRuntimeAccess } from "../../platform/access/runtime";
-import { hasActiveCodingTurnIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
+import {
+  hasActiveCodingTurnIn,
+  resolveAuthorizedWorkspaceIn,
+  workspaceWriteAuthorityIn,
+} from "../../platform/access/workspace";
 import { json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
@@ -42,31 +44,14 @@ export function createWorkspaceLifecycle(
     },
 
     async pause(userID: string, input: LifecycleInput): Promise<unknown> {
-      const access = await database.client.begin((tx) =>
-        workspaceWriteAuthorityIn(tx, input.workspaceID, userID),
+      const target = await resolveAuthorizedWorkspaceIn(
+        database.client,
+        { workspaceID: input.workspaceID, userID },
+        { write: true, attempt: "active-change" },
       );
-      const db = drizzleTransaction(database.client);
-      const [target] = await db
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.workspaceId, input.workspaceID),
-            access.changeID
-              ? eq(
-                  runtimeAttempt.id,
-                  db
-                    .select({ id: change.runtimeAttemptId })
-                    .from(change)
-                    .where(eq(change.id, access.changeID)),
-                )
-              : undefined,
-          ),
-        )
-        .orderBy(desc(runtimeAttempt.generation))
-        .limit(1);
-      if (!target) throw new CommandError("not-found", "No execution exists for this Workspace");
-      return (await runtimes.pause(target.id)) ?? (await runtimes.get(target.id));
+      if (!target.attemptID)
+        throw new CommandError("not-found", "No execution exists for this Workspace");
+      return (await runtimes.pause(target.attemptID)) ?? (await runtimes.get(target.attemptID));
     },
   };
 }
@@ -104,74 +89,40 @@ export function createDeveloperIDERuntime(
     { editorToken: string; attemptID: string; token: string }
   >();
 
-  async function workspace(workspaceID: string, userID: string) {
-    const [row] = await database.db
-      .select({
-        projectID: developmentWorkspace.projectId,
-        changeID: developmentWorkspace.changeId,
-        kind: developmentWorkspace.kind,
-        ownerID: developmentWorkspace.ownerUserId,
-        available: sql<boolean>`${developmentWorkspace.kind}='personal' OR (${change.state} IN ('starting','active','failed') AND ${ticket.trashedAt} IS NULL)`,
-      })
-      .from(developmentWorkspace)
-      .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
-      .leftJoin(ticket, eq(ticket.id, change.ticketId))
-      .where(eq(developmentWorkspace.id, workspaceID));
-    if (!row) throw new CommandError("not-found", "Workspace not found");
-    await projectDevelopmentAuthorityIn(database.client, userID, row.projectID);
-    if (row.kind === "personal" && row.ownerID !== userID)
-      throw new CommandError("not-found", "Workspace not found");
-    return row;
-  }
-
-  async function context(workspaceID: string, userID: string) {
-    const source = await workspace(workspaceID, userID);
-    if (!source.available) {
+  function toContext(
+    workspaceID: string,
+    row: Awaited<ReturnType<typeof resolveAuthorizedWorkspaceIn>>,
+  ) {
+    if (!row.available) {
       return {
         workspaceID,
-        kind: source.kind,
+        kind: row.kind,
         attemptID: null,
         state: "unavailable",
         failure: "This implementation is no longer active. Its retained files are not replaced.",
       };
     }
-    const [attempt] = await database.db
-      .select({
-        attemptID: runtimeAttempt.id,
-        state: runtimeAttempt.state,
-        failure: runtimeAttempt.failure,
-      })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.workspaceId, workspaceID),
-          eq(runtimeAttempt.projectId, source.projectID),
-          source.changeID === null
-            ? isNull(runtimeAttempt.changeId)
-            : and(
-                eq(runtimeAttempt.changeId, source.changeID),
-                eq(
-                  runtimeAttempt.id,
-                  database.db
-                    .select({ attemptID: change.runtimeAttemptId })
-                    .from(change)
-                    .where(eq(change.id, source.changeID)),
-                ),
-              ),
-        ),
-      )
-      .orderBy(desc(runtimeAttempt.generation))
-      .limit(1);
     return {
       workspaceID,
-      kind: source.kind,
-      attemptID: attempt?.attemptID ?? null,
+      kind: row.kind,
+      attemptID: row.attemptID,
       state:
-        attempt?.state === "ready" && !hub.connected(attempt.attemptID)
+        row.attemptState === "ready" && row.attemptID && !hub.connected(row.attemptID)
           ? "reconnecting"
-          : (attempt?.state ?? "stopped"),
-      failure: attempt?.failure ?? null,
+          : (row.attemptState ?? "stopped"),
+      failure: row.attemptFailure,
     };
+  }
+
+  async function context(workspaceID: string, userID: string) {
+    return toContext(
+      workspaceID,
+      await resolveAuthorizedWorkspaceIn(
+        database.client,
+        { workspaceID, userID },
+        { attempt: "active-change" },
+      ),
+    );
   }
 
   async function exactAttempt(workspaceID: string, attemptID: string, userID: string) {
@@ -211,7 +162,7 @@ export function createDeveloperIDERuntime(
 
   async function handleGit(wsID: string, action: string, req: Request, userID: string) {
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    await workspace(wsID, userID);
+    await resolveAuthorizedWorkspaceIn(database.client, { workspaceID: wsID, userID });
     if (action === "status") return json(await git.read(wsID, userID));
     const body = await readBody(req);
     if (!body.ok) return body.response;
@@ -228,7 +179,10 @@ export function createDeveloperIDERuntime(
 
   async function handleWriter(wsID: string, req: Request, userID: string) {
     if (req.method !== "GET") return new Response(null, { status: 405 });
-    const source = await workspace(wsID, userID);
+    const source = await resolveAuthorizedWorkspaceIn(database.client, {
+      workspaceID: wsID,
+      userID,
+    });
     const active =
       source.available && source.changeID
         ? await hasActiveCodingTurnIn(database.client, source.changeID)
@@ -258,13 +212,24 @@ export function createDeveloperIDERuntime(
         ? json(await context(wsID, userID))
         : new Response(null, { status: 405 });
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    const source = await workspace(wsID, userID);
+    if (sub === "pause") {
+      const source = await resolveAuthorizedWorkspaceIn(database.client, {
+        workspaceID: wsID,
+        userID,
+      });
+      if (!source.available)
+        throw new CommandError("conflict", "This implementation is no longer active");
+      return handlePause(wsID, req, userID);
+    }
+    const source = await resolveAuthorizedWorkspaceIn(
+      database.client,
+      { workspaceID: wsID, userID },
+      { write: true, attempt: sub === "activity" ? "active-change" : "none" },
+    );
     if (!source.available)
       throw new CommandError("conflict", "This implementation is no longer active");
-    if (sub === "pause") return handlePause(wsID, req, userID);
-    await database.client.begin((tx) => workspaceWriteAuthorityIn(tx, wsID, userID));
     if (sub === "activity") {
-      const current = await context(wsID, userID);
+      const current = toContext(wsID, source);
       if (!current.attemptID || current.state !== "ready" || !hub.use(current.attemptID))
         throw new CommandError("conflict", "Workspace compute is not running");
       return new Response(null, { status: 204 });

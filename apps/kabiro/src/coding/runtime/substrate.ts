@@ -68,8 +68,6 @@ import {
 
 export {
   authorizeRuntimeSourceIn,
-  latestWorkspaceAttemptWhere,
-  liveNativeActorWhere,
   type SubstrateIsolatedOwner,
   substrateIsolatedAuthorityIn,
   substrateStagingOwner,

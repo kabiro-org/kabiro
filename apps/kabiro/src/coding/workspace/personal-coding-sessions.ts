@@ -1,9 +1,9 @@
 import type { FormField, FormOption } from "@opencode/client";
-import { and, desc, eq, ne, sql as query } from "drizzle-orm";
+import { and, desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
-import { developmentWorkspace, runtimeAttempt, workspaceCodingSession } from "#db/schema";
+import { workspaceCodingSession } from "#db/schema";
 import { type StudioFocus, studioFocusInput } from "#domain/conversation";
 import {
   type createOpenCodeClient,
@@ -20,7 +20,7 @@ import {
   type createModelSettingsController,
   readRoleConnectionReference,
 } from "../../agents/models/api";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import type {
   PersonalCodingDirtyFile,
@@ -263,33 +263,17 @@ export async function resolvePersonalWorkspace(
   workspaceID: string,
   userID: string,
 ) {
-  const [row] = await database.db
-    .select({
-      workspaceID: developmentWorkspace.id,
-      projectID: developmentWorkspace.projectId,
-      ownerID: developmentWorkspace.ownerUserId,
-      attemptID: runtimeAttempt.id,
-      attemptState: runtimeAttempt.state,
-    })
-    .from(developmentWorkspace)
-    .leftJoin(
-      runtimeAttempt,
-      and(
-        eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        ne(runtimeAttempt.state, "stopped"),
-      ),
-    )
-    .where(and(eq(developmentWorkspace.id, workspaceID), eq(developmentWorkspace.kind, "personal")))
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
-  if (!row) throw new CommandError("not-found", "Personal workspace not found");
-  await projectDevelopmentAuthorityIn(database.client, userID, row.projectID);
-  if (row.ownerID !== userID) throw new CommandError("not-found", "Workspace not found");
+  const row = await resolveAuthorizedWorkspaceIn(
+    database.db,
+    { workspaceID, userID },
+    { kind: "personal", attempt: "latest", notFoundMessage: "Personal workspace not found" },
+  );
+  const stopped = row.attemptState === "stopped";
   return {
     workspaceID: row.workspaceID,
     projectID: row.projectID,
-    attemptID: row.attemptID,
-    attemptState: row.attemptState,
+    attemptID: stopped ? null : row.attemptID,
+    attemptState: stopped ? null : row.attemptState,
   };
 }
 

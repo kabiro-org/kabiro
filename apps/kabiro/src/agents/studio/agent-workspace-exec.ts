@@ -13,7 +13,6 @@ import {
   type createWorkspaceCommands,
   findConnectedPersonalWorkspace,
 } from "../../coding/workspace/api";
-import { workspaceAuthorityIn } from "../../platform/access/api";
 
 type WorkspaceAgentExecutionResult =
   | {
@@ -188,13 +187,7 @@ export async function findAwakeWorkspace(
   userID: string,
 ): Promise<{ workspaceID: string; attemptID: string } | null> {
   if (!runtimeHub) return null;
-  const ws = await findConnectedPersonalWorkspace(database, runtimeHub, userID, projectID);
-  if (!ws) return null;
-  const authorized = await database.client
-    .begin((sql) => workspaceAuthorityIn(sql, ws.workspaceID, userID))
-    .then(() => true)
-    .catch(() => false);
-  return authorized ? ws : null;
+  return findConnectedPersonalWorkspace(database, runtimeHub, userID, projectID);
 }
 
 function shellQuote(arg: string): string {

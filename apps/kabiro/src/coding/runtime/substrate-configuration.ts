@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { and, desc, eq, sql as expression, inArray, type SQL } from "drizzle-orm";
-import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, project, type RuntimeActorObservation, runtimeAttempt } from "#db/schema";
+import { agentTurn, project, type RuntimeActorObservation } from "#db/schema";
 import {
   runtimeIdentity,
   runtimeProjectEntryTokenV2,
@@ -62,7 +61,6 @@ export type { FrozenProjectTemplate, ProjectConfigurationReader };
 export type SubstrateDatabase = ReturnType<typeof createDatabase>;
 type Tx = DatabaseTransaction;
 type SubstrateSQL = SubstrateDatabase["client"] | Tx;
-type Cols<K extends string> = Record<K, AnyPgColumn>;
 
 export type SubstrateIsolatedOwner = {
   isolatedKind: "staging" | "publication" | "learning";
@@ -587,15 +585,6 @@ export function toRuntimeActorObservation(actor: NativeActor): RuntimeActorObser
 
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
-export const liveNativeActorWhere = (
-  t: Cols<"actorUid" | "meta" | "state" | "deletedAt"> = runtimeAttempt,
-): SQL =>
-  expression`(${t.actorUid} IS NOT NULL AND ${t.state} <> 'stopped' AND ${t.deletedAt} IS NULL)`;
-export const latestWorkspaceAttemptWhere = (
-  t: Cols<"workspaceId" | "generation"> = runtimeAttempt,
-  ws: AnyPgColumn | SQL | string = t.workspaceId,
-): SQL =>
-  expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${ws} AND newer.generation>${t.generation})`;
 
 export async function runtimePrincipalIn(sql: Tx, attemptID: string, retained = false) {
   const [row] = await sql<{ userID: string | null }[]>`
