@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import { createHash } from "node:crypto";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
@@ -9,7 +8,12 @@ import { createAgentController } from "../../apps/kabiro/src/agents/agent/contro
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import upstream from "../../upstream.json";
-import { approveTicketRequirement, seedProjectGraph, seedUser } from "./integration-helpers";
+import {
+  applyEnv,
+  approveTicketRequirement,
+  seedProjectGraph,
+  seedUser,
+} from "./integration-helpers";
 import { kabiroProcess } from "./kabiro-process";
 import { recordRuntimeEnvironmentIntent } from "./substrate";
 import { fixtureValue } from "./value";
@@ -63,7 +67,7 @@ export async function fixture(
   }),
   baseSHA = "a".repeat(40),
   externalDatabase?: ReturnType<typeof createDatabase>,
-  connector?: string | { runtime: "deferred-native" },
+  connector?: { runtime: "deferred-native" },
   environmentSetup?: (
     sql: DatabaseTransaction,
     context: { userID: string; projectID: string },
@@ -83,24 +87,10 @@ export async function fixture(
   const sessionID = deferredRuntime
     ? `ses_kabiro_${changeID.replaceAll("-", "")}`
     : `ses_owned_${suffix}`;
-  const connectorHash =
-    typeof connector === "string"
-      ? createHash("sha256").update(connector).digest("hex")
-      : undefined;
-  const previous = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries({
+  const restoreEnvironment = applyEnv({
     KABIRO_FORGEJO_API_URL: "https://owned-build.kabiro.invalid/api/v1/",
     KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
-  })) {
-    previous.set(key, process.env[key]);
-    process.env[key] = value;
-  }
-  function restoreEnvironment() {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
+  });
   await database.client
     .begin(async (sql) => {
       if (host) {
@@ -136,7 +126,7 @@ export async function fixture(
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
         VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
           jsonb_build_object(
-            'parentConnectorTokenHash', ${connectorHash ?? "b".repeat(64)}::text,
+            'parentConnectorTokenHash', ${"b".repeat(64)}::text,
             'createIntendedAt', now()::text,
             'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text,
             'bindingIntent', '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}'::jsonb
@@ -167,7 +157,6 @@ export async function fixture(
   let payloadStart = 0;
   let acceptedPrompts = 0;
   let loseResponse = true;
-  let statusReads = 0;
   let finished = false;
   let completionText = [
     "```kabiro-build-result",
@@ -379,7 +368,6 @@ export async function fixture(
       });
     }
     if (path.endsWith("/active")) {
-      statusReads += 1;
       return Response.json({ data: {} });
     }
     if (path.endsWith("/message") && finished) {
@@ -463,10 +451,6 @@ export async function fixture(
   };
   return {
     database,
-    connect(max: number) {
-      if (!host) throw new Error("This fixture does not own a database connection kabiro");
-      return host.connect(max);
-    },
     userID,
     projectID,
     ticketID,
@@ -498,7 +482,6 @@ export async function fixture(
     acceptResponse: () => {
       loseResponse = false;
     },
-    statusReads: () => statusReads,
     finish: (text?: string) => {
       finished = true;
       loseResponse = false;
@@ -530,32 +513,33 @@ export async function fixture(
         }
         // Do not remove records while an unjoined observer may still use them.
         await shutdown();
-        await database.client.begin(async (sql) => {
-          // The live reconciler may still be preparing grants for this owned user.
-          await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`forge-account:${userID}`},0))`;
-          const safe = await sql<
-            Array<{ id: string }>
-          >`SELECT project.id FROM kabiro.project project
+        if (!host) {
+          await database.client.begin(async (sql) => {
+            // The live reconciler may still be preparing grants for this owned user.
+            await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`forge-account:${userID}`},0))`;
+            const safe = await sql<
+              Array<{ id: string }>
+            >`SELECT project.id FROM kabiro.project project
             WHERE project.id = ${projectID} AND project.created_by = ${userID} AND project.slug = ${`build-turn-${suffix}`}
               AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt attempt
                 WHERE attempt.project_id=project.id AND attempt.actor_uid IS NOT NULL) FOR UPDATE`;
-          if (!safe[0]) throw new Error("Owned non-created Build fixture cleanup refused");
-          await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
-          await sql`SET LOCAL session_replication_role = replica`;
-          await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
-          await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;
-          await sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN
+            if (!safe[0]) throw new Error("Owned non-created Build fixture cleanup refused");
+            await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
+            await sql`SET LOCAL session_replication_role = replica`;
+            await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
+            await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
+            await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;
+            await sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`;
+            await sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN
             (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`;
-          await sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
+            await sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`;
+            await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
             (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
-          await sql`UPDATE kabiro.library_item
+            await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
+            await sql`UPDATE kabiro.library_item
             SET choices = COALESCE(
               (SELECT jsonb_object_agg(k, v)
                FROM jsonb_each(choices) AS e(k, v)
@@ -564,39 +548,40 @@ export async function fixture(
               '{}'::jsonb
             )
             WHERE choices <> '{}'::jsonb`;
-          await sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`;
-          await sql`UPDATE kabiro.library_item SET project_grants = project_grants - ${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`;
-          await sql`SET LOCAL session_replication_role = origin`;
-          await sql`DELETE FROM kabiro.browser_session WHERE project_id = ${projectID}`;
-          await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
-          await sql`SET LOCAL session_replication_role = replica`;
-          // Recovery may create another immutable attempt in this exact owned
-          // Project. The guard above rejects every actually created runtime.
-          await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-          await sql`DELETE FROM kabiro.development_workspace WHERE id = ${workspaceID} AND project_id = ${projectID}`;
-          await sql`DELETE FROM kabiro.change WHERE id = ${changeID} AND project_id = ${projectID}`;
-          await sql`UPDATE kabiro.ticket
+            await sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`;
+            await sql`UPDATE kabiro.library_item SET project_grants = project_grants - ${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`;
+            await sql`SET LOCAL session_replication_role = origin`;
+            await sql`DELETE FROM kabiro.browser_session WHERE project_id = ${projectID}`;
+            await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
+            await sql`SET LOCAL session_replication_role = replica`;
+            // Recovery may create another immutable attempt in this exact owned
+            // Project. The guard above rejects every actually created runtime.
+            await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
+            await sql`DELETE FROM kabiro.development_workspace WHERE id = ${workspaceID} AND project_id = ${projectID}`;
+            await sql`DELETE FROM kabiro.change WHERE id = ${changeID} AND project_id = ${projectID}`;
+            await sql`UPDATE kabiro.ticket
             SET approved_requirement_revision_id = NULL,
                 approved_technical_design_revision_id = NULL,
                 requirement_approved_by = NULL,
                 requirement_approved_at = NULL
             WHERE id = ${ticketID} AND approved_requirement_revision_id = ${revisionID} AND requirement_approved_by = ${userID}`;
-          await sql`DELETE FROM kabiro.ticket_revision WHERE ticket_id = ${ticketID} AND created_by = ${userID}`;
-          await sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN
+            await sql`DELETE FROM kabiro.ticket_revision WHERE ticket_id = ${ticketID} AND created_by = ${userID}`;
+            await sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN
             (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;
-          await sql`SET LOCAL session_replication_role = origin`;
-          await sql`DELETE FROM kabiro.ticket WHERE id = ${ticketID} AND project_id = ${projectID}`;
-          await sql`DELETE FROM kabiro.project WHERE id = ${projectID} AND created_by = ${userID}`;
-          // Published installation guidance retains its author until the owned database
-          // is disposed. Do not rewrite provenance or delete shared guidance to remove a user.
-          await sql`DELETE FROM auth."user" WHERE id = ${userID} AND email = ${`build-turn-${suffix}@kabiro.local`}
+            await sql`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;
+            await sql`SET LOCAL session_replication_role = origin`;
+            await sql`DELETE FROM kabiro.ticket WHERE id = ${ticketID} AND project_id = ${projectID}`;
+            await sql`DELETE FROM kabiro.project WHERE id = ${projectID} AND created_by = ${userID}`;
+            // Published installation guidance retains its author until the owned database
+            // is disposed. Do not rewrite provenance or delete shared guidance to remove a user.
+            await sql`DELETE FROM auth."user" WHERE id = ${userID} AND email = ${`build-turn-${suffix}@kabiro.local`}
             AND NOT EXISTS(
               SELECT 1 FROM kabiro.library_item l
               WHERE l.owner_id=${userID}
                  OR (l.kind='skill' AND l.current_created_by=${userID})
             )`;
-        });
+          });
+        }
         if (stopFailure) throw stopFailure;
       } finally {
         try {

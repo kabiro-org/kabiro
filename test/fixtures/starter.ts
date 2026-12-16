@@ -2,7 +2,7 @@ import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
-import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
+import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 
 // Controlled source/controller tests only. These references are not published
 // images, and must never be supplied to a live native runtime.
@@ -41,9 +41,7 @@ export async function installControlledStarterCatalog(nativeConfiguration: strin
 export async function starterApplication() {
   const id = crypto.randomUUID();
   const directory = resolve(".kabiro/test-results/starters", id);
-  const identity = process.env["KABIRO_TEST_POSTGRES"];
-  const server = identity ? undefined : await ownedPostgresServer();
-  const postgres = identity ? JSON.parse(identity) : server?.identity;
+  const server = await resolveTestPostgres();
   let database: Awaited<ReturnType<typeof ownedTestDatabase>> | undefined;
   const children: ReturnType<typeof Bun.spawn>[] = [];
   const logs: Promise<void>[] = [];
@@ -54,11 +52,10 @@ export async function starterApplication() {
     }
     await Promise.all(logs);
     await database?.dispose();
-    await server?.dispose();
+    await server.dispose();
   }
   try {
-    if (!postgres) throw new Error("Owned Starter PostgreSQL identity is missing");
-    database = await ownedTestDatabase(postgres, id, "template0");
+    database = await ownedTestDatabase(server.identity, id, "template0");
     const env = {
       ...process.env,
       DATABASE_URL: database.url,

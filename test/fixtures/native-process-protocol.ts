@@ -54,7 +54,6 @@ export async function nativeProcessProtocol(
 
   const { calls, call } = createControlledSubstrateRpc(database, base.runtime, {
     requireScopedAtespace: true,
-    verifyActorName: true,
     allowedMethods: (method) =>
       /^(Get|Create)(Atespace|AtespaceAccessPolicy|ActorTemplate|ActorEgressPolicy|Actor)$/.test(
         method,

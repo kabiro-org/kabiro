@@ -27,7 +27,7 @@ import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";
 
 const { uid, sha, withEnv, withOwnedResource } = h;
-const { seedMember, seedUser, seedVerification, createMemoryAttachmentObjects: memObjs } = h;
+const { seedMember, seedUser, seedVerification } = h;
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
@@ -43,6 +43,10 @@ const decodeText = async (d: Uint8Array) => ({ text: new TextDecoder().decode(d)
 const rejects = (p: Promise<unknown>, status: number) =>
   expect(p).rejects.toMatchObject({ status });
 const readTxt = async (s: Store, u: string, id: string) => (await s.read(u, id)).text();
+const memObjs = () => {
+  const objects = memoryPrivateObjects();
+  return { blobs: objects.blobs, objects };
+};
 const mkStore = (db: Fixture["database"], ext = decodeText) =>
   createAttachmentStore(db, memObjs().objects, ext);
 const tool = (tools: Tools, t: Lease, name: "attachment_read" | "attachment_list", id?: string) =>

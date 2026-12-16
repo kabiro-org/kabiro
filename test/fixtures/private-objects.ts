@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { objectDigest, type PrivateObjects } from "../../apps/kabiro/src/platform/storage/objects";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
-import { dockerRun } from "./integration-helpers";
+import { applyEnv, dockerRun } from "./integration-helpers";
+import { eventually } from "./kabiro-process";
 
 export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Uint8Array> } {
   const blobs = new Map<string, Uint8Array>();
@@ -70,26 +71,20 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
 const attachmentS3Image = imagePins.garage;
 const docker = (...args: string[]) => dockerRun(args, { label: "Owned attachment S3" });
 
-export async function ownedAttachmentS3(resumeOwner?: string, parentOwnsCleanup = false) {
-  if (resumeOwner && !/^[a-f0-9-]{36}$/.test(resumeOwner))
-    throw new Error("Invalid owned attachment S3 identity");
-  if (parentOwnsCleanup && !resumeOwner)
-    throw new Error("Parent-owned cleanup requires the parent's exact S3 identity");
-  const id = resumeOwner ?? crypto.randomUUID();
+export async function ownedAttachmentS3() {
+  const id = crypto.randomUUID();
   const name = `kabiro-attachment-proof-${id}`;
   const directory = join(tmpdir(), name);
   console.info(`Owned attachment S3 intended: ${name}`);
-  let key = `GK${randomBytes(16).toString("hex")}`;
-  let secret = randomBytes(32).toString("hex");
-  const saved = new Map<string, string | undefined>();
+  const key = `GK${randomBytes(16).toString("hex")}`;
+  const secret = randomBytes(32).toString("hex");
+  let restoreEnv: (() => void) | undefined;
   let created = false;
   let networkCreated = false;
   async function dispose() {
-    for (const [name, value] of saved) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-    if (created && !parentOwnsCleanup) {
+    restoreEnv?.();
+    restoreEnv = undefined;
+    if (created) {
       const owner = await docker(
         "inspect",
         "--format",
@@ -99,7 +94,7 @@ export async function ownedAttachmentS3(resumeOwner?: string, parentOwnsCleanup 
       if (owner !== id) throw new Error("Refusing to remove an unowned S3 proof container");
       await docker("rm", "-f", name);
     }
-    if (networkCreated && !parentOwnsCleanup) {
+    if (networkCreated) {
       const owner = await docker(
         "network",
         "inspect",
@@ -110,101 +105,65 @@ export async function ownedAttachmentS3(resumeOwner?: string, parentOwnsCleanup 
       if (owner !== id) throw new Error("Refusing to remove an unowned S3 proof network");
       await docker("network", "rm", name);
     }
-    if (!parentOwnsCleanup) await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
   try {
-    if (resumeOwner) {
-      // Explicit recovery of one recorded fixture create, never discovery or
-      // adoption of the operator's bucket. Do not print its ephemeral keys.
-      const observed = JSON.parse(
-        await docker(
-          "inspect",
-          "--format",
-          '{"owner":{{json (index .Config.Labels "kabiro.attachment-proof")}},"image":{{json .Config.Image}},"state":{{json .State.Status}},"env":{{json .Config.Env}}}',
-          name,
-        ),
-      ) as { owner: string; image: string; state: string; env: string[] };
-      if (
-        observed.owner !== id ||
-        observed.image !== attachmentS3Image ||
-        observed.state !== "running"
-      )
-        throw new Error("Recorded attachment fixture identity or state differs");
-      const setting = (name: string) =>
-        observed.env.find((value) => value.startsWith(`${name}=`))?.slice(name.length + 1);
-      const recordedKey = setting("GARAGE_DEFAULT_ACCESS_KEY"),
-        recordedSecret = setting("GARAGE_DEFAULT_SECRET_KEY");
-      if (!recordedKey?.match(/^GK[a-f0-9]{32}$/) || !recordedSecret?.match(/^[a-f0-9]{64}$/))
-        throw new Error("Recorded attachment fixture credentials are unavailable");
-      key = recordedKey;
-      secret = recordedSecret;
-      created = true;
-      networkCreated = true;
-      console.info(`Owned attachment S3 recovered without another create: ${name}`);
-    } else {
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      await docker("network", "create", "--label", `kabiro.attachment-proof=${id}`, name);
-      networkCreated = true;
-      const configuration = join(directory, "garage.toml");
-      await writeFile(
-        configuration,
-        `metadata_dir="/tmp/meta"\ndata_dir="/tmp/data"\ndb_engine="sqlite"\nreplication_factor=1\nrpc_bind_addr="127.0.0.1:3901"\nrpc_public_addr="127.0.0.1:3901"\nrpc_secret="${randomBytes(32).toString("hex")}"\n[s3_api]\ns3_region="garage"\napi_bind_addr="0.0.0.0:3900"\nroot_domain=".s3.garage.localhost"\n`,
-        { mode: 0o600 },
-      );
-      await docker(
-        "create",
-        "--name",
-        name,
-        "--network",
-        name,
-        "--label",
-        `kabiro.attachment-proof=${id}`,
-        "-p",
-        "127.0.0.1::3900",
-        "-v",
-        `${configuration}:/etc/garage.toml:ro`,
-        "-e",
-        `GARAGE_DEFAULT_ACCESS_KEY=${key}`,
-        "-e",
-        `GARAGE_DEFAULT_SECRET_KEY=${secret}`,
-        "-e",
-        "GARAGE_DEFAULT_BUCKET=kabiro-attachments",
-        attachmentS3Image,
-        "/garage",
-        "server",
-        "--single-node",
-        "--default-bucket",
-      );
-      created = true;
-      console.info(`Owned attachment S3 created: ${name}`);
-      await docker("start", name);
-      console.info(`Owned attachment S3 started: ${name}`);
-    }
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await docker("network", "create", "--label", `kabiro.attachment-proof=${id}`, name);
+    networkCreated = true;
+    const configuration = join(directory, "garage.toml");
+    await writeFile(
+      configuration,
+      `metadata_dir="/tmp/meta"\ndata_dir="/tmp/data"\ndb_engine="sqlite"\nreplication_factor=1\nrpc_bind_addr="127.0.0.1:3901"\nrpc_public_addr="127.0.0.1:3901"\nrpc_secret="${randomBytes(32).toString("hex")}"\n[s3_api]\ns3_region="garage"\napi_bind_addr="0.0.0.0:3900"\nroot_domain=".s3.garage.localhost"\n`,
+      { mode: 0o600 },
+    );
+    await docker(
+      "create",
+      "--name",
+      name,
+      "--network",
+      name,
+      "--label",
+      `kabiro.attachment-proof=${id}`,
+      "-p",
+      "127.0.0.1::3900",
+      "-v",
+      `${configuration}:/etc/garage.toml:ro`,
+      "-e",
+      `GARAGE_DEFAULT_ACCESS_KEY=${key}`,
+      "-e",
+      `GARAGE_DEFAULT_SECRET_KEY=${secret}`,
+      "-e",
+      "GARAGE_DEFAULT_BUCKET=kabiro-attachments",
+      attachmentS3Image,
+      "/garage",
+      "server",
+      "--single-node",
+      "--default-bucket",
+    );
+    created = true;
+    console.info(`Owned attachment S3 created: ${name}`);
+    await docker("start", name);
+    console.info(`Owned attachment S3 started: ${name}`);
     const port = (await docker("port", name, "3900/tcp")).split(":").at(-1);
     const endpoint = `http://127.0.0.1:${port}`;
-    const env = {
+    restoreEnv = applyEnv({
       KABIRO_OBJECT_S3_ENDPOINT: endpoint,
       KABIRO_OBJECT_S3_BUCKET: "kabiro-attachments",
       KABIRO_OBJECT_S3_REGION: "garage",
       KABIRO_OBJECT_S3_ACCESS_KEY_ID: key,
       KABIRO_OBJECT_S3_SECRET_ACCESS_KEY: secret,
-    };
-    for (const [name, value] of Object.entries(env)) {
-      saved.set(name, process.env[name]);
-      process.env[name] = value;
-    }
-    const deadline = Date.now() + 30_000;
-    let ready = false;
-    while (Date.now() < deadline) {
-      try {
-        await fetch(endpoint, { signal: AbortSignal.timeout(1000) });
-        ready = true;
-        break;
-      } catch {
-        await Bun.sleep(100);
-      }
-    }
-    if (!ready) throw new Error("Owned attachment S3 did not start");
+    });
+    await eventually(
+      () =>
+        fetch(endpoint, { signal: AbortSignal.timeout(1000) }).then(
+          () => true,
+          () => false,
+        ),
+      Boolean,
+      "Owned attachment S3 did not start",
+      30_000,
+    );
     return { owner: id, endpoint, image: attachmentS3Image, dispose };
   } catch (cause) {
     await dispose();

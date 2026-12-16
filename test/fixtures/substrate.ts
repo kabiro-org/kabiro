@@ -37,8 +37,12 @@ import {
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "./forge";
 import { approveTicketRequirement, seedProjectGraph, uid, withEnv } from "./integration-helpers";
-import { nativeProjectBootstrap, nativeProjectTemplate } from "./native-project";
-import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
+import {
+  nativeProjectBootstrap,
+  nativeProjectTemplate,
+  ownedRuntimeConfiguration,
+} from "./native-project";
+import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 
 export { withEnv };
 
@@ -53,12 +57,7 @@ export const fixtureRuntime: SubstrateConfiguration["runtime"] = {
   },
 };
 
-const DEFAULT_FORGE_ENV: Record<string, string> = {
-  KABIRO_BROWSER_TOOLS_IMAGE: `example.invalid/owned-browser@sha256:${"d".repeat(64)}`,
-  KABIRO_FORGEJO_API_URL: "http://127.0.0.1:1/api/v1",
-  KABIRO_FORGEJO_TOKEN: "owned-mocked-forge-token",
-  KABIRO_FORGEJO_OWNER: "owned-runtime-fixture",
-};
+const DEFAULT_FORGE_ENV: Record<string, string> = ownedRuntimeConfiguration;
 const DEFAULT_CONN = {
   bridge: "/unused-injected-bridge",
   endpoint: "127.0.0.1:1",
@@ -166,12 +165,9 @@ export async function substrateFixture(
   kind: "personal" | "ticket" = "personal",
   appPort = 4300,
 ) {
-  const inherited = process.env["KABIRO_TEST_POSTGRES"];
-  const server = inherited ? undefined : await ownedPostgresServer();
-  const identity = inherited ? JSON.parse(inherited) : server?.identity;
-  if (!identity) throw new Error("Owned Substrate PostgreSQL identity is missing");
-  const target = await ownedTestDatabase(identity, uid()).catch(async (cause) => {
-    await server?.dispose();
+  const server = await resolveTestPostgres();
+  const target = await ownedTestDatabase(server.identity, uid()).catch(async (cause) => {
+    await server.dispose();
     throw cause;
   });
   const database = await withEnv({ DATABASE_URL: target.url }, () => createDatabase());
@@ -927,7 +923,6 @@ export function createControlledSubstrateRpc(
     requireScopedAtespace?: boolean;
     allowOverwrite?: boolean;
     allowedMethods?: (method: string) => boolean;
-    verifyActorName?: boolean;
     beforeCall?: (method: string) => Promise<void>;
     shouldLose?: (method: string) => string | undefined;
   } = {},

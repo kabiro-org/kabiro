@@ -7,7 +7,6 @@ import type { TicketState } from "#db/schema";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
 import type { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
-import type { AttachmentObjects } from "../../apps/kabiro/src/planning/attachments/store-context";
 import type {
   createReadInvalidationHub,
   ReadInvalidationEvent,
@@ -251,7 +250,7 @@ const setEnv = (entries: Iterable<[string, string | undefined]>) => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
 };
-const applyEnv = (vars: Record<string, string | undefined>) => {
+export const applyEnv = (vars: Record<string, string | undefined>) => {
   const prev = Object.keys(vars).map((k) => [k, process.env[k]] as [string, string | undefined]);
   setEnv(Object.entries(vars));
   return () => setEnv(prev);
@@ -757,20 +756,6 @@ export async function signInWithAdminPassword(
   await sql`INSERT INTO auth.account(id, account_id, provider_id, user_id, password)
     SELECT ${uid()}, ${userId}, 'credential', ${userId}, password FROM auth.account WHERE user_id = ${adminId} AND provider_id = 'credential'`;
   return signInCookie(base, email, "owned-process-password-not-a-secret");
-}
-
-export function createMemoryAttachmentObjects() {
-  const blobs = new Map<string, Uint8Array>();
-  const objects: AttachmentObjects = {
-    put: async (k, b) => void blobs.set(k, new Uint8Array(b)),
-    read: async (k) => {
-      const b = blobs.get(k);
-      if (!b) throw new Error("Owned object absent");
-      return b;
-    },
-    remove: async (k) => void blobs.delete(k),
-  };
-  return { blobs, objects };
 }
 
 export const reservedAttachmentBytes = async (
