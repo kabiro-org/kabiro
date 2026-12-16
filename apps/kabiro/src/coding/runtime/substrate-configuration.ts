@@ -44,10 +44,7 @@ import { readComputeSize, substrateResources } from "./substrate-resources";
 export {
   absentBoundNativeResource,
   createOrGetNativeResource,
-  deleteNativeActorAndTemplate,
   deleteNativeResource,
-  ensureNativeResourceUid,
-  type NativeActorDeleteTarget,
 } from "./substrate-resources";
 import {
   type FrozenProjectTemplate,

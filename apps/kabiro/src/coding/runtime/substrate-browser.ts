@@ -21,14 +21,18 @@ import { type IdlePreemptHandler, resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import {
   cachedPersistentControl,
-  deleteNativeActorAndTemplate,
-  ensureNativeResourceUid,
-  type NativeActorDeleteTarget,
   resolveBrowserComputeSize,
   type SubstrateInstallationConfiguration,
   substrateDigestImageSchema,
 } from "./substrate-configuration";
-import { lastOomSizeOf, maxComputeSize, readComputeSize } from "./substrate-resources";
+import {
+  deleteNativeActorAndTemplate,
+  ensureNativeResourceUid,
+  lastOomSizeOf,
+  maxComputeSize,
+  type NativeActorDeleteTarget,
+  readComputeSize,
+} from "./substrate-resources";
 import {
   buildAppChannels,
   isOomOrMemoryCrash,

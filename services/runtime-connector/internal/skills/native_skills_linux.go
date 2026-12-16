@@ -49,5 +49,13 @@ func installNativeSkills(ctx context.Context, assignment protocol.Assignment, da
 			}
 		}
 	}
+	var rootInfo unix.Stat_t
+	if err := unix.Lstat(nativeSkillsRoot, &rootInfo); err == nil {
+		if rootInfo.Mode != unix.S_IFDIR|0o555 || rootInfo.Uid != 0 || rootInfo.Gid != 0 {
+			return errors.New("admitted skill package changed: storage owner or permissions")
+		}
+	} else if !errors.Is(err, unix.ENOENT) {
+		return err
+	}
 	return installSkillsToRoot(data, nativeSkillsRoot)
 }

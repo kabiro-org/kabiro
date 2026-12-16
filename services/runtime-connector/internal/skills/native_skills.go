@@ -18,7 +18,10 @@ const (
 	nativeSkillsRoot             = ControlDirectory + "/admitted"
 )
 
-var skillFilePathPattern = regexp.MustCompile(`^kabiro-[a-f0-9-]{36}/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$`)
+var (
+	skillFilePathPattern = regexp.MustCompile(`^kabiro-[a-f0-9-]{36}/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$`)
+	skillDigestPattern   = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
 
 type skillFileSpec struct {
 	Path       string `json:"path"`
@@ -36,7 +39,7 @@ func installSkillsToRoot(data string, root string) error {
 		return errors.New("admitted skill manifest is too large")
 	}
 	var manifest skillManifest
-	if err := json.Unmarshal([]byte(data), &manifest); err != nil || manifest.Files == nil || len(manifest.Files) > 1100 {
+	if err := json.Unmarshal([]byte(data), &manifest); err != nil || manifest.Files == nil || len(manifest.Files) > 1100 || !skillDigestPattern.MatchString(manifest.Digest) {
 		return errors.New("invalid admitted skill manifest")
 	}
 	seen := make(map[string]struct{}, len(manifest.Files))
@@ -62,7 +65,7 @@ func installSkillsToRoot(data string, root string) error {
 	}
 
 	if info, err := os.Lstat(root); err == nil {
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o555 {
+		if info.Mode() != fs.ModeDir|0o555 {
 			return errors.New("admitted skill package changed: storage owner or permissions")
 		}
 		savedRaw, err := os.ReadFile(filepath.Join(root, ".manifest.json"))
@@ -100,7 +103,7 @@ func installSkillsToRoot(data string, root string) error {
 		if file.Executable {
 			mode = 0o555
 		}
-		if err := os.WriteFile(target, decoded[i], mode); err != nil {
+		if err := writeFileExclusive(target, decoded[i], mode); err != nil {
 			return err
 		}
 		if err := os.Chmod(target, mode); err != nil {
@@ -108,7 +111,7 @@ func installSkillsToRoot(data string, root string) error {
 		}
 	}
 	manifestPath := filepath.Join(tempDir, ".manifest.json")
-	if err := os.WriteFile(manifestPath, []byte(data), 0o444); err != nil {
+	if err := writeFileExclusive(manifestPath, []byte(data), 0o444); err != nil {
 		return err
 	}
 	if err := os.Chmod(manifestPath, 0o444); err != nil {
@@ -122,6 +125,19 @@ func installSkillsToRoot(data string, root string) error {
 	}
 	committed = true
 	return nil
+}
+
+func writeFileExclusive(path string, data []byte, mode fs.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 func sealDirectory(dir string) error {

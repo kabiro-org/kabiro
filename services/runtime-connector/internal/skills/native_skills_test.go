@@ -67,16 +67,21 @@ func TestInstallSkillsToRootAtomicityIdempotencyAndSealing(t *testing.T) {
 	root := filepath.Join(parent, "admitted")
 	t.Cleanup(func() { _ = unsealAndRemove(root) })
 
+	digestA := strings.Repeat("a", 64)
+	digestB := strings.Repeat("b", 64)
+	digestC := strings.Repeat("c", 64)
+	skillID := "kabiro-11111111-2222-3333-4444-555555555555"
+
 	payload, err := json.Marshal(skillManifest{
-		Digest: "digest-a",
+		Digest: digestA,
 		Files: []skillFileSpec{
 			{
-				Path:       "kabiro-11111111-2222-3333-4444-555555555555/SKILL.md",
+				Path:       skillID + "/SKILL.md",
 				Body:       base64.StdEncoding.EncodeToString([]byte("# Skill")),
 				Executable: false,
 			},
 			{
-				Path:       "kabiro-11111111-2222-3333-4444-555555555555/scripts/run.sh",
+				Path:       skillID + "/scripts/run.sh",
 				Body:       base64.StdEncoding.EncodeToString([]byte("#!/bin/sh\necho ok\n")),
 				Executable: true,
 			},
@@ -89,26 +94,65 @@ func TestInstallSkillsToRootAtomicityIdempotencyAndSealing(t *testing.T) {
 	if err := installSkillsToRoot(string(payload), root); err != nil {
 		t.Fatalf("first install failed: %v", err)
 	}
-	// Idempotent replay with same digest succeeds.
 	if err := installSkillsToRoot(string(payload), root); err != nil {
 		t.Fatalf("idempotent install failed: %v", err)
 	}
-	// Sealed permissions verified.
-	info, err := os.Stat(filepath.Join(root, "kabiro-11111111-2222-3333-4444-555555555555/scripts/run.sh"))
-	if err != nil || info.Mode().Perm() != 0o555 {
-		t.Fatalf("expected 0555 executable script, got %v %v", info, err)
+	for _, check := range []struct {
+		rel  string
+		perm os.FileMode
+	}{
+		{"", 0o555},
+		{".manifest.json", 0o444},
+		{skillID + "/SKILL.md", 0o444},
+		{skillID + "/scripts/run.sh", 0o555},
+	} {
+		info, statErr := os.Stat(filepath.Join(root, check.rel))
+		if statErr != nil || info.Mode().Perm() != check.perm {
+			t.Fatalf("expected %s perm %#o, got %v %v", check.rel, check.perm, info, statErr)
+		}
 	}
-	// Different digest rejected.
-	other, _ := json.Marshal(skillManifest{Digest: "digest-b", Files: []skillFileSpec{}})
+
+	other, _ := json.Marshal(skillManifest{Digest: digestB, Files: []skillFileSpec{}})
 	if err := installSkillsToRoot(string(other), root); err == nil || !strings.Contains(err.Error(), "already bound") {
 		t.Fatalf("expected conflict for differing digest, got %v", err)
 	}
-	// Traversal paths rejected.
-	bad, _ := json.Marshal(skillManifest{
-		Digest: "digest-c",
-		Files:  []skillFileSpec{{Path: "../escape.txt", Body: "", Executable: false}},
-	})
-	if err := installSkillsToRoot(string(bad), filepath.Join(parent, "bad")); err == nil {
-		t.Fatal("expected traversal path to be rejected")
+
+	for _, badCase := range []struct {
+		name     string
+		manifest skillManifest
+	}{
+		{"empty-digest", skillManifest{Digest: "", Files: []skillFileSpec{}}},
+		{"traversal", skillManifest{Digest: digestC, Files: []skillFileSpec{{Path: "../escape.txt"}}}},
+		{"duplicate", skillManifest{Digest: digestC, Files: []skillFileSpec{{Path: skillID + "/a"}, {Path: skillID + "/a"}}}},
+		{"bad-base64", skillManifest{Digest: digestC, Files: []skillFileSpec{{Path: skillID + "/a", Body: "!!!"}}}},
+		{"prefix-collision", skillManifest{Digest: digestC, Files: []skillFileSpec{{Path: skillID + "/a"}, {Path: skillID + "/a/b"}}}},
+	} {
+		t.Run(badCase.name, func(t *testing.T) {
+			caseDir := t.TempDir()
+			raw, _ := json.Marshal(badCase.manifest)
+			if err := installSkillsToRoot(string(raw), filepath.Join(caseDir, "admitted")); err == nil {
+				t.Fatalf("expected %s to be rejected", badCase.name)
+			}
+			entries, _ := os.ReadDir(caseDir)
+			if len(entries) != 0 {
+				t.Fatalf("expected zero leftover entries after failed %s, got %d", badCase.name, len(entries))
+			}
+		})
+	}
+
+	badRootDir := t.TempDir()
+	symlinkRoot := filepath.Join(badRootDir, "sym")
+	if err := os.Symlink(badRootDir, symlinkRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := installSkillsToRoot(string(payload), symlinkRoot); err == nil {
+		t.Fatal("expected symlink root to be rejected")
+	}
+	writableRoot := filepath.Join(badRootDir, "writable")
+	if err := os.Mkdir(writableRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installSkillsToRoot(string(payload), writableRoot); err == nil {
+		t.Fatal("expected writable existing root to be rejected")
 	}
 }
