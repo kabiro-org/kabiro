@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const optionalString = z.preprocess(
-  (value) => (value === null ? undefined : value),
+  (value) => (value === null ? undefined : value instanceof Date ? value.toISOString() : value),
   z.string().optional(),
 );
 

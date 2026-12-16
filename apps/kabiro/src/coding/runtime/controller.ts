@@ -332,10 +332,13 @@ export function createRuntimeController(
 }
 
 const isoTime = (v: unknown) => (v instanceof Date ? v.toISOString() : v);
-const withIsoDates = <T extends { createdAt: unknown; updatedAt: unknown }>(row: T) => ({
+const withIsoDates = <T extends { createdAt: unknown; updatedAt: unknown; readyAt?: unknown }>(
+  row: T,
+) => ({
   ...row,
   createdAt: isoTime(row.createdAt),
   updatedAt: isoTime(row.updatedAt),
+  ...("readyAt" in row ? { readyAt: isoTime(row.readyAt) } : {}),
 });
 
 export function createRuntimeService(options: {
@@ -412,7 +415,12 @@ export function createRuntimeService(options: {
       await options.changes.cancel(changeID);
       await options.closeBrowser(changeID);
       await options.cancelDelivery(changeID);
-      return changeSchema.parse(await options.changes.get(changeID));
+      const cancelled = await options.changes.get(changeID);
+      return changeSchema.parse(
+        cancelled
+          ? { ...cancelled, deliveryApprovedAt: isoTime(cancelled.deliveryApprovedAt) }
+          : cancelled,
+      );
     },
     async changes(userID: string, projectID?: string) {
       if (projectID) await options.access.requireProject(userID, projectID);
