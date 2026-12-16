@@ -3,6 +3,7 @@ import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
+import { lockWikiTreeIn } from "#db/ticket-authoring";
 import { movePageOrder } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -38,6 +39,7 @@ export async function moveKnowledgePage(
 ) {
   const args = moveKnowledgePageInput.parse(rawArgs);
   await requireProjectAccess(db, userID, args.projectId);
+  await lockWikiTreeIn(db, args.projectId);
   const pages = await db.query.knowledgePage.findMany({
     columns: { id: true, parentId: true, sortOrder: true, version: true, title: true },
     where: (row, { and: whereAnd, eq: whereEq }) =>

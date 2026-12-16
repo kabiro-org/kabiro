@@ -63,6 +63,8 @@ const pageCitations = (sources: readonly string[], commitSha: string) =>
 const isRunningGen = (e: KnowledgeGenerationRecord, genID: string, attemptID: string) =>
   e.id === genID && e.attemptId === attemptID && e.state === "running";
 
+class WikiPublicationRetry extends Error {}
+
 async function saveKnowledgeStateIn(
   db: ReturnType<typeof drizzleTransaction>,
   projectID: string,
@@ -71,12 +73,23 @@ async function saveKnowledgeStateIn(
   settle = false,
   guard?: { generationID: string; attemptID: string; requireRunning?: boolean },
 ) {
-  const settled = settle
-    ? settleWikiSetupReadiness(setupReadiness, state.generation, new Date().toISOString())
+  const settledWiki = settle
+    ? settleWikiSetupReadiness(setupReadiness, state.generation, new Date().toISOString())?.["wiki"]
     : null;
   const rows = await db.execute<{ id: string }>(query`
-    UPDATE kabiro.project SET knowledge_state=${JSON.stringify(state)}::jsonb,
-      setup_readiness=COALESCE(${settled ? JSON.stringify(settled) : null}::jsonb, setup_readiness)
+    UPDATE kabiro.project
+    SET knowledge_state =
+      ${
+        settle && state.lastSucceededCommitSha
+          ? query`jsonb_set(jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::jsonb, true), ARRAY['lastSucceededCommitSha'], ${JSON.stringify(state.lastSucceededCommitSha)}::jsonb, true)`
+          : query`jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::jsonb, true)`
+      },
+      setup_readiness =
+      ${
+        settledWiki
+          ? query`jsonb_set(COALESCE(setup_readiness, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(settledWiki)}::jsonb, true)`
+          : query`setup_readiness`
+      }
     WHERE id=${projectID}
       ${
         guard
@@ -90,7 +103,7 @@ async function saveKnowledgeStateIn(
     throw new WikiPublicationConflict("Wiki execution no longer owns publication");
   await notifyInvalidation(
     db,
-    settled
+    settledWiki
       ? [
           { projectId: projectID, scope: "knowledge" },
           { projectId: projectID, scope: "lifecycle" },
@@ -274,10 +287,12 @@ async function updateExistingPage(
     if (icon)
       await db.execute(query`
         UPDATE kabiro.knowledge_page SET icon=${icon}
-        WHERE id=${page.id} AND (icon IS NULL OR icon='knowledge')`);
+        WHERE id=${page.id}
+          AND version=${blobs.expectedVersion}
+          AND current_revision_id IS NOT DISTINCT FROM ${blobs.expectedRevisionId ?? null}
+          AND (icon IS NULL OR icon='knowledge')`);
     return null;
   }
-  await bindWikiAttachments(db, input, blobs.revisionID, blobs.mergedBody);
   const citations = JSON.stringify(pageCitations(page.sources, input.commitSha));
   const updated = await db.execute<{ id: string }>(query`
     UPDATE kabiro.knowledge_page
@@ -290,14 +305,16 @@ async function updateExistingPage(
       AND version=${blobs.expectedVersion}
       AND current_revision_id IS NOT DISTINCT FROM ${blobs.expectedRevisionId ?? null}
     RETURNING id`);
-  return updated.length > 0 ? blobs.revisionID : false;
+  if (updated.length === 0) throw new WikiPublicationRetry();
+  await bindWikiAttachments(db, input, blobs.revisionID, blobs.mergedBody);
+  return blobs.revisionID;
 }
 
 async function writePublishedPagesIn(
   db: ReturnType<typeof drizzleTransaction>,
   input: PublishInput,
   prepared: ReadonlyMap<string, PreparedBlobs>,
-): Promise<string[] | null> {
+): Promise<string[]> {
   const pageIds = new Map(input.pages.map((p) => [p.slug, p.id]));
   for (const p of input.output.pages) if (!p.id) pageIds.set(p.slug, crypto.randomUUID());
   const identity = (slug: string) => {
@@ -308,12 +325,11 @@ async function writePublishedPagesIn(
   const revIds: string[] = [];
   for (const [index, page] of input.output.pages.entries()) {
     const blobs = prepared.get(pageKey(page));
-    if (!blobs) return null;
+    if (!blobs) throw new WikiPublicationRetry();
     if (blobs.conflict)
       throw new WikiGenerationError("conflict", "Wiki generation overlaps human text edits");
     if (page.id) {
       const rev = await updateExistingPage(db, input, { ...page, id: page.id }, blobs);
-      if (rev === false) return null;
       if (rev) revIds.push(rev);
       continue;
     }
@@ -338,78 +354,81 @@ export async function publishWikiPackage(
   input: PublishInput,
 ) {
   const prepared = await preparePageBlobs(database, input);
-  const rawSnapshots = await database.client.begin(async (tx) => {
-    await projectAuthorityIn(tx, input.userID, input.projectID);
-    const db = drizzleTransaction(tx);
-    const [projectRow] = await tx<
-      {
-        knowledgeState: unknown;
-        setupReadiness: Record<string, ProjectSetupReadinessEntry> | null;
-      }[]
-    >`SELECT knowledge_state AS "knowledgeState", setup_readiness AS "setupReadiness" FROM kabiro.project WHERE id=${input.projectID}`;
-    const knowledgeState = parseKnowledgeState(projectRow?.knowledgeState);
-    const activeGen = knowledgeState.generation;
-    if (!activeGen || !isRunningGen(activeGen, input.generationID, input.attemptID))
-      throw new WikiPublicationConflict("Wiki execution no longer owns publication");
-    const locked = await tx<
-      { id: string; version: number; revisionId: string | null; state: string }[]
-    >`SELECT id, version::int AS version, current_revision_id AS "revisionId", state FROM kabiro.knowledge_page WHERE project_id=${input.projectID} ORDER BY id ASC`;
-    const lockedById = new Map(locked.map((r) => [r.id, r]));
-    const expectedById = new Map(input.pages.map((b) => [b.id, b]));
-    const matches =
-      locked.length === input.pages.length &&
-      locked.every((p) => {
-        const b = expectedById.get(p.id);
-        return Boolean(
-          b && b.version === p.version && b.revisionId === p.revisionId && b.state === p.state,
-        );
-      }) &&
-      input.output.pages.every((g) => {
-        if (!g.id) return true;
-        const row = lockedById.get(g.id);
-        const blobs = prepared.get(pageKey(g));
-        return Boolean(
-          row &&
-            blobs?.expectedVersion === row.version &&
-            blobs.expectedRevisionId === row.revisionId,
-        );
-      });
-    if (!matches) return false as const;
+  try {
+    return await database.client.begin(async (tx) => {
+      await projectAuthorityIn(tx, input.userID, input.projectID);
+      const db = drizzleTransaction(tx);
+      const [projectRow] = await tx<
+        {
+          knowledgeState: unknown;
+          setupReadiness: Record<string, ProjectSetupReadinessEntry> | null;
+        }[]
+      >`SELECT knowledge_state AS "knowledgeState", setup_readiness AS "setupReadiness" FROM kabiro.project WHERE id=${input.projectID}`;
+      const knowledgeState = parseKnowledgeState(projectRow?.knowledgeState);
+      const activeGen = knowledgeState.generation;
+      if (!activeGen || !isRunningGen(activeGen, input.generationID, input.attemptID))
+        throw new WikiPublicationConflict("Wiki execution no longer owns publication");
+      const locked = await tx<
+        { id: string; version: number; revisionId: string | null; state: string }[]
+      >`SELECT id, version::int AS version, current_revision_id AS "revisionId", state FROM kabiro.knowledge_page WHERE project_id=${input.projectID} ORDER BY id ASC`;
+      const lockedById = new Map(locked.map((r) => [r.id, r]));
+      const expectedById = new Map(input.pages.map((b) => [b.id, b]));
+      const matches =
+        locked.length === input.pages.length &&
+        locked.every((p) => {
+          const b = expectedById.get(p.id);
+          return Boolean(
+            b && b.version === p.version && b.revisionId === p.revisionId && b.state === p.state,
+          );
+        }) &&
+        input.output.pages.every((g) => {
+          if (!g.id) return true;
+          const row = lockedById.get(g.id);
+          const blobs = prepared.get(pageKey(g));
+          return Boolean(
+            row &&
+              blobs?.expectedVersion === row.version &&
+              blobs.expectedRevisionId === row.revisionId,
+          );
+        });
+      if (!matches) throw new WikiPublicationRetry();
 
-    const revIds = await writePublishedPagesIn(db, input, prepared);
-    if (!revIds) return false as const;
-    const now = new Date().toISOString();
-    await saveKnowledgeStateIn(
-      db,
-      input.projectID,
-      {
-        ...knowledgeState,
-        lastSucceededCommitSha: input.complete
-          ? activeGen.sourceCommitSha
-          : knowledgeState.lastSucceededCommitSha,
-        generation: {
-          ...activeGen,
-          pageCount: (activeGen.pageCount ?? 0) + revIds.length,
-          progress:
-            input.complete && activeGen.progress
-              ? {
-                  ...activeGen.progress,
-                  phase: "done",
-                  topicsDone: activeGen.progress["topicsTotal"],
-                  currentTopic: null,
-                }
-              : activeGen.progress,
-          revisionIds: [...(activeGen.revisionIds ?? []), ...revIds],
-          updatedAt: now,
-          state: input.complete ? ("succeeded" as const) : activeGen.state,
-          completedAt: input.complete ? now : activeGen.completedAt,
+      const revIds = await writePublishedPagesIn(db, input, prepared);
+      const now = new Date().toISOString();
+      await saveKnowledgeStateIn(
+        db,
+        input.projectID,
+        {
+          ...knowledgeState,
+          lastSucceededCommitSha: input.complete
+            ? activeGen.sourceCommitSha
+            : knowledgeState.lastSucceededCommitSha,
+          generation: {
+            ...activeGen,
+            pageCount: (activeGen.pageCount ?? 0) + revIds.length,
+            progress:
+              input.complete && activeGen.progress
+                ? {
+                    ...activeGen.progress,
+                    phase: "done",
+                    topicsDone: activeGen.progress["topicsTotal"],
+                    currentTopic: null,
+                  }
+                : activeGen.progress,
+            revisionIds: [...(activeGen.revisionIds ?? []), ...revIds],
+            updatedAt: now,
+            state: input.complete ? ("succeeded" as const) : activeGen.state,
+            completedAt: input.complete ? now : activeGen.completedAt,
+          },
         },
-      },
-      projectRow?.setupReadiness,
-      input.complete,
-      { generationID: input.generationID, attemptID: input.attemptID, requireRunning: true },
-    );
-    return selectRawSnapshotsIn(db, input.projectID);
-  });
-  return rawSnapshots ?? false;
+        projectRow?.setupReadiness,
+        input.complete,
+        { generationID: input.generationID, attemptID: input.attemptID, requireRunning: true },
+      );
+      return selectRawSnapshotsIn(db, input.projectID);
+    });
+  } catch (cause) {
+    if (cause instanceof WikiPublicationRetry) return false;
+    throw cause;
+  }
 }

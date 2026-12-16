@@ -164,12 +164,12 @@ async function recordTurnContextIn(
   const [updated] = await db
     .update(agentTurn)
     .set({
-      meta: expression`jsonb_set(COALESCE(${agentTurn.meta}, '{}'::jsonb), ARRAY['attachmentContexts'], COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb) || jsonb_build_object(${source}::text, ${content}::text), true)`,
+      meta: expression`jsonb_set(COALESCE(${agentTurn.meta}, '{}'::jsonb), ARRAY['attachmentContexts'], COALESCE(NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb), '{}'::jsonb) || jsonb_build_object(${source}::text, ${content}::text), true)`,
     })
     .where(
       and(
         eq(agentTurn.id, turnId),
-        expression`NOT (COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb) ? ${source})`,
+        expression`NOT (COALESCE(NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb), '{}'::jsonb) ? ${source})`,
       ),
     )
     .returning({ id: agentTurn.id });

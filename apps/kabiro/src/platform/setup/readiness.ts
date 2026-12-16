@@ -104,14 +104,15 @@ export function createSetupReadiness(input: {
     projectID: string,
     transform: (current: ReadinessMap) => ReadinessMap | null,
   ): Promise<ReadinessMap> {
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const result = await sql.begin(async (transaction) => {
         const tx = drizzleTransaction(transaction);
         const [row] = await tx
           .select({ setupReadiness: project.setupReadiness })
           .from(project)
           .where(eq(project.id, projectID));
-        const rawCurrent = row?.setupReadiness ?? null;
+        if (!row) return { done: true as const, value: {} };
+        const rawCurrent = row.setupReadiness ?? null;
         const current: ReadinessMap = { ...(rawCurrent ?? {}) };
         const next = transform(current);
         if (!next) return { done: true as const, value: current };
@@ -130,6 +131,43 @@ export function createSetupReadiness(input: {
         return { done: true as const, value: next };
       });
       if (result.done) return result.value;
+    }
+    throw new CommandError("conflict", "Project readiness changed concurrently. Try again.");
+  }
+
+  async function mutateReadinessKey<T>(
+    projectID: string,
+    name: SetupTask,
+    transform: (
+      existing: ProjectSetupReadinessEntry | undefined,
+    ) => { next: ProjectSetupReadinessEntry; result: T } | null,
+  ): Promise<T | undefined> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const outcome = await sql.begin(async (transaction) => {
+        const tx = drizzleTransaction(transaction);
+        const [row] = await tx
+          .select({ setupReadiness: project.setupReadiness })
+          .from(project)
+          .where(eq(project.id, projectID));
+        if (!row) return { done: true as const, result: undefined };
+        const existing = row.setupReadiness?.[name];
+        const planned = transform(existing);
+        if (!planned) return { done: true as const, result: undefined };
+        const keyGuard = existing
+          ? expression`(${project.setupReadiness}->${name}) = ${JSON.stringify(existing)}::jsonb`
+          : expression`NOT (COALESCE(${project.setupReadiness}, '{}'::jsonb) ? ${name})`;
+        const [saved] = await tx
+          .update(project)
+          .set({
+            setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY[${name}::text], ${JSON.stringify(planned.next)}::jsonb, true)`,
+          })
+          .where(and(eq(project.id, projectID), keyGuard))
+          .returning({ id: project.id });
+        if (!saved) return { done: false as const };
+        await notifyLifecycle(projectID, transaction);
+        return { done: true as const, result: planned.result };
+      });
+      if (outcome.done) return outcome.result;
     }
     throw new CommandError("conflict", "Project readiness changed concurrently. Try again.");
   }
@@ -168,17 +206,15 @@ export function createSetupReadiness(input: {
     work: (commandID: string) => Promise<string | undefined>,
     failure = "This step needs attention. Other work stays available.",
   ) {
-    let commandID: string | null = null;
-    await mutateReadiness(projectID, (current) => {
-      const existing = current[name];
+    const commandID = await mutateReadinessKey(projectID, name, (existing) => {
       if (existing?.state !== "pending") return null;
-      commandID =
+      const claimed =
         typeof existing.payload?.["commandId"] === "string"
           ? existing.payload["commandId"]
           : crypto.randomUUID();
       return {
-        ...current,
-        [name]: {
+        result: claimed,
+        next: {
           ...existing,
           state: "running",
           error: null,
@@ -193,12 +229,11 @@ export function createSetupReadiness(input: {
     try {
       const opID = await work(commandID);
       const now = new Date().toISOString();
-      await mutateReadiness(projectID, (current) => {
-        const entry = current[name];
+      await mutateReadinessKey(projectID, name, (entry) => {
         if (entry?.state !== "running") return null;
         return {
-          ...current,
-          [name]: {
+          result: true,
+          next: {
             ...entry,
             state: opID ? "running" : "ready",
             result: opID ? { operationId: opID } : null,
@@ -216,12 +251,11 @@ export function createSetupReadiness(input: {
         task: name,
       });
       const now = new Date().toISOString();
-      await mutateReadiness(projectID, (current) => {
-        const entry = current[name];
+      await mutateReadinessKey(projectID, name, (entry) => {
         if (entry?.state !== "running") return null;
         return {
-          ...current,
-          [name]: {
+          result: true,
+          next: {
             ...entry,
             state: "failed",
             error: failure,
@@ -453,7 +487,9 @@ export function createSetupReadiness(input: {
         .where(
           and(
             eq(project.id, projectID),
-            expression`COALESCE(${project.setupReadiness}->'wiki'->>'state', '') <> 'ready'`,
+            expression`(${project.setupReadiness}->'wiki') = ${JSON.stringify(wikiEntry)}::jsonb`,
+            expression`${project.knowledgeState}->'generation'->>'id' = ${generationID}`,
+            expression`${project.knowledgeState}->'generation'->>'state' = ${gen.state}`,
           ),
         )
         .returning({ id: project.id });

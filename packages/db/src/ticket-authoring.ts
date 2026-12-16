@@ -204,6 +204,14 @@ export async function lockTicketDependenciesIn(
   );
 }
 
+/** Serialize cross-row Wiki tree mutations (move / archive) per project to prevent cycles & orphaned parents. */
+export async function lockWikiTreeIn(
+  db: Pick<Database, "execute">,
+  projectId: string,
+): Promise<void> {
+  await db.execute(sql`SELECT id FROM kabiro.project WHERE id=${projectId}::uuid FOR UPDATE`);
+}
+
 /** The authoritative create command shared by planning sync and Kabiro MCP. */
 export async function createPlanningTicketIn(
   db: Pick<Database, "insert" | "select" | "execute">,

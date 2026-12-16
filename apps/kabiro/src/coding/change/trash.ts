@@ -133,24 +133,7 @@ export function createTicketTrashController(
     async trash(ticketID: string, userID: string) {
       await database.client.begin(async (transaction) => {
         const db = drizzleTransaction(transaction);
-        const lockedChange = alias(change, "locked_change");
-        const changes = await db
-          .select({ id: lockedChange.id, state: lockedChange.state })
-          .from(lockedChange)
-          .where(eq(lockedChange.ticketId, ticketID))
-          .for("update", { of: lockedChange });
         const [savedTicket] = await db
-          .select({ projectID: ticket.projectId })
-          .from(ticket)
-          .where(eq(ticket.id, ticketID));
-        if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
-        await projectAuthorityIn(transaction, userID, savedTicket.projectID);
-        if (changes.some((row) => row.state === "delivering"))
-          throw new CommandError(
-            "conflict",
-            "Wait for the approved Delivery to finish before moving this Ticket to Trash",
-          );
-        await db
           .update(ticket)
           .set({
             trashedAt: sql<Date>`COALESCE(${ticket.trashedAt},now())`,
@@ -160,7 +143,21 @@ export function createTicketTrashController(
             trashError: null,
             updatedAt: sql<Date>`now()`,
           })
-          .where(eq(ticket.id, ticketID));
+          .where(eq(ticket.id, ticketID))
+          .returning({ projectID: ticket.projectId });
+        if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
+        await projectAuthorityIn(transaction, userID, savedTicket.projectID);
+        const lockedChange = alias(change, "locked_change");
+        const changes = await db
+          .select({ id: lockedChange.id, state: lockedChange.state })
+          .from(lockedChange)
+          .where(eq(lockedChange.ticketId, ticketID))
+          .for("update", { of: lockedChange });
+        if (changes.some((row) => row.state === "delivering"))
+          throw new CommandError(
+            "conflict",
+            "Wait for the approved Delivery to finish before moving this Ticket to Trash",
+          );
         const cancelledVerifications = await db
           .update(verificationRecord)
           .set({

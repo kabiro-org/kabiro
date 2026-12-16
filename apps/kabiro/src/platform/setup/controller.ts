@@ -1,5 +1,10 @@
 import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  isUniqueViolation,
+} from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { authUser, type ProjectSetupDraftRecord, project } from "#db/schema";
 import {
@@ -113,12 +118,23 @@ export function createProjectSetupController(options: {
   const { client: sql, db } = options.database;
   const access = options.access ?? createAccessController(options.database);
 
-  async function saveDraft(userID: string, record: ProjectSetupDraftRecord | null) {
-    await db
+  async function saveDraft(
+    userID: string,
+    record: ProjectSetupDraftRecord | null,
+    onlyIfNotCreated = false,
+  ) {
+    const where = onlyIfNotCreated
+      ? and(
+          eq(authUser.id, userID),
+          expression`COALESCE(${authUser.setupDraft}->>'state', '') <> 'created'`,
+        )
+      : eq(authUser.id, userID);
+    const [updated] = await db
       .update(authUser)
       .set({ setupDraft: record, updatedAt: expression`now()` })
-      .where(eq(authUser.id, userID));
-    await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
+      .where(where)
+      .returning({ id: authUser.id });
+    if (updated) await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
   }
 
   async function ensureRepository(record: ProjectSetupDraftRecord, importToken?: string) {
@@ -243,6 +259,24 @@ export function createProjectSetupController(options: {
       }
       return parseRequiredDraftView(createdRecord);
     } catch (error) {
+      if (isUniqueViolation(error)) {
+        const [existing] = await db
+          .select({ id: project.id })
+          .from(project)
+          .where(eq(project.id, projectID));
+        if (existing) {
+          const now = new Date().toISOString();
+          const created: ProjectSetupDraftRecord = {
+            ...record,
+            state: "created",
+            failure: null,
+            updatedAt: now,
+            completedAt: now,
+          };
+          await saveDraft(userID, created);
+          return parseRequiredDraftView(created);
+        }
+      }
       logFailure("Project setup failed", error, {
         userId: userID,
         projectId: projectID,
@@ -256,7 +290,7 @@ export function createProjectSetupController(options: {
         failure: formatSetupFailure(error, record.kind),
         updatedAt: new Date().toISOString(),
       };
-      await saveDraft(userID, failedRecord);
+      await saveDraft(userID, failedRecord, true);
       return parseRequiredDraftView(failedRecord);
     }
   }

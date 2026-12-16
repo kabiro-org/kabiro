@@ -163,6 +163,29 @@ const toConnectionView = (
   configured: true,
 });
 
+function buildDefaultModelSettings(
+  current: Record<string, unknown>,
+  role: "planning" | "build",
+  modelId: string,
+  rules: Awaited<ReturnType<ReturnType<typeof createModelSettingsController>["get"]>>["rules"],
+) {
+  const hasModelIds =
+    typeof current["planningModelId"] === "string" || typeof current["buildModelId"] === "string";
+  if (hasModelIds) {
+    return {
+      ...current,
+      [role === "planning" ? "planningModelId" : "buildModelId"]: modelId,
+      roleRules: rules,
+    };
+  }
+  const env = modelEnvironment();
+  return {
+    planningModelId: role === "planning" ? modelId : (env?.planningModelId ?? ""),
+    buildModelId: role === "build" ? modelId : (env?.buildModelId ?? ""),
+    roleRules: rules,
+  };
+}
+
 async function persistRoleSelectionIn(
   sql: DatabaseTransaction,
   database: ModelsDatabase,
@@ -175,22 +198,16 @@ async function persistRoleSelectionIn(
   if (result.status !== "ready") return;
   const db = drizzleTransaction(sql);
   await requireSystemManagerIn(sql, userID);
-  const [defaults] = await db
-    .select({ version: modelSettings.version, settings: modelSettings.settings })
-    .from(modelSettings)
-    .where(DEFAULT_SETTINGS_WHERE);
-  if (!defaults) {
-    await db
-      .insert(modelSettings)
-      .values({
-        scopeType: "default",
-        scopeKey: "default",
-        version: 1,
-        settings: {},
-        updatedBy: userID,
-      })
-      .onConflictDoNothing({ target: [modelSettings.scopeType, modelSettings.scopeKey] });
-  }
+  await db
+    .insert(modelSettings)
+    .values({
+      scopeType: "default",
+      scopeKey: "default",
+      version: 1,
+      settings: {},
+      updatedBy: userID,
+    })
+    .onConflictDoNothing({ target: [modelSettings.scopeType, modelSettings.scopeKey] });
   const roleSettings = {
     modelId: input.modelId,
     check: { commandID: input.commandID, state: "finished" as const, result },
@@ -217,31 +234,35 @@ async function persistRoleSelectionIn(
         updatedAt: expression`now()`,
       },
     });
-  const { rules } = await createModelSettingsController(database).get(sql);
-  rules[input.role].models = [...new Set([...rules[input.role].models, input.modelId])];
-  if (input.role === "build") rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
-  else if (input.reasoningEffort) rules.planning.reasoningEffort = input.reasoningEffort;
-  const env = defaults ? undefined : modelEnvironment();
-  const settings = defaults
-    ? {
-        ...defaults.settings,
-        [input.role === "planning" ? "planningModelId" : "buildModelId"]: input.modelId,
-        roleRules: rules,
-      }
-    : {
-        planningModelId: input.role === "planning" ? input.modelId : (env?.planningModelId ?? ""),
-        buildModelId: input.role === "build" ? input.modelId : (env?.buildModelId ?? ""),
-        roleRules: rules,
-      };
-  await db
-    .update(modelSettings)
-    .set({
-      settings,
-      version: defaults ? expression`${modelSettings.version} + 1` : 1,
-      updatedBy: userID,
-      updatedAt: expression`now()`,
-    })
-    .where(DEFAULT_SETTINGS_WHERE);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const [defaults] = await db
+      .select({ version: modelSettings.version, settings: modelSettings.settings })
+      .from(modelSettings)
+      .where(DEFAULT_SETTINGS_WHERE);
+    if (!defaults) break;
+    const { rules } = await createModelSettingsController(database).get(sql);
+    rules[input.role].models = [...new Set([...rules[input.role].models, input.modelId])];
+    if (input.role === "build") rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
+    else if (input.reasoningEffort) rules.planning.reasoningEffort = input.reasoningEffort;
+    const settings = buildDefaultModelSettings(
+      (defaults.settings ?? {}) as Record<string, unknown>,
+      input.role,
+      input.modelId,
+      rules,
+    );
+    const [saved] = await db
+      .update(modelSettings)
+      .set({
+        settings,
+        version: expression`${modelSettings.version} + 1`,
+        updatedBy: userID,
+        updatedAt: expression`now()`,
+      })
+      .where(and(DEFAULT_SETTINGS_WHERE, eq(modelSettings.version, defaults.version)))
+      .returning({ version: modelSettings.version });
+    if (saved) return;
+  }
+  throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
 }
 
 export function createModelConnections(

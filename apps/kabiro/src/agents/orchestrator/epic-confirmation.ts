@@ -307,7 +307,7 @@ async function convertOriginTicketIn(
   projectID: string,
   originTicketID: string,
   epicID: string,
-  originVersion: number | undefined,
+  originVersion: number,
 ) {
   const [converted] = await db
     .update(ticket)
@@ -320,9 +320,12 @@ async function convertOriginTicketIn(
       and(
         eq(ticket.id, originTicketID),
         eq(ticket.projectId, projectID),
+        eq(ticket.version, originVersion),
+        isNull(ticket.epicId),
         isNull(ticket.trashedAt),
         isNull(ticket.convertedToEpicId),
-        ...(originVersion !== undefined ? [eq(ticket.version, originVersion)] : []),
+        query`${ticket.state} <> 'cancelled'`,
+        query`NOT EXISTS (SELECT 1 FROM kabiro.change WHERE ticket_id = ${originTicketID})`,
       ),
     )
     .returning({ id: ticket.id });
@@ -403,13 +406,11 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
       });
       await persistMembersAndDependencies(db, projectID, userID, epicID, input, reused, identities);
       if (convertOrigin && entry.ticketID) {
-        await convertOriginTicketIn(
-          db,
-          projectID,
-          entry.ticketID,
-          epicID,
-          existing.get(entry.ticketID)?.version,
-        );
+        const origin = existing.get(entry.ticketID);
+        if (!origin) {
+          throw new CommandError("conflict", "The origin Ticket changed. Review and confirm again");
+        }
+        await convertOriginTicketIn(db, projectID, entry.ticketID, epicID, origin.version);
       }
       const invalidatedTickets =
         convertOrigin && entry.ticketID ? [...reused, entry.ticketID] : reused;
