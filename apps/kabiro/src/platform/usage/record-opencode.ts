@@ -21,7 +21,6 @@ export function createRecordedOpenCodeUsage(database: Database) {
     database.db
       .select({
         id: usageOperation.id,
-        createdAt: usageOperation.createdAt,
         turnID: agentTurn.id,
         sessionID: sql<string>`${agentTurn.codingSessionId}`,
       })
@@ -169,7 +168,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
     },
     async markUnavailable(attemptID: string) {
       for (const op of await attemptOperations(attemptID)) {
-        await journal.settle(op.id, "unknown", true);
+        await journal.markUnknown(op.id);
       }
     },
   };

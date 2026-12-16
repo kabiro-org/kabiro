@@ -172,6 +172,32 @@ export function createUsageJournal(database: Database) {
     settle: (operationID: string, outcome: UsageEntry["outcome"], unknown = false) =>
       closeOperation(operationID, outcome, unknown),
     abandon: (operationID: string) => closeOperation(operationID, "unknown", true),
+    async markUnknown(operationID: string) {
+      seenEvents.delete(operationID);
+      const cursorPrefix = `${operationID}\0`;
+      for (const key of cursors.keys()) {
+        if (key.startsWith(cursorPrefix)) cursors.delete(key);
+      }
+      const rows = await database.db
+        .update(usageOperation)
+        .set({
+          hasUnknown: true,
+          outcome: expression`COALESCE(${usageOperation.outcome}, 'unknown')`,
+          settledAt: expression`COALESCE(${usageOperation.settledAt}, now())`,
+        })
+        .where(
+          and(
+            eq(usageOperation.id, operationID),
+            expression`(${usageOperation.settledAt} IS NULL OR NOT ${usageOperation.hasUnknown})`,
+          ),
+        )
+        .returning({ projectId: usageOperation.projectId });
+      if (!rows.length) return;
+      const events = [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }];
+      if (rows[0]?.projectId)
+        events.push({ projectId: rows[0].projectId, scope: "usage" as const });
+      await notifyInvalidation(database.db, events);
+    },
     async advance(operationID: string, sessionID: string, sequence: number) {
       identity.parse(sessionID);
       nonNegSafeInt.parse(sequence);

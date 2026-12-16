@@ -45,7 +45,7 @@ export type InboxQueryContext = {
 export const LIMIT = 200;
 const ZOD_MSG =
   "Kabiro encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
-export const ACTION_PREFIXES = [
+const ACTION_PREFIXES = [
   "change",
   "recheck",
   "question",
