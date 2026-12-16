@@ -5,6 +5,7 @@ import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
 import { type SetupTask, setupTask } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
+import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { logFailure } from "../server/failure-log";
@@ -103,20 +104,34 @@ export function createSetupReadiness(input: {
     projectID: string,
     transform: (current: ReadinessMap) => ReadinessMap | null,
   ): Promise<ReadinessMap> {
-    return sql.begin(async (transaction) => {
-      const tx = drizzleTransaction(transaction);
-      const [row] = await tx
-        .select({ setupReadiness: project.setupReadiness })
-        .from(project)
-        .where(eq(project.id, projectID))
-        .for("no key update");
-      const current: ReadinessMap = { ...(row?.setupReadiness ?? {}) };
-      const next = transform(current);
-      if (!next) return current;
-      await tx.update(project).set({ setupReadiness: next }).where(eq(project.id, projectID));
-      await notifyLifecycle(projectID, transaction);
-      return next;
-    });
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const result = await sql.begin(async (transaction) => {
+        const tx = drizzleTransaction(transaction);
+        const [row] = await tx
+          .select({ setupReadiness: project.setupReadiness })
+          .from(project)
+          .where(eq(project.id, projectID));
+        const rawCurrent = row?.setupReadiness ?? null;
+        const current: ReadinessMap = { ...(rawCurrent ?? {}) };
+        const next = transform(current);
+        if (!next) return { done: true as const, value: current };
+        const [saved] = await tx
+          .update(project)
+          .set({ setupReadiness: next })
+          .where(
+            and(
+              eq(project.id, projectID),
+              expression`COALESCE(${project.setupReadiness}, '{}'::jsonb) = ${JSON.stringify(rawCurrent ?? {})}::jsonb`,
+            ),
+          )
+          .returning({ id: project.id });
+        if (!saved) return { done: false as const };
+        await notifyLifecycle(projectID, transaction);
+        return { done: true as const, value: next };
+      });
+      if (result.done) return result.value;
+    }
+    throw new CommandError("conflict", "Project readiness changed concurrently. Try again.");
   }
 
   async function status(projectID: string, userID: string) {
@@ -414,8 +429,7 @@ export function createSetupReadiness(input: {
       const [row] = await tx
         .select({ setupReadiness: project.setupReadiness, knowledgeState: project.knowledgeState })
         .from(project)
-        .where(eq(project.id, projectID))
-        .for("no key update");
+        .where(eq(project.id, projectID));
       const wikiEntry = row?.setupReadiness?.["wiki"];
       const currentGen = readGeneration(row?.knowledgeState);
       const gen = currentGen?.id === generationID ? currentGen : undefined;
@@ -423,19 +437,27 @@ export function createSetupReadiness(input: {
       const now = new Date().toISOString();
       const state =
         gen.state === "succeeded" ? "ready" : gen.state === "failed" ? "failed" : "running";
-      const next: ReadinessMap = {
-        ...row.setupReadiness,
-        wiki: {
-          ...wikiEntry,
-          result: { operationId: gen.id },
-          state,
-          error: gen.state === "failed" ? "Wiki generation needs retry." : null,
-          completedAt: state === "running" ? null : now,
-          updatedAt: now,
-        },
+      const nextEntry = {
+        ...wikiEntry,
+        result: { operationId: gen.id },
+        state,
+        error: gen.state === "failed" ? "Wiki generation needs retry." : null,
+        completedAt: state === "running" ? null : now,
+        updatedAt: now,
       };
-      await tx.update(project).set({ setupReadiness: next }).where(eq(project.id, projectID));
-      await notifyLifecycle(projectID, transaction);
+      const [updated] = await tx
+        .update(project)
+        .set({
+          setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(nextEntry)}::jsonb, true)`,
+        })
+        .where(
+          and(
+            eq(project.id, projectID),
+            expression`COALESCE(${project.setupReadiness}->'wiki'->>'state', '') <> 'ready'`,
+          ),
+        )
+        .returning({ id: project.id });
+      if (updated) await notifyLifecycle(projectID, transaction);
     });
   }
 

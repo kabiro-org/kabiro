@@ -38,7 +38,6 @@ export async function moveKnowledgePage(
 ) {
   const args = moveKnowledgePageInput.parse(rawArgs);
   await requireProjectAccess(db, userID, args.projectId);
-  await db.execute(sql`SELECT id FROM kabiro.project WHERE id=${args.projectId}::uuid FOR UPDATE`);
   const pages = await db.query.knowledgePage.findMany({
     columns: { id: true, parentId: true, sortOrder: true, version: true, title: true },
     where: (row, { and: whereAnd, eq: whereEq }) =>
@@ -55,13 +54,18 @@ export async function moveKnowledgePage(
     throw classifyMovePageError(cause);
   }
   const byId = new Map(pages.map((page) => [page.id, page]));
-  const updates: Array<{ id: string; sortOrder: number; version: number }> = [];
+  const updates: Array<{
+    id: string;
+    sortOrder: number;
+    expectedVersion: number;
+    version: number;
+  }> = [];
   let nextVersion = current.version;
   for (const [sortOrder, id] of order.entries()) {
     const page = byId.get(id);
     if (page && (page.sortOrder !== sortOrder || page.parentId !== args.parentId)) {
       const bumped = page.version + 1;
-      updates.push({ id, sortOrder, version: bumped });
+      updates.push({ id, sortOrder, expectedVersion: page.version, version: bumped });
       if (id === args.pageId) nextVersion = bumped;
     }
   }
@@ -74,11 +78,15 @@ export async function moveKnowledgePage(
       updates.map((u) => sql`${u.sortOrder}::integer`),
       sql`, `,
     );
+    const expectedVersionArray = sql.join(
+      updates.map((u) => sql`${u.expectedVersion}::bigint`),
+      sql`, `,
+    );
     const versionArray = sql.join(
       updates.map((u) => sql`${u.version}::bigint`),
       sql`, `,
     );
-    await db.execute(sql`
+    const updated = await db.execute<{ id: string }>(sql`
       UPDATE kabiro.knowledge_page AS kp
       SET parent_id = ${args.parentId}::uuid,
           sort_order = u.sort_order,
@@ -87,10 +95,18 @@ export async function moveKnowledgePage(
       FROM unnest(
         ARRAY[${idArray}]::uuid[],
         ARRAY[${sortOrderArray}]::integer[],
+        ARRAY[${expectedVersionArray}]::bigint[],
         ARRAY[${versionArray}]::bigint[]
-      ) AS u(id, sort_order, version)
-      WHERE kp.id = u.id AND kp.project_id = ${args.projectId}::uuid
+      ) AS u(id, sort_order, expected_version, version)
+      WHERE kp.id = u.id
+        AND kp.project_id = ${args.projectId}::uuid
+        AND kp.state = 'active'
+        AND kp.version = u.expected_version
+      RETURNING kp.id
     `);
+    if (updated.length !== updates.length) {
+      throw new CommandError("conflict", "Wiki page order changed. Try again.");
+    }
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   }
   return { pageId: args.pageId, parentId: args.parentId, version: nextVersion };

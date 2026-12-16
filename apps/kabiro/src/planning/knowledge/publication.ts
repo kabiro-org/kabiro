@@ -69,14 +69,25 @@ async function saveKnowledgeStateIn(
   state: ReturnType<typeof parseKnowledgeState>,
   setupReadiness?: Record<string, ProjectSetupReadinessEntry> | null,
   settle = false,
+  guard?: { generationID: string; attemptID: string; requireRunning?: boolean },
 ) {
   const settled = settle
     ? settleWikiSetupReadiness(setupReadiness, state.generation, new Date().toISOString())
     : null;
-  await db.execute(query`
+  const rows = await db.execute<{ id: string }>(query`
     UPDATE kabiro.project SET knowledge_state=${JSON.stringify(state)}::jsonb,
       setup_readiness=COALESCE(${settled ? JSON.stringify(settled) : null}::jsonb, setup_readiness)
-    WHERE id=${projectID}`);
+    WHERE id=${projectID}
+      ${
+        guard
+          ? query`AND knowledge_state->'generation'->>'id' = ${guard.generationID}
+                  AND knowledge_state->'generation'->>'attemptId' = ${guard.attemptID}
+                  ${guard.requireRunning ? query`AND knowledge_state->'generation'->>'state' = 'running'` : query``}`
+          : query``
+      }
+    RETURNING id`);
+  if (guard && rows.length === 0)
+    throw new WikiPublicationConflict("Wiki execution no longer owns publication");
   await notifyInvalidation(
     db,
     settled
@@ -119,7 +130,7 @@ export async function resolveGenerationConnection(
   const ref = await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     const [row] = await sql<{ knowledgeState: unknown }[]>`
-      SELECT knowledge_state AS "knowledgeState" FROM kabiro.project WHERE id=${generation.projectID} FOR NO KEY UPDATE`;
+      SELECT knowledge_state AS "knowledgeState" FROM kabiro.project WHERE id=${generation.projectID}`;
     const state = parseKnowledgeState(row?.knowledgeState);
     const cur = state.generation;
     if (!cur || cur.id !== generationID || cur.attemptId !== attemptId)
@@ -128,16 +139,23 @@ export async function resolveGenerationConnection(
       cur.modelConnectionId && cur.modelConnectionVersion
         ? { connectionID: cur.modelConnectionId, version: cur.modelConnectionVersion }
         : await modelConnections.reference("planning", sql);
-    await saveKnowledgeStateIn(db, generation.projectID, {
-      ...state,
-      generation: {
-        ...cur,
-        modelId,
-        modelConnectionId: pinned?.connectionID ?? null,
-        modelConnectionVersion: pinned?.version ?? null,
-        updatedAt: new Date().toISOString(),
+    await saveKnowledgeStateIn(
+      db,
+      generation.projectID,
+      {
+        ...state,
+        generation: {
+          ...cur,
+          modelId,
+          modelConnectionId: pinned?.connectionID ?? null,
+          modelConnectionVersion: pinned?.version ?? null,
+          updatedAt: new Date().toISOString(),
+        },
       },
-    });
+      undefined,
+      false,
+      { generationID, attemptID: attemptId },
+    );
     return pinned;
   });
   return {
@@ -261,15 +279,18 @@ async function updateExistingPage(
   }
   await bindWikiAttachments(db, input, blobs.revisionID, blobs.mergedBody);
   const citations = JSON.stringify(pageCitations(page.sources, input.commitSha));
-  await db.execute(query`
+  const updated = await db.execute<{ id: string }>(query`
     UPDATE kabiro.knowledge_page
     SET title=${page.title}, version=version+1, current_revision_id=${blobs.revisionID},
       current_body=${blobs.mergedBody}, generated_body=${blobs.storedGeneratedBody},
       source_commit_sha=${input.commitSha}, citations=${citations}::jsonb,
       icon=CASE WHEN ${icon}::text IS NOT NULL AND (icon IS NULL OR icon='knowledge') THEN ${icon}::text ELSE icon END,
       updated_at=now(), updated_by=${input.userID}
-    WHERE id=${page.id}`);
-  return blobs.revisionID;
+    WHERE id=${page.id}
+      AND version=${blobs.expectedVersion}
+      AND current_revision_id IS NOT DISTINCT FROM ${blobs.expectedRevisionId ?? null}
+    RETURNING id`);
+  return updated.length > 0 ? blobs.revisionID : false;
 }
 
 async function writePublishedPagesIn(
@@ -292,6 +313,7 @@ async function writePublishedPagesIn(
       throw new WikiGenerationError("conflict", "Wiki generation overlaps human text edits");
     if (page.id) {
       const rev = await updateExistingPage(db, input, { ...page, id: page.id }, blobs);
+      if (rev === false) return null;
       if (rev) revIds.push(rev);
       continue;
     }
@@ -324,14 +346,14 @@ export async function publishWikiPackage(
         knowledgeState: unknown;
         setupReadiness: Record<string, ProjectSetupReadinessEntry> | null;
       }[]
-    >`SELECT knowledge_state AS "knowledgeState", setup_readiness AS "setupReadiness" FROM kabiro.project WHERE id=${input.projectID} FOR NO KEY UPDATE`;
+    >`SELECT knowledge_state AS "knowledgeState", setup_readiness AS "setupReadiness" FROM kabiro.project WHERE id=${input.projectID}`;
     const knowledgeState = parseKnowledgeState(projectRow?.knowledgeState);
     const activeGen = knowledgeState.generation;
     if (!activeGen || !isRunningGen(activeGen, input.generationID, input.attemptID))
       throw new WikiPublicationConflict("Wiki execution no longer owns publication");
     const locked = await tx<
       { id: string; version: number; revisionId: string | null; state: string }[]
-    >`SELECT id, version::int AS version, current_revision_id AS "revisionId", state FROM kabiro.knowledge_page WHERE project_id=${input.projectID} ORDER BY id ASC FOR UPDATE`;
+    >`SELECT id, version::int AS version, current_revision_id AS "revisionId", state FROM kabiro.knowledge_page WHERE project_id=${input.projectID} ORDER BY id ASC`;
     const lockedById = new Map(locked.map((r) => [r.id, r]));
     const expectedById = new Map(input.pages.map((b) => [b.id, b]));
     const matches =
@@ -385,6 +407,7 @@ export async function publishWikiPackage(
       },
       projectRow?.setupReadiness,
       input.complete,
+      { generationID: input.generationID, attemptID: input.attemptID, requireRunning: true },
     );
     return selectRawSnapshotsIn(db, input.projectID);
   });

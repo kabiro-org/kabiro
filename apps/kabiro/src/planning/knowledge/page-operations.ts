@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { knowledgePage, project as projectTable } from "#db/schema";
+import { knowledgePage } from "#db/schema";
 import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -135,28 +135,11 @@ export function createKnowledgePages(
       return database.client.begin(async (tx) => {
         const db = drizzleTransaction(tx);
         const [scope] = await db
-          .select({ projectId: knowledgePage.projectId, parentId: knowledgePage.parentId })
+          .select({ projectId: knowledgePage.projectId })
           .from(knowledgePage)
           .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
         if (!scope) throw new CommandError("not-found", "Wiki page not found");
         await projectAuthorityIn(tx, userID, scope.projectId);
-        await db
-          .select({ id: projectTable.id })
-          .from(projectTable)
-          .where(eq(projectTable.id, scope.projectId))
-          .for("update");
-        const [current] = await db
-          .select({ parentId: knowledgePage.parentId })
-          .from(knowledgePage)
-          .where(
-            and(
-              eq(knowledgePage.id, pageID),
-              eq(knowledgePage.version, expectedVersion),
-              eq(knowledgePage.state, "active"),
-            ),
-          );
-        if (!current)
-          throw new CommandError("conflict", "Wiki page changed. Refresh before archiving.");
         const bump = {
           version: expression`${knowledgePage.version}+1`,
           updatedAt: expression`now()`,
@@ -171,15 +154,15 @@ export function createKnowledgePages(
               eq(knowledgePage.state, "active"),
             ),
           )
-          .returning({ id: knowledgePage.id });
+          .returning({ id: knowledgePage.id, parentId: knowledgePage.parentId });
         if (!archived)
           throw new CommandError("conflict", "Wiki page changed. Refresh before archiving.");
         await db
           .update(knowledgePage)
-          .set({ parentId: current.parentId, ...bump })
+          .set({ parentId: archived.parentId, ...bump })
           .where(and(eq(knowledgePage.parentId, pageID), eq(knowledgePage.state, "active")));
         await notifyInvalidation(db, { projectId: scope.projectId, scope: "knowledge" });
-        return archived;
+        return { id: archived.id };
       });
     },
     async sources(pageID: string, userID: string) {

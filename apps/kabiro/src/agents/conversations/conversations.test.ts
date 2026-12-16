@@ -334,7 +334,9 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
         const lower = query.toLowerCase();
         const rows = lower.startsWith("select ")
           ? [["proj-1", "tkt-1", "user-1", existing, "ctx-new"]]
-          : [];
+          : lower.startsWith("update ") && lower.includes(" returning ")
+            ? [["conv-1"]]
+            : [];
         if (lower.startsWith("update ")) {
           const raw = params[0];
           written = (typeof raw === "string" ? JSON.parse(raw) : raw) as Array<{ id: string }>;

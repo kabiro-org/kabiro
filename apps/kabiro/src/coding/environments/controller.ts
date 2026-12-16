@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { type ProjectEnvironmentsMap, project } from "#db/schema";
+import { project } from "#db/schema";
 import {
   type EnvironmentBundle,
   type EnvironmentManifest,
@@ -118,16 +118,7 @@ export function createEnvironmentController(
     const updated = await database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, projectID, true);
       const db = drizzleTransaction(sql);
-      const [row] = await db
-        .select({ environments: project.environments })
-        .from(project)
-        .where(eq(project.id, projectID))
-        .for("update");
-      if (!row) return undefined;
-      const environments: ProjectEnvironmentsMap = { ...(row.environments ?? {}) };
-      const existingVersion = Number(environments[environment]?.version ?? 0);
-      if (existingVersion !== input.version) return undefined;
-      environments[environment] = {
+      const entry = {
         version: nextVersion,
         manifest,
         secretKey,
@@ -136,8 +127,15 @@ export function createEnvironmentController(
       };
       const [saved] = await db
         .update(project)
-        .set({ environments })
-        .where(eq(project.id, projectID))
+        .set({
+          environments: expression`jsonb_set(COALESCE(${project.environments}, '{}'::jsonb), ARRAY[${environment}::text], ${JSON.stringify(entry)}::jsonb, true)`,
+        })
+        .where(
+          and(
+            eq(project.id, projectID),
+            expression`COALESCE((${project.environments}->${environment}->>'version')::int, 0) = ${input.version}`,
+          ),
+        )
         .returning({ id: project.id });
       return saved ? { version: nextVersion } : undefined;
     });

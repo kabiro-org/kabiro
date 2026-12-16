@@ -175,14 +175,28 @@ async function persistMembersAndDependencies(
   for (const member of input.proposal.members) {
     const id = identities.get(member.key) as string;
     if (member.existingTicketId) {
-      await db
+      const [updated] = await db
         .update(ticket)
         .set({
           epicId: epicID,
           version: query<number>`${ticket.version}+1`,
           updatedAt: query<Date>`now()`,
         })
-        .where(eq(ticket.id, id));
+        .where(
+          and(
+            eq(ticket.id, id),
+            eq(ticket.projectId, projectID),
+            eq(ticket.version, member.expectedVersion ?? -1),
+            isNull(ticket.epicId),
+            isNull(ticket.trashedAt),
+            isNull(ticket.convertedToEpicId),
+            query`${ticket.state} <> 'cancelled'`,
+          ),
+        )
+        .returning({ id: ticket.id });
+      if (!updated) {
+        throw new CommandError("conflict", "A reused Ticket changed. Review its current version");
+      }
     } else {
       await insertInitialTicketIn(db, {
         id,
@@ -273,7 +287,6 @@ async function lockAndVerifyTickets(
           ),
         )
         .orderBy(asc(ticket.id))
-        .for("update")
     : [];
   const existing = new Map(rows.map((r) => [r.id, r]));
   for (const m of input.proposal.members) {
@@ -287,6 +300,35 @@ async function lockAndVerifyTickets(
     }
   }
   return { existing, reused };
+}
+
+async function convertOriginTicketIn(
+  db: EpicDrizzle,
+  projectID: string,
+  originTicketID: string,
+  epicID: string,
+  originVersion: number | undefined,
+) {
+  const [converted] = await db
+    .update(ticket)
+    .set({
+      convertedToEpicId: epicID,
+      version: query<number>`${ticket.version}+1`,
+      updatedAt: query<Date>`now()`,
+    })
+    .where(
+      and(
+        eq(ticket.id, originTicketID),
+        eq(ticket.projectId, projectID),
+        isNull(ticket.trashedAt),
+        isNull(ticket.convertedToEpicId),
+        ...(originVersion !== undefined ? [eq(ticket.version, originVersion)] : []),
+      ),
+    )
+    .returning({ id: ticket.id });
+  if (!converted) {
+    throw new CommandError("conflict", "The origin Ticket changed. Review and confirm again");
+  }
 }
 
 export function createEpicConfirmation(database: ReturnType<typeof createDatabase>) {
@@ -361,14 +403,13 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
       });
       await persistMembersAndDependencies(db, projectID, userID, epicID, input, reused, identities);
       if (convertOrigin && entry.ticketID) {
-        await db
-          .update(ticket)
-          .set({
-            convertedToEpicId: epicID,
-            version: query<number>`${ticket.version}+1`,
-            updatedAt: query<Date>`now()`,
-          })
-          .where(eq(ticket.id, entry.ticketID));
+        await convertOriginTicketIn(
+          db,
+          projectID,
+          entry.ticketID,
+          epicID,
+          existing.get(entry.ticketID)?.version,
+        );
       }
       const invalidatedTickets =
         convertOrigin && entry.ticketID ? [...reused, entry.ticketID] : reused;

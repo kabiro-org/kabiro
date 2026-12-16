@@ -161,27 +161,22 @@ async function recordTurnContextIn(
   content: string,
   ignoreConflict: boolean,
 ) {
-  const [row] = await db
-    .select({
-      attachmentContexts: expression<
-        Record<string, string>
-      >`COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb)`,
+  const [updated] = await db
+    .update(agentTurn)
+    .set({
+      meta: expression`jsonb_set(COALESCE(${agentTurn.meta}, '{}'::jsonb), ARRAY['attachmentContexts'], COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb) || jsonb_build_object(${source}::text, ${content}::text), true)`,
     })
-    .from(agentTurn)
-    .where(eq(agentTurn.id, turnId))
-    .for("update");
-  const current = row?.attachmentContexts as Record<string, string> | undefined;
-  if (!current || Object.hasOwn(current, source)) {
+    .where(
+      and(
+        eq(agentTurn.id, turnId),
+        expression`NOT (COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb) ? ${source})`,
+      ),
+    )
+    .returning({ id: agentTurn.id });
+  if (!updated) {
     if (ignoreConflict) return;
     throw new CommandError("conflict", "Turn attachment context already recorded");
   }
-  const stored = { ...current, [source]: content };
-  await db
-    .update(agentTurn)
-    .set({
-      meta: expression`${agentTurn.meta} || jsonb_build_object('attachmentContexts', ${JSON.stringify(stored)}::jsonb)`,
-    })
-    .where(eq(agentTurn.id, turnId));
 }
 
 type ContextSource = { label: string; content: string };

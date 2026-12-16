@@ -235,8 +235,7 @@ export function createKnowledgeController(
         const [projectRow] = await db
           .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
           .from(projectTable)
-          .where(eq(projectTable.id, projectID))
-          .for("no key update");
+          .where(eq(projectTable.id, projectID));
         if (!projectRow) return undefined;
         const state = parseKnowledgeState(projectRow.knowledgeState);
         if (shouldSkipGeneration(state, current.commitSha, automatic)) return undefined;
@@ -252,10 +251,17 @@ export function createKnowledgeController(
           automatic,
           previous: state.generation,
         });
-        await db
+        const [saved] = await db
           .update(projectTable)
           .set({ knowledgeState: { ...state, generation: nextEntry } })
-          .where(eq(projectTable.id, projectID));
+          .where(
+            and(
+              eq(projectTable.id, projectID),
+              expression`(${projectTable.knowledgeState}->'generation'->>'id') IS NOT DISTINCT FROM ${state.generation?.id ?? null}`,
+            ),
+          )
+          .returning({ id: projectTable.id });
+        if (!saved) return undefined;
         await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
         return id;
       });

@@ -196,8 +196,7 @@ export function createAgentCandidates(
         const [conv] = await drizzleTransaction(sql)
           .select({ mode: ticketConversation.mode })
           .from(ticketConversation)
-          .where(eq(ticketConversation.id, allowed.conversationID))
-          .for("update");
+          .where(eq(ticketConversation.id, allowed.conversationID));
         if (conv?.mode !== "build") {
           throw new CommandError("conflict", "Build mode changed before committing");
         }

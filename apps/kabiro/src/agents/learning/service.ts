@@ -29,8 +29,8 @@ import {
   type LearningDatabase,
   learningAuthorityIn,
   learningEnabledIn,
-  lockProposalsWithReview,
-  lockProposalWithReview,
+  readProposalsWithReview,
+  readProposalWithReview,
   notifyLearningInvalidation,
   pendingReviewRequests,
   serializeLearningProject,
@@ -248,7 +248,7 @@ async function decideLearningProposal(
     const uniqueIds = [...new Set(input.proposalIds)];
     return database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const locked = await lockProposalsWithReview(db, (row) => inArray(row.id, uniqueIds));
+      const locked = await readProposalsWithReview(db, (row) => inArray(row.id, uniqueIds));
       if (locked.length !== uniqueIds.length)
         throw new CommandError("not-found", "One or more selected improvements were not found");
       const projectId = locked[0]?.projectId;
@@ -263,7 +263,7 @@ async function decideLearningProposal(
         );
       const contents = locked.map((item) => learningProposal.parse(item.content));
       const ticketId = await createProposalsTicket(db, projectId, contents, userId);
-      await db
+      const updated = await db
         .update(proposalRecord)
         .set({
           state: "ticket-created",
@@ -271,7 +271,13 @@ async function decideLearningProposal(
           decidedAt: typedSQL`now()`,
           ticketId,
         })
-        .where(inArray(proposalRecord.id, uniqueIds));
+        .where(and(inArray(proposalRecord.id, uniqueIds), eq(proposalRecord.state, "proposed")))
+        .returning({ id: proposalRecord.id });
+      if (updated.length !== uniqueIds.length)
+        throw new CommandError(
+          "conflict",
+          "One or more selected improvements already have a decision.",
+        );
       await notifyLearningInvalidation(db, projectId);
       return { ticketId };
     });
@@ -279,12 +285,12 @@ async function decideLearningProposal(
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const proposal = await lockProposalWithReview(db, (row) => eq(row.id, input.proposalId));
+    const proposal = await readProposalWithReview(db, (row) => eq(row.id, input.proposalId));
     if (!proposal) throw new CommandError("not-found", "Improvement not found");
     await learningAuthorityIn(sql, userId, proposal.projectId);
     if (proposal.state !== "proposed")
       throw new CommandError("conflict", "This improvement already has a decision");
-    await db
+    const [updated] = await db
       .update(proposalRecord)
       .set({
         state: "dismissed",
@@ -292,7 +298,9 @@ async function decideLearningProposal(
         decidedAt: typedSQL`now()`,
         ticketId: null,
       })
-      .where(eq(proposalRecord.id, input.proposalId));
+      .where(and(eq(proposalRecord.id, input.proposalId), eq(proposalRecord.state, "proposed")))
+      .returning({ id: proposalRecord.id });
+    if (!updated) throw new CommandError("conflict", "This improvement already has a decision");
     await notifyLearningInvalidation(db, proposal.projectId);
     return { ticketId: null };
   });

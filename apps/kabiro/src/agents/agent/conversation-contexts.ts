@@ -38,8 +38,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
         .select({ id: conv.id, contextID: conv.activeCodingContextId })
         .from(conv)
         .innerJoin(change, eq(change.ticketId, conv.ticketId))
-        .where(and(eq(change.id, changeID), eq(conv.mode, "build")))
-        .for("update", { of: conv });
+        .where(and(eq(change.id, changeID), eq(conv.mode, "build")));
       if (!conversation) {
         throw new CommandError("conflict", "Open this Ticket's Coding conversation first.");
       }

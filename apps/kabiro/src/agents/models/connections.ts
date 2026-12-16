@@ -178,8 +178,7 @@ async function persistRoleSelectionIn(
   const [defaults] = await db
     .select({ version: modelSettings.version, settings: modelSettings.settings })
     .from(modelSettings)
-    .where(DEFAULT_SETTINGS_WHERE)
-    .for("update");
+    .where(DEFAULT_SETTINGS_WHERE);
   if (!defaults) {
     await db
       .insert(modelSettings)

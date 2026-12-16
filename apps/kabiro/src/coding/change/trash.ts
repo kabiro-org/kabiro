@@ -134,25 +134,18 @@ export function createTicketTrashController(
       await database.client.begin(async (transaction) => {
         const db = drizzleTransaction(transaction);
         const lockedChange = alias(change, "locked_change");
-        const lockedTicket = alias(ticket, "locked_ticket");
-        await db
-          .select({ id: lockedChange.id })
+        const changes = await db
+          .select({ id: lockedChange.id, state: lockedChange.state })
           .from(lockedChange)
-          .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
-          .where(eq(lockedTicket.id, ticketID))
-          .for("update", { of: [lockedChange, lockedTicket] });
+          .where(eq(lockedChange.ticketId, ticketID))
+          .for("update", { of: lockedChange });
         const [savedTicket] = await db
           .select({ projectID: ticket.projectId })
           .from(ticket)
-          .where(eq(ticket.id, ticketID))
-          .for("update");
+          .where(eq(ticket.id, ticketID));
         if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(transaction, userID, savedTicket.projectID);
-        const [delivery] = await db
-          .select({ id: change.id })
-          .from(change)
-          .where(and(eq(change.ticketId, ticketID), eq(change.state, "delivering")));
-        if (delivery)
+        if (changes.some((row) => row.state === "delivering"))
           throw new CommandError(
             "conflict",
             "Wait for the approved Delivery to finish before moving this Ticket to Trash",

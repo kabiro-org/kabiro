@@ -180,8 +180,7 @@ export function createProjectSetupController(options: {
         const [manager] = await tx
           .select({ userID: authUser.id })
           .from(authUser)
-          .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)))
-          .for("no key update");
+          .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)));
         if (!manager) throw new CommandError("forbidden", "System Manager access required");
 
         const [existing] = await tx

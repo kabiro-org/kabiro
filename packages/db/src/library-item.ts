@@ -259,7 +259,7 @@ export async function saveLibraryChoiceIn(
 ) {
   const db = drizzleTransaction(sql);
   const where = libraryItemWhere(p.kind, p.libraryId);
-  const [locked] = await db.select().from(libraryItem).where(where).for("update");
+  const [locked] = await db.select().from(libraryItem).where(where);
   await p.beforeWrite?.(locked);
   if (!locked) p.fail("not-found", p.notFoundMessage);
 
@@ -289,10 +289,19 @@ export async function saveLibraryChoiceIn(
             createdAt: current?.createdAt,
           }),
         )}::jsonb, true)`;
+  const updateWhere =
+    p.expectedVersion !== undefined
+      ? and(
+          where,
+          expression`COALESCE((${libraryItem.choices}->${key}->>'version')::int, 0) = ${p.expectedVersion}`,
+        )
+      : where;
   const [updated] = await db
     .update(libraryItem)
     .set({ choices: nextExpr })
-    .where(where)
+    .where(updateWhere)
     .returning(libraryInvalidationReturning);
+  if (!updated && p.expectedVersion !== undefined)
+    p.fail("conflict", "The MCP choice changed. Reload before saving");
   return { saved: true, updated };
 }

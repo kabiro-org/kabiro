@@ -494,18 +494,24 @@ async function updateConversationContextsIn(
       activeCodingContextId: ticketConversation.activeCodingContextId,
     })
     .from(ticketConversation)
-    .where(eq(ticketConversation.id, conversationID))
-    .for("update");
+    .where(eq(ticketConversation.id, conversationID));
   if (!row) throw missingError();
   const next = transform(row);
   const retainedActiveId =
     next.activeCodingContextId !== undefined
       ? next.activeCodingContextId
       : row.activeCodingContextId;
-  await db
+  const [updated] = await db
     .update(ticketConversation)
     .set({ contexts: capArchivedContexts(next.contexts, retainedActiveId) })
-    .where(eq(ticketConversation.id, conversationID));
+    .where(
+      and(
+        eq(ticketConversation.id, conversationID),
+        sql`COALESCE(${ticketConversation.contexts}, '[]'::jsonb) = ${JSON.stringify(row.contexts ?? [])}::jsonb`,
+      ),
+    )
+    .returning({ id: ticketConversation.id });
+  if (!updated) throw new CommandError("conflict", "Conversation context changed.");
   await notifyConversationInvalidation(transaction, row);
 }
 

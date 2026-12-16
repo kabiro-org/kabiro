@@ -443,8 +443,7 @@ export function createMembershipCommands(database: ReturnType<typeof createDatab
           "email" in input.target
             ? eq(authUser.email, input.target.email.toLowerCase())
             : eq(authUser.id, input.target.userID),
-        )
-        .for("no key update");
+        );
       if (!target) throw new CommandError("not-found", "Account not found");
       const [previous] = await db
         .select({
@@ -458,8 +457,7 @@ export function createMembershipCommands(database: ReturnType<typeof createDatab
             eq(projectMembership.projectId, input.projectID),
             eq(projectMembership.userId, target.id),
           ),
-        )
-        .for("update");
+        );
       return applyMembershipChangeIn(sql, db, {
         projectID: input.projectID,
         actorID: input.actorID,

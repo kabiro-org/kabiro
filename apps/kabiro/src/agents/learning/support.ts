@@ -151,18 +151,19 @@ const proposalWithReviewQuery = (
     .innerJoin(learningReview, eq(learningReview.id, lockedProposal.reviewId))
     .where(where(lockedProposal));
 
-export const lockProposalsWithReview = (
+export const readProposalsWithReview = (
   db: ReturnType<typeof drizzleTransaction>,
   where: (proposal: typeof lockedProposal) => SQL | undefined,
 ) =>
-  proposalWithReviewQuery(db, where)
-    .orderBy(desc(learningReview.createdAt), lockedProposal.ordinal)
-    .for("update", { of: lockedProposal });
+  proposalWithReviewQuery(db, where).orderBy(
+    desc(learningReview.createdAt),
+    lockedProposal.ordinal,
+  );
 
-export const lockProposalWithReview = async (
+export const readProposalWithReview = async (
   db: ReturnType<typeof drizzleTransaction>,
   where: (proposal: typeof lockedProposal) => SQL | undefined,
-) => (await lockProposalsWithReview(db, where))[0];
+) => (await readProposalsWithReview(db, where))[0];
 
 const learningProjectQueues = createKeyedQueue();
 

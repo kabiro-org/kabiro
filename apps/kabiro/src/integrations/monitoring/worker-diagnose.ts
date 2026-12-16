@@ -305,13 +305,14 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
   async function persistOutcome(incident: Incident, userId: string, result: InputClarification) {
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
+      const diagnosingWhere = and(
+        eq(monitoringIncident.id, incident.id),
+        eq(monitoringIncident.state, "diagnosing"),
+      );
       const [current] = await db
         .select({ id: monitoringIncident.id })
         .from(monitoringIncident)
-        .where(
-          and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "diagnosing")),
-        )
-        .for("update");
+        .where(diagnosingWhere);
       if (!current)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
       await monitoringAuthorityIn(database, sql, incident.id);
@@ -322,18 +323,24 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         settledAt: query<Date>`now()`,
       };
       if (result.outcome !== "fix" && result.outcome !== "ticket") {
-        await db
+        const [updated] = await db
           .update(monitoringIncident)
           .set({ ...settledBase, state: result.outcome, reason: result.explanation })
-          .where(eq(monitoringIncident.id, incident.id));
+          .where(diagnosingWhere)
+          .returning({ id: monitoringIncident.id });
+        if (!updated)
+          throw new CommandError("conflict", "Monitoring result lost execution ownership");
         await notifyInvalidation(sql, incidentInvalidations(incident.projectId));
         return;
       }
       const ticketId = await insertClarifiedTicketIn(db, incident, result, userId);
-      await db
+      const [updated] = await db
         .update(monitoringIncident)
         .set({ ...settledBase, state: "prepared", ticketId, reason: null })
-        .where(eq(monitoringIncident.id, incident.id));
+        .where(diagnosingWhere)
+        .returning({ id: monitoringIncident.id });
+      if (!updated)
+        throw new CommandError("conflict", "Monitoring result lost execution ownership");
       await broadcastWorkerGateIn(sql, {
         projectId: incident.projectId,
         ticketId,
