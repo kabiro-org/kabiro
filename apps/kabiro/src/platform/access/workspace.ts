@@ -47,7 +47,6 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   attemptGeneration: string | null;
   attemptReady: boolean;
   attemptReadable: boolean;
-  attemptComputeWait: string | null;
   attemptBinding: unknown;
 };
 
@@ -138,7 +137,6 @@ export async function resolveAuthorizedWorkspaceIn(
       attemptGeneration: expression<string | null>`${runtimeAttempt.generation}::text`,
       attemptReady: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorSql})`,
       attemptReadable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorSql})`,
-      attemptComputeWait: expression<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'`,
       attemptBinding: expression<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
     })
     .from(developmentWorkspace)
@@ -195,7 +193,6 @@ export async function resolveAuthorizedWorkspaceIn(
     attemptGeneration: row.attemptGeneration,
     attemptReady: row.attemptReady,
     attemptReadable: row.attemptReadable,
-    attemptComputeWait: row.attemptComputeWait,
     attemptBinding: row.attemptBinding,
   };
 }

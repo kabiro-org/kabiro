@@ -19,7 +19,6 @@ import type { DesktopCore } from "./kabiro-workspace-state";
 
 export interface AssistantPresentationDependencies {
   core: {
-    userID: string;
     signals: Pick<
       DesktopCore["signals"],
       | "selectedProjectID"

@@ -322,7 +322,7 @@ function createComposerState(input: {
     );
   }
 
-  return { drafts: drafts as ReadonlyMap<string, string>, read, restored, bind, acknowledge };
+  return { read, restored, bind, acknowledge };
 }
 
 export interface ImplementationPreparation {
@@ -661,7 +661,6 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     agentReadFence,
     agentActivityRevision,
     agentCommandIds,
-    messageDrafts: composer.drafts,
     readMessageDraft: composer.read,
     restoredMessageScope: composer.restored,
     restoreMessageDraft: composer.bind,

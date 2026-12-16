@@ -225,11 +225,12 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       return;
     }
     p.drafts.delete(ownerTicketID);
-    saveStatus.markSaved();
+    saveStatus.reset("saved");
   }
 
   async function saveChanges() {
     if (!ownsEditor() || saving() || proposal() || conflict() || !hasChanges()) return;
+    autosave.cancel();
     const title = draftTitle().trim();
     if (!title) {
       saveStatus.reset("dirty", t("tickets.saveTitleRequired"));

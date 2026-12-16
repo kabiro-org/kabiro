@@ -356,7 +356,12 @@ export async function findConnectedPersonalWorkspace(
       : null;
   } catch (cause) {
     if (cause instanceof CommandError) {
-      if (cause.code === "not-found" || !options?.throwOnForbidden) return null;
+      if (
+        !options?.throwOnForbidden ||
+        (cause.code === "not-found" && cause.message === "Workspace not found")
+      ) {
+        return null;
+      }
     }
     throw cause;
   }
