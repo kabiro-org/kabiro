@@ -1,6 +1,5 @@
-import { Repeat, Show } from "solid-js";
+import { onSettled, Repeat, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { formatVoiceDuration, useVoiceDictation } from "./voice-recorder";
 
@@ -58,13 +57,11 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
   });
 
   const handle: VoiceInputHandle = { toggle: voice.toggle };
-  createChangeEffect(
-    () => props.onHandle,
-    (register) => {
-      register?.(handle);
-      return () => register?.(undefined);
-    },
-  );
+  onSettled(() => {
+    const register = untrack(() => props.onHandle);
+    register?.(handle);
+    return () => register?.(undefined);
+  });
 
   return (
     <Show

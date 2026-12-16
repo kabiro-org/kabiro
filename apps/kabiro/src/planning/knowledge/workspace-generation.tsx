@@ -1,45 +1,35 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
+import { createWaitElapsed } from "../../app/ui/wait-elapsed";
 import type { KnowledgeGeneration } from "./contracts";
 import { localizeWikiGenerationFailure, wikiGenerationProgress } from "./draft";
 
 const MAX_GENERATION_START_TIMES = 64;
 const generationStartTimes = new Map<string, number>();
 
+function resolveGenerationOrigin(value: unknown): number {
+  const id = String(value);
+  let started = generationStartTimes.get(id);
+  if (started === undefined) {
+    if (generationStartTimes.size >= MAX_GENERATION_START_TIMES) {
+      const oldest = generationStartTimes.keys().next().value;
+      if (oldest !== undefined) generationStartTimes.delete(oldest);
+    }
+    started = Date.now();
+    generationStartTimes.set(id, started);
+  }
+  return started;
+}
+
 function useGenerationElapsed(getGeneration: () => KnowledgeGeneration | undefined) {
-  const [startedAt, setStartedAt] = createSignal<number>();
-  const [now, setNow] = createSignal(Date.now());
-  createEffect(
-    () => {
-      const generation = getGeneration();
-      return ["pending", "running"].includes(generation?.state ?? "") ? generation?.id : undefined;
-    },
-    (id) => {
-      if (!id) {
-        setStartedAt(undefined);
-        return;
-      }
-      let started = generationStartTimes.get(id);
-      if (started === undefined) {
-        if (generationStartTimes.size >= MAX_GENERATION_START_TIMES) {
-          const oldest = generationStartTimes.keys().next().value;
-          if (oldest !== undefined) generationStartTimes.delete(oldest);
-        }
-        started = Date.now();
-        generationStartTimes.set(id, started);
-      }
-      setStartedAt(started);
-      setNow(Date.now());
-      const timer = setInterval(() => setNow(Date.now()), 15_000);
-      return () => clearInterval(timer);
-    },
-  );
-  return () => {
-    const started = startedAt();
-    return started === undefined ? undefined : now() - started;
+  const activeId = () => {
+    const generation = getGeneration();
+    return ["pending", "running"].includes(generation?.state ?? "") ? generation?.id : undefined;
   };
+  const elapsed = createWaitElapsed(activeId, 15_000, resolveGenerationOrigin);
+  return () => (activeId() === undefined ? undefined : elapsed());
 }
 
 function generationDotClass(state: KnowledgeGeneration["state"] | undefined) {

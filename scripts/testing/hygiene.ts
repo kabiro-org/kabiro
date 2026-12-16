@@ -16,15 +16,14 @@ const backendPlaywrightIntegrationFiles = new Set([
   "test/integration/starter-preview-auth.test.ts",
 ]);
 const allowedBrowserIntervalFiles = new Set([
-  "apps/kabiro/src/planning/knowledge/workspace-generation.tsx",
   "apps/kabiro/src/app/ui/wait-elapsed.ts",
   "apps/kabiro/src/integrations/voice/voice-recorder.ts",
 ]);
 
 const MAX_NATIVE_SQL_LINES = 6;
 const MAX_PG_TRIGGERS = 0;
-const MAX_CREATE_EFFECT = 14;
-const MAX_CREATE_CHANGE_EFFECT = 45;
+const MAX_CREATE_EFFECT = 13;
+const MAX_CREATE_CHANGE_EFFECT = 44;
 const MAX_FOR_UPDATE_LOCKS = 18;
 const MAX_FOR_SHARE_LOCKS = 4;
 const MAX_ADVISORY_LOCKS = 4;
