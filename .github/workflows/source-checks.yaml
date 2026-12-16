@@ -85,6 +85,8 @@ jobs:
       - name: Check runtime Connector (host)
         run: mise exec -- bun run connector:check:host
       - name: Check runtime Connector (Linux)
-        run: mise exec -- bun run connector:check:linux
+        run: |
+          docker logout || true
+          mise exec -- bun run connector:check:linux
       - name: Check Substrate control
         run: mise exec -- bun run substrate:check

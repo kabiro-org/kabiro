@@ -94,6 +94,7 @@ jobs:
           source scripts/kabiro/release-lib.sh
           IMAGE_ROOT="${IMAGE_ROOT,,}"
           REVISION="$(git rev-parse HEAD)"
+          docker logout || true
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           if release_exists "$IMAGE_ROOT/kabiro:$RELEASE"; then
             echo 'This distribution version is already published. Choose a new version.'
@@ -247,6 +248,7 @@ jobs:
           source scripts/kabiro/release-lib.sh
           IMAGE_ROOT="${IMAGE_ROOT,,}"
           REVISION="$(git rev-parse HEAD)"
+          docker logout || true
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           artifacts='{}'
           for role in runtime-host developer-ide browser-tools starter-work starter-postgres; do
