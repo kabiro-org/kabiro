@@ -100,6 +100,7 @@ const agentRuntimeAdapterSchema = z.discriminatedUnion("kind", [
     kind: z.literal("http"),
     app: z.string().regex(SAFE_APP_ID, "App id must match a declared .kabiro/system.json app"),
     chatPath: httpPath,
+    protocol: z.enum(["kabiro", "openai"]).optional(),
     voiceWsPath: httpPath.optional(),
     authHeaderEnv: trimmedOpt(80)
       .refine((v) => !v || SAFE_ENV_VAR.test(v), "authHeaderEnv must be UPPER_SNAKE_CASE")

@@ -200,12 +200,9 @@ export function applyProjectExecutionPolicy(
   let resources = base.resources;
   if (options.applyTier) {
     const kind = options.kind ?? "workspace";
-    const tierBase =
-      kind === "preview"
-        ? computeTierResources(policy.computeTier, "preview")
-        : policy.computeTier === "small"
-          ? (base.resources ?? computeTierResources("small", "workspace"))
-          : computeTierResources(policy.computeTier, "workspace");
+    // Always honor the selected computeTier as the single source of truth so
+    // installation defaults never silently inflate small-tier workspaces.
+    const tierBase = computeTierResources(policy.computeTier, kind);
     resources = tierBase;
     if (options.oomStepFrom) {
       const tc = tierOomCeiling(policy.computeTier);

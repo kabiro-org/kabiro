@@ -48,7 +48,7 @@ export const systemContract = z
         }),
       )
       .min(1)
-      .max(4),
+      .max(8),
   })
   .superRefine((value, context) => {
     const ids = new Set<string>();

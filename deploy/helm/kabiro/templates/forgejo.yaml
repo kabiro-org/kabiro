@@ -98,7 +98,7 @@ spec:
             - {name: FORGEJO__repository__DISABLE_FORKS, value: "true"}
             - {name: FORGEJO__repository__ENABLE_PUSH_CREATE_USER, value: "false"}
             - {name: FORGEJO__repository__ENABLE_PUSH_CREATE_ORG, value: "false"}
-            - {name: FORGEJO__packages__ENABLED, value: "false"}
+            - {name: FORGEJO__packages__ENABLED, value: "true"}
             - {name: FORGEJO__oauth2_client__ACCOUNT_LINKING, value: disabled}
             - {name: FORGEJO__oauth2_client__ENABLE_AUTO_REGISTRATION, value: "false"}
             - {name: FORGEJO__oauth2__DEFAULT_APPLICATIONS, value: "git-credential-oauth,git-credential-manager"}

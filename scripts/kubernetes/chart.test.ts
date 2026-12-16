@@ -161,15 +161,18 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
       expect(at(c0(w), "livenessProbe")).not.toEqual(at(c0(w), "readinessProbe"));
     }
   }
-  expect(roots.sort()).toEqual(split("portable-openbao/own-data portable/own-state"));
+  expect(roots.sort()).toEqual(split("portable-openbao/own-data"));
   expect(new Set(caps)).toEqual(new Set(["CHOWN", "DAC_OVERRIDE", "FOWNER"]));
   for (const s of byKind(all, "StatefulSet"))
     expect(at(podOf(s), "automountServiceAccountToken")).toBe(false);
   expect(
     at(podOf(find(all, "Deployment", "portable-developer-ide")), "automountServiceAccountToken"),
   ).toBe(false);
-  expect(at(find(all, "Deployment", "portable"), "spec.strategy")).toEqual({ type: "Recreate" });
-  expect(initsOf(find(all, "Deployment", "portable")).map((c) => c["name"])).toEqual(["own-state"]);
+  expect(at(find(all, "Deployment", "portable"), "spec.strategy")).toEqual({
+    type: "RollingUpdate",
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 },
+  });
+  expect(initsOf(find(all, "Deployment", "portable")).map((c) => c["name"])).toEqual([]);
   for (const r of all.filter((d) => nameOf(d) !== "portable" || d["kind"] !== "Deployment"))
     expect(JSON.stringify(r)).not.toContain("podidentity.podcert.ate.dev/identity");
 
@@ -200,7 +203,7 @@ test.concurrent("RBAC is least-privilege and bespoke TLS renewal CronJob/RBAC is
     ["delete", "get"],
     ["create", "get"],
     ["get"],
-    [],
+    ["get", "patch"],
   ]);
   for (const r of rules) {
     expect(r.apiGroups).not.toContain("ate.dev");
@@ -238,7 +241,7 @@ test.concurrent("NetworkPolicies enforce default-deny, component flows, and egre
   for (const [target, expected] of [
     ["kabiro", ["kabiro", "forgejo"]],
     ["developer-ide", ["kabiro"]],
-    ["forgejo", ["kabiro"]],
+    ["forgejo", ["kabiro", "image-builder"]],
     ["postgres", ["kabiro", "forgejo"]],
     ["openbao", ["kabiro", "openbao"]],
     ["objects", ["kabiro"]],
@@ -449,7 +452,7 @@ test.concurrent("external services, existingSecrets, and values.local.yaml overr
   const owned = await allOf(
     "existingSecrets.credentials=c existingSecrets.objects=o existingSecrets.openbaoTLS=t existingSecrets.revision=7",
   );
-  expect(byKind(owned, "Secret")).toEqual([]);
+  expect(byKind(owned, "Secret").map(nameOf)).toEqual(["portable-bootstrap-state"]);
   expect(
     at<Dict>(find(owned, "Deployment", "portable"), "spec.template.metadata.annotations")[
       "checksum/existing-secrets"

@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { z } from "zod";
 import { json, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { AuthenticatedHookPreview, createMonitoringController } from "./controller";
+import { decodeOtlpTracesProtobuf } from "./otlp-protobuf";
 import { monitoringSignals } from "./payload";
 
 type MonitoringController = ReturnType<typeof createMonitoringController>;
@@ -62,7 +64,12 @@ async function dispatchPayload(
     : response({ accepted: res.accepted, duplicates: res.duplicates, ignored: res.ignored }, 202);
 }
 
-async function readJsonBody(request: Request, maxBytes: number) {
+async function readPayloadBody(
+  request: Request,
+  maxBytes: number,
+  protobuf: boolean,
+  gzip: boolean,
+) {
   const body = await readBoundedRequestBody(request, { maxBytes, timeoutMs: 10_000 });
   if (!body.ok) {
     if (body.reason === "too-large") {
@@ -71,23 +78,65 @@ async function readJsonBody(request: Request, maxBytes: number) {
     if (body.reason === "timeout") {
       throw new CommandError("conflict", "Webhook body timed out");
     }
-    throw new SyntaxError("JSON body required");
+    throw new SyntaxError(protobuf ? "Protobuf body required" : "JSON body required");
   }
-  const raw = Buffer.from(body.bytes);
+  let raw = Buffer.from(body.bytes);
+  if (gzip) {
+    try {
+      raw = gunzipSync(raw, { maxOutputLength: maxBytes });
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE") {
+        throw new CommandError("conflict", "Webhook body is too large");
+      }
+      throw new SyntaxError("Invalid gzip body");
+    }
+  }
   return {
-    payload: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as unknown,
+    payload: protobuf
+      ? decodeOtlpTracesProtobuf(raw)
+      : (JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as unknown),
     digest: createHash("sha256").update(raw).digest("hex"),
   };
 }
 
 function mapIntakeError(cause: unknown): Response {
   if (cause instanceof SyntaxError || cause instanceof TypeError) {
-    return response({ error: "Send a valid UTF-8 JSON object" }, 400);
+    return response({ error: "Send a valid OTLP JSON or Protobuf payload" }, 400);
   }
   if (cause instanceof CommandError) {
     return response({ error: cause.message }, cause.code === "not-found" ? 404 : 409);
   }
   throw cause;
+}
+
+function parseIntakeHeaders(
+  request: Request,
+  isOtlp: boolean,
+): { ok: true; isProtobuf: boolean; gzip: boolean } | { ok: false; response: Response } {
+  const contentType = request.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
+  const isJson = /^application\/(?:[a-z0-9.-]+\+)?json$/i.test(contentType);
+  const isProtobuf = isOtlp && /^application\/x-protobuf$/i.test(contentType);
+  if (!isJson && !isProtobuf) {
+    return {
+      ok: false,
+      response: response(
+        {
+          error: isOtlp
+            ? "Send application/json or application/x-protobuf"
+            : "Send application/json",
+        },
+        415,
+      ),
+    };
+  }
+  const contentEncoding = request.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+  if (contentEncoding && contentEncoding !== "identity" && contentEncoding !== "gzip") {
+    return {
+      ok: false,
+      response: response({ error: "Unsupported content-encoding; use identity or gzip" }, 415),
+    };
+  }
+  return { ok: true, isProtobuf, gzip: contentEncoding === "gzip" };
 }
 
 export function createMonitoringRoutes(controller: MonitoringController) {
@@ -110,12 +159,15 @@ export function createMonitoringRoutes(controller: MonitoringController) {
       const auth = await controller.authenticate(hookId, credential);
       if (!auth) return response({ error: "Webhook not found" }, 404);
       if (request.method !== "POST") return response({ error: "Use POST" }, 405, { allow: "POST" });
-      const contentType = request.headers.get("content-type")?.split(";")[0]?.trim();
-      if (!contentType || !/^application\/(?:[a-z0-9.-]+\+)?json$/i.test(contentType)) {
-        return response({ error: "Send application/json" }, 415);
-      }
+      const headers = parseIntakeHeaders(request, Boolean(otlp));
+      if (!headers.ok) return headers.response;
       try {
-        const { payload, digest } = await readJsonBody(request, otlp ? 512 * 1024 : 128 * 1024);
+        const { payload, digest } = await readPayloadBody(
+          request,
+          otlp ? 512 * 1024 : 128 * 1024,
+          headers.isProtobuf,
+          headers.gzip,
+        );
         return await dispatchPayload(
           controller,
           hookId,

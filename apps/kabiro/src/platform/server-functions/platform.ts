@@ -57,6 +57,34 @@ export const startSetupInspection = createServerFn({ method: "POST" })
     kabiro.setup.inspect(kabiro.actorID, projectID),
   );
 
+export const proposeProjectSetup = createServerFn({ method: "POST" })
+  .validator(idArg)
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.setup.propose(kabiro.actorID, projectID),
+  );
+
+const setupCommitInput = z.strictObject({
+  mode: z.enum(["main", "pr"]),
+  files: z
+    .array(z.strictObject({ path: z.string().min(1).max(200), content: z.string().max(64_000) }))
+    .max(6)
+    .optional(),
+});
+
+export const commitProjectSetup = createServerFn({ method: "POST" })
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), setupCommitInput))
+  .handler(({ data: [projectID, input], context: { kabiro } }) =>
+    kabiro.setup.commitProposal(kabiro.actorID, projectID, input),
+  );
+
+export const buildProjectSetupImage = createServerFn({ method: "POST" })
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), z.string().regex(/^[a-z][a-z0-9-]{0,61}$/)))
+  .handler(({ data: [projectID, imageName], context: { kabiro } }) =>
+    kabiro.setup.buildCustomImage(kabiro.actorID, projectID, imageName),
+  );
+
 export const getSetupReadiness = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>

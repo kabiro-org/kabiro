@@ -149,17 +149,33 @@ const plainRules: readonly (readonly [RegExp, string])[] = [
     /^(Type|Reference|Syntax|Range)Error\b|\b(?:is not a function|is not iterable|is not defined|Cannot read propert(?:y|ies)|Cannot destructure property|(?:null|undefined) is not an object)\b/i,
     genericFailure,
   ],
-  [/\bsubstrate\b/i, "The workspace service is temporarily unavailable. Try again in a moment."],
+  // Map raw internal transport/availability errors to plain language while letting
+  // actionable diagnostics (OOM, ImagePull, digest, build, quota) pass through.
   [
-    /\bopenbao\b/i,
+    /\bopenbao\b.*(?:\b(?:unavailable|sealed|timeout|refused|reset|unreachable|http\s*5\d\d)\b)/i,
     "The secrets store is temporarily unavailable. Ask a System Manager to check it, then try again.",
   ],
-  [/\brootfs\b/i, "The workspace disk image could not be prepared. Try again."],
   [
-    /\bforgejo\b(?! and reload before another change)/i,
+    /\bsubstrate\b.*(?:\b(?:unavailable|timeout|refused|reset|unreachable|deadline|econn)\b)/i,
+    "The workspace service is temporarily unavailable. Try again in a moment.",
+  ],
+  [
+    /\bforgejo\b.*(?:\b(?:unavailable|timeout|refused|reset|unreachable|http\s*5\d\d|econn)\b)/i,
     "The source repository service could not complete that request. Try again.",
   ],
 ];
+
+// Scrub embedded secrets (Bearer/Basic tokens, Basic auth URLs, key/password
+// pairs including JSON-quoted values) without erasing actionable diagnostics.
+function scrubSensitiveCredentials(message: string): string {
+  return message
+    .replace(/\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redacted]")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:@\s/]+):([^@\s/]+)@/gi, "$1$2:[redacted]@")
+    .replace(
+      /\b((?:api[_-]?key|token|secret|password|authorization)["']?\s*[=:]\s*["']?)[^\s,;'"&]{8,}/gi,
+      "$1[redacted]",
+    );
+}
 
 /** Replaces transport, runtime and bookkeeping error text with a sentence a person can act on. */
 export function plainErrorMessage(message: string, reason?: CommandErrorReason) {
@@ -169,8 +185,10 @@ export function plainErrorMessage(message: string, reason?: CommandErrorReason) 
   if (/failed to fetch|networkerror|load failed|network request failed/i.test(message))
     return unreachableMessage;
   for (const [pattern, replacement] of plainRules) if (pattern.test(message)) return replacement;
-  return message.replace(/\bruntime attempts?\b/gi, (match) =>
-    match.toLowerCase().endsWith("s") ? "workspaces" : "workspace",
+  return scrubSensitiveCredentials(
+    message.replace(/\bruntime attempts?\b/gi, (match) =>
+      match.toLowerCase().endsWith("s") ? "workspaces" : "workspace",
+    ),
   );
 }
 

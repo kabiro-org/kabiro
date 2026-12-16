@@ -73,6 +73,7 @@ type OpenBaoConnectionInput = {
   address: string;
   caFile: string;
   fetch?: (url: URL, options: RequestInit) => Promise<Response>;
+  onPersist?: () => Promise<void>;
 };
 
 async function createOpenBaoClient(input: OpenBaoConnectionInput) {
@@ -150,6 +151,7 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
       bootstrapFile,
       bootstrapSchema.parse(await api("sys/init", { secret_shares: 1, secret_threshold: 1 })),
     );
+    await input.onPersist?.();
   }
   const raw = await retained(bootstrapFile);
   if (raw === null)
@@ -182,6 +184,7 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
     if (!valid) {
       bootstrap.root_token = "";
       await privateWrite(bootstrapFile, bootstrap);
+      await input.onPersist?.();
     }
   }
 

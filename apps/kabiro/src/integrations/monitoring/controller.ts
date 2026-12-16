@@ -66,8 +66,7 @@ async function loadAuthenticatedHookIn(db: DrizzleTx, id: string, presented: str
       sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringHook)
-    .where(eq(monitoringHook.id, id))
-    .for("update");
+    .where(eq(monitoringHook.id, id));
   if (!hook?.enabled || !matchesDigest(hook.digest, presented)) {
     throw new CommandError("not-found", "Webhook not found");
   }
@@ -578,6 +577,7 @@ export function createMonitoringController(
             .select({ otelTopology: project.otelTopology })
             .from(project)
             .where(eq(project.id, hook.projectId))
+            .for("update")
             .limit(1);
           await db
             .update(project)

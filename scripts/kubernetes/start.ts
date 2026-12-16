@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
@@ -56,12 +56,86 @@ async function execute(args: readonly string[], input?: string) {
     timeoutMS: 60_000,
     outputBytes: 1024 * 1024,
   });
-  if (result.exitCode !== 0)
-    throw new Error("Kubernetes bootstrap operation failed; sensitive diagnostics suppressed");
+  if (result.exitCode !== 0) {
+    const detail = result.stderr
+      .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redacted]")
+      .replace(/\b([a-f0-9]{32,}|[A-Za-z0-9_-]{36,})\b/g, "[redacted]")
+      .trim()
+      .slice(-240);
+    throw new Error(
+      detail
+        ? `Kubernetes bootstrap operation failed (exit ${result.exitCode}): ${detail}`
+        : `Kubernetes bootstrap operation failed (exit ${result.exitCode})`,
+    );
+  }
   return result.stdout.trim();
 }
 
+const BOOTSTRAP_OPENBAO_PREFIX = "openbao__";
+
+async function hydrateBootstrapSecret(namespace: string, secretName: string, directory: string) {
+  const res = await inClusterKubernetesRequest(
+    "GET",
+    `/api/v1/namespaces/${encodeURIComponent(namespace)}/secrets/${encodeURIComponent(secretName)}`,
+  );
+  if (res.status === 404) return false;
+  if (res.status < 200 || res.status >= 300)
+    throw new Error(`Bootstrap state Secret lookup failed (${res.status})`);
+  const parsed = z
+    .object({ data: z.record(z.string(), z.string()).optional() })
+    .parse(JSON.parse(res.body));
+  const entries = Object.entries(parsed.data ?? {});
+  if (entries.length === 0) return false;
+  await mkdir(resolve(directory, "openbao"), { recursive: true, mode: 0o700 });
+  for (const [key, b64] of entries) {
+    if (!/^[a-zA-Z0-9._-]+$/.test(key) || key.includes("..")) continue;
+    const rel = key.startsWith(BOOTSTRAP_OPENBAO_PREFIX)
+      ? resolve(directory, "openbao", key.slice(BOOTSTRAP_OPENBAO_PREFIX.length))
+      : resolve(directory, key);
+    await writeFile(rel, Buffer.from(b64, "base64"), { mode: 0o600 });
+  }
+  return true;
+}
+
+async function persistBootstrapSecret(namespace: string, secretName: string, directory: string) {
+  const data: Record<string, string> = {};
+  const collect = async (dir: string, prefix: string) => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith(".") || entry.name.endsWith(".tmp")) continue;
+      const content = await readFile(resolve(dir, entry.name));
+      data[`${prefix}${entry.name}`] = content.toString("base64");
+    }
+  };
+  await collect(directory, "");
+  await collect(resolve(directory, "openbao"), BOOTSTRAP_OPENBAO_PREFIX);
+  if (Object.keys(data).length === 0) return;
+  const secretPath = `/api/v1/namespaces/${encodeURIComponent(namespace)}/secrets/${encodeURIComponent(secretName)}`;
+  // JSON Patch atomically replaces /data so deleted keys (e.g. during domain migration)
+  // are removed instead of being silently preserved by merge-patch.
+  const patched = await inClusterKubernetesRequest(
+    "PATCH",
+    secretPath,
+    [{ op: "replace", path: "/data", value: data }],
+    { contentType: "application/json-patch+json" },
+  );
+  if (patched.status >= 200 && patched.status < 300) return;
+  // Pre-created empty Secrets omit /data; "add" creates it when "replace" returns 422.
+  if (patched.status === 422) {
+    const added = await inClusterKubernetesRequest(
+      "PATCH",
+      secretPath,
+      [{ op: "add", path: "/data", value: data }],
+      { contentType: "application/json-patch+json" },
+    );
+    if (added.status >= 200 && added.status < 300) return;
+    throw new Error(`Bootstrap state Secret update failed (${added.status})`);
+  }
+  throw new Error(`Bootstrap state Secret update failed (${patched.status})`);
+}
+
 const forgeTokenSchema = z.object({
+  version: z.literal(2),
   mutation: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
   admin: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
 });
@@ -96,12 +170,17 @@ async function startKubernetesInstallation() {
   const serviceAccount = required("KABIRO_SERVICE_ACCOUNT");
   const release = required("KABIRO_HELM_RELEASE");
   const forgePod = required("KABIRO_FORGEJO_POD");
+  const bootstrapSecret = process.env["KABIRO_BOOTSTRAP_SECRET"]?.trim() || "";
   if (
     ![namespace, serviceAccount, release, forgePod].every((value) =>
       /^[a-z0-9][a-z0-9-]{0,62}$/.test(value),
-    )
+    ) ||
+    (bootstrapSecret && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(bootstrapSecret))
   )
     throw new Error("Invalid Kubernetes installation identity");
+  if (bootstrapSecret) {
+    await hydrateBootstrapSecret(namespace, bootstrapSecret, directory);
+  }
   const kabiroURL = required("KABIRO_BASE_URL");
   const internalURL = required("KABIRO_INTERNAL_URL");
   const forgeURL = required("KABIRO_FORGEJO_PUBLIC_URL");
@@ -123,8 +202,19 @@ async function startKubernetesInstallation() {
   );
   if (previousIdentity === null)
     await writeFile(identityFile, JSON.stringify(identity), { mode: 0o600, flag: "wx" });
-  else if (previousIdentity !== JSON.stringify(identity))
-    throw new Error("Kubernetes installation identity changed; retained state was not adopted");
+  else if (previousIdentity !== JSON.stringify(identity)) {
+    if (process.env["KABIRO_ALLOW_DOMAIN_MIGRATION"] === "1") {
+      console.warn(
+        "Adopting updated installation identity (KABIRO_ALLOW_DOMAIN_MIGRATION=1); re-verifying Forgejo OIDC",
+      );
+      await writeFile(identityFile, JSON.stringify(identity), { mode: 0o600 });
+      await rm(resolve(directory, "forge-identity-ready.json"), { force: true });
+    } else {
+      throw new Error(
+        "Kubernetes installation identity changed; set allowDomainMigration=true to adopt the new domain/storageClass cleanly",
+      );
+    }
+  }
 
   const runtimeEnvironment = runtimeArtifactEnvironment(
     artifacts,
@@ -209,12 +299,26 @@ async function startKubernetesInstallation() {
     }
   })();
 
+  let persistChain = Promise.resolve();
+  const flushBootstrapState = () => {
+    if (!bootstrapSecret) return Promise.resolve();
+    const next = persistChain.then(() =>
+      persistBootstrapSecret(namespace, bootstrapSecret, directory),
+    );
+    persistChain = next.catch(() => undefined);
+    return next;
+  };
+
   const openbaoDirectory = resolve(directory, "openbao");
   const openbaoCAFile = required("KABIRO_OPENBAO_CA_FILE");
   const openbaoTask = bootstrapOpenBao({
     directory: openbaoDirectory,
     address: openbaoAddress,
     caFile: openbaoCAFile,
+    onPersist: flushBootstrapState,
+  }).then(async (res) => {
+    await flushBootstrapState();
+    return res;
   });
 
   const databaseTask = (async () => {
@@ -245,7 +349,8 @@ ensure_token() {
   user="$1"
   is_admin="$2"
   scopes="$3"
-  file="/var/lib/gitea/kabiro-bootstrap/$user"
+  token_name="$4"
+  file="/var/lib/gitea/kabiro-bootstrap/$user-$token_name"
   if ! printf '%s\n' "$USERS" | grep -qw "$user"; then
     if [ "$is_admin" = "1" ]; then
       forgejo admin user create --username "$user" --random-password --email "$user@kabiro.invalid" --must-change-password=false --admin >/dev/null
@@ -259,19 +364,20 @@ ensure_token() {
     else
       [ ! -e "$file.intended" ] || { echo 'Token creation is unconfirmed' >&2; exit 1; }
       : > "$file.intended"
-      forgejo admin user generate-access-token --username "$user" --token-name kabiro-kubernetes --scopes "$scopes" --raw > "$file.pending"
+      forgejo admin user generate-access-token --username "$user" --token-name "$token_name" --scopes "$scopes" --raw > "$file.pending"
       [ -s "$file.pending" ]
       mv "$file.pending" "$file"
     fi
   fi
   cat "$file"
 }
-MUTATION_TOKEN="$(ensure_token kabiro-mutation 0 write:repository,write:user)"
-ADMIN_TOKEN="$(ensure_token kabiro-identity-control 1 all)"
+MUTATION_TOKEN="$(ensure_token kabiro-mutation 0 write:repository,write:user,write:package kabiro-kubernetes-v2)"
+ADMIN_TOKEN="$(ensure_token kabiro-identity-control 1 all kabiro-kubernetes-v2)"
 printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
     const [mutation = "", admin = ""] = output.split("\n").map((line) => line.trim());
-    const parsed = forgeTokenSchema.parse({ mutation, admin });
+    const parsed = forgeTokenSchema.parse({ version: 2, mutation, admin });
     await writeFile(cacheFile, JSON.stringify(parsed), { mode: 0o600 });
+    await flushBootstrapState();
     return parsed;
   })();
 
@@ -431,6 +537,7 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
         })();
 
     await forgeIdentityTask;
+    await flushBootstrapState();
     if (!stopping) {
       await writeFile(readyFile, JSON.stringify({ startupID }), { mode: 0o600 });
       console.log(

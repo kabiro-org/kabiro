@@ -266,6 +266,7 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
       evals: [],
       subAgents: [],
       capabilities: { ...EMPTY_AGENT_CAPABILITIES },
+      runtime: { kind: "http", app: "web", chatPath: "/api/chat" },
       hasWorkspaceChanges: false,
       sourceCode: "",
     };

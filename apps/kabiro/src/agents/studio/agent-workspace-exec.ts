@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { project } from "#db/schema";
+import { project, runtimeAttempt } from "#db/schema";
 import type { AgentRuntimeAdapter } from "#domain/agents-contract";
 import {
   type ProjectAgentChatMessage,
@@ -13,6 +13,7 @@ import {
   type createWorkspaceCommands,
   findConnectedPersonalWorkspace,
 } from "../../coding/workspace/api";
+import { applyOpenAiJsonPayload, consumeOpenAiSse } from "./openai-adapter";
 
 type WorkspaceAgentExecutionResult =
   | {
@@ -29,7 +30,12 @@ type WorkspaceAgentExecutionResult =
     }
   | {
       executed: false;
-      reason?: "compile-error" | "not-found" | "adapter-error" | undefined;
+      reason?:
+        | "compile-error"
+        | "not-found"
+        | "adapter-error"
+        | "workspace-unavailable"
+        | undefined;
       error?: string | undefined;
     };
 
@@ -49,9 +55,11 @@ export type WorkspaceAgentExecutor = {
     userID: string;
     projectID: string;
     agentSlug: string;
+    modelId?: string | undefined;
     runtime?: AgentRuntimeAdapter | undefined;
     systemContract?: SystemContract | null | undefined;
     sessionId?: string | undefined;
+    preferTarget?: "personal" | "staging" | undefined;
     message: string;
     history: readonly ProjectAgentChatMessage[];
     signal?: AbortSignal | undefined;
@@ -65,8 +73,8 @@ export type WorkspaceAgentExecutor = {
   }): Promise<WorkspaceEvalCaseOutcome[]>;
 };
 
-const RUN_TIMEOUT_MS = 45_000;
-const EVAL_CMD_TIMEOUT_MS = 180_000;
+const RUN_TIMEOUT_MS = 300_000;
+const EVAL_CMD_TIMEOUT_MS = 300_000;
 const MAX_CAPTURED_STDOUT_BYTES = 2 * 1024 * 1024;
 const MAX_CAPTURED_STDERR_BYTES = 256 * 1024;
 const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted"]);
@@ -619,9 +627,27 @@ export function createWorkspaceAgentExecutor(dependencies: {
     });
   }
 
+  async function findAwakeStaging(projectID: string): Promise<{ attemptID: string } | null> {
+    const [row] = await database.db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(
+        and(
+          eq(runtimeAttempt.projectId, projectID),
+          eq(runtimeAttempt.isolatedKind, "staging"),
+          eq(runtimeAttempt.state, "ready"),
+          isNull(runtimeAttempt.deletedAt),
+        ),
+      )
+      .orderBy(desc(runtimeAttempt.updatedAt))
+      .limit(1);
+    return row && runtimeHub.connected(row.id) ? { attemptID: row.id } : null;
+  }
+
   async function parseHttpAdapterResponse(
     response: Response,
     app: string,
+    protocol: "kabiro" | "openai",
     startedAt: number,
     callbacks: StreamCallbacks,
   ): Promise<WorkspaceAgentExecutionResult> {
@@ -636,10 +662,22 @@ export function createWorkspaceAgentExecutor(dependencies: {
     const acc = createAccumulator(`http:${app}`);
     const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
     if (contentType.includes("text/event-stream") && response.body) {
-      await consumeAdapterSse(response.body, acc, callbacks);
+      if (protocol === "openai") await consumeOpenAiSse(response.body, acc, callbacks);
+      else await consumeAdapterSse(response.body, acc, callbacks);
       return toAdapterExecutionResult(acc, "http", startedAt);
     }
     const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (protocol === "openai") {
+      if (!applyOpenAiJsonPayload(payload, acc, callbacks)) {
+        return {
+          executed: false,
+          reason: "adapter-error",
+          error:
+            "OpenAI-compatible HTTP agent returned invalid JSON (expected choices[0].message.content).",
+        };
+      }
+      return toAdapterExecutionResult(acc, "http", startedAt);
+    }
     if (!payload || typeof payload["text"] !== "string") {
       return {
         executed: false,
@@ -655,8 +693,10 @@ export function createWorkspaceAgentExecutor(dependencies: {
     attemptID: string,
     projectID: string,
     runtime: Extract<AgentRuntimeAdapter, { kind: "http" }>,
+    targetKind: "personal" | "staging",
     input: {
       agentSlug: string;
+      modelId?: string | undefined;
       sessionId?: string | undefined;
       message: string;
       history: readonly ProjectAgentChatMessage[];
@@ -667,18 +707,46 @@ export function createWorkspaceAgentExecutor(dependencies: {
     },
   ): Promise<WorkspaceAgentExecutionResult> {
     const channel = resolveSystemAppChannel(runtime.app, input.systemContract);
-    if (!runtimeHub.hasAppChannel(attemptID, channel)) return { executed: false };
-    const authHeaders = await buildDevelopmentRuntimeAuthHeaders(
-      database,
-      environmentSecrets,
-      projectID,
-      runtime.authHeaderEnv,
-      runtime.authHeaderName,
-    );
+    if (!runtimeHub.hasAppChannel(attemptID, channel))
+      return {
+        executed: false,
+        reason: "workspace-unavailable",
+        error: `App "${runtime.app}" is not running in the active runtime. Start it in the Workspace or Preview first.`,
+      };
+    // Development runtime auth headers apply strictly to Personal Workspaces —
+    // never leak development secrets across the boundary into Staging (main)
+    // and never read staging secrets inside Agents Studio.
+    const authHeaders =
+      targetKind === "personal"
+        ? await buildDevelopmentRuntimeAuthHeaders(
+            database,
+            environmentSecrets,
+            projectID,
+            runtime.authHeaderEnv,
+            runtime.authHeaderName,
+          )
+        : {};
+    const protocol = runtime.protocol ?? "kabiro";
     const startedAt = Date.now();
     const signal = input.signal
       ? AbortSignal.any([input.signal, AbortSignal.timeout(RUN_TIMEOUT_MS)])
       : AbortSignal.timeout(RUN_TIMEOUT_MS);
+    const requestBody =
+      protocol === "openai"
+        ? {
+            model: input.modelId ?? input.agentSlug,
+            stream: true,
+            messages: [
+              ...input.history.slice(-20).map((m) => ({ role: m.role, content: m.content })),
+              { role: "user", content: input.message },
+            ],
+          }
+        : {
+            agentId: input.agentSlug,
+            sessionId: input.sessionId ?? crypto.randomUUID(),
+            message: input.message,
+            history: input.history.slice(-20),
+          };
     const req = new Request(`http://kabiro.internal${runtime.chatPath}`, {
       method: "POST",
       headers: {
@@ -686,12 +754,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
         accept: "text/event-stream, application/json",
         ...authHeaders,
       },
-      body: JSON.stringify({
-        agentId: input.agentSlug,
-        sessionId: input.sessionId ?? crypto.randomUUID(),
-        message: input.message,
-        history: input.history.slice(-20),
-      }),
+      body: JSON.stringify(requestBody),
       signal,
     });
     try {
@@ -701,7 +764,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
         req,
         runtime.chatPath,
       );
-      return parseHttpAdapterResponse(response, runtime.app, startedAt, input);
+      return parseHttpAdapterResponse(response, runtime.app, protocol, startedAt, input);
     } catch (cause) {
       return {
         executed: false,
@@ -781,14 +844,54 @@ export function createWorkspaceAgentExecutor(dependencies: {
   return {
     async runTurn(input) {
       if (!input.runtime) return { executed: false };
-      const ws = await findAwakeWorkspace(database, runtimeHub, input.projectID, input.userID);
-      if (!ws) return { executed: false };
 
       if (input.runtime.kind === "http") {
-        return runHttpAdapter(ws.attemptID, input.projectID, input.runtime, input);
+        // Route strictly when preferTarget is explicit ("staging" or "personal") so
+        // comparePrompt never silently compares Staging against Staging.
+        let target: { attemptID: string } | null = null;
+        let targetKind: "personal" | "staging" = "personal";
+        if (input.preferTarget === "staging") {
+          target = await findAwakeStaging(input.projectID);
+          targetKind = "staging";
+        } else if (input.preferTarget === "personal") {
+          target = await findAwakeWorkspace(database, runtimeHub, input.projectID, input.userID);
+          targetKind = "personal";
+        } else {
+          const personal = await findAwakeWorkspace(
+            database,
+            runtimeHub,
+            input.projectID,
+            input.userID,
+          );
+          if (personal) {
+            target = personal;
+            targetKind = "personal";
+          } else {
+            target = await findAwakeStaging(input.projectID);
+            targetKind = "staging";
+          }
+        }
+        if (!target) {
+          const message =
+            input.preferTarget === "staging"
+              ? "Main Preview (Staging) is not running. Start Preview to test the published agent."
+              : input.preferTarget === "personal"
+                ? "Your Personal Workspace is not running. Start your Workspace to test draft changes."
+                : "No running Workspace or Main Preview is available. Start your Workspace or Preview to run this agent.";
+          return { executed: false, reason: "workspace-unavailable", error: message };
+        }
+        return runHttpAdapter(target.attemptID, input.projectID, input.runtime, targetKind, input);
       }
 
       if (input.runtime.kind === "command") {
+        const ws = await findAwakeWorkspace(database, runtimeHub, input.projectID, input.userID);
+        if (!ws) {
+          return {
+            executed: false,
+            reason: "workspace-unavailable",
+            error: "Start your Personal Workspace to run this command-based agent.",
+          };
+        }
         return runCommandAdapter(ws, input.userID, input.runtime.command, input);
       }
 

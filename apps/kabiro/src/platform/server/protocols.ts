@@ -8,17 +8,47 @@ import { createRuntimeProtocol } from "./runtime-protocol";
 
 export { createInternalProtocol };
 
-type HealthServices = Pick<KabiroApplication, "startupID" | "kabiroOrigin">;
+type HealthServices = Pick<KabiroApplication, "startupID" | "kabiroOrigin"> & {
+  database?: Pick<KabiroApplication["database"], "client"> | undefined;
+};
 
 function createHealthProtocol(
   services: HealthServices,
   installationStateDirectory = process.env["KABIRO_STATE_DIRECTORY"] ?? "/var/lib/kabiro",
 ) {
-  const { startupID, kabiroOrigin } = services;
+  const { startupID, kabiroOrigin, database } = services;
   const readyFile =
     process.env["KABIRO_READY_FILE"] ||
     resolve(installationStateDirectory, "kubernetes-ready.json");
   let cachedStat: { mtimeMs: number; size: number; completed: boolean } | null = null;
+  let cachedDbProbe: { at: number; ok: boolean } | null = null;
+  let dbProbeInFlight: Promise<boolean> | null = null;
+  async function databaseReachable(): Promise<boolean> {
+    if (!database?.client || typeof database.client !== "function") return true;
+    const now = Date.now();
+    if (cachedDbProbe && now - cachedDbProbe.at < 2_000) return cachedDbProbe.ok;
+    if (dbProbeInFlight) return dbProbeInFlight;
+    dbProbeInFlight = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const ok = await Promise.race([
+          database.client`SELECT 1`.then(
+            () => true,
+            () => false,
+          ),
+          new Promise<boolean>((resolveTimeout) => {
+            timer = setTimeout(() => resolveTimeout(false), 1_000);
+          }),
+        ]);
+        cachedDbProbe = { at: Date.now(), ok };
+        return ok;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        dbProbeInFlight = null;
+      }
+    })();
+    return dbProbeInFlight;
+  }
   async function installationCompleted() {
     const info = await stat(readyFile).catch(() => null);
     if (!info) {
@@ -41,11 +71,15 @@ function createHealthProtocol(
         if (request.method !== "GET" && request.method !== "HEAD")
           return new Response(null, { status: 405 });
         if (url.searchParams.get("installation") === "complete") {
-          // Check the supervisor's exact startup marker in the existing server.
-          // A port accepting HTTP is not proof that installation bootstrap has
-          // finished. Avoid spawning a container exec for every readiness poll.
+          // Only readiness/startup probes gate on installation completion + Postgres
+          // reachability; livenessProbe (/health/ready) stays decoupled so a transient
+          // DB restart never SIGKILLs healthy Kabiro pods and drops active streams.
           if (!(await installationCompleted()))
             return json({ ready: false }, 503, { "cache-control": "no-store" });
+          if (!(await databaseReachable()))
+            return json({ ready: false, database: "unavailable" }, 503, {
+              "cache-control": "no-store",
+            });
         }
         return json({ ready: true }, 200, {
           "x-open-kabiro": "ready",

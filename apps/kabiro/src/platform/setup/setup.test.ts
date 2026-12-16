@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { proposeRepositorySetup } from "./bootstrap-proposal";
 import type { createDatabase } from "#db/client";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import {
@@ -170,6 +171,66 @@ describe("deterministic setup configuration validation", () => {
     expect(ready.ready).toBe(true);
     expect(ready.factoryFiles.missing).toEqual([]);
   });
+
+  test.each([
+    [
+      "node-pnpm monorepo with compose postgres+valkey",
+      [
+        "package.json",
+        "pnpm-lock.yaml",
+        "docker-compose.yml",
+        ".env.example",
+        ".kabiro/system.json",
+      ],
+      {
+        "docker-compose.yml":
+          "services:\n  forms-postgres:\n    image: postgres:17-alpine\n  valkey:\n    image: valkey/valkey:8-alpine\n",
+        ".env.example": "DATABASE_URL=postgres://...\nOPENAI_API_KEY=\n",
+        ".kabiro/system.json": JSON.stringify({
+          version: 1,
+          primaryApp: "web",
+          apps: [
+            {
+              id: "web",
+              label: "Web",
+              command: ["pnpm", "dev"],
+              port: 4321,
+              healthPath: "/health",
+            },
+          ],
+        }),
+      },
+      "node-pnpm",
+      ["postgres", "valkey"],
+      ["DATABASE_URL", "OPENAI_API_KEY"],
+      "keep",
+    ],
+    [
+      "dotnet project with custom Dockerfile",
+      ["App.csproj", ".kabiro/images/work/Dockerfile"],
+      {},
+      "dotnet",
+      [],
+      [],
+      "create",
+    ],
+    ["python project", ["pyproject.toml"], {}, "python", [], [], "create"],
+    ["go project", ["go.mod"], {}, "go", [], [], "create"],
+  ] as const)(
+    "proposeRepositorySetup generates validated config for %s",
+    (_label, filePaths, existingFiles, expectedStack, expectedServices, expectedEnv, systemAction) => {
+      const proposal = proposeRepositorySetup({ filePaths, existingFiles });
+      expect(proposal.stack).toBe(expectedStack);
+      expect(proposal.services.map((s) => s.name)).toEqual([...expectedServices]);
+      expect(proposal.envHints).toEqual([...expectedEnv]);
+      expect(proposal.files.find((f) => f.path === ".kabiro/system.json")?.action).toBe(
+        systemAction,
+      );
+      expect(
+        validateAdoptionFiles(proposal.files.map(({ path, content }) => ({ path, content }))).valid,
+      ).toBe(true);
+    },
+  );
 });
 
 describe("starter template catalog", () => {

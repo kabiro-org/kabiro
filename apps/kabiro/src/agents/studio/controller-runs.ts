@@ -179,15 +179,33 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
         throw new CommandError("not-found", "No published version of this agent exists on main.");
       }
 
-      const [publishedResolved, draftResolved] = await Promise.all([
-        ctx.resolveProjectModel(projectID, userID, publishedAgent.model),
-        ctx.resolveProjectModel(projectID, userID, draftAgent.model),
-      ]);
-      const runVariant = (
+      const runVariant = async (
         variant: StudioAgentSummary,
-        resolved: { modelId: string; connection: ResolvedModelConnection },
-      ) =>
-        executeProjectAgentChat({
+        systemContract: SystemContract | null,
+        preferTarget: "staging" | "personal",
+      ) => {
+        if (variant.runtime) {
+          const { execution } = await executeAgentTurn(ctx, {
+            userID,
+            projectID,
+            agent: variant,
+            systemContract,
+            preferTarget,
+            message: trimmed,
+            history: [],
+          });
+          return {
+            outputText: execution.outputText,
+            durationMs: execution.durationMs,
+            tokens:
+              execution.inputTokens !== null || execution.outputTokens !== null
+                ? (execution.inputTokens ?? 0) + (execution.outputTokens ?? 0)
+                : null,
+            modelId: execution.modelId,
+          };
+        }
+        const resolved = await ctx.resolveProjectModel(projectID, userID, variant.model);
+        const res = await executeProjectAgentChat({
           agentSlug: variant.slug,
           name: variant.name,
           instructions: variant.instructions,
@@ -198,7 +216,8 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
           connection: resolved.connection,
           message: trimmed,
           history: [],
-        }).then((res) => ({
+        });
+        return {
           outputText: res.outputText,
           durationMs: res.durationMs,
           tokens:
@@ -206,15 +225,23 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
               ? (res.inputTokens ?? 0) + (res.outputTokens ?? 0)
               : null,
           modelId: res.modelId,
-        }));
+        };
+      };
 
       const [published, draft] = await Promise.all([
-        runVariant(publishedAgent, publishedResolved),
-        runVariant(draftAgent, draftResolved),
+        runVariant(publishedAgent, mainRepo.systemContract, "staging"),
+        runVariant(draftAgent, workspaceRepo.systemContract, "personal"),
       ]);
       return { published, draft };
     },
   };
+}
+
+function hasConfiguredChecks(checks: Record<string, unknown> | undefined): boolean {
+  if (!checks) return false;
+  return Object.values(checks).some((value) =>
+    Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null,
+  );
 }
 
 function combineEvalVerdict(
@@ -240,8 +267,8 @@ async function executeMultiTurnEval(
     systemContract: SystemContract | null;
     sessionId: string;
     messages: readonly string[];
-    modelId: string;
-    connection: ResolvedModelConnection;
+    modelId?: string | undefined;
+    connection?: ResolvedModelConnection | undefined;
   },
 ) {
   const history: ProjectAgentChatMessage[] = [];
@@ -251,7 +278,7 @@ async function executeMultiTurnEval(
   let totalInputTokens: number | null = null;
   let totalOutputTokens: number | null = null;
   let lastOutput = "";
-  let lastModelId = input.modelId;
+  let lastModelId = input.modelId ?? input.agent.model ?? "workspace-adapter";
   let totalSourcesCount: number | undefined;
   let anyBlocked: boolean | undefined;
 
@@ -317,12 +344,13 @@ async function runSingleEvalCase(
     agent: StudioAgentSummary;
     systemContract: SystemContract | null;
     testCase: AgentEvalCase;
-    modelId: string;
-    connection: ResolvedModelConnection;
+    judgeModelId?: string | undefined;
+    judgeConnection?: ResolvedModelConnection | undefined;
   },
 ): Promise<{ resultView?: AgentEvalResultView; runView?: ProjectAgentRunView }> {
   const { database } = ctx;
-  const { userID, projectID, agent, systemContract, testCase, modelId, connection } = input;
+  const { userID, projectID, agent, systemContract, testCase, judgeModelId, judgeConnection } =
+    input;
   const startedAt = Date.now();
   const messages = [testCase.prompt, ...(testCase.followUps ?? [])];
   const sessionId = `eval-${agent.slug}-${testCase.id}-${crypto.randomUUID().slice(0, 8)}`;
@@ -335,8 +363,8 @@ async function runSingleEvalCase(
       systemContract,
       sessionId,
       messages,
-      modelId,
-      connection,
+      modelId: judgeModelId,
+      connection: judgeConnection,
     });
     const invokedTools = trace.allSteps.filter((s) => s.kind === "tool").map((s) => s.name);
     const deterministicFailures = evaluateDeterministicChecks(
@@ -349,13 +377,26 @@ async function runSingleEvalCase(
       },
       testCase.checks,
     );
-    const judgeVerdict = await gradeAgentEvalResponse({
-      prompt: messages.join("\n→ "),
-      expected: testCase.expected,
-      actualOutput: trace.fullTranscript,
-      modelId,
-      connection,
-    });
+    const needsLlmJudge =
+      Boolean(testCase.expected.trim()) ||
+      !hasConfiguredChecks(testCase.checks as Record<string, unknown> | undefined);
+    const judgeVerdict =
+      needsLlmJudge && judgeModelId && judgeConnection
+        ? await gradeAgentEvalResponse({
+            prompt: messages.join("\n→ "),
+            expected: testCase.expected,
+            actualOutput: trace.fullTranscript,
+            modelId: judgeModelId,
+            connection: judgeConnection,
+          })
+        : {
+            pass: deterministicFailures.length === 0,
+            score: deterministicFailures.length === 0 ? 1 : 0,
+            reason:
+              deterministicFailures.length === 0
+                ? "All deterministic checks passed."
+                : "Deterministic checks failed.",
+          };
     const verdict = combineEvalVerdict(judgeVerdict, deterministicFailures);
     const now = new Date();
     const savedResult = await upsertEvalResultRow(database.db, {
@@ -435,7 +476,18 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
         : agent.evals;
       if (targets.length === 0) return { results: [], runs: [] };
 
-      const { modelId, connection } = await ctx.resolveProjectModel(projectID, userID, agent.model);
+      // Project runtime agents use their own provider & env vars; only resolve
+      // Kabiro's planning model when needed for LLM-as-Judge or prompt-only agents.
+      const needsKabiroModel =
+        !agent.runtime ||
+        targets.some(
+          (tc) =>
+            Boolean(tc.expected.trim()) ||
+            !hasConfiguredChecks(tc.checks as Record<string, unknown> | undefined),
+        );
+      const judge = needsKabiroModel
+        ? await ctx.resolveProjectModel(projectID, userID, agent.runtime ? undefined : agent.model)
+        : undefined;
 
       const outcomes: Array<{ resultView?: AgentEvalResultView; runView?: ProjectAgentRunView }> =
         [];
@@ -446,8 +498,8 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
           agent,
           systemContract,
           testCase,
-          modelId,
-          connection,
+          judgeModelId: judge?.modelId,
+          judgeConnection: judge?.connection,
         });
       });
       return {

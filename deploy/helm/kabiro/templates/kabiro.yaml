@@ -1,3 +1,5 @@
+{{- $usePVC := ne (include "kabiro.usePVC" .) "" }}
+{{- if $usePVC }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -9,6 +11,18 @@ metadata:
 spec:
   {{- include "kabiro.claim" (dict "root" . "size" .Values.stateSize) | nindent 2 }}
 ---
+{{- else }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "kabiro.name" . }}-bootstrap-state
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,11 +32,19 @@ metadata:
 spec:
   replicas: 1
   progressDeadlineSeconds: 1200
-  # The state claim is ReadWriteOnce: Recreate terminates the old Pod and releases
-  # the volume before starting the replacement, preventing Multi-Attach deadlocks
-  # on multi-node clusters.
+  {{- if $usePVC }}
+  # Legacy RWO PVC mode requires Recreate to avoid Multi-Attach deadlocks.
   strategy:
     type: Recreate
+  {{- else }}
+  # Default Secret-backed bootstrap state makes the Kabiro Pod stateless for
+  # zero-downtime RollingUpdate upgrades.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
@@ -46,10 +68,10 @@ spec:
       terminationGracePeriodSeconds: 120
       securityContext:
         seccompProfile: {type: RuntimeDefault}
+      {{- if $usePVC }}
       # No fsGroup: kubelet would add group read and write to every retained state file, and
       # Kabiro refuses an OpenBao token file that is group-accessible. This container chowns the
-      # fresh claim once instead. Existing correctly owned bootstrap and TLS
-      # files remain unchanged; this is not an old-runtime adoption path.
+      # fresh claim once instead.
       initContainers:
         - name: own-state
           image: {{ include "kabiro.image" . }}
@@ -76,6 +98,7 @@ spec:
             limits: {cpu: 250m, memory: 64Mi}
           volumeMounts:
             - {name: state, mountPath: /var/lib/kabiro}
+      {{- end }}
       containers:
         - name: kabiro
           image: {{ include "kabiro.image" . }}
@@ -160,7 +183,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if $usePVC }}
             - {name: state, mountPath: /var/lib/kabiro}
+            {{- end }}
             - {name: temporary, mountPath: /tmp}
             - {name: openbao-tls, mountPath: /run/kabiro/openbao, readOnly: true}
             - {name: substrate-configuration, mountPath: /run/kabiro/substrate-configuration, readOnly: true}
@@ -194,8 +219,10 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: ca.pem
+        {{- if $usePVC }}
         - name: state
           persistentVolumeClaim: {claimName: "{{ include "kabiro.name" . }}-state"}
+        {{- end }}
         - name: temporary
           emptyDir: {sizeLimit: 1Gi}
         - name: openbao-tls

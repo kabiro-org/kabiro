@@ -79,7 +79,7 @@ export function createForgeSetup(transport: ForgeTransport) {
             "POST",
             payload,
             setupRepositoryResponse,
-            { signal: AbortSignal.timeout(input.sourceURL ? 120_000 : 10_000) },
+            { signal: AbortSignal.timeout(input.sourceURL ? 300_000 : 10_000) },
           );
           return { defaultBranch: value.default_branch, empty: value.empty === true };
         },

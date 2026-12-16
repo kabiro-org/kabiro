@@ -33,8 +33,17 @@ rules:
   # Installation identity epoch lookup without requiring cluster-scoped namespace access.
   - apiGroups: [""]
     resources: [serviceaccounts]
-    resourceNames: [{{ $name | quote }}]
+    resourceNames: [{{ printf "%s" $name | quote }}]
     verbs: [get]
+  # Stateless bootstrap state Secret (~1.2 KB of OpenBao/Forgejo metadata) pre-created by the chart.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ printf "%s-bootstrap-state" $name | quote }}]
+    verbs: [get, patch]
+  # On-demand rootless project image build Jobs (0 MB idle RAM) pushing into the internal Forgejo registry.
+  - apiGroups: ["batch"]
+    resources: [jobs]
+    verbs: [create, get, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

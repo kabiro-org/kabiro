@@ -5,6 +5,7 @@ import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
 import { type SetupTask, setupTask } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
+import { plainErrorMessage } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { logFailure } from "../server/failure-log";
@@ -236,6 +237,9 @@ export function createSetupReadiness(input: {
         task: name,
       });
       const now = new Date().toISOString();
+      const rawDetail = cause instanceof Error ? plainErrorMessage(cause.message).trim() : "";
+      const detail =
+        rawDetail && rawDetail !== failure ? `${failure} (${rawDetail.slice(0, 180)})` : failure;
       await mutateReadinessKey(projectID, name, (entry) => {
         if (entry?.state !== "running") return null;
         return {
@@ -243,7 +247,7 @@ export function createSetupReadiness(input: {
           next: {
             ...entry,
             state: "failed",
-            error: failure,
+            error: detail,
             completedAt: now,
             updatedAt: now,
           },

@@ -207,6 +207,7 @@ export async function executeAgentTurn(
     agent: StudioAgentSummary;
     systemContract?: SystemContract | null | undefined;
     sessionId?: string | undefined;
+    preferTarget?: "personal" | "staging" | undefined;
     message: string;
     history: readonly ProjectAgentChatMessage[];
     modelId?: string | undefined;
@@ -220,14 +221,22 @@ export async function executeAgentTurn(
       | undefined;
   },
 ) {
-  if (ctx.executeWorkspaceAgent) {
+  if (input.agent.runtime) {
+    if (!ctx.executeWorkspaceAgent) {
+      throw new CommandError(
+        "unavailable",
+        `Workspace runtime execution is unavailable for agent "${input.agent.slug}".`,
+      );
+    }
     const wsRes = await ctx.executeWorkspaceAgent.runTurn({
       userID: input.userID,
       projectID: input.projectID,
       agentSlug: input.agent.id || input.agent.slug,
+      modelId: input.agent.model ?? undefined,
       runtime: input.agent.runtime,
       systemContract: input.systemContract,
       sessionId: input.sessionId,
+      preferTarget: input.preferTarget,
       message: input.message,
       history: input.agent.capabilities.memory ? input.history : [],
       signal: input.stream?.signal,
@@ -238,12 +247,13 @@ export async function executeAgentTurn(
       const { executed: _, runtimeKind: __, sourcesCount, blocked, ...execution } = wsRes;
       return { execution, sourcesCount, blocked };
     }
-    if (wsRes.reason === "compile-error" || wsRes.reason === "adapter-error") {
-      throw new CommandError(
-        "conflict",
-        `Workspace agent failed (${input.agent.slug}): ${wsRes.error || "Unknown runtime error."}`,
-      );
-    }
+    // Never silently fall back to the tool-less prompt simulator when an agent
+    // declares a real runtime adapter.
+    throw new CommandError(
+      wsRes.reason === "workspace-unavailable" ? "unavailable" : "conflict",
+      wsRes.error ||
+        `Workspace agent "${input.agent.slug}" is not running. Start your Workspace or Main Preview first.`,
+    );
   }
   const resolved =
     input.modelId && input.connection
