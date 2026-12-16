@@ -51,10 +51,28 @@ export type BoundedBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
 
+function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
-  options: { readonly maxBytes: number; readonly timeoutMs?: number },
+  options: {
+    readonly maxBytes: number;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<BoundedBodyResult> {
+  if (options.signal?.aborted) {
+    await request.body?.cancel().catch(() => {});
+    options.signal.throwIfAborted();
+  }
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > options.maxBytes) {
     await request.body?.cancel().catch(() => {});
@@ -65,35 +83,43 @@ export async function readBoundedRequestBody(
   const chunks: Uint8Array[] = [];
   let total = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelPromise: Promise<unknown> | undefined;
   const timedOut = Symbol("timeout");
+  const cancelReader = () => {
+    cancelPromise ??= reader.cancel().catch(() => {});
+    return cancelPromise;
+  };
+  options.signal?.addEventListener("abort", cancelReader, { once: true });
   const deadline =
     options.timeoutMs !== undefined && options.timeoutMs > 0
       ? new Promise<typeof timedOut>((resolve) => {
           timer = setTimeout(() => {
-            void reader.cancel().catch(() => {});
+            void cancelReader();
             resolve(timedOut);
           }, options.timeoutMs);
         })
       : undefined;
   try {
     for (;;) {
+      options.signal?.throwIfAborted();
       const next = deadline ? await Promise.race([reader.read(), deadline]) : await reader.read();
+      if (options.signal?.aborted) {
+        await cancelReader();
+        options.signal.throwIfAborted();
+      }
       if (next === timedOut) return { ok: false, reason: "timeout" };
       if (next.done) break;
       total += next.value.byteLength;
       if (total > options.maxBytes) return { ok: false, reason: "too-large" };
       chunks.push(next.value);
     }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return { ok: true, bytes };
+    options.signal?.throwIfAborted();
+    return { ok: true, bytes: concatChunks(chunks, total) };
   } finally {
+    options.signal?.removeEventListener("abort", cancelReader);
     if (timer !== undefined) clearTimeout(timer);
-    await reader.cancel().catch(() => {});
+    await cancelReader();
+    reader.releaseLock();
   }
 }
 

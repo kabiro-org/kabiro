@@ -9,7 +9,7 @@ import {
 } from "#db/schema";
 import { type ModelConnectionReference, modelConnectionReference } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
-import { json, maximumHTTPRequestBytes } from "../../platform/server/http";
+import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
 import { DISPATCHED_TURN_STATES, timingSafeEqualString } from "../turn-authority/api";
 import { createDefaultModelConnections, type createModelConnections } from "./connections";
 import { isRecord } from "./inference-contracts";
@@ -510,43 +510,27 @@ async function readModelRequest(
   options: { maximumBytes?: number } = {},
 ) {
   const maximum = options.maximumBytes ?? maximumHTTPRequestBytes;
-  const tooLarge = () => new ModelRequestError(413, "Model request exceeds HTTP ingress capacity");
-  if (Number(request.headers.get("content-length")) > maximum) throw tooLarge();
-  const reader = request.body?.getReader();
-  if (!reader) throw new ModelRequestError(400, "Model request is required");
-  const abort = () => {
-    void reader.cancel().catch(() => {});
-  };
-  request.signal.addEventListener("abort", abort, { once: true });
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
   try {
-    for (;;) {
-      request.signal.throwIfAborted();
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > maximum) throw tooLarge();
-      chunks.push(chunk.value);
+    const result = await readBoundedRequestBody(request, {
+      maxBytes: maximum,
+      signal: request.signal,
+    });
+    if (!result.ok) {
+      if (result.reason === "too-large")
+        throw new ModelRequestError(413, "Model request exceeds HTTP ingress capacity");
+      throw new ModelRequestError(400, "Model request is required");
     }
-    request.signal.throwIfAborted();
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-      Buffer.concat(chunks, bytes),
-    );
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes);
     const parsed: unknown = JSON.parse(text);
     return {
       ...inspectModelRequest(parsed, expectedReasoning),
-      bytes,
+      bytes: result.bytes.byteLength,
       parsed: isRecord(parsed) ? parsed : undefined,
       body: text,
     };
   } catch (cause) {
-    await reader.cancel().catch(() => {});
     if (cause instanceof ModelRequestError) throw cause;
     if (request.signal.aborted) throw new ModelRequestError(400, "Model request was cancelled");
     throw new ModelRequestError(400, "Invalid model request");
-  } finally {
-    request.signal.removeEventListener("abort", abort);
-    reader.releaseLock();
   }
 }

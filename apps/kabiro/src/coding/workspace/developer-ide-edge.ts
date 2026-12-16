@@ -4,6 +4,7 @@ import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   buildGrantRedeemResponse,
+  createGrantCache,
   type RuntimeIdentityPolicyReader,
   readGrantCookies,
 } from "../../platform/access/runtime";
@@ -254,19 +255,17 @@ export function createDeveloperIDEEdge(
 ) {
   const sockets = new Map<EditorSocket, Connection>();
   const requests = new Map<AbortController, string>();
-  const grants = new Map<string, CachedIDEGrant>();
   const now = options?.now ?? Date.now;
-  const forgetGrant = (token: string) => {
-    grants.delete(token);
-    runtime.revokeEditor(token);
-    for (const [socket] of sockets)
-      if (socket.data.token === token) socket.close(1008, "Editor access revoked");
-    for (const [controller, owner] of requests) if (owner === token) controller.abort();
-  };
-  const hasGrant = (token: string) => {
-    const g = grants.get(token);
-    return Boolean(g && g.expires > now());
-  };
+  const grants = createGrantCache<CachedIDEGrant>({
+    maxGrants: MAX_IDE_GRANTS,
+    now,
+    onRevoke: (token) => {
+      runtime.revokeEditor(token);
+      for (const [socket] of sockets)
+        if (socket.data.token === token) socket.close(1008, "Editor access revoked");
+      for (const [controller, owner] of requests) if (owner === token) controller.abort();
+    },
+  });
   const grantMatches = (grant: CachedIDEGrant, url: URL, userID: string) =>
     grant.userID === userID && url.origin === developerIDEOrigin(kabiroOrigin, grant.userID);
 
@@ -302,7 +301,7 @@ export function createDeveloperIDEEdge(
       const grant = grants.get(token);
       if (grant?.kind !== "access" || !grantMatches(grant, url, userID)) continue;
       if (grant.expires <= currentNow) {
-        forgetGrant(token);
+        grants.revoke(token);
         continue;
       }
       if (
@@ -314,7 +313,7 @@ export function createDeveloperIDEEdge(
         return { token, grant, endpoint: grant.endpoint };
       const endpoint = await validEndpoint(grant);
       if (!endpoint || grants.get(token) !== grant) {
-        forgetGrant(token);
+        grants.revoke(token);
         continue;
       }
       return { token, grant, endpoint };
@@ -332,16 +331,6 @@ export function createDeveloperIDEEdge(
     return { ok: true as const, parsed, authorized };
   }
 
-  const pruneGrants = () => {
-    const t = now();
-    for (const [k, g] of grants) if (g.expires <= t) grants.delete(k);
-    while (grants.size >= MAX_IDE_GRANTS) {
-      const oldest = grants.keys().next().value;
-      if (oldest === undefined) break;
-      forgetGrant(oldest);
-    }
-  };
-
   async function redeemExchangeGrant(url: URL, userID: string) {
     const grantParam = url.searchParams.get("kabiro-grant");
     const exchange = grantParam ? grants.get(grantParam) : undefined;
@@ -349,12 +338,15 @@ export function createDeveloperIDEEdge(
       return undefined;
     const endpoint = await validEndpoint(exchange);
     if (!endpoint || grants.get(grantParam) !== exchange) {
-      forgetGrant(grantParam);
+      grants.revoke(grantParam);
       return undefined;
     }
-    grants.delete(grantParam);
-    const accessToken = crypto.randomUUID();
-    grants.set(accessToken, { ...exchange, kind: "access", endpoint, verifiedAt: now() });
+    const accessToken = grants.replace(grantParam, {
+      ...exchange,
+      kind: "access",
+      endpoint,
+      verifiedAt: now(),
+    });
     url.searchParams.delete("kabiro-grant");
     return buildGrantRedeemResponse({
       url,
@@ -451,9 +443,7 @@ export function createDeveloperIDEEdge(
       if (!(await hasValidSession(grant)))
         throw new CommandError("forbidden", "Editor access required");
       grant.verifiedAt = now();
-      pruneGrants();
-      const token = crypto.randomUUID();
-      grants.set(token, grant);
+      const token = grants.issue(grant);
       const url = new URL(developerIDEPath(userID), developerIDEOrigin(kabiroOrigin, userID));
       url.searchParams.set("kabiro-grant", token);
       if (resolvedWorkspaceID) url.searchParams.set("workspace", resolvedWorkspaceID);
@@ -553,7 +543,7 @@ export function createDeveloperIDEEdge(
       }
     },
     open(socket: EditorSocket) {
-      if (!hasGrant(socket.data.token)) return socket.close(1008, "Editor access revoked");
+      if (!grants.has(socket.data.token)) return socket.close(1008, "Editor access revoked");
       const backend = new BackendWebSocket(socket.data.backendURL, {
         headers: socket.data.connectionToken
           ? { cookie: `theia-connection-token=${socket.data.connectionToken}` }
@@ -591,7 +581,7 @@ export function createDeveloperIDEEdge(
     message(socket: EditorSocket, message: string | Uint8Array) {
       const connection = sockets.get(socket);
       if (!connection) return;
-      if (!hasGrant(socket.data.token)) return socket.close(1008, "Editor access revoked");
+      if (!grants.has(socket.data.token)) return socket.close(1008, "Editor access revoked");
       const bytes = typeof message === "string" ? Buffer.byteLength(message) : message.byteLength;
       if (
         connection.backend.bufferedAmount + connection.bytes + bytes > 12 << 20 ||
@@ -613,17 +603,17 @@ export function createDeveloperIDEEdge(
       connection.backend.close();
     },
     async revokeUser(userID: string) {
-      for (const [token, grant] of [...grants]) if (grant.userID === userID) forgetGrant(token);
+      grants.revokeWhere((grant) => grant.userID === userID);
     },
     invalidateVerification() {
       for (const grant of grants.values()) grant.verifiedAt = 0;
     },
     async sweep(userID?: string): Promise<boolean> {
       let swept = false;
-      for (const [token, grant] of [...grants]) {
+      for (const [token, grant] of grants.entries()) {
         if (userID && grant.userID !== userID) continue;
         swept = true;
-        if (!(await validEndpoint(grant))) forgetGrant(token);
+        if (!(await validEndpoint(grant))) grants.revoke(token);
       }
       runtime.sweep();
       return swept || sockets.size > 0 || requests.size > 0;

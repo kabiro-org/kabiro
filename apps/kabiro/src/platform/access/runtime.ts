@@ -148,29 +148,65 @@ export interface RuntimeAccessOptions {
   policy?: RuntimeIdentityPolicyReader;
 }
 
-export function createRuntimeAccess(
-  database: ReturnType<typeof createDatabase>,
-  onRevoke: (token: string) => void,
-  options?: RuntimeAccessOptions,
-) {
-  const grants = new Map<string, StoredGrant>();
-  const now = options?.now ?? Date.now;
-  const MAX_GRANTS = 4_096;
+export function createGrantCache<T extends { expires: number }>(options: {
+  maxGrants?: number;
+  now?: () => number;
+  onRevoke?: (token: string) => void;
+}) {
+  const grants = new Map<string, T>();
+  const now = options.now ?? Date.now;
+  const maxGrants = options.maxGrants ?? 4_096;
 
   const revoke = (token: string) => {
     grants.delete(token);
-    onRevoke(token);
+    options.onRevoke?.(token);
   };
 
   function prune() {
     const t = now();
     for (const [token, grant] of grants) if (grant.expires <= t) grants.delete(token);
-    while (grants.size >= MAX_GRANTS) {
+    while (grants.size >= maxGrants) {
       const oldest = grants.keys().next().value;
       if (oldest === undefined) break;
       revoke(oldest);
     }
   }
+
+  return {
+    get: (token: string) => grants.get(token),
+    has: (token: string) => {
+      const g = grants.get(token);
+      return Boolean(g && g.expires > now());
+    },
+    size: () => grants.size,
+    entries: () => [...grants],
+    values: () => grants.values(),
+    issue(grant: T) {
+      prune();
+      const token = crypto.randomUUID();
+      grants.set(token, grant);
+      return token;
+    },
+    replace(oldToken: string, nextGrant: T) {
+      grants.delete(oldToken);
+      const token = crypto.randomUUID();
+      grants.set(token, nextGrant);
+      return token;
+    },
+    revoke,
+    revokeWhere(predicate: (grant: T) => boolean) {
+      for (const [token, grant] of [...grants]) if (predicate(grant)) revoke(token);
+    },
+  };
+}
+
+export function createRuntimeAccess(
+  database: ReturnType<typeof createDatabase>,
+  onRevoke: (token: string) => void,
+  options?: RuntimeAccessOptions,
+) {
+  const now = options?.now ?? Date.now;
+  const cache = createGrantCache<StoredGrant>({ now, onRevoke });
 
   async function isGrantValid(
     grant: Grant,
@@ -255,10 +291,7 @@ export function createRuntimeAccess(
     async issue(grant: Grant) {
       if (!(await isGrantValid(grant)))
         throw new CommandError("forbidden", "Runtime access required");
-      prune();
-      const token = crypto.randomUUID();
-      grants.set(token, { ...grant, verified: true });
-      return token;
+      return cache.issue({ ...grant, verified: true });
     },
     async authorize(
       request: Request,
@@ -269,15 +302,15 @@ export function createRuntimeAccess(
       const subresource = isStaticSubresourceRequest(request);
       const currentNow = now();
       for (const token of readGrantCookies(request, "kabiro_runtime_access")) {
-        const grant = grants.get(token);
+        const grant = cache.get(token);
         if (!matchesGrantScope(grant, attemptID, channel, appChannel)) continue;
         if (grant.expires <= currentNow) {
-          revoke(token);
+          cache.revoke(token);
           continue;
         }
         if (subresource && grant.verified) return token;
-        if (!(await isGrantValid(grant)) || grants.get(token) !== grant) {
-          revoke(token);
+        if (!(await isGrantValid(grant)) || cache.get(token) !== grant) {
+          cache.revoke(token);
           continue;
         }
         grant.verified = true;
@@ -293,15 +326,13 @@ export function createRuntimeAccess(
       appChannel = "app",
     ) {
       const token = url.searchParams.get("kabiro-grant");
-      const grant = token ? grants.get(token) : undefined;
+      const grant = token ? cache.get(token) : undefined;
       if (!token || !matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
-      if (!(await isGrantValid(grant)) || grants.get(token) !== grant) {
-        revoke(token);
+      if (!(await isGrantValid(grant)) || cache.get(token) !== grant) {
+        cache.revoke(token);
         return undefined;
       }
-      grants.delete(token);
-      const accessToken = crypto.randomUUID();
-      grants.set(accessToken, { ...grant, verified: true });
+      const accessToken = cache.replace(token, { ...grant, verified: true });
       url.searchParams.delete("kabiro-grant");
       if (channel === "app" && cookiePath === "/")
         stripInternalAppPrefix(url, attemptID, appChannel);
@@ -318,25 +349,20 @@ export function createRuntimeAccess(
             : undefined,
       });
     },
-    has(token: string) {
-      const grant = grants.get(token);
-      return Boolean(grant && grant.expires > now());
-    },
+    has: cache.has,
     async user(token: string) {
-      const grant = grants.get(token);
-      if (!grant || !(await isGrantValid(grant)) || grants.get(token) !== grant)
+      const grant = cache.get(token);
+      if (!grant || !(await isGrantValid(grant)) || cache.get(token) !== grant)
         throw new CommandError("forbidden", "Runtime access revoked");
       grant.verified = true;
       return grant.userID;
     },
-    revoke,
+    revoke: cache.revoke,
     invalidateVerification() {
-      for (const grant of grants.values()) grant.verified = false;
+      for (const grant of cache.values()) grant.verified = false;
     },
     revokeAttempt(attemptID: string) {
-      for (const [token, grant] of [...grants]) {
-        if (grant.attemptID === attemptID) revoke(token);
-      }
+      cache.revokeWhere((grant) => grant.attemptID === attemptID);
     },
     async revokeMember(projectID: string, userID: string) {
       const attempts = await database.db
@@ -344,19 +370,17 @@ export function createRuntimeAccess(
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.projectId, projectID));
       const ids = new Set(attempts.map((attempt) => attempt.id));
-      for (const [token, grant] of [...grants]) {
-        if (grant.userID === userID && ids.has(grant.attemptID)) revoke(token);
-      }
+      cache.revokeWhere((grant) => grant.userID === userID && ids.has(grant.attemptID));
     },
     async sweep(): Promise<boolean> {
-      if (grants.size === 0) return false;
+      if (cache.size() === 0) return false;
       const currentPolicy = await options?.policy?.();
       let revoked = false;
-      await runBounded([...grants], 8, async ([token, grant]) => {
-        if (grants.get(token) !== grant) return;
+      await runBounded(cache.entries(), 8, async ([token, grant]) => {
+        if (cache.get(token) !== grant) return;
         if (!(await isGrantValid(grant, currentPolicy))) {
-          if (grants.get(token) === grant) {
-            revoke(token);
+          if (cache.get(token) === grant) {
+            cache.revoke(token);
             revoked = true;
           }
           return;
