@@ -578,6 +578,7 @@ async function prepareOpenCodeSession(
   await awaitOpenCodeModel(oc, {
     modelID: modelId,
     timeoutMS: 45_000,
+    probeTimeoutMS: 5_000,
     signal,
     timeoutMessage: "Learning OpenCode model did not become ready",
   });

@@ -489,7 +489,7 @@ export type LiveQuery<T, Scope = string> = {
   mutate: (next: T | undefined) => void;
   subscribe: (
     listener: (value: T, scope: Scope) => void,
-    options?: { replayStale?: boolean },
+    options?: { replayStale?: boolean; onError?: (cause: unknown, scope: Scope) => void },
   ) => () => void;
 };
 
@@ -625,9 +625,14 @@ export function createLiveQuery<T, Scope = string>(
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
   const listeners = new Set<(value: T, scope: Scope) => void>();
+  const errorListeners = new Set<(cause: unknown, scope: Scope) => void>();
   const notifySuccess = (value: T, scope: Scope) => {
     options.onSuccess?.(value, scope);
     for (const listener of listeners) listener(value, scope);
+  };
+  const notifyError = (cause: unknown, scope: Scope) => {
+    options.onError?.(cause, scope);
+    for (const listener of errorListeners) listener(cause, scope);
   };
   let gen = 0;
   let controller: AbortController | undefined;
@@ -699,7 +704,7 @@ export function createLiveQuery<T, Scope = string>(
       if (!isCurrent()) return;
       if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
       setError(formatRunError(cause));
-      options.onError?.(cause, target);
+      notifyError(cause, target);
     } finally {
       externalSignal?.removeEventListener("abort", onAbort);
       if (controller === local) controller = undefined;
@@ -781,9 +786,14 @@ export function createLiveQuery<T, Scope = string>(
     },
     subscribe(
       listener: (value: T, scope: Scope) => void,
-      subscribeOptions?: { replayStale?: boolean },
+      subscribeOptions?: {
+        replayStale?: boolean;
+        onError?: (cause: unknown, scope: Scope) => void;
+      },
     ) {
       listeners.add(listener);
+      const onError = subscribeOptions?.onError;
+      if (onError) errorListeners.add(onError);
       const cur = untrack(entry);
       const activeScope = untrack(options.scope);
       if (
@@ -797,6 +807,7 @@ export function createLiveQuery<T, Scope = string>(
       }
       return () => {
         listeners.delete(listener);
+        if (onError) errorListeners.delete(onError);
       };
     },
   };

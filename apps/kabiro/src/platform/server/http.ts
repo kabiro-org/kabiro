@@ -102,7 +102,9 @@ export async function readBoundedRequestBody(
   try {
     for (;;) {
       options.signal?.throwIfAborted();
-      const next = deadline ? await Promise.race([reader.read(), deadline]) : await reader.read();
+      const read = reader.read();
+      if (deadline) void read.catch(() => {});
+      const next = deadline ? await Promise.race([read, deadline]) : await read;
       if (options.signal?.aborted) {
         await cancelReader();
         options.signal.throwIfAborted();

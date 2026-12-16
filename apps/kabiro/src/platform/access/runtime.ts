@@ -164,7 +164,7 @@ export function createGrantCache<T extends { expires: number }>(options: {
 
   function prune() {
     const t = now();
-    for (const [token, grant] of grants) if (grant.expires <= t) grants.delete(token);
+    for (const [token, grant] of [...grants]) if (grant.expires <= t) revoke(token);
     while (grants.size >= maxGrants) {
       const oldest = grants.keys().next().value;
       if (oldest === undefined) break;
@@ -188,7 +188,7 @@ export function createGrantCache<T extends { expires: number }>(options: {
       return token;
     },
     replace(oldToken: string, nextGrant: T) {
-      grants.delete(oldToken);
+      if (!grants.delete(oldToken)) return undefined;
       const token = crypto.randomUUID();
       grants.set(token, nextGrant);
       return token;
@@ -333,6 +333,7 @@ export function createRuntimeAccess(
         return undefined;
       }
       const accessToken = cache.replace(token, { ...grant, verified: true });
+      if (!accessToken) return undefined;
       url.searchParams.delete("kabiro-grant");
       if (channel === "app" && cookiePath === "/")
         stripInternalAppPrefix(url, attemptID, appChannel);

@@ -97,7 +97,7 @@ export const ChatEmptyState = (props: {
         </Show>
       }
     >
-      {props.visual}
+      {(visual) => visual()}
     </Show>
     <Show when={props.title}>
       {(title) => <h3 class="m-0 text-sm font-semibold text-ink">{title()}</h3>}

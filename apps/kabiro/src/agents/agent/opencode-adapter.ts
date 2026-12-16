@@ -435,6 +435,7 @@ export async function awaitOpenCodeModel(
   options: {
     modelID: string;
     timeoutMS?: number | undefined;
+    probeTimeoutMS?: number | undefined;
     checkServerInfo?: boolean | undefined;
     providerID?: string | undefined;
     signal?: AbortSignal | undefined;
@@ -444,6 +445,7 @@ export async function awaitOpenCodeModel(
   },
 ): Promise<void> {
   const deadline = Date.now() + (options.timeoutMS ?? 60_000);
+  const probeTimeoutMS = options.probeTimeoutMS ?? 2_000;
   let delayMS = 100;
   while (Date.now() < deadline) {
     options.signal?.throwIfAborted();
@@ -456,8 +458,8 @@ export async function awaitOpenCodeModel(
     }
     try {
       const probeSignal = options.signal
-        ? AbortSignal.any([options.signal, AbortSignal.timeout(2_000)])
-        : AbortSignal.timeout(2_000);
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(probeTimeoutMS)])
+        : AbortSignal.timeout(probeTimeoutMS);
       const models = options.checkServerInfo
         ? (
             await Promise.all([
@@ -500,8 +502,11 @@ export async function drainOpenCodeActive(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMS;
   while (Date.now() < deadline && !signal?.aborted) {
+    const probeSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(2_000)])
+      : AbortSignal.timeout(2_000);
     const parsed = openCodeActiveSessionsSchema.safeParse(
-      await client.session.active({ signal: AbortSignal.timeout(2_000) }).catch(() => null),
+      await client.session.active({ signal: probeSignal }).catch(() => null),
     );
     if (parsed.success && Object.keys(parsed.data).length === 0) break;
     await Bun.sleep(400);

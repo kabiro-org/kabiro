@@ -1,5 +1,5 @@
 import { useMatches, useNavigate, useRouter, useRouterState } from "@tanstack/solid-router";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { t } from "../i18n/client";
 import {
   type KabiroDestination,
@@ -48,6 +48,11 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
     const msg = failed ? t("common.navigationOpenLinkError") : "";
     for (const listener of failureListeners) listener(msg);
   };
+  onCleanup(
+    activeRouter.subscribe("onResolved", () => {
+      if (untrack(hasFailure)) publishFailure(false);
+    }),
+  );
   let attempted: { destination: KabiroDestination; replace: boolean } | undefined;
 
   const pathFor = (destination: KabiroDestination) =>
@@ -73,6 +78,7 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
     failure: () => (hasFailure() ? t("common.navigationOpenLinkError") : ""),
     onFailureChange: (listener: (failure: string) => void) => {
       failureListeners.add(listener);
+      if (untrack(hasFailure)) listener(t("common.navigationOpenLinkError"));
       return () => {
         failureListeners.delete(listener);
       };

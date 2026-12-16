@@ -647,7 +647,10 @@ export function createKabiroWorkspaceControllers(
     }
     if (destination.view === "knowledge") {
       knowledge.select(destination.pageID);
-      return knowledge.open(false);
+      knowledge.open(false);
+      if (destination.pageID && !untrack(knowledge.page.loading) && !untrack(knowledge.page.data))
+        showNavFailureToast(unavailableLink);
+      return;
     }
     if (destination.view === "settings") return openSettingsDestination(destination.projectID);
     if (destination.view === "inbox") return returnToInbox(false);
@@ -715,12 +718,21 @@ export function createKabiroWorkspaceControllers(
       if (failure) showNavFailureToast(failure);
       else clearIfIdle();
     });
-    const stopWikiFailure = knowledge.pageQuery.subscribe((page, scope) => {
-      const dest = untrack(() => navigation?.location());
-      if (dest?.view !== "knowledge" || dest.pageID !== scope.pageId) return;
-      if (!page) showNavFailureToast(unavailableLink);
-      else clearIfIdle();
-    });
+    const stopWikiFailure = knowledge.pageQuery.subscribe(
+      (page, scope) => {
+        const dest = untrack(() => navigation?.location());
+        if (dest?.view !== "knowledge" || dest.pageID !== scope.pageId) return;
+        if (!page) showNavFailureToast(unavailableLink);
+        else clearIfIdle();
+      },
+      {
+        onError: (_cause, scope) => {
+          const dest = untrack(() => navigation?.location());
+          if (dest?.view === "knowledge" && dest.pageID === scope.pageId)
+            showNavFailureToast(unavailableLink);
+        },
+      },
+    );
     return () => {
       stopNavFailure?.();
       stopWikiFailure();
@@ -734,8 +746,8 @@ export function createKabiroWorkspaceControllers(
     selectKnowledgePage(pageID: string) {
       const projectID = signals.selectedProjectID();
       if (!projectID) return;
-      knowledge.select(pageID);
       publishLocation({ view: "knowledge", projectID, pageID });
+      knowledge.select(pageID);
     },
     archiveKnowledgePage: () => publishKnowledgeIfActive(() => knowledge.archive()),
     openDocument: (path: string) => publishKnowledgeIfActive(() => knowledge.openDocument(path)),

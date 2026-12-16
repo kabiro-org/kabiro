@@ -24,14 +24,16 @@ function readInspection(raw: unknown): SetupInspectionRecord | undefined {
   return isObj(candidate) ? (candidate as SetupInspectionRecord) : undefined;
 }
 
-const toView = (r: SetupInspectionRecord) =>
-  setupInspectionView.parse({
+const toView = (r: SetupInspectionRecord) => {
+  const rawState = r.state as string;
+  return setupInspectionView.parse({
     id: r.id,
     projectID: r.projectId,
     sourceCommit: r.sourceCommit ?? "",
-    state: r.state === "complete" ? "complete" : "failed",
+    state: rawState === "complete" || rawState === "confirmed" ? "complete" : "failed",
     failure: typeof r.failure === "string" ? r.failure : null,
   });
+};
 
 /**
  * Deterministic repository configuration checker.

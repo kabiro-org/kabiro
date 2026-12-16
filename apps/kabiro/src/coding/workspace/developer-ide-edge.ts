@@ -347,6 +347,7 @@ export function createDeveloperIDEEdge(
       endpoint,
       verifiedAt: now(),
     });
+    if (!accessToken) return undefined;
     url.searchParams.delete("kabiro-grant");
     return buildGrantRedeemResponse({
       url,

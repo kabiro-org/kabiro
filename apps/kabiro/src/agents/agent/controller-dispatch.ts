@@ -437,6 +437,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         modelID: modelId,
         providerID: "kabiro",
         checkServerInfo: true,
+        signal: turnSignal,
         authorized: async () => !activity.isClosed() && !turnSignal.aborted,
       }).then(() => readOpenCodeWorkspace(client)),
       reviewAuthority ? Promise.resolve() : installNativeSkills(attemptID, intent),

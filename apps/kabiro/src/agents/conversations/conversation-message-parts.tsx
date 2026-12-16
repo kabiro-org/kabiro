@@ -57,6 +57,7 @@ const TRUNCATION_NOTE_CLASS =
 export function formatChatClock(value: string | number | undefined): string {
   if (value === undefined || value === "") return "";
   if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return "";
     const ms = value < 10_000_000_000 ? value * 1_000 : value;
     return formatTime(new Date(ms).toISOString());
   }
@@ -109,13 +110,14 @@ export function ChatMessageBubble(props: {
   footer?: JSX.Element | undefined;
 }) {
   const isUser = () => props.sender === "user";
+  const contentOverride = createMemo(() => props.contentOverride);
   const citationKey = createMemo(() =>
     (props.citations ?? [])
       .map((citation, index) => `${citation.reference ?? index + 1}\0${citation.label}`)
       .join("\x1f"),
   );
   const rendered = createMemo(() => {
-    if (props.contentOverride !== undefined) return "";
+    if (contentOverride() !== undefined) return "";
     if (props.streaming) return streamingMarkdownHTML(props.text);
     const key = citationKey();
     return markdownHTML(
@@ -131,7 +133,7 @@ export function ChatMessageBubble(props: {
       return `${USER_BUBBLE_BASE}${props.grouped ? " is-grouped mt-0.5" : " mt-2.5"}${props.articleClass ? ` ${props.articleClass}` : ""}`;
     }
     if (props.sender === "tool") {
-      return `${TOOL_BUBBLE_BASE} mt-2.5${props.articleClass ? ` ${props.articleClass}` : ""}`;
+      return `${TOOL_BUBBLE_BASE}${props.articleClass ? ` ${props.articleClass}` : ""}`;
     }
     const groupedMargin = props.groupedAssistantMargin ?? "is-grouped mt-0.5";
     return `${ASSISTANT_BUBBLE_BASE}${props.grouped ? ` ${groupedMargin}` : " mt-2.5"}${props.articleClass ? ` ${props.articleClass}` : ""}`;
@@ -158,7 +160,7 @@ export function ChatMessageBubble(props: {
         fallback={
           <>
             <Show
-              when={props.contentOverride !== undefined}
+              when={contentOverride() !== undefined}
               fallback={
                 <Show when={props.text}>
                   {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */}
@@ -173,7 +175,7 @@ export function ChatMessageBubble(props: {
                 </Show>
               }
             >
-              {props.contentOverride}
+              {contentOverride()}
             </Show>
             <Show when={props.truncated}>
               <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
