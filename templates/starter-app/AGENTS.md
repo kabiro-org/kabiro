@@ -20,5 +20,6 @@
 ## Runtime, Proxy & Verification
 
 - Preserve Kabiro proxy compatibility: scope client asset/auth URLs with `applicationBase()` / `scopedAsset()` and keep dynamic responses `cache-control: no-store, no-transform` + `x-accel-buffering: no`.
+- Follow Substrate's image & snapshot model: `.kabiro/images/work/Dockerfile` pre-installs locked dependencies into `/opt/kabiro-starter-deps/node_modules` (linked on boot when `package-lock.json` matches) rather than downloading via `npm ci` on cold Actor boot; keep Vite's `cacheDir` in `/tmp` (never in `durableDir`), serve `GET /health` directly in `src/dev.ts` without pre-warming an unused root Vite server, and use read-only Substrate `image` volumes (`volumes[].image.reference`) for any extra shared toolchains.
 - Better Auth owns `/api/auth/*`; PostgreSQL migrations live in `src/db/schema.ts` and `drizzle/`.
 - Run `npm run check` (hygiene guardrails + build + tests + `tsc --noEmit`) before claiming completion. Add project-specific AST and architecture guardrails in `scripts/hygiene.ts`.

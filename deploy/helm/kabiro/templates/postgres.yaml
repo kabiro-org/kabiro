@@ -65,8 +65,8 @@ spec:
             exec:
               command: [pg_isready, -U, kabiro, -d, kabiro, -t, "3"]
             timeoutSeconds: 5
-            periodSeconds: 2
-            failureThreshold: 150
+            periodSeconds: 1
+            failureThreshold: 300
           readinessProbe:
             tcpSocket: {port: 5432}
             timeoutSeconds: 5

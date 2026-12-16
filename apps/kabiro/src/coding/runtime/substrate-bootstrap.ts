@@ -339,7 +339,9 @@ async function buildWorkloadIn(
       ],
       processes: [
         ...(appAssignment?.processes ?? []),
-        await workspaceAgentConfigIn(sql, row, secret, config),
+        // Start OpenCode lazily on the first agent request so opening IDE,
+        // Source, Terminal, or Preview never spends RAM/CPU on an idle agent.
+        { ...(await workspaceAgentConfigIn(sql, row, secret, config)), autoStart: false },
       ],
       sourceWorkspaceID: row.workspaceID,
       branch: typeof intent["branch"] === "string" ? intent["branch"] : undefined,

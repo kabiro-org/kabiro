@@ -19,7 +19,6 @@ import {
   requireNativeRuntimeArtifact,
   requireNativeStarterImages,
 } from "./native-installation";
-import { waitForKabiro } from "./readiness";
 
 describe("native installation validation", () => {
   test("browser worker/image MCP pin, ARM/amd64 config, starter images, artifacts, browser image, and Forge origins", async () => {
@@ -134,88 +133,11 @@ describe("native installation validation", () => {
 });
 
 describe("Kabiro readiness, Forge logout, and dev proxy", () => {
-  const spawnIdle = () =>
-    Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-
-  test("managed bootstrap scripts, waitForKabiro markers/timeouts/interruption, and Forge logout umask", async () => {
+  test("managed bootstrap scripts and Forge logout umask", async () => {
     const { scripts } = await Bun.file(new URL("../../package.json", import.meta.url)).json();
     expect(scripts["kabiro:connect"]).toBe("bun scripts/kubernetes/connect.ts");
     for (const [n, c] of Object.entries(scripts))
       if (n.startsWith("kabiro:")) expect(String(c)).not.toContain("apps/kabiro/src/server.ts");
-
-    for (const [marker, killFirst, err, timeoutMS] of [
-      ["expected", false, null, 2_000],
-      ["other", false, "Kabiro server did not become ready", 100],
-      ["expected", true, "Kabiro server exited before readiness", 200],
-    ] as const) {
-      const srv = Bun.serve({
-        port: 0,
-        fetch: () =>
-          new Response(null, {
-            headers: { "x-open-kabiro": "ready", "x-open-kabiro-startup": marker },
-          }),
-      });
-      const ch = spawnIdle();
-      try {
-        if (killFirst) {
-          ch.kill("SIGKILL");
-          await ch.exited;
-        }
-        const p = waitForKabiro({
-          server: ch,
-          baseURL: srv.url.origin,
-          startupID: "expected",
-          timeoutMS,
-          intervalMS: 10,
-        });
-        if (err) await expect(p).rejects.toThrow(err);
-        else await p;
-      } finally {
-        if (ch.exitCode === null) ch.kill("SIGKILL");
-        await ch.exited;
-        await srv.stop(true);
-      }
-    }
-
-    const hung = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
-    const stalled = spawnIdle(),
-      killed = spawnIdle();
-    try {
-      const out = waitForKabiro({
-        server: stalled,
-        baseURL: hung.url.origin,
-        startupID: "expected",
-        timeoutMS: 150,
-        requestTimeoutMS: 30,
-        intervalMS: 10,
-      }).then(
-        () => "ready",
-        () => "rejected",
-      );
-      expect(await Promise.race([out, Bun.sleep(400).then(() => "hung")])).toBe("rejected");
-      const obs = waitForKabiro({
-        server: killed,
-        baseURL: hung.url.origin,
-        startupID: "expected",
-        timeoutMS: 2_000,
-        requestTimeoutMS: 1_000,
-      }).then(
-        () => "ready",
-        () => "exited",
-      );
-      await Bun.sleep(20);
-      killed.kill("SIGKILL");
-      expect(await Promise.race([obs, Bun.sleep(100).then(() => "still-waiting")])).toBe("exited");
-    } finally {
-      for (const s of [stalled, killed]) {
-        if (s.exitCode === null) s.kill("SIGKILL");
-        await s.exited;
-      }
-      await hung.stop(true);
-    }
 
     const res = await run([
       process.execPath,

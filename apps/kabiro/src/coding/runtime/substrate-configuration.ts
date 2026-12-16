@@ -402,6 +402,17 @@ async function createIdempotent(call: SubstrateCall, method: string, request: un
   }
 }
 
+const ensuredAtespaces = new Set<string>();
+const ensuredTemplates = new Set<string>();
+const MAX_ENSURED_CACHE = 512;
+const rememberEnsured = (cache: Set<string>, key: string) => {
+  if (cache.size >= MAX_ENSURED_CACHE) {
+    const oldest = cache.values().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.add(key);
+};
+
 export async function ensureSubstrateResources(input: {
   atespace: string;
   editorPrincipal: string;
@@ -411,21 +422,35 @@ export async function ensureSubstrateResources(input: {
   projectID?: string;
 }): Promise<void> {
   const { atespace, editorPrincipal, template } = input;
-  await withRuntimeSingleflight(`project-atespace:${input.projectID ?? atespace}`, async () => {
-    await createIdempotent(input.owner, "CreateAtespace", {
-      atespace: { metadata: { name: atespace } },
+  // Memoize only for real persistent Substrate connections (tests pass mock functions).
+  const cacheable =
+    persistentControlCache.size > 0 && [...persistentControlCache.values()].includes(input.editor);
+  const atespaceKey = `${atespace}\0${editorPrincipal}`;
+  if (!cacheable || !ensuredAtespaces.has(atespaceKey)) {
+    await withRuntimeSingleflight(`project-atespace:${input.projectID ?? atespace}`, async () => {
+      await createIdempotent(input.owner, "CreateAtespace", {
+        atespace: { metadata: { name: atespace } },
+      });
+      await createIdempotent(input.owner, "CreateAtespaceAccessPolicy", {
+        atespace: { name: atespace },
+        accessPolicy: {
+          metadata: { name: "default" },
+          bindings: [{ role: "editor", members: [editorPrincipal] }],
+        },
+      });
+      if (cacheable) rememberEnsured(ensuredAtespaces, atespaceKey);
     });
-    await createIdempotent(input.owner, "CreateAtespaceAccessPolicy", {
-      atespace: { name: atespace },
-      accessPolicy: {
-        metadata: { name: "default" },
-        bindings: [{ role: "editor", members: [editorPrincipal] }],
+  }
+  const templateKey = `${atespace}\0${template.metadata.name}`;
+  if (!cacheable || !ensuredTemplates.has(templateKey)) {
+    await withRuntimeSingleflight(
+      `project-template:${atespace}:${template.metadata.name}`,
+      async () => {
+        await createIdempotent(input.editor, "CreateActorTemplate", { actorTemplate: template });
+        if (cacheable) rememberEnsured(ensuredTemplates, templateKey);
       },
-    });
-  });
-  await withRuntimeSingleflight(`project-template:${atespace}:${template.metadata.name}`, () =>
-    createIdempotent(input.editor, "CreateActorTemplate", { actorTemplate: template }),
-  );
+    );
+  }
 }
 
 export async function ensureActorEgressPolicy(

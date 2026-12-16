@@ -28,7 +28,7 @@ export async function requireObjectStorage(
       break;
     } catch (cause) {
       if (Date.now() >= deadline) throw cause;
-      await Bun.sleep(500);
+      await Bun.sleep(150);
     }
   }
   if (!present) {
@@ -57,8 +57,8 @@ export async function requireObjectStorage(
         "Retained files are missing or changed in this object store. Complete and verify their explicit transfer before startup; retained references were not changed.",
       );
     }
+    // Persist the deterministic storage identity once on first boot instead of
+    // provoking a 412 + GET + SHA-256 re-hash on every warm restart.
+    await objects.put(key, bytes, "text/plain");
   }
-  // A small permanent identity probe has deterministic content. Startup
-  // reconciles the same object, never creates a bucket or replaces credentials.
-  await objects.put(key, bytes, "text/plain");
 }

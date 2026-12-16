@@ -3,8 +3,8 @@ import type { createDatabase } from "./client";
 /** Waits for PostgreSQL to accept connections, e.g. while a NetworkPolicy or Service is still syncing. */
 export async function waitForDatabase(
   client: ReturnType<typeof createDatabase>["client"],
-  attempts = 120,
-  delayMS = 500,
+  attempts = 600,
+  delayMS = 100,
 ) {
   for (let attempt = 1; ; attempt += 1) {
     try {

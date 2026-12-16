@@ -46,9 +46,9 @@ jobs:
     uses: ./.github/workflows/checks.yaml
     with:
       source_ref: ${{ github.event.release.tag_name || inputs.release_tag }}
-  roles:
-    needs: [release, verify]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.result == 'success' }}
+  images:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     permissions:
       contents: read
       packages: write
@@ -56,14 +56,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-          - arch: amd64
-            runner: ubuntu-24.04
-    runs-on: ${{ matrix.runner }}
+        role: [kabiro, runtime-host, developer-ide, browser-tools, starter-work, starter-postgres]
+        arch: [arm64, amd64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     env:
       RELEASE: ${{ needs.release.outputs.version }}
+      ROLE: ${{ matrix.role }}
       ARCH: ${{ matrix.arch }}
       IMAGE_ROOT: ghcr.io/${{ github.repository }}
     steps:
@@ -86,7 +84,7 @@ jobs:
           chmod 0555 "$directory/cosign"
           "$directory/cosign" version --json | jq -e '.gitVersion == "v2.5.3"'
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
-      - name: Build and prove native runtime roles
+      - name: Build, prove, and push ${{ matrix.role }} (${{ matrix.arch }})
         id: build
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -101,286 +99,91 @@ jobs:
             echo 'This distribution version is already published. Choose a new version.'
             exit 1
           fi
-          docker buildx create --use --driver-opt "image=$BUILDKIT_IMAGE"
-          for role in runtime-host developer-ide browser-tools starter-work starter-postgres; do
-            image="$IMAGE_ROOT/$role:$RELEASE-$ARCH"
-            reuse=false
-            if release_exists "$image"; then
-              release_require_revision "$image" "$REVISION"
-              reuse=true
-            fi
-            if [[ "$reuse" == true ]]; then
-              release_require_revision "$image" "$REVISION"
-              echo "Reusing the architecture image from an earlier attempt: $image"
-            else
-              dockerfile=deploy/runtime-host/Dockerfile
-              target=(--target "$role")
-              build_args=()
-              if [[ "$role" == browser-tools ]]; then
-                dockerfile="deploy/$role/Dockerfile"
-                target=()
-              elif [[ "$role" == starter-work ]]; then
-                dockerfile=templates/starter-app/.kabiro/images/work/Dockerfile
-                target=()
-              elif [[ "$role" == starter-postgres ]]; then
-                dockerfile=templates/starter-app/.kabiro/images/postgres/Dockerfile
-                target=()
-              fi
-              build=(docker buildx build --platform "linux/$ARCH"
-                --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
-                --label "org.opencontainers.image.revision=$REVISION"
-                --label "org.opencontainers.image.version=$RELEASE"
-                --file "$dockerfile" "${target[@]}" "${build_args[@]}" --tag "$image")
-              attest=(--provenance=mode=max "--sbom=generator=$SBOM_GENERATOR")
-              "${build[@]}" --provenance=false --sbom=false --load \
-                --metadata-file "$RUNNER_TEMP/$role-proven.json" .
-              image_id="$(docker image inspect --format '{{.Id}}' "$image")"
-              # Export metadata can omit the config digest. Hash the actual config
-              # of the loaded image that the native proofs will execute instead.
-              proof_archive="$RUNNER_TEMP/$role-proven.tar"
-              docker image save --output "$proof_archive" "$image_id"
-              config_file="$(tar -xOf "$proof_archive" manifest.json | jq -er 'if length == 1 then .[0].Config else error("unexpected proof image count") end')"
-              proven_config="sha256:$(tar -xOf "$proof_archive" -- "$config_file" | sha256sum | awk '{print $1}')"
-              rm -- "$proof_archive"
-              [[ "$proven_config" =~ ^sha256:[a-f0-9]{64}$ ]]
-              if [[ "$role" == runtime-host ]]; then
-                bash scripts/runtime/substrate-image-proof.sh "$image_id"
-              elif [[ "$role" == developer-ide ]]; then
-                docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
-                  --security-opt=no-new-privileges --cpus=1 --memory=256m --entrypoint node "$image_id" -e '
-                    const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
-                    assert.equal(process.getuid(), 1000);
-                    assert.equal(JSON.parse(fs.readFileSync("/opt/kabiro/theia/package.json", "utf8")).name, "kabiro-theia-browser");
-                    for (const entry of fs.readdirSync("/opt/kabiro/theia", { recursive: true, withFileTypes: true }))
-                      fs.accessSync(path.join(entry.parentPath, entry.name), fs.constants.R_OK | (entry.isDirectory() ? fs.constants.X_OK : 0));
-                  '
-              elif [[ "$role" == browser-tools ]]; then
-                expected_mcp="$(jq -er '.chromeDevToolsMcp.version' upstream.json)"
-                docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
-                  --security-opt=no-new-privileges --tmpfs /tmp --env HOME=/tmp --cpus=1 --memory=512m \
-                  --env "EXPECTED_MCP_VERSION=$expected_mcp" --entrypoint /bin/sh "$image_id" -ec '
-                    test "$(id -u)" = 1000
-                    for bin in /usr/local/bin/kabiro-native-browser \
-                      /usr/local/bin/kabiro-browser-worker \
-                      /usr/local/bin/agent-desktop \
-                      /usr/local/bin/agent-desktop-linux-clipboard-owner \
-                      /opt/kabiro/chromium \
-                      /usr/local/bin/ffmpeg; do
-                      test -x "$bin"
-                    done
-                    test "$(node /opt/kabiro/browser-mcp/entrypoint.js --version)" = "$EXPECTED_MCP_VERSION"
-                    /usr/local/bin/agent-desktop --version
-                    /opt/kabiro/chromium --version
-                    /usr/local/bin/ffmpeg -version | head -n 1
-                    command -v Xvnc openbox xdotool > /dev/null
-                  '
-              elif [[ "$role" == starter-work || "$role" == starter-postgres ]]; then
-                bash scripts/runtime/starter-image-proof.sh "$image_id" "$role"
-              else
-                echo "Unsupported runtime role: $role" >&2
-                exit 1
-              fi
-              test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image_id"
-              # The proven layers come from the build cache. Publish them with attestations
-              # and refuse any result whose image configuration is not the proven one.
-              pushed=0
-              for push_attempt in 1 2 3; do
-                if "${build[@]}" "${attest[@]}" --push --metadata-file "$RUNNER_TEMP/$role.json" .; then
-                  pushed=1
-                  break
-                fi
-                sleep $((push_attempt * 5))
-              done
-              test "$pushed" -eq 1
-              # Attestations wrap the native image in an index. Resolve its native
-              # child and compare the real OCI config descriptor, not optional metadata.
-              native_child="$(docker buildx imagetools inspect "$image" --raw | jq -er --arg arch "$ARCH" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | if length == 1 then .[0].digest else error("unexpected published platform count") end')"
-              published_config="$(docker buildx imagetools inspect "$image@$native_child" --raw | jq -er '.config.digest')"
-              printf 'role=%s proven-config=%s published-config=%s\n' "$role" "$proven_config" "$published_config"
-              test "$published_config" = "$proven_config"
-            fi
-            digest="$(release_digest "$image")"
-            printf '%s=%s@%s\n' "${role//-/_}" "$IMAGE_ROOT/$role" "$digest" >> "$GITHUB_OUTPUT"
-          done
-      - name: Scan runtime-host image for fixable critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env: &trivy-env
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_PLATFORM: linux/${{ matrix.arch }}
-          TRIVY_SHOW_SUPPRESSED: "true"
-        with:
-          image-ref: ${{ steps.build.outputs.runtime_host }}
-          scanners: vuln
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: 1
-          format: json
-          output: ${{ runner.temp }}/runtime-host-security-scan.json
-      - name: Scan developer-ide image for fixable critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env: *trivy-env
-        with:
-          image-ref: ${{ steps.build.outputs.developer_ide }}
-          scanners: vuln
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: 1
-          format: json
-          output: ${{ runner.temp }}/developer-ide-security-scan.json
-      - name: Scan browser-tools image for fixable critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env: *trivy-env
-        with:
-          image-ref: ${{ steps.build.outputs.browser_tools }}
-          scanners: vuln
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: 1
-          format: json
-          output: ${{ runner.temp }}/browser-tools-security-scan.json
-      - name: Scan starter-work image for fixable critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env: *trivy-env
-        with:
-          image-ref: ${{ steps.build.outputs.starter_work }}
-          scanners: vuln
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: 1
-          format: json
-          output: ${{ runner.temp }}/starter-work-security-scan.json
-      - name: Scan starter-postgres image for fixable critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env: *trivy-env
-        with:
-          image-ref: ${{ steps.build.outputs.starter_postgres }}
-          scanners: vuln
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: 1
-          format: json
-          output: ${{ runner.temp }}/starter-postgres-security-scan.json
-      - name: Retain role image security scan evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: roles-security-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/runtime-host-security-scan.json
-            ${{ runner.temp }}/developer-ide-security-scan.json
-            ${{ runner.temp }}/browser-tools-security-scan.json
-            ${{ runner.temp }}/starter-work-security-scan.json
-            ${{ runner.temp }}/starter-postgres-security-scan.json
-          if-no-files-found: error
-      - name: Sign native runtime role images
-        env:
-          REFS: |
-            ${{ steps.build.outputs.runtime_host }}
-            ${{ steps.build.outputs.developer_ide }}
-            ${{ steps.build.outputs.browser_tools }}
-            ${{ steps.build.outputs.starter_work }}
-            ${{ steps.build.outputs.starter_postgres }}
-        run: |
-          set -euo pipefail
-          source scripts/kabiro/release-lib.sh
-          while IFS= read -r ref; do
-            [[ -n "$ref" ]] || continue
-            release_sign "$ref"
-          done <<< "$REFS"
-  manifests:
-    needs: [release, roles]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.roles.result == 'success' }}
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-    runs-on: ubuntu-24.04
-    outputs:
-      artifacts: ${{ steps.publish.outputs.artifacts }}
-    env:
-      RELEASE: ${{ needs.release.outputs.version }}
-      IMAGE_ROOT: ghcr.io/${{ github.repository }}
-    steps:
-      - *checkout-release
-      - *install-cosign
-      - name: Publish multi-architecture role manifests
-        id: publish
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          source scripts/kabiro/release-lib.sh
-          IMAGE_ROOT="${IMAGE_ROOT,,}"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          artifacts='{}'
-          for role in runtime-host developer-ide browser-tools starter-work starter-postgres; do
-            image="$IMAGE_ROOT/$role:$RELEASE"
-            for arch in arm64 amd64; do
-              release_require_revision "$image-$arch" "$(git rev-parse HEAD)"
-            done
-            digest="$(release_combine "$image" "$image-arm64" "$image-amd64")"
-            release_sign "$IMAGE_ROOT/$role@$digest"
-            artifacts="$(jq -c --arg role "$role" --arg ref "$IMAGE_ROOT/$role@$digest" '. + {($role): $ref}' <<< "$artifacts")"
-          done
-          printf 'artifacts=%s\n' "$artifacts" >> "$GITHUB_OUTPUT"
-  kabiro:
-    needs: [release, manifests]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.manifests.result == 'success' }}
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-          - arch: amd64
-            runner: ubuntu-24.04
-    runs-on: ${{ matrix.runner }}
-    env:
-      RELEASE: ${{ needs.release.outputs.version }}
-      ARCH: ${{ matrix.arch }}
-      IMAGE_ROOT: ghcr.io/${{ github.repository }}
-    steps:
-      - *checkout-release
-      - *install-cosign
-      - name: Build native Kabiro with exact runtime references
-        id: build
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          KABIRO_RUNTIME_ARTIFACTS: ${{ needs.manifests.outputs.artifacts }}
-        run: |
-          set -euo pipefail
-          source scripts/kabiro/release-lib.sh
-          IMAGE_ROOT="${IMAGE_ROOT,,}"
-          REVISION="$(git rev-parse HEAD)"
-          image="$IMAGE_ROOT/kabiro:$RELEASE-$ARCH"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          if release_exists "$IMAGE_ROOT/kabiro:$RELEASE"; then
-            echo 'This distribution version is already published. Choose a new release version.'
-            exit 1
-          fi
+          image="$IMAGE_ROOT/$ROLE:$RELEASE-$ARCH"
+          cache_ref="$IMAGE_ROOT/buildcache:$ROLE-$ARCH"
           reuse=false
           if release_exists "$image"; then
             release_require_revision "$image" "$REVISION"
             reuse=true
           fi
           if [[ "$reuse" == true ]]; then
-            release_require_revision "$image" "$REVISION"
-            echo "Reusing Kabiro architecture image from an earlier attempt: $image"
+            echo "Reusing architecture image from an earlier attempt: $image"
           else
             docker buildx create --use --driver-opt "image=$BUILDKIT_IMAGE"
+            dockerfile=deploy/runtime-host/Dockerfile
+            target=(--target "$ROLE")
+            context=.
+            if [[ "$ROLE" == kabiro ]]; then
+              dockerfile=deploy/kabiro/Dockerfile
+              target=()
+            elif [[ "$ROLE" == browser-tools ]]; then
+              dockerfile=deploy/browser-tools/Dockerfile
+              target=()
+            elif [[ "$ROLE" == starter-work ]]; then
+              dockerfile=templates/starter-app/.kabiro/images/work/Dockerfile
+              context=templates/starter-app
+              target=()
+            elif [[ "$ROLE" == starter-postgres ]]; then
+              dockerfile=templates/starter-app/.kabiro/images/postgres/Dockerfile
+              target=()
+            fi
+            build=(docker buildx build --platform "linux/$ARCH"
+              --cache-from "type=registry,ref=$cache_ref"
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+              --label "org.opencontainers.image.revision=$REVISION"
+              --label "org.opencontainers.image.version=$RELEASE"
+              --file "$dockerfile" "${target[@]}" --tag "$image")
+            # Build once into the local daemon to run non-root proofs, then push
+            # from the warm BuildKit cache with attestations and SBOM.
+            "${build[@]}" --provenance=false --sbom=false --load "$context"
+            image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+            if [[ "$ROLE" == kabiro ]]; then
+              docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+                --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro \
+                --env KABIRO_SMOKE_ARTIFACTS=optional --entrypoint bun \
+                --volume "$PWD/scripts/kabiro/image-smoke.ts:/smoke/image-smoke.ts:ro" \
+                "$image_id" /smoke/image-smoke.ts
+            elif [[ "$ROLE" == runtime-host ]]; then
+              bash scripts/runtime/substrate-image-proof.sh "$image_id"
+            elif [[ "$ROLE" == developer-ide ]]; then
+              docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+                --security-opt=no-new-privileges --cpus=1 --memory=256m --entrypoint node "$image_id" -e '
+                  const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
+                  assert.equal(process.getuid(), 1000);
+                  assert.equal(JSON.parse(fs.readFileSync("/opt/kabiro/theia/package.json", "utf8")).name, "kabiro-theia-browser");
+                  for (const entry of fs.readdirSync("/opt/kabiro/theia", { recursive: true, withFileTypes: true }))
+                    fs.accessSync(path.join(entry.parentPath, entry.name), fs.constants.R_OK | (entry.isDirectory() ? fs.constants.X_OK : 0));
+                '
+            elif [[ "$ROLE" == browser-tools ]]; then
+              expected_mcp="$(jq -er '.chromeDevToolsMcp.version' upstream.json)"
+              docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+                --security-opt=no-new-privileges --tmpfs /tmp --env HOME=/tmp --cpus=1 --memory=512m \
+                --env "EXPECTED_MCP_VERSION=$expected_mcp" --entrypoint /bin/sh "$image_id" -ec '
+                  test "$(id -u)" = 1000
+                  for bin in /usr/local/bin/kabiro-native-browser \
+                    /usr/local/bin/kabiro-browser-worker \
+                    /usr/local/bin/agent-desktop \
+                    /usr/local/bin/agent-desktop-linux-clipboard-owner \
+                    /opt/kabiro/chromium \
+                    /usr/local/bin/ffmpeg; do
+                    test -x "$bin"
+                  done
+                  test "$(node /opt/kabiro/browser-mcp/entrypoint.js --version)" = "$EXPECTED_MCP_VERSION"
+                  /usr/local/bin/agent-desktop --version
+                  /opt/kabiro/chromium --version
+                  /usr/local/bin/ffmpeg -version | head -n 1
+                  command -v Xvnc openbox xdotool > /dev/null
+                '
+            elif [[ "$ROLE" == starter-work || "$ROLE" == starter-postgres ]]; then
+              bash scripts/runtime/starter-image-proof.sh "$image_id" "$ROLE"
+            else
+              echo "Unsupported image role: $ROLE" >&2
+              exit 1
+            fi
             pushed=0
             for push_attempt in 1 2 3; do
-              if docker buildx build --platform "linux/$ARCH" \
-                --provenance=mode=max "--sbom=generator=$SBOM_GENERATOR" --push \
-                --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-                --label "org.opencontainers.image.revision=$REVISION" \
-                --label "org.opencontainers.image.version=$RELEASE" \
-                --file deploy/kabiro/Dockerfile --build-arg KABIRO_RUNTIME_ARTIFACTS \
-                --tag "$image" .; then
+              if "${build[@]}" --provenance=mode=max "--sbom=generator=$SBOM_GENERATOR" \
+                --cache-to "type=registry,ref=$cache_ref,mode=max" --push "$context"; then
                 pushed=1
                 break
               fi
@@ -389,19 +192,14 @@ jobs:
             test "$pushed" -eq 1
           fi
           digest="$(release_digest "$image")"
-          printf 'ref=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"
-      - name: Start the pushed Kabiro image
-        env:
-          IMAGE_REF: ${{ steps.build.outputs.ref }}
-        run: |
-          set -euo pipefail
-          docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
-            --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
-            --volume "$PWD/scripts/kabiro/image-smoke.ts:/smoke/image-smoke.ts:ro" \
-            "$IMAGE_REF" /smoke/image-smoke.ts
-      - name: Scan Kabiro image for fixable critical vulnerabilities
+          printf 'ref=%s@%s\n' "$IMAGE_ROOT/$ROLE" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Scan ${{ matrix.role }} image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env: *trivy-env
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
         with:
           image-ref: ${{ steps.build.outputs.ref }}
           scanners: vuln
@@ -409,23 +207,23 @@ jobs:
           ignore-unfixed: true
           exit-code: 1
           format: json
-          output: ${{ runner.temp }}/kabiro-security-scan.json
+          output: ${{ runner.temp }}/${{ matrix.role }}-security-scan.json
       - name: Retain image security scan evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: kabiro-security-${{ matrix.arch }}
-          path: ${{ runner.temp }}/kabiro-security-scan.json
+          name: ${{ matrix.role }}-security-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.role }}-security-scan.json
           if-no-files-found: error
-      - name: Sign Kabiro architecture image
+      - name: Sign ${{ matrix.role }} architecture image
         env:
           IMAGE_REF: ${{ steps.build.outputs.ref }}
         run: |
           set -euo pipefail
           source scripts/kabiro/release-lib.sh
           release_sign "$IMAGE_REF"
-  distribution:
-    needs: [release, kabiro]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.kabiro.result == 'success' }}
+  manifests:
+    needs: [release, verify, images]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.result == 'success' && needs.images.result == 'success' }}
     permissions:
       contents: read
       packages: write
@@ -433,13 +231,14 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       kabiro: ${{ steps.publish.outputs.kabiro }}
+      artifacts: ${{ steps.publish.outputs.artifacts }}
     env:
       RELEASE: ${{ needs.release.outputs.version }}
       IMAGE_ROOT: ghcr.io/${{ github.repository }}
     steps:
       - *checkout-release
       - *install-cosign
-      - name: Publish Kabiro manifest
+      - name: Publish multi-architecture manifests
         id: publish
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -447,23 +246,38 @@ jobs:
           set -euo pipefail
           source scripts/kabiro/release-lib.sh
           IMAGE_ROOT="${IMAGE_ROOT,,}"
+          REVISION="$(git rev-parse HEAD)"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          image="$IMAGE_ROOT/kabiro:$RELEASE"
-          digest="$(release_combine "$image" "$image-arm64" "$image-amd64")"
-          release_sign "$IMAGE_ROOT/kabiro@$digest"
-          printf 'kabiro=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"
+          artifacts='{}'
+          for role in runtime-host developer-ide browser-tools starter-work starter-postgres; do
+            image="$IMAGE_ROOT/$role:$RELEASE"
+            for arch in arm64 amd64; do
+              release_require_revision "$image-$arch" "$REVISION"
+            done
+            digest="$(release_combine "$image" "$image-arm64" "$image-amd64")"
+            release_sign "$IMAGE_ROOT/$role@$digest"
+            artifacts="$(jq -c --arg role "$role" --arg ref "$IMAGE_ROOT/$role@$digest" '. + {($role): $ref}' <<< "$artifacts")"
+          done
+          kabiro_image="$IMAGE_ROOT/kabiro:$RELEASE"
+          for arch in arm64 amd64; do
+            release_require_revision "$kabiro_image-$arch" "$REVISION"
+          done
+          kabiro_digest="$(release_combine "$kabiro_image" "$kabiro_image-arm64" "$kabiro_image-amd64")"
+          release_sign "$IMAGE_ROOT/kabiro@$kabiro_digest"
+          printf 'kabiro=%s@%s\n' "$IMAGE_ROOT/kabiro" "$kabiro_digest" >> "$GITHUB_OUTPUT"
+          printf 'artifacts=%s\n' "$artifacts" >> "$GITHUB_OUTPUT"
           {
             echo "### Kabiro $RELEASE"
             echo
             echo 'Pin this digest in the Helm chart `image` value:'
             echo
             echo '```'
-            echo "$IMAGE_ROOT/kabiro@$digest"
+            echo "$IMAGE_ROOT/kabiro@$kabiro_digest"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
   chart:
-    needs: [release, distribution, manifests]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.distribution.result == 'success' && needs.manifests.result == 'success' }}
+    needs: [release, manifests]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.manifests.result == 'success' }}
     permissions:
       contents: write
       packages: write
@@ -471,7 +285,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       RELEASE: ${{ needs.release.outputs.version }}
-      KABIRO_IMAGE: ${{ needs.distribution.outputs.kabiro }}
+      KABIRO_IMAGE: ${{ needs.manifests.outputs.kabiro }}
       RUNTIME_ARTIFACTS: ${{ needs.manifests.outputs.artifacts }}
     steps:
       - *checkout-release

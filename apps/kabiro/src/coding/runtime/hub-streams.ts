@@ -330,7 +330,7 @@ export class RuntimeStreamManager {
         if (e) this.#releaseHTTP(streamId, e);
         sendStreamClose(child, streamId);
       },
-      { highWaterMark: 4 << 20, size: (chunk) => chunk?.byteLength ?? 0 },
+      { highWaterMark: 2 << 20, size: (chunk) => chunk?.byteLength ?? 0 },
     );
     const abort = () => {
       const e = this.#httpPending.get(streamId);
@@ -435,7 +435,7 @@ export class RuntimeStreamManager {
       !entry.ready ||
       (messageType !== 1 && messageType !== 2) ||
       data.byteLength > MAX_BROWSER_SOCKET_FRAME_BYTES ||
-      entry.bytes + data.byteLength > 16 << 20 ||
+      entry.bytes + data.byteLength > 4 << 20 ||
       Math.max(1, data.byteLength) > (entry.controller.desiredSize ?? 0)
     )
       return this.#closeAppStream(id, "Browser App WebSocket output exceeds its bound");

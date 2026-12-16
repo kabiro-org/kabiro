@@ -134,7 +134,7 @@ spec:
           lifecycle:
             preStop:
               exec:
-                command: ["sh", "-c", "rm -f /tmp/kabiro-ready.json && sleep 3"]
+                command: ["sh", "-c", "rm -f /tmp/kabiro-ready.json && sleep 1"]
           readinessProbe:
             httpGet:
               path: /health/ready?installation=complete
@@ -145,7 +145,7 @@ spec:
             httpGet:
               path: /health/ready?installation=complete
               port: 3000
-            periodSeconds: 2
+            periodSeconds: 1
             timeoutSeconds: 5
             failureThreshold: 600
           # Runs only after the startup probe above, so a long first bootstrap is not restarted.

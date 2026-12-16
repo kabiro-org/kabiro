@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { access, chmod, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse as parseYAML } from "yaml";
 import pins from "../../deploy/substrate/pins.json";
@@ -12,7 +12,7 @@ import {
   preflightOptionsFromArguments,
   runPreflight,
 } from "./preflight";
-import { unsealOpenBao, verifyStateStorageWritable } from "./start";
+import { unsealOpenBao } from "./start";
 
 function clusterFixture() {
   const configuration = nativeInstallationFixture();
@@ -364,26 +364,6 @@ console.log(JSON.stringify(resources[args[4]]));`,
   f.node.spec.taints = [{ key: "kabiro.dev/role", value: "runtime", effect: "NoSchedule" }];
   expect(preflightExitCode(await runReadOnly(f))).toBe(0);
 });
-
-test.each([
-  ["writable", false],
-  ["missing", true],
-  ["readonly", true],
-] as const)("verifyStateStorageWritable handles %s directory", (mode, shouldFail) =>
-  withTempDir("kabiro-state-", async (dir) => {
-    const target = mode === "missing" ? join(dir, "absent") : dir;
-    if (mode === "readonly") await chmod(dir, 0o500);
-    try {
-      if (shouldFail) await expect(verifyStateStorageWritable(target)).rejects.toThrow();
-      else {
-        await verifyStateStorageWritable(target);
-        expect(await readdir(target)).toEqual([]);
-      }
-    } finally {
-      if (mode === "readonly") await chmod(dir, 0o700);
-    }
-  }),
-);
 
 test.each([
   [{ initialized: true, sealed: true }, "unsealed", 1],

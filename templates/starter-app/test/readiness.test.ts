@@ -45,8 +45,8 @@ test("permanent failure is bounded and does not expose a credential-bearing driv
     ),
     { message: "Starter PostgreSQL did not become ready" },
   );
-  assert.equal(probes, 30);
-  assert.equal(pauses, 29);
+  assert.equal(probes, 200);
+  assert.equal(pauses, 199);
 });
 
 test("cancellation during the readiness wait never dispatches another query", async () => {

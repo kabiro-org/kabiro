@@ -341,20 +341,22 @@ function createBackgroundJobs(ready: () => Promise<boolean> = async () => true) 
     );
   }
 
-  const readyProbe = setInterval(() => {
+  const probeReady = () => {
     if (stopping || isReady) return clearReadyProbe();
     void checkReady().then((ok) => {
       if (!ok || stopping) return;
       clearReadyProbe();
       for (const trigger of immediateRunners) trigger();
     });
-  }, 1_000);
+  };
+  const readyProbe = setInterval(probeReady, 250);
   const clearReadyProbe = () => {
     clearInterval(readyProbe);
     cancelTimers.delete(clearReadyProbe);
   };
   readyProbe.unref();
   cancelTimers.add(clearReadyProbe);
+  probeReady();
 
   function close() {
     if (closing) return closing;

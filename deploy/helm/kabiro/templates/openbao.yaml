@@ -75,15 +75,15 @@ spec:
                 - sh
                 - -c
                 - 'bao status -address=https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200 -ca-cert=/bao/tls/ca.crt >/dev/null'
-            periodSeconds: 5
+            periodSeconds: 2
             timeoutSeconds: 5
           # A sealed OpenBao (exit 2) is alive; only an unreachable listener (exit 1) restarts it.
           startupProbe:
             exec:
               command: [sh, -c, {{ $localStatus | quote }}]
-            periodSeconds: 5
+            periodSeconds: 1
             timeoutSeconds: 5
-            failureThreshold: 60
+            failureThreshold: 300
           livenessProbe:
             # A stalled container-exec request must not restart and reseal a
             # store whose listener is still reachable. Startup and readiness

@@ -96,7 +96,7 @@ COPY apps/kabiro/public ./apps/kabiro/public
 COPY --from=build /opt/kabiro/apps/kabiro/dist ./apps/kabiro/dist
 COPY packages ./packages
 COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
-COPY scripts/kabiro/artifacts.ts scripts/kabiro/forge-identity.ts scripts/kabiro/forge-logout.ts scripts/kabiro/readiness.ts scripts/kabiro/openbao-bootstrap.ts scripts/kabiro/native-installation.ts ./scripts/kabiro/
+COPY scripts/kabiro/artifacts.ts scripts/kabiro/forge-identity.ts scripts/kabiro/forge-logout.ts scripts/kabiro/openbao-bootstrap.ts scripts/kabiro/native-installation.ts ./scripts/kabiro/
 COPY scripts/kubernetes/start.ts scripts/kubernetes/preflight.ts scripts/kubernetes/command.ts scripts/kubernetes/config.ts scripts/kubernetes/kubernetes-api.ts ./scripts/kubernetes/
 COPY templates ./templates
 # Runtime keeps the sealed baseline and models, not Kabiro's tests or build-time generators.

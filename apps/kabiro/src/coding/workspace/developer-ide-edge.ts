@@ -30,12 +30,11 @@ export interface DeveloperIDEGrant {
 type CachedIDEGrant = DeveloperIDEGrant & {
   readonly kind: "exchange" | "access";
   endpoint: string | null;
-  verifiedAt: number;
+  verified: boolean;
 };
 export const developerIDEPath = (userID: string, epoch = 1) => `/editor/${userID}/${epoch}/`;
 
 const MAX_IDE_GRANTS = 4_096;
-const IDE_GRANT_VERIFY_TTL_MS = 10_000;
 
 export interface DeveloperEditorSocketData {
   readonly kind: "developer-editor";
@@ -284,7 +283,7 @@ export function createDeveloperIDEEdge(
       const view = await editors.get(grant.userID);
       if (view.state !== "ready" || !view.endpoint) return null;
       grant.endpoint = view.endpoint;
-      grant.verifiedAt = now();
+      grant.verified = true;
       return view.endpoint;
     } catch (cause) {
       if (cause instanceof CommandError) return null;
@@ -304,12 +303,7 @@ export function createDeveloperIDEEdge(
         grants.revoke(token);
         continue;
       }
-      if (
-        !requireFresh &&
-        grant.endpoint &&
-        grant.verifiedAt > 0 &&
-        currentNow - grant.verifiedAt < IDE_GRANT_VERIFY_TTL_MS
-      )
+      if (!requireFresh && grant.endpoint && grant.verified)
         return { token, grant, endpoint: grant.endpoint };
       const endpoint = await validEndpoint(grant);
       if (!endpoint || grants.get(token) !== grant) {
@@ -345,7 +339,7 @@ export function createDeveloperIDEEdge(
       ...exchange,
       kind: "access",
       endpoint,
-      verifiedAt: now(),
+      verified: true,
     });
     if (!accessToken) return undefined;
     url.searchParams.delete("kabiro-grant");
@@ -439,11 +433,11 @@ export function createDeveloperIDEEdge(
         embedded,
         kind: "exchange",
         endpoint: editor.endpoint ?? null,
-        verifiedAt: 0,
+        verified: false,
       };
       if (!(await hasValidSession(grant)))
         throw new CommandError("forbidden", "Editor access required");
-      grant.verifiedAt = now();
+      grant.verified = true;
       const token = grants.issue(grant);
       const url = new URL(developerIDEPath(userID), developerIDEOrigin(kabiroOrigin, userID));
       url.searchParams.set("kabiro-grant", token);
@@ -566,7 +560,7 @@ export function createDeveloperIDEEdge(
         connection.bytes = 0;
       });
       backend.addEventListener("message", (event) => {
-        if (socket.getBufferedAmount() > 12 << 20)
+        if (socket.getBufferedAmount() > 4 << 20)
           return socket.close(1009, "Editor output limit exceeded");
         socket.send(
           typeof event.data === "string" ? event.data : new Uint8Array(event.data as ArrayBuffer),
@@ -585,7 +579,7 @@ export function createDeveloperIDEEdge(
       if (!grants.has(socket.data.token)) return socket.close(1008, "Editor access revoked");
       const bytes = typeof message === "string" ? Buffer.byteLength(message) : message.byteLength;
       if (
-        connection.backend.bufferedAmount + connection.bytes + bytes > 12 << 20 ||
+        connection.backend.bufferedAmount + connection.bytes + bytes > 4 << 20 ||
         connection.queue.length >= 64
       )
         return socket.close(1009, "Editor input limit exceeded");
@@ -607,7 +601,7 @@ export function createDeveloperIDEEdge(
       grants.revokeWhere((grant) => grant.userID === userID);
     },
     invalidateVerification() {
-      for (const grant of grants.values()) grant.verifiedAt = 0;
+      for (const grant of grants.values()) grant.verified = false;
     },
     async sweep(userID?: string): Promise<boolean> {
       let swept = false;

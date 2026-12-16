@@ -1,6 +1,4 @@
-import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { chmod, mkdir, open, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
@@ -22,46 +20,11 @@ import {
   requireNativeStarterImages,
 } from "../kabiro/native-installation";
 import { bootstrapOpenBao, unsealOpenBao } from "../kabiro/openbao-bootstrap";
-import { waitForKabiro } from "../kabiro/readiness";
 import { runCommand } from "./command";
 import { kubernetesCommand } from "./config";
 import { inClusterKubernetesRequest, serviceAccountConfiguration } from "./kubernetes-api";
 
 export { unsealOpenBao };
-
-export async function verifyStateStorageWritable(stateDirectory: string): Promise<void> {
-  const probePath = resolve(stateDirectory, `.storage-probe-${crypto.randomUUID()}`);
-  const expected = randomBytes(64);
-  const writer = await open(
-    probePath,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-    0o600,
-  );
-  let failed = false;
-  try {
-    try {
-      await writer.writeFile(expected);
-      await writer.sync();
-    } finally {
-      await writer.close();
-    }
-    const reader = await open(probePath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const observed = await reader.readFile();
-      if (!observed.equals(expected)) {
-        throw new Error("Mounted state storage probe read-back mismatch");
-      }
-    } finally {
-      await reader.close();
-    }
-  } catch (cause) {
-    failed = true;
-    throw cause;
-  } finally {
-    if (failed) await unlink(probePath).catch(() => {});
-    else await unlink(probePath);
-  }
-}
 
 function required(name: string) {
   const value = process.env[name];
@@ -83,7 +46,7 @@ async function waitHTTP(url: string) {
     const ready = response?.ok;
     await response?.body?.cancel();
     if (ready) return;
-    await Bun.sleep(250);
+    await Bun.sleep(100);
   }
   throw new Error(`Service at ${new URL(url).origin} did not become ready`);
 }
@@ -107,9 +70,10 @@ async function startKubernetesInstallation() {
   const bootStart = Date.now();
   const directory = required("KABIRO_STATE_DIRECTORY");
   const readyFile = process.env["KABIRO_READY_FILE"] || "/tmp/kabiro-ready.json";
-  const artifacts = runtimeArtifactsSchema.parse(
-    JSON.parse(await readFile(resolve("runtime-artifacts.json"), "utf8")),
-  );
+  const artifactsRaw =
+    process.env["KABIRO_RUNTIME_ARTIFACTS"]?.trim() ||
+    (await readFile(resolve("runtime-artifacts.json"), "utf8"));
+  const artifacts = runtimeArtifactsSchema.parse(JSON.parse(artifactsRaw));
   const nativeConfiguration = requireNativeInstallation(process.env, {
     editorPrincipal: `user:system:serviceaccount:${required("KABIRO_NAMESPACE")}:${required("KABIRO_SERVICE_ACCOUNT")}`,
   });
@@ -197,8 +161,12 @@ async function startKubernetesInstallation() {
     return pod;
   }
 
+  let forgePodVerified = false;
   async function shell(script: string) {
-    await observedForgePod();
+    if (!forgePodVerified) {
+      await observedForgePod();
+      forgePodVerified = true;
+    }
     return execute(
       ["exec", "-i", forgePod, "-n", namespace, "-c", "forgejo", "--", "sh", "-s"],
       `set -eu\n${script}\n`,
@@ -206,8 +174,11 @@ async function startKubernetesInstallation() {
   }
   const forge = (args: string[]) => shell(`exec forgejo ${args.map(quote).join(" ")}`);
 
+  // Eagerly parse/compile the server module graph in parallel with I/O bootstrap.
+  const serverModuleTask = import("../../apps/kabiro/src/server");
+
   // Run independent bootstrap tasks in parallel so DB migration does not wait
-  // behind the storage probe or Forgejo setup.
+  // behind OpenBao or Forgejo setup.
   const atespaceTask = (async () => {
     if (!nativeConfiguration.atespace) return;
     const atespace = nativeConfiguration.atespace;
@@ -236,11 +207,6 @@ async function startKubernetesInstallation() {
         if (!(cause instanceof SubstrateRPCError && cause.code === "AlreadyExists")) throw cause;
       });
     }
-  })();
-
-  const storageProbeTask = (async () => {
-    console.log("Checking the installation's mounted state storage");
-    await verifyStateStorageWritable(directory);
   })();
 
   const openbaoDirectory = resolve(directory, "openbao");
@@ -310,11 +276,11 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
   })();
 
   console.log("Preparing encrypted secrets and retained data services");
-  const [openbao, forgeTokens] = await Promise.all([
+  const [openbao, forgeTokens, { startKabiroServer }] = await Promise.all([
     openbaoTask,
     forgeTokensTask,
+    serverModuleTask,
     databaseTask,
-    storageProbeTask,
     atespaceTask,
   ]);
 
@@ -331,7 +297,6 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
 
   // Run the HTTP server and lifecycle in this same Bun process (PID 1) instead
   // of spawning a duplicate child process that wastes ~140 MB idle RSS.
-  const { startKabiroServer } = await import("../../apps/kabiro/src/server");
   const serverHandle = await startKabiroServer();
 
   let stopping = false;
@@ -386,16 +351,6 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
   let shutdownExitCode: number | undefined;
   try {
     const loopback = `http://127.0.0.1:${process.env["KABIRO_PORT"] ?? "3000"}`;
-    await waitForKabiro({
-      server: {
-        get exitCode() {
-          return exitCode;
-        },
-        exited: shutdownRequested.promise,
-      },
-      baseURL: loopback,
-      startupID,
-    });
     const sourceFile = resolve(directory, "forge-identity.json");
     const retainedSource = await readFile(sourceFile, "utf8").catch(
       (cause: NodeJS.ErrnoException) => {
@@ -448,10 +403,11 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
               while (Date.now() < deadline) {
                 const current = await observedForgePod().catch(() => null);
                 if (current && current.metadata.uid !== previous.metadata.uid) {
+                  forgePodVerified = true;
                   await waitHTTP(new URL("/api/healthz", apiURL).href);
                   return;
                 }
-                await Bun.sleep(250);
+                await Bun.sleep(100);
               }
               throw new Error("Forgejo did not confirm its owned identity reload");
             },

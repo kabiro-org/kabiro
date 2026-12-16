@@ -5,7 +5,6 @@ import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
 import { type SetupTask, setupTask } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
-import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { logFailure } from "../server/failure-log";
@@ -104,35 +103,25 @@ export function createSetupReadiness(input: {
     projectID: string,
     transform: (current: ReadinessMap) => ReadinessMap | null,
   ): Promise<ReadinessMap> {
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const result = await sql.begin(async (transaction) => {
-        const tx = drizzleTransaction(transaction);
-        const [row] = await tx
-          .select({ setupReadiness: project.setupReadiness })
-          .from(project)
-          .where(eq(project.id, projectID));
-        if (!row) return { done: true as const, value: {} };
-        const rawCurrent = row.setupReadiness ?? null;
-        const current: ReadinessMap = { ...(rawCurrent ?? {}) };
-        const next = transform(current);
-        if (!next) return { done: true as const, value: current };
-        const [saved] = await tx
-          .update(project)
-          .set({ setupReadiness: next })
-          .where(
-            and(
-              eq(project.id, projectID),
-              expression`COALESCE(${project.setupReadiness}, '{}'::jsonb) = ${JSON.stringify(rawCurrent ?? {})}::text::jsonb`,
-            ),
-          )
-          .returning({ id: project.id });
-        if (!saved) return { done: false as const };
-        await notifyLifecycle(projectID, transaction);
-        return { done: true as const, value: next };
-      });
-      if (result.done) return result.value;
-    }
-    throw new CommandError("conflict", "Project readiness changed concurrently. Try again.");
+    return sql.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      const [row] = await tx
+        .select({ setupReadiness: project.setupReadiness })
+        .from(project)
+        .where(eq(project.id, projectID));
+      if (!row) return {};
+      const current: ReadinessMap = { ...(row.setupReadiness ?? {}) };
+      const next = transform(current);
+      if (!next) return current;
+      await tx
+        .update(project)
+        .set({
+          setupReadiness: expression`COALESCE(${project.setupReadiness}, '{}'::jsonb) || ${JSON.stringify(next)}::text::jsonb`,
+        })
+        .where(eq(project.id, projectID));
+      await notifyLifecycle(projectID, transaction);
+      return next;
+    });
   }
 
   async function mutateReadinessKey<T>(
@@ -142,34 +131,30 @@ export function createSetupReadiness(input: {
       existing: ProjectSetupReadinessEntry | undefined,
     ) => { next: ProjectSetupReadinessEntry; result: T } | null,
   ): Promise<T | undefined> {
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const outcome = await sql.begin(async (transaction) => {
-        const tx = drizzleTransaction(transaction);
-        const [row] = await tx
-          .select({ setupReadiness: project.setupReadiness })
-          .from(project)
-          .where(eq(project.id, projectID));
-        if (!row) return { done: true as const, result: undefined };
-        const existing = row.setupReadiness?.[name];
-        const planned = transform(existing);
-        if (!planned) return { done: true as const, result: undefined };
-        const keyGuard = existing
-          ? expression`(${project.setupReadiness}->${name}) = ${JSON.stringify(existing)}::text::jsonb`
-          : expression`NOT (COALESCE(${project.setupReadiness}, '{}'::jsonb) ? ${name})`;
-        const [saved] = await tx
-          .update(project)
-          .set({
-            setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY[${name}::text], ${JSON.stringify(planned.next)}::text::jsonb, true)`,
-          })
-          .where(and(eq(project.id, projectID), keyGuard))
-          .returning({ id: project.id });
-        if (!saved) return { done: false as const };
-        await notifyLifecycle(projectID, transaction);
-        return { done: true as const, result: planned.result };
-      });
-      if (outcome.done) return outcome.result;
-    }
-    throw new CommandError("conflict", "Project readiness changed concurrently. Try again.");
+    return sql.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      const [row] = await tx
+        .select({ setupReadiness: project.setupReadiness })
+        .from(project)
+        .where(eq(project.id, projectID));
+      if (!row) return undefined;
+      const existing = row.setupReadiness?.[name];
+      const planned = transform(existing);
+      if (!planned) return undefined;
+      const stateGuard = existing
+        ? expression`(${project.setupReadiness}->${name}->>'state') = ${existing.state}`
+        : expression`NOT (COALESCE(${project.setupReadiness}, '{}'::jsonb) ? ${name})`;
+      const [saved] = await tx
+        .update(project)
+        .set({
+          setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY[${name}::text], ${JSON.stringify(planned.next)}::text::jsonb, true)`,
+        })
+        .where(and(eq(project.id, projectID), stateGuard))
+        .returning({ id: project.id });
+      if (!saved) return undefined;
+      await notifyLifecycle(projectID, transaction);
+      return planned.result;
+    });
   }
 
   async function status(projectID: string, userID: string) {

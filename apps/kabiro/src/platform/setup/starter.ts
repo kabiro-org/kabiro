@@ -46,7 +46,11 @@ function actorTemplate(images: StarterImages) {
           {
             name: "work",
             image: images.development,
-            command: ["/bin/sh", "-ec", "npm ci && npm run db:wait && npm run db:migrate"],
+            command: [
+              "/bin/sh",
+              "-ec",
+              'if [ -f /opt/kabiro-starter-deps/package-lock.sha256 ] && [ "$(sha256sum package-lock.json | awk \'{print $1}\')" = "$(cat /opt/kabiro-starter-deps/package-lock.sha256)" ]; then [ -e node_modules ] || ln -s /opt/kabiro-starter-deps/node_modules node_modules; else [ -L node_modules ] && rm -f node_modules; npm ci --no-audit --no-fund; fi && npm run db:wait && npm run db:migrate',
+            ],
             volumeMounts: [{ name: "source", mountPath: "/workspace" }],
           },
           {

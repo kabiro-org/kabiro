@@ -128,7 +128,7 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
     try {
       health = sealStatusSchema.parse(await api("sys/seal-status"));
     } catch {
-      await Bun.sleep(500);
+      await Bun.sleep(150);
     }
   }
   if (!health) throw new Error("OpenBao did not become reachable over verified TLS");
@@ -167,7 +167,7 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
     } as RequestInit).catch(() => null);
     active = res?.status === 200;
     await res?.body?.cancel();
-    if (!active) await Bun.sleep(250);
+    if (!active) await Bun.sleep(100);
   }
   if (!active) throw new Error("OpenBao did not establish active encrypted storage");
 
@@ -215,10 +215,14 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
   }
 
   async function provisionPolicies(token: string) {
-    await api("sys/policies/acl/kabiro-environments", { policy: openBaoPolicy }, token);
-    await api("sys/policies/acl/kabiro-backup", { policy: backupPolicy }, token);
-    await api("auth/approle/role/kabiro-environments", applicationRole, token);
-    await api("auth/approle/role/kabiro-backup", backupRole, token);
+    await Promise.all([
+      api("sys/policies/acl/kabiro-environments", { policy: openBaoPolicy }, token),
+      api("sys/policies/acl/kabiro-backup", { policy: backupPolicy }, token),
+    ]);
+    await Promise.all([
+      api("auth/approle/role/kabiro-environments", applicationRole, token),
+      api("auth/approle/role/kabiro-backup", backupRole, token),
+    ]);
     await ensureLogin("kabiro-backup", backupFile, file("openbao-backup-secret-id.json"), token);
   }
 
@@ -229,18 +233,33 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
 
   if (bootstrap.root_token) {
     const root = bootstrap.root_token;
-    const mounts = z
-      .record(z.string(), z.unknown())
-      .parse(await api("sys/mounts", undefined, root));
-    if (!mounts["kabiro/"])
-      await api("sys/mounts/kabiro", { type: "kv", options: { version: "2" } }, root);
-    const auth = z.record(z.string(), z.unknown()).parse(await api("sys/auth", undefined, root));
-    if (!auth["approle/"]) await api("sys/auth/approle", { type: "approle" }, root);
-    await api("sys/policies/acl/kabiro-admin", { policy: adminPolicy }, root);
-    await api("auth/approle/role/kabiro-admin", adminRole, root);
-    await provisionPolicies(root);
-    await ensureLogin("kabiro-environments", loginFile, file("openbao-secret-id.json"), root);
-    await ensureLogin("kabiro-admin", adminFile, file("openbao-admin-secret-id.json"), root);
+    const [mountsRaw, authRaw] = await Promise.all([
+      api("sys/mounts", undefined, root),
+      api("sys/auth", undefined, root),
+    ]);
+    const mounts = z.record(z.string(), z.unknown()).parse(mountsRaw);
+    const auth = z.record(z.string(), z.unknown()).parse(authRaw);
+    await Promise.all([
+      mounts["kabiro/"]
+        ? Promise.resolve()
+        : api("sys/mounts/kabiro", { type: "kv", options: { version: "2" } }, root),
+      auth["approle/"] ? Promise.resolve() : api("sys/auth/approle", { type: "approle" }, root),
+    ]);
+    await Promise.all([
+      api("sys/policies/acl/kabiro-admin", { policy: adminPolicy }, root),
+      api("sys/policies/acl/kabiro-environments", { policy: openBaoPolicy }, root),
+      api("sys/policies/acl/kabiro-backup", { policy: backupPolicy }, root),
+    ]);
+    await Promise.all([
+      api("auth/approle/role/kabiro-admin", adminRole, root),
+      api("auth/approle/role/kabiro-environments", applicationRole, root),
+      api("auth/approle/role/kabiro-backup", backupRole, root),
+    ]);
+    await Promise.all([
+      ensureLogin("kabiro-backup", backupFile, file("openbao-backup-secret-id.json"), root),
+      ensureLogin("kabiro-environments", loginFile, file("openbao-secret-id.json"), root),
+      ensureLogin("kabiro-admin", adminFile, file("openbao-admin-secret-id.json"), root),
+    ]);
     await writeFile(policyFile, openBaoPolicyVersion, { mode: 0o600 });
   } else if (await needsPolicySync()) {
     const adminRaw = await retained(adminFile);

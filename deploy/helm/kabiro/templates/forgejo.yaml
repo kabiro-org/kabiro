@@ -45,7 +45,7 @@ spec:
             - |
               set -eu
               until pg_isready -h "$PGHOST" -p 5432 -U kabiro -d kabiro -t 3 >/dev/null 2>&1; do
-                sleep 2
+                sleep 0.5
               done
               if ! psql -h "$PGHOST" -p 5432 -U kabiro -d kabiro -XtAc "SELECT 1 FROM pg_database WHERE datname = 'forgejo'" | grep -qx 1; then
                 psql -h "$PGHOST" -p 5432 -U kabiro -d kabiro -v ON_ERROR_STOP=1 -c "CREATE DATABASE forgejo OWNER kabiro"
@@ -122,9 +122,9 @@ spec:
           # First start runs database migrations.
           startupProbe:
             httpGet: {path: /api/healthz, port: 3000}
-            periodSeconds: 5
+            periodSeconds: 1
             timeoutSeconds: 5
-            failureThreshold: 120
+            failureThreshold: 300
           readinessProbe:
             httpGet: {path: /api/healthz, port: 3000}
             periodSeconds: 2

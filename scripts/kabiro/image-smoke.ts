@@ -5,7 +5,6 @@ import { resolve } from "node:path";
 
 const root = process.cwd();
 const { runtimeArtifactsSchema } = await import(resolve(root, "scripts/kabiro/artifacts.ts"));
-await import(resolve(root, "scripts/kabiro/readiness.ts"));
 await import(resolve(root, "scripts/kabiro/native-installation.ts"));
 await import(resolve(root, "scripts/kubernetes/preflight.ts"));
 await import(resolve(root, "apps/kabiro/src/platform/server/application.ts"));

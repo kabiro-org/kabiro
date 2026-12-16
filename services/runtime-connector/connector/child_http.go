@@ -218,7 +218,7 @@ type lazyStartWaiter struct {
 }
 
 func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, _ protocol.Assignment, channel protocol.Channel) error {
-	if channel.Kind != "app" {
+	if channel.Kind != "app" && channel.Kind != "agent" {
 		return nil
 	}
 	assignment, _, mgrs := runtime.snapshot()

@@ -28,7 +28,7 @@ objectStorage:
   enabled: true
   size: 16Gi
   resources:
-    requests: {cpu: 100m, memory: 128Mi}
+    requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: "1", memory: 512Mi}
 
 externalObjectStorage:
@@ -41,7 +41,7 @@ externalObjectStorage:
 postgres:
   enabled: true
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
+    requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: "1", memory: 1Gi}
 
 # Used only when postgres.enabled is false. Secret must hold a PostgreSQL connection URI.
@@ -51,12 +51,12 @@ externalDatabase:
 
 forgejo:
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
+    requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: "2", memory: 1Gi}
 
 openbao:
   resources:
-    requests: {cpu: 50m, memory: 128Mi}
+    requests: {cpu: 25m, memory: 64Mi}
     limits: {cpu: "1", memory: 512Mi}
 
 attachments:
@@ -112,7 +112,7 @@ edge:
   # Optional ServiceAccount annotations (e.g. Azure/AWS/GCP Workload Identity for passwordless ACME DNS-01).
   serviceAccountAnnotations: {}
   resources:
-    requests: {cpu: 50m, memory: 64Mi}
+    requests: {cpu: 25m, memory: 32Mi}
     limits: {cpu: "1", memory: 256Mi}
 
 # TLS termination on the built-in edge proxy:
@@ -150,8 +150,8 @@ metrics:
 
 resources:
   requests:
-    cpu: 250m
-    memory: 512Mi
+    cpu: 100m
+    memory: 256Mi
   limits:
     cpu: "2"
     memory: 2Gi
@@ -185,7 +185,7 @@ voice:
   # Allows one-time initial weight pull into the retained PVC; set false for pre-seeded air-gapped installs.
   allowModelDownloadEgress: true
   resources:
-    requests: {cpu: 100m, memory: 384Mi}
+    requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: "2", memory: 2Gi}
 
 # Shared stateless browser-only Theia IDE frontend served via Kabiro's authenticated edge proxy
@@ -198,7 +198,7 @@ developerIDE:
   image: ""
   replicas: 1
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
+    requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: "1", memory: 768Mi}
 
 # Native TCP SSH gateway for direct OpenSSH / Remote-SSH IDE access into Substrate Workspaces
