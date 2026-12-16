@@ -280,8 +280,6 @@ export const settingsCoreEn = {
   setupUnavailable: "Setup is unavailable.",
   setupInspecting: "Inspecting…",
   setupInspectProject: "Inspect project setup",
-  setupUnavailableDraftRetained: "Setup is unavailable. Your draft is retained.",
-  setupOpening: "Opening your setup…",
   setupProjectSourceAria: "Project source",
   setupKindStarterLabel: "Web app",
   setupKindStarterDetail: "Solid · PostgreSQL · authentication · OpenTelemetry",
@@ -297,11 +295,6 @@ export const settingsCoreEn = {
   setupStarterNote:
     "Ready to run with sign-up, sign-in, and a protected home screen — no boilerplate to strip out.",
   setupImportProject: "Import project",
-  setupCreatingRepo: "Creating your repository…",
-  setupRepoSetup: "Repository setup",
-  setupRetrySetup: "Retry setup",
-  setupStartAnotherNote:
-    "Your previous repository and setup are retained. Use a different repository name for the new setup.",
   setupStartAnotherButton: "Start another setup",
   setupOpenProject: "Open project",
   setupModelsAndProtectedSettings: "Models and protected settings",

@@ -21,7 +21,6 @@ type LifecycleServices = Pick<
   | "monitoringWorker"
   | "observeRecoveredRuntimes"
   | "projectAgentController"
-  | "projectSetup"
   | "setupReadiness"
   | "releaseController"
   | "reviewMedia"

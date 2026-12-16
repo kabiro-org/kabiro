@@ -519,9 +519,7 @@ function buildDesktopContext(
         signals.setEpicProposals((current) => ({ ...current, [entry.id]: parsed.data }));
     },
   });
-  const projectSetup = initialSession.systemManager
-    ? createProjectSetupInteraction(userID)
-    : undefined;
+  const projectSetup = initialSession.systemManager ? createProjectSetupInteraction() : undefined;
 
   const core: DesktopCore = {
     userID,

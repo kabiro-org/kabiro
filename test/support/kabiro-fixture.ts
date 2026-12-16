@@ -54,7 +54,6 @@ export async function deleteKabiroProject(
         throw Error(
           "UI fixture has native execution or retained Source; no product history or Source was deleted",
         );
-      await transaction`UPDATE auth."user" SET setup_draft = NULL WHERE setup_draft->>'projectID'=${projectID}`;
       // Delete non-cascading (ON DELETE NO ACTION / RESTRICT) children and break cycles;
       // usage_operation, agent_turn, conversation_entry, ticket_dependency, epic,
       // model_settings, project_membership, project_agent*, and learning_* cascade from project.

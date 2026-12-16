@@ -370,20 +370,15 @@ export const projectSetupCreate = projectSetupFields
   })
   .strict();
 
-export const projectSetupRetry = z.strictObject({
-  id: z.uuid(),
-  importToken: setupImportToken.optional(),
+export const projectSetupView = z.strictObject({
+  projectID: z.uuid(),
+  name: trimmed(200),
+  slug: z
+    .string()
+    .trim()
+    .regex(/^[a-z][a-z0-9-]{1,62}$/),
+  kind: projectSetupFields.shape.kind,
 });
-
-export const projectSetupView = projectSetupFields
-  .extend({
-    id: z.uuid(),
-    state: z.enum(["creating", "created", "failed"]),
-    projectID: z.uuid().nullable(),
-    commandID: z.uuid().nullable(),
-    failure: z.string().nullable(),
-  })
-  .strict();
 
 export type ProjectSetupFields = z.output<typeof projectSetupFields>;
 

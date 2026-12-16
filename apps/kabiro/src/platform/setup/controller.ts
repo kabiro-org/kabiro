@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import {
   type createDatabase,
@@ -5,16 +6,15 @@ import {
   drizzleTransaction,
   isUniqueViolation,
 } from "#db/client";
-import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
-import { authUser, type ProjectSetupDraftRecord, project } from "#db/schema";
+import { authUser, project } from "#db/schema";
 import {
   isStarterProjectKind,
   type ProjectSetupView,
   projectImportURL,
   projectSetupCreate,
-  projectSetupRetry,
   projectSetupView,
 } from "#domain/project";
+import { formatUuidV5 } from "#domain/schema-primitives";
 import { type createForgejoClient, ForgeConflictError } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import { commitProjectRegistrationIn, createAccessController } from "../access/api";
@@ -22,7 +22,6 @@ import { logFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
 
 type Database = ReturnType<typeof createDatabase>;
-type SetupDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
 export type SetupCreateProjectIn = (
   transaction: DatabaseTransaction,
@@ -37,15 +36,8 @@ export type SetupCreateProjectIn = (
   },
 ) => Promise<unknown>;
 
-const conflictError = () =>
-  new CommandError("conflict", "Project setup changed. Reload before continuing.");
-
-const setupDraftInvalidationEvent = (userID: string) => ({
-  projectId: SYSTEM_PROJECT_ID,
-  scope: "projects" as const,
-  resourceId: userID,
-  audience: userID,
-});
+const deterministicSetupUUID = (scope: string, userID: string, commandID: string) =>
+  formatUuidV5(createHash("sha256").update(`${scope}:${userID}:${commandID}`).digest());
 
 function formatSetupFailure(error: unknown, kind: "starter" | "import"): string {
   if (error instanceof CommandError) return error.message;
@@ -84,27 +76,6 @@ function resolveSourceURL(draft: { kind: string; sourceURL: string }, origins: r
   }
 }
 
-function parseDraftView(record: ProjectSetupDraftRecord | null | undefined) {
-  if (!record || (record.completedAt !== null && record.state !== "created")) return null;
-  const { version: _v, createdAt: _c, updatedAt: _u, completedAt: _d, ...view } = record;
-  return projectSetupView.parse(view);
-}
-
-function parseRequiredDraftView(record: ProjectSetupDraftRecord): ProjectSetupView {
-  const view = parseDraftView(record);
-  if (!view) throw new Error("Expected active Project setup draft view");
-  return view;
-}
-
-async function loadDraftRecord(db: SetupDb, userID: string) {
-  const [row] = await db
-    .select({ setupDraft: authUser.setupDraft })
-    .from(authUser)
-    .where(eq(authUser.id, userID))
-    .limit(1);
-  return row?.setupDraft ?? null;
-}
-
 export function createProjectSetupController(options: {
   database: Database;
   forge: ReturnType<typeof createForgejoClient>;
@@ -118,43 +89,27 @@ export function createProjectSetupController(options: {
   const { client: sql, db } = options.database;
   const access = options.access ?? createAccessController(options.database);
 
-  async function saveDraft(
-    userID: string,
-    record: ProjectSetupDraftRecord | null,
-    onlyIfNotCreated = false,
+  async function ensureRepository(
+    input: { setupID: string; slug: string; kind: "starter" | "import"; sourceURL: string },
+    importToken?: string,
   ) {
-    const where = onlyIfNotCreated
-      ? and(
-          eq(authUser.id, userID),
-          expression`COALESCE(${authUser.setupDraft}->>'state', '') <> 'created'`,
-        )
-      : eq(authUser.id, userID);
-    const [updated] = await db
-      .update(authUser)
-      .set({ setupDraft: record, updatedAt: expression`now()` })
-      .where(where)
-      .returning({ id: authUser.id });
-    if (updated) await notifyInvalidation(db, setupDraftInvalidationEvent(userID));
-  }
-
-  async function ensureRepository(record: ProjectSetupDraftRecord, importToken?: string) {
-    const repository = { owner: options.forgeOwner, name: record.slug };
-    let observed = await options.forge.setupRepository(repository, record.id);
+    const repository = { owner: options.forgeOwner, name: input.slug };
+    let observed = await options.forge.setupRepository(repository, input.setupID);
     if (!observed) {
       observed = await options.forge.createSetupRepository({
         repository,
-        setupID: record.id,
-        ...(record.kind === "import" ? { sourceURL: record.sourceURL } : {}),
+        setupID: input.setupID,
+        ...(input.kind === "import" ? { sourceURL: input.sourceURL } : {}),
         ...(importToken ? { importToken } : {}),
       });
     }
-    if (isStarterProjectKind(record.kind)) {
+    if (isStarterProjectKind(input.kind)) {
       if (!(await options.forge.getBranch(repository, observed.defaultBranch || "main"))) {
         await options.forge.createSetupFiles({
           repository,
           branch: "main",
           files: await starterFiles(),
-          setupID: record.id,
+          setupID: input.setupID,
         });
       }
       return "main";
@@ -172,23 +127,50 @@ export function createProjectSetupController(options: {
     return observed.defaultBranch;
   }
 
-  async function commitAndFinalize(
-    userID: string,
-    record: ProjectSetupDraftRecord,
-    importToken?: string,
-  ): Promise<ProjectSetupView> {
-    const projectID = record.projectID;
-    if (!projectID) throw conflictError();
+  async function create(userID: string, input: unknown): Promise<ProjectSetupView> {
+    await access.requireSystemManager(userID);
+    const value = projectSetupCreate.parse(input);
+    const sourceURL = resolveSourceURL(value, options.importOrigins);
+    if (value.importToken && value.kind !== "import")
+      throw new CommandError("invalid", "Access tokens are only used when importing a repository.");
+
+    const setupID = deterministicSetupUUID("project-setup-id", userID, value.commandID);
+    const projectID = deterministicSetupUUID("project-setup-project", userID, value.commandID);
+    const resultView = () =>
+      projectSetupView.parse({
+        projectID,
+        name: value.name,
+        slug: value.slug,
+        kind: value.kind,
+      });
+
+    const [replayed] = await db
+      .select({ id: project.id, name: project.name, slug: project.slug })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+    if (replayed) {
+      return projectSetupView.parse({
+        projectID: replayed.id,
+        name: replayed.name,
+        slug: replayed.slug,
+        kind: value.kind,
+      });
+    }
+
+    const [slugConflict] = await db
+      .select({ id: project.id })
+      .from(project)
+      .where(eq(project.slug, value.slug))
+      .limit(1);
+    if (slugConflict)
+      throw new CommandError("conflict", "A Project with that slug already exists.");
+
     try {
-      const branch = await ensureRepository(record, importToken);
-      const now = new Date().toISOString();
-      const createdRecord: ProjectSetupDraftRecord = {
-        ...record,
-        state: "created",
-        failure: null,
-        updatedAt: now,
-        completedAt: now,
-      };
+      const branch = await ensureRepository(
+        { setupID, slug: value.slug, kind: value.kind, sourceURL },
+        value.importToken,
+      );
       let alreadyCommitted = false;
 
       await sql.begin(async (transaction) => {
@@ -205,23 +187,18 @@ export function createProjectSetupController(options: {
           .where(eq(project.id, projectID));
         if (existing) {
           alreadyCommitted = true;
-          await tx
-            .update(authUser)
-            .set({ setupDraft: createdRecord, updatedAt: expression`now()` })
-            .where(eq(authUser.id, userID));
-          await notifyInvalidation(transaction, setupDraftInvalidationEvent(userID));
           return;
         }
 
         const repositoryUrl = new URL(
-          `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(record.slug)}`,
+          `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(value.slug)}`,
           `${options.forgeOrigin}/`,
         ).toString();
         const intent = {
-          kind: record.kind,
+          kind: value.kind,
           state: "committed" as const,
           userID,
-          setupID: record.id,
+          setupID,
         };
         await commitProjectRegistrationIn(
           transaction,
@@ -230,8 +207,8 @@ export function createProjectSetupController(options: {
             createProject: () =>
               options.createProjectIn(transaction, {
                 id: projectID,
-                slug: record.slug,
-                name: record.name,
+                slug: value.slug,
+                name: value.name,
                 repositoryUrl,
                 defaultBranch: branch,
                 actorTemplatePath: ".kabiro/actor-template.json",
@@ -244,12 +221,7 @@ export function createProjectSetupController(options: {
                   setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(intent)}::jsonb)`,
                 })
                 .where(eq(project.id, projectID));
-              await commitTx
-                .update(authUser)
-                .set({ setupDraft: createdRecord, updatedAt: expression`now()` })
-                .where(eq(authUser.id, userID));
             },
-            extraInvalidations: [setupDraftInvalidationEvent(userID)],
           },
         );
       });
@@ -257,118 +229,35 @@ export function createProjectSetupController(options: {
       if (!alreadyCommitted) {
         await options.onCreated(projectID, userID);
       }
-      return parseRequiredDraftView(createdRecord);
+      return resultView();
     } catch (error) {
       if (isUniqueViolation(error)) {
         const [existing] = await db
-          .select({ id: project.id })
+          .select({ id: project.id, name: project.name, slug: project.slug })
           .from(project)
-          .where(eq(project.id, projectID));
+          .where(eq(project.id, projectID))
+          .limit(1);
         if (existing) {
-          const now = new Date().toISOString();
-          const created: ProjectSetupDraftRecord = {
-            ...record,
-            state: "created",
-            failure: null,
-            updatedAt: now,
-            completedAt: now,
-          };
-          await saveDraft(userID, created);
-          return parseRequiredDraftView(created);
+          return projectSetupView.parse({
+            projectID: existing.id,
+            name: existing.name,
+            slug: existing.slug,
+            kind: value.kind,
+          });
         }
       }
       logFailure("Project setup failed", error, {
         userId: userID,
         projectId: projectID,
         component: "setup.controller",
-        setupID: record.id,
-        kind: record.kind,
+        setupID,
+        kind: value.kind,
       });
-      const failedRecord: ProjectSetupDraftRecord = {
-        ...record,
-        state: "failed",
-        failure: formatSetupFailure(error, record.kind),
-        updatedAt: new Date().toISOString(),
-      };
-      await saveDraft(userID, failedRecord, true);
-      return parseRequiredDraftView(failedRecord);
+      if (error instanceof CommandError) throw error;
+      const code = error instanceof ForgeConflictError ? "conflict" : "unavailable";
+      throw new CommandError(code, formatSetupFailure(error, value.kind));
     }
   }
 
-  async function view(userID: string): Promise<ProjectSetupView | null> {
-    await access.requireSystemManager(userID);
-    return parseDraftView(await loadDraftRecord(db, userID));
-  }
-
-  async function create(userID: string, input: unknown): Promise<ProjectSetupView> {
-    await access.requireSystemManager(userID);
-    const value = projectSetupCreate.parse(input);
-    const sourceURL = resolveSourceURL(value, options.importOrigins);
-    if (value.importToken && value.kind !== "import")
-      throw new CommandError("invalid", "Access tokens are only used when importing a repository.");
-
-    const current = await loadDraftRecord(db, userID);
-    const currentView = parseDraftView(current);
-    if (currentView && currentView.commandID === value.commandID) return currentView;
-
-    const [existing] = await db
-      .select({ id: project.id })
-      .from(project)
-      .where(eq(project.slug, value.slug))
-      .limit(1);
-    if (existing) throw new CommandError("conflict", "A Project with that slug already exists.");
-
-    const now = new Date().toISOString();
-    const record: ProjectSetupDraftRecord = {
-      id: crypto.randomUUID(),
-      state: "creating",
-      version: 1,
-      name: value.name,
-      slug: value.slug,
-      kind: value.kind,
-      sourceURL,
-      commandID: value.commandID,
-      projectID: crypto.randomUUID(),
-      failure: null,
-      createdAt: now,
-      updatedAt: now,
-      completedAt: null,
-    };
-    await saveDraft(userID, record);
-    return commitAndFinalize(userID, record, value.importToken);
-  }
-
-  async function retry(
-    userID: string,
-    input: string | { id: string; importToken?: string | undefined },
-  ): Promise<ProjectSetupView> {
-    await access.requireSystemManager(userID);
-    const value = projectSetupRetry.parse(typeof input === "string" ? { id: input } : input);
-    const current = await loadDraftRecord(db, userID);
-    if (!current || current.id !== value.id || current.state !== "failed") throw conflictError();
-    if (value.importToken && current.kind !== "import") throw conflictError();
-    const next: ProjectSetupDraftRecord = {
-      ...current,
-      state: "creating",
-      failure: null,
-      updatedAt: new Date().toISOString(),
-    };
-    await saveDraft(userID, next);
-    return commitAndFinalize(userID, next, value.importToken);
-  }
-
-  async function reset(userID: string, setupID?: string): Promise<null> {
-    await access.requireSystemManager(userID);
-    const current = await loadDraftRecord(db, userID);
-    if (setupID && current?.id !== setupID) throw conflictError();
-    if (current) await saveDraft(userID, null);
-    return null;
-  }
-
-  return {
-    view,
-    create,
-    retry,
-    reset,
-  };
+  return { create };
 }

@@ -1,12 +1,12 @@
 import { expect } from "@playwright/test";
-import { type ProjectSetupView, setupInspectionView, setupReadiness } from "#domain/project";
+import { setupInspectionView, setupReadiness } from "#domain/project";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
 import {
   expectNoHorizontalOverflow,
   mockUnavailableWorkspaceRuntime,
 } from "./support/browser-seed";
 import {
-  makeSetupDraft,
+  makeSetupResult,
   nativePreparationReadiness,
   openSetupDialog,
   SETUP_VIEWPORT_DEVICES,
@@ -26,26 +26,17 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
       page,
       signIn,
     }) => {
-      let draft: ProjectSetupView | null = null;
       const projectID = crypto.randomUUID();
       await mockKabiroFunctions(page, {
         setup: {
-          draft: async () => draft,
-          create: async (_actor, input) => {
-            draft = makeSetupDraft({
+          create: async (_actor, input) =>
+            makeSetupResult({
               name: input.name,
               slug: input.slug,
               kind: input.kind,
-              state: "created",
               projectID,
-            });
-            return draft;
-          },
+            }),
           readiness: async () => setupReadiness.parse(nativePreparationReadiness()),
-          reset: async () => {
-            draft = null;
-            return null;
-          },
         },
       });
       await mockUnavailableWorkspaceRuntime(page);
@@ -63,15 +54,16 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
       signIn,
     }) => {
       const projectID = crypto.randomUUID();
-      const draft = makeSetupDraft({
-        kind: "import",
-        state: "created",
-        projectID,
-      });
       let checks = 0;
       await mockKabiroFunctions(page, {
         setup: {
-          draft: async () => draft,
+          create: async (_actor, input) =>
+            makeSetupResult({
+              name: input.name,
+              slug: input.slug,
+              kind: "import",
+              projectID,
+            }),
           inspection: async () =>
             setupInspectionView.parse({
               id: crypto.randomUUID(),
@@ -97,6 +89,10 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
       await mockUnavailableWorkspaceRuntime(page);
 
       const panel = await openSetupDialog(page, signIn);
+      await panel.getByRole("button", { name: /Import Git/ }).click();
+      await panel.getByLabel("Project name").fill("Imported Demo");
+      await panel.getByLabel("Git URL").fill("https://github.com/team/imported.git");
+      await panel.getByRole("button", { name: "Import project", exact: true }).click();
       await expect(panel.getByText(/Open Kabiro's Orchestrator/)).toBeVisible();
       await panel.getByRole("button", { name: "Inspect project setup", exact: true }).click();
       await expect.poll(() => checks).toBe(1);

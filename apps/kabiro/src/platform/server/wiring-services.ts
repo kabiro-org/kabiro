@@ -362,7 +362,7 @@ export async function wireProductAndServices({
   });
   const setupService = createSetupService({
     database,
-    drafts: projectSetup,
+    setup: projectSetup,
     inspection: setupInspection,
     readiness: setupReadiness,
     access: accessController,

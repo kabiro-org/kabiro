@@ -38,7 +38,6 @@ const SERVICE_NAMES = [
   "mcpConnections",
   "monitoringWorker",
   "projectAgentController",
-  "projectSetup",
   "setupReadiness",
   "releaseController",
   "reviewMedia",

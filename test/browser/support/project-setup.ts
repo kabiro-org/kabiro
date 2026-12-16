@@ -69,19 +69,14 @@ export async function openSetupDialog(page: Page, signIn: SignIn) {
   return page.getByRole("region", { name: "Project setup", exact: true });
 }
 
-export function makeSetupDraft(
+export function makeSetupResult(
   overrides: Partial<Parameters<typeof projectSetupView.parse>[0]> = {},
 ) {
   return projectSetupView.parse({
-    id: crypto.randomUUID(),
+    projectID: crypto.randomUUID(),
     name: "Owned recovery import",
     slug: `recovery-${crypto.randomUUID().slice(0, 8)}`,
     kind: "import",
-    sourceURL: "https://example.invalid/owned.git",
-    state: "created",
-    projectID: crypto.randomUUID(),
-    commandID: crypto.randomUUID(),
-    failure: null,
     ...overrides,
   });
 }

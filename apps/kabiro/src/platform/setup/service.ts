@@ -2,12 +2,7 @@ import { eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project } from "#db/schema";
-import {
-  type projectSetupCreate,
-  type projectSetupRetry,
-  type SetupTask,
-  setupReadiness,
-} from "#domain/project";
+import { type projectSetupCreate, type SetupTask, setupReadiness } from "#domain/project";
 import { createAccessController } from "../access/api";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "./configuration";
 import type { createProjectSetupController } from "./controller";
@@ -16,19 +11,15 @@ import type { createSetupReadiness } from "./readiness";
 
 export function createSetupService(options: {
   database: ReturnType<typeof createDatabase>;
-  drafts: ReturnType<typeof createProjectSetupController>;
+  setup: ReturnType<typeof createProjectSetupController>;
   inspection: ReturnType<typeof createSetupInspection>;
   readiness: Omit<ReturnType<typeof createSetupReadiness>, "markConfigurationReady">;
   access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
 }) {
   const access = options.access ?? createAccessController(options.database);
   return {
-    draft: options.drafts.view,
     create: (userID: string, input: z.output<typeof projectSetupCreate>) =>
-      options.drafts.create(userID, input),
-    retry: (userID: string, input: z.output<typeof projectSetupRetry>) =>
-      options.drafts.retry(userID, input),
-    reset: (userID: string, id?: string) => options.drafts.reset(userID, id),
+      options.setup.create(userID, input),
     inspection: (userID: string, projectID: string) => options.inspection.view(projectID, userID),
     inspect: (userID: string, projectID: string) => options.inspection.start(projectID, userID),
     readiness: async (userID: string, projectID: string) =>

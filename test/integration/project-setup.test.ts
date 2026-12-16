@@ -106,8 +106,8 @@ describe("project setup integration", () => {
           slug: "demo-app",
           kind: "starter",
         });
-        expect(created.state).toBe("created");
         expect(created.projectID).toBe(createdProjectID);
+        expect(created.slug).toBe("demo-app");
 
         const replayed = await controller.create(adminID, {
           commandID,
@@ -115,9 +115,7 @@ describe("project setup integration", () => {
           slug: "demo-app",
           kind: "starter",
         });
-        expect(replayed.id).toBe(created.id);
-        expect(await controller.reset(adminID, created.id)).toBeNull();
-        expect(await controller.view(adminID)).toBeNull();
+        expect(replayed.projectID).toBe(created.projectID);
       } finally {
         cleanupCatalog();
         await rm(dir, { recursive: true, force: true });

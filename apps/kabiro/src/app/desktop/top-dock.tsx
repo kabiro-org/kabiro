@@ -157,7 +157,7 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
                   onClick={() => {
                     windowState.closeMenus();
                     setError("");
-                    void projectSetup?.open();
+                    projectSetup?.open();
                   }}
                 >
                   {t("common.createProject")}

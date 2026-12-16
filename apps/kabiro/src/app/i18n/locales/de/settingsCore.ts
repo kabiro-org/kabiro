@@ -298,8 +298,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupUnavailable: "Einrichtung ist nicht verfügbar.",
   setupInspecting: "Wird inspiziert…",
   setupInspectProject: "Projekteinrichtung inspizieren",
-  setupUnavailableDraftRetained: "Einrichtung ist nicht verfügbar. Dein Entwurf bleibt erhalten.",
-  setupOpening: "Einrichtung wird geöffnet…",
   setupProjectSourceAria: "Projektquelle",
   setupKindStarterLabel: "Web-App",
   setupKindStarterDetail: "Solid · PostgreSQL · Auth · OpenTelemetry",
@@ -315,11 +313,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupStarterNote:
     "Sofort startklar mit Anmeldung, Registrierung und geschützter Startseite — ganz ohne Ballast.",
   setupImportProject: "Projekt importieren",
-  setupCreatingRepo: "Repository wird erstellt…",
-  setupRepoSetup: "Repository-Einrichtung",
-  setupRetrySetup: "Einrichtung wiederholen",
-  setupStartAnotherNote:
-    "Dein bisheriges Repository und deine Einrichtung bleiben erhalten. Verwende für die neue Einrichtung einen anderen Repository-Namen.",
   setupStartAnotherButton: "Weitere Einrichtung starten",
   setupOpenProject: "Projekt öffnen",
   setupModelsAndProtectedSettings: "Modelle und geschützte Einstellungen",

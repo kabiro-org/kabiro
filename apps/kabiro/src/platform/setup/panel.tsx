@@ -1,17 +1,10 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
-import {
-  createSetupProject,
-  getSetupDraft,
-  resetSetupDraft,
-  retrySetupProject,
-} from "../server-functions/platform";
+import { createSetupProject } from "../server-functions/platform";
 import { SetupConfigurationStatus, SetupReadiness } from "./settings";
 
 const slugifySetupName = (value: string) =>
@@ -27,51 +20,31 @@ const emptyFields = (): ProjectSetupFields => ({
   sourceURL: "",
 });
 
-export function createProjectSetupInteraction(userID: string) {
+export function createProjectSetupInteraction() {
   const [visible, setVisible] = createSignal(false);
+  const [created, setCreated] = createSignal<ProjectSetupView | undefined>(undefined);
   const mutation = createSettingsAction({
-    fallbackError: t("settingsCore.setupUnavailableDraftRetained"),
+    fallbackError: t("settingsCore.setupUnavailable"),
   });
-
-  const draftQuery = createLiveQuery<ProjectSetupView | null, string>({
-    scope: () => (visible() ? userID : undefined),
-    readSource: (id) => ({
-      projectId: SYSTEM_SCOPE_PROJECT_ID,
-      scope: "projects",
-      resourceId: id,
-    }),
-    staleCacheKey: (id) => `setup:draft:${id}`,
-    fetch: (_id, signal) => getSetupDraft({ data: [], ...(signal ? { signal } : {}) }),
-    fallbackError: "",
-  });
-  const draft = () => draftQuery.data() ?? undefined;
-  const loaded = () => draftQuery.data() !== undefined || !draftQuery.loading();
-
-  async function runAction(work: () => Promise<ProjectSetupView | null>) {
-    const result = await mutation.run(async () => {
-      const next = await work();
-      if (!mutation.disposed()) draftQuery.mutate(next);
-    });
-    return result.ok;
-  }
 
   return {
-    draft,
-    loaded,
+    created,
     visible,
     pending: mutation.busy,
     error: mutation.error,
     setError: mutation.setError,
     show: setVisible,
-    async open() {
+    open() {
       setVisible(true);
-      if (mutation.busy()) return;
+      if (!mutation.busy()) mutation.clearError();
+    },
+    clear() {
+      setCreated(undefined);
       mutation.clearError();
-      await draftQuery.reload();
     },
     async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
-      return runAction(() =>
-        createSetupProject({
+      const result = await mutation.run(async () => {
+        const next = await createSetupProject({
           data: [
             {
               commandID,
@@ -82,22 +55,10 @@ export function createProjectSetupInteraction(userID: string) {
               ...(fields.kind === "import" && token ? { importToken: token } : {}),
             },
           ],
-        }),
-      );
-    },
-    async retry(token?: string) {
-      const value = draft();
-      if (value?.state !== "failed") return;
-      await runAction(() =>
-        retrySetupProject({
-          data: [{ id: value.id, ...(token ? { importToken: token } : {}) }],
-        }),
-      );
-    },
-    async reset() {
-      const value = draft();
-      if (!value) return;
-      await runAction(() => resetSetupDraft({ data: [value.id] }));
+        });
+        if (!mutation.disposed()) setCreated(next);
+      });
+      return result.ok;
     },
   };
 }
@@ -113,7 +74,6 @@ export function ProjectSetupPanel(props: {
 }) {
   const [fields, setFields] = createSignal<ProjectSetupFields>(emptyFields());
   let tokenInput: HTMLInputElement | undefined;
-  let retryTokenInput: HTMLInputElement | undefined;
   let submitCommandID: string | undefined;
 
   function update(change: Partial<ProjectSetupFields>) {
@@ -133,37 +93,21 @@ export function ProjectSetupPanel(props: {
     submitCommandID = commandID;
     const current = fields();
     const token = current.kind === "import" ? tokenInput?.value || undefined : undefined;
-    const admitted = await props.setup.create(current, token, commandID);
-    if (admitted) {
+    const ok = await props.setup.create(current, token, commandID);
+    if (ok) {
       submitCommandID = undefined;
       if (tokenInput) tokenInput.value = "";
     }
   }
 
-  async function handleRetry() {
-    const current = props.setup.draft();
-    const token =
-      current?.state === "failed" && current.kind === "import"
-        ? retryTokenInput?.value || undefined
-        : undefined;
-    await props.setup.retry(token);
-    if (retryTokenInput) retryTokenInput.value = "";
-  }
-
-  async function handleReset() {
+  function handleStartAnother() {
     if (tokenInput) {
       tokenInput.value = "";
       tokenInput = undefined;
     }
-    if (retryTokenInput) {
-      retryTokenInput.value = "";
-      retryTokenInput = undefined;
-    }
-    await props.setup.reset();
-    if (!props.setup.draft()) {
-      submitCommandID = undefined;
-      setFields(emptyFields());
-    }
+    submitCommandID = undefined;
+    setFields(emptyFields());
+    props.setup.clear();
   }
 
   return (
@@ -177,203 +121,153 @@ export function ProjectSetupPanel(props: {
         </p>
       </Show>
       <Show
-        when={props.setup.loaded()}
-        fallback={<p role="status">{t("settingsCore.setupOpening")}</p>}
-      >
-        <Show
-          when={props.setup.draft()}
-          fallback={
-            <form class="setup-form grid gap-4 mt-5" onSubmit={submit}>
-              <fieldset
-                class="setup-choice grid grid-cols-1 sm:grid-cols-2 gap-2 p-0 border-0 m-0"
-                aria-label={t("settingsCore.setupProjectSourceAria")}
-                disabled={props.setup.pending()}
-              >
-                <For
-                  each={[
-                    {
-                      kind: "starter" as const,
-                      label: t("settingsCore.setupKindStarterLabel"),
-                      detail: t("settingsCore.setupKindStarterDetail"),
-                    },
-                    {
-                      kind: "import" as const,
-                      label: t("settingsCore.setupKindImportLabel"),
-                      detail: t("settingsCore.setupKindImportDetail"),
-                    },
-                  ]}
-                >
-                  {(choice) => (
-                    <button
-                      type="button"
-                      class="grid gap-2 text-left p-3 border border-line-default rounded-sm bg-input text-ink aria-pressed:border-river-deep aria-pressed:bg-accent"
-                      aria-pressed={fields().kind === choice.kind ? "true" : "false"}
-                      onClick={() => update({ kind: choice.kind })}
-                    >
-                      <strong>{choice.label}</strong>
-                      <span class="text-xs text-ink-muted">{choice.detail}</span>
-                    </button>
-                  )}
-                </For>
-              </fieldset>
-              <label class={LABEL_CLASS}>
-                {t("settingsCore.setupProjectNameLabel")}
-                <Input
-                  class={INPUT_CLASS}
-                  disabled={props.setup.pending()}
-                  required
-                  maxlength={200}
-                  value={fields().name}
-                  onValueChange={(name) => {
-                    const prior = fields();
-                    update({
-                      name,
-                      ...(!prior.slug || prior.slug === slugifySetupName(prior.name)
-                        ? { slug: slugifySetupName(name).slice(0, 63) }
-                        : {}),
-                    });
-                  }}
-                />
-              </label>
-              <label class={LABEL_CLASS}>
-                {t("settingsCore.setupRepoNameLabel")}
-                <Input
-                  class={INPUT_CLASS}
-                  disabled={props.setup.pending()}
-                  required
-                  pattern="[a-z](?:[a-z0-9]|-){1,62}"
-                  value={fields().slug}
-                  onValueChange={(slug) => update({ slug })}
-                />
-              </label>
-              <Show when={fields().kind === "import"}>
-                <label class={LABEL_CLASS}>
-                  {t("settingsCore.setupGitUrlLabel")}
-                  <Input
-                    class={INPUT_CLASS}
-                    disabled={props.setup.pending()}
-                    required
-                    type="url"
-                    placeholder="https://github.com/team/project.git"
-                    value={fields().sourceURL}
-                    onValueChange={(sourceURL) => update({ sourceURL })}
-                  />
-                </label>
-                <label class={LABEL_CLASS}>
-                  {t("settingsCore.setupAccessTokenLabel")}{" "}
-                  <span class="setup-optional text-xs text-ink-muted">
-                    {t("settingsCore.setupAccessTokenHint")}
-                  </span>
-                  <Input
-                    class={INPUT_CLASS}
-                    type="password"
-                    autocomplete="off"
-                    ref={tokenInput}
-                    disabled={props.setup.pending()}
-                  />
-                </label>
-                <p class={NOTE_CLASS}>{t("settingsCore.setupImportNote")}</p>
-              </Show>
-              <Show when={fields().kind === "starter"}>
-                <p class={NOTE_CLASS}>{t("settingsCore.setupStarterNote")}</p>
-              </Show>
-              <div class="setup-submit flex justify-end items-center gap-2">
-                <button class="primary-button" type="submit" disabled={props.setup.pending()}>
-                  {fields().kind === "import"
-                    ? t("settingsCore.setupImportProject")
-                    : t("common.createProject")}
-                </button>
-              </div>
-            </form>
-          }
-        >
-          {(draft) => (
-            <div
-              class="setup-progress grid gap-3 py-3 [&_p]:text-ink-muted [&_p]:text-sm [&_p]:leading-[var(--leading-body)]"
-              aria-live="polite"
+        when={props.setup.created()}
+        fallback={
+          <form class="setup-form grid gap-4 mt-5" onSubmit={submit}>
+            <fieldset
+              class="setup-choice grid grid-cols-1 sm:grid-cols-2 gap-2 p-0 border-0 m-0"
+              aria-label={t("settingsCore.setupProjectSourceAria")}
+              disabled={props.setup.pending()}
             >
-              <Show when={draft().state !== "created"}>
-                <strong>
-                  {draft().state === "creating"
-                    ? t("settingsCore.setupCreatingRepo")
-                    : t("settingsCore.setupRepoSetup")}
-                </strong>
-              </Show>
-              <Show when={draft().failure}>
-                <p>{plainErrorMessage(draft().failure ?? "")}</p>
-              </Show>
-              <Show when={draft().state === "created" && draft().projectID}>
-                {(id) => (
-                  <>
-                    <Show when={draft().kind === "import"}>
-                      <SetupConfigurationStatus projectID={id()} />
-                    </Show>
-                    <SetupReadiness projectID={id()} />
-                  </>
-                )}
-              </Show>
-              <Show when={draft().state === "failed" && draft().kind === "import"}>
-                <label class={LABEL_CLASS}>
-                  {t("settingsCore.setupAccessTokenLabel")}{" "}
-                  <span class="setup-optional text-xs text-ink-muted">
-                    {t("settingsCore.setupAccessTokenHint")}
-                  </span>
-                  <Input
-                    class={INPUT_CLASS}
-                    type="password"
-                    autocomplete="off"
-                    ref={retryTokenInput}
-                    disabled={props.setup.pending()}
-                  />
-                </label>
-              </Show>
-              <Show when={draft().state === "failed"}>
-                <button
-                  class="quiet-button"
-                  type="button"
-                  disabled={props.setup.pending()}
-                  onClick={() => void handleRetry()}
-                >
-                  {t("settingsCore.setupRetrySetup")}
-                </button>
-                <p class={NOTE_CLASS}>{t("settingsCore.setupStartAnotherNote")}</p>
-              </Show>
-              <Show when={draft().state !== "creating"}>
-                <button
-                  class="quiet-button"
-                  type="button"
-                  disabled={props.setup.pending()}
-                  onClick={() => void handleReset()}
-                >
-                  {t("settingsCore.setupStartAnotherButton")}
-                </button>
-              </Show>
-              <Show when={draft().state === "created" && draft().projectID}>
-                {(id) => (
+              <For
+                each={[
+                  {
+                    kind: "starter" as const,
+                    label: t("settingsCore.setupKindStarterLabel"),
+                    detail: t("settingsCore.setupKindStarterDetail"),
+                  },
+                  {
+                    kind: "import" as const,
+                    label: t("settingsCore.setupKindImportLabel"),
+                    detail: t("settingsCore.setupKindImportDetail"),
+                  },
+                ]}
+              >
+                {(choice) => (
                   <button
-                    class="primary-button"
                     type="button"
-                    onClick={() => {
-                      const projectID = id();
-                      void props.setup.reset();
-                      props.onProject(projectID);
-                    }}
+                    class="grid gap-2 text-left p-3 border border-line-default rounded-sm bg-input text-ink aria-pressed:border-river-deep aria-pressed:bg-accent"
+                    aria-pressed={fields().kind === choice.kind ? "true" : "false"}
+                    onClick={() => update({ kind: choice.kind })}
                   >
-                    {t("settingsCore.setupOpenProject")}
+                    <strong>{choice.label}</strong>
+                    <span class="text-xs text-ink-muted">{choice.detail}</span>
                   </button>
                 )}
-              </Show>
+              </For>
+            </fieldset>
+            <label class={LABEL_CLASS}>
+              {t("settingsCore.setupProjectNameLabel")}
+              <Input
+                class={INPUT_CLASS}
+                disabled={props.setup.pending()}
+                required
+                maxlength={200}
+                value={fields().name}
+                onValueChange={(name) => {
+                  const prior = fields();
+                  update({
+                    name,
+                    ...(!prior.slug || prior.slug === slugifySetupName(prior.name)
+                      ? { slug: slugifySetupName(name).slice(0, 63) }
+                      : {}),
+                  });
+                }}
+              />
+            </label>
+            <label class={LABEL_CLASS}>
+              {t("settingsCore.setupRepoNameLabel")}
+              <Input
+                class={INPUT_CLASS}
+                disabled={props.setup.pending()}
+                required
+                pattern="[a-z](?:[a-z0-9]|-){1,62}"
+                value={fields().slug}
+                onValueChange={(slug) => update({ slug })}
+              />
+            </label>
+            <Show when={fields().kind === "import"}>
+              <label class={LABEL_CLASS}>
+                {t("settingsCore.setupGitUrlLabel")}
+                <Input
+                  class={INPUT_CLASS}
+                  disabled={props.setup.pending()}
+                  required
+                  type="url"
+                  placeholder="https://github.com/team/project.git"
+                  value={fields().sourceURL}
+                  onValueChange={(sourceURL) => update({ sourceURL })}
+                />
+              </label>
+              <label class={LABEL_CLASS}>
+                {t("settingsCore.setupAccessTokenLabel")}{" "}
+                <span class="setup-optional text-xs text-ink-muted">
+                  {t("settingsCore.setupAccessTokenHint")}
+                </span>
+                <Input
+                  class={INPUT_CLASS}
+                  type="password"
+                  autocomplete="off"
+                  ref={tokenInput}
+                  disabled={props.setup.pending()}
+                />
+              </label>
+              <p class={NOTE_CLASS}>{t("settingsCore.setupImportNote")}</p>
+            </Show>
+            <Show when={fields().kind === "starter"}>
+              <p class={NOTE_CLASS}>{t("settingsCore.setupStarterNote")}</p>
+            </Show>
+            <div class="setup-submit flex justify-end items-center gap-2">
+              <button class="primary-button" type="submit" disabled={props.setup.pending()}>
+                {fields().kind === "import"
+                  ? t("settingsCore.setupImportProject")
+                  : t("common.createProject")}
+              </button>
             </div>
-          )}
-        </Show>
-        <button
-          class="setup-settings-link flex gap-2 items-center text-ink-muted bg-transparent border-0 mt-5 text-sm"
-          type="button"
-          onClick={() => props.onSettings()}
-        >
-          <Icon name="settings" /> {t("settingsCore.setupModelsAndProtectedSettings")}
-        </button>
+          </form>
+        }
+      >
+        {(created) => (
+          <div
+            class="setup-progress grid gap-3 py-3 [&_p]:text-ink-muted [&_p]:text-sm [&_p]:leading-[var(--leading-body)]"
+            aria-live="polite"
+          >
+            <Show when={created().kind === "import"}>
+              <SetupConfigurationStatus projectID={created().projectID} />
+            </Show>
+            <SetupReadiness projectID={created().projectID} />
+            <button
+              class="quiet-button"
+              type="button"
+              disabled={props.setup.pending()}
+              onClick={handleStartAnother}
+            >
+              {t("settingsCore.setupStartAnotherButton")}
+            </button>
+            <button
+              class="primary-button"
+              type="button"
+              onClick={() => {
+                const projectID = created().projectID;
+                handleStartAnother();
+                props.onProject(projectID);
+              }}
+            >
+              {t("settingsCore.setupOpenProject")}
+            </button>
+          </div>
+        )}
       </Show>
+      <div class="setup-footer mt-5 pt-4 border-t border-line-subtle flex items-center justify-end">
+        <button
+          class="quiet-button inline-flex items-center gap-1.5"
+          type="button"
+          onClick={props.onSettings}
+        >
+          <Icon name="settings" />
+          {t("settingsCore.setupModelsAndProtectedSettings")}
+        </button>
+      </div>
     </section>
   );
 }

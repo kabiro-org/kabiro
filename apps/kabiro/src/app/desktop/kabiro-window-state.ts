@@ -522,9 +522,9 @@ export function createKabiroWorkspaceActions(dependencies: {
     category: "people" | "security" | "monitoring" | "environment" | "limits";
   }) => {
     windowState.closeMenus();
-    const setupProject = projectSetup?.draft();
+    const setupProject = projectSetup?.created();
     const project = setupVisible()
-      ? setupProject?.projectID
+      ? setupProject
         ? { id: setupProject.projectID, name: setupProject.name }
         : undefined
       : board.selectedProject();

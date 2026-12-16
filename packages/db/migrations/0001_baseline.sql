@@ -116,7 +116,6 @@ CREATE TABLE "auth"."user" (
 	"directory_disabled_at" timestamp with time zone,
 	"disabled_by" uuid,
 	"administrator_since" timestamp with time zone,
-	"setup_draft" jsonb,
 	"external_identities" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -1186,7 +1185,6 @@ CREATE INDEX "attachment_reference_target" ON "kabiro"."attachment_reference" US
 CREATE INDEX "auth_account_user_idx" ON "auth"."account" USING btree ("user_id");
 CREATE INDEX "auth_session_user_idx" ON "auth"."session" USING btree ("user_id");
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" USING btree ("expires_at");
-CREATE INDEX "user_open_setup_draft_idx" ON "auth"."user" USING btree ("id") WHERE "auth"."user"."setup_draft" IS NOT NULL AND ("auth"."user"."setup_draft"->>'completedAt') IS NULL;
 CREATE INDEX "user_external_identities_gin_idx" ON "auth"."user" USING gin ("external_identities" jsonb_path_ops) WHERE "auth"."user"."external_identities" <> '[]'::jsonb;
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" USING btree ("identifier");
 CREATE INDEX "auth_verification_expires_at_idx" ON "auth"."verification" USING btree ("expires_at");
@@ -1306,5 +1304,5 @@ CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" USING bt
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" USING btree ("change_id") WHERE ("kabiro"."verification"."state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]));
 CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspace_coding_session" USING btree ("workspace_id","space","updated_at" DESC NULLS LAST);
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'292561fb82372bbfd3cf56c4d0c69ced1a37a507bd65b16ff1d7dbf39da26190');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'2a13570c2e8103fd46c357c86b00bbb589c5aed54445a4a5c5a443928eded316');
 COMMIT;

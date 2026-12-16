@@ -503,13 +503,9 @@ export function KabiroDesktopShell(props: {
             <Loading fallback={null}>
               <SettingsDialog
                 open={setupVisible()}
-                title={
-                  setup().draft()?.state === "created"
-                    ? (setup().draft()?.name ?? t("common.projectSetup"))
-                    : t("desktop.newProjectTitle")
-                }
+                title={setup().created()?.name ?? t("desktop.newProjectTitle")}
                 subtitle={t(
-                  setup().draft()?.state === "created"
+                  setup().created()
                     ? "desktop.projectSetupCreatingSubtitle"
                     : "desktop.projectSetupNewSubtitle",
                 )}

@@ -2,7 +2,7 @@ import { getRequestEvent } from "@solidjs/web";
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { identityConfigurationWrite } from "#domain/identity";
-import { projectSetupCreate, projectSetupRetry, setupTask } from "#domain/project";
+import { projectSetupCreate, setupTask } from "#domain/project";
 import { executionPolicyCommand, type UsageSettingsView, usageMonth } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -39,26 +39,10 @@ export const getModelAvailability = createServerFn({ method: "POST" })
 
 // --- Setup ---
 
-export const getSetupDraft = createServerFn({ method: "POST" })
-  .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.setup.draft(kabiro.actorID));
-
 export const createSetupProject = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(projectSetupCreate))
   .handler(({ data: [input], context: { kabiro } }) => kabiro.setup.create(kabiro.actorID, input));
-
-export const retrySetupProject = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(projectSetupRetry))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.setup.retry(kabiro.actorID, input));
-
-export const resetSetupDraft = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid().nullable()))
-  .handler(({ data: [id], context: { kabiro } }) =>
-    kabiro.setup.reset(kabiro.actorID, id ?? undefined),
-  );
 
 export const getSetupInspection = createServerFn({ method: "POST" })
   .validator(idArg)

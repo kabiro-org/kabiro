@@ -239,25 +239,22 @@ test("project registration, capabilities, release, environment, and setup", () =
       sourceURL: "",
     }),
   ).toBe(true);
-  expect(ok(S.projectSetupRetry, { id: uid(), importToken: "secret-tok" })).toBe(true);
-  const sv = (o: Record<string, unknown>) =>
+  expect(
     ok(S.projectSetupView, {
-      id: uid(),
-      state: "creating",
-      projectID: null,
-      commandID: null,
-      failure: null,
-      ...o,
-    });
-  expect([
-    sv({ name: "", slug: "", kind: "starter", sourceURL: "" }),
-    sv({
-      name: "App",
-      slug: "app-one",
-      kind: "import",
-      sourceURL: "http://insecure.example/repo.git",
+      projectID: uid(),
+      name: "Valid App",
+      slug: "valid-app",
+      kind: "starter",
     }),
-  ]).toEqual([true, false]);
+  ).toBe(true);
+  expect(
+    ok(S.projectSetupView, {
+      projectID: uid(),
+      name: "",
+      slug: "valid-app",
+      kind: "starter",
+    }),
+  ).toBe(false);
 
   const sf = (path: string, content = "bounded") => ok(S.setupFile, { path, content });
   for (const p of [
