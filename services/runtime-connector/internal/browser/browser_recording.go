@@ -49,8 +49,12 @@ type desktopX11Recorder struct {
 	mu                sync.Mutex
 	display, output   string
 	grabber, encoder  *exec.Cmd
+	grabR, encW       *os.File
+	grabStderr        *procutil.BoundedWriter
+	encodeStderr      *procutil.BoundedWriter
 	done              chan error
 	position          atomic.Int64
+	stage             atomic.Int32
 	diffCues          []RecordingCue
 	diffMergeWindowMS int64
 }
@@ -191,7 +195,7 @@ func desktopX11CaptureArgs(display string, cpus int) ([]string, []string) {
 			"-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size", desktopGeometry, "-i", "pipe:0",
 			"-an", "-vcodec", "libvpx", "-threads", threads, "-deadline", "realtime",
 			"-cpu-used", "8", "-static-thresh", "1000", "-lag-in-frames", "0", "-crf", "30", "-b:v", "1200k",
-			"-pix_fmt", "yuv420p", "-cues_to_front", "1", "-f", "webm", browserRecordingPath,
+			"-pix_fmt", "yuv420p", "-reserve_index_space", "50k", "-cues_to_front", "1", "-f", "webm", browserRecordingPath,
 		}
 }
 
@@ -238,14 +242,18 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	}
 	_ = grabW.Close()
 	r.position.Store(0)
-	r.grabber, r.encoder, r.done = grab, encode, make(chan error, 1)
+	r.stage.Store(1)
+	done := make(chan error, 1)
+	r.grabber, r.encoder, r.grabR, r.encW = grab, encode, grabR, encW
+	r.grabStderr, r.encodeStderr, r.done = grabStderr, encodeStderr, done
 	compactDone := make(chan error, 1)
 	go func() {
-		defer func() { _ = grabR.Close(); _ = encW.Close() }()
 		compactErr := compactRawRecordingWithDiff(
 			grabR, encW, recordingFrameBytes, recordingDesktopWidth, recordingDesktopHeight,
 			r.position.Store, r.recordDiff,
 		)
+		_ = grabR.Close()
+		_ = encW.Close()
 		if compactErr != nil && encode.Process != nil {
 			_ = encode.Process.Kill()
 		}
@@ -253,8 +261,11 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	}()
 	go func() {
 		compactErr := <-compactDone
+		r.stage.Store(2)
 		_ = grab.Wait()
+		r.stage.Store(3)
 		encodeErr := encode.Wait()
+		r.stage.Store(4)
 		if encodeErr == nil {
 			encodeErr = compactErr
 		}
@@ -269,17 +280,23 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 				encodeErr = fmt.Errorf("%w (%s)", encodeErr, strings.Join(parts, "; "))
 			}
 		}
-		r.done <- encodeErr
+		done <- encodeErr
 	}()
 	return nil
 }
 
-func forceStopRecorder(grab, encode *exec.Cmd, done <-chan error, timeout time.Duration) (error, bool) {
+func forceStopRecorder(grab, encode *exec.Cmd, grabR, encW *os.File, done <-chan error, timeout time.Duration) (error, bool) {
 	for _, cmd := range []*exec.Cmd{grab, encode} {
 		if cmd != nil && cmd.Process != nil {
 			procutil.StopAssignedProcess(cmd)
 			_ = cmd.Process.Kill()
 		}
+	}
+	if grabR != nil {
+		_ = grabR.Close()
+	}
+	if encW != nil {
+		_ = encW.Close()
 	}
 	t := time.NewTimer(timeout)
 	defer t.Stop()
@@ -293,8 +310,10 @@ func forceStopRecorder(grab, encode *exec.Cmd, done <-chan error, timeout time.D
 
 func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 	r.mu.Lock()
-	grab, encode, done := r.grabber, r.encoder, r.done
-	r.grabber, r.encoder, r.done = nil, nil, nil
+	grab, encode, grabR, encW, done := r.grabber, r.encoder, r.grabR, r.encW, r.done
+	grabStderr, encodeStderr := r.grabStderr, r.encodeStderr
+	r.grabber, r.encoder, r.grabR, r.encW, r.done = nil, nil, nil, nil, nil
+	r.grabStderr, r.encodeStderr = nil, nil
 	r.mu.Unlock()
 	if grab == nil {
 		return nil
@@ -306,7 +325,7 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 		case err := <-done:
 			return true, err
 		case <-ctx.Done():
-			if err, ok := forceStopRecorder(grab, encode, done, 3*time.Second); ok && err != nil && ctx.Err() == nil {
+			if err, ok := forceStopRecorder(grab, encode, grabR, encW, done, 3*time.Second); ok && err != nil && ctx.Err() == nil {
 				return true, err
 			}
 			return true, ctx.Err()
@@ -324,11 +343,25 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 		procutil.TerminateAssignedProcess(grab)
 		_ = grab.Process.Signal(syscall.SIGTERM)
 	}
-	if finished, err := wait(18 * time.Second); finished {
+	if finished, err := wait(3 * time.Second); finished {
 		return err
 	}
-	if err, ok := forceStopRecorder(grab, encode, done, 4*time.Second); !ok {
-		return errors.New("recording encoder did not exit after kill")
+	if grab.Process != nil {
+		procutil.StopAssignedProcess(grab)
+		_ = grab.Process.Kill()
+	}
+	if finished, err := wait(20 * time.Second); finished {
+		return err
+	}
+	if err, ok := forceStopRecorder(grab, encode, grabR, encW, done, 8*time.Second); !ok {
+		gErr, eErr := "", ""
+		if grabStderr != nil {
+			gErr = strings.TrimSpace(string(grabStderr.Bytes()))
+		}
+		if encodeStderr != nil {
+			eErr = strings.TrimSpace(string(encodeStderr.Bytes()))
+		}
+		return fmt.Errorf("recording encoder did not exit after kill (stage=%d pos=%dms grab=%q encode=%q)", r.stage.Load(), r.position.Load(), gErr, eErr)
 	} else if err != nil {
 		return fmt.Errorf("recording stop timed out: %w", err)
 	}
@@ -511,8 +544,11 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			return "", errors.New("recording was not started")
 		}
 		if worker.recordingEnded.IsZero() {
-			if worker.desktopRecorder == nil || worker.desktopRecorder.Stop(worker.ctx) != nil {
+			if worker.desktopRecorder == nil {
 				return "", errors.New("recording stop failed")
+			}
+			if err := worker.desktopRecorder.Stop(worker.ctx); err != nil {
+				return "", fmt.Errorf("recording stop failed: %w", err)
 			}
 			if pos, ok := worker.desktopRecorder.PositionMS(); ok {
 				worker.recordingPosMS = &pos

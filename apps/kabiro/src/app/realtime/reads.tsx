@@ -636,6 +636,7 @@ export function createLiveQuery<T, Scope = string>(
   };
   let gen = 0;
   let controller: AbortController | undefined;
+  let activeRun: { target: Scope; promise: Promise<T | undefined> } | undefined;
   let disposed = false;
 
   const abortInFlight = () => {
@@ -646,6 +647,7 @@ export function createLiveQuery<T, Scope = string>(
     if (disposed) return;
     gen++;
     abortInFlight();
+    activeRun = undefined;
     setError("");
     setLoading(false);
   };
@@ -670,8 +672,51 @@ export function createLiveQuery<T, Scope = string>(
     setLoading(false);
   };
 
-  async function run(target: Scope, externalSignal?: AbortSignal, allowFresh = false) {
-    if (disposed || externalSignal?.aborted || owner?.connection().name === "needs-auth") return;
+  async function executeRun(
+    target: Scope,
+    cacheKey: string | undefined,
+    allowFresh: boolean,
+    reqGen: number,
+    local: AbortController,
+    runEntry: { target: Scope; promise: Promise<T | undefined> },
+    cleanup: () => void,
+  ): Promise<T | undefined> {
+    const isCurrent = () =>
+      !disposed &&
+      reqGen === gen &&
+      !local.signal.aborted &&
+      sameScope(untrack(options.scope), target);
+    let fetched: { value: T } | undefined;
+    try {
+      const value = await dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
+        options.fetch(target, sig),
+      );
+      if (!isCurrent()) return undefined;
+      commitSuccess(target, value, cacheKey);
+      fetched = { value };
+    } catch (cause) {
+      if (!isCurrent()) return undefined;
+      if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
+      setError(formatRunError(cause));
+      notifyError(cause, target);
+    } finally {
+      cleanup();
+      if (controller === local) controller = undefined;
+      if (activeRun === runEntry) activeRun = undefined;
+      if (!disposed && reqGen === gen) setLoading(false);
+    }
+    if (fetched) notifySuccess(fetched.value, target);
+    return fetched?.value;
+  }
+
+  function run(
+    target: Scope,
+    externalSignal?: AbortSignal,
+    allowFresh = false,
+  ): Promise<T | undefined> {
+    if (disposed || externalSignal?.aborted || owner?.connection().name === "needs-auth")
+      return Promise.resolve(undefined);
+    if (allowFresh && activeRun && sameScope(activeRun.target, target)) return activeRun.promise;
     abortInFlight();
     const reqGen = ++gen;
     const cacheKey = options.staleCacheKey?.(target);
@@ -679,48 +724,38 @@ export function createLiveQuery<T, Scope = string>(
     if (fresh !== undefined) {
       commitSuccess(target, fresh);
       notifySuccess(fresh, target);
-      return;
+      return Promise.resolve(fresh);
     }
     const local = new AbortController();
     controller = local;
     const onAbort = () => local.abort();
     externalSignal?.addEventListener("abort", onAbort, { once: true });
-    const isCurrent = () =>
-      !disposed &&
-      reqGen === gen &&
-      !local.signal.aborted &&
-      sameScope(untrack(options.scope), target);
-
     if (!warmFromCache(target, cacheKey)) setLoading(true);
-    let fetched: { value: T } | undefined;
-    try {
-      const value = await dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
-        options.fetch(target, sig),
-      );
-      if (!isCurrent()) return;
-      commitSuccess(target, value, cacheKey);
-      fetched = { value };
-    } catch (cause) {
-      if (!isCurrent()) return;
-      if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
-      setError(formatRunError(cause));
-      notifyError(cause, target);
-    } finally {
-      externalSignal?.removeEventListener("abort", onAbort);
-      if (controller === local) controller = undefined;
-      if (!disposed && reqGen === gen) setLoading(false);
-    }
-    if (fetched) notifySuccess(fetched.value, target);
+    const runEntry: { target: Scope; promise: Promise<T | undefined> } = {
+      target,
+      promise: Promise.resolve(undefined),
+    };
+    const runPromise = executeRun(target, cacheKey, allowFresh, reqGen, local, runEntry, () =>
+      externalSignal?.removeEventListener("abort", onAbort),
+    );
+    runEntry.promise = runPromise;
+    activeRun = runEntry;
+    return runPromise;
   }
 
   onCleanup(() => {
     disposed = true;
     gen++;
     abortInFlight();
+    activeRun = undefined;
   });
 
   let lastSourceKey: string | undefined;
   createChangeEffect(options.scope, (curScope) => {
+    if (curScope !== undefined && activeRun && sameScope(activeRun.target, curScope)) {
+      lastSourceKey = JSON.stringify(untrack(() => options.readSource(curScope)));
+      return;
+    }
     reset();
     if (curScope === undefined) {
       lastSourceKey = undefined;
@@ -744,7 +779,7 @@ export function createLiveQuery<T, Scope = string>(
       const cur = untrack(options.scope);
       if (cur === undefined) return Promise.resolve();
       lastSourceKey = JSON.stringify(untrack(() => options.readSource(cur)));
-      return run(cur, signal, true);
+      return run(cur, signal, true).then(() => undefined);
     },
   );
 
@@ -761,13 +796,18 @@ export function createLiveQuery<T, Scope = string>(
     error,
     reload: async (overrideScope?: Scope) => {
       const target = overrideScope !== undefined ? overrideScope : untrack(options.scope);
-      if (target !== undefined) await run(target);
+      if (target === undefined) return;
+      let result = await run(target);
+      while (result === undefined && activeRun && sameScope(activeRun.target, target)) {
+        result = await activeRun.promise;
+      }
     },
     reset,
     mutate(next: T | undefined) {
       if (disposed) return;
       gen++;
       abortInFlight();
+      activeRun = undefined;
       setLoading(false);
       setError("");
       const cur = untrack(options.scope);

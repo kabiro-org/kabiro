@@ -289,7 +289,6 @@ function createProjectAndTicketCommands(
           if (!activate) return;
           workspaces.close(draftTabID);
           workspaceActions.selectTicket(draft.id);
-          await reads.refreshTicketDetail(draft.id);
         })
       ).ok;
     },

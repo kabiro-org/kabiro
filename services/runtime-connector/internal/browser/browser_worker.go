@@ -40,7 +40,7 @@ var (
 	desktopAgentSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 	desktopDBusAddressPattern    = regexp.MustCompile(`^unix:path=/[A-Za-z0-9._/@-]+$`)
 	commonChromeFlags            = []string{
-		"--no-sandbox", "--test-type", "--disable-dev-shm-usage", "--window-size=1280,720", "--window-position=0,0",
+		"--no-sandbox", "--test-type", "--disable-dev-shm-usage", "--disable-gpu", "--window-size=1280,720", "--window-position=0,0",
 		"--renderer-process-limit=2", "--proxy-bypass-list=<-loopback>", "--disable-quic", "--disable-background-networking",
 		"--disable-sync", "--disable-extensions", "--disable-default-apps", "--disable-component-update", "--disable-breakpad",
 		"--no-first-run", "--no-default-browser-check", "--mute-audio", "--disk-cache-size=16777216", "--media-cache-size=16777216",
@@ -388,7 +388,7 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 		}
 	}
 	chromeArgs := append(append([]string{}, commonChromeFlags...),
-		"--no-zygote", "--start-maximized", "--disable-gpu", "--in-process-gpu",
+		"--no-zygote", "--start-maximized", "--in-process-gpu",
 		"--proxy-server=http://"+browserProxyAddr, "--user-data-dir=/tmp/kabiro-preview-profile",
 		"--app=http://"+primaryApp+".kabiro.invalid/",
 	)

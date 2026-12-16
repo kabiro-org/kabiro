@@ -388,6 +388,7 @@ export function createBuildBrowserController(
       if (call.name === "browser_open") await beginRecording(session, ownerToken);
       return { ...result, structuredContent: inspection };
     } catch (cause) {
+      reportFailure("browser.execute-call")(cause);
       await closeSession(session.id, cause);
       const failure = classifyBrowserFailure(cause);
       throw new CommandError(

@@ -233,7 +233,7 @@ function createRelay(
         generation: fixed.generation,
         data: JSON.stringify({
           ...wireScope(fixed),
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresAt: new Date(Date.now() + 25_000).toISOString(),
           call: { name: "browser-inspection", arguments: { app } },
         }),
       });

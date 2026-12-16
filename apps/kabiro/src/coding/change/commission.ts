@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   changeInvalidationEvents,
@@ -54,18 +55,20 @@ function validateForgeRepository(
   return repository;
 }
 
+const lockedTicket = alias(ticketTable, "ticket");
+
 const ticketProjectQuery = (db: Db, ticketID: string) =>
   db
     .select({
-      projectID: ticketTable.projectId,
-      state: ticketTable.state,
-      trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
+      projectID: lockedTicket.projectId,
+      state: lockedTicket.state,
+      trashed: query<boolean>`${isNotNull(lockedTicket.trashedAt)} OR ${isNotNull(lockedTicket.convertedToEpicId)}`,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
     })
-    .from(ticketTable)
-    .innerJoin(project, eq(project.id, ticketTable.projectId))
-    .where(eq(ticketTable.id, ticketID));
+    .from(lockedTicket)
+    .innerJoin(project, eq(project.id, lockedTicket.projectId))
+    .where(eq(lockedTicket.id, ticketID));
 
 const findActiveChange = async (db: Db, ticketID: string) =>
   (
@@ -128,7 +131,7 @@ export async function commissionChangeIn(
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [locked] = await ticketProjectQuery(db, ticketID).for("update", { of: ticketTable });
+    const [locked] = await ticketProjectQuery(db, ticketID).for("update", { of: lockedTicket });
     if (!locked) throw new CommandError("not-found", "Ticket not found");
     assertTicketStartable(locked);
     await ensureImplementationApprovalIn(sql, ticketID, locked.projectID, userID, implementation);
