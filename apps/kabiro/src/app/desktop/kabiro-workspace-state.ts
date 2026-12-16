@@ -1,5 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createStore, flush, onCleanup, onSettled, untrack } from "solid-js";
+import { createSignal, createStore, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { EpicProposal, NonTicketConversationSpace } from "#domain/conversation";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type {
@@ -152,7 +152,7 @@ export function createKabiroWorkspaceSignals(
     setCrossProjectReturn: write("crossProjectReturn"),
     epicProposals: () => state.epicProposals,
     setEpicProposals: write("epicProposals"),
-    clarificationOrigins: new Set<string>(),
+    clarificationOrigins: new Map<string, string | undefined>(),
     assistantTicketID: () =>
       state.chatTarget.kind === "ticket" ? state.chatTarget.ticketID : undefined,
     assistantSpace: (): NonTicketConversationSpace =>
@@ -505,10 +505,11 @@ export function createKabiroWorkspaceControllers(
 
   // URL sync + project list authority reconciliation
   const securityReturn = takeSettingsReturn(userID);
-  let securityReturnRestored = false;
+  const [securityReturnRestored, setSecurityReturnRestored] = createSignal(false);
+  let selectionClearedByRemoval = false;
   const tryRestoreSecurityReturn = (list: readonly ProjectSummary[]) => {
-    if (!securityReturn || securityReturnRestored) return false;
-    securityReturnRestored = true;
+    if (!securityReturn || untrack(securityReturnRestored)) return false;
+    setSecurityReturnRestored(true);
     const project =
       securityReturn.project && list.find((item) => item.id === securityReturn.project?.id);
     if (
@@ -527,24 +528,31 @@ export function createKabiroWorkspaceControllers(
     return true;
   };
   onSettled(() =>
-    planning.projectsQuery.subscribe((snapshot) => {
-      const list = snapshot.projects;
-      const selected = untrack(signals.selectedProjectID);
-      if (selected && !list.some((p) => p.id === selected)) {
-        conversationState.invalidate();
-        signals.setSelectedProjectID(undefined);
-        signals.setSelectedTicketID(undefined);
-        signals.setSyncError("");
-        conversationState.replace(undefined);
-        agentState.resetAgentView();
-        const view = untrack(windowState.workspaceView);
-        if (view !== "settings" && view !== "inbox") windowState.setWorkspaceVisible(false);
-      }
-      if (tryRestoreSecurityReturn(list)) return;
-      const home = untrack(() => !navigation || navigation.location().view === "home");
-      const kabiroTabs = untrack(() => Boolean(workspaces.states()["kabiro"]?.tabs.length));
-      if (home && !selected && !kabiroTabs && list[0]) signals.setSelectedProjectID(list[0].id);
-    }),
+    planning.projectsQuery.subscribe(
+      (snapshot) => {
+        const list = snapshot.projects;
+        const selected = untrack(signals.selectedProjectID);
+        if (selected && !list.some((p) => p.id === selected)) {
+          selectionClearedByRemoval = true;
+          conversationState.invalidate();
+          signals.setSelectedProjectID(undefined);
+          signals.setSelectedTicketID(undefined);
+          signals.setSyncError("");
+          conversationState.replace(undefined);
+          agentState.resetAgentView();
+          const view = untrack(windowState.workspaceView);
+          if (view !== "settings" && view !== "inbox") windowState.setWorkspaceVisible(false);
+        } else if (selected) {
+          selectionClearedByRemoval = false;
+        }
+        if (tryRestoreSecurityReturn(list)) return;
+        const home = untrack(() => !navigation || navigation.location().view === "home");
+        const kabiroTabs = untrack(() => Boolean(workspaces.states()["kabiro"]?.tabs.length));
+        if (home && !selected && !selectionClearedByRemoval && !kabiroTabs && list[0])
+          signals.setSelectedProjectID(list[0].id);
+      },
+      { replayStale: true },
+    ),
   );
 
   const showNavFailureToast = (message: string) =>
@@ -649,7 +657,7 @@ export function createKabiroWorkspaceControllers(
   desktopNavigation = createDesktopNavigation({
     navigation,
     ready: () => {
-      if (securityReturn && !securityReturnRestored) return false;
+      if (securityReturn && !securityReturnRestored()) return false;
       if (!planning.projects.loading()) return true;
       const dest = navigation?.location();
       return Boolean(

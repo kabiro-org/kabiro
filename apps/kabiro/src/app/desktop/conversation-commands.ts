@@ -192,8 +192,12 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     }
     if (!signals.assistantTicketID() || assistantPending()) return;
     if (presentation.pendingInterview() && intent !== "technical-planning") return;
-    signals.clarificationOrigins.add(conversationSelection.key());
-    const ticket = signals.detail()?.ticket;
+    const currentDetail = signals.detail();
+    signals.clarificationOrigins.set(
+      conversationSelection.key(),
+      currentDetail?.ticket.id === ticketID ? (currentDetail.proposal?.id ?? undefined) : undefined,
+    );
+    const ticket = currentDetail?.ticket;
     if (ticket && ticket.state !== "ready" && !presentation.threadChange()) {
       if (!(await dependencies.moveTicket(ticket, "ready"))) return;
     }
@@ -367,7 +371,14 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     question: InterviewQuestion,
     answer: { selectedOptionIds: string[]; customText: string },
   ) {
-    signals.clarificationOrigins.add(conversationSelection.key());
+    const currentTicketID = signals.assistantTicketID();
+    const currentDetail = signals.detail();
+    signals.clarificationOrigins.set(
+      conversationSelection.key(),
+      currentTicketID && currentDetail?.ticket.id === currentTicketID
+        ? (currentDetail.proposal?.id ?? undefined)
+        : undefined,
+    );
     if (assistantPending()) return;
     const projectID = signals.selectedProjectID();
     if (!projectID) return;

@@ -487,7 +487,10 @@ export type LiveQuery<T, Scope = string> = {
   reload: (overrideScope?: Scope) => Promise<void>;
   reset: () => void;
   mutate: (next: T | undefined) => void;
-  subscribe: (listener: (value: T, scope: Scope) => void) => () => void;
+  subscribe: (
+    listener: (value: T, scope: Scope) => void,
+    options?: { replayStale?: boolean },
+  ) => () => void;
 };
 
 const sameScope = <Scope,>(a: Scope, b: Scope): boolean =>
@@ -614,9 +617,9 @@ export function createLiveQuery<T, Scope = string>(
   const owner = useKabiroReadStatus();
   const initialScope = untrack(options.scope);
   const initialKey = initialScope !== undefined ? options.staleCacheKey?.(initialScope) : undefined;
-  const [entry, setEntry] = createSignal<{ scope: Scope; value: T } | undefined>(
+  const [entry, setEntry] = createSignal<{ scope: Scope; value: T; stale?: boolean } | undefined>(
     initialScope !== undefined && initialKey && STALE_CACHE.has(initialKey)
-      ? { scope: initialScope, value: STALE_CACHE.get(initialKey) as T }
+      ? { scope: initialScope, value: STALE_CACHE.get(initialKey) as T, stale: true }
       : undefined,
   );
   const [loading, setLoading] = createSignal(false);
@@ -645,7 +648,7 @@ export function createLiveQuery<T, Scope = string>(
     const cur = untrack(entry);
     if (cur !== undefined && sameScope(cur.scope, target)) return true;
     if (cacheKey === undefined || !STALE_CACHE.has(cacheKey)) return false;
-    setEntry({ scope: target, value: STALE_CACHE.get(cacheKey) as T });
+    setEntry({ scope: target, value: STALE_CACHE.get(cacheKey) as T, stale: true });
     return true;
   };
   const formatRunError = (cause: unknown) =>
@@ -655,6 +658,13 @@ export function createLiveQuery<T, Scope = string>(
         ? plainErrorMessage(cause.message)
         : options.fallbackError;
 
+  const commitSuccess = (target: Scope, value: T, cacheKey?: string) => {
+    if (cacheKey) setStaleCache(cacheKey, value);
+    setEntry({ scope: target, value });
+    setError("");
+    setLoading(false);
+  };
+
   async function run(target: Scope, externalSignal?: AbortSignal, allowFresh = false) {
     if (disposed || externalSignal?.aborted || owner?.connection().name === "needs-auth") return;
     abortInFlight();
@@ -662,9 +672,7 @@ export function createLiveQuery<T, Scope = string>(
     const cacheKey = options.staleCacheKey?.(target);
     const fresh = consumeFreshCache<T>(cacheKey, allowFresh);
     if (fresh !== undefined) {
-      setEntry({ scope: target, value: fresh });
-      setError("");
-      setLoading(false);
+      commitSuccess(target, fresh);
       notifySuccess(fresh, target);
       return;
     }
@@ -679,15 +687,14 @@ export function createLiveQuery<T, Scope = string>(
       sameScope(untrack(options.scope), target);
 
     if (!warmFromCache(target, cacheKey)) setLoading(true);
+    let fetched: { value: T } | undefined;
     try {
       const value = await dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
         options.fetch(target, sig),
       );
       if (!isCurrent()) return;
-      if (cacheKey) setStaleCache(cacheKey, value);
-      setEntry({ scope: target, value });
-      setError("");
-      notifySuccess(value, target);
+      commitSuccess(target, value, cacheKey);
+      fetched = { value };
     } catch (cause) {
       if (!isCurrent()) return;
       if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
@@ -698,6 +705,7 @@ export function createLiveQuery<T, Scope = string>(
       if (controller === local) controller = undefined;
       if (!disposed && reqGen === gen) setLoading(false);
     }
+    if (fetched) notifySuccess(fetched.value, target);
   }
 
   onCleanup(() => {
@@ -771,11 +779,20 @@ export function createLiveQuery<T, Scope = string>(
         setEntry({ scope: cur, value: next });
       }
     },
-    subscribe(listener: (value: T, scope: Scope) => void) {
+    subscribe(
+      listener: (value: T, scope: Scope) => void,
+      subscribeOptions?: { replayStale?: boolean },
+    ) {
       listeners.add(listener);
       const cur = untrack(entry);
       const activeScope = untrack(options.scope);
-      if (cur !== undefined && activeScope !== undefined && sameScope(cur.scope, activeScope)) {
+      if (
+        cur !== undefined &&
+        (!cur.stale || subscribeOptions?.replayStale) &&
+        untrack(() => owner?.connection().name) !== "needs-auth" &&
+        activeScope !== undefined &&
+        sameScope(cur.scope, activeScope)
+      ) {
         listener(cur.value, cur.scope);
       }
       return () => {

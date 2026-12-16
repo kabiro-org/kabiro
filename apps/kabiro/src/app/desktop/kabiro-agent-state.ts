@@ -1,6 +1,6 @@
 import { createStickToBottom } from "@ui-sdk/core";
 import type { Accessor } from "solid-js";
-import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { InterviewAnswer } from "#domain/conversation";
 import { deliveryBlocker } from "#domain/interface";
 import type { CodingReasoning } from "#domain/models";
@@ -640,27 +640,20 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     return targets.length ? targets : [defaultStagingTarget(project.id, undefined)];
   });
 
-  let observedProposalContext = "";
-  let observedProposalID: string | undefined;
-  onCleanup(
+  onSettled(() =>
     dependencies.core.ticketDetailQuery.subscribe((detail) => {
       const key = untrack(conversationSelection.key);
+      if (!signals.clarificationOrigins.has(key)) return;
+      if (detail.ticket.id !== untrack(signals.assistantTicketID)) return;
       const proposal = detail.proposal?.id;
-      if (key !== observedProposalContext) {
-        observedProposalContext = key;
-        observedProposalID = proposal;
-        return;
-      }
       if (
         proposal &&
-        proposal !== observedProposalID &&
-        signals.clarificationOrigins.has(key) &&
+        proposal !== signals.clarificationOrigins.get(key) &&
         untrack(windowState.workspaceView) === "ticket"
       ) {
         windowState.setAgentOpen(false);
         signals.clarificationOrigins.delete(key);
       }
-      observedProposalID = proposal;
     }),
   );
 
