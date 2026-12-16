@@ -230,10 +230,12 @@ test.each(["development", "production"] as const)(
               await fillSignup(other, "Other mount member");
               await visible(other.getByRole("heading", { name: "You're home." })).toBeVisible();
               expect(
-                assetPaths.some((path) =>
-                  path.startsWith(
-                    `${otherPrefix}/node_modules/.vite/kabiro/${createHash("sha256").update(otherPrefix).digest("hex")}/`,
-                  ),
+                assetPaths.some(
+                  (path) =>
+                    path.startsWith(`${otherPrefix}/`) &&
+                    path.includes(
+                      `/kabiro-vite-cache/${createHash("sha256").update(otherPrefix).digest("hex")}/`,
+                    ),
                 ),
               ).toBe(true);
               await other.close();
@@ -289,10 +291,12 @@ test.each(["development", "production"] as const)(
             await visible(page.getByRole("heading", { name: "You're home." })).toBeVisible();
             if (mode === "development")
               expect(
-                pageRequests.some((path) =>
-                  path.startsWith(
-                    `${prefix}/node_modules/.vite/kabiro/${createHash("sha256").update(prefix).digest("hex")}/`,
-                  ),
+                pageRequests.some(
+                  (path) =>
+                    path.startsWith(`${prefix}/`) &&
+                    path.includes(
+                      `/kabiro-vite-cache/${createHash("sha256").update(prefix).digest("hex")}/`,
+                    ),
                 ),
               ).toBe(true);
             expect(signups).toBe(1);
