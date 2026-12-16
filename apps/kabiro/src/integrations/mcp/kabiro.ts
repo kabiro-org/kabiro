@@ -2,15 +2,7 @@ import { and, desc, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import {
-  agentTurn,
-  candidateReview,
-  change,
-  epic,
-  projectRelease,
-  ticket,
-  verification,
-} from "#db/schema";
+import { agentTurn, change, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { projectReadInput, projectSearchInput } from "#domain/conversation";
 import { versionSuggestions } from "#domain/project";
@@ -23,6 +15,7 @@ import type {
 import { createAgentTurnAuthority, deterministicUuidV5 } from "../../agents/turn-authority/api";
 import { CommandError } from "../../shared/command-error";
 import type { MCPSourceTool } from "./sources";
+import { defineZodMcpTool, readLatestChangeChecks, readProjectReleasesSummary } from "./tool-kit";
 
 const actionKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 const titleSchema = z.string().trim().min(1).max(200);
@@ -272,7 +265,7 @@ async function loadWorkerStatus(
     .limit(1);
   if (!latestChange)
     return { ticket: ticketRow, worker: null, observedAt: new Date().toISOString() };
-  const [[latestTurn], [latestVerification], [latestReview]] = await Promise.all([
+  const [[latestTurn], { latestVerification, latestReview }] = await Promise.all([
     input.database.db
       .select({
         id: agentTurn.id,
@@ -284,26 +277,7 @@ async function loadWorkerStatus(
       .where(eq(agentTurn.changeId, latestChange.id))
       .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
       .limit(1),
-    input.database.db
-      .select({
-        state: verification.state,
-        commitSha: verification.commitSha,
-        completedAt: expression<string | null>`${verification.completedAt}::text`,
-      })
-      .from(verification)
-      .where(eq(verification.changeId, latestChange.id))
-      .orderBy(desc(verification.createdAt))
-      .limit(1),
-    input.database.db
-      .select({
-        id: candidateReview.id,
-        state: candidateReview.state,
-        completedAt: expression<string | null>`${candidateReview.completedAt}::text`,
-      })
-      .from(candidateReview)
-      .where(eq(candidateReview.changeId, latestChange.id))
-      .orderBy(desc(candidateReview.createdAt), desc(candidateReview.id))
-      .limit(1),
+    readLatestChangeChecks(input.database.db, latestChange.id),
   ]);
   return {
     ticket: ticketRow,
@@ -318,10 +292,16 @@ async function loadWorkerStatus(
         ? {
             state: latestVerification.state,
             ...(developer ? { commitSha: latestVerification.commitSha } : {}),
-            completedAt: latestVerification.completedAt,
+            completedAt: latestVerification.completedAt?.toISOString() ?? null,
           }
         : null,
-      latestReview: latestReview ?? null,
+      latestReview: latestReview
+        ? {
+            id: latestReview.reviewID,
+            state: latestReview.state,
+            completedAt: latestReview.completedAt?.toISOString() ?? null,
+          }
+        : null,
     },
     observedAt: new Date().toISOString(),
   };
@@ -329,30 +309,20 @@ async function loadWorkerStatus(
 
 async function loadProjectReleases(input: KabiroMCPInput) {
   const pid = input.turn.command.projectId;
-  const [releases, [last]] = await Promise.all([
-    input.database.db
-      .select({
-        version: projectRelease.version,
-        commitSHA: projectRelease.commitSha,
-        state: projectRelease.state,
-        publishedAt: expression<string | null>`${projectRelease.publishedAt}::text`,
-      })
-      .from(projectRelease)
-      .where(eq(projectRelease.projectId, pid))
-      .orderBy(desc(projectRelease.createdAt))
-      .limit(10),
-    input.database.db
-      .select({ version: projectRelease.version })
-      .from(projectRelease)
-      .where(and(eq(projectRelease.projectId, pid), eq(projectRelease.state, "published")))
-      .orderBy(desc(projectRelease.publishedAt), desc(projectRelease.id))
-      .limit(1),
-  ]);
+  const { releases, lastPublishedVersion } = await readProjectReleasesSummary(
+    input.database.db,
+    pid,
+  );
   return {
     projectId: pid,
-    lastPublishedVersion: last?.version ?? null,
-    suggestions: versionSuggestions(last?.version ?? null),
-    releases,
+    lastPublishedVersion,
+    suggestions: versionSuggestions(lastPublishedVersion),
+    releases: releases.map((r) => ({
+      version: r.version,
+      commitSHA: r.commitSha,
+      state: r.state,
+      publishedAt: r.publishedAt?.toISOString() ?? null,
+    })),
     humanConfirmationRequired: true,
     observedAt: new Date().toISOString(),
   };
@@ -365,29 +335,7 @@ function defineKabiroTool<T extends z.ZodType>(
   schema: T,
   execute: (args: z.output<T>) => Promise<unknown>,
 ): MCPSourceTool {
-  const inputSchema = z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>;
-  delete inputSchema["$schema"];
-  return {
-    name,
-    description,
-    inputSchema,
-    async run(args) {
-      input.signal.throwIfAborted();
-      await input.authorize();
-      const parsed = schema.safeParse(args);
-      if (!parsed.success)
-        return {
-          content: parsed.error.issues.map((i) => i.message).join("; ") || "Invalid input",
-          isError: true,
-        };
-      try {
-        return { content: JSON.stringify(await execute(parsed.data)), isError: false };
-      } catch (cause) {
-        if (input.signal.aborted) throw cause;
-        return { content: cause instanceof Error ? cause.message : String(cause), isError: true };
-      }
-    },
-  };
+  return defineZodMcpTool(input, { name, description, schema, execute });
 }
 
 function buildKabiroPlanningTools(input: KabiroMCPInput): MCPSourceTool[] {

@@ -321,7 +321,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         updatedAt: ticket.updatedAt,
       })
       .from(ticket)
-      .where(eq(ticket.id, ticketID))
+      .where(and(eq(ticket.id, ticketID), isNull(ticket.trashedAt)))
       .limit(1);
     if (!row) throw new CommandError("not-found", "Ticket not found");
     const authority = await requireMember(userID, row.projectId);

@@ -1,15 +1,7 @@
 import { and, desc, eq, isNull, ne, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import {
-  candidateReview,
-  change,
-  developmentWorkspace,
-  reviewFeedback,
-  runtimeAttempt,
-  ticket,
-  verification,
-} from "#db/schema";
+import { change, developmentWorkspace, reviewFeedback, runtimeAttempt, ticket } from "#db/schema";
 import {
   DEFAULT_NATIVE_WORKSPACE_FOLDER,
   workspaceLocalIDEURL,
@@ -29,6 +21,7 @@ import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { ExternalToolContext } from "./external";
 import { iso, requireArg, requireService } from "./external-factory";
+import { readLatestChangeChecks } from "./tool-kit";
 
 const shaRegex = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 
@@ -242,31 +235,8 @@ export function registerWorkspaceControlTools(
     if (!row) throw new CommandError("not-found", "Change not found");
     await projectAccessIn(conn, userID, row.projectId);
 
-    const [[latestVerification], [latestReview], openThreads] = await Promise.all([
-      conn
-        .select({
-          verificationID: verification.id,
-          commitSha: verification.commitSha,
-          state: verification.state,
-          summary: verification.summary,
-          completedAt: verification.completedAt,
-        })
-        .from(verification)
-        .where(eq(verification.changeId, row.id))
-        .orderBy(desc(verification.createdAt))
-        .limit(1),
-      conn
-        .select({
-          reviewID: candidateReview.id,
-          commitSha: candidateReview.commitSha,
-          state: candidateReview.state,
-          result: candidateReview.result,
-          completedAt: candidateReview.completedAt,
-        })
-        .from(candidateReview)
-        .where(eq(candidateReview.changeId, row.id))
-        .orderBy(desc(candidateReview.createdAt))
-        .limit(1),
+    const [{ latestVerification, latestReview }, openThreads] = await Promise.all([
+      readLatestChangeChecks(conn, row.id),
       conn
         .select({
           id: reviewFeedback.id,
