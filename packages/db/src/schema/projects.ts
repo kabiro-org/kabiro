@@ -21,15 +21,7 @@ export type SetupInspectionRecord = {
   id: string;
   projectId: string;
   sourceCommit: string;
-  state:
-    | "inspecting"
-    | "complete"
-    | "proposal"
-    | "failed"
-    | "confirming"
-    | "confirmed"
-    | "superseded";
-  output: unknown;
+  state: "complete" | "failed";
   failure: string | null;
   createdBy: string;
   createdAt: string;

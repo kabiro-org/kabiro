@@ -70,7 +70,7 @@ import { createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
 import { wireMaintenanceInvalidation } from "../installation/maintenance";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
-import { createUsageService } from "../usage/service";
+import { createUsagePolicy } from "../usage/policy";
 import type { ServerConfig } from "./config";
 import { logFailure, reportFailure } from "./failure-log";
 import { kabiroRequestURL } from "./http";
@@ -202,7 +202,7 @@ export async function wirePlatform({
     skillService,
     mcpConnections,
     mcpOAuthCallback,
-    usageService: createUsageService(database),
+    usageService: createUsagePolicy(database),
     learningService: createLearningService(database, accessController),
   };
 }

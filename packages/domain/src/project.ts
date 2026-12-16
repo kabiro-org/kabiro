@@ -427,46 +427,15 @@ export const setupFile = z.strictObject({
   ),
 });
 
-export const setupInspectionOutput = z.strictObject({
-  purpose: nonEmpty(1000),
-  services: z
-    .array(
-      z.strictObject({
-        name: nonEmpty(80),
-        description: z.string().max(400),
-        port: z.int().min(1).max(65535).nullable(),
-      }),
-    )
-    .max(8),
-  uncertainty: z.array(z.string().max(500)).max(8),
-  questions: z.array(z.strictObject({ id: nonEmpty(40), question: nonEmpty(500) })).max(5),
-  files: z.array(setupFile).max(6),
-});
-
 export const setupInspectionView = z.strictObject({
   id: z.uuid(),
   projectID: z.uuid(),
   sourceCommit: gitCommitSha,
-  state: z.enum([
-    "inspecting",
-    "complete",
-    "proposal",
-    "failed",
-    "confirming",
-    "confirmed",
-    "superseded",
-  ]),
-  output: setupInspectionOutput.nullable(),
+  state: z.enum(["complete", "failed"]),
   failure: z.string().nullable(),
 });
 
 export type SetupInspectionView = z.output<typeof setupInspectionView>;
-
-export const setupInspectionCommand = z.strictObject({
-  id: z.uuid(),
-  parentID: z.uuid().optional(),
-  answers: z.record(z.string().max(40), trimmed(2000)).default({}),
-});
 
 // Restrict import origins, not providers. Enterprise installations can allow
 // their own HTTPS forge; embedded credentials never reach its migration API.

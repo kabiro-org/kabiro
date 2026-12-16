@@ -46,9 +46,7 @@ export function SetupConfigurationStatus(props: {
   async function recheck() {
     const projectID = props.projectID;
     await check.run(async () => {
-      const next = await startSetupInspection({
-        data: [projectID, { id: crypto.randomUUID(), answers: {} }],
-      });
+      const next = await startSetupInspection({ data: [projectID] });
       if (props.projectID === projectID) inspection.mutate(next);
     });
   }

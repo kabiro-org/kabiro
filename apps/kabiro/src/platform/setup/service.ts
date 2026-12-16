@@ -3,30 +3,16 @@ import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project } from "#db/schema";
 import {
-  type ProjectSetupView,
   type projectSetupCreate,
   type projectSetupRetry,
-  type SetupInspectionView,
   type SetupTask,
   setupReadiness,
 } from "#domain/project";
-import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "./configuration";
 import type { createProjectSetupController } from "./controller";
 import type { createSetupInspection } from "./inspection";
 import type { createSetupReadiness } from "./readiness";
-
-const confirmed = <T extends ProjectSetupView | SetupInspectionView>(
-  value: T | null | undefined,
-): T => {
-  if (!value)
-    throw new CommandError(
-      "unavailable",
-      "Setup outcome is unconfirmed. Refresh its status before retrying.",
-    );
-  return value;
-};
 
 export function createSetupService(options: {
   database: ReturnType<typeof createDatabase>;
@@ -38,14 +24,13 @@ export function createSetupService(options: {
   const access = options.access ?? createAccessController(options.database);
   return {
     draft: options.drafts.view,
-    create: async (userID: string, input: z.output<typeof projectSetupCreate>) =>
-      confirmed(await options.drafts.create(userID, input)),
-    retry: async (userID: string, input: z.output<typeof projectSetupRetry>) =>
-      confirmed(await options.drafts.retry(userID, input)),
+    create: (userID: string, input: z.output<typeof projectSetupCreate>) =>
+      options.drafts.create(userID, input),
+    retry: (userID: string, input: z.output<typeof projectSetupRetry>) =>
+      options.drafts.retry(userID, input),
     reset: (userID: string, id?: string) => options.drafts.reset(userID, id),
     inspection: (userID: string, projectID: string) => options.inspection.view(projectID, userID),
-    inspect: async (userID: string, projectID: string, id: string) =>
-      confirmed(await options.inspection.start(projectID, userID, id)),
+    inspect: (userID: string, projectID: string) => options.inspection.start(projectID, userID),
     readiness: async (userID: string, projectID: string) =>
       setupReadiness.parse(await options.readiness.status(projectID, userID)),
     scanAdoption: scanRepositoryAdoption,

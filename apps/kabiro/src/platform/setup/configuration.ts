@@ -1,6 +1,6 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
-import { setupFile, setupInspectionOutput } from "#domain/project";
+import { setupFile } from "#domain/project";
 import { parseSystemContract } from "#domain/system-contract";
 import {
   parseSubstrateProjectTemplate,
@@ -106,11 +106,13 @@ function validateWorkflow(content: string) {
     );
 }
 
+const setupFilesList = z.array(setupFile).max(6);
+
 export function validateConfiguration(
   files: readonly { path: string; content: string }[],
   _paths: readonly string[] = [],
 ) {
-  for (const file of setupInspectionOutput.shape.files.parse(files)) {
+  for (const file of setupFilesList.parse(files)) {
     if (file.path === ".kabiro/actor-template.json") validateActorTemplate(file.content);
     else if (file.path === ".kabiro/system.json") parseSystemContract(file.content);
     else if (file.path === ".forgejo/workflows/kabiro-verification.yml")

@@ -370,7 +370,5 @@ export function createProjectSetupController(options: {
     create,
     retry,
     reset,
-    settle: async () => {},
-    close: async () => {},
   };
 }

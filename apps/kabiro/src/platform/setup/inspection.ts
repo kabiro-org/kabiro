@@ -29,8 +29,7 @@ const toView = (r: SetupInspectionRecord) =>
     id: r.id,
     projectID: r.projectId,
     sourceCommit: r.sourceCommit ?? "",
-    state: r.state,
-    output: null,
+    state: r.state === "complete" ? "complete" : "failed",
     failure: typeof r.failure === "string" ? r.failure : null,
   });
 
@@ -78,7 +77,7 @@ export function createSetupInspection(input: {
     return record ? toView(record) : null;
   }
 
-  async function start(projectID: string, userID: string, id: string) {
+  async function start(projectID: string, userID: string, id: string = crypto.randomUUID()) {
     await access.requireProject(userID, projectID, true);
     const [row] = await db
       .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
@@ -122,7 +121,6 @@ export function createSetupInspection(input: {
       projectId: projectID,
       sourceCommit: branch.headSha,
       state: failure ? "failed" : "complete",
-      output: null,
       failure,
       createdBy: userID,
       createdAt: now,

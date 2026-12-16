@@ -28,7 +28,7 @@ import type { createProjectService } from "../../planning/projects/service";
 import type { createAccessService } from "../access/service";
 import type { createUserSSHKeys } from "../access/ssh-keys";
 import type { createSetupService } from "../setup/service";
-import type { createUsageService } from "../usage/service";
+import type { createUsagePolicy } from "../usage/policy";
 import type { ServerResult } from "./result";
 
 export type KabiroServices = {
@@ -37,7 +37,7 @@ export type KabiroServices = {
   inbox: ReturnType<typeof createInboxService>;
   planning: ReturnType<typeof createPlanningService>;
   releases: ReturnType<typeof createReleaseController>;
-  usage: ReturnType<typeof createUsageService>;
+  usage: ReturnType<typeof createUsagePolicy>;
   models: ReturnType<typeof createModelService>;
   environments: Pick<ReturnType<typeof createEnvironmentController>, "get" | "save">;
   access: ReturnType<typeof createAccessService>;

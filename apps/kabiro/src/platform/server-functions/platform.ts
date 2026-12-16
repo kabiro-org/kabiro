@@ -2,12 +2,7 @@ import { getRequestEvent } from "@solidjs/web";
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { identityConfigurationWrite } from "#domain/identity";
-import {
-  projectSetupCreate,
-  projectSetupRetry,
-  setupInspectionCommand,
-  setupTask,
-} from "#domain/project";
+import { projectSetupCreate, projectSetupRetry, setupTask } from "#domain/project";
 import { executionPolicyCommand, type UsageSettingsView, usageMonth } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -73,9 +68,9 @@ export const getSetupInspection = createServerFn({ method: "POST" })
 
 export const startSetupInspection = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), setupInspectionCommand))
-  .handler(({ data: [projectID, command], context: { kabiro } }) =>
-    kabiro.setup.inspect(kabiro.actorID, projectID, command.id),
+  .validator(idArg)
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.setup.inspect(kabiro.actorID, projectID),
   );
 
 export const getSetupReadiness = createServerFn({ method: "POST" })

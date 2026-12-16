@@ -173,7 +173,6 @@ export function startKabiroLifecycle(
         app.learningWorker.close(),
         app.projectAgentController.shutdown(),
         app.knowledgeController.close(),
-        app.projectSetup.close?.(),
         app.setupReadiness.close(),
       ]);
       await Promise.all([

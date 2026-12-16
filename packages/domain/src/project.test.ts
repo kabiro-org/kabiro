@@ -283,21 +283,22 @@ test("project registration, capabilities, release, environment, and setup", () =
   for (const c of ["", "a".repeat(64_001), "é".repeat(32_001)]) expect(sf(dp, c)).toBe(false);
   expect(ok(S.setupFile, { path: dp, content: "FROM node:24", overwrite: true })).toBe(false);
 
-  const out = {
-    purpose: "App",
-    services: Array.from({ length: 8 }, (_, i) => ({
-      name: `s-${i}`,
-      description: "",
-      port: null,
-    })),
-    uncertainty: Array(8).fill("Needs confirmation"),
-    questions: Array.from({ length: 5 }, (_, i) => ({ id: `q-${i}`, question: "Which?" })),
-    files: Array.from({ length: 6 }, (_, i) => ({
-      path: `.kabiro/images/i-${i}/Dockerfile`,
-      content: "FROM node:24",
-    })),
-  };
-  expect(ok(S.setupInspectionOutput, out)).toBe(true);
-  for (const k of ["files", "questions", "services", "uncertainty"] as const)
-    expect(ok(S.setupInspectionOutput, { ...out, [k]: [...out[k], ...out[k]] })).toBe(false);
+  expect(
+    ok(S.setupInspectionView, {
+      id: crypto.randomUUID(),
+      projectID: crypto.randomUUID(),
+      sourceCommit: "a".repeat(40),
+      state: "complete",
+      failure: null,
+    }),
+  ).toBe(true);
+  expect(
+    ok(S.setupInspectionView, {
+      id: crypto.randomUUID(),
+      projectID: crypto.randomUUID(),
+      sourceCommit: "a".repeat(40),
+      state: "inspecting",
+      failure: null,
+    }),
+  ).toBe(false);
 });

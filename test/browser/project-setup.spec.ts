@@ -78,7 +78,6 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
               projectID,
               sourceCommit: "a".repeat(40),
               state: "failed",
-              output: null,
               failure:
                 "Missing required configuration files: .kabiro/system.json. Open Kabiro's Orchestrator to author them.",
             }),
@@ -89,7 +88,6 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
               projectID,
               sourceCommit: "a".repeat(40),
               state: "complete",
-              output: null,
               failure: null,
             });
           },

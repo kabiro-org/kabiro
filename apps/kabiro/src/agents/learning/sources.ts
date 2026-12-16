@@ -703,44 +703,10 @@ async function collectWikiEvidence(
   });
 }
 
-async function collectSetupEvidence(
-  db: LearningDrizzle,
-  op: SourceOp,
-  inspectionId: string,
-  c: Collector,
-): Promise<Meta | null> {
-  const [proj] = await db
-    .select({ setupState: project.setupState })
-    .from(project)
-    .where(eq(project.id, op.projectId));
-  const cand = proj?.setupState?.inspection;
-  if (
-    !cand ||
-    cand.id !== inspectionId ||
-    cand.state === "inspecting" ||
-    cand.state === "confirming"
-  )
-    return null;
-  if (cand.state === "failed") c.reason("setup-inspection-failed");
-  c.add(
-    `setup:${inspectionId}:outcome`,
-    "outcome",
-    {
-      state: asStr(cand.state),
-      source: asStr(cand.sourceCommit),
-      output: cand.output ?? null,
-      failure: asOptStr(cand.failure),
-    },
-    8_000,
-  );
-  return meta(op);
-}
-
 const collectors = {
   turn: collectTurnEvidence,
   monitoring: collectMonitoringEvidence,
   wiki: collectWikiEvidence,
-  setup: collectSetupEvidence,
 } as const;
 
 async function processOperation(database: LearningDatabase, op: SourceOp) {
