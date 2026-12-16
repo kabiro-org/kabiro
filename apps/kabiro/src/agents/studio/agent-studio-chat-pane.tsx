@@ -1,20 +1,12 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ProjectAgentRunStep } from "#domain/project-agents";
-import { t } from "../../app/i18n/client";
 import {
-  COMPOSER_FORM_CLASS,
-  COMPOSER_INPUT_SHELL_BASE_CLASS,
-  COMPOSER_PRIMARY_BUTTON_CLASS,
-  COMPOSER_TEXTAREA_CLASS,
+  dictateIntoTextarea,
   resizeComposer,
-} from "../../app/ui/client";
-import { Icon } from "../../app/ui/icon";
-import { Textarea } from "../../app/ui/input";
-import {
-  AgentVoiceOrb,
-  insertDictatedText,
-  VoiceInputButton,
-} from "../../integrations/voice/client";
+  UnifiedChatComposer,
+} from "../../app/desktop/chat-primitives";
+import { t } from "../../app/i18n/client";
+import { AgentVoiceOrb } from "../../integrations/voice/client";
 import { markdownHTML } from "../../planning/editor/client";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { formatDuration, visibleRunSteps } from "./agent-detail-helpers";
@@ -296,39 +288,33 @@ export function AgentStudioChatPane() {
       </div>
 
       <div class="flex-none px-4 pt-1 pb-3.5">
-        <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} mx-auto w-full max-w-2xl`}>
-          <form
-            class={`agent-composer playground-composer ${COMPOSER_FORM_CLASS}`}
+        <div class="mx-auto w-full max-w-2xl">
+          <UnifiedChatComposer
+            formClass="playground-composer"
+            textareaClass="text-sm"
+            textareaRef={(el) => {
+              chatTextarea = el;
+            }}
+            ariaLabel={t("desktop.agentsChatPlaceholder", { name: agent().name })}
+            placeholder={t("desktop.agentsChatPlaceholder", { name: agent().name })}
+            value={wb().chatInput()}
+            onValueChange={(value) => wb().setChatInput(value)}
             onSubmit={(e) => {
               e.preventDefault();
               sendIfReady();
             }}
-          >
-            <Textarea
-              ref={chatTextarea}
-              rows={1}
-              name="message"
-              class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
-              aria-label={t("desktop.agentsChatPlaceholder", { name: agent().name })}
-              placeholder={t("desktop.agentsChatPlaceholder", { name: agent().name })}
-              value={wb().chatInput()}
-              onValueChange={(value) => {
-                wb().setChatInput(value);
-                if (chatTextarea) resizeComposer(chatTextarea);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  sendIfReady();
-                }
-              }}
-            />
-            <div class="min-w-0 self-center [grid-area:attachments]">
+            toolbarStart={
               <span class="block truncate text-[11px] text-ink-faint">
                 {t("desktop.agentsPlaygroundComposerHint")}
               </span>
-            </div>
-            <div class="composer-actions [grid-area:send] m-0 flex flex-none items-center gap-1.5 justify-self-end self-center">
+            }
+            voiceDisabled={wb().sending()}
+            onTranscript={(transcript) =>
+              dictateIntoTextarea(chatTextarea, transcript, {
+                onValue: (v) => wb().setChatInput(v),
+              })
+            }
+            extraActions={
               <Show
                 when={wb().hasVoiceAdapter()}
                 fallback={
@@ -360,31 +346,14 @@ export function AgentStudioChatPane() {
                   <span>{t("desktop.agentsVoiceLiveBadge")}</span>
                 </button>
               </Show>
-              <VoiceInputButton
-                compact
-                disabled={wb().sending()}
-                onTranscript={(transcript) => {
-                  if (!chatTextarea) return;
-                  insertDictatedText(chatTextarea, transcript);
-                  wb().setChatInput(chatTextarea.value);
-                  resizeComposer(chatTextarea);
-                }}
-              />
-              <button
-                type="submit"
-                class={COMPOSER_PRIMARY_BUTTON_CLASS}
-                disabled={wb().sending() || !wb().chatInput().trim()}
-                aria-label={t(wb().sending() ? "desktop.agentsChatSending" : "common.send")}
-                data-tip={t("desktop.sendMessage")}
-                data-tip-kbd="Enter"
-              >
-                <Icon name="send" />
-                <span class="sr-only">
-                  {t(wb().sending() ? "desktop.agentsChatSending" : "common.send")}
-                </span>
-              </button>
-            </div>
-          </form>
+            }
+            submit={{
+              ariaLabel: t(wb().sending() ? "desktop.agentsChatSending" : "common.send"),
+              tip: t("desktop.sendMessage"),
+              tipKbd: "Enter",
+              disabled: wb().sending() || !wb().chatInput().trim(),
+            }}
+          />
         </div>
       </div>
     </div>

@@ -17,11 +17,6 @@ export interface SettingsDraftStoreOptions<Draft extends object, Source, Scope =
   toDraft: (source: Source | undefined) => Draft;
   isDirty?: (draft: Draft, baseline: Source | undefined) => boolean;
   onScopeChange?: (scope: Scope, previous: Scope | undefined) => void;
-  reopen?: {
-    active: () => boolean;
-    key?: () => unknown;
-    onReopen: () => void;
-  };
 }
 
 export interface SettingsDraftStore<Draft extends object, Source, Scope = undefined> {
@@ -36,8 +31,7 @@ export interface SettingsDraftStore<Draft extends object, Source, Scope = undefi
 }
 
 /**
- * Solid 2.0 Settings draft store with automatic baseline hydration, scope-switch reset,
- * and deferred active/reopen refresh.
+ * Solid 2.0 Settings draft store with automatic baseline hydration and scope-switch reset.
  */
 export function createSettingsDraftStore<Draft extends object, Source, Scope = undefined>(
   options: SettingsDraftStoreOptions<Draft, Source, Scope>,
@@ -94,17 +88,6 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
       sync(next, currentScope);
     },
   );
-
-  if (options.reopen) {
-    const { active, key, onReopen } = options.reopen;
-    createChangeEffect(
-      () => [active(), key?.()] as const,
-      ([isActive]) => {
-        if (isActive) onReopen();
-      },
-      { defer: true },
-    );
-  }
 
   return {
     get draft() {
