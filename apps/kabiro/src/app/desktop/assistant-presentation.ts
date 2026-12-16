@@ -39,13 +39,12 @@ export interface AssistantPresentationDependencies {
   };
   agentState: Pick<
     ReturnType<typeof createKabiroAgentState>,
-    "agent" | "observedAgentChangeID" | "agentCommandScope" | "messageDrafts" | "agentCommandIds"
+    "agent" | "observedAgentChangeID" | "agentCommandScope" | "readMessageDraft"
   >;
 }
 
 export function createAssistantPresentation(dependencies: AssistantPresentationDependencies) {
   const {
-    userID,
     signals,
     board,
     permissions,
@@ -194,20 +193,12 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
   const historicalCoding = () =>
     conversation()?.mode === "build" && !conversation()?.isActiveCoding;
 
-  const retainedCodingDraft = () => {
-    if (!historicalCoding()) return "";
-    const scope = agentState.agentCommandScope("change-prompt", threadChange()?.id);
-    try {
-      return (
-        agentState.messageDrafts.get(scope) ??
-        sessionStorage.getItem(`chat-draft:${userID}:${scope}`) ??
-        agentState.agentCommandIds.latest(scope)?.draft ??
-        ""
-      );
-    } catch {
-      return agentState.messageDrafts.get(scope) ?? "";
-    }
-  };
+  const retainedCodingDraft = () =>
+    historicalCoding()
+      ? agentState.readMessageDraft(
+          agentState.agentCommandScope("change-prompt", threadChange()?.id),
+        )
+      : "";
 
   const agentTurnBusy = () =>
     ["starting", "working"].includes(agentState.agent().state) ||

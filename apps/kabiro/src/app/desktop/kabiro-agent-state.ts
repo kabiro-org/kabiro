@@ -14,6 +14,7 @@ import {
   readAttachmentContent,
   restoreAttachmentContent,
 } from "../../planning/attachments/composer";
+import { readSessionText, removeSessionText, writeSessionText } from "../../planning/local-draft";
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
@@ -252,23 +253,19 @@ function createComposerState(input: {
   const [restored, setRestored] = createSignal<string>();
   const drafts = new Map<string, string>();
   const draftKey = (scope: string) => `chat-draft:${input.userID}:${scope}`;
-  const safeStorage = <T>(fn: () => T, fallback: T): T => {
-    try {
-      return fn();
-    } catch {
-      return fallback;
-    }
-  };
+  const read = (scope: string) =>
+    drafts.get(scope) ??
+    readSessionText(draftKey(scope)) ??
+    input.commands.latest(scope)?.draft ??
+    "";
 
   function acknowledge(scope: string, ...commandIds: string[]) {
     const pending = input.commands.latest(scope);
     if (!pending?.draft || !commandIds.includes(pending.commandId)) return;
     if (drafts.get(scope) === pending.draft) drafts.delete(scope);
-    safeStorage(() => {
-      if (sessionStorage.getItem(draftKey(scope)) === pending.draft) {
-        sessionStorage.removeItem(draftKey(scope));
-      }
-    }, undefined);
+    if (readSessionText(draftKey(scope)) === pending.draft) {
+      removeSessionText(draftKey(scope));
+    }
   }
 
   function bind(element: HTMLTextAreaElement, scope: () => string) {
@@ -277,12 +274,13 @@ function createComposerState(input: {
     const retain = () => {
       const key = previousScope ?? scope();
       const content = readAttachmentContent(element);
-      if (content) drafts.set(key, content);
-      else drafts.delete(key);
-      safeStorage(() => {
-        if (content) sessionStorage.setItem(draftKey(key), content);
-        else sessionStorage.removeItem(draftKey(key));
-      }, undefined);
+      if (content) {
+        drafts.set(key, content);
+        writeSessionText(draftKey(key), content);
+      } else {
+        drafts.delete(key);
+        removeSessionText(draftKey(key));
+      }
     };
     const reset = () => queueMicrotask(retain);
     element.addEventListener("input", retain);
@@ -314,10 +312,9 @@ function createComposerState(input: {
         if (previousScope) retain();
         previousScope = key;
         restoredCommand = input.commands.latest(key);
-        const stored = safeStorage(() => sessionStorage.getItem(draftKey(key)), null);
         restoreAttachmentContent(
           element,
-          drafts.get(key) ?? stored ?? restoredCommand?.draft ?? "",
+          drafts.get(key) ?? readSessionText(draftKey(key)) ?? restoredCommand?.draft ?? "",
         );
         queueMicrotask(() => resizeComposer(element));
         setRestored(restoredCommand?.draft ? key : undefined);
@@ -325,7 +322,7 @@ function createComposerState(input: {
     );
   }
 
-  return { drafts: drafts as ReadonlyMap<string, string>, restored, bind, acknowledge };
+  return { drafts: drafts as ReadonlyMap<string, string>, read, restored, bind, acknowledge };
 }
 
 export interface ImplementationPreparation {
@@ -665,6 +662,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     agentActivityRevision,
     agentCommandIds,
     messageDrafts: composer.drafts,
+    readMessageDraft: composer.read,
     restoredMessageScope: composer.restored,
     restoreMessageDraft: composer.bind,
     agentCommandScope,

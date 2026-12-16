@@ -20,12 +20,6 @@ import {
 
 export { parseRequirementMarkdown };
 
-export type DraftSaveState =
-  | { kind: "pristine"; saved: boolean; error?: string | undefined }
-  | { kind: "dirty"; error?: string | undefined }
-  | { kind: "saving"; wasEditing: boolean }
-  | { kind: "conflict"; error: string };
-
 type DraftSnapshot = { title: string; description: string; requirement: RequirementContent };
 
 const isDraftDirtyAgainst = (draft: TicketDraft, source: DraftSnapshot) =>
@@ -99,21 +93,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     onAutosave: () => saveChanges(),
   });
   const autosave = saveStatus.timer;
-  const saveState = (): DraftSaveState => {
-    const s = saveStatus.status();
-    if (s.phase === "saving") return { kind: "saving", wasEditing: Boolean(s.wasEditing) };
-    if (s.phase === "conflict") return { kind: "conflict", error: s.error };
-    if (s.phase === "dirty" || s.phase === "failed")
-      return { kind: "dirty", ...(s.error ? { error: s.error } : {}) };
-    return { kind: "pristine", saved: s.phase === "saved", ...(s.error ? { error: s.error } : {}) };
-  };
-  const setSaveState = (next: DraftSaveState | ((prev: DraftSaveState) => DraftSaveState)) => {
-    const value = typeof next === "function" ? next(saveState()) : next;
-    if (value.kind === "saving") saveStatus.markSaving(value.wasEditing);
-    else if (value.kind === "conflict") saveStatus.markConflict(value.error);
-    else if (value.kind === "dirty") saveStatus.reset("dirty", value.error ?? "");
-    else saveStatus.reset(value.saved ? "saved" : "idle", value.error ?? "");
-  };
   const editing = saveStatus.editing;
   const saving = saveStatus.saving;
   const conflict = saveStatus.conflict;
@@ -216,7 +195,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
         if (untrack(editing) && !current.proposalID) return;
         autosave.cancel();
         syncBase(current.version, current.documentID, current.revisionID);
-        setSaveState({ kind: "pristine", saved: false });
+        saveStatus.reset("idle");
         applyDraftFields(current.source);
         return;
       }
@@ -228,20 +207,12 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     },
   );
 
-  const rebaseOnSaved = (next: DraftSaveState) => {
+  const rebaseOnSaved = (nextPhase: "dirty" | "idle") => {
     syncBase(p.current.ticket.version, currentDocument()?.id ?? null, p.latestRevision?.id ?? null);
-    setSaveState(next);
+    saveStatus.reset(nextPhase);
   };
 
-  function beginEditing() {
-    setSaveState((prev) =>
-      prev.kind === "conflict"
-        ? prev
-        : prev.kind === "saving"
-          ? { kind: "saving", wasEditing: true }
-          : { kind: "dirty" },
-    );
-  }
+  const beginEditing = () => saveStatus.markDirty();
 
   function settleConfirmedSave(
     saved: TicketDocumentSave,
@@ -249,19 +220,19 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   ) {
     syncBase(saved.ticketVersion, saved.id, saved.requirementRevisionId);
     if (JSON.stringify(snapshot) !== JSON.stringify(currentSnapshot())) {
-      setSaveState({ kind: "dirty" });
+      saveStatus.reset("dirty");
       scheduleAutosave();
       return;
     }
     p.drafts.delete(ownerTicketID);
-    setSaveState({ kind: "pristine", saved: true });
+    saveStatus.markSaved();
   }
 
   async function saveChanges() {
     if (!ownsEditor() || saving() || proposal() || conflict() || !hasChanges()) return;
     const title = draftTitle().trim();
     if (!title) {
-      setSaveState({ kind: "dirty", error: t("tickets.saveTitleRequired") });
+      saveStatus.reset("dirty", t("tickets.saveTitleRequired"));
       return;
     }
     const snapshot: DraftSnapshot = {
@@ -270,7 +241,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       requirement: currentRequirement(),
     };
     const wasEditing = editing();
-    setSaveState({ kind: "saving", wasEditing });
+    saveStatus.markSaving(wasEditing);
     let saved: TicketDocumentSave | undefined;
     try {
       saved = await p.onSaveDocument(
@@ -283,8 +254,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
         ownerTicketID,
       );
     } catch (cause) {
-      if (ownsEditor())
-        setSaveState(wasEditing ? { kind: "dirty" } : { kind: "pristine", saved: false });
+      if (ownsEditor()) saveStatus.reset(wasEditing ? "dirty" : "idle");
       throw cause;
     }
     if (!ownsEditor()) return;
@@ -292,11 +262,8 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       const stale =
         base.version !== p.current.ticket.version ||
         base.documentID !== (currentDocument()?.id ?? null);
-      setSaveState(
-        stale
-          ? { kind: "conflict", error: t("tickets.saveConflictError") }
-          : { kind: "dirty", error: t("tickets.saveFailedError") },
-      );
+      if (stale) saveStatus.markConflict(t("tickets.saveConflictError"));
+      else saveStatus.reset("dirty", t("tickets.saveFailedError"));
       retainDraft();
       return;
     }
@@ -316,18 +283,14 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       requirement: currentRequirement(),
     });
     if (!parsed.success) {
-      const error = t("tickets.proposalValidationError");
-      setSaveState((prev) =>
-        prev.kind === "dirty"
-          ? { kind: "dirty", error }
-          : prev.kind === "pristine"
-            ? { kind: "pristine", saved: prev.saved, error }
-            : prev,
-      );
+      const phase = saveStatus.phase();
+      if (phase === "dirty" || phase === "failed" || phase === "idle" || phase === "saved") {
+        saveStatus.setError(t("tickets.proposalValidationError"));
+      }
       return;
     }
     const wasEditing = editing();
-    setSaveState({ kind: "saving", wasEditing });
+    saveStatus.markSaving(wasEditing);
     let settled = false;
     try {
       const saved = await p.onConfirmRequirements(
@@ -347,14 +310,12 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
         });
       }
     } finally {
-      if (!settled && ownsEditor())
-        setSaveState(wasEditing ? { kind: "dirty" } : { kind: "pristine", saved: false });
+      if (!settled && ownsEditor()) saveStatus.reset(wasEditing ? "dirty" : "idle");
     }
   }
 
   return {
     ownsEditor,
-    saveState,
     editing,
     editorError,
     conflict,
@@ -375,13 +336,13 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     retainDraft,
     scheduleAutosave,
     keepMyDraft: () => {
-      rebaseOnSaved({ kind: "dirty" });
+      rebaseOnSaved("dirty");
       flush();
       void saveChanges();
     },
     useSavedVersion: () => {
       autosave.cancel();
-      rebaseOnSaved({ kind: "pristine", saved: false });
+      rebaseOnSaved("idle");
       p.drafts.delete(ownerTicketID);
       applyDraftFields(draftSource());
     },

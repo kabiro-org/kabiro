@@ -8,6 +8,7 @@ import {
 } from "../../app/ui/workspace-navigation";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createDocumentSaveStatus, removeLocalDraft } from "../document-draft";
+import { writeLocalDraft } from "../local-draft";
 import type {
   KnowledgeGeneration,
   KnowledgePage,
@@ -118,11 +119,9 @@ export function KnowledgeWorkspace(props: {
   function storeDraft(key: string, current: KnowledgeDraft | undefined) {
     if (current && draftDirty(current)) {
       draftStore.set(key, current);
-      try {
-        localStorage.setItem(`wiki-draft:${key}`, JSON.stringify(current));
-      } catch {
+      writeLocalDraft(`wiki-draft:${key}`, current, () => {
         if (draftKey === key) saveStatus.setError(t("knowledge.wikiStorageUnavailable"));
-      }
+      });
     } else {
       draftStore.delete(key);
       removeLocalDraft(`wiki-draft:${key}`);
@@ -136,12 +135,7 @@ export function KnowledgeWorkspace(props: {
   });
 
   function hydrateDraft(key: string, incoming: ReturnType<typeof readyPageSnapshot>) {
-    let retained = draftStore.get(key);
-    try {
-      retained ??= readDraft(key, localStorage);
-    } catch {
-      /* In-memory drafts remain available. */
-    }
+    const retained = draftStore.get(key) ?? readDraft(key);
     if (!incoming) return retained;
     return retained ? reconcileDraft(retained, incoming) : draftFrom(incoming);
   }

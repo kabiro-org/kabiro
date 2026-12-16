@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readLocalDraft } from "../local-draft";
 import { mergeDocumentText, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import type { KnowledgeGeneration, KnowledgePageOutline } from "./contracts";
@@ -176,14 +177,14 @@ const storedDraftSchema = z.object({
 
 export function readDraft(
   key: string,
-  storage: Pick<Storage, "getItem">,
+  storage?: Pick<Storage, "getItem">,
 ): KnowledgeDraft | undefined {
-  try {
-    const parsed = storedDraftSchema.safeParse(
-      JSON.parse(storage.getItem(`wiki-draft:${key}`) ?? "null"),
-    );
-    return parsed.success ? { ...parsed.data, conflict: false } : undefined;
-  } catch {
-    return undefined;
-  }
+  return readLocalDraft(
+    `wiki-draft:${key}`,
+    (raw) => {
+      const parsed = storedDraftSchema.safeParse(raw);
+      return parsed.success ? { ...parsed.data, conflict: false } : undefined;
+    },
+    storage,
+  );
 }

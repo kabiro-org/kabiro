@@ -3,9 +3,11 @@ import { onCleanup } from "solid-js";
 export function readLocalDraft<T>(
   storageKey: string,
   parse: (raw: unknown) => T | undefined,
+  storage?: Pick<Storage, "getItem">,
 ): T | undefined {
   try {
-    const stored = localStorage.getItem(storageKey);
+    const target = storage ?? localStorage;
+    const stored = target.getItem(storageKey);
     if (!stored) return undefined;
     return parse(JSON.parse(stored));
   } catch {
@@ -13,17 +15,41 @@ export function readLocalDraft<T>(
   }
 }
 
-export function writeLocalDraft(storageKey: string, value: unknown): void {
+export function writeLocalDraft(storageKey: string, value: unknown, onError?: () => void): void {
   try {
     localStorage.setItem(storageKey, JSON.stringify(value));
   } catch {
-    // In-memory state retains the active draft when browser storage is unavailable.
+    onError?.();
   }
 }
 
 export function removeLocalDraft(storageKey: string): void {
   try {
     localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage unavailability on cleanup.
+  }
+}
+
+export function readSessionText(storageKey: string): string | null {
+  try {
+    return sessionStorage.getItem(storageKey);
+  } catch {
+    return null;
+  }
+}
+
+export function writeSessionText(storageKey: string, value: string): void {
+  try {
+    sessionStorage.setItem(storageKey, value);
+  } catch {
+    // In-memory state retains active text when browser storage is unavailable.
+  }
+}
+
+export function removeSessionText(storageKey: string): void {
+  try {
+    sessionStorage.removeItem(storageKey);
   } catch {
     // Ignore storage unavailability on cleanup.
   }
