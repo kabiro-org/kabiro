@@ -35,30 +35,37 @@ export function createForgeAccessReconciliation(options: {
     protectWorkflow?: boolean,
   ) {
     await forgeKeyQueue.run(`forge-branch:${projectID}:${branch}`, async () => {
-      let lockWorkflow = protectWorkflow;
-      if (lockWorkflow === undefined) {
-        const db = database.db;
-        const [unready] = await db
-          .select({ id: projectTable.id })
-          .from(projectTable)
-          .where(
-            and(
-              eq(projectTable.id, projectID),
-              typedSQL`(${projectTable.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
-            ),
-          )
-          .limit(1);
-        lockWorkflow = !unready;
+      if (protectWorkflow !== undefined) {
+        await forge.protectBranch({
+          owner,
+          repository,
+          branch,
+          writers: [],
+          merger: owner,
+          protectedFiles: protectWorkflow ? ".forgejo/workflows/kabiro-verification.yml" : "",
+        });
+        return;
       }
+      const db = database.db;
+      const [unreadyImport] = await db
+        .select({ id: projectTable.id })
+        .from(projectTable)
+        .where(
+          and(
+            eq(projectTable.id, projectID),
+            typedSQL`${projectTable.setupState}->'repositoryIntent'->>'kind' = 'import'`,
+            typedSQL`${projectTable.setupState}->'repositoryIntent'->>'state' = 'committed'`,
+            typedSQL`(${projectTable.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
+          ),
+        )
+        .limit(1);
       await forge.protectBranch({
         owner,
         repository,
         branch,
         writers: [],
         merger: owner,
-        // Never lock .forgejo/workflows/kabiro-verification.yml before configuration
-        // readiness is confirmed, otherwise initial setup cannot merge the workflow.
-        protectedFiles: lockWorkflow ? ".forgejo/workflows/kabiro-verification.yml" : "",
+        ...(unreadyImport ? {} : { protectedFiles: ".forgejo/workflows/kabiro-verification.yml" }),
       });
     });
   }

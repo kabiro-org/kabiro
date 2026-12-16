@@ -150,7 +150,7 @@ describe("project setup integration", () => {
           repositoryUrl: "https://forge.test/kabiro/import-app",
         });
         const files = new Map<string, string>([["package.json", '{"name":"app"}']]);
-        const sha = "b".repeat(40);
+        let sha = "b".repeat(40);
         const forge = createForgejoClient({
           apiURL: "https://forge.test/api/v1/",
           token: "owned-token",
@@ -208,6 +208,7 @@ describe("project setup integration", () => {
         expect(missing.failure).toContain("Orchestrator");
 
         for (const f of await starterFiles(controlledStarterInput)) files.set(f.path, f.content);
+        sha = "c".repeat(40);
 
         const complete = await inspection.start(projectID, adminID, uid());
         expect(complete.state).toBe("complete");
