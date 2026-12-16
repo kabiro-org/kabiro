@@ -439,7 +439,7 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   agentsScaffoldSubmit: "Agent anlegen",
   agentsEmptyTitle: "Erstelle deinen ersten Projekt-Agent",
   agentsEmptyDescription:
-    "Inspiziere, teste, evaluiere und beobachte Projekt-Agents direkt aus deinem Repository via .kabiro/agents.json oder Mastra-Erkennung.",
+    "Inspiziere, teste, evaluiere und beobachte Projekt-Agents direkt aus deinem Repository via .kabiro/agents.json (oder lass Kabiro's Orchestrator bestehende Agents anbinden).",
   agentsSparseTitle: "Weitere Agents anlegen",
   agentsSparseSubtitle: "Starte mit einer Vorlage oder erstelle einen eigenen Agent von Grund auf.",
   agentsStarterSupportName: "Kunden-Support-Agent",

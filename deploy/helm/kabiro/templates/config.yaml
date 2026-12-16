@@ -40,13 +40,10 @@ data:
   KABIRO_AUTH_BACKCHANNEL_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
   KABIRO_FORGE_DISCOVERY_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000/api/auth/.well-known/openid-configuration"
   KABIRO_FORGEJO_API_URL: "http://{{ include "kabiro.name" . }}-forgejo.{{ .Release.Namespace }}.svc:3000/api/v1/"
-  KABIRO_GIT_IMPORT_ORIGINS: {{ join "," (uniq (concat (list "https://github.com" "https://gitlab.com" "https://codeberg.org") .Values.gitAllowedOrigins)) | quote }}
+  KABIRO_GIT_IMPORT_ORIGINS: {{ join "," (uniq (concat (list "https://github.com" "https://gitlab.com" "https://codeberg.org" "https://bitbucket.org" "https://dev.azure.com") .Values.gitAllowedOrigins)) | quote }}
   KABIRO_OPENBAO_URL: "https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200"
   KABIRO_OPENBAO_CA_FILE: "/run/kabiro/openbao/ca.crt"
   KABIRO_REGISTRY_CA_FILE: {{ ternary "/run/kabiro/registry/ca.crt" "/etc/ssl/certs/ca-certificates.crt" (not (empty .Values.registryCASecret)) | quote }}
-  {{- if .Values.registryCASecret }}
-  KABIRO_REGISTRY_CA_SECRET: {{ .Values.registryCASecret | quote }}
-  {{- end }}
   {{- if include "kabiro.usePVC" . }}
   KABIRO_STATE_DIRECTORY: "/var/lib/kabiro"
   {{- else }}

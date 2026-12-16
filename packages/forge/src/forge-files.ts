@@ -41,6 +41,8 @@ const MAXIMUM_TREE_ENTRIES = 100_000;
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const MAX_COMMIT_FILE_CACHE_ENTRIES = 256;
 const MAX_COMMIT_FILE_CACHE_BYTES = 64 * 1024;
+const MAX_COMMIT_TREE_CACHE_ENTRIES = 32;
+const MAX_COMMIT_TREE_TOTAL_FILES = 100_000;
 
 const repositoryCacheKey = (repository: ForgeRepository) =>
   `${repository.owner}\0${repository.name}`;
@@ -59,6 +61,9 @@ function isLastTreePage(
 export function createForgeFiles(transport: ForgeTransport) {
   const commitFileCache = new Map<string, { content: string; sha: string }>();
   const inFlightCommitFiles = new Map<string, Promise<{ content: string; sha: string }>>();
+  const commitTreeCache = new Map<string, ListedFile[]>();
+  const inFlightCommitTrees = new Map<string, Promise<ListedFile[]>>();
+  let commitTreeTotalFiles = 0;
 
   async function fetchFileInfo(repository: ForgeRepository, path: string, ref: string) {
     const value = await transport.parse(
@@ -144,7 +149,7 @@ export function createForgeFiles(transport: ForgeTransport) {
     const entries: TreeEntry[] = [];
     let frontier: { ref: string; prefix: string }[] = [{ ref: commitSha, prefix: "" }];
     while (frontier.length > 0) {
-      const subtrees = await mapBounded(frontier, 6, (node) =>
+      const subtrees = await mapBounded(frontier, 16, (node) =>
         readTreePage(repository, node.ref, false),
       );
       const nextFrontier: { ref: string; prefix: string }[] = [];
@@ -158,7 +163,10 @@ export function createForgeFiles(transport: ForgeTransport) {
     return entries;
   }
 
-  async function listFiles(repository: ForgeRepository, commitSha: string): Promise<ListedFile[]> {
+  async function fetchListFiles(
+    repository: ForgeRepository,
+    commitSha: string,
+  ): Promise<ListedFile[]> {
     const recursive = await readTreePage(repository, commitSha, true);
     const entries = recursive.truncated
       ? await walkSubtrees(repository, commitSha)
@@ -166,6 +174,43 @@ export function createForgeFiles(transport: ForgeTransport) {
     return entries
       .filter((entry) => entry.type === "blob")
       .map((entry) => ({ path: entry.path, sha: entry.sha, size: entry.size ?? 0 }));
+  }
+
+  async function listFiles(repository: ForgeRepository, commitSha: string): Promise<ListedFile[]> {
+    if (!COMMIT_SHA_PATTERN.test(commitSha)) return fetchListFiles(repository, commitSha);
+    const key = `${repositoryCacheKey(repository)}\0${commitSha}`;
+    const cached = commitTreeCache.get(key);
+    if (cached) {
+      commitTreeCache.delete(key);
+      commitTreeCache.set(key, cached);
+      return cached.slice();
+    }
+    const pending = inFlightCommitTrees.get(key);
+    if (pending) return (await pending).slice();
+    const request = fetchListFiles(repository, commitSha)
+      .then((result) => {
+        if (result.length <= MAX_COMMIT_TREE_TOTAL_FILES) {
+          while (
+            commitTreeCache.size >= MAX_COMMIT_TREE_CACHE_ENTRIES ||
+            (commitTreeCache.size > 0 &&
+              commitTreeTotalFiles + result.length > MAX_COMMIT_TREE_TOTAL_FILES)
+          ) {
+            const oldestKey = commitTreeCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            const oldest = commitTreeCache.get(oldestKey);
+            commitTreeCache.delete(oldestKey);
+            if (oldest) commitTreeTotalFiles -= oldest.length;
+          }
+          commitTreeCache.set(key, result);
+          commitTreeTotalFiles += result.length;
+        }
+        return result;
+      })
+      .finally(() => {
+        if (inFlightCommitTrees.get(key) === request) inFlightCommitTrees.delete(key);
+      });
+    inFlightCommitTrees.set(key, request);
+    return (await request).slice();
   }
 
   const getFile = async (repository: ForgeRepository, path: string, ref: string) =>

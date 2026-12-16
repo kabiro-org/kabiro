@@ -31,8 +31,6 @@ export function createSetupService(options: {
         files?: readonly { path: string; content: string }[] | undefined;
       },
     ) => options.inspection.commitProposal(projectID, userID, input),
-    buildCustomImage: (userID: string, projectID: string, imageName: string) =>
-      options.inspection.buildCustomImage(projectID, userID, imageName),
     readiness: async (userID: string, projectID: string) =>
       setupReadiness.parse(await options.readiness.status(projectID, userID)),
     scanAdoption: scanRepositoryAdoption,

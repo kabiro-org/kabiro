@@ -228,7 +228,7 @@ func (manager *Manager) runSessionCommand(
 	if manager.assignment.WorkspaceFolder != "" {
 		cmd.Dir = manager.assignment.WorkspaceFolder
 	}
-	env := procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment)
+	env := procutil.AppendWorkspaceToolPath(manager.assignment.WorkspaceFolder, procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment))
 	if usePTY && termName != "" {
 		env = append(env, "TERM="+termName)
 	}

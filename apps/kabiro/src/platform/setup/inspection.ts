@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -10,12 +10,10 @@ import {
 import { setupInspectionView } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
 import { proposeRepositorySetup, type SetupProposal } from "./bootstrap-proposal";
 import { requiredConfiguration, validateAdoptionFiles } from "./configuration";
-import { buildProjectImageInCluster } from "./image-builder";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -58,6 +56,14 @@ export function createSetupInspection(input: {
     publicURL?: string,
   ) => ForgeRepository;
   ready(projectID: string, userID: string): Promise<void>;
+  reconcileMainProtection?:
+    | ((
+        projectID: string,
+        repository: string,
+        branch: string,
+        protectWorkflow?: boolean,
+      ) => Promise<void>)
+    | undefined;
   access?: ReturnType<typeof createAccessController>;
 }) {
   const { db } = input.database;
@@ -106,7 +112,7 @@ export function createSetupInspection(input: {
 
     let failure: string | null = null;
     if (missing.length > 0) {
-      failure = `Missing required configuration files: ${missing.join(", ")}. Review the auto-generated setup below and commit it to start your Workspace.`;
+      failure = `Missing required configuration files: ${missing.join(", ")}. Review the auto-generated setup below and commit it to start your Workspace, or ask Kabiro's Orchestrator to customize it.`;
     } else {
       const contents = await Promise.all(
         requiredConfiguration.map(async (path) => ({
@@ -158,6 +164,9 @@ export function createSetupInspection(input: {
 
   const INSPECT_PATHS = [
     "package.json",
+    "mise.toml",
+    ".nvmrc",
+    ".node-version",
     "docker-compose.yml",
     "docker-compose.yaml",
     "compose.yaml",
@@ -168,33 +177,19 @@ export function createSetupInspection(input: {
     ".forgejo/workflows/kabiro-verification.yml",
   ] as const;
 
-  async function resolveWorkerArchitecture(): Promise<"arm64" | "amd64"> {
-    const configPath = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
-    if (configPath) {
-      const raw = await readFile(configPath, "utf8").catch(() => null);
-      if (raw) {
-        try {
-          const { runtime } = JSON.parse(raw) as {
-            runtime?: Parameters<typeof nativeRuntimeArchitecture>[0];
-          };
-          const arch = runtime ? nativeRuntimeArchitecture(runtime) : undefined;
-          if (arch === "arm64" || arch === "amd64") return arch;
-        } catch {
-          /* fall back to host arch */
-        }
-      }
-    }
-    return process.arch === "arm64" ? "arm64" : "amd64";
-  }
-
   async function proposeFromRepo(
     repository: ForgeRepository,
     headSha: string,
   ): Promise<SetupProposal> {
     const files = await input.forge.listFiles(repository, headSha);
     const pathSet = new Set(files.map((f) => f.path));
+    const subAppPackages = files
+      .map((f) => f.path)
+      .filter((p) => /^apps\/[a-z][a-z0-9-]{0,30}\/package\.json$/.test(p))
+      .slice(0, 6);
+    const pathsToRead = [...INSPECT_PATHS.filter((p) => pathSet.has(p)), ...subAppPackages];
     const fetched = await Promise.all(
-      INSPECT_PATHS.filter((p) => pathSet.has(p)).map(async (p) => [
+      pathsToRead.map(async (p) => [
         p,
         await input.forge.getFile(repository, p, headSha).catch(() => undefined),
       ]),
@@ -238,98 +233,58 @@ export function createSetupInspection(input: {
         `Setup configuration is invalid: ${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}`,
       );
     }
-    if (options.mode === "pr") {
-      const setupBranch = `kabiro/setup-${branch.headSha.slice(0, 8)}`;
-      await input.forge.ensureBranch(repository, setupBranch, branch.headSha);
+    const digest = createHash("sha256")
+      .update(JSON.stringify([...candidateFiles].sort((a, b) => a.path.localeCompare(b.path))))
+      .digest("hex")
+      .slice(0, 8);
+    const setupBranch = `kabiro/setup-${branch.headSha.slice(0, 8)}-${digest}`;
+    const existingBranch = await input.forge.getBranch(repository, setupBranch).catch(() => null);
+    let commitSha: string;
+    if (existingBranch && existingBranch.headSha !== branch.headSha) {
+      commitSha = existingBranch.headSha;
+    } else {
+      if (!existingBranch) {
+        await input.forge.ensureBranch(repository, setupBranch, branch.headSha);
+      }
       const commit = await input.forge.upsertFiles({
         repository,
         branch: setupBranch,
         message: "Configure Kabiro workspace, system contract, and verification workflow",
         files: candidateFiles.map((f) => ({ path: f.path, content: f.content })),
       });
-      const pr = await input.forge.ensurePullRequest({
-        repository,
-        baseBranch: row.branch,
-        headBranch: setupBranch,
-        expectedHeadSha: commit.commitSha,
-        title: "Configure Kabiro project setup",
-        body: [
-          `Auto-generated Kabiro setup for **${proposal.stackLabel}**.`,
-          "",
-          "Files:",
-          ...candidateFiles.map((f) => `- \`${f.path}\``),
-        ].join("\n"),
-      });
+      commitSha = commit.commitSha;
+    }
+    const pr = await input.forge.ensurePullRequest({
+      repository,
+      baseBranch: row.branch,
+      headBranch: setupBranch,
+      expectedHeadSha: commitSha,
+      title: "Configure Kabiro project setup",
+      body: [
+        `Auto-generated Kabiro setup for **${proposal.stackLabel}**.`,
+        "",
+        "Files:",
+        ...candidateFiles.map((f) => `- \`${f.path}\``),
+      ].join("\n"),
+    });
+    if (options.mode === "pr") {
       return { mode: "pr", prUrl: pr.url };
     }
-    await input.forge.upsertFiles({
-      repository,
-      branch: row.branch,
-      message: "Configure Kabiro workspace, system contract, and verification workflow",
-      files: candidateFiles.map((f) => ({ path: f.path, content: f.content })),
-    });
-    const inspection = await start(projectID, userID);
-    return { mode: "main", inspection };
-  }
-
-  async function buildCustomImage(projectID: string, userID: string, imageName: string) {
-    const { row, repository, branch } = await loadProjectRepo(projectID, userID);
-    const namespace = process.env["KABIRO_NAMESPACE"];
-    const release = process.env["KABIRO_HELM_RELEASE"];
-    const forgeToken = process.env["KABIRO_FORGEJO_TOKEN"];
-    if (!namespace || !release || !forgeToken || !input.forgePublicURL) {
-      throw new CommandError(
-        "unavailable",
-        "On-demand image building is only available inside a Kubernetes Kabiro installation.",
-      );
-    }
-    const arch = await resolveWorkerArchitecture();
-    const built = await buildProjectImageInCluster({
-      namespace,
-      release,
-      forgeOwner: repository.owner,
-      repoName: repository.name,
-      commitSha: branch.headSha,
-      imageName,
-      forgeApiURL: input.forgeURL,
-      forgePublicURL: input.forgePublicURL,
-      forgeToken,
-      architecture: arch,
-      registryCASecret: process.env["KABIRO_REGISTRY_CA_SECRET"],
-    });
-    // Re-read the latest branch head after the build finishes so concurrent
-    // commits to .kabiro/actor-template.json are never clobbered.
-    const latestBranch = await input.forge.getBranch(repository, row.branch).catch(() => branch);
-    const headSha = latestBranch?.headSha ?? branch.headSha;
-    const existingTemplate = await input.forge
-      .getFile(repository, ".kabiro/actor-template.json", headSha)
-      .catch(() => null);
-    if (existingTemplate) {
-      try {
-        const parsed = JSON.parse(existingTemplate) as {
-          containers?: Array<{ name?: string; image?: string }>;
-        };
-        const container = parsed.containers?.find((c) => c.name === imageName);
-        if (container) {
-          container.image = built.imageRef;
-          await input.forge.upsertFiles({
-            repository,
-            branch: row.branch,
-            message: `Pin built ${imageName} image (${built.digest.slice(0, 19)})`,
-            files: [
-              {
-                path: ".kabiro/actor-template.json",
-                content: `${JSON.stringify(parsed, null, 2)}\n`,
-              },
-            ],
-          });
-        }
-      } catch {
-        /* leave malformed actor-template untouched */
+    await input.reconcileMainProtection?.(projectID, repository.name, row.branch, false);
+    let merged = false;
+    try {
+      await input.forge.mergeFastForward(repository, pr.number, commitSha, row.branch);
+      merged = true;
+      await input.reconcileMainProtection?.(projectID, repository.name, row.branch, true);
+      const inspection = await start(projectID, userID);
+      return { mode: "main", inspection };
+    } finally {
+      if (!merged) {
+        await input
+          .reconcileMainProtection?.(projectID, repository.name, row.branch)
+          .catch(() => {});
       }
     }
-    await start(projectID, userID);
-    return built;
   }
 
   return {
@@ -337,6 +292,5 @@ export function createSetupInspection(input: {
     view,
     propose,
     commitProposal,
-    buildCustomImage,
   };
 }

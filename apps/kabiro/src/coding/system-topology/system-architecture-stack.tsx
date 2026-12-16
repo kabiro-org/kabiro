@@ -280,7 +280,18 @@ export function SystemCanvasEmptyState(props: SystemCanvasEmptyStateProps) {
 }
 
 export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
-  const deliveryArtifacts = () => props.snapshot?.deliveryArtifacts ?? [];
+  const deliveryArtifacts = () => {
+    const grouped = new Map<string, string[]>();
+    for (const art of props.snapshot?.deliveryArtifacts ?? []) {
+      const paths = grouped.get(art.tool) ?? [];
+      paths.push(art.path);
+      grouped.set(art.tool, paths);
+    }
+    return [...grouped.entries()].map(([tool, paths]) => ({
+      tool,
+      path: paths.join(", "),
+    }));
+  };
 
   return (
     <>
@@ -316,13 +327,13 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
                 </span>
               )}
             </Show>
-            <For each={deliveryArtifacts().slice(0, 5)}>
+            <For each={deliveryArtifacts().slice(0, 5)} keyed={(art) => art.tool}>
               {(art) => (
                 <span
-                  title={art.path}
+                  title={art().path}
                   class="rounded-pill border border-line-subtle bg-window px-2 py-0.5 font-mono text-[10px] text-ink-muted"
                 >
-                  {art.tool}
+                  {art().tool}
                 </span>
               )}
             </For>

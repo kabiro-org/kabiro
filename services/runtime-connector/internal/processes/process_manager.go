@@ -254,9 +254,10 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 	manager.mutex.Unlock()
 	manager.emitState(name)
 
-	command := procutil.OwnedCommand(manager.ctx, spec.Command[0], spec.Command[1:]...)
+	executable := procutil.ResolveWorkspaceExecutable(workspace, spec.Command[0])
+	command := procutil.OwnedCommand(manager.ctx, executable, spec.Command[1:]...)
 	command.Dir = workspace
-	command.Env = procutil.AssignedEnvironment(os.Environ(), environment)
+	command.Env = procutil.AppendWorkspaceToolPath(workspace, procutil.AssignedEnvironment(os.Environ(), environment))
 	for key, value := range spec.Env {
 		command.Env = append(command.Env, key+"="+value)
 	}

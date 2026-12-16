@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -56,15 +57,29 @@ type terminalSession struct {
 	digest     string
 	startedAt  string
 	cancelled  bool
-	writes     chan terminalWrite
-	writeDone  chan struct{}
-	stopOnce   sync.Once
+	writes      chan terminalWrite
+	writeDone   chan struct{}
+	writeExited chan struct{}
+	stopOnce    sync.Once
+	closeOnce   sync.Once
 }
 
 func (session *terminalSession) closeWrites() {
 	session.stopOnce.Do(func() {
 		if session.writeDone != nil {
 			close(session.writeDone)
+		}
+	})
+}
+
+func (session *terminalSession) closeFile() {
+	session.closeWrites()
+	if session.writeExited != nil {
+		<-session.writeExited
+	}
+	session.closeOnce.Do(func() {
+		if session.file != nil {
+			_ = session.file.Close()
 		}
 	})
 }
@@ -146,6 +161,7 @@ func stopTerminalSession(session *terminalSession) {
 	session.closeWrites()
 	_ = session.file.Close()
 	if session.command.Process != nil {
+		_ = syscall.Kill(-session.command.Process.Pid, syscall.SIGKILL)
 		_ = session.command.Process.Kill()
 	}
 	_ = session.command.Wait()
@@ -244,7 +260,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 func (manager *Manager) start(id string) (*terminalSession, error) {
 	command := exec.CommandContext(manager.ctx, procutil.DefaultShell(), "-l")
 	command.Dir = manager.assignment.WorkspaceFolder
-	command.Env = append(procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment), "TERM=xterm-256color")
+	command.Env = append(procutil.AppendWorkspaceToolPath(manager.assignment.WorkspaceFolder, procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment)), "TERM=xterm-256color")
 	file, err := pty.StartWithSize(command, &pty.Winsize{Rows: 30, Cols: 100})
 	if err != nil {
 		return nil, err
@@ -256,12 +272,14 @@ func (manager *Manager) start(id string) (*terminalSession, error) {
 		command:    command,
 		executable: executable,
 		startedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-		writes:     make(chan terminalWrite, terminalWriteQueueSize),
-		writeDone:  make(chan struct{}),
+		writes:      make(chan terminalWrite, terminalWriteQueueSize),
+		writeDone:   make(chan struct{}),
+		writeExited: make(chan struct{}),
 	}, nil
 }
 
 func (manager *Manager) writeLoop(session *terminalSession) {
+	defer close(session.writeExited)
 	for {
 		select {
 		case <-session.writeDone:
@@ -284,7 +302,7 @@ func (manager *Manager) writeLoop(session *terminalSession) {
 }
 
 func (manager *Manager) read(session *terminalSession) {
-	defer session.closeWrites()
+	defer session.closeFile()
 	buffer := make([]byte, 32<<10)
 	for {
 		count, err := session.file.Read(buffer)
@@ -426,10 +444,11 @@ func (manager *Manager) Close(id string) error {
 	manager.mutex.Unlock()
 	manager.Publish()
 	session.closeWrites()
-	_ = session.file.Close()
 	if session.command.Process != nil {
+		_ = syscall.Kill(-session.command.Process.Pid, syscall.SIGKILL)
 		_ = session.command.Process.Kill()
 	}
+	session.closeFile()
 	if streamID != "" {
 		_ = manager.send(protocol.Message{Type: "stream-close", StreamID: streamID})
 	}

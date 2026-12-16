@@ -16,11 +16,19 @@ export type SetupProposal = {
   stackLabel: string;
   workImage: string;
   services: Array<{ name: string; image: string; port: number }>;
-  customDockerfiles: Array<{ name: string; path: string }>;
   envHints: string[];
   apps: Array<{ id: string; label: string; port: number }>;
   files: SetupProposalFile[];
   missingFiles: string[];
+};
+
+type PackageManifest = {
+  name?: string;
+  packageManager?: string;
+  engines?: { node?: string };
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
 };
 
 const PINS = imagePins as Record<string, string>;
@@ -30,7 +38,65 @@ function requirePin(name: string): string {
   return value;
 }
 
-function detectStack(paths: ReadonlySet<string>): {
+function parsePackageJson(raw: string | undefined): PackageManifest | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as PackageManifest) : null;
+  } catch {
+    return null;
+  }
+}
+
+function detectNodeImage(
+  pkg: PackageManifest | null,
+  existingFiles: Readonly<Record<string, string | undefined>>,
+): { image: string; major: number } {
+  const candidates = [
+    existingFiles[".nvmrc"],
+    existingFiles[".node-version"],
+    existingFiles["mise.toml"]?.match(/^\s*node\s*=\s*["']?([^"'\s#]+)/m)?.[1],
+    pkg?.engines?.node,
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const match = raw.match(/(?:^|[^0-9])v?(\d{2})(?:\.\d+)?/);
+    if (!match?.[1]) continue;
+    const major = Number(match[1]);
+    if (major <= 22) return { image: requirePin("node22Work"), major: 22 };
+    if (major <= 24) return { image: requirePin("node24Work"), major: 24 };
+    return { image: requirePin("nodeWork"), major: 26 };
+  }
+  return { image: requirePin("nodeWork"), major: 26 };
+}
+
+function detectPnpmSpec(pkg: PackageManifest | null, miseToml: string | undefined): string {
+  const fromPkg = pkg?.packageManager?.match(/^pnpm@([0-9]+(?:\.[0-9]+){0,2})\b/)?.[1];
+  if (fromPkg) return `pnpm@${fromPkg}`;
+  const fromMise = miseToml?.match(/^\s*pnpm\s*=\s*["']?([0-9]+(?:\.[0-9]+){0,2})["']?/m)?.[1];
+  if (fromMise) return `pnpm@${fromMise}`;
+  return "pnpm@10";
+}
+
+function pnpmPrepCommand(pnpmSpec: string): string {
+  // Install the exact repo-declared pnpm version into $PWD/.kabiro-tools
+  // (excluded via .git/info/exclude so git status stays clean). Default package
+  // cache directories (/tmp/kabiro-cache/*) are injected by runtime-connector
+  // and pruned automatically after preparation so Substrate snapshots stay lean.
+  return [
+    'TOOLS_DIR="$PWD/.kabiro-tools"',
+    'mkdir -p "$TOOLS_DIR/bin"',
+    "([ ! -d .git ] || grep -qxF .kabiro-tools .git/info/exclude 2>/dev/null || echo .kabiro-tools >> .git/info/exclude)",
+    `[ -x "$TOOLS_DIR/bin/pnpm" ] || npm install --global --prefix "$TOOLS_DIR" --no-audit --no-fund ${pnpmSpec}`,
+    'PNPM_HOME="$TOOLS_DIR/bin" "$TOOLS_DIR/bin/pnpm" install --frozen-lockfile',
+  ].join(" && ");
+}
+
+function detectStack(
+  paths: ReadonlySet<string>,
+  pkg: PackageManifest | null,
+  existingFiles: Readonly<Record<string, string | undefined>>,
+): {
   stack: DetectedStack;
   label: string;
   image: string;
@@ -38,13 +104,15 @@ function detectStack(paths: ReadonlySet<string>): {
   verifyRun: string;
 } {
   if (paths.has("pnpm-lock.yaml") || paths.has("pnpm-workspace.yaml")) {
+    const node = detectNodeImage(pkg, existingFiles);
+    const pnpmSpec = detectPnpmSpec(pkg, existingFiles["mise.toml"]);
     return {
       stack: "node-pnpm",
-      label: "Node.js (pnpm)",
-      image: requirePin("nodeWork"),
-      prepCommand: "npm_config_cache=/tmp/.npm npx --yes pnpm@10 install --frozen-lockfile",
+      label: `Node ${node.major} (${pnpmSpec})`,
+      image: node.image,
+      prepCommand: pnpmPrepCommand(pnpmSpec),
       verifyRun:
-        "npm_config_cache=/tmp/.npm npx --yes pnpm@10 install --frozen-lockfile && npm_config_cache=/tmp/.npm npx --yes pnpm@10 test",
+        "if [ -x .kabiro-tools/bin/pnpm ]; then .kabiro-tools/bin/pnpm test; else pnpm test; fi",
     };
   }
   if (paths.has("bun.lock") || paths.has("bun.lockb")) {
@@ -53,20 +121,19 @@ function detectStack(paths: ReadonlySet<string>): {
       label: "Bun",
       image: requirePin("bunWork"),
       prepCommand: "bun install --frozen-lockfile",
-      verifyRun: "bun install --frozen-lockfile && bun test",
+      verifyRun: "bun test",
     };
   }
   if (paths.has("package.json")) {
+    const node = detectNodeImage(pkg, existingFiles);
     return {
       stack: "node-npm",
-      label: "Node.js (npm)",
-      image: requirePin("nodeWork"),
+      label: `Node ${node.major} (npm)`,
+      image: node.image,
       prepCommand: paths.has("package-lock.json")
         ? "npm ci --no-audit --no-fund"
         : "npm install --no-audit --no-fund",
-      verifyRun: paths.has("package-lock.json")
-        ? "npm ci --no-audit --no-fund && npm test"
-        : "npm install --no-audit --no-fund && npm test",
+      verifyRun: "npm test",
     };
   }
   if (paths.has("go.mod")) {
@@ -107,6 +174,34 @@ function detectStack(paths: ReadonlySet<string>): {
   };
 }
 
+function readComposeEnvironment(rawEnv: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (Array.isArray(rawEnv)) {
+    for (const item of rawEnv) {
+      if (typeof item !== "string") continue;
+      const eq = item.indexOf("=");
+      if (eq > 0) out[item.slice(0, eq).trim()] = item.slice(eq + 1).trim();
+    }
+  } else if (rawEnv && typeof rawEnv === "object") {
+    for (const [k, v] of Object.entries(rawEnv as Record<string, unknown>)) {
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+        out[k] = String(v);
+      }
+    }
+  }
+  return out;
+}
+
+function resolveComposeLiteral(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  // Extract default from ${VAR:-default} / ${VAR-default}; drop unresolved ${VAR}
+  // since .kabiro/actor-template.json forbids shell/variable interpolation.
+  const defaultMatch = raw.match(/^\$\{[A-Za-z_][A-Za-z0-9_]*:-?([^}]*)\}$/);
+  if (defaultMatch) return defaultMatch[1]?.trim() || fallback;
+  if (raw.includes("${") || raw.includes("$(")) return fallback;
+  return raw;
+}
+
 function detectComposeServices(composeText: string | undefined) {
   const services: Array<{
     name: string;
@@ -118,7 +213,7 @@ function detectComposeServices(composeText: string | undefined) {
   if (!composeText) return services;
   try {
     const parsed = parseYAML(composeText, { maxAliasCount: 20 }) as {
-      services?: Record<string, { image?: unknown }>;
+      services?: Record<string, { image?: unknown; environment?: unknown }>;
     };
     const entries = Object.entries(parsed?.services ?? {});
     const seen = new Set<string>();
@@ -135,6 +230,18 @@ function detectComposeServices(composeText: string | undefined) {
       if (isPostgres && !seen.has("postgres")) {
         seen.add("postgres");
         const pgImage = requirePin("postgres");
+        const composeEnv = readComposeEnvironment(spec?.environment);
+        const pgDb = resolveComposeLiteral(composeEnv["POSTGRES_DB"], "app");
+        const pgUser = resolveComposeLiteral(composeEnv["POSTGRES_USER"], "app");
+        const pgPassword = resolveComposeLiteral(composeEnv["POSTGRES_PASSWORD"], "");
+        const env: Array<{ name: string; value: string }> = [
+          { name: "POSTGRES_DB", value: pgDb },
+          { name: "POSTGRES_USER", value: pgUser },
+          ...(pgPassword
+            ? [{ name: "POSTGRES_PASSWORD", value: pgPassword }]
+            : [{ name: "POSTGRES_HOST_AUTH_METHOD", value: "trust" }]),
+          { name: "PGDATA", value: "/data/pgdata" },
+        ];
         services.push({
           name: "postgres",
           image: pgImage,
@@ -143,12 +250,7 @@ function detectComposeServices(composeText: string | undefined) {
             name: "postgres",
             image: pgImage,
             command: ["/usr/local/bin/docker-entrypoint.sh", "postgres", "-h", "127.0.0.1"],
-            env: [
-              { name: "POSTGRES_DB", value: "app" },
-              { name: "POSTGRES_USER", value: "app" },
-              { name: "POSTGRES_HOST_AUTH_METHOD", value: "trust" },
-              { name: "PGDATA", value: "/data/pgdata" },
-            ],
+            env,
             volumeMounts: [{ name: "database", mountPath: "/data" }],
           },
           volume: { name: "database", durableDir: {} },
@@ -186,38 +288,126 @@ function parseEnvHints(envExample: string | undefined): string[] {
   return [...keys].slice(0, 40);
 }
 
+function hasDependency(pkg: PackageManifest | null, name: string): boolean {
+  return Boolean(pkg?.dependencies?.[name] || pkg?.devDependencies?.[name]);
+}
+
+function extractPortHint(script: string | undefined, fallback: number): number {
+  if (!script) return fallback;
+  const match = script.match(/(?:--port(?:=|\s+)|-p\s+|PORT=)(\d{4,5})\b/);
+  const parsed = match?.[1] ? Number(match[1]) : NaN;
+  return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65_535 ? parsed : fallback;
+}
+
+const RESERVED_APP_IDS = new Set(["agent", "ide", "terminal", "verification"]);
+
+function buildNodeSubApp(
+  runner: "pnpm" | "bun" | "npm",
+  filePath: string,
+  raw: string | undefined,
+  existingIds: ReadonlySet<string>,
+  usedPorts: Set<number>,
+  nextPort: () => number,
+): SystemContract["apps"][number] | null {
+  const m = filePath.match(/^apps\/([a-z][a-z0-9-]{0,30})\/package\.json$/);
+  if (!m?.[1]) return null;
+  const rawDir = m[1];
+  const baseId = RESERVED_APP_IDS.has(rawDir) ? `${rawDir}-app` : rawDir;
+  const subId = baseId.slice(0, 27).replace(/-+$/, "");
+  if (!subId || existingIds.has(subId)) return null;
+  const subPkg = parsePackageJson(raw);
+  const scriptName = subPkg?.scripts?.["dev"] ? "dev" : subPkg?.scripts?.["start"] ? "start" : null;
+  if (!scriptName) return null;
+  const fallback = nextPort();
+  const hinted = extractPortHint(subPkg?.scripts?.[scriptName], fallback);
+  const port = usedPorts.has(hinted) ? fallback : hinted;
+  usedPorts.add(port);
+  const pkgFilter = subPkg?.name || rawDir;
+  const command =
+    runner === "pnpm"
+      ? ["pnpm", "--filter", pkgFilter, scriptName]
+      : runner === "bun"
+        ? ["bun", "run", "--cwd", `apps/${rawDir}`, scriptName]
+        : [runner, "run", "--workspace", `apps/${rawDir}`, scriptName];
+  return {
+    id: subId,
+    label: rawDir
+      .split("-")
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(" "),
+    command,
+    port,
+    healthPath: rawDir.includes("api") ? "/health" : "/",
+    // Keep secondary monorepo apps lazy on cold boot so multi-app repos don't
+    // spawn 4+ dev servers simultaneously and exhaust sandbox memory.
+    autoStart: false,
+  };
+}
+
+function buildNodeApps(
+  stack: DetectedStack,
+  rootPkg: PackageManifest | null,
+  existingFiles: Readonly<Record<string, string | undefined>>,
+): SystemContract["apps"] {
+  const runner = stack === "node-pnpm" ? "pnpm" : stack === "node-bun" ? "bun" : "npm";
+  const apps: SystemContract["apps"] = [];
+
+  if (hasDependency(rootPkg, "astro")) {
+    apps.push({
+      id: "web",
+      label: "Website",
+      command:
+        runner === "pnpm"
+          ? ["pnpm", "exec", "astro", "dev", "--host", "127.0.0.1", "--port", "4321"]
+          : runner === "bun"
+            ? ["bunx", "astro", "dev", "--host", "127.0.0.1", "--port", "4321"]
+            : ["npx", "astro", "dev", "--host", "127.0.0.1", "--port", "4321"],
+      port: 4321,
+      healthPath: "/",
+    });
+  } else {
+    const devScript =
+      rootPkg?.scripts && !rootPkg.scripts["dev"] && rootPkg.scripts["start"] ? "start" : "dev";
+    const defaultPort = hasDependency(rootPkg, "vite") ? 5173 : 3000;
+    const port = extractPortHint(rootPkg?.scripts?.[devScript], defaultPort);
+    apps.push({
+      id: "web",
+      label: "Web app",
+      command: [runner, "run", devScript],
+      port,
+      healthPath: "/",
+    });
+  }
+
+  let nextFallbackPort = 3001;
+  const usedPorts = new Set(apps.map((a) => a.port));
+  const existingIds = new Set(apps.map((a) => a.id));
+  const nextPort = () => {
+    while (usedPorts.has(nextFallbackPort)) nextFallbackPort++;
+    return nextFallbackPort;
+  };
+  for (const [filePath, raw] of Object.entries(existingFiles)) {
+    if (apps.length >= 8) break;
+    const app = buildNodeSubApp(runner, filePath, raw, existingIds, usedPorts, nextPort);
+    if (app) {
+      apps.push(app);
+      existingIds.add(app.id);
+    }
+  }
+
+  return apps;
+}
+
 function buildDefaultSystemContract(
   stack: DetectedStack,
-  packageJsonText: string | undefined,
+  rootPkg: PackageManifest | null,
+  existingFiles: Readonly<Record<string, string | undefined>>,
 ): SystemContract {
   if (stack.startsWith("node-")) {
-    let devScript = "dev";
-    try {
-      const pkg = packageJsonText
-        ? (JSON.parse(packageJsonText) as { scripts?: Record<string, string> })
-        : undefined;
-      if (pkg?.scripts && !pkg.scripts["dev"] && pkg.scripts["start"]) devScript = "start";
-    } catch {
-      /* fallback */
-    }
-    const command =
-      stack === "node-pnpm"
-        ? ["npx", "--yes", "pnpm@10", "run", devScript]
-        : stack === "node-bun"
-          ? ["bun", "run", devScript]
-          : ["npm", "run", devScript];
     return {
       version: 1,
       primaryApp: "web",
-      apps: [
-        {
-          id: "web",
-          label: "Web app",
-          command,
-          port: 3000,
-          healthPath: "/",
-        },
-      ],
+      apps: buildNodeApps(stack, rootPkg, existingFiles),
     };
   }
   if (stack === "go") {
@@ -269,7 +459,8 @@ jobs:
     runs-on: kabiro-verification
     steps:
       - name: Run project checks
-        run: ${verifyRun}
+        working-directory: \${{ env.KABIRO_CHECKOUT_ROOT }}
+        run: ${JSON.stringify(verifyRun)}
 `;
 }
 
@@ -279,19 +470,15 @@ export function proposeRepositorySetup(input: {
   imageOverrides?: Readonly<Record<string, string>> | undefined;
 }): SetupProposal {
   const paths = new Set(input.filePaths);
-  const detected = detectStack(paths);
+  const rootPkg = parsePackageJson(input.existingFiles["package.json"]);
+  const detected = detectStack(paths, rootPkg, input.existingFiles);
   const workImage = input.imageOverrides?.["work"] ?? detected.image;
   const composeText =
     input.existingFiles["docker-compose.yml"] ??
+    input.existingFiles["docker-compose.yaml"] ??
     input.existingFiles["compose.yaml"] ??
     input.existingFiles["compose.yml"];
   const detectedServices = detectComposeServices(composeText);
-  const customDockerfiles = input.filePaths
-    .map((p) => {
-      const m = p.match(/^\.kabiro\/images\/([a-z][a-z0-9-]{0,61})\/Dockerfile$/);
-      return m?.[1] ? { name: m[1], path: p } : null;
-    })
-    .filter((entry): entry is { name: string; path: string } => entry !== null);
 
   let parsedSystem: SystemContract | null = null;
   const existingSystemRaw = input.existingFiles[".kabiro/system.json"];
@@ -303,7 +490,7 @@ export function proposeRepositorySetup(input: {
     }
   }
   const systemObj =
-    parsedSystem ?? buildDefaultSystemContract(detected.stack, input.existingFiles["package.json"]);
+    parsedSystem ?? buildDefaultSystemContract(detected.stack, rootPkg, input.existingFiles);
   const systemContent =
     parsedSystem && existingSystemRaw !== undefined
       ? existingSystemRaw
@@ -378,14 +565,13 @@ export function proposeRepositorySetup(input: {
     stack: detected.stack,
     stackLabel: detected.label,
     workImage,
-    services: detectedServices.map((s) => ({
-      name: s.name,
-      image: input.imageOverrides?.[s.name] ?? s.image,
-      port: s.port,
+    services: detectedServices.map(({ name, image, port }) => ({
+      name,
+      image: input.imageOverrides?.[name] ?? image,
+      port,
     })),
-    customDockerfiles,
     envHints: parseEnvHints(input.existingFiles[".env.example"]),
-    apps: systemObj.apps.map((a) => ({ id: a.id, label: a.label, port: a.port })),
+    apps: systemObj.apps.map(({ id, label, port }) => ({ id, label, port })),
     files,
     missingFiles: files.filter((f) => f.action === "create").map((f) => f.path),
   };

@@ -307,8 +307,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupCommitPr: "Setup als PR öffnen",
   setupCommitting: "Setup wird angewendet…",
   setupPrOpened: "Setup-Pull-Request geöffnet:",
-  setupBuildCustomImage: "Custom-Image bauen",
-  setupBuildingImage: "Image wird gebaut…",
   setupProjectSourceAria: "Projektquelle",
   setupKindStarterLabel: "Web-App",
   setupKindStarterDetail: "Solid · PostgreSQL · Auth · OpenTelemetry",

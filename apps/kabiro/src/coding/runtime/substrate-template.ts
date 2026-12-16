@@ -171,7 +171,16 @@ export function renderSubstrateTemplate(
           { name: "KABIRO_NATIVE_PROJECT", value: JSON.stringify(nativeProject) },
           ...structuredClone(projectTransportEnv),
         ],
-        securityContext: { capabilities: { drop: ["ALL"] } },
+        // Allow SETUID/SETGID (plus CHOWN on non-work data services like postgres)
+        // solely so native-project PID1 can chown durable data mounts and perform a
+        // one-way drop to non-root UID 1000 (or service user) on unmodified upstream
+        // OCI images before clearing all capabilities and setting PR_SET_NO_NEW_PRIVS.
+        securityContext: {
+          capabilities: {
+            drop: ["ALL"],
+            add: work ? ["SETUID", "SETGID"] : ["CHOWN", "SETUID", "SETGID"],
+          },
+        },
         volumeMounts: [
           ...(volumeMounts ?? []),
           { name: "kabiro-tools", mountPath: toolsPath },

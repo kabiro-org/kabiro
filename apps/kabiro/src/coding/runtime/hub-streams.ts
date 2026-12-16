@@ -1,5 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { decodeStrictBase64 } from "#runtime-kubernetes/frame-transport";
+import { readBoundedRequestBody } from "../../platform/server/http";
 import {
   type BinaryConnectorFrame,
   type BrowserAppFrame,
@@ -31,6 +32,21 @@ export type StreamHost = {
   requireBrowserAppChannel(id: string, ch: string): void;
 };
 const wsTextDecoder = new TextDecoder();
+async function readRuntimeHttpBody(request: Request, channel: string): Promise<Buffer | Response> {
+  const maxBytes = channel === "source" ? 4 << 20 : 1 << 20;
+  const bounded = await readBoundedRequestBody(request, {
+    maxBytes,
+    timeoutMs: 30_000,
+    signal: request.signal,
+  });
+  if (bounded.ok) return Buffer.from(bounded.bytes);
+  if (bounded.reason === "missing") return Buffer.alloc(0);
+  return new Response(
+    bounded.reason === "too-large" ? "Request body is too large" : "Request body timed out",
+    { status: bounded.reason === "too-large" ? 413 : 408 },
+  );
+}
+
 const STREAM_IDLE_MS = 60_000;
 
 type StreamBase = { attemptID: string; connector: WS };
@@ -309,11 +325,10 @@ export class RuntimeStreamManager {
     if (channel === "source" && !this.#channels.sourceConnected(attemptID))
       return new Response("Native Source protocol is unavailable", { status: 503 });
     const body =
-      request.method === "GET" || request.method === "HEAD"
+      request.method === "GET" || request.method === "HEAD" || !request.body
         ? Buffer.alloc(0)
-        : Buffer.from(await request.arrayBuffer());
-    if (body.length > (channel === "source" ? 4 << 20 : 1 << 20))
-      return new Response("Request body is too large", { status: 413 });
+        : await readRuntimeHttpBody(request, channel);
+    if (body instanceof Response) return body;
     if (request.signal.aborted) throw new Error("Runtime request was cancelled");
     const streamId = crypto.randomUUID();
     const keepsAwake =

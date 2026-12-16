@@ -88,7 +88,7 @@ func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandVi
 	}
 	process := procutil.OwnedCommand(manager.ctx, procutil.DefaultShell(), "-lc", input.Command)
 	process.Dir = input.Cwd
-	environment := procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment)
+	environment := procutil.AppendWorkspaceToolPath(manager.assignment.WorkspaceFolder, procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment))
 	process.Env = procutil.AssignedEnvironment(environment, input.Env)
 	command := &workspaceCommand{
 		view:       protocol.CommandView{ID: input.ID, Digest: input.Digest, State: "starting"},

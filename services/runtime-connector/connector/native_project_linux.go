@@ -8,13 +8,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
+	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/trust"
@@ -156,6 +160,91 @@ func applyNativeProjectEnvironment(previous map[string]struct{}, environment pro
 	return values, nextKeys, nil
 }
 
+// dropNativeProjectToNonRoot transitions a root-default upstream OCI image
+// (such as official node, python, go, dotnet, valkey, or postgres images) to
+// an unprivileged UID/GID before locking privileges with PR_SET_NO_NEW_PRIVS.
+// Calling Setuid(0 -> non-zero) clears SETUID/SETGID capabilities permanently
+// in the Linux/gVisor kernel before any project code executes.
+func dropNativeProjectToNonRoot(container string, command []string) error {
+	uid, gid := 1000, 1000
+	if container != "work" {
+		candidates := []string{container}
+		joined := strings.ToLower(strings.Join(command, " "))
+		if strings.Contains(joined, "postgres") {
+			candidates = append(candidates, "postgres")
+		}
+		if strings.Contains(joined, "valkey") {
+			candidates = append(candidates, "valkey", "redis")
+		}
+		if strings.Contains(joined, "redis") {
+			candidates = append(candidates, "redis", "valkey")
+		}
+		for _, candidate := range candidates {
+			if account, err := user.Lookup(candidate); err == nil {
+				parsedUID, uErr := strconv.Atoi(account.Uid)
+				parsedGID, gErr := strconv.Atoi(account.Gid)
+				if uErr == nil && gErr == nil && parsedUID > 0 && parsedGID > 0 {
+					uid, gid = parsedUID, parsedGID
+					break
+				}
+			}
+		}
+		// Ensure declared data mount parent (e.g. PGDATA=/data/pgdata -> /data)
+		// is writable by the target service UID when Substrate mounted durableDir root-owned.
+		if pgdata := os.Getenv("PGDATA"); pgdata != "" {
+			parent := filepath.Clean(filepath.Dir(pgdata))
+			if parent != "/" && parent != "/tmp" && parent != "." {
+				if info, err := os.Stat(parent); err == nil && info.IsDir() {
+					_ = os.Chown(parent, uid, gid)
+				}
+			}
+		}
+	}
+	if err := syscall.Setgroups([]int{gid}); err != nil {
+		return err
+	}
+	if err := syscall.Setgid(gid); err != nil {
+		return err
+	}
+	if err := syscall.Setuid(uid); err != nil {
+		return err
+	}
+	if home := os.Getenv("HOME"); home == "" || home == "/root" {
+		resolvedHome := "/tmp"
+		if account, err := user.LookupId(strconv.Itoa(uid)); err == nil && account.HomeDir != "" && account.HomeDir != "/root" {
+			if info, statErr := os.Stat(account.HomeDir); statErr == nil && info.IsDir() && unix.Access(account.HomeDir, unix.W_OK) == nil {
+				resolvedHome = account.HomeDir
+			}
+		}
+		_ = os.Setenv("HOME", resolvedHome)
+	}
+	return nil
+}
+
+// clearAllLinuxCapabilities drops effective, permitted, inheritable, and ambient
+// capabilities across all OS threads unconditionally so non-root images never
+// retain SETUID/SETGID/CHOWN.
+func clearAllLinuxCapabilities() {
+	_, _, _ = syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0, 0)
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	_, _, _ = syscall.AllThreadsSyscall6(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&data[0])), 0, 0, 0, 0)
+}
+
+func reportPreChildFailure(ctx context.Context, assignment protocol.Assignment, childToken string, cause error) {
+	if childToken == "" || assignment.ControlURL == "" {
+		return
+	}
+	reportCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := control.Dial(reportCtx, assignment, "child", childToken)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.Write(protocol.Message{Type: "status", Phase: "failed", Error: cause.Error()})
+}
+
 // Substrate starts this process directly as the OCI image's existing user.
 // It creates no container, namespace, daemon or lifecycle supervisor.
 func RunSubstrateProject(ctx context.Context) error {
@@ -163,14 +252,23 @@ func RunSubstrateProject(ctx context.Context) error {
 	if err := os.Unsetenv("KABIRO_NATIVE_PROJECT"); err != nil {
 		return err
 	}
-	if os.Getpid() != 1 || os.Geteuid() == 0 || os.Getegid() == 0 {
-		return errors.New("native Project requires non-root container PID1")
-	}
-	if err := procutil.ProtectProcess(); err != nil {
-		return err
+	if os.Getpid() != 1 {
+		return errors.New("native Project requires container PID1")
 	}
 	entry, err := decodeNativeProject(text)
 	if err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 {
+		if err := dropNativeProjectToNonRoot(entry.Container, entry.Command); err != nil {
+			return errors.New("native Project could not drop to non-root user")
+		}
+	}
+	if os.Geteuid() == 0 || os.Getegid() == 0 {
+		return errors.New("native Project requires non-root container PID1")
+	}
+	clearAllLinuxCapabilities()
+	if err := procutil.ProtectProcess(); err != nil {
 		return err
 	}
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
@@ -223,7 +321,9 @@ func RunSubstrateProject(ctx context.Context) error {
 		return syscall.Exec(path, entry.Command, os.Environ())
 	}
 	if os.Geteuid() != 1000 || os.Getegid() != 1000 {
-		return errors.New("native Work image must use the Source development UID/GID 1000")
+		err := errors.New("native Work image must use the Source development UID/GID 1000")
+		reportPreChildFailure(ctx, resp.Assignment, resp.ChildToken, err)
+		return err
 	}
 	finalizeWork := func(workCtx context.Context, resp runtimeEnvironmentByActorResponse, values map[string]string, uid string) (protocol.Assignment, string, error) {
 		if err := applyDefaultPackageCacheEnvironment(values, defaultPackageCacheDir); err != nil {
@@ -238,6 +338,7 @@ func RunSubstrateProject(ctx context.Context) error {
 	}
 	assignment, childToken, err := finalizeWork(ctx, resp, values, actorUID)
 	if err != nil {
+		reportPreChildFailure(ctx, resp.Assignment, resp.ChildToken, err)
 		return err
 	}
 	opts := childOptions{

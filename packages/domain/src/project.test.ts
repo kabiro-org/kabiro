@@ -200,7 +200,13 @@ test("project registration, capabilities, release, environment, and setup", () =
     S.projectImportOrigins(" https://git.e.test:8443/,https://git.e.test:8443 "),
     S.projectImportOrigins(""),
   ]).toEqual([
-    ["https://github.com", "https://gitlab.com", "https://codeberg.org"],
+    [
+      "https://github.com",
+      "https://gitlab.com",
+      "https://codeberg.org",
+      "https://bitbucket.org",
+      "https://dev.azure.com",
+    ],
     ["https://git.e.test:8443"],
     [],
   ]);

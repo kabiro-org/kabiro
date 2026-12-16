@@ -62,7 +62,7 @@ export const agentEvalChecksSchema = z.object({
   mustMatch: z.array(trimmed(400)).max(16).optional(),
   mustMatchAny: z.array(trimmed(400)).max(16).optional(),
   mustNotMatch: z.array(trimmed(400)).max(16).optional(),
-  maxLatencyMs: z.number().int().min(100).max(120_000).optional(),
+  maxLatencyMs: z.number().int().min(100).max(300_000).optional(),
   expectBlocked: z.boolean().optional(),
 });
 

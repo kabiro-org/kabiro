@@ -15,13 +15,7 @@ const command = z
     }),
   )
   .min(1)
-  .max(32)
-  .refine(
-    (value) =>
-      !["bash", "dash", "sh", "zsh"].includes(value[0]?.split("/").at(-1) ?? "") ||
-      !value.includes("-c"),
-    { message: "App commands cannot use a shell command string" },
-  );
+  .max(32);
 
 const healthPath = nonEmpty(256).refine(
   (value) =>

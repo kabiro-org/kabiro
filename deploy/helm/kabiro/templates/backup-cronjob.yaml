@@ -155,8 +155,18 @@ spec:
               emptyDir: {sizeLimit: 128Mi}
             - name: openbao-tls
               secret: {secretName: {{ include "kabiro.openbaoTLSSecret" . | quote }}, defaultMode: 288}
+            # Least-privilege projection: mount ONLY the read-only Raft snapshot
+            # AppRole login, never OpenBao's unseal key or Forgejo admin tokens.
+            # Note: this CronJob backs up PostgreSQL (kabiro + forgejo DBs) and
+            # OpenBao Raft; snapshot the Forgejo Git PVC and Garage object PVC via
+            # Kubernetes VolumeSnapshots for full disaster recovery.
             - name: bootstrap-state
-              secret: {secretName: "{{ $name }}-bootstrap-state", defaultMode: 288}
+              secret:
+                secretName: "{{ $name }}-bootstrap-state"
+                defaultMode: 288
+                items:
+                  - key: openbao__kabiro-backup-login.json
+                    path: openbao__kabiro-backup-login.json
             {{- if not $useS3 }}
             - name: backups
               persistentVolumeClaim: {claimName: "{{ $name }}-backups"}

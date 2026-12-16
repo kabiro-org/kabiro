@@ -216,6 +216,7 @@ describe("deterministic setup configuration validation", () => {
     ],
     ["python project", ["pyproject.toml"], {}, "python", [], [], "create"],
     ["go project", ["go.mod"], {}, "go", [], [], "create"],
+    ["unknown/readme-only repo", ["README.md"], {}, "node-npm", [], [], "create"],
   ] as const)(
     "proposeRepositorySetup generates validated config for %s",
     (_label, filePaths, existingFiles, expectedStack, expectedServices, expectedEnv, systemAction) => {
@@ -231,6 +232,67 @@ describe("deterministic setup configuration validation", () => {
       ).toBe(true);
     },
   );
+
+  test("proposeRepositorySetup honors repo Node/pnpm versions, Compose Postgres credentials, and zero-config monorepo apps", () => {
+    const proposal = proposeRepositorySetup({
+      filePaths: [
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "mise.toml",
+        "docker-compose.yml",
+        "apps/forms-api/package.json",
+        "apps/assistant-api/package.json",
+        "apps/forms-admin/package.json",
+      ],
+      existingFiles: {
+        "package.json": JSON.stringify({
+          name: "adac-astro",
+          packageManager: "pnpm@11.8.0",
+          engines: { node: ">=24.0.0" },
+          dependencies: { astro: "^7.0.6" },
+        }),
+        "mise.toml": '[tools]\nnode = "24.17.0"\npnpm = "11.8.0"\n',
+        "docker-compose.yml": [
+          "services:",
+          "  forms-postgres:",
+          "    image: postgres:17-alpine",
+          "    environment:",
+          "      POSTGRES_USER: forms",
+          "      POSTGRES_PASSWORD: forms-dev",
+          "      POSTGRES_DB: forms",
+          "  valkey:",
+          "    image: valkey/valkey:8-alpine",
+        ].join("\n"),
+        "apps/forms-api/package.json": JSON.stringify({
+          name: "@adac-de/forms-api",
+          scripts: { dev: "node src/index.ts" },
+        }),
+        "apps/assistant-api/package.json": JSON.stringify({
+          name: "@adac-de/assistant-api",
+          scripts: { dev: "PORT=7071 node src/index.ts" },
+        }),
+        "apps/forms-admin/package.json": JSON.stringify({
+          name: "@adac-de/forms-admin",
+          scripts: { dev: "vite dev --port 3002" },
+        }),
+      },
+    });
+    expect(proposal.stackLabel).toBe("Node 24 (pnpm@11.8.0)");
+    expect(proposal.workImage).toContain("node:24-trixie-slim@sha256:");
+    expect(proposal.apps.map((a) => `${a.id}:${a.port}`)).toEqual([
+      "web:4321",
+      "forms-api:3001",
+      "assistant-api:7071",
+      "forms-admin:3002",
+    ]);
+    const tpl = proposal.files.find((f) => f.path === ".kabiro/actor-template.json")?.content ?? "";
+    expect(tpl).toContain("pnpm@11.8.0");
+    expect(tpl).toContain(".kabiro-tools");
+    expect(tpl).toContain('"POSTGRES_USER"');
+    expect(tpl).toContain('"forms"');
+    expect(tpl).toContain('"forms-dev"');
+  });
 });
 
 describe("starter template catalog", () => {
@@ -317,6 +379,77 @@ describe("starter template catalog", () => {
           operationID: "gen-1",
         }),
       ]);
+    },
+  );
+
+  test.each([
+    {
+      name: "v-prefixed Node 22 .nvmrc selects node22Work and pnpm verification uses checkout root",
+      filePaths: ["package.json", "pnpm-lock.yaml", ".nvmrc"],
+      existingFiles: {
+        "package.json": JSON.stringify({ name: "app", packageManager: "pnpm@11.8.0" }),
+        ".nvmrc": "v22.14.0\n",
+      },
+      imageOverrides: undefined,
+      expectLabel: "Node 22 (pnpm@11.8.0)",
+      expectSubCommand: null,
+      expectServiceImage: null,
+    },
+    {
+      name: "v-prefixed Node 24 .node-version selects node24Work",
+      filePaths: ["package.json", "pnpm-lock.yaml", ".node-version"],
+      existingFiles: {
+        "package.json": JSON.stringify({ name: "app" }),
+        ".node-version": "v24.17.0\n",
+      },
+      imageOverrides: undefined,
+      expectLabel: "Node 24 (pnpm@10)",
+      expectSubCommand: null,
+      expectServiceImage: null,
+    },
+    {
+      name: "Bun monorepo uses --cwd for lazy secondary sub-apps and preserves service imageOverrides",
+      filePaths: ["package.json", "bun.lock", "apps/api/package.json", "docker-compose.yml"],
+      existingFiles: {
+        "package.json": JSON.stringify({ name: "mono", scripts: { dev: "bun run index.ts" } }),
+        "apps/api/package.json": JSON.stringify({
+          name: "@mono/api",
+          scripts: { dev: "bun run server.ts" },
+        }),
+        "docker-compose.yml": "services:\n  db:\n    image: postgres:17\n",
+      },
+      imageOverrides: { postgres: `registry.example.test/pg@sha256:${digestB}` },
+      expectLabel: "Bun",
+      expectSubCommand: ["bun", "run", "--cwd", "apps/api", "dev"],
+      expectServiceImage: `registry.example.test/pg@sha256:${digestB}`,
+    },
+  ])(
+    "proposeRepositorySetup handles $name",
+    ({
+      filePaths,
+      existingFiles,
+      imageOverrides,
+      expectLabel,
+      expectSubCommand,
+      expectServiceImage,
+    }) => {
+      const proposal = proposeRepositorySetup({ filePaths, existingFiles, imageOverrides });
+      expect(proposal.stackLabel).toBe(expectLabel);
+      const workflow = proposal.files.find((f) => f.path === workflowPath)?.content ?? "";
+      expect(workflow).toContain("working-directory: ${{ env.KABIRO_CHECKOUT_ROOT }}");
+      if (expectSubCommand) {
+        const sys = JSON.parse(
+          proposal.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}",
+        ) as { apps: Array<{ id: string; command: string[]; autoStart?: boolean }> };
+        const api = sys.apps.find((a) => a.id === "api");
+        expect(api?.command).toEqual([...expectSubCommand]);
+        expect(api?.autoStart).toBe(false);
+      }
+      if (expectServiceImage) {
+        expect(proposal.services.find((s) => s.name === "postgres")?.image).toBe(
+          expectServiceImage,
+        );
+      }
     },
   );
 });

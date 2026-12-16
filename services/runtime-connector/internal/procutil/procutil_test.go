@@ -126,7 +126,7 @@ func TestCLIExitBoundsInheritedPipes(t *testing.T) {
 }
 
 func TestChildRuntimeEnvironmentRejectsInfrastructureOverrides(t *testing.T) {
-	for _, name := range []string{"KUBERNETES_SERVICE_HOST", "KABIRO_TOKEN", "HOME", "NODE_OPTIONS", "../PATH"} {
+	for _, name := range []string{"KUBERNETES_SERVICE_HOST", "KABIRO_TOKEN", "HOME", "LD_PRELOAD", "../PATH"} {
 		if ValidateEnvironmentName(name) {
 			t.Fatal("reserved child value admitted")
 		}
@@ -153,7 +153,7 @@ func TestRuntimeEnvironmentKeepsExactVersionBounds(t *testing.T) {
 		t.Fatal("duplicate protected Environment names were admitted")
 	}
 	over := valid
-	over.Bundle.Variables = make([]EnvironmentVariable, 129)
+	over.Bundle.Variables = make([]EnvironmentVariable, 257)
 	if over.Validate(7) == nil {
 		t.Fatal("oversized Environment was admitted")
 	}
@@ -163,6 +163,32 @@ func TestAssignedEnvironmentReplacesInheritedValues(t *testing.T) {
 	res := AssignedEnvironment([]string{"API_KEY=old", "HOME=/home/node"}, map[string]string{"API_KEY": "new\nvalue"})
 	if len(res) != 2 || res[0] != "HOME=/home/node" || res[1] != "API_KEY=new\nvalue" {
 		t.Fatalf("unexpected env %v", res)
+	}
+}
+
+func TestWorkspaceToolPathAndExecutableResolution(t *testing.T) {
+	ws := t.TempDir()
+	toolsBin := filepath.Join(ws, ".kabiro-tools", "bin")
+	must(t, os.MkdirAll(toolsBin, 0o755))
+	fakeTool := filepath.Join(toolsBin, "kabiro-custom-tool-xyz")
+	must(t, os.WriteFile(fakeTool, []byte("#!/bin/sh\necho ok\n"), 0o755))
+	fakeSh := filepath.Join(toolsBin, "sh")
+	must(t, os.WriteFile(fakeSh, []byte("#!/bin/sh\necho hijacked\n"), 0o755))
+
+	if got := ResolveWorkspaceExecutable(ws, "kabiro-custom-tool-xyz"); got != fakeTool {
+		t.Fatalf("expected %q, got %q", fakeTool, got)
+	}
+	// System binaries must never be shadowed by workspace-local tool directories.
+	if got := ResolveWorkspaceExecutable(ws, "sh"); got != "sh" {
+		t.Fatalf("expected system sh not to be shadowed, got %q", got)
+	}
+	if got := ResolveWorkspaceExecutable(ws, "/usr/bin/env"); got != "/usr/bin/env" {
+		t.Fatalf("expected absolute path unchanged, got %q", got)
+	}
+	env := AppendWorkspaceToolPath(ws, []string{"HOME=/tmp", "PATH=/usr/bin:/bin"})
+	wantPath := "PATH=/usr/bin:/bin" + string(os.PathListSeparator) + toolsBin
+	if env[1] != wantPath {
+		t.Fatalf("expected %q, got %q", wantPath, env[1])
 	}
 }
 

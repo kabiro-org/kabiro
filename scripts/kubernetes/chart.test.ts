@@ -169,8 +169,7 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
     at(podOf(find(all, "Deployment", "portable-developer-ide")), "automountServiceAccountToken"),
   ).toBe(false);
   expect(at(find(all, "Deployment", "portable"), "spec.strategy")).toEqual({
-    type: "RollingUpdate",
-    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 },
+    type: "Recreate",
   });
   expect(initsOf(find(all, "Deployment", "portable")).map((c) => c["name"])).toEqual([]);
   for (const r of all.filter((d) => nameOf(d) !== "portable" || d["kind"] !== "Deployment"))
@@ -241,7 +240,7 @@ test.concurrent("NetworkPolicies enforce default-deny, component flows, and egre
   for (const [target, expected] of [
     ["kabiro", ["kabiro", "forgejo"]],
     ["developer-ide", ["kabiro"]],
-    ["forgejo", ["kabiro", "image-builder"]],
+    ["forgejo", ["kabiro"]],
     ["postgres", ["kabiro", "forgejo"]],
     ["openbao", ["kabiro", "openbao"]],
     ["objects", ["kabiro"]],

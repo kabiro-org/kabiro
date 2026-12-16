@@ -92,7 +92,7 @@ export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
   return {
     name: "agent",
     command: [
-      "sh",
+      "/bin/sh",
       "-c",
       `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/kabiro-opencode.db"
 ${nativeToolShell()}
@@ -215,7 +215,7 @@ export function runtimeVerificationProcess(input: RuntimeVerification) {
   return {
     name: "verification",
     command: [
-      "sh",
+      "/bin/sh",
       "-c",
       `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit
 ${nativeToolShell()}

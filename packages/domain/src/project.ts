@@ -68,7 +68,6 @@ const RESERVED_ENV_NAMES = new Set([
   "HOME",
   "LD_PRELOAD",
   "LD_LIBRARY_PATH",
-  "NODE_OPTIONS",
   "BASH_ENV",
   "ENV",
   "SHELL",
@@ -80,12 +79,9 @@ const RESERVED_ENV_NAMES = new Set([
 const variableName = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
-  .refine(
-    (name) =>
-      !/^(KABIRO_|CODER_|KUBERNETES_|DOCKER_|BAO_|VAULT_)/.test(name) &&
-      !RESERVED_ENV_NAMES.has(name),
-    { message: "This variable is reserved for infrastructure" },
-  );
+  .refine((name) => !/^(KABIRO_|KUBERNETES_|BAO_)/.test(name) && !RESERVED_ENV_NAMES.has(name), {
+    message: "This variable is reserved for infrastructure",
+  });
 
 const secretValue = z
   .string()
@@ -99,7 +95,7 @@ const variableMetadata = z.strictObject({
 });
 
 export const environmentManifest = z.strictObject({
-  variables: z.array(variableMetadata).max(128),
+  variables: z.array(variableMetadata).max(256),
 });
 
 export type EnvironmentManifest = z.output<typeof environmentManifest>;
@@ -110,7 +106,7 @@ export const environmentWrite = z
     version: nonNegInt.max(Number.MAX_SAFE_INTEGER - 1),
     variables: z
       .array(variableMetadata.extend({ value: secretValue.optional() }).strict())
-      .max(128),
+      .max(256),
   })
   .superRefine((input, context) => {
     const names = input.variables.map((item) => item.name);
@@ -123,7 +119,7 @@ export type EnvironmentWrite = z.output<typeof environmentWrite>;
 export type EnvironmentWriteInput = z.input<typeof environmentWrite>;
 
 export const environmentBundle = z.strictObject({
-  variables: z.array(variableMetadata.extend({ value: secretValue }).strict()).max(128),
+  variables: z.array(variableMetadata.extend({ value: secretValue }).strict()).max(256),
 });
 
 export type EnvironmentBundle = z.output<typeof environmentBundle>;
@@ -177,7 +173,7 @@ export function parseEnvironmentPaste(source: string): Array<{ name: string; val
     if (entries.some((item) => item.name === name)) throw new Error("Duplicate variable in paste");
     entries.push({ name, value: secretValue.parse(value) });
   }
-  if (entries.length > 128) throw new Error("Too many variables");
+  if (entries.length > 256) throw new Error("Too many variables");
   return entries;
 }
 
@@ -435,7 +431,7 @@ export type SetupInspectionView = z.output<typeof setupInspectionView>;
 // Restrict import origins, not providers. Enterprise installations can allow
 // their own HTTPS forge; embedded credentials never reach its migration API.
 export function projectImportOrigins(
-  value = "https://github.com,https://gitlab.com,https://codeberg.org",
+  value = "https://github.com,https://gitlab.com,https://codeberg.org,https://bitbucket.org,https://dev.azure.com",
 ) {
   return [
     ...new Set(

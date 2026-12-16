@@ -19,14 +19,14 @@ not an internal HTTP Forgejo route. Neither path may reach PostgreSQL, OpenBao o
 {{- $sshEnabled := include "kabiro.sshEnabled" . }}
 {{- $developerIDEEnabled := include "kabiro.developerIDEEnabled" . }}
 {{- $peers := dict }}
-{{- range $component := list "kabiro" "developer-ide" "forgejo" "postgres" "openbao" "objects" "voice" "edge" "backup" "image-builder" }}
+{{- range $component := list "kabiro" "developer-ide" "forgejo" "postgres" "openbao" "objects" "voice" "edge" "backup" }}
 {{- $_ := set $peers $component (dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/instance" $instance "app.kubernetes.io/component" $component))) }}
 {{- end }}
 {{- $edgePeer := ternary (list (get $peers "edge")) (list) (ne $edgeEnabled "") }}
 {{- $backupPeer := ternary (list (get $peers "backup")) (list) (eq .Values.backup.enabled true) }}
 {{- $rules := list
   (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo")) $edgePeer))
-  (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro") (get $peers "image-builder")) $edgePeer))
+  (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro")) $edgePeer))
   (dict "component" "postgres" "port" 5432 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo")) $backupPeer))
   (dict "component" "openbao" "port" 8200 "from" (concat (list (get $peers "kabiro") (get $peers "openbao")) $backupPeer))
   (dict "component" "objects" "port" 3900 "from" (list (get $peers "kabiro"))) }}

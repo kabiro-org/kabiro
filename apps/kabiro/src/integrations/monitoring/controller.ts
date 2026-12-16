@@ -579,17 +579,20 @@ export function createMonitoringController(
             .where(eq(project.id, hook.projectId))
             .for("update")
             .limit(1);
-          await db
-            .update(project)
-            .set({
-              otelTopology: mergeObservedOtelTopology(
-                (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
-                parsed.serviceTelemetry,
-              ),
-              updatedAt: new Date(),
-            })
-            .where(eq(project.id, hook.projectId));
-          await notifyInvalidation(db, { projectId: hook.projectId, scope: "system" });
+          const mergedTopology = mergeObservedOtelTopology(
+            (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
+            parsed.serviceTelemetry,
+          );
+          if (!Bun.deepEquals(mergedTopology, existing?.otelTopology ?? null)) {
+            await db
+              .update(project)
+              .set({
+                otelTopology: mergedTopology,
+                updatedAt: new Date(),
+              })
+              .where(eq(project.id, hook.projectId));
+            await notifyInvalidation(db, { projectId: hook.projectId, scope: "system" });
+          }
         }
         return {
           projectId: hook.projectId,

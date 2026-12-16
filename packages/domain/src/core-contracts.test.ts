@@ -19,7 +19,7 @@ test("changeIdentity is deterministic and implementationInput enforces coding re
   expect(implementationInput.safeParse({ ...base, modelId: "unapproved" }).success).toBe(false);
 });
 
-test("System Contract parses valid declarations and rejects shell, unknown, duplicate, or missing apps", () => {
+test("System Contract parses valid declarations and rejects empty commands, unknown, duplicate, or missing apps", () => {
   const app = {
     id: "web",
     label: "Web",
@@ -33,7 +33,7 @@ test("System Contract parses valid declarations and rejects shell, unknown, dupl
 
   for (const bad of [
     { ...valid, apps: [{ ...app, command: "node src/server.mjs" }] },
-    { ...valid, apps: [{ ...app, command: ["sh", "-c", "node src/server.mjs"] }] },
+    { ...valid, apps: [{ ...app, command: [] }] },
     { ...valid, resources: { memory: "2Gi" } },
     { ...valid, apps: [app, { ...app, id: "worker" }] },
   ])

@@ -42,8 +42,10 @@ export async function startKabiroServer(): Promise<KabiroServerHandle> {
     servers,
     close() {
       closing ??= (async () => {
-        await stopKabiroServers(servers, SERVER_DRAIN_TIMEOUT_MS);
+        // Close SSE streams and background workers before draining HTTP servers
+        // so open EventSource connections never stall shutdown for the full timeout.
         await closeBackgroundWork();
+        await stopKabiroServers(servers, SERVER_DRAIN_TIMEOUT_MS);
         await application.database.client.end();
       })();
       return closing;

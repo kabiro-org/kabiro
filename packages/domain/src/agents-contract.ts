@@ -4,9 +4,9 @@ import { nonEmpty, trimmed, trimmedOpt } from "./schema-primitives";
 const RESERVED_TOP_SEGMENTS = new Set([".git", ".forgejo"]);
 const CONTROL_TOP_SEGMENTS = new Set([".git", ".forgejo", ".kabiro"]);
 const SAFE_SEGMENT = /^[a-zA-Z0-9._-]+$/;
-const SAFE_AGENT_ID = /^[a-z][a-z0-9-]{0,59}$/;
+const SAFE_AGENT_ID = /^[a-z][a-z0-9_-]{0,59}$/;
 const SAFE_APP_ID = /^[a-z][a-z0-9-]{0,26}$/;
-const SAFE_ENV_VAR = /^[A-Z][A-Z0-9_]{0,79}$/;
+const SAFE_ENV_VAR = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const SAFE_HEADER_NAME = /^[a-zA-Z0-9-]+$/;
 const FORBIDDEN_AUTH_HEADERS = new Set([
   "host",
@@ -70,10 +70,9 @@ const httpPath = nonEmpty(256).refine(
   (value) =>
     value.startsWith("/") &&
     !value.startsWith("//") &&
-    !value.includes("?") &&
     !value.includes("#") &&
     !value.includes("\0"),
-  "HTTP/WS path must be one absolute path without query or fragment",
+  "HTTP/WS path must be one absolute path without fragment",
 );
 
 const commandArgv = z

@@ -51,6 +51,21 @@ export async function validateRepositoryActorTemplate(
   validateActorTemplate(content);
 }
 
+const workflowStepSchema = z.union([
+  z.object({ run: z.string().min(1) }).loose(),
+  z.object({ uses: z.string().min(1) }).loose(),
+]);
+
+const workflowRunsOnSchema = z.union([
+  z.literal("kabiro-verification"),
+  z
+    .array(z.string().min(1))
+    .min(1)
+    .refine((labels) => labels.includes("kabiro-verification"), {
+      message: 'runs-on must include "kabiro-verification"',
+    }),
+]);
+
 const workflowSchema = z
   .object({
     on: z.union([
@@ -62,8 +77,8 @@ const workflowSchema = z
       z.string(),
       z
         .object({
-          "runs-on": z.literal("kabiro-verification"),
-          steps: z.array(z.object({ run: z.string().min(1) }).loose()).min(1),
+          "runs-on": workflowRunsOnSchema,
+          steps: z.array(workflowStepSchema).min(1),
         })
         .loose(),
     ),

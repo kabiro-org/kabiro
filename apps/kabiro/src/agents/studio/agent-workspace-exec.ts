@@ -130,8 +130,10 @@ export async function buildDevelopmentRuntimeAuthHeaders(
   );
   if (!secret) return {};
   const headerName = authHeaderName?.trim() || "authorization";
+  const hasAuthScheme = /^(?:Bearer|Basic|Token|ApiKey)\s+\S/i.test(secret);
   return {
-    [headerName]: headerName.toLowerCase() === "authorization" ? `Bearer ${secret}` : secret,
+    [headerName]:
+      headerName.toLowerCase() === "authorization" && !hasAuthScheme ? `Bearer ${secret}` : secret,
   };
 }
 
@@ -502,19 +504,29 @@ function applySingleJsonPayload(
   }
 }
 
+const MAX_ADAPTER_OUTPUT_CHARS = 512 * 1024;
+const MAX_ADAPTER_SSE_BUFFER_CHARS = 256 * 1024;
+const MAX_ADAPTER_STEPS = 24;
+
 function applyStreamEvent(
   acc: AdapterAccumulator,
   ev: Record<string, unknown>,
   callbacks: StreamCallbacks,
 ) {
   if (ev["type"] === "delta" && typeof ev["text"] === "string") {
-    acc.outputText += ev["text"];
-    callbacks.onDelta?.(ev["text"]);
+    const remaining = MAX_ADAPTER_OUTPUT_CHARS - acc.outputText.length;
+    if (remaining > 0) {
+      const slice = ev["text"].length > remaining ? ev["text"].slice(0, remaining) : ev["text"];
+      acc.outputText += slice;
+      callbacks.onDelta?.(slice);
+    }
   } else if (ev["type"] === "step") {
-    const st = sanitizeOneStep(ev["step"]);
-    if (st) {
-      acc.steps.push(st);
-      callbacks.onStep?.(st);
+    if (acc.steps.length < MAX_ADAPTER_STEPS) {
+      const st = sanitizeOneStep(ev["step"]);
+      if (st) {
+        acc.steps.push(st);
+        callbacks.onStep?.(st);
+      }
     }
   } else if (ev["type"] === "done") {
     applyAdapterUsageAndMeta(acc, ev);
@@ -555,6 +567,10 @@ async function consumeAdapterSse(
         emitFrame(buf.slice(0, idx));
         buf = buf.slice(idx + 2);
         if (acc.error) return;
+      }
+      if (buf.length > MAX_ADAPTER_SSE_BUFFER_CHARS) {
+        acc.error = "Agent SSE event exceeded maximum line buffer size";
+        return;
       }
     }
     buf += decoder.decode().replace(/\r\n/g, "\n");

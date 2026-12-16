@@ -78,13 +78,6 @@ export const commitProjectSetup = createServerFn({ method: "POST" })
     kabiro.setup.commitProposal(kabiro.actorID, projectID, input),
   );
 
-export const buildProjectSetupImage = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), z.string().regex(/^[a-z][a-z0-9-]{0,61}$/)))
-  .handler(({ data: [projectID, imageName], context: { kabiro } }) =>
-    kabiro.setup.buildCustomImage(kabiro.actorID, projectID, imageName),
-  );
-
 export const getSetupReadiness = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>

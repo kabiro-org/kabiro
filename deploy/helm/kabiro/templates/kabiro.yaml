@@ -12,15 +12,22 @@ spec:
   {{- include "kabiro.claim" (dict "root" . "size" .Values.stateSize) | nindent 2 }}
 ---
 {{- else }}
+{{- $secretName := printf "%s-bootstrap-state" (include "kabiro.name" .) }}
+{{- $prevSecret := lookup "v1" "Secret" .Release.Namespace $secretName }}
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ include "kabiro.name" . }}-bootstrap-state
+  name: {{ $secretName }}
   labels:
     {{- include "kabiro.labels" . | nindent 4 }}
   annotations:
     helm.sh/resource-policy: keep
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
 type: Opaque
+{{- if and $prevSecret $prevSecret.data }}
+data:
+  {{- toYaml $prevSecret.data | nindent 2 }}
+{{- end }}
 ---
 {{- end }}
 apiVersion: apps/v1
@@ -32,19 +39,12 @@ metadata:
 spec:
   replicas: 1
   progressDeadlineSeconds: 1200
-  {{- if $usePVC }}
-  # Legacy RWO PVC mode requires Recreate to avoid Multi-Attach deadlocks.
+  # Kabiro is a single-replica stateful-in-memory WebSocket/SSE hub and background
+  # orchestrator. Secret-backed state eliminates the legacy RWO PVC attach delay
+  # (~2s clean cutover) while Recreate prevents dual-pod split-brain and duplicate
+  # recovery/LLM sweeps during upgrades.
   strategy:
     type: Recreate
-  {{- else }}
-  # Default Secret-backed bootstrap state makes the Kabiro Pod stateless for
-  # zero-downtime RollingUpdate upgrades.
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
-  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name | quote }}

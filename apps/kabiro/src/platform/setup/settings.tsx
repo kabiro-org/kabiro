@@ -5,7 +5,6 @@ import { createLiveQuery } from "../../app/realtime/reads";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
-  buildProjectSetupImage,
   commitProjectSetup,
   getSetupInspection,
   getSetupReadiness,
@@ -39,18 +38,11 @@ export function SetupConfigurationStatus(props: {
 }) {
   const check = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   const commitAction = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
-  const buildAction = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   const [prState, setPrState] = createSignal<{ projectID: string; url: string }>({
     projectID: "",
     url: "",
   });
-  const [digestState, setDigestState] = createSignal<{ projectID: string; digest: string }>({
-    projectID: "",
-    digest: "",
-  });
   const prUrl = () => (prState().projectID === props.projectID ? prState().url : "");
-  const builtDigest = () =>
-    digestState().projectID === props.projectID ? digestState().digest : "";
 
   const inspection = createLiveQuery<SetupInspectionView | null>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
@@ -63,7 +55,10 @@ export function SetupConfigurationStatus(props: {
   });
 
   const proposal = createLiveQuery<SetupProposal | null>({
-    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    scope: () =>
+      props.projectID && props.active !== false && inspection.data()?.state === "failed"
+        ? props.projectID
+        : undefined,
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     staleCacheKey: (scope) => `setup:proposal:${scope}`,
     fetch: (projectID, signal) =>
@@ -98,28 +93,10 @@ export function SetupConfigurationStatus(props: {
     });
   }
 
-  async function buildImage(imageName: string) {
-    const projectID = props.projectID;
-    setDigestState({ projectID, digest: "" });
-    await buildAction.run(async () => {
-      const res = await buildProjectSetupImage({ data: [projectID, imageName] });
-      if (props.projectID === projectID) {
-        setDigestState({ projectID, digest: res.imageRef });
-        await recheck();
-      }
-    });
-  }
-
   return (
-    <Show
-      when={
-        inspection.data()?.state === "failed" ||
-        check.error() ||
-        (proposal.data()?.customDockerfiles.length ?? 0) > 0
-      }
-    >
+    <Show when={inspection.data()?.state === "failed" || check.error()}>
       <div class="grid gap-3 rounded-md border border-line-default bg-panel p-4 text-sm">
-        <Show when={inspection.data()?.state === "failed" && inspection.data()?.failure}>
+        <Show when={inspection.data()?.failure}>
           <p class="m-0 text-ink-muted leading-[var(--leading-body)]">
             {plainErrorMessage(inspection.data()?.failure ?? "")}
           </p>
@@ -128,89 +105,71 @@ export function SetupConfigurationStatus(props: {
         <Show when={proposal.data()}>
           {(p) => (
             <div class="grid gap-2.5 rounded-sm border border-line-subtle bg-surface p-3 text-xs">
-              <Show when={inspection.data()?.state === "failed"}>
-                <strong class="text-sm text-ink">{t("settingsCore.setupAutoProposalTitle")}</strong>
-                <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-                  <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalStack")}</dt>
-                  <dd class="m-0 font-mono text-ink">{p().stackLabel}</dd>
-                  <Show when={p().apps.length > 0}>
-                    <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalApps")}</dt>
-                    <dd class="m-0 font-mono text-ink">
-                      {p()
-                        .apps.map((a) => `${a.label} (:${a.port})`)
-                        .join(", ")}
-                    </dd>
-                  </Show>
-                  <Show when={p().services.length > 0}>
-                    <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalServices")}</dt>
-                    <dd class="m-0 font-mono text-ink">
-                      {p()
-                        .services.map((s) => `${s.name} (:${s.port})`)
-                        .join(", ")}
-                    </dd>
-                  </Show>
-                  <Show when={p().envHints.length > 0}>
-                    <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalEnvHints")}</dt>
-                    <dd class="m-0 font-mono text-ink-muted break-all">
-                      {p().envHints.slice(0, 12).join(", ")}
-                    </dd>
-                  </Show>
-                </dl>
-                <div class="grid gap-1">
-                  <For each={p().files} keyed={(f) => f.path}>
-                    {(file) => (
-                      <details class="rounded-xs border border-line-subtle bg-panel px-2.5 py-1.5">
-                        <summary class="cursor-pointer font-mono text-xs text-ink">
-                          {file().path}{" "}
-                          <span class="text-ink-muted">
-                            ({file().action === "create" ? "new" : "kept"})
-                          </span>
-                        </summary>
-                        <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-muted">
-                          {file().content}
-                        </pre>
-                      </details>
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <div class="flex flex-wrap items-center gap-2 pt-1">
-                <Show when={inspection.data()?.state === "failed"}>
-                  <button
-                    class="primary-button"
-                    type="button"
-                    disabled={commitAction.busy() || check.busy()}
-                    onClick={() => void applySetup("main")}
-                  >
-                    {t(
-                      commitAction.busy()
-                        ? "settingsCore.setupCommitting"
-                        : "settingsCore.setupCommitMain",
-                    )}
-                  </button>
-                  <button
-                    class="quiet-button"
-                    type="button"
-                    disabled={commitAction.busy() || check.busy()}
-                    onClick={() => void applySetup("pr")}
-                  >
-                    {t("settingsCore.setupCommitPr")}
-                  </button>
+              <strong class="text-sm text-ink">{t("settingsCore.setupAutoProposalTitle")}</strong>
+              <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+                <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalStack")}</dt>
+                <dd class="m-0 font-mono text-ink">{p().stackLabel}</dd>
+                <Show when={p().apps.length > 0}>
+                  <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalApps")}</dt>
+                  <dd class="m-0 font-mono text-ink">
+                    {p()
+                      .apps.map((a) => `${a.label} (:${a.port})`)
+                      .join(", ")}
+                  </dd>
                 </Show>
-                <For each={p().customDockerfiles} keyed={(df) => df.name}>
-                  {(df) => (
-                    <button
-                      class="quiet-button"
-                      type="button"
-                      disabled={buildAction.busy()}
-                      onClick={() => void buildImage(df().name)}
-                    >
-                      {buildAction.busy()
-                        ? t("settingsCore.setupBuildingImage")
-                        : `${t("settingsCore.setupBuildCustomImage")}: ${df().name}`}
-                    </button>
+                <Show when={p().services.length > 0}>
+                  <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalServices")}</dt>
+                  <dd class="m-0 font-mono text-ink">
+                    {p()
+                      .services.map((s) => `${s.name} (:${s.port})`)
+                      .join(", ")}
+                  </dd>
+                </Show>
+                <Show when={p().envHints.length > 0}>
+                  <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalEnvHints")}</dt>
+                  <dd class="m-0 font-mono text-ink-muted break-all">
+                    {p().envHints.slice(0, 12).join(", ")}
+                  </dd>
+                </Show>
+              </dl>
+              <div class="grid gap-1">
+                <For each={p().files} keyed={(f) => f.path}>
+                  {(file) => (
+                    <details class="rounded-xs border border-line-subtle bg-panel px-2.5 py-1.5">
+                      <summary class="cursor-pointer font-mono text-xs text-ink">
+                        {file().path}{" "}
+                        <span class="text-ink-muted">
+                          ({file().action === "create" ? "new" : "kept"})
+                        </span>
+                      </summary>
+                      <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-muted">
+                        {file().content}
+                      </pre>
+                    </details>
                   )}
                 </For>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  class="primary-button"
+                  type="button"
+                  disabled={commitAction.busy() || check.busy()}
+                  onClick={() => void applySetup("main")}
+                >
+                  {t(
+                    commitAction.busy()
+                      ? "settingsCore.setupCommitting"
+                      : "settingsCore.setupCommitMain",
+                  )}
+                </button>
+                <button
+                  class="quiet-button"
+                  type="button"
+                  disabled={commitAction.busy() || check.busy()}
+                  onClick={() => void applySetup("pr")}
+                >
+                  {t("settingsCore.setupCommitPr")}
+                </button>
               </div>
             </div>
           )}
@@ -224,12 +183,9 @@ export function SetupConfigurationStatus(props: {
             </a>
           </p>
         </Show>
-        <Show when={builtDigest()}>
-          <p class="m-0 font-mono text-xs text-ink-muted break-all">{builtDigest()}</p>
-        </Show>
-        <Show when={check.error() || commitAction.error() || buildAction.error()}>
+        <Show when={check.error() || commitAction.error()}>
           <p class="form-error m-0" role="alert">
-            {check.error() || commitAction.error() || buildAction.error()}
+            {check.error() || commitAction.error()}
           </p>
         </Show>
         <div class="flex flex-wrap items-center gap-2">

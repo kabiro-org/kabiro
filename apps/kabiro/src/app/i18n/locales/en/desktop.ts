@@ -432,7 +432,7 @@ export const desktopEn = {
   agentsScaffoldSubmit: "Create agent",
   agentsEmptyTitle: "Build your first project agent",
   agentsEmptyDescription:
-    "Inspect, test, evaluate, and trace project agents directly from your repository via .kabiro/agents.json or Mastra auto-discovery.",
+    "Inspect, test, evaluate, and trace project agents directly from your repository via .kabiro/agents.json (or ask Kabiro's Orchestrator to wire existing agents).",
   agentsSparseTitle: "Add more agents",
   agentsSparseSubtitle: "Start from a template or create a custom agent from scratch.",
   agentsStarterSupportName: "Customer Support Agent",

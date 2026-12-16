@@ -123,8 +123,8 @@ func (assignment Assignment) Validate() error {
 	if control.Scheme == "ws" && !repositoryurl.PrivateHost(control.Hostname()) {
 		return errors.New("control URL must use wss unless it targets a loopback or private installation endpoint")
 	}
-	if len(assignment.Channels) == 0 || len(assignment.Channels) > 8 {
-		return errors.New("assignment must declare between one and eight channels")
+	if len(assignment.Channels) == 0 || len(assignment.Channels) > 16 {
+		return errors.New("assignment must declare between one and sixteen channels")
 	}
 	seenChannels := make(map[string]struct{}, len(assignment.Channels))
 	for _, channel := range assignment.Channels {
@@ -153,7 +153,7 @@ func (assignment Assignment) Validate() error {
 			return fmt.Errorf("channel %q has an invalid health path", channel.Name)
 		}
 	}
-	if len(assignment.Processes) > 8 {
+	if len(assignment.Processes) > 16 {
 		return errors.New("assignment declares too many processes")
 	}
 	seenProcesses := make(map[string]struct{}, len(assignment.Processes))

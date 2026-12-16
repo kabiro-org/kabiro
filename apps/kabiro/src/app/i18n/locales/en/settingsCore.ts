@@ -289,8 +289,6 @@ export const settingsCoreEn = {
   setupCommitPr: "Open setup PR",
   setupCommitting: "Applying setup…",
   setupPrOpened: "Setup pull request opened:",
-  setupBuildCustomImage: "Build custom image",
-  setupBuildingImage: "Building image…",
   setupProjectSourceAria: "Project source",
   setupKindStarterLabel: "Web app",
   setupKindStarterDetail: "Solid · PostgreSQL · authentication · OpenTelemetry",

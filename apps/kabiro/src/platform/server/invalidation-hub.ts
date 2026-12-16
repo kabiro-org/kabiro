@@ -13,6 +13,8 @@ import { json } from "./http";
 
 const KEEPALIVE_MS = 25_000;
 const DEFAULT_COALESCE_MS = 15;
+const MAX_SSE_CONNECTIONS_PER_USER = 16;
+const MAX_SSE_CONNECTIONS_TOTAL = 1024;
 export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 
 const payloadSchema = z.union([
@@ -136,6 +138,8 @@ export function createReadInvalidationHub(
   let starting: Promise<void> | undefined;
   let listening = false;
   let eventSeq = 0;
+  let totalSubscribers = 0;
+  let authNotificationEpoch = 0;
   let closed = false;
 
   function needsReconnectResync(lastEventId: string | null): boolean {
@@ -269,13 +273,14 @@ export function createReadInvalidationHub(
     const managed = createManagedSubscriber(raw);
     const set = subscribers.get(userID) ?? new Set<ManagedSubscriber>();
     set.add(managed);
+    totalSubscribers += 1;
     subscribers.set(userID, set);
     if (!refreshingUsers.has(userID)) setUserAuthority(userID, authority);
     return () => {
       managed.discardPending();
       const current = subscribers.get(userID);
       if (!current) return;
-      current.delete(managed);
+      if (current.delete(managed)) totalSubscribers = Math.max(0, totalSubscribers - 1);
       if (current.size === 0) {
         subscribers.delete(userID);
         removeUserAuthority(userID);
@@ -367,16 +372,23 @@ export function createReadInvalidationHub(
     for (const userID of targets) deliverToUser(userID, event, seq);
   }
 
+  function handleControlNotification(
+    parsed: Extract<RawInvalidationPayload, { kind: "auth" | "setting" }>,
+  ) {
+    if (parsed.kind === "auth") {
+      authNotificationEpoch += 1;
+      if (subscribers.has(parsed.userId)) void refreshUserAuthority(parsed.userId);
+      return;
+    }
+    notifySettingListeners(parsed.key);
+  }
+
   function handleNotification(raw: string) {
     if (closed) return;
     const parsed = parseNotification(raw);
     if (!parsed) return;
     if ("kind" in parsed) {
-      if (parsed.kind === "auth" && subscribers.has(parsed.userId)) {
-        void refreshUserAuthority(parsed.userId);
-      } else if (parsed.kind === "setting") {
-        notifySettingListeners(parsed.key);
-      }
+      handleControlNotification(parsed);
       return;
     }
     const seq = ++eventSeq;
@@ -439,64 +451,91 @@ export function createReadInvalidationHub(
       return undefined;
     }
     if (closed) return json({ error: "Service is shutting down" }, 503);
+    if (
+      totalSubscribers >= MAX_SSE_CONNECTIONS_TOTAL ||
+      (subscribers.get(userID)?.size ?? 0) >= MAX_SSE_CONNECTIONS_PER_USER
+    ) {
+      return json({ error: "Too many active event streams" }, 429);
+    }
     await ensureStarted();
-    const authority = await resolveAuthority(userID);
+    const epochBefore = authNotificationEpoch;
+    let authority = await resolveAuthority(userID);
+    if (authNotificationEpoch !== epochBefore) {
+      authority = await resolveAuthority(userID);
+    }
+    const epochAfter = authNotificationEpoch;
+    if (closed) return json({ error: "Service is shutting down" }, 503);
     if (!authority.active) return json({ error: "Account access is disabled" }, 403);
+    if (
+      totalSubscribers >= MAX_SSE_CONNECTIONS_TOTAL ||
+      (subscribers.get(userID)?.size ?? 0) >= MAX_SSE_CONNECTIONS_PER_USER
+    ) {
+      return json({ error: "Too many active event streams" }, 429);
+    }
 
     const lastEventId = request.headers.get("last-event-id");
     const encoder = new TextEncoder();
     let cleanup: (() => void) | undefined;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        let ended = false;
-        let removeSubscriber = () => {};
-        const finish = () => {
-          if (ended) return;
-          ended = true;
-          clearInterval(keepalive);
-          request.signal.removeEventListener("abort", finish);
-          removeSubscriber();
-          try {
-            controller.close();
-          } catch {
-            // Stream already closed by client abort.
-          }
-        };
-        const enqueue = (chunk: string) => {
-          if (ended) return;
-          try {
-            controller.enqueue(encoder.encode(chunk));
-          } catch {
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          let ended = false;
+          let removeSubscriber = () => {};
+          const finish = () => {
+            if (ended) return;
+            ended = true;
+            clearInterval(keepalive);
+            request.signal.removeEventListener("abort", finish);
+            removeSubscriber();
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed by client abort.
+            }
+          };
+          const enqueue = (chunk: string) => {
+            if (ended) return;
+            if ((controller.desiredSize ?? 1) <= 0) {
+              finish();
+              return;
+            }
+            try {
+              controller.enqueue(encoder.encode(chunk));
+            } catch {
+              finish();
+            }
+          };
+          const keepalive = setInterval(() => enqueue(": keepalive\n\n"), KEEPALIVE_MS);
+          keepalive.unref?.();
+          cleanup = finish;
+          if (request.signal.aborted) {
             finish();
+            return;
           }
-        };
-        const keepalive = setInterval(() => enqueue(": keepalive\n\n"), KEEPALIVE_MS);
-        cleanup = finish;
-        if (request.signal.aborted) {
-          finish();
-          return;
-        }
-        const resync = needsReconnectResync(lastEventId);
-        removeSubscriber = addSubscriber(
-          userID,
-          {
-            send: (event, data, eventId) =>
-              enqueue(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
-            close: finish,
-          },
-          authority,
-        );
-        request.signal.addEventListener("abort", finish, { once: true });
-        enqueue("event: ready\ndata: {}\n\n");
-        if (resync) {
-          if (eventSeq === 0) eventSeq = 1;
-          enqueue(`id: ${eventSeq}\nevent: resync\ndata: {"reason":"connect"}\n\n`);
-        }
+          const resync = needsReconnectResync(lastEventId);
+          removeSubscriber = addSubscriber(
+            userID,
+            {
+              send: (event, data, eventId) =>
+                enqueue(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+              close: finish,
+            },
+            authority,
+          );
+          if (authNotificationEpoch !== epochAfter) void refreshUserAuthority(userID);
+          request.signal.addEventListener("abort", finish, { once: true });
+          enqueue("event: ready\ndata: {}\n\n");
+          if (resync) {
+            if (eventSeq === 0) eventSeq = 1;
+            enqueue(`id: ${eventSeq}\nevent: resync\ndata: {"reason":"connect"}\n\n`);
+          }
+        },
+        cancel() {
+          cleanup?.();
+        },
       },
-      cancel() {
-        cleanup?.();
-      },
-    });
+      { highWaterMark: 64 },
+    );
 
     return new Response(stream, {
       status: 200,

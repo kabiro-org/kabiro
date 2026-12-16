@@ -110,9 +110,9 @@ func (manager *Manager) InputCommand(input CommandInput, resize bool) (protocol.
 		if input.Columns < 2 || input.Columns > 500 || input.Rows < 1 || input.Rows > 500 {
 			return protocol.CommandView{}, errors.New("invalid terminal size")
 		}
-		err = pty.Setsize(session.file, &pty.Winsize{Cols: input.Columns, Rows: input.Rows})
+		err = session.enqueueWrite(terminalWrite{resize: &pty.Winsize{Cols: input.Columns, Rows: input.Rows}})
 	} else {
-		_, err = session.file.Write(input.Input)
+		err = session.enqueueWrite(terminalWrite{data: append([]byte(nil), input.Input...)})
 	}
 	if err != nil {
 		return protocol.CommandView{}, err

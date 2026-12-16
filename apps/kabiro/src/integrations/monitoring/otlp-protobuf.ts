@@ -256,24 +256,28 @@ function decodeResource(r: ProtoReader): Record<string, unknown> {
   return { attributes };
 }
 
-function decodeScopeSpans(r: ProtoReader): Record<string, unknown> {
+const MAX_TOTAL_SPANS = 500;
+
+function decodeScopeSpans(r: ProtoReader, budget: { spans: number }): Record<string, unknown> {
   const spans: Record<string, unknown>[] = [];
   while (!r.done) {
     const { field, wire } = r.readTag();
-    if (field === 2 && wire === 2 && spans.length < MAX_SPANS) spans.push(decodeSpan(r.sub()));
-    else r.skip(wire);
+    if (field === 2 && wire === 2 && spans.length < MAX_SPANS && budget.spans > 0) {
+      budget.spans -= 1;
+      spans.push(decodeSpan(r.sub()));
+    } else r.skip(wire);
   }
   return { spans };
 }
 
-function decodeResourceSpans(r: ProtoReader): Record<string, unknown> {
+function decodeResourceSpans(r: ProtoReader, budget: { spans: number }): Record<string, unknown> {
   let resource: Record<string, unknown> = { attributes: [] };
   const scopeSpans: Record<string, unknown>[] = [];
   while (!r.done) {
     const { field, wire } = r.readTag();
     if (field === 1 && wire === 2) resource = decodeResource(r.sub());
-    else if (field === 2 && wire === 2 && scopeSpans.length < MAX_SCOPE_SPANS)
-      scopeSpans.push(decodeScopeSpans(r.sub()));
+    else if (field === 2 && wire === 2 && scopeSpans.length < MAX_SCOPE_SPANS && budget.spans > 0)
+      scopeSpans.push(decodeScopeSpans(r.sub(), budget));
     else r.skip(wire);
   }
   return { resource, scopeSpans };
@@ -284,10 +288,11 @@ export function decodeOtlpTracesProtobuf(bytes: Uint8Array): {
 } {
   const reader = new ProtoReader(bytes);
   const resourceSpans: Record<string, unknown>[] = [];
+  const budget = { spans: MAX_TOTAL_SPANS };
   while (!reader.done) {
     const { field, wire } = reader.readTag();
-    if (field === 1 && wire === 2 && resourceSpans.length < MAX_RESOURCE_SPANS)
-      resourceSpans.push(decodeResourceSpans(reader.sub()));
+    if (field === 1 && wire === 2 && resourceSpans.length < MAX_RESOURCE_SPANS && budget.spans > 0)
+      resourceSpans.push(decodeResourceSpans(reader.sub(), budget));
     else reader.skip(wire);
   }
   return { resourceSpans };

@@ -288,6 +288,10 @@ export async function wireProductAndServices({
     forgeOwner: owner,
     resolveForgeSource: kabiroForgeSource,
     access: accessController,
+    reconcileMainProtection: forgeAccess
+      ? (pid, repo, branch, protectWorkflow) =>
+          forgeAccess.protectMain(pid, repo, branch, protectWorkflow)
+      : undefined,
     ready: (pid, uid) => setupReadiness.markConfigurationReady(pid, uid),
   });
   const projectSetup = createProjectSetupController({

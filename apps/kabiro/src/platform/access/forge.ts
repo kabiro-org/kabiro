@@ -28,31 +28,37 @@ export function createForgeAccessReconciliation(options: {
 }) {
   const { database, forge, owner } = options;
   const origins = new Set([new URL(options.origin).origin, new URL(options.publicOrigin).origin]);
-  async function protectMain(projectID: string, repository: string, branch: string) {
+  async function protectMain(
+    projectID: string,
+    repository: string,
+    branch: string,
+    protectWorkflow?: boolean,
+  ) {
     await forgeKeyQueue.run(`forge-branch:${projectID}:${branch}`, async () => {
-      const db = database.db;
-      const [setup] = await db
-        .select({ id: projectTable.id })
-        .from(projectTable)
-        .where(
-          and(
-            eq(projectTable.id, projectID),
-            typedSQL`${projectTable.setupState}->'repositoryIntent'->>'kind' = 'import'`,
-            typedSQL`${projectTable.setupState}->'repositoryIntent'->>'state' = 'committed'`,
-            typedSQL`(${projectTable.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
-          ),
-        )
-        .limit(1);
+      let lockWorkflow = protectWorkflow;
+      if (lockWorkflow === undefined) {
+        const db = database.db;
+        const [unready] = await db
+          .select({ id: projectTable.id })
+          .from(projectTable)
+          .where(
+            and(
+              eq(projectTable.id, projectID),
+              typedSQL`(${projectTable.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
+            ),
+          )
+          .limit(1);
+        lockWorkflow = !unready;
+      }
       await forge.protectBranch({
         owner,
         repository,
         branch,
         writers: [],
         merger: owner,
-        // Initial setup owns the missing workflow's exact confirmed creation.
-        // Do not race that merge by adding its file rule before setup is ready.
-        // Omitting the field preserves existing rules; it never clears protection.
-        ...(setup ? {} : { protectedFiles: ".forgejo/workflows/kabiro-verification.yml" }),
+        // Never lock .forgejo/workflows/kabiro-verification.yml before configuration
+        // readiness is confirmed, otherwise initial setup cannot merge the workflow.
+        protectedFiles: lockWorkflow ? ".forgejo/workflows/kabiro-verification.yml" : "",
       });
     });
   }
@@ -80,6 +86,7 @@ export function createForgeAccessReconciliation(options: {
   }
 
   return {
+    protectMain,
     async protectChange(changeID: string, writers: readonly string[]) {
       const [change] = await database.db
         .select({
