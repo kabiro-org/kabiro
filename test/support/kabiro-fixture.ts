@@ -83,6 +83,8 @@ export async function deleteKabiroProject(
             requirement_approved_at = NULL
         WHERE project_id = ${projectID}
       `;
+      await transaction`DELETE FROM kabiro.monitoring_incident WHERE project_id = ${projectID}`;
+      await transaction`DELETE FROM kabiro.monitoring_hook WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
       await transaction`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.ticket WHERE project_id = ${projectID}`;

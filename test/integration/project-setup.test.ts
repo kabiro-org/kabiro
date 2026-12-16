@@ -41,164 +41,183 @@ function fakeEnvStore(): EnvironmentSecrets {
 }
 
 describe("project setup integration", () => {
-  test("creates starter project synchronously with idempotent commandID replay", () =>
-    withDb(async (db) => {
-      const dir = await mkdtemp(join(tmpdir(), "kabiro-setup-test-"));
-      const configPath = join(dir, "native.json");
-      await writeFile(configPath, JSON.stringify({ deployment: "owned-test", runtime: "arm64" }));
-      const cleanupCatalog = await installControlledStarterCatalog(configPath);
-      try {
+  test(
+    "creates starter project synchronously with idempotent commandID replay",
+    () =>
+      withDb(async (db) => {
+        const dir = await mkdtemp(join(tmpdir(), "kabiro-setup-test-"));
+        const configPath = join(dir, "native.json");
+        await writeFile(
+          configPath,
+          JSON.stringify({
+            deployment: "owned-test",
+            runtime: {
+              version: { attributes: [{ key: "architecture", value: "arm64" }] },
+            },
+          }),
+        );
+        const cleanupCatalog = await installControlledStarterCatalog(configPath);
+        try {
+          const adminID = uid();
+          await seedUser(db.client, {
+            id: adminID,
+            name: "Admin",
+            email: "admin@setup.test",
+            admin: true,
+          });
+          let createdProjectID = "";
+          let repoCreated = false;
+          let filesCreated = false;
+
+          const forge = createForgejoClient({
+            apiURL: "https://forge.test/api/v1/",
+            token: "owned-token",
+            fetch: async (input, init) => {
+              const url = requestUrl(input);
+              const method = init?.method ?? "GET";
+              if (method === "GET" && url.pathname.endsWith("/repos/kabiro/demo-app")) {
+                return repoCreated
+                  ? Response.json({ default_branch: "main", empty: !filesCreated, description: "" })
+                  : new Response("not found", { status: 404 });
+              }
+              if (method === "POST" && url.pathname.endsWith("/user/repos")) {
+                repoCreated = true;
+                return Response.json({ default_branch: "main", empty: true });
+              }
+              if (method === "GET" && url.pathname.includes("/branches/main")) {
+                return filesCreated
+                  ? Response.json({ name: "main", commit: { id: "a".repeat(40) } })
+                  : new Response("not found", { status: 404 });
+              }
+              if (method === "POST" && url.pathname.includes("/contents")) {
+                filesCreated = true;
+                return Response.json({ commit: { sha: "a".repeat(40) } }, { status: 201 });
+              }
+              return new Response(`unexpected ${method} ${url.pathname}`, { status: 500 });
+            },
+          });
+
+          const controller = createProjectSetupController({
+            database: db,
+            forge,
+            forgeOwner: "kabiro",
+            forgeOrigin: "https://forge.test",
+            importOrigins: ["https://github.com"],
+            createProjectIn,
+            onCreated: async (projectID) => {
+              createdProjectID = projectID;
+            },
+          });
+
+          const commandID = uid();
+          const created = await controller.create(adminID, {
+            commandID,
+            name: "Demo App",
+            slug: "demo-app",
+            kind: "starter",
+          });
+          expect(created.projectID).toBe(createdProjectID);
+          expect(created.slug).toBe("demo-app");
+
+          const replayed = await controller.create(adminID, {
+            commandID,
+            name: "Demo App",
+            slug: "demo-app",
+            kind: "starter",
+          });
+          expect(replayed.projectID).toBe(created.projectID);
+        } finally {
+          cleanupCatalog();
+          await rm(dir, { recursive: true, force: true });
+        }
+      }),
+    60_000,
+  );
+
+  test(
+    "deterministic inspection reports missing files with Orchestrator handover and gates execution until ready",
+    () =>
+      withDb(async (db) => {
         const adminID = uid();
         await seedUser(db.client, {
           id: adminID,
           name: "Admin",
-          email: "admin@setup.test",
+          email: "inspect@setup.test",
           admin: true,
         });
-        let createdProjectID = "";
-        let repoCreated = false;
-        let filesCreated = false;
-
+        const { projectId: projectID } = await seedProjectGraph(db.client, {
+          existingUserId: adminID,
+          repositoryUrl: "https://forge.test/kabiro/import-app",
+        });
+        const files = new Map<string, string>([["package.json", '{"name":"app"}']]);
+        const sha = "b".repeat(40);
         const forge = createForgejoClient({
           apiURL: "https://forge.test/api/v1/",
           token: "owned-token",
-          fetch: async (input, init) => {
+          fetch: async (input) => {
             const url = requestUrl(input);
-            const method = init?.method ?? "GET";
-            if (method === "GET" && url.pathname.endsWith("/repos/kabiro/demo-app")) {
-              return repoCreated
-                ? Response.json({ default_branch: "main", empty: !filesCreated, description: "" })
-                : new Response("not found", { status: 404 });
+            if (url.pathname.includes("/branches/main"))
+              return Response.json({ name: "main", commit: { id: sha } });
+            if (url.pathname.includes("/git/trees/")) {
+              return Response.json({
+                tree: [...files.keys()].map((path) => ({ path, type: "blob", sha, size: 16 })),
+                truncated: false,
+              });
             }
-            if (method === "POST" && url.pathname.endsWith("/orgs/kabiro/repos")) {
-              repoCreated = true;
-              return Response.json({ default_branch: "main", empty: true });
+            if (url.pathname.includes("/contents/")) {
+              const rel = decodeURIComponent(url.pathname.split("/contents/")[1] ?? "");
+              const content = files.get(rel);
+              return content !== undefined
+                ? Response.json({
+                    content: Buffer.from(content).toString("base64"),
+                    encoding: "base64",
+                    sha,
+                  })
+                : new Response("missing", { status: 404 });
             }
-            if (method === "GET" && url.pathname.includes("/branches/main")) {
-              return filesCreated
-                ? Response.json({ name: "main", commit: { id: "a".repeat(40) } })
-                : new Response("not found", { status: 404 });
-            }
-            if (method === "POST" && url.pathname.includes("/contents")) {
-              filesCreated = true;
-              return Response.json({ commit: { sha: "a".repeat(40) } }, { status: 201 });
-            }
-            return new Response(`unexpected ${method} ${url.pathname}`, { status: 500 });
+            return new Response("unexpected", { status: 500 });
           },
         });
 
-        const controller = createProjectSetupController({
+        const envs = createEnvironmentController(db, fakeEnvStore(), "test-signing-secret");
+        const readiness = createSetupReadiness({
+          database: db,
+          environments: envs,
+          signingKey: "test-signing-secret",
+          protection: async () => {},
+          hook: async () => {},
+          wiki: async () => uid(),
+          preview: async () => uid(),
+        });
+        await readiness.ensureProjectReady(projectID, adminID, false);
+        await expect(requireSetupReady(db.client, projectID)).rejects.toThrow(
+          "Confirm this Project",
+        );
+
+        const inspection = createSetupInspection({
           database: db,
           forge,
+          forgeURL: "https://forge.test/api/v1/",
           forgeOwner: "kabiro",
-          forgeOrigin: "https://forge.test",
-          importOrigins: ["https://github.com"],
-          createProjectIn,
-          onCreated: async (projectID) => {
-            createdProjectID = projectID;
-          },
+          resolveForgeSource: kabiroForgeSource,
+          ready: (pid, uidVal) => readiness.markConfigurationReady(pid, uidVal),
         });
 
-        const commandID = uid();
-        const created = await controller.create(adminID, {
-          commandID,
-          name: "Demo App",
-          slug: "demo-app",
-          kind: "starter",
-        });
-        expect(created.projectID).toBe(createdProjectID);
-        expect(created.slug).toBe("demo-app");
+        const missing = await inspection.start(projectID, adminID, uid());
+        expect(missing.state).toBe("failed");
+        expect(missing.failure).toContain("Orchestrator");
 
-        const replayed = await controller.create(adminID, {
-          commandID,
-          name: "Demo App",
-          slug: "demo-app",
-          kind: "starter",
-        });
-        expect(replayed.projectID).toBe(created.projectID);
-      } finally {
-        cleanupCatalog();
-        await rm(dir, { recursive: true, force: true });
-      }
-    }));
+        for (const f of await starterFiles(controlledStarterInput)) files.set(f.path, f.content);
 
-  test("deterministic inspection reports missing files with Orchestrator handover and gates execution until ready", () =>
-    withDb(async (db) => {
-      const adminID = uid();
-      await seedUser(db.client, {
-        id: adminID,
-        name: "Admin",
-        email: "inspect@setup.test",
-        admin: true,
-      });
-      const { projectId: projectID } = await seedProjectGraph(db.client, {
-        existingUserId: adminID,
-        repositoryUrl: "https://forge.test/kabiro/import-app",
-      });
-      const files = new Map<string, string>([["package.json", '{"name":"app"}']]);
-      const sha = "b".repeat(40);
-      const forge = createForgejoClient({
-        apiURL: "https://forge.test/api/v1/",
-        token: "owned-token",
-        fetch: async (input) => {
-          const url = requestUrl(input);
-          if (url.pathname.includes("/branches/main"))
-            return Response.json({ name: "main", commit: { id: sha } });
-          if (url.pathname.includes("/git/trees/")) {
-            return Response.json({
-              tree: [...files.keys()].map((path) => ({ path, type: "blob", size: 16 })),
-              truncated: false,
-            });
-          }
-          if (url.pathname.includes("/raw/")) {
-            const rel = decodeURIComponent(url.pathname.split("/raw/")[1] ?? "").replace(
-              new RegExp(`^${sha}/`),
-              "",
-            );
-            const content = files.get(rel);
-            return content !== undefined
-              ? new Response(content)
-              : new Response("missing", { status: 404 });
-          }
-          return new Response("unexpected", { status: 500 });
-        },
-      });
+        const complete = await inspection.start(projectID, adminID, uid());
+        expect(complete.state).toBe("complete");
+        expect(complete.failure).toBeNull();
+        await expect(requireSetupReady(db.client, projectID)).resolves.toBeUndefined();
 
-      const envs = createEnvironmentController(db, fakeEnvStore(), "test-signing-secret");
-      const readiness = createSetupReadiness({
-        database: db,
-        environments: envs,
-        signingKey: "test-signing-secret",
-        protection: async () => {},
-        hook: async () => {},
-        wiki: async () => uid(),
-        preview: async () => uid(),
-      });
-      await readiness.ensureProjectReady(projectID, adminID, false);
-      await expect(requireSetupReady(db.client, projectID)).rejects.toThrow("Confirm this Project");
-
-      const inspection = createSetupInspection({
-        database: db,
-        forge,
-        forgeURL: "https://forge.test/api/v1/",
-        forgeOwner: "kabiro",
-        resolveForgeSource: kabiroForgeSource,
-        ready: (pid, uidVal) => readiness.markConfigurationReady(pid, uidVal),
-      });
-
-      const missing = await inspection.start(projectID, adminID, uid());
-      expect(missing.state).toBe("failed");
-      expect(missing.failure).toContain("Orchestrator");
-
-      for (const f of await starterFiles(controlledStarterInput)) files.set(f.path, f.content);
-
-      const complete = await inspection.start(projectID, adminID, uid());
-      expect(complete.state).toBe("complete");
-      expect(complete.failure).toBeNull();
-      await expect(requireSetupReady(db.client, projectID)).resolves.toBeUndefined();
-
-      const tasks = await readiness.status(projectID, adminID);
-      expect(tasks.find((t) => t.task === "configuration")?.state).toBe("ready");
-      expect(tasks.find((t) => t.task === "protection")?.state).toBe("ready");
-    }));
+        const tasks = await readiness.status(projectID, adminID);
+        expect(tasks.find((t) => t.task === "configuration")?.state).toBe("ready");
+        expect(tasks.find((t) => t.task === "protection")?.state).toBe("ready");
+      }),
+    60_000,
+  );
 });

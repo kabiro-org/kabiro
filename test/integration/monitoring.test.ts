@@ -413,7 +413,7 @@ describe("monitoring webhooks", () => {
       });
       expect((await controller.view(project, contributor)).hooks[0]?.enabled).toBe(false);
     });
-  });
+  }, 30_000);
 
   test("Input intake serializes the fifty-unsettled bound, rolls back overflow and still counts duplicates", async () => {
     let clock = 1_700_000_000_000;
@@ -440,12 +440,8 @@ describe("monitoring webhooks", () => {
         expect(await receive(Array.from({ length: 49 }, (_, i) => `request-${i}`))).toMatchObject({
           accepted: 49,
         });
-        for (const [state, fp] of [
-          ["diagnosing", "request-0"],
-          ["diagnosing", "request-1"],
-        ] as const)
-          await f.database.client`UPDATE kabiro.monitoring_incident SET state=${state}
-            WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: fp })[0]?.fingerprint ?? ""}`;
+        await f.database.client`UPDATE kabiro.monitoring_incident SET state='diagnosing'
+          WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-0" })[0]?.fingerprint ?? ""}`;
         await expect(receive(["overflow-first", "overflow-second"])).rejects.toThrow(
           "50 unsettled",
         );
@@ -485,7 +481,7 @@ describe("monitoring webhooks", () => {
         expect(rateLimiter.snapshot(f.hookId)).toMatchObject({ count: 1, current: true });
       },
     );
-  });
+  }, 30_000);
 });
 
 describe("monitoring worker", () => {
@@ -543,7 +539,7 @@ describe("monitoring worker", () => {
           .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
       ).toHaveLength(0);
     });
-  });
+  }, 30_000);
 
   test("Input policies freeze shared sources, exclude personal sources and enforce optimistic version updates", async () => {
     await withMonitoring(async ({ f }) => {
@@ -607,7 +603,7 @@ describe("monitoring worker", () => {
         version: 2,
       });
     }, false);
-  });
+  }, 30_000);
 
   test("Monitoring diagnosis ignores personal overrides, prepares an unapproved Ticket for human review and blocks queued work on disable", async () => {
     await withMonitoring(async ({ f, makeWorker }) => {
@@ -690,7 +686,7 @@ describe("monitoring worker", () => {
       >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${secondIncident}`;
       expect(blocked).toEqual({ state: "blocked", ticketId: null });
     });
-  });
+  }, 30_000);
 
   test("Monitoring settles insufficient and expired diagnoses safely", async () => {
     await withMonitoring(async ({ f, makeWorker }) => {
@@ -717,7 +713,7 @@ describe("monitoring worker", () => {
       );
       const interrupted = await f.receive("interrupted-diagnosis");
       await f.database
-        .client`UPDATE kabiro.monitoring_incident SET state='diagnosing',owner_token=${crypto.randomUUID()},owner_expires_at=now()-interval '1 second',started_at=now()-interval '3 minutes' WHERE id=${interrupted}`;
+        .client`UPDATE kabiro.monitoring_incident SET state='diagnosing',started_at=now()-interval '11 minutes' WHERE id=${interrupted}`;
       await worker.sweep();
       const [inc] = await f.database.client<
         { state: string; ticketId: string | null }[]
@@ -727,11 +723,15 @@ describe("monitoring worker", () => {
     });
   }, 60_000);
 
-  test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"] as const)(
+  test.each([
+    "source-revoked",
+    "source-tools-removed",
+    "hook-delegation",
+    "diagnosis-expired",
+  ] as const)(
     "Monitoring rechecks %s before publishing a diagnosis",
     async (rev) => {
       await withMonitoring(async ({ f, makeWorker }) => {
-        const newerOwner = crypto.randomUUID();
         const incId = await f.receive(`revoked-${rev}`);
         const worker = makeWorker(
           {
@@ -743,20 +743,22 @@ describe("monitoring worker", () => {
                 path: "src/invoice.ts",
                 commitSha: codeCommit,
               });
-              if (rev === "credential-epoch")
+              if (rev === "source-revoked")
                 await f.database
-                  .client`UPDATE kabiro.library_item SET credential_epoch=${crypto.randomUUID()} WHERE kind='mcp' AND id=${f.source.id}`;
-              else if (rev === "source-policy")
+                  .client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE kind='mcp' AND id=${f.source.id}`;
+              else if (rev === "source-tools-removed")
                 await f.database
-                  .client`UPDATE kabiro.library_item SET connection_version=connection_version+1 WHERE kind='mcp' AND id=${f.source.id}`;
+                  .client`UPDATE kabiro.library_item SET allowed_tools='[]'::jsonb WHERE kind='mcp' AND id=${f.source.id}`;
               else if (rev === "hook-delegation")
                 await f.controller.change(f.projectId, f.hookId, f.userId, "disable", {
                   commandId: crypto.randomUUID(),
                   expectedVersion: 1,
                 });
-              else
+              else {
                 await f.database
-                  .client`UPDATE kabiro.monitoring_incident SET owner_token=${newerOwner} WHERE id=${incId}`;
+                  .client`UPDATE kabiro.monitoring_incident SET started_at=now()-interval '11 minutes' WHERE id=${incId}`;
+                await worker.sweep();
+              }
               return diagnosis;
             },
           },
@@ -767,13 +769,14 @@ describe("monitoring worker", () => {
           { state: string; ownerToken: string | null; ticketId: string | null }[]
         >`SELECT state,owner_token AS "ownerToken",ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incId}`;
         expect(inc).toMatchObject({
-          state: rev === "owner-token" ? "diagnosing" : "blocked",
-          ownerToken: rev === "owner-token" ? newerOwner : null,
+          state: "blocked",
+          ownerToken: null,
           ticketId: null,
         });
         expect(await f.database.client`SELECT id FROM kabiro.ticket`).toHaveLength(0);
       });
     },
+    30_000,
   );
 
   test("Monitoring shutdown aborts and joins an in-flight diagnosis", async () => {

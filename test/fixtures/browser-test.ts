@@ -36,12 +36,16 @@ export async function openProjectMenu(page: Page) {
 
 async function openSettingsNavigation(page: Page) {
   const workspace = page
-    .getByRole("region", { name: "Settings", exact: true })
+    .getByRole("region", { name: /^(Settings|Einstellungen)$/ })
     .and(page.locator(".settings-workspace"));
-  const navigation = workspace.getByRole("navigation", { name: "Settings navigation" });
+  const navigation = workspace.getByRole("navigation", {
+    name: /^(Settings navigation|Einstellungsnavigation)$/,
+  });
   await expect(workspace).toBeVisible();
   if (!(await navigation.isVisible()))
-    await workspace.getByRole("button", { name: /choose settings page$/i }).click();
+    await workspace
+      .getByRole("button", { name: /(choose settings page|Einstellungsseite wählen)$/i })
+      .click();
   await expect(navigation).toBeVisible();
   return navigation;
 }

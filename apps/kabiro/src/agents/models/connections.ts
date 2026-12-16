@@ -203,7 +203,7 @@ async function persistRoleSelectionIn(
     .values({
       scopeType: "default",
       scopeKey: "default",
-      version: 1,
+      version: 0,
       settings: {},
       updatedBy: userID,
     })
@@ -381,6 +381,13 @@ export function createModelConnections(
             "conflict",
             "Reasoning selection is available for OpenAI models only.",
           );
+        const [defaults] = await db
+          .select({ version: modelSettings.version })
+          .from(modelSettings)
+          .where(DEFAULT_SETTINGS_WHERE)
+          .limit(1);
+        if ((defaults?.version ?? 0) !== input.settingsVersion)
+          throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
         await assertInstallationAdmittingIn(db);
         const effort: PlanningReasoning =
           input.role === "build"
@@ -473,16 +480,33 @@ export function createModelConnections(
             "conflict",
             "Create a separate connection for a different provider",
           );
-        const nextVersion = (active?.version ?? 0) + 1;
-        await db.insert(modelSettings).values({
-          scopeType: "connection",
-          scopeKey: `${input.connectionID}:${nextVersion}`,
-          connectionId: input.connectionID,
-          connectionVersion: nextVersion,
-          version: nextVersion,
-          settings: { provider: input.provider, endpoint, secretKey },
-          updatedBy: userID,
-        });
+        if ((active?.version ?? 0) !== input.version)
+          throw new CommandError(
+            "conflict",
+            "Model connection settings changed concurrently. Reload and try again.",
+          );
+        const nextVersion = input.version + 1;
+        try {
+          await db.insert(modelSettings).values({
+            scopeType: "connection",
+            scopeKey: `${input.connectionID}:${nextVersion}`,
+            connectionId: input.connectionID,
+            connectionVersion: nextVersion,
+            version: nextVersion,
+            settings: { provider: input.provider, endpoint, secretKey },
+            updatedBy: userID,
+          });
+        } catch (cause) {
+          const code =
+            (cause as { code?: unknown; cause?: { code?: unknown } } | null)?.code ??
+            (cause as { cause?: { code?: unknown } } | null)?.cause?.code;
+          if (code === "23505")
+            throw new CommandError(
+              "conflict",
+              "Model connection settings changed concurrently. Reload and try again.",
+            );
+          throw cause;
+        }
       });
       invalidateCachedConnection(input.connectionID);
       return get(input.connectionID, userID);

@@ -6,8 +6,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { kabiroFixtureStart } from "../../fixtures/browser-build";
 import { fixtureValue } from "../../fixtures/value";
 
-export const HYDRATION_TICKET_STORAGE_KEY =
-  "ticket-edit:owned-user:10000000-0000-4000-8000-000000000002";
+export const HYDRATION_TICKET_ID = "10000000-0000-4000-8000-000000000002";
 
 // Render the real Ticket owner with independently arriving saved revisions. Keeping the
 // module local to this regression avoids a Kabiro build, database, or runtime fixture.
@@ -24,6 +23,7 @@ function Surface() {
   const ticketID = "10000000-0000-4000-8000-000000000002";
   const revisionID = "10000000-0000-4000-8000-000000000003";
   const drafts = new Map();
+  window.__hydrationDrafts = drafts;
   const [open, setOpen] = createSignal(false);
   const [version, setVersion] = createSignal(3);
   const [writes, setWrites] = createSignal([]);
@@ -56,7 +56,7 @@ function Surface() {
           latestRevision={revision} latestRequirement={version() === 4 ? fresh : original}
           change={{ id: "owned-change", approvedRequirementRevisionId: revisionID, state: "starting",
             baseSha: "a".repeat(40), branchName: "kabiro/owned", implementationState: "starting" }}
-          storageKey={"ticket-edit:owned-user:" + ticketID} drafts={drafts}
+          drafts={drafts}
           ticketReference="Owned Ticket" pending={false} epics={[]}
           dependencies={{ prerequisites: [], candidates: [], admitted: true, pending: false,
             onOpen: noop, onAdd: noop, onRemove: noop }}
@@ -125,24 +125,24 @@ export async function startTicketHydrationServer() {
 
 export async function seedRetainedTicketDraft(page: Page, edited: boolean) {
   await page.evaluate(
-    ({ key, isEdited }) =>
-      localStorage.setItem(
-        key,
-        JSON.stringify({
-          title: "Owned manual Ticket",
-          description: "Original request",
-          expectedVersion: 3,
-          expectedDocumentId: "10000000-0000-4000-8000-000000000003",
-          requirementRevisionId: "10000000-0000-4000-8000-000000000003",
-          requirement: {
-            summary: isEdited
-              ? "My genuinely unsaved specification."
-              : "Old manual specification. Do not implement this fixture.",
-            acceptanceCriteria: ["Keep the existing approved scope."],
-            nonGoals: [],
-          },
-        }),
-      ),
-    { key: HYDRATION_TICKET_STORAGE_KEY, isEdited: edited },
+    ({ ticketID, isEdited }) => {
+      const drafts = (window as unknown as { __hydrationDrafts?: Map<string, unknown> })
+        .__hydrationDrafts;
+      drafts?.set(ticketID, {
+        title: "Owned manual Ticket",
+        description: "Original request",
+        expectedVersion: 3,
+        expectedDocumentId: "10000000-0000-4000-8000-000000000003",
+        requirementRevisionId: "10000000-0000-4000-8000-000000000003",
+        requirement: {
+          summary: isEdited
+            ? "My genuinely unsaved specification."
+            : "Old manual specification. Do not implement this fixture.",
+          acceptanceCriteria: ["Keep the existing approved scope."],
+          nonGoals: [],
+        },
+      });
+    },
+    { ticketID: HYDRATION_TICKET_ID, isEdited: edited },
   );
 }

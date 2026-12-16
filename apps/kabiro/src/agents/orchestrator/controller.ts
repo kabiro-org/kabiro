@@ -105,7 +105,10 @@ export function createProjectAgentController(
 
   const track = (work: Promise<void>) => {
     pending.add(work);
-    void work.finally(() => pending.delete(work));
+    void work.then(
+      () => pending.delete(work),
+      () => pending.delete(work),
+    );
     return work;
   };
 

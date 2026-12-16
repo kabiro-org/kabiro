@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -9,7 +9,10 @@ import { personalWorkspaceIdentity } from "#domain/digests";
 import { workspaceSSHUsername } from "#domain/workspace";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
+import {
+  removeRuntimeRepository,
+  runtimeSourcePath,
+} from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
@@ -32,6 +35,7 @@ import {
   withOwnedResource,
   withTestDb,
 } from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import {
   createMockSubstrateStore,
@@ -119,7 +123,6 @@ async function mcpFixture(kind: "personal" | "ticket" = "personal") {
     };
     const probe = { calls: [] as string[], creates: new Map<string, number>(), lose: "" };
     const store = createMockSubstrateStore(f.config.runtime, {
-      allowOverwrite: true,
       shouldLose: (m) => {
         if (probe.lose !== m) return undefined;
         probe.lose = "";
@@ -208,6 +211,14 @@ test(
 
       f.probe.lose = "CreateAtespace";
       await wsErr(f.client, "start", { projectID: f.projectID, requestID: uid() }, "unavailable");
+      // Wait for the failed attempt's parallel file:// checkout to finish before retrying.
+      await eventually(
+        () => readFile(join(runtimeSourcePath(f.attemptID), ".git/HEAD"), "utf8").catch(() => ""),
+        (head) => /^[0-9a-f]{40}\s*$/.test(head),
+        "Failed attempt file:// checkout did not settle",
+        5_000,
+      );
+      await ws(f.client, "open", { projectID: f.projectID });
       const reqID = uid();
       const started = await ws(f.client, "start", { projectID: f.projectID, requestID: reqID });
       expect(started).toMatchObject({

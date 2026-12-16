@@ -63,7 +63,10 @@ export interface TicketDetail {
   technicalDesignPresent?: boolean | undefined;
   technicalPlanningPending?: boolean | undefined;
 }
-export type ReadTicketDetail = (ticketID?: string) => Promise<TicketDetail | undefined>;
+export type ReadTicketDetail = (
+  ticketID?: string,
+  followInFlight?: boolean,
+) => Promise<TicketDetail | undefined>;
 export type DesktopMutation = <T>(
   operation: () => Promise<T>,
   contextIsCurrent?: () => boolean,
@@ -575,7 +578,7 @@ export function createKabiroWorkspaceControllers(
       existingDetail?.ticket.id === destination.ticketID &&
       existingDetail.ticket.projectId === destination.projectID
         ? Promise.resolve(existingDetail)
-        : reads.refreshTicketDetail(destination.ticketID).catch((cause) => {
+        : reads.refreshTicketDetail(destination.ticketID, true).catch((cause) => {
             if (current()) workspaceActions.discardUnavailableTicket(destination.ticketID);
             throw cause;
           });

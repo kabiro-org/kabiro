@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mentionText } from "#domain/ticket";
+import { mentionedPeople, mentionText } from "#domain/ticket";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
@@ -98,8 +98,8 @@ async function retainedCodingTurn(
   const input = JSON.stringify({ kind: "change-prompt", contextId, text });
   const auth = JSON.stringify({ mode: "build", requirementRevisionId: o.revisionID });
   await o.database.client.begin(async (sql) => {
-    await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,outcome_summary,meta,created_at)
-      VALUES(${id},${crypto.randomUUID()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::jsonb,${auth}::jsonb,${state},'Owned retained outcome',${JSON.stringify({ inputDigest: createHash("sha256").update(input).digest("hex") })}::jsonb,${at.toISOString()})`;
+    await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,outcome_summary,meta,mentioned_user_ids,created_at)
+      VALUES(${id},${crypto.randomUUID()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::jsonb,${auth}::jsonb,${state},'Owned retained outcome',${JSON.stringify({ inputDigest: createHash("sha256").update(input).digest("hex") })}::jsonb,${mentionedPeople(text)},${at.toISOString()})`;
     await sql`UPDATE kabiro.agent_turn
       SET coding_session_id=${o.sessionID},coding_prompt_id=${promptID},
         meta=meta || jsonb_build_object('codingPromptText',${text}::text,'codingBootstrap',false,'codingSessionTitle','Owned Inbox context','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
@@ -269,7 +269,7 @@ test("a stored provider failure reaches the Inbox in plain words", async () => {
     expect(item?.preview).toContain("limiting requests");
     expect(item?.preview).not.toContain("rate_limit_exceeded");
   });
-});
+}, 120_000);
 
 test("responsibility CAS, retries and history share the owned transaction, including rollback on a rejected event", async () => {
   await withInbox(async ({ db, o, svc, h }) => {
@@ -452,7 +452,8 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
         createdAt: new Date(2000).toISOString(),
       },
     ];
-    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha,messages) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)},${JSON.stringify(fbMessages)}::jsonb)`;
+    const fbMentions = [...new Set(fbMessages.flatMap((m) => mentionedPeople(m.body)))];
+    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha,messages,mentioned_user_ids) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)},${JSON.stringify(fbMessages)}::jsonb,${fbMentions})`;
     expect(await h.find(contrib, `feedback:${fbID}`)).toMatchObject({
       eventId: msgB,
       target: "review",

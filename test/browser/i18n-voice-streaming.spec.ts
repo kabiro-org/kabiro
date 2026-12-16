@@ -1,7 +1,11 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { test } from "../fixtures/browser-test";
-import { createBrowserSession, expectNoHorizontalOverflow } from "./support/browser-seed";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
+import {
+  createBrowserSession,
+  expectNoHorizontalOverflow,
+  openSettingsFromDock,
+} from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/i18n-voice";
 
@@ -42,9 +46,9 @@ test("switches UI live between English and German, persists across reload, and p
   await expect(board).toBeVisible();
   await expect(board.getByText("Internationalized Ticket")).toBeVisible();
 
-  // Open Account menu in Top Dock and switch Language to Deutsch via dropdown
-  const accountButton = page.getByRole("button", { name: /^(Account menu for|Kontomenü für)/ });
-  await accountButton.click();
+  // Open Settings -> Profile & security and switch Language to Deutsch via dropdown
+  await openSettingsFromDock(page);
+  await chooseSettingsPage(page, "Profile & security");
   const languageSelect = page.getByRole("combobox", { name: /^(Language|Sprache)$/ });
   await expect(languageSelect).toBeVisible();
   await languageSelect.click();
@@ -53,13 +57,16 @@ test("switches UI live between English and German, persists across reload, and p
   // Verify live reactive switch without reload
   await expect(page.locator("html")).toHaveAttribute("lang", "de");
   await expect(page.getByRole("combobox", { name: "Sprache", exact: true })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Darstellung", exact: true })).toBeVisible();
 
   await page.screenshot({ path: `${evidence}/de-account-menu-desktop.png` });
 
-  // Close Account menu & verify German Desktop Board + Home Composer
-  await page.keyboard.press("Escape");
+  // Return to Home Board & verify German Desktop Board + Account menu Appearance group
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByRole("region", { name: "Ticket-Board" })).toBeVisible();
+  const accountButton = page.getByRole("button", { name: /^(Account menu for|Kontomenü für)/ });
+  await accountButton.click();
+  await expect(page.getByRole("group", { name: "Darstellung", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.screenshot({ path: `${evidence}/de-board-desktop.png` });
 
   // Open Command Palette and verify localized language commands
@@ -78,6 +85,11 @@ test("switches UI live between English and German, persists across reload, and p
   // Verify narrow mobile layout in German (no horizontal overflow)
   await page.setViewportSize({ width: 390, height: 844 });
   await accountButton.click();
+  await page
+    .locator("#profile-popover")
+    .getByRole("button", { name: /Einstellungen/ })
+    .click();
+  await chooseSettingsPage(page, "Profil & Sicherheit");
   await expect(page.getByRole("combobox", { name: "Sprache", exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
   await page.screenshot({ path: `${evidence}/de-account-menu-narrow.png` });

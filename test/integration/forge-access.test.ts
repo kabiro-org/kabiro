@@ -214,9 +214,9 @@ test(
         await withMockHttpServer(
           (req) => {
             const p = new URL(req.url).pathname;
-            if (p === `/api/v1/repos/owned/${slug}`)
+            if (p === `/api/v1/repos/owned/${slug}` || p === "/api/v1/repos/owned/app")
               return Response.json({
-                name: slug,
+                name: p.endsWith("/app") ? "app" : slug,
                 owner: { login: "owned" },
                 default_branch: "main",
               });
@@ -284,10 +284,18 @@ test(
                   } else await expect(changes.start(tid, owned.userID, adm)).rejects.toThrow();
                 }
 
-                await sql`UPDATE kabiro.project SET repository_url=${`${publicURL}/owned/app.git`} WHERE id=${owned.projectID}`;
+                const previewProjectID = uid();
+                await seedProjectGraph(sql, {
+                  existingUserId: owned.userID,
+                  projectId: previewProjectID,
+                  projectSlug: `preview-${previewProjectID}`,
+                  projectName: "Preview",
+                  repositoryUrl: `${publicURL}/owned/app.git`,
+                  membership: { role: "product-contributor", manageProject: false },
+                });
                 await seedSetupReadinessTask(
                   sql,
-                  owned.projectID,
+                  previewProjectID,
                   owned.userID,
                   "configuration",
                   "ready",
@@ -295,13 +303,13 @@ test(
                 const previews = createProjectAppPreviews(database, () => {
                   throw Error("no");
                 });
-                expect((await previews(owned.projectID, owned.userID))[0]).toMatchObject({
+                expect((await previews(previewProjectID, owned.userID))[0]).toMatchObject({
                   channel: "app",
                   port: 4300,
                   state: "not-started",
                 });
-                await sql`UPDATE kabiro.project SET repository_url='https://foreign.invalid/owned/app.git' WHERE id=${owned.projectID}`;
-                await expect(previews(owned.projectID, owned.userID)).rejects.toThrow(
+                await sql`UPDATE kabiro.project SET repository_url='https://foreign.invalid/owned/app.git' WHERE id=${previewProjectID}`;
+                await expect(previews(previewProjectID, owned.userID)).rejects.toThrow(
                   "configured Kabiro Forgejo",
                 );
 

@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { seedBrowserProject, seedKnowledgePage } from "./browser-seed";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -84,6 +85,10 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
         ${changeID}, ${projectID}, ${buildTicketID}, ${revID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
       )
     `;
+    await notifyInvalidation(sql, [
+      { projectId: projectID, scope: "inbox" },
+      { projectId: projectID, scope: "conversation" },
+    ]);
   });
 
   return { projectID, slug, questionTicketID };

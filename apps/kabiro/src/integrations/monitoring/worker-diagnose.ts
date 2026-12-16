@@ -79,7 +79,7 @@ const incidentInvalidations = (projectId: string) => [
 ];
 
 export async function hasBusyProjectIncidentIn(
-  db: TransactionDb,
+  db: TransactionDb | Database["db"],
   projectId: string,
 ): Promise<boolean> {
   const [busy] = await db

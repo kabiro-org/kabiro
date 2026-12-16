@@ -202,7 +202,7 @@ test("repo-first Agents Studio discovers manifest agents, enforces roles, and pa
       instructions: "Be concise.",
     });
     expect(scaffolded.slug).toBe("billing-bot");
-    expect(mem.files.has("src/mastra/agents/billing-bot/instructions.md")).toBe(true);
+    expect(mem.files.has("agents/billing-bot/instructions.md")).toBe(true);
     expect(mem.files.get(".kabiro/agents.json")).toContain('"billing-bot"');
 
     const batchOutcome = await controller.upsertEvalBatch(contributorId, projectId, "support", [
@@ -218,4 +218,4 @@ test("repo-first Agents Studio discovers manifest agents, enforces roles, and pa
     const voiceTarget = await controller.resolveVoiceTarget(devId, projectId, "support");
     expect(voiceTarget).toMatchObject({ ok: false, status: 409 });
   });
-});
+}, 30_000);

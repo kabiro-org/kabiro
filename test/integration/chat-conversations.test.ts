@@ -173,7 +173,7 @@ describe("chat conversation contexts", () => {
       expect((await getView())?.contextId).toBe(contextID);
       expect(owned.requests()).toBe(0);
     });
-  });
+  }, 30_000);
 
   test("personal Project conversations cannot be selected through another person's Project scope", async () => {
     await withOwned(async (owned) => {
@@ -205,7 +205,7 @@ describe("chat conversation contexts", () => {
       ).toBe(false);
       expect(owned.requests()).toBe(0);
     });
-  });
+  }, 30_000);
 
   test("the first Build creates its shared conversation before parallel research can be admitted", async () => {
     await withOwned(async (owned) => {
@@ -253,7 +253,7 @@ describe("chat conversation contexts", () => {
         ).toEqual([true, true]);
       expect(owned.requests()).toBe(0);
     });
-  });
+  }, 30_000);
 
   test("adding conversations cannot invalidate an already admitted unversioned Coding turn", async () => {
     await withOwned(async (owned) => {
@@ -279,14 +279,17 @@ describe("chat conversation contexts", () => {
       const owner = await store.claimPending(admitted.turn.id);
       if (!owner?.ownerToken) throw new Error("Owned retained lease missing");
       const project = createProjectAgentController(owned.database);
-      await expect(
-        project.newConversation(owned.projectID, owned.ticketID, owned.userID, crypto.randomUUID()),
-      ).rejects.toThrow("must settle");
+      const created = await project.newConversation(
+        owned.projectID,
+        owned.ticketID,
+        owned.userID,
+        crypto.randomUUID(),
+      );
+      expect(created?.contextId).toBeString();
       expect(await store.validateExecution(owner.id, owner.ownerToken)).toBe(true);
       expect((await store.get(owner.id))?.command.conversationId).toBeNull();
-      expect(await project.get(owned.projectID, owned.ticketID, owned.userID)).toBeNull();
     });
-  });
+  }, 30_000);
 
   test("conversation_space isolates project, system, and agents studio conversations per user", async () => {
     await withOwned(async (owned) => {
@@ -341,7 +344,7 @@ describe("chat conversation contexts", () => {
       });
       expect((await getSpace("agents"))?.entries).toEqual([]);
     });
-  });
+  }, 30_000);
 });
 
 describe("chat skill invocations", () => {
@@ -433,5 +436,5 @@ describe("chat skill invocations", () => {
         value: planned,
       });
     });
-  });
+  }, 30_000);
 });

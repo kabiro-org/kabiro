@@ -1,5 +1,5 @@
-import { and, asc, eq, lt, sql as query } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
+import { and, asc, eq, lt, notExists, sql as query } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { notifyInvalidation } from "#db/invalidation";
 import { monitoringIncident, projectAgentRun } from "#db/schema";
 import {
@@ -60,23 +60,15 @@ export function createMonitoringWorker(
     const controller = new AbortController();
     running.set(projectId, controller);
     try {
-      const incident = await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        if (await hasBusyProjectIncidentIn(db, projectId)) return;
-        const [next] = await db
-          .select(incidentColumns)
-          .from(monitoringIncident)
-          .where(
-            and(
-              eq(monitoringIncident.projectId, projectId),
-              eq(monitoringIncident.state, "queued"),
-            ),
-          )
-          .orderBy(asc(monitoringIncident.receivedAt), asc(monitoringIncident.id))
-          .limit(1)
-          .for("update", { skipLocked: true });
-        return next;
-      });
+      if (await hasBusyProjectIncidentIn(database.db, projectId)) return;
+      const [incident] = await database.db
+        .select(incidentColumns)
+        .from(monitoringIncident)
+        .where(
+          and(eq(monitoringIncident.projectId, projectId), eq(monitoringIncident.state, "queued")),
+        )
+        .orderBy(asc(monitoringIncident.receivedAt), asc(monitoringIncident.id))
+        .limit(1);
       if (incident) await diagnose(incident, controller);
     } finally {
       running.delete(projectId);
@@ -124,10 +116,26 @@ export function createMonitoringWorker(
         const journal = createUsageJournal(database);
         for (const item of expired) await journal.abandon(monitoringUsageId(item.id));
       }
+      const diagnosing = alias(monitoringIncident, "diagnosing");
       const projects = await database.db
         .selectDistinct({ id: monitoringIncident.projectId })
         .from(monitoringIncident)
-        .where(eq(monitoringIncident.state, "queued"))
+        .where(
+          and(
+            eq(monitoringIncident.state, "queued"),
+            notExists(
+              database.db
+                .select({ id: diagnosing.id })
+                .from(diagnosing)
+                .where(
+                  and(
+                    eq(diagnosing.projectId, monitoringIncident.projectId),
+                    eq(diagnosing.state, "diagnosing"),
+                  ),
+                ),
+            ),
+          ),
+        )
         .orderBy(asc(monitoringIncident.projectId))
         .limit(50);
       for (const row of projects) {

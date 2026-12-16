@@ -287,23 +287,9 @@ test(
           (await planning.findTickets(user, project, text)).tickets.map((r) => r.id),
         ).toContain(reference);
 
-      const revisions = JSON.stringify([
-        {
-          id: revision,
-          ordinal: 1,
-          kind: "generated",
-          title: "Invoice",
-          body: "Selected page body",
-          sourceCommitSha: sha("a"),
-          citations: [],
-          generationId: null,
-          createdBy: user,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
       await db.client`INSERT INTO kabiro.knowledge_page
-      (id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
-      VALUES(${page},${project},'invoice','Invoice',${revision},'Selected page body','Selected page body',${sha("a")},${revisions}::jsonb,${user})`;
+      (id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,created_by)
+      VALUES(${page},${project},'invoice','Invoice',${revision},'Selected page body','Selected page body',${sha("a")},${user})`;
       const { pages: outline } = await planning.listKnowledgeOutline(user, project);
       expect([
         outline.length,

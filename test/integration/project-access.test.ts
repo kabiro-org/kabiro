@@ -416,7 +416,7 @@ test(
           "Account access is disabled",
         );
         await expect(planning.getProjectBoard(unknownUserID, first.projectID)).rejects.toThrow(
-          "Project not found",
+          "Account access is disabled",
         );
         for (const column of ["disabled_at", "directory_disabled_at"] as const) {
           await database.client.unsafe(`UPDATE auth."user" SET ${column}=now() WHERE id=$1`, [
@@ -426,7 +426,7 @@ test(
             "Account access is disabled",
           );
           await expect(planning.getProjectBoard(user.id, first.projectID)).rejects.toThrow(
-            "Project not found",
+            "Account access is disabled",
           );
           await expect(
             planning.createTicket(user.id, {

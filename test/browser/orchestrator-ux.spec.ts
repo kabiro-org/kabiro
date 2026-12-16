@@ -64,11 +64,14 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
   await expect(page.locator(".home-bottom-composer-dock")).toHaveCount(0);
-  await expect(page.locator(".orchestrator-broadcast-bubble.is-attention")).toHaveCount(1);
-  // Needs-action broadcasts must NOT show a broken dismiss button that triggers HTTP 409
-  await expect(
-    page.locator(".orchestrator-broadcast-bubble.is-attention .orchestrator-action-dismiss"),
-  ).toHaveCount(0);
+  await page.locator(".chat-header-switcher-trigger").click();
+  const attentionRow = page
+    .locator(".chat-thread-switcher .chat-thread-row.is-attention")
+    .filter({ hasText: "Clarify billing flow" });
+  await expect(attentionRow).toBeVisible();
+  // Needs-action items must NOT show a broken dismiss button that triggers HTTP 409
+  await expect(page.locator(".chat-thread-switcher .chat-thread-archive")).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
   // 3. Decoupled Ticket click with Chat CLOSED keeps Chat CLOSED (on normal Ticket card)
   await page.locator(".dock-orchestrator-button").click();
@@ -97,8 +100,8 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .locator(".chat-thread-switcher .chat-thread-row")
     .filter({ hasText: "Clarify billing flow" })
     .click();
-  await expect(page.locator(".chat-header-left .chat-header-spec-link")).toBeVisible();
-  await expect(page.locator(".chat-header-left .chat-header-spec-link")).toContainText("Ticket");
+  await expect(page.locator(".chat-header-spec-link")).toBeVisible();
+  await expect(page.locator(".chat-header-spec-link")).toContainText("Ticket");
 
   // Unified Interview Reply Flow (Model A Telegram-Poll bubble + zero Pause clutter + direct typing in ONE bottom composer)
   await expect(page.locator(".agent-message.assistant.conversation-question")).toContainText(
@@ -156,7 +159,10 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   // 7. Close Chat, create manual Ticket via Ideas "+" -> Notion-style Selection Toolbar + Voice + zero AI turns
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
-  await page.locator('.lane[aria-label="ideas"] .lane-add-ticket').click();
+  await page
+    .getByRole("region", { name: "Ideas" })
+    .getByRole("button", { name: "New ticket" })
+    .click();
   await expect(page.locator(".ticket-draft-workspace")).toBeVisible();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
   // Floating voice FAB removed from Ticket editor canvas (must not clutter before typing).
@@ -306,9 +312,11 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
-  // 5. Contextual project-aware starters + Thread Switcher keyboard navigation & focus return
+  // 5. Calm empty Orchestrator prompt + Thread Switcher keyboard navigation & focus return
   await page.locator(".dock-orchestrator-button").click();
-  await expect(page.locator(".chat-starter-chips")).toContainText(/Refine TCK-/);
+  await expect(
+    page.getByText("Ask about the project, or describe what you want to build next."),
+  ).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();
   await expect(page.locator(".chat-thread-switcher")).toBeVisible();
   await page.keyboard.press("ArrowDown");

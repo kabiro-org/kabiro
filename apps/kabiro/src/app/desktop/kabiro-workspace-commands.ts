@@ -336,7 +336,8 @@ function createProjectAndTicketCommands(
           const saved = await runIdempotent(`document:${ticketID}`, payload, (commandId) =>
             saveTicket({ data: [ticketID, { commandId, ...payload }] }),
           );
-          await reads.refreshTicketDetail(ticketID).catch(() => undefined);
+          if (signals.selectedTicketID() === ticketID)
+            await reads.refreshTicketDetail(ticketID).catch(() => undefined);
           return saved;
         },
         () => signals.selectedTicketID() === ticketID,

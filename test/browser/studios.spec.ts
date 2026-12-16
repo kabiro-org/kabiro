@@ -64,11 +64,11 @@ test("Agents Studio provides streamlined 3-tab repo-first navigation and scaffol
   // 3. Navigate Tools & Flows and Tests & Traces top-nav tabs
   await nav.getByRole("button", { name: /Tools & Flows/ }).click();
   await expect(page.getByRole("button", { name: /^Workflows/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Repository tools/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Agent MCP servers/ })).toBeVisible();
 
   await nav.getByRole("button", { name: /Tests & Traces/ }).click();
-  await expect(page.getByRole("button", { name: /^Tests/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Traces/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Tests \(/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Traces \(/ })).toBeVisible();
 });
 
 test("Agents Studio responds to G,A keyboard chord and stays clean on 390px mobile viewport", async ({
@@ -134,7 +134,7 @@ test("Agents Studio Version Comparison Traces ingest OTLP spans with PII redacti
   await studioNav.getByRole("button", { name: /Tests & Traces/ }).click();
   await page.getByRole("button", { name: /^Traces \(2\)/ }).click();
   await expect(page.getByText("Version comparison")).toBeVisible();
-  await expect(page.getByText("~$1.77 / 1k")).toBeVisible();
+  await expect(page.getByRole("button", { name: /prompt-v2.*Avg\. tokens 217/ })).toBeVisible();
   await expect(page.getByText("Rating 96%")).toBeVisible();
   await expect(page.getByText(/\[redacted-email\]/)).toBeVisible();
 });
@@ -159,7 +159,11 @@ test("Signals OTel setup ingests OTLP traces into 3-tab System Studio with Relea
   await expect(page.getByRole("heading", { name: "Inputs & publishing" })).toBeVisible();
   await page.getByRole("button", { name: "Add endpoint" }).click();
   await page.locator("form.input-editor input[required]").fill("Prod OTel");
-  await page.locator('section[aria-label="OpenTelemetry traces"] [role="checkbox"]').click();
+  await page
+    .getByRole("checkbox", {
+      name: /Capture redacted prompt & response text from OpenTelemetry traces/,
+    })
+    .click();
   await page.locator('form.input-editor button[type="submit"]').click();
 
   const urlInput = page.locator("section.input-setup-result input[readonly]");
@@ -186,7 +190,7 @@ test("Signals OTel setup ingests OTLP traces into 3-tab System Studio with Relea
   const navAfterReload = page.getByRole("navigation", { name: "System studio navigation" });
   await navAfterReload.getByRole("button", { name: "Releases", exact: true }).click();
   await expect(page.getByText("Observed versions via OTLP")).toBeVisible();
-  await expect(page.getByText("support-api")).toBeVisible();
+  await expect(page.getByText("support-api").locator("visible=true")).toBeVisible();
 
   // 4. Add component & GitOps IaC handoff open side-by-side Orchestrator with Focus Chip
   await navAfterReload.getByRole("button", { name: "Topology", exact: true }).click();

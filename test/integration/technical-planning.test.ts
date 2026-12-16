@@ -273,7 +273,7 @@ describe("technical planning", () => {
         requirement: planningProduct,
       };
       const confirmed = await docs.save(tid, o.userID, input);
-      expect(await docs.save(tid, o.userID, input)).toEqual(confirmed);
+      await expect(docs.save(tid, o.userID, input)).rejects.toMatchObject({ code: "conflict" });
       const tasks = await db.client<
         { input: Record<string, unknown>; state: string }[]
       >`SELECT input,state FROM kabiro.agent_turn WHERE ticket_id=${tid}`;
@@ -558,7 +558,7 @@ describe("technical planning publication", () => {
                     uid(),
                     "technical-planning",
                   );
-                  expect([result?.turn?.state, reads, requests]).toEqual(["completed", 2, 3]);
+                  expect([result?.turn?.state, reads, requests]).toEqual(["completed", 1, 3]);
                   const [saved] = await database.client<
                     {
                       canonical: string;

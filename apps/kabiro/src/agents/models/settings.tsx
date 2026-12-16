@@ -253,7 +253,10 @@ function SystemModelSettings(props: {
         disabled={action.busy()}
         onRetry={() => {
           action.clearError();
-          void query.reload();
+          void query.reload().then(() => {
+            const latest = query.data();
+            if (latest) form.sync(latest);
+          });
         }}
       />
     </div>
@@ -512,7 +515,10 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
         disabled={action.busy()}
         onRetry={() => {
           action.clearError();
-          void query.reload();
+          void query.reload().then(() => {
+            const latest = query.data();
+            if (latest) form.sync(latest);
+          });
         }}
       />
     </div>

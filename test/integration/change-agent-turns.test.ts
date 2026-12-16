@@ -95,11 +95,12 @@ describe("Change Agent turns lifecycle, admission, stop & transport", () => {
       expect(obs).toMatchObject({
         id: turnID,
         state: "running",
+        engine: "opencode",
         modelId: buildModelID,
-        provider: "openai",
+        codingReasoning: "medium",
         skills: [
-          { revisionId: skillB, name: "Public Skill 1" },
-          { revisionId: skillA, name: "Public Skill 0" },
+          { id: skillB, name: "Public Skill 1", revision: 2, loaded: false },
+          { id: skillA, name: "Public Skill 0", revision: 1, loaded: false },
         ],
       });
       expect(JSON.stringify(obs)).not.toContain("private-");
@@ -157,7 +158,10 @@ describe("Change Agent turns lifecycle, admission, stop & transport", () => {
       const cmd = uid();
       await ctl.prompt(owned.changeID, "Implement requested change", owned.userID, cmd);
       await owned.requested;
+      owned.acceptResponse();
       owned.release();
+      await until(async () => (await owned.turn(cmd))?.state === "running");
+      owned.finish("Implementation complete.");
       await until(async () => (await owned.turn(cmd))?.state === "completed");
       await until(async () => (await ctl.get(owned.changeID)).state === "committed");
       expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
@@ -181,10 +185,12 @@ describe("Change Agent turns lifecycle, admission, stop & transport", () => {
   );
 
   test("bootstrap intent retains the full valid Requirement content without truncation", () => {
-    const longCriterion = "Preserve complete approved requirement criteria. ".repeat(150);
+    const longCriteria = Array.from({ length: 5 }, (_, idx) =>
+      `Criterion ${idx + 1}: ${"Preserve complete approved requirement criteria. ".repeat(35)}`.trim(),
+    );
     const canonical = canonicalRequirementContent({
       summary: "Large specification",
-      acceptanceCriteria: [longCriterion],
+      acceptanceCriteria: longCriteria,
       nonGoals: [],
     });
     return withOwned(async (owned) => {
@@ -194,7 +200,9 @@ describe("Change Agent turns lifecycle, admission, stop & transport", () => {
         commandId: uid(),
       });
       const intent = await admission.intent(turn.id);
-      expect(intent.text).toContain(longCriterion);
+      for (const criterion of longCriteria) {
+        expect(intent.text).toContain(criterion);
+      }
     }, canonical);
   }, 30_000);
 });

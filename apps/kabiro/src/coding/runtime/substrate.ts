@@ -38,7 +38,6 @@ import {
   bindStagingPromotionAttemptIn,
   cachedPersistentControl,
   createOrGetNativeResource,
-  deleteNativeResource,
   ensureActorEgressPolicy,
   ensureProjectBaseTag,
   extractPauseCheckpoint,
@@ -594,17 +593,22 @@ export function createSubstrateExecution(
   }
 
   async function deleteBoundActor(sql: Database["client"], saved: AttemptRow) {
+    const delActor = (uid: string, version: string) =>
+      call("DeleteActor", { actor: ref, options: { uid, version } });
     if (saved.actorUID && saved.observation?.version) {
-      if (await deleteNativeResource(call, "actor", ref, saved.actorUID, saved.observation.version))
+      try {
+        await delActor(saved.actorUID, saved.observation.version);
         return;
+      } catch (error) {
+        if (error instanceof SubstrateRPCError && error.code === "NotFound") return;
+        if (!(error instanceof SubstrateRPCError && error.code === "FailedPrecondition"))
+          throw error;
+      }
     }
     const value = await getActor();
     if (!value) return;
     const actor = await remember(sql, value);
-    await call("DeleteActor", {
-      actor: ref,
-      options: { uid: actor.metadata.uid, version: actor.metadata.version },
-    }).catch((error) => {
+    await delActor(actor.metadata.uid, actor.metadata.version).catch((error) => {
       if (!(error instanceof SubstrateRPCError && error.code === "NotFound")) throw error;
     });
   }

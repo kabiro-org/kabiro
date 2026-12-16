@@ -229,7 +229,7 @@ test("Local Agent Connect dialog renders MCP URL, generated prompt, and SSH comm
   const dialog = page.getByRole("dialog", { name: "Connect local agent" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText(`project ${projectID}`);
-  await expect(dialog).toContainText("listTickets");
+  await expect(dialog).toContainText('projects({ action: "overview" })');
   await expect(dialog).toContainText("/api/mcp");
   await expect(dialog).toContainText(/ssh -p 2222 ws-[0-9a-f-]+@ssh\.kabiro\.test/);
 

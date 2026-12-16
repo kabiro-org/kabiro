@@ -265,6 +265,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
     panel.getByRole("button", { name, exact });
   const text = (value: string, exact = false) => panel.getByText(value, { exact });
   await expect(text("Wire OpenTelemetry exporter in infra/index.ts")).toBeVisible();
+  await btn(/^edit Done/).click();
   await expect(text("Edit infra/index.ts")).toBeVisible();
   await expect(text("Added OTLP exporter wiring to")).toBeVisible();
   const modeTrigger = btn("Coding mode");
@@ -275,12 +276,13 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await page.getByRole("menuitem", { name: /Plan/ }).click();
   await expect(modeTrigger).toHaveText("Plan");
   const composer = panel.locator('textarea[name="message"]');
-  await expect(composer).toHaveAttribute("placeholder", "Plan system changes…");
+  await expect(composer).toHaveAttribute("placeholder", "Plan System changes…");
   await expect(text("main", true)).toBeVisible();
   await expect(text("Plan · main")).toHaveCount(0);
   await composer.fill("Plan an alert rule for 5xx spikes");
   await btn("Send").click();
   await expect(text("Proposed a 5xx alert policy for api-gateway.")).toBeVisible();
+  await btn(/^read Done/).click();
   await expect(text("Read infra/otel.ts")).toBeVisible();
   expect(store.prompts).toEqual([
     { text: "Plan an alert rule for 5xx spikes", mode: "plan", space: "system" },
@@ -288,16 +290,14 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await modeTrigger.click();
   await page.getByRole("menuitem", { name: /Build/ }).click();
   await expect(modeTrigger).toHaveText("Build");
-  await expect(composer).toHaveAttribute("placeholder", "Edit system live…");
+  await expect(composer).toHaveAttribute("placeholder", "Edit System live…");
   await expect(text("main", true)).toBeVisible();
   await expect(text("2 files", true)).toBeVisible();
   await btn("Diff").click();
   await expect(btn(/^[+~-]\s*infra\/index\.ts$/)).toBeVisible();
   await expect(btn(/^[+~-]\s*infra\/otel\.ts$/)).toBeVisible();
   await btn(/^[+~-]\s*infra\/index\.ts$/).click();
-  await expect(
-    panel.locator("pre").filter({ hasText: "+export const otelEnabled = true;" }),
-  ).toBeVisible();
+  await expect(panel.getByText("+export const otelEnabled = true;")).toBeVisible();
   expect(diffedPaths).toEqual(["infra/index.ts"]);
   await btn("Undo last").click();
   await expect(text("1 file", true)).toBeVisible();

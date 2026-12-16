@@ -88,7 +88,7 @@ test(
           commandID: uid(),
           connectionID,
           version: 0,
-          provider: "anthropic" as const,
+          provider: "openai" as const,
           endpoint: null,
           apiKey: "secret-1",
         };

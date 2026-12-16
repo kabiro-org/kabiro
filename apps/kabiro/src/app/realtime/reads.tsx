@@ -4,6 +4,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  flush,
   onCleanup,
   onSettled,
   type ParentProps,
@@ -485,6 +486,10 @@ export type LiveQuery<T, Scope = string> = {
   loading: Accessor<boolean>;
   error: Accessor<string>;
   reload: (overrideScope?: Scope) => Promise<void>;
+  fetchLatest: (
+    overrideScope?: Scope,
+    options?: { followInFlight?: boolean },
+  ) => Promise<T | undefined>;
   reset: () => void;
   mutate: (next: T | undefined) => void;
   subscribe: (
@@ -751,6 +756,7 @@ export function createLiveQuery<T, Scope = string>(
   });
 
   let lastSourceKey: string | undefined;
+  let lastObservedSourceKey: string | undefined;
   createChangeEffect(options.scope, (curScope) => {
     if (curScope !== undefined && activeRun && sameScope(activeRun.target, curScope)) {
       lastSourceKey = JSON.stringify(untrack(() => options.readSource(curScope)));
@@ -759,6 +765,7 @@ export function createLiveQuery<T, Scope = string>(
     reset();
     if (curScope === undefined) {
       lastSourceKey = undefined;
+      lastObservedSourceKey = undefined;
       return;
     }
     warmFromCache(curScope, options.staleCacheKey?.(curScope));
@@ -778,8 +785,11 @@ export function createLiveQuery<T, Scope = string>(
       if (options.shouldRefresh && !options.shouldRefresh()) return Promise.resolve();
       const cur = untrack(options.scope);
       if (cur === undefined) return Promise.resolve();
-      lastSourceKey = JSON.stringify(untrack(() => options.readSource(cur)));
-      return run(cur, signal, true).then(() => undefined);
+      const nextSourceKey = JSON.stringify(untrack(() => options.readSource(cur)));
+      const isInitialForScope = nextSourceKey !== lastObservedSourceKey;
+      lastSourceKey = nextSourceKey;
+      lastObservedSourceKey = nextSourceKey;
+      return run(cur, signal, isInitialForScope).then(() => undefined);
     },
   );
 
@@ -790,18 +800,30 @@ export function createLiveQuery<T, Scope = string>(
     return cur !== undefined && stored && sameScope(stored.scope, cur) ? stored.value : undefined;
   });
 
+  const fetchLatest = async (
+    overrideScope?: Scope,
+    reloadOptions?: { followInFlight?: boolean },
+  ): Promise<T | undefined> => {
+    const target = overrideScope !== undefined ? overrideScope : untrack(options.scope);
+    if (target === undefined) return undefined;
+    let result = await run(target);
+    if (reloadOptions?.followInFlight) {
+      while (result === undefined && activeRun && sameScope(activeRun.target, target)) {
+        result = await activeRun.promise;
+      }
+    }
+    flush();
+    return result;
+  };
+
   return {
     data,
     loading,
     error,
     reload: async (overrideScope?: Scope) => {
-      const target = overrideScope !== undefined ? overrideScope : untrack(options.scope);
-      if (target === undefined) return;
-      let result = await run(target);
-      while (result === undefined && activeRun && sameScope(activeRun.target, target)) {
-        result = await activeRun.promise;
-      }
+      await fetchLatest(overrideScope);
     },
+    fetchLatest,
     reset,
     mutate(next: T | undefined) {
       if (disposed) return;

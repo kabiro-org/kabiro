@@ -3,6 +3,7 @@ import type { VerificationDiagnosis } from "#domain/agent-execution";
 import { candidateReviewResultInput } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/verification-tools";
 import {
   createDeliveryController,
@@ -11,6 +12,7 @@ import {
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
+import { buildModelID } from "../fixtures/change-agent-turns";
 import {
   type SqlExecutor,
   seedChangePullRequest,
@@ -248,12 +250,8 @@ describe("Candidate review source tools and Verification diagnostics", () => {
           listFiles: async (_repo: unknown, ref: string) => [
             { path: "src/app.ts", sha: ref, size: files.get(`${ref}:src/app.ts`)?.length ?? 0 },
           ],
-          getFileInfo: async (_repo: unknown, path: string, ref: string) => ({
-            path,
-            sha: ref,
-            size: files.get(`${ref}:${path}`)?.length ?? 0,
-            content: files.get(`${ref}:${path}`) ?? "",
-          }),
+          getFile: async (_repo: unknown, path: string, ref: string) =>
+            files.get(`${ref}:${path}`) ?? "",
           getDefaultBranch: async () => ({ name: "main", headSha: sha("a") }),
         } as unknown as ForgeClient;
 
@@ -264,7 +262,7 @@ describe("Candidate review source tools and Verification diagnostics", () => {
           turn.ownerToken,
           {
             name: "review_read",
-            arguments: { path: "src/app.ts", revision: "candidate", startLine: 1, lineCount: 20 },
+            arguments: { path: "src/app.ts", revision: "candidate", startLine: 1, lines: 20 },
           },
           1,
         );
@@ -274,7 +272,7 @@ describe("Candidate review source tools and Verification diagnostics", () => {
           turn.ownerToken,
           {
             name: "review_read",
-            arguments: { path: "src/app.ts", revision: "base", startLine: 1, lineCount: 20 },
+            arguments: { path: "src/app.ts", revision: "base", startLine: 1, lines: 20 },
           },
           2,
         );
@@ -288,14 +286,14 @@ describe("Candidate review source tools and Verification diagnostics", () => {
     () =>
       withOwnedResource(candidateReviewFixture, async (f) => {
         const sql = f.database.client;
-        const diag = checkFailedDiagnosis("Validation job failed");
-        await sql`UPDATE kabiro.verification SET state='failed', summary=${diag.summary},
-          meta=meta || jsonb_build_object('diagnosis', ${JSON.stringify(diag)}::jsonb)
-          WHERE id=${f.verificationID}`;
         const tools = createVerificationTools(f.database, {
-          getJobLog: async () => "line 1\nExpected 200, received 500\n",
+          readVerificationLog: async () => ({
+            output: "line 1\nExpected 200, received 500\n",
+            nextOffset: null,
+          }),
         } as unknown as ForgeClient);
         const reviewTurn = await f.activeReview();
+        expect(await tools.tools(reviewTurn.id)).toEqual([]);
         await expect(
           tools.call(reviewTurn.id, reviewTurn.ownerToken, {
             name: "verification_read",
@@ -307,7 +305,63 @@ describe("Candidate review source tools and Verification diagnostics", () => {
               offset: 0,
             },
           }),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "forbidden" });
+
+        await f.turns.settle(
+          reviewTurn.id,
+          reviewTurn.ownerToken,
+          "completed",
+          "Review finished",
+          async (tx) => {
+            await tx`UPDATE kabiro.candidate_review SET state='incomplete', completed_at=now() WHERE id=${f.reviewID}`;
+            await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+          },
+        );
+        const failedVerificationID = uid();
+        const failedCommit = sha("e");
+        const diag = checkFailedDiagnosis("Validation job failed");
+        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
+          action_run_id,created_by,state,summary,completed_at,meta)
+          VALUES(${failedVerificationID},${f.changeID},${failedCommit},1,7,${f.userID},'failed',${diag.summary},now(),
+            ${JSON.stringify({ diagnosis: diag })}::jsonb)`;
+        const repair = await createChangeAdmission(f.database, buildModelID).admit(
+          f.changeID,
+          f.userID,
+          {
+            kind: "change-repair",
+            commandId: failedVerificationID,
+            text: "Fix the failed validation job.",
+          },
+        );
+        const repairTurn = await f.turns.claimPending(repair.turn.id);
+        if (!repairTurn?.ownerToken) throw new Error("Missing repair lease");
+        await sql`UPDATE kabiro.change SET session_active_turn_id=${repairTurn.id} WHERE id=${f.changeID}`;
+        expect((await tools.tools(repairTurn.id)).map((t) => t.name)).toEqual([
+          "verification_read",
+        ]);
+        const result = await tools.call(repairTurn.id, repairTurn.ownerToken, {
+          name: "verification_read",
+          arguments: {
+            verificationId: failedVerificationID,
+            jobId: 8,
+            attempt: 2,
+            step: 1,
+            offset: 0,
+          },
+        });
+        expect(JSON.stringify(result.content)).toContain("Expected 200, received 500");
+        await expect(
+          tools.call(repairTurn.id, repairTurn.ownerToken, {
+            name: "verification_read",
+            arguments: {
+              verificationId: failedVerificationID,
+              jobId: 9,
+              attempt: 2,
+              step: 1,
+              offset: 0,
+            },
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
       }),
     60_000,
   );

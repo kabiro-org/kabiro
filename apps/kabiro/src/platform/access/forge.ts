@@ -57,10 +57,24 @@ export function createForgeAccessReconciliation(options: {
     });
   }
 
+  function assertValidGrantRepository(repositoryURL: string, slug: string) {
+    const repository = new URL(repositoryURL);
+    if (
+      repository.username ||
+      repository.password ||
+      repository.search ||
+      repository.hash ||
+      !origins.has(repository.origin) ||
+      repository.pathname.replace(/\.git$/, "") !== `/${owner}/${slug}`
+    )
+      throw new Error("Kabiro Project repository differs from its recorded forge identity");
+  }
+
   async function reconcileProjectGrant(
     userID: string,
     project: { id: string; slug: string; repositoryURL: string; branch: string; grant: boolean },
   ) {
+    if (project.grant) assertValidGrantRepository(project.repositoryURL, project.slug);
     if (project.grant) await protectMain(project.id, project.slug, project.branch);
     await forge.repositoryGrant(owner, project.slug, userID, project.grant);
   }

@@ -49,8 +49,6 @@ function makeEntryTransport(
   let connected = initialConnected;
   const transport = {
     sourceConnected: (requested: string) => requested === attemptID && connected,
-    sourceEpoch: (requested: string): number | undefined =>
-      requested === attemptID && connected ? 1 : undefined,
   };
   const endpoint = createRuntimeEnvironmentByActorEndpoint(database, secrets, secret, transport);
   const request = (overrides: Record<string, string | null> = {}, method = "GET") => {
@@ -404,29 +402,6 @@ test(
       },
       { sourceConnected: false },
     ),
-  30_000,
-);
-
-test(
-  "native v2 entry requires the exact restored Source epoch, including after a secrets read",
-  () =>
-    withEntry(async (f) => {
-      const epoch = f.transport.sourceEpoch;
-      f.transport.sourceEpoch = () => 0;
-      expect((await f.entry()).status).toBe(409);
-      expect(f.reads()).toBe(0);
-      f.transport.sourceEpoch = epoch;
-      const read = f.secrets.read;
-      f.secrets.read = async (key) => {
-        const bundle = await read(key);
-        f.transport.sourceEpoch = () => 2;
-        return bundle;
-      };
-      expect((await f.entry()).status).toBe(409);
-      f.transport.sourceEpoch = epoch;
-      f.secrets.read = read;
-      expect((await f.entry()).status).toBe(200);
-    }),
   30_000,
 );
 

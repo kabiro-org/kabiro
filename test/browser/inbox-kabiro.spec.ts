@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
+import { notifyInvalidation } from "#db/invalidation";
 import { test } from "../fixtures/browser-test";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
@@ -61,6 +62,10 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
             VALUES(${questionID},${conversationID},1,'question','project-agent','plan',
               ${`Which customer flow for Project ${index + 1}?`},
               ${JSON.stringify({ question: { type: "free-text", prompt: `Which customer flow for Project ${index + 1}?`, placeholder: "Describe the customer flow" } })}::jsonb)`;
+          await notifyInvalidation(database.client, [
+            { projectId: projectID, scope: "inbox" },
+            { projectId: projectID, scope: "conversation" },
+          ]);
         }
 
         // Switch to Project 1 and verify Project 1's Orchestrator surfaces the exact shared question
@@ -68,11 +73,12 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
         await expect(page.locator(".dock-project-name")).toHaveText("Inbox proof 1");
         await expect(page.locator(".dock-orchestrator-badge")).toHaveText("2");
         await page.locator(".dock-orchestrator-button").click();
-        const bubble = page
-          .locator(".orchestrator-broadcast-bubble")
+        await page.locator(".chat-header-switcher-trigger").click();
+        const threadRow = page
+          .locator(".chat-thread-switcher .chat-thread-row")
           .filter({ hasText: "Clarify invoice flow 1" });
-        await expect(bubble).toBeVisible();
-        await bubble.click();
+        await expect(threadRow).toBeVisible();
+        await threadRow.click();
         const question = page.locator(`#conversation-entry-${questions[0]}`);
         await expect(question).toBeVisible();
         await expect(question).toContainText("Which customer flow for Project 1?");

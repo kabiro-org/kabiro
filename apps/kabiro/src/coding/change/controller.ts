@@ -76,6 +76,27 @@ export function createChangeController(
     retryTimers.set(changeID, timer);
   }
 
+  async function observeExistingBranch(
+    repository: ReturnType<typeof forgeRepositoryFromURL>,
+    branchName: string,
+    baseSha: string,
+  ): Promise<boolean> {
+    let existing: Awaited<ReturnType<typeof forge.getBranch>>;
+    try {
+      existing = await forge.getBranch(repository, branchName);
+    } catch (cause) {
+      if (cause instanceof ForgeConflictError) throw cause;
+      throw new ForgeAmbiguousWriteError("Change branch observation is not confirmed");
+    }
+    if (!existing) return false;
+    if (existing.headSha !== baseSha) {
+      throw new ForgeConflictError(
+        `Branch ${branchName} exists at ${existing.headSha}, expected ${baseSha}`,
+      );
+    }
+    return true;
+  }
+
   async function ensureProtectedBranch(
     changeID: string,
     repositoryURL: string,
@@ -84,6 +105,7 @@ export function createChangeController(
     defaultBranch?: { name: string; headSha: string },
   ) {
     const repository = forgeRepositoryFromURL(repositoryURL);
+    if (!defaultBranch && (await observeExistingBranch(repository, branchName, baseSha))) return;
     // Forgejo accepts protection for a branch that does not exist yet.
     // Never create a temporarily writable Change branch.
     try {
@@ -92,24 +114,10 @@ export function createChangeController(
       throw new ForgeAmbiguousWriteError("Change branch protection is not confirmed");
     }
     if (defaultBranch) {
-      if (defaultBranch.headSha !== baseSha) {
-        const existingBranch = await forge.getBranch(repository, branchName);
-        if (!existingBranch) {
-          throw new ForgeConflictError(
-            "Project default branch moved before Change branch creation",
-          );
-        }
+      if (defaultBranch.headSha !== baseSha && !(await forge.getBranch(repository, branchName))) {
+        throw new ForgeConflictError("Project default branch moved before Change branch creation");
       }
     } else {
-      const existingBranch = await forge.getBranch(repository, branchName);
-      if (existingBranch) {
-        if (existingBranch.headSha !== baseSha) {
-          throw new ForgeConflictError(
-            `Branch ${branchName} exists at ${existingBranch.headSha}, expected ${baseSha}`,
-          );
-        }
-        return;
-      }
       const currentDefault = await forge.getDefaultBranch(repository);
       if (currentDefault.headSha !== baseSha) {
         throw new ForgeConflictError("Project default branch moved before Change branch creation");

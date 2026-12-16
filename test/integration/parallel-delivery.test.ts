@@ -118,7 +118,7 @@ async function seedAdditionalChange(f: Fixture, commitSha = sha("d")) {
     VALUES(${revID},${ticketID},'requirement',1,'{}','d',${f.userID})`;
   await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revID} WHERE id=${ticketID}`;
   await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,head_sha,state,session_state,created_by)
-    VALUES(${changeID},${f.projectID},${ticketID},${revID},'kabiro/second',${baseSHA},${commitSha},'active','committed',${f.userID})`;
+    VALUES(${changeID},${f.projectID},${ticketID},${revID},${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${baseSHA},${commitSha},'active','committed',${f.userID})`;
   return { ticketID, changeID };
 }
 
@@ -213,14 +213,17 @@ describe("Parallel delivery coordination and integration", () => {
         });
         await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by)
           VALUES(${r2},${v2},${f.changeID},${integrated},${main},${f.userID})`;
-        expect((await createReviewAdmission(f.database)(f.changeID, r2, f.userID)).replayed).toBe(
-          false,
-        );
+        const reviewAdmitted = await createReviewAdmission(f.database)(f.changeID, r2, f.userID);
+        expect(reviewAdmitted.replayed).toBe(false);
+        await sql`UPDATE kabiro.agent_turn SET state='completed' WHERE id=${reviewAdmitted.turn.id}`;
 
         // Git conflict records failure and prompts repair.
         const prompts: string[] = [];
         f.hub.parentOperation = async () => {
-          throw new RuntimeParentOperationError("integration has conflicts", "failed");
+          throw new RuntimeParentOperationError(
+            "git-prepare-integration",
+            "integration has conflicts",
+          );
         };
         const conflictIntegration = createChangeIntegration(
           f.database,
@@ -267,8 +270,8 @@ describe("Parallel delivery coordination and integration", () => {
           forge,
           runtime: {
             startStagingReplacement: async (promoID) => {
-              await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,kind,state,created_by)
-                VALUES(${replacementID},${f.projectID},${f.changeID},'staging','ready',${f.userID})`;
+              await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by)
+                VALUES(${replacementID},${f.projectID},1,${f.commit},'staging',${promoID},'ready',${f.userID})`;
               await sql`UPDATE kabiro.change SET staging_promotion=staging_promotion || jsonb_build_object('replacementRuntimeAttemptId',${replacementID}::text)
                 WHERE id=${f.changeID} AND staging_promotion->>'id'=${promoID}`;
               return { id: replacementID, state: "ready" } as Awaited<
@@ -305,6 +308,8 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
         try {
           const sql = f.database.client;
           const commitSha = f.commit;
+          await sql`DELETE FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
+          await sql`DELETE FROM kabiro.verification WHERE id=${f.verificationID}`;
           await sql`UPDATE kabiro.change SET head_sha=${commitSha},state='active',session_state='committed' WHERE id=${f.changeID}`;
           const verificationID = uid();
           await seedVerification(sql, f.changeID, commitSha, f.userID, {
@@ -336,8 +341,8 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
 
           const promoID = uid();
           const failedReplacementID = uid();
-          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,kind,state,created_by)
-            VALUES(${failedReplacementID},${f.projectID},${f.changeID},'staging','stopped',${f.userID})`;
+          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by)
+            VALUES(${failedReplacementID},${f.projectID},1,${commitSha},'staging',${promoID},'stopped',${f.userID})`;
           const promoJson = JSON.stringify({
             ...JSON.parse(
               promotionRow({
@@ -350,8 +355,19 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
             ),
             replacementRuntimeAttemptId: failedReplacementID,
           });
+          const mergeMeta = JSON.stringify({
+            merge: {
+              id: uid(),
+              approvalId: uid(),
+              commitSha,
+              baseSha: baseSHA,
+              pullRequestNumber: 1,
+              mergeSha: commitSha,
+              state: "succeeded",
+            },
+          });
           await sql`UPDATE kabiro.change SET state='delivering',
-            meta=meta || jsonb_build_object('merge',jsonb_build_object('id',${uid()},'approvalId',${uid()},'commitSha',${commitSha},'baseSha',${baseSHA},'pullRequestNumber',1,'mergeSha',${commitSha},'state','succeeded')),
+            meta=meta || ${mergeMeta}::jsonb,
             staging_promotion=${promoJson}::jsonb WHERE id=${f.changeID}`;
 
           const retryCmd = uid();

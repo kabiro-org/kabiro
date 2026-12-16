@@ -246,13 +246,19 @@ export function createDesktopReads(dependencies: {
     conversationState.publish(value);
   }
 
-  async function refreshTicketDetail(ticketID = signals.selectedTicketID()) {
+  async function refreshTicketDetail(
+    ticketID = signals.selectedTicketID(),
+    followInFlight = false,
+  ) {
     const projectID = signals.selectedProjectID();
-    if (!projectID || !ticketID) return undefined;
-    await ticketDetailQuery.reload({ projectId: projectID, ticketId: ticketID });
+    if (!projectID || !ticketID || signals.selectedTicketID() !== ticketID) return undefined;
+    const fetched = await ticketDetailQuery.fetchLatest(
+      { projectId: projectID, ticketId: ticketID },
+      { followInFlight },
+    );
     const err = ticketDetailQuery.error();
     if (err) throw new Error(err);
-    const loaded = ticketDetailQuery.data();
+    const loaded = fetched ?? ticketDetailQuery.data();
     return loaded?.ticket.id === ticketID ? loaded : undefined;
   }
 

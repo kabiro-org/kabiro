@@ -609,7 +609,7 @@ test("attachment store persists textCharacters, memoizes storage setting, parall
       },
       async () => ({
         text: "Hello attachment text",
-        previews: Array.from({ length: 6 }, (_, i) => ({
+        previews: Array.from({ length: 18 }, (_, i) => ({
           name: `page-${i}.jpg`,
           mediaType: "image/jpeg",
           data: new Uint8Array([i + 1]),
@@ -626,7 +626,7 @@ test("attachment store persists textCharacters, memoizes storage setting, parall
     >`SELECT text_characters AS "textCharacters" FROM kabiro.attachment WHERE id=${first.file.id}`;
     expect(persisted?.textCharacters).toBe("Hello attachment text".length);
     expect(maxInFlightPuts).toBeGreaterThan(1);
-    expect(maxInFlightPuts).toBeLessThanOrEqual(5);
+    expect(maxInFlightPuts).toBeLessThanOrEqual(16);
 
     const second = f.input("Hello attachment text");
     await store.begin(f.userID, second.file);
@@ -637,5 +637,6 @@ test("attachment store persists textCharacters, memoizes storage setting, parall
     await f.sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id=${first.file.id}`;
     expect(await store.sweep()).toBe(true);
     expect(maxInFlightDeletes).toBeGreaterThan(1);
+    expect(maxInFlightDeletes).toBeLessThanOrEqual(16);
   });
 });

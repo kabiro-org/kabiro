@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
+import { notifyInvalidation } from "#db/invalidation";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test } from "../fixtures/browser-test";
 import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
@@ -10,7 +11,7 @@ import {
   unavailableWorkspaceMocks,
 } from "./support/browser-seed";
 import {
-  HYDRATION_TICKET_STORAGE_KEY,
+  HYDRATION_TICKET_ID,
   seedRetainedTicketDraft,
   startTicketHydrationServer,
 } from "./support/ticket-hydration-fixture";
@@ -36,8 +37,8 @@ test.describe("local Ticket hydration", () => {
     await expect(summary).toContainText("Do not implement this fixture");
     await summary.focus();
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
-    await seedRetainedTicketDraft(page, false);
     await page.reload();
+    await seedRetainedTicketDraft(page, false);
     await page.clock.install();
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
     await expect(summary).toContainText("Do not implement this fixture");
@@ -62,7 +63,13 @@ test.describe("local Ticket hydration", () => {
     }
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
     expect(
-      await page.evaluate((key) => localStorage.getItem(key), HYDRATION_TICKET_STORAGE_KEY),
+      await page.evaluate(
+        (id) =>
+          (
+            window as unknown as { __hydrationDrafts?: Map<string, unknown> }
+          ).__hydrationDrafts?.get(id) ?? null,
+        HYDRATION_TICKET_ID,
+      ),
     ).toBeNull();
   });
 
@@ -146,7 +153,11 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
   let reads = 0;
   try {
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-    const { projectSlug: slug, ticketId } = await session.addProject({
+    const {
+      projectId,
+      projectSlug: slug,
+      ticketId,
+    } = await session.addProject({
       slugPrefix: "autosave-ack",
       name: "Autosave acknowledgement",
       repositoryUrl: "https://example.invalid/autosave.git",
@@ -192,7 +203,9 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await page.locator(".dock-orchestrator-button").click();
     await criterion.fill("The checklist shows the exact checked count.");
     await capturedAck.promise;
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await notifyInvalidation(session.database.client, [
+      { projectId, scope: "ticket", resourceId: ticketID },
+    ]);
     await capturedPoll.promise;
     await criterion.fill("The checklist shows the exact checked count and Reset clears it.");
     await expect.poll(() => writes.length).toBe(2);
@@ -305,15 +318,6 @@ for (const switchProject of [false, true])
       }
       await expect(description).toHaveText("Original B");
       release.resolve();
-      const storageKey = `ticket-edit:${session.userID}:${ticketA}`;
-      await expect
-        .poll(() =>
-          page.evaluate((key) => {
-            const draft = JSON.parse(localStorage.getItem(key) ?? "null");
-            return draft?.expectedVersion;
-          }, storageKey),
-        )
-        .toBe(fixtureValue(acknowledgedVersion, "held autosave version"));
       await page.clock.runFor(1000);
       expect(writes).toHaveLength(1);
       expect(writes[0]?.ticketID).toBe(ticketA);

@@ -1,12 +1,26 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createIdleCompute } from "../../apps/kabiro/src/coding/runtime/idle";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
+import { ownedPostgresServer } from "../fixtures/postgres-server";
 
 const uid = () => crypto.randomUUID();
+const inheritedPostgres = process.env["KABIRO_TEST_POSTGRES"];
+let postgres: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
+beforeAll(async () => {
+  if (!inheritedPostgres) {
+    postgres = await ownedPostgresServer();
+    process.env["KABIRO_TEST_POSTGRES"] = JSON.stringify(postgres.identity);
+  }
+}, 60_000);
+afterAll(async () => {
+  if (inheritedPostgres === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
+  else process.env["KABIRO_TEST_POSTGRES"] = inheritedPostgres;
+  await postgres?.dispose();
+});
 
 function withIdleSetup<T>(
   run: (f: Awaited<ReturnType<typeof createIdleFixture>>) => Promise<T>,
@@ -127,20 +141,25 @@ test.each(["Coding", "completed Review"])(
       expect(f.paused).toEqual([f.attemptID]);
       expect(await f.retained()).toEqual(before);
     }),
+  30_000,
 );
 
-test("a failed idle Pause releases the idle claim, retains state and session, and retries cleanly on the next sweep", () =>
-  withIdleSetup(async (f) => {
-    const before = await f.retained();
-    f.setRejectPause(true);
-    await expect(f.idle.sweep()).rejects.toThrow("Owned Pause dispatch response unavailable");
-    expect(await f.readRuntimeState()).toEqual({ state: "ready", stopping: false });
-    expect(f.releases()).toBe(1);
-    f.setRejectPause(false);
-    await f.idle.sweep();
-    expect(f.paused).toEqual([f.attemptID, f.attemptID]);
-    expect(await f.retained()).toEqual(before);
-  }));
+test(
+  "a failed idle Pause releases the idle claim, retains state and session, and retries cleanly on the next sweep",
+  () =>
+    withIdleSetup(async (f) => {
+      const before = await f.retained();
+      f.setRejectPause(true);
+      await expect(f.idle.sweep()).rejects.toThrow("Owned Pause dispatch response unavailable");
+      expect(await f.readRuntimeState()).toEqual({ state: "ready", stopping: false });
+      expect(f.releases()).toBe(1);
+      f.setRejectPause(false);
+      await f.idle.sweep();
+      expect(f.paused).toEqual([f.attemptID, f.attemptID]);
+      expect(await f.retained()).toEqual(before);
+    }),
+  30_000,
+);
 
 test.each(["settled", "unknown-session", "active-use", "pending"] as const)(
   "known failed Coding pauses idle execution without discarding its Session: %s",
@@ -169,6 +188,7 @@ test.each(["settled", "unknown-session", "active-use", "pending"] as const)(
       );
       expect(await f.retained()).toEqual(before);
     }),
+  30_000,
 );
 
 test.each(["unsubmitted", "unknown-source-runtime", "waiting", "active-use", "new-work"] as const)(
@@ -216,21 +236,26 @@ test.each(["unsubmitted", "unknown-source-runtime", "waiting", "active-use", "ne
           : [],
       );
     }),
+  30_000,
 );
 
-test("a submitted Change stays warm for its review window and while Verification runs", () =>
-  withIdleSetup(async (f) => {
-    await f.idle.sweep();
-    expect([f.paused, f.claims]).toEqual([[], []]);
-    await f.database
-      .client`UPDATE kabiro.change SET meta=meta||jsonb_build_object('committedAt',(now()-interval '31 minutes')::text), session_updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
-    await f.database
-      .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state)
+test(
+  "a submitted Change stays warm for its review window and while Verification runs",
+  () =>
+    withIdleSetup(async (f) => {
+      await f.idle.sweep();
+      expect([f.paused, f.claims]).toEqual([[], []]);
+      await f.database
+        .client`UPDATE kabiro.change SET meta=meta||jsonb_build_object('committedAt',(now()-interval '31 minutes')::text), session_updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
+      await f.database
+        .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state)
       SELECT ${uid()},${f.changeID},${"a".repeat(40)},1,created_by,'pending' FROM kabiro.change WHERE id=${f.changeID}`;
-    await f.idle.sweep();
-    expect(f.claims).toEqual([]);
-    await f.database
-      .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now(),updated_at=now()-interval '31 minutes' WHERE change_id=${f.changeID}`;
-    await f.idle.sweep();
-    expect(f.paused).toEqual([f.attemptID]);
-  }, 30 * 60_000));
+      await f.idle.sweep();
+      expect(f.claims).toEqual([]);
+      await f.database
+        .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now(),updated_at=now()-interval '31 minutes' WHERE change_id=${f.changeID}`;
+      await f.idle.sweep();
+      expect(f.paused).toEqual([f.attemptID]);
+    }, 30 * 60_000),
+  30_000,
+);

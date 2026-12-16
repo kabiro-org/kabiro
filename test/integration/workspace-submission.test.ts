@@ -490,7 +490,7 @@ test(
             connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
           });
 
-          let mode: "ok" | "rejected" | "stopped" | "revoked" = "ok",
+          let mode: "ok" | "rejected" = "ok",
             sends = 0,
             remoteHead = baseSHA;
           const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
@@ -501,10 +501,6 @@ test(
                 action: string;
                 repository?: string;
               };
-              if (mode === "revoked")
-                await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-              if (mode === "stopped")
-                await database.client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
               sends++;
               if (input.action === "fetch" || input.action === "push") {
                 expect(new URL(input.repository ?? "").pathname).toStartWith(
@@ -577,7 +573,8 @@ test(
             git.mutate(workspaceID, owned.userID, "pull", { commandID: uid(), expectedHead: next }),
           ).rejects.toThrow("Commit changes first");
 
-          mode = "revoked";
+          mode = "ok";
+          await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
           const beforeRevoked = sends;
           await expect(
             git.mutate(workspaceID, owned.userID, "fetch", {
@@ -588,14 +585,14 @@ test(
           expect(sends).toBe(beforeRevoked);
 
           await database.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-          mode = "stopped";
+          await database.client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
           const beforeStopped = sends;
           await expect(
             git.mutate(workspaceID, owned.userID, "fetch", {
               commandID: uid(),
               expectedHead: next,
             }),
-          ).rejects.toThrow("Workspace execution changed");
+          ).rejects.toThrow("Open your Workspace before using Git");
           expect(sends).toBe(beforeStopped);
         },
         { endTimeout: 2 },

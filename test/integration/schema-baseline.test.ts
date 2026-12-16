@@ -36,7 +36,7 @@ test("shipped baseline migration applies cleanly, is idempotent, and records its
     if (!file) throw new Error("Missing shipped baseline migration");
     const expected = baselineDigest(await readMigration(file));
     const rows = await client<{ digest: string }[]>`
-      SELECT digest FROM kabiro.schema_migration WHERE name = ${file.name}
+      SELECT source_digest AS digest FROM kabiro.schema_migration WHERE version = ${file.version}
     `;
     expect(rows.map((r) => r.digest)).toEqual([expected]);
 

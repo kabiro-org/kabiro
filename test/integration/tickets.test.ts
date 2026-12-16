@@ -201,9 +201,9 @@ ticketTest(
     ).rejects.toThrow("delivered Ticket");
 
     await db.client`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revID}, requirement_approved_by=${owned.userID}, requirement_approved_at=now() WHERE id=${ticketID}`;
-    const changeID = changeIdentity(ticketID, revID).changeID;
+    const { changeID, branchName } = changeIdentity(ticketID, revID);
     await db.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,head_sha,state,created_by)
-      VALUES(${changeID},${owned.projectID},${ticketID},${revID},'kabiro/fu',${sha("a")},${sha("b")},'delivered',${owned.userID})`;
+      VALUES(${changeID},${owned.projectID},${ticketID},${revID},${branchName},${sha("a")},${sha("b")},'delivered',${owned.userID})`;
 
     const fuCmd = uid();
     const fu = await documents.followUp(ticketID, owned.userID, {
@@ -226,12 +226,19 @@ ticketTest(
 ticketTest(
   "Ticket Trash stops active agent and verification work before allowing Restore",
   async ({ db, owned, trackTrash }) => {
+    const stoppedRuntimes: string[] = [];
     const stoppedAgents: string[] = [];
     const stoppedVerifications: string[] = [];
     const trash = trackTrash(
       createTicketTrashController(
         db,
-        { stop: async () => null },
+        {
+          stop: async (id) => {
+            stoppedRuntimes.push(id);
+            await db.client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${id}`;
+            return null;
+          },
+        },
         {
           stop: async (id) => {
             stoppedAgents.push(id);
@@ -255,6 +262,7 @@ ticketTest(
       "Trash stop did not settle",
       10_000,
     );
+    expect(stoppedRuntimes).toContain(owned.attemptID);
     expect(stoppedAgents).toContain(owned.changeID);
     expect(stoppedVerifications).toContain(owned.changeID);
 
@@ -343,9 +351,9 @@ test(
       });
 
       // Mark t1 fully delivered (ticket=done, change=delivered, verification=succeeded, merge+promotion=succeeded).
-      const c1 = changeIdentity(t1, rev1).changeID;
+      const { changeID: c1, branchName: b1 } = changeIdentity(t1, rev1);
       await db.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,head_sha,state,created_by)
-        VALUES(${c1},${pid},${t1},${rev1},'kabiro/p1',${sha("a")},${sha("b")},'delivered',${u})`;
+        VALUES(${c1},${pid},${t1},${rev1},${b1},${sha("a")},${sha("b")},'delivered',${u})`;
       const v1 = uid();
       await seedVerification(db.client, c1, sha("b"), u, { id: v1, state: "succeeded" });
       await seedApprovalAndMerge(db.client, {
@@ -367,9 +375,9 @@ test(
 
       // Prerequisite now passes and admission succeeds.
       await db.client.begin((sql) => requireDeliveredPrerequisites(sql, pid, t2));
-      const c2 = changeIdentity(t2, rev2).changeID;
+      const { changeID: c2, branchName: b2 } = changeIdentity(t2, rev2);
       await db.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
-        VALUES(${c2},${pid},${t2},${rev2},'kabiro/p2',${sha("b")},'active',${u})`;
+        VALUES(${c2},${pid},${t2},${rev2},${b2},${sha("b")},'active',${u})`;
       const admitted = await createChangeAdmission(db, "kabiro-coding-model").admit(c2, u, {
         kind: "change-start",
         commandId: uid(),

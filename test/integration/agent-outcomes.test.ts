@@ -394,7 +394,12 @@ describe("Agent observation loss", () => {
               if (observing && req.method === "GET") {
                 if (path === "/api/session/active") {
                   if (scenario !== "history" && scenario !== "not-ready") await fault();
-                  return Response.json({ data: { [owned.sessionID]: { type: "running" } } });
+                  return Response.json({
+                    data:
+                      phase === "monitor" && scenario === "history"
+                        ? {}
+                        : { [owned.sessionID]: { type: "running" } },
+                  });
                 }
                 if (path.endsWith("/message")) {
                   if (scenario === "history") await fault();

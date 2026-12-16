@@ -131,17 +131,30 @@ export function createKabiroStudioState(dependencies: {
       const projectID = target?.[0];
       if (!projectID) return;
       const controller = new AbortController();
-      void startPersonalWorkspace({ data: [projectID] })
-        .then((res) => {
-          if (
-            res.workspaceId &&
-            !controller.signal.aborted &&
-            untrack(selectedProjectID) === projectID
-          )
-            setStudioWorkspaceID(res.workspaceId);
-        })
-        .catch(() => {});
-      return () => controller.abort();
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let attempts = 0;
+      const wake = () => {
+        if (controller.signal.aborted || untrack(selectedProjectID) !== projectID) return;
+        attempts += 1;
+        void startPersonalWorkspace({ data: [projectID] })
+          .then((res) => {
+            if (
+              res.workspaceId &&
+              !controller.signal.aborted &&
+              untrack(selectedProjectID) === projectID
+            )
+              setStudioWorkspaceID(res.workspaceId);
+          })
+          .catch(() => {
+            if (controller.signal.aborted || attempts >= 5) return;
+            retryTimer = setTimeout(wake, 3_000);
+          });
+      };
+      wake();
+      return () => {
+        controller.abort();
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+      };
     },
   );
 

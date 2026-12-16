@@ -477,6 +477,57 @@ async function loadSelectedSkillGuidance(
   return guidance;
 }
 
+const JSON_ESCAPES: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+
+function decodeJsonEscape(
+  raw: string,
+  index: number,
+): { char: string; next: number } | "incomplete" | null {
+  if (index + 1 >= raw.length) return "incomplete";
+  const esc = raw[index + 1] ?? "";
+  if (esc === "u") {
+    if (index + 6 > raw.length) return "incomplete";
+    const hex = raw.slice(index + 2, index + 6);
+    return /^[0-9a-fA-F]{4}$/.test(hex)
+      ? { char: String.fromCharCode(Number.parseInt(hex, 16)), next: index + 6 }
+      : null;
+  }
+  const mapped = JSON_ESCAPES[esc];
+  return mapped !== undefined ? { char: mapped, next: index + 2 } : null;
+}
+
+function extractPartialAnswerMessage(raw: string): string | null {
+  if (!/"kind"\s*:\s*"answer"/.test(raw)) return null;
+  const match = /"message"\s*:\s*"/.exec(raw);
+  if (!match) return null;
+  let out = "";
+  let i = match.index + match[0].length;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '"') break;
+    if (ch === "\\") {
+      const decoded = decodeJsonEscape(raw, i);
+      if (decoded === "incomplete") break;
+      if (!decoded) return null;
+      out += decoded.char;
+      i = decoded.next;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.length > 0 ? out : null;
+}
+
 export async function generateProjectResponse(input: ProjectResponseInput) {
   input.signal.throwIfAborted();
   await Promise.resolve();
@@ -523,6 +574,16 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     progress("thinking");
     const maxSteps = input.technicalPlanning ? 30 : 20;
     const model = await createAiSdkModel(input.connection, input.modelId);
+    const canStreamAnswer = Boolean(!input.requirementsInterview && input.answerText);
+    let stepBuffer = "";
+    let lastStreamedAnswer = "";
+    let pendingStream: Promise<void> = Promise.resolve();
+    const emitStreamAnswer = (text: string) => {
+      if (!canStreamAnswer || !text || text === lastStreamedAnswer) return;
+      lastStreamedAnswer = text;
+      const delivered = Promise.resolve(input.answerText?.(text)).catch(() => {});
+      pendingStream = pendingStream.then(() => delivered);
+    };
     const response = await runAiSdkLoop({
       model,
       system: buildProjectInstructions(input, explicit, guidance),
@@ -530,7 +591,16 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       tools: buildProjectTools(input, eligible, bounded),
       outputSchema,
       maxSteps,
-      stream: Boolean(!input.requirementsInterview && input.answerText),
+      stream: canStreamAnswer,
+      ...(canStreamAnswer
+        ? {
+            onDelta: (chunk: string) => {
+              stepBuffer += chunk;
+              const partial = extractPartialAnswerMessage(stepBuffer);
+              if (partial) emitStreamAnswer(partial);
+            },
+          }
+        : {}),
       abortSignal: input.signal,
       ...(providerOptions ? { providerOptions } : {}),
       preparePrompt: (prompt) => prepareResearchPrompt(prompt, input.signal),
@@ -541,6 +611,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
         return stepNumber >= maxSteps - 1 ? { toolChoice: "none" as const } : undefined;
       },
       onStepFinish: async (step) => {
+        stepBuffer = "";
         await usage.onStepFinish({
           usage: step.usage as never,
           finishReason: step.finishReason as never,
@@ -560,7 +631,12 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       Boolean(input.technicalPlanning),
       input.requirementsInterview,
     );
-    if (result.kind === "answer" && !input.requirementsInterview) {
+    await pendingStream;
+    if (
+      result.kind === "answer" &&
+      !input.requirementsInterview &&
+      result.message !== lastStreamedAnswer
+    ) {
       await input.answerText?.(result.message);
     }
     failed = false;

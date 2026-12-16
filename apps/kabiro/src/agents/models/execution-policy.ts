@@ -188,7 +188,9 @@ async function runToolCalls(
         });
         const output = def.toModelOutput
           ? def.toModelOutput(rawResult)
-          : { type: "json" as const, value: (rawResult ?? null) as never };
+          : typeof rawResult === "string"
+            ? { type: "text" as const, value: rawResult }
+            : { type: "json" as const, value: (rawResult ?? null) as never };
         return {
           type: "tool-result" as const,
           toolCallId: tc.toolCallId,

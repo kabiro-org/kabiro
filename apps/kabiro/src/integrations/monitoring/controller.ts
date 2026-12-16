@@ -66,7 +66,8 @@ async function loadAuthenticatedHookIn(db: DrizzleTx, id: string, presented: str
       sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringHook)
-    .where(eq(monitoringHook.id, id));
+    .where(eq(monitoringHook.id, id))
+    .for("update");
   if (!hook?.enabled || !matchesDigest(hook.digest, presented)) {
     throw new CommandError("not-found", "Webhook not found");
   }

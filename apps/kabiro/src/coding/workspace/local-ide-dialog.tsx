@@ -24,7 +24,7 @@ export function LocalIDEDialog(props: {
     props.open;
     return undefined;
   });
-  const clipboard = createClipboardFeedback(() => `${props.open}:${copiedKey() ?? ""}`);
+  const clipboard = createClipboardFeedback(() => props.open);
   const isCopied = (key: "prompt" | "url" | "ssh") =>
     copiedKey() === key && clipboard.state() === "success";
 

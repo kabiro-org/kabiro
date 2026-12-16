@@ -56,15 +56,18 @@ test("Top Dock, curated backgrounds, Orchestrator chat, tiled Ticket split, and 
     await expect(page.getByText(lane, { exact: true })).toBeVisible();
   }
   await expect(
-    page.getByRole("region", { name: "implementation" }).getByText("Refine the project atlas"),
+    page.getByRole("region", { name: "Building" }).getByText("Refine the project atlas"),
   ).toBeVisible();
 
   // Curated wallpaper switching via profile menu persists across reload
   await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /The Harvesters/ })
-    .click();
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/_server/") && res.status() === 200),
+    page
+      .locator("#profile-popover")
+      .getByRole("button", { name: /The Harvesters/ })
+      .click(),
+  ]);
   await expect(page.locator("main.kabiro-desktop")).toHaveAttribute(
     "data-background",
     "the-harvesters",
@@ -103,7 +106,7 @@ test("Top Dock, curated backgrounds, Orchestrator chat, tiled Ticket split, and 
   // Settings window and route title
   await openSettingsFromDock(page);
   await expect(page.locator(".workspace-window-settings")).toBeVisible();
-  await expect(page).toHaveTitle("Settings · Renaissance workspace · Kabiro");
+  await expect(page).toHaveTitle("Settings · Kabiro");
 });
 
 test("unavailable links show a notice without leaving a blank window, and narrow viewports stay overflow-free", async ({

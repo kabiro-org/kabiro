@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { SubstrateBrowserRelay } from "#runtime-kubernetes/substrate-browser-client";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
 import { classifyBrowserFailure } from "../../apps/kabiro/src/agents/agent/browser-controller-session";
@@ -6,6 +6,7 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
 import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/policy";
 import { withOwnedResource } from "../fixtures/integration-helpers";
+import { ownedPostgresServer } from "../fixtures/postgres-server";
 import {
   createMockBrowserSubstrateRpc,
   prepareSubstrateBrowserRuntime,
@@ -15,6 +16,19 @@ import {
 type BrowserFixture = Awaited<ReturnType<typeof ownedBrowser>>;
 
 const uid = () => crypto.randomUUID();
+const inheritedPostgres = process.env["KABIRO_TEST_POSTGRES"];
+let postgres: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
+beforeAll(async () => {
+  if (!inheritedPostgres) {
+    postgres = await ownedPostgresServer();
+    process.env["KABIRO_TEST_POSTGRES"] = JSON.stringify(postgres.identity);
+  }
+}, 60_000);
+afterAll(async () => {
+  if (inheritedPostgres === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
+  else process.env["KABIRO_TEST_POSTGRES"] = inheritedPostgres;
+  await postgres?.dispose();
+});
 
 async function ownedBrowser() {
   const f = await substrateFixture("a".repeat(40), "ticket");
@@ -93,12 +107,13 @@ async function ownedBrowser() {
       actor: () => [...actors.values()].find((a) => isBrowserName(a.metadata.name)),
       template: () => [...templates.values()].find((t) => isBrowserName(t.metadata.name)),
       count: (method: string) => calls.filter((c) => c.method === method).length,
-      open: () =>
+      open: (signal?: AbortSignal) =>
         controller.call(
           auth.session,
           ownerToken,
           { name: "browser_open", arguments: { app: "app" } },
           uid(),
+          signal,
         ),
       async dispose() {
         await controller.closeTurn(turn.id);
@@ -112,7 +127,7 @@ async function ownedBrowser() {
 }
 
 const run = (name: string, fn: (f: BrowserFixture) => Promise<void>) =>
-  test(name, () => withOwnedResource(ownedBrowser, fn));
+  test(name, () => withOwnedResource(ownedBrowser, fn), 30_000);
 
 run(
   "native Browser provisions once, inspects App, tracks compute, and cleans up on closeTurn",
@@ -191,6 +206,7 @@ run(
 
 run("Stop during template creation aborts Actor dispatch and cleans up the template", async (f) => {
   const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const abort = new AbortController();
   try {
     f.tweaks.before = async (method) => {
       if (method === "CreateActorTemplate") {
@@ -198,10 +214,11 @@ run("Stop during template creation aborts Actor dispatch and cleans up the templ
         await release.promise;
       }
     };
-    const opening = f.open();
+    const opening = f.open(abort.signal);
     void opening.catch(() => {});
     await entered.promise;
     await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
+    abort.abort();
     release.resolve();
     await expect(opening).rejects.toMatchObject({ code: "conflict" });
     expect(f.count("CreateActorTemplate")).toBe(1);

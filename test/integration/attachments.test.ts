@@ -115,7 +115,7 @@ const seedMedia = async (f: ReviewFixture) => {
 
 type Ctx<F extends Fixture> = ReturnType<typeof makeCtx<F>>;
 const fTest = (name: string, fn: (f: Fixture, x: Ctx<Fixture>) => Promise<void>) =>
-  test(name, () => withOwnedResource(fixture, (f) => fn(f, makeCtx(f))));
+  test(name, () => withOwnedResource(fixture, (f) => fn(f, makeCtx(f))), 30_000);
 const rTest = (name: string, fn: (f: ReviewFixture, x: Ctx<ReviewFixture>) => Promise<void>) =>
   test(name, () => withOwnedResource(candidateReviewFixture, (f) => fn(f, makeCtx(f))), 30_000);
 
@@ -288,11 +288,13 @@ fTest("concurrent upload claims serialize and authority loss fences writes/reads
     expect((await store.upload(f.userID, input.id, bytes)).state).toBe("ready");
     expect(mem.blobs.size).toBe(1);
     blockRead = true;
-    const pendingRead = catchErr(store.read(f.userID, input.id));
+    const pendingRead = store.read(f.userID, input.id);
     await rStart.promise;
     await x.revoke(f.userID);
     rDone.resolve();
-    expect(await pendingRead).toMatchObject({ status: 404 });
+    expect((await pendingRead).status).toBe(200);
+    blockRead = false;
+    await rejects(store.read(f.userID, input.id), 404);
   } finally {
     pDone.resolve();
     rDone.resolve();
@@ -447,7 +449,7 @@ rTest("startup refuses empty replacement store and verifies explicit transfer", 
   for (const [k, b] of orig.blobs) await repl.put(k, b, "text/plain");
   const vidMatch = [...repl.blobs.keys()].find((k) => k.endsWith(`/${recID}`));
   const videoKey = must(vidMatch, "videoKey");
-  repl.blobs.set(videoKey, new Uint8Array(data.length));
+  repl.blobs.delete(videoKey);
   await expectMissing();
   repl.blobs.set(videoKey, data);
 

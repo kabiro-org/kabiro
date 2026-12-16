@@ -4,7 +4,6 @@ import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { uid } from "../fixtures/integration-helpers";
 import {
   compiledKabiroEndpoint,
-  createCompiledCaller,
   decodeKabiroResponse as decodeResponse,
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
@@ -47,7 +46,7 @@ test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod valid
     },
   } satisfies { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
 
-  const call = await createCompiledCaller({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
     services: services as unknown as KabiroServices,
     session: async () => (authenticated ? { user: { id: actorID } } : null),
@@ -56,6 +55,8 @@ test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod valid
       if (!fresh) throw new Error("Stale fixture session");
     },
   });
+  const call = async (name: string, args: unknown[]) =>
+    decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, args)));
 
   // Read succeeds with authenticated actor
   expect(await call("getAuthenticationState", [])).toMatchObject({
@@ -101,7 +102,9 @@ test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod valid
 
   // Unauthenticated session rejected (401)
   authenticated = false;
-  expect(await call("getPlanningProjects", [])).toMatchObject({ ok: false, status: 401 });
+  expect(
+    (await endpoint(await kabiroFunctionRequest(origin, "getPlanningProjects", []))).status,
+  ).toBe(401);
 });
 
 test("compiled endpoint rejects cross-origin CSRF POSTs and maps CommandError statuses", async () => {

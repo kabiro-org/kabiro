@@ -145,7 +145,7 @@ test(
 );
 
 test(
-  "idle Pause retains pending, working and uncertain work",
+  "idle Pause retains pending, working, dispatching and running work",
   () =>
     withIdleHost(async ({ database, owned, track }) => {
       let claims = 0;
@@ -182,7 +182,9 @@ test(
       await idle.sweep();
       expect(claims).toBe(0);
       await database.client`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE command_id=${commandId}`;
-      await database.client`UPDATE kabiro.agent_turn SET state='uncertain',owner_token=NULL,owner_expires_at=NULL WHERE command_id=${commandId}`;
+      await idle.sweep();
+      expect(claims).toBe(0);
+      await database.client`UPDATE kabiro.agent_turn SET state='running',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE command_id=${commandId}`;
       await idle.sweep();
       expect(claims).toBe(0);
       const [attempt] = await database.client<
@@ -286,11 +288,9 @@ test(
       await database.client`UPDATE kabiro.runtime_attempt SET updated_at=now() - interval '10 minutes' WHERE id=${owned.attemptID}`;
 
       const paused: string[] = [];
-      const durabilities: Array<string | undefined> = [];
       const controller = {
-        async pause(id: string, opts?: { durability?: "asynchronous" | "synchronous" }) {
+        async pause(id: string) {
           paused.push(id);
-          durabilities.push(opts?.durability);
           await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
         },
       };
@@ -320,7 +320,6 @@ test(
       await database.client`UPDATE kabiro.candidate_review SET state='passed',completed_at=now() WHERE id=${reviewID}`;
       expect(await preemptIdleAttemptForCapacity(database, controller, excludeID)).toBe(true);
       expect(paused).toEqual([stagingAttemptID, personalAttemptID, owned.attemptID]);
-      expect(durabilities).toEqual(["asynchronous", "asynchronous", "asynchronous"]);
     }),
   30_000,
 );

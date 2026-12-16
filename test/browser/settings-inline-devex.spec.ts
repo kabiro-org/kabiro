@@ -230,7 +230,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
     "aria-pressed",
     "true",
   );
-  await usageSection.getByRole("button", { name: /High density/ }).click();
   await usageSection.getByRole("button", { name: "5", exact: true }).click();
   await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
@@ -239,7 +238,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   expect(usageWrites).toHaveLength(1);
   expect(usageWrites[0]?.policy).toMatchObject({
     computeTier: "large",
-    overcommitPercent: 200,
     sandboxes: 5,
   });
 

@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { CommandError } from "../../../apps/kabiro/src/shared/command-error";
 import { openProjectMenu } from "../../fixtures/browser-test";
@@ -136,7 +137,7 @@ export async function seedBrowserProject(
     (opts.slugPrefix
       ? `${opts.slugPrefix}-${projectId.slice(0, 8)}`
       : `project-${projectId.slice(0, 8)}`);
-  return seedProjectGraph(sql, {
+  const seeded = await seedProjectGraph(sql, {
     existingUserId: userId,
     projectId,
     projectSlug: slug,
@@ -147,6 +148,11 @@ export async function seedBrowserProject(
     ...(opts.ticket !== undefined ? { ticket: opts.ticket } : {}),
     ...(opts.tickets !== undefined ? { tickets: opts.tickets } : {}),
   });
+  await notifyInvalidation(sql, [
+    { projectId: seeded.projectId, scope: "projects" },
+    { projectId: seeded.projectId, scope: "planning" },
+  ]);
+  return seeded;
 }
 
 /**
@@ -195,6 +201,7 @@ export async function createBrowserSession(
           ${ticket.trashedAt ?? null}, ${ticket.trashedBy ?? null}
         )
       `;
+      await notifyInvalidation(database.client, [{ projectId, scope: "planning" }]);
       return id;
     },
     async addMember(

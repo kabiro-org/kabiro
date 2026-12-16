@@ -29,6 +29,7 @@ export async function ensureImplementationApprovalIn(
       userID: agentTurn.createdBy,
       revisionID: query<string>`${agentTurn.authority}->>'requirementRevisionId'`,
       kind: query<string>`${agentTurn.input}->>'kind'`,
+      codingReasoning: query<string | null>`${agentTurn.input}->>'codingReasoning'`,
     })
     .from(agentTurn)
     .where(eq(agentTurn.commandId, implementation.commandID));
@@ -37,7 +38,8 @@ export async function ensureImplementationApprovalIn(
     (command.ticketID !== ticketID ||
       command.userID !== userID ||
       command.revisionID !== implementation.revisionID ||
-      command.kind !== "change-start")
+      command.kind !== "change-start" ||
+      (command.codingReasoning ?? null) !== (implementation.codingReasoning ?? null))
   )
     throw new CommandError(
       "conflict",

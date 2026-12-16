@@ -244,7 +244,7 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
       await sql`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${tkID},${projectID},'Src',${userID})`;
       await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revID},${tkID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${userID})`;
       await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${tkID}`;
-      await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by) VALUES(${chID},${projectID},${tkID},${revID},${`kabiro/change-${chID.slice(0, 8)}`},${sha2},'active',${userID})`;
+      await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by) VALUES(${chID},${projectID},${tkID},${revID},${`kabiro/change-${chID.replaceAll("-", "").slice(0, 12)}`},${sha2},'active',${userID})`;
       await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: sha2, runtimeAttemptId: null })}::jsonb WHERE id=${projectID}`;
     });
     const staging = await execution.startStaging(userID);
@@ -300,8 +300,8 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
         notes: `R${i}`,
         createdBy: userID,
         state: "published" as const,
-        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
-        publishedAt: new Date(Date.UTC(2026, 0, i >= 103 ? 2 : 1, 0, 0, i >= 103 ? 0 : i)),
+        createdAt: new Date(Date.UTC(2030, 0, 1, 0, 0, i)),
+        publishedAt: new Date(Date.UTC(2030, 0, i >= 103 ? 2 : 1, 0, 0, i >= 103 ? 0 : i)),
       })),
       {
         id: uid(),
@@ -312,7 +312,7 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
         notes: "Other",
         createdBy: userID,
         state: "published" as const,
-        publishedAt: new Date(Date.UTC(2026, 0, 3)),
+        publishedAt: new Date(Date.UTC(2030, 0, 3)),
       },
     ];
     await database.db.insert(projectRelease).values(rows);

@@ -258,7 +258,9 @@ describe("requirements proposal", () => {
           requirement: output.requirement,
         };
         const confirmed = await documents.save(ticketID, owned.userID, confirmInput);
-        expect(await documents.save(ticketID, owned.userID, confirmInput)).toEqual(confirmed);
+        await expect(documents.save(ticketID, owned.userID, confirmInput)).rejects.toMatchObject({
+          code: "conflict",
+        });
         const [accepted] = await db.client`
         SELECT ticket.title,
           (SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement') AS revisions,

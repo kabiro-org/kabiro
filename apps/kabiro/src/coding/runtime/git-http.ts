@@ -101,6 +101,8 @@ export async function readRepositoryFileAtRevision(
   return stdout;
 }
 
+const prepareQueue = new Map<string, Promise<unknown>>();
+
 export async function prepareRuntimeRepository(
   attemptID: string,
   repositoryURL: string,
@@ -112,20 +114,36 @@ export async function prepareRuntimeRepository(
     configuredRepository(repositoryURL, forgeConfig);
     return repositoryURL;
   }
-  const destination = runtimeSourcePath(attemptID);
-  await rm(destination, { recursive: true, force: true });
-  await mkdir(sourceRoot, { recursive: true });
-  for (const args of [
-    ["clone", "--no-checkout", "--", decodeURIComponent(source.pathname), destination],
-    ["-C", destination, "checkout", "--detach", revision],
-  ]) {
-    const { stderr, exitCode } = await runGit(args);
-    if (exitCode !== 0) throw new Error(`Prepare runtime source: ${stderr}`);
+  const previous = prepareQueue.get(attemptID) ?? Promise.resolve();
+  const current = previous
+    .catch(() => {})
+    .then(async () => {
+      const destination = runtimeSourcePath(attemptID);
+      await rm(destination, { recursive: true, force: true });
+      await mkdir(sourceRoot, { recursive: true });
+      for (const args of [
+        ["clone", "--no-checkout", "--", decodeURIComponent(source.pathname), destination],
+        ["-C", destination, "checkout", "--detach", revision],
+      ]) {
+        const { stderr, exitCode } = await runGit(args);
+        if (exitCode !== 0) throw new Error(`Prepare runtime source: ${stderr}`);
+      }
+      const { stdout, stderr, exitCode } = await runGit([
+        "-C",
+        destination,
+        "status",
+        "--porcelain",
+      ]);
+      if (exitCode !== 0 || stdout.trim())
+        throw new Error(`Runtime source checkout is not clean: ${stderr}`);
+      return `file://${destination}`;
+    });
+  prepareQueue.set(attemptID, current);
+  try {
+    return await current;
+  } finally {
+    if (prepareQueue.get(attemptID) === current) prepareQueue.delete(attemptID);
   }
-  const { stdout, stderr, exitCode } = await runGit(["-C", destination, "status", "--porcelain"]);
-  if (exitCode !== 0 || stdout.trim())
-    throw new Error(`Runtime source checkout is not clean: ${stderr}`);
-  return `file://${destination}`;
 }
 
 const matchesGitService = (

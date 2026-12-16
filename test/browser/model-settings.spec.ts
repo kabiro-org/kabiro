@@ -470,7 +470,7 @@ test("connection setup is separate from model calls, recovers a rejected endpoin
   expect(roleCalls).toBe(0);
   expect(writes).toHaveLength(2);
   expect(writes[1]?.commandID).not.toBe(writes[0]?.commandID);
-  await settings.getByRole("button", { name: /^Update key for/ }).click();
+  await settings.getByRole("button", { name: /^Update key/ }).click();
   await expect(key).toHaveValue("");
   await expect(key).toHaveAttribute("type", "password");
   await settings.getByRole("button", { name: "Cancel", exact: true }).click();

@@ -203,17 +203,19 @@ async function createSkillFixture(live = false) {
         redirect: "error",
         signal: AbortSignal.timeout(90_000),
       });
-    const skillName = msgs.match(/kabiro-[a-f0-9-]{36}/)?.[0];
+    const skillName = `${msgs}${JSON.stringify(body.tools ?? [])}`.match(
+      /kabiro-[a-f0-9-]{36}/,
+    )?.[0];
     const toolCall =
       skillName && (!o.instructions || !o.reference)
         ? {
             id: `call_${o.instructions ? "read" : "load"}`,
             type: "function",
             function: {
-              name: o.instructions ? "skill_read" : "skill",
+              name: "skill_read",
               arguments: JSON.stringify(
                 o.instructions
-                  ? { skillName, path: "references/decision-checklist.md" }
+                  ? { name: skillName, path: "references/decision-checklist.md" }
                   : { name: skillName },
               ),
             },
@@ -551,7 +553,6 @@ describe("skill planning", () => {
           code: "forbidden",
         });
         expect(o.obs).toMatchObject([{ instructions: true, reference: true, replacement: false }]);
-        expect(o.obs[0]?.tools).toContain("skill");
         expect(o.obs[0]?.tools).toContain("skill_read");
         expect(await o.loaded(turn?.id ?? null)).toEqual([pub.revisionId]);
       }),

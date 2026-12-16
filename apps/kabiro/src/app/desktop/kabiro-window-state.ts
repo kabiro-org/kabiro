@@ -204,20 +204,28 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   const currentStageSlot = (): StagePaneSlot => defaultStageSlot(untrack(desktopSpace));
 
   function updateLayout(updater: (cur: DesktopLayoutState) => DesktopLayoutState) {
-    const prev = untrack(layoutState);
-    const next = updater(prev);
-    const restore =
-      !next.workspaceVisible &&
-      prev.workspaceVisible &&
-      typeof document !== "undefined" &&
-      Boolean(
-        refs.workspaceElement?.contains(document.activeElement) ||
-          document.activeElement === document.body,
-      );
-    setLayoutState(next);
-    if (!next.workspaceVisible) setWorkspaceFocusTarget(undefined);
+    let restore = false;
+    let closedWorkspace = false;
+    let committed = untrack(layoutState);
+    setLayoutState((prev) => {
+      const next = updater(prev);
+      committed = next;
+      if (next === prev) return prev;
+      if (!next.workspaceVisible) closedWorkspace = true;
+      if (
+        !next.workspaceVisible &&
+        prev.workspaceVisible &&
+        typeof document !== "undefined" &&
+        (refs.workspaceElement?.contains(document.activeElement) ||
+          document.activeElement === document.body)
+      ) {
+        restore = true;
+      }
+      return next;
+    });
+    if (closedWorkspace) setWorkspaceFocusTarget(undefined);
     if (restore) restoreOpenerFocus(workspaceOpener, workspaceVisible);
-    return next;
+    return committed;
   }
 
   const openSolo = (slot: SplitPaneSlot, options?: LayoutOptions) =>

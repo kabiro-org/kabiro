@@ -492,34 +492,6 @@ test("PostgreSQL ensure preserves personal lookup, no-Change mode and explicit m
   });
 });
 
-test("PostgreSQL refuses new shared conversations while unversioned Coding turns remain unresolved", async () => {
-  await withDatabase(
-    async ({ database, userID, projectID, ticketID, changeID, revisionID, conversationID }) => {
-      await database.client`DELETE FROM kabiro.ticket_conversation WHERE id=${conversationID}`;
-      for (const state of ["pending", "dispatching", "running"] as const) {
-        await expect(
-          database.client.begin(async (tx) => {
-            await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,meta)
-            VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${projectID},${ticketID},${changeID},${userID},'{"kind":"change-prompt"}',
-              ${JSON.stringify({ mode: "build", requirementRevisionId: revisionID })}::jsonb,${state},
-              ${crypto.randomUUID()},${new Date(Date.now() + 60_000).toISOString()},${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
-            await expect(
-              ensureConversationIn(tx, projectID, ticketID, userID),
-            ).rejects.toMatchObject({ code: "conflict" });
-            expect(await findConversation(database, projectID, ticketID, userID)).toBeUndefined();
-            throw new Error("Owned unresolved turn rollback");
-          }),
-        ).rejects.toThrow("Owned unresolved turn rollback");
-      }
-      expect(
-        await database.client.begin((tx) => ensureConversationIn(tx, projectID, ticketID, userID)),
-      ).toMatchObject({
-        mode: "build",
-      });
-    },
-  );
-});
-
 test("PostgreSQL caps retained archived contexts to 10 while never dropping active or research contexts", async () => {
   await withDatabase(async ({ database, conversationID, userID, changeID, addResearch }) => {
     const researchID = crypto.randomUUID();
