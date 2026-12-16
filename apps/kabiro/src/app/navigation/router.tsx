@@ -14,6 +14,7 @@ export type KabiroNavigation = {
   path(): string;
   pathFor(destination: KabiroDestination): string;
   failure(): string;
+  onFailureChange?(listener: (failure: string) => void): () => void;
   open(destination: KabiroDestination, replace?: boolean): void;
   retry(): void;
 };
@@ -41,6 +42,12 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
     pathname();
     return false;
   });
+  const failureListeners = new Set<(failure: string) => void>();
+  const publishFailure = (failed: boolean) => {
+    setHasFailure(failed);
+    const msg = failed ? t("common.navigationOpenLinkError") : "";
+    for (const listener of failureListeners) listener(msg);
+  };
   let attempted: { destination: KabiroDestination; replace: boolean } | undefined;
 
   const pathFor = (destination: KabiroDestination) =>
@@ -48,14 +55,14 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
 
   function open(destination: KabiroDestination, replace = false) {
     const target = kabiroRouteTarget(destination);
-    setHasFailure(false);
+    publishFailure(false);
     if (pathFor(destination) === activeRouter.state.location.pathname) {
       attempted = undefined;
       return;
     }
     attempted = { destination, replace };
     void navigate({ ...target, replace }).catch(() => {
-      if (attempted?.destination === destination) setHasFailure(true);
+      if (attempted?.destination === destination) publishFailure(true);
     });
   }
 
@@ -64,6 +71,12 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
     path: pathname,
     pathFor,
     failure: () => (hasFailure() ? t("common.navigationOpenLinkError") : ""),
+    onFailureChange: (listener: (failure: string) => void) => {
+      failureListeners.add(listener);
+      return () => {
+        failureListeners.delete(listener);
+      };
+    },
     open,
     retry: () => {
       if (attempted) open(attempted.destination, attempted.replace);

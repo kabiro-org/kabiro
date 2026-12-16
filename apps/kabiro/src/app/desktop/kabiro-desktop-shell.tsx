@@ -1,5 +1,5 @@
 import { formatShortcut, useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createEffect, createSignal, For, Loading, lazy, onSettled, Show, untrack } from "solid-js";
+import { createSignal, For, Loading, lazy, onSettled, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
 import {
   closeLocalConnect,
@@ -12,7 +12,6 @@ import { MentionSupport } from "../../planning/inbox/mentions";
 import { ticketReference } from "../../planning/projects/contracts";
 import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
-import { unavailableLink } from "../navigation/desktop";
 import { PlanningSyncStatus } from "../realtime/sync-status";
 import { selectNewInboxNotifications } from "../ui/client";
 import { KabiroToastHost, notify } from "../ui/toast";
@@ -249,14 +248,13 @@ export function KabiroDesktopShell(props: {
       permissions,
       board,
       windowState,
-      navigation,
       planning,
       conversationSelection,
       projectSetup,
       setupVisible,
     },
     presentation,
-    controllers: { knowledge, workspaceActions, urlSync, reads },
+    controllers: { knowledge, workspaceActions, reads },
     commands: { spaceActions, openWikiSpace },
     derived,
   } = desktop;
@@ -276,13 +274,6 @@ export function KabiroDesktopShell(props: {
       ...(knowledge.selectedPageID() && knowledgeActive ? [knowledge.page] : []),
     ];
   };
-
-  const secondaryNavFailure = () =>
-    navigation?.failure() || (urlSync.missingWikiLink() ? unavailableLink : "");
-  createEffect(secondaryNavFailure, (failure) => {
-    if (failure) urlSync.showNavFailureToast(failure);
-    else if (!untrack(urlSync.desktopNavigation.failure)) urlSync.showNavFailureToast("");
-  });
 
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();

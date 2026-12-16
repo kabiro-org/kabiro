@@ -706,6 +706,27 @@ export function createKabiroWorkspaceControllers(
       publishLocation({ view: "knowledge", projectID });
   };
 
+  onSettled(() => {
+    const clearIfIdle = () => {
+      if (!untrack(desktopNavigation.failure) && !untrack(() => navigation?.failure()))
+        showNavFailureToast("");
+    };
+    const stopNavFailure = navigation?.onFailureChange?.((failure) => {
+      if (failure) showNavFailureToast(failure);
+      else clearIfIdle();
+    });
+    const stopWikiFailure = knowledge.pageQuery.subscribe((page, scope) => {
+      const dest = untrack(() => navigation?.location());
+      if (dest?.view !== "knowledge" || dest.pageID !== scope.pageId) return;
+      if (!page) showNavFailureToast(unavailableLink);
+      else clearIfIdle();
+    });
+    return () => {
+      stopNavFailure?.();
+      stopWikiFailure();
+    };
+  });
+
   const urlSync = {
     desktopNavigation,
     publishLocation,
@@ -718,17 +739,6 @@ export function createKabiroWorkspaceControllers(
     },
     archiveKnowledgePage: () => publishKnowledgeIfActive(() => knowledge.archive()),
     openDocument: (path: string) => publishKnowledgeIfActive(() => knowledge.openDocument(path)),
-    missingWikiLink: () => {
-      const dest = navigation?.location();
-      return Boolean(
-        dest?.view === "knowledge" &&
-          dest.pageID &&
-          knowledge.selectedPageID() === dest.pageID &&
-          !knowledge.page.loading() &&
-          !knowledge.page.data(),
-      );
-    },
-    showNavFailureToast,
   };
 
   return { workspaceActions, knowledge, reads, inboxState, urlSync };
