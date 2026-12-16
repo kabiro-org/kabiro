@@ -2,7 +2,6 @@ import { availableParallelism } from "node:os";
 import { defineConfig } from "@playwright/test";
 
 const { PLAYWRIGHT_CHROMIUM_EXECUTABLE } = process.env;
-const ownedKabiroFiles = ["inbox-kabiro.spec.ts"];
 process.env["KABIRO_BROWSER_RUN_ID"] ??= crypto.randomUUID();
 
 export default defineConfig({
@@ -10,20 +9,7 @@ export default defineConfig({
   testDir: "test/browser",
   testMatch: "**/*.spec.ts",
   grepInvert: /@paid\b/,
-  projects: [
-    {
-      name: "owned-kabiro-setup",
-      testMatch: "**/owned-kabiro.setup.ts",
-      teardown: "owned-kabiro-teardown",
-    },
-    { name: "owned-kabiro-teardown", testMatch: "**/owned-kabiro.teardown.ts" },
-    {
-      name: "owned-kabiro",
-      testMatch: ownedKabiroFiles.map((name) => `**/${name}`),
-      dependencies: ["owned-kabiro-setup"],
-    },
-    { name: "ui", testIgnore: ownedKabiroFiles.map((name) => `**/${name}`) },
-  ],
+  projects: [{ name: "ui" }],
   outputDir: `.kabiro/test-results/browser-ui/${process.env["KABIRO_BROWSER_RUN_ID"]}`,
   timeout: 180_000,
   expect: { timeout: 30_000 },

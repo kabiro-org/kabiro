@@ -175,7 +175,7 @@ export async function ownedPostgresServer() {
     throw cause;
   }
 }
-export async function closeOwnedPostgresServer(identity: PostgresIdentity) {
+async function closeOwnedPostgresServer(identity: PostgresIdentity) {
   await verify(identity);
   const name = `kabiro-test-postgres-${identity.owner}`;
   if (

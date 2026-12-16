@@ -1,8 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { ownedBrowserEnvironment } from "../fixtures/browser-build";
-import { ownedBrowserHost, test } from "../fixtures/browser-test";
+import { test } from "../fixtures/browser-test";
 import { withOwnedResource } from "../fixtures/integration-helpers";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 import {
   databaseForURL,
@@ -15,10 +15,10 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
   page,
 }) => {
   test.setTimeout(240_000);
-  const environment = await ownedBrowserEnvironment();
   await withOwnedResource(
-    () => ownedBrowserHost({ environment, readinessTimeoutMS: 110_000 }),
+    () => kabiroProcess(),
     async (fixture) => {
+      await fixture.start();
       const database = databaseForURL(fixture.databaseURL, 2);
       try {
         await page.setViewportSize({ width: 1440, height: 960 });
@@ -26,7 +26,7 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await signInAs(page, {
-          baseURL: fixture.fixtureBase,
+          baseURL: fixture.base,
           email: `owned-${fixture.id}@kabiro.local`,
           password: "owned-process-password-not-a-secret",
           waitFor: "dock",
