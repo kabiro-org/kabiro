@@ -44,8 +44,10 @@ import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-op
 import { CommandError } from "../../shared/command-error";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import {
+  awaitOpenCodeModel,
   connectOpenCodeRemoteMcp,
-  createOpenCodeClient,
+  createAttemptOpenCodeClient,
+  drainOpenCodeActive,
   openCodeActiveSessionsSchema,
   readOpenCodeWorkspace,
 } from "../agent/api";
@@ -497,7 +499,7 @@ async function waitForReportOrTick(
 }
 
 async function probeActive(
-  client: Pick<ReturnType<typeof createOpenCodeClient>, "session">,
+  client: Pick<ReturnType<typeof createAttemptOpenCodeClient>, "session">,
   signal: AbortSignal,
 ) {
   try {
@@ -522,7 +524,7 @@ async function probeActive(
 }
 
 async function awaitLearningReport(
-  client: Pick<ReturnType<typeof createOpenCodeClient>, "session">,
+  client: Pick<ReturnType<typeof createAttemptOpenCodeClient>, "session">,
   sessionID: string,
   mcp: Pick<LearningMcpEndpoint, "getResult">,
   attemptID: string,
@@ -566,26 +568,18 @@ async function awaitLearningReport(
 }
 
 async function prepareOpenCodeSession(
-  oc: ReturnType<typeof createOpenCodeClient>,
+  oc: ReturnType<typeof createAttemptOpenCodeClient>,
   attemptID: string,
   generation: number,
   modelId: string,
   deps: { signingKey: string; connectorURL: string },
   signal: AbortSignal,
 ) {
-  await pollUntil(45_000, signal, "Learning OpenCode model did not become ready", async () => {
-    try {
-      if (
-        (await oc.model.list(undefined, { signal: withTimeout(signal, 5_000) })).data.some(
-          (m) => m.id === modelId,
-        )
-      )
-        return true;
-    } catch {
-      /* booting */
-    }
-    await new Promise((r) => setTimeout(r, 500));
-    return false;
+  await awaitOpenCodeModel(oc, {
+    modelID: modelId,
+    timeoutMS: 45_000,
+    signal,
+    timeoutMessage: "Learning OpenCode model did not become ready",
   });
   const { location } = await readOpenCodeWorkspace(oc);
   const connected = await connectOpenCodeRemoteMcp(oc, {
@@ -599,17 +593,6 @@ async function prepareOpenCodeSession(
   });
   if (!connected) throw new CommandError("unavailable", "Learning MCP facade did not connect");
   return location;
-}
-
-async function drainSession(client: ReturnType<typeof createOpenCodeClient>, signal: AbortSignal) {
-  const end = Date.now() + 8_000;
-  while (Date.now() < end && !signal.aborted) {
-    const parsed = openCodeActiveSessionsSchema.safeParse(
-      await client.session.active({ signal: AbortSignal.timeout(2_000) }).catch(() => null),
-    );
-    if (parsed.success && Object.keys(parsed.data).length === 0) break;
-    await new Promise((r) => setTimeout(r, 400));
-  }
 }
 
 export function createOpenCodeLearningRunner(deps: {
@@ -640,7 +623,7 @@ export function createOpenCodeLearningRunner(deps: {
       `learning:${input.reviewId}`,
     ];
     const reportPromise = deps.mcp.register(attemptID, generation, input.kind, input.cases);
-    let client: ReturnType<typeof createOpenCodeClient> | undefined;
+    let client: ReturnType<typeof createAttemptOpenCodeClient> | undefined;
     let usagePrepared = false;
     let outcome: "completed" | "failed" | "interrupted" = "failed";
 
@@ -659,7 +642,7 @@ export function createOpenCodeLearningRunner(deps: {
         if (rem > 0) await deps.hub.waitForUpdate(attemptID, Math.min(rem, 2_000));
         return false;
       });
-      client = createOpenCodeClient((req, path) => deps.hub.request(attemptID, "agent", req, path));
+      client = createAttemptOpenCodeClient(deps.hub, attemptID);
       const location = await prepareOpenCodeSession(
         client,
         attemptID,
@@ -720,7 +703,7 @@ export function createOpenCodeLearningRunner(deps: {
         deps.pollIntervalMs ?? 2_000,
       );
       outcome = "completed";
-      await drainSession(client, signal);
+      await drainOpenCodeActive(client, signal);
       return result;
     } catch (cause) {
       if (signal.aborted) outcome = "interrupted";

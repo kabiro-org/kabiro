@@ -2,7 +2,7 @@ import { eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { workspaceCodingSession } from "#db/schema";
-import { createOpenCodeClient, readOpenCodeWorkspace } from "../../agents/agent/api";
+import { createAttemptOpenCodeClient, readOpenCodeWorkspace } from "../../agents/agent/api";
 import { createModelSettingsController } from "../../agents/models/api";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
@@ -52,7 +52,7 @@ export {
 };
 
 type Database = ReturnType<typeof createDatabase>;
-type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
+type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type SessionRow = Awaited<ReturnType<typeof loadPersonalSessions>>[number];
 
 export type PersonalCodingDeps = Partial<{
@@ -123,9 +123,7 @@ export function createPersonalCoding(
   const modelSettings = createModelSettingsController(database);
   const git = createPersonalGit(database, hub);
   const clientFor =
-    deps?.clientFor ??
-    ((attemptID: string) =>
-      createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path)));
+    deps?.clientFor ?? ((attemptID: string) => createAttemptOpenCodeClient(hub, attemptID));
   const openCodeUsage = createRecordedOpenCodeUsage(database);
   const settleUsage: NonNullable<PersonalCodingDeps["settleUsage"]> =
     deps?.settleUsage ??

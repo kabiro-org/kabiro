@@ -2,7 +2,9 @@ import { posix } from "node:path";
 import { ClientError, OpenCode } from "@opencode/client";
 import { z } from "zod";
 import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
+import type { RuntimeHub } from "../../coding/runtime/api";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
@@ -422,6 +424,88 @@ export function createOpenCodeClient(transport: AgentTransport) {
     return transport(request, `${url.pathname}${url.search}`);
   }) as typeof fetch;
   return OpenCode.make({ baseUrl: "http://opencode.runtime", fetch: runtimeFetch });
+}
+
+export function createAttemptOpenCodeClient(hub: Pick<RuntimeHub, "request">, attemptID: string) {
+  return createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
+}
+
+export async function awaitOpenCodeModel(
+  client: OpenCodeClient,
+  options: {
+    modelID: string;
+    timeoutMS?: number | undefined;
+    checkServerInfo?: boolean | undefined;
+    providerID?: string | undefined;
+    signal?: AbortSignal | undefined;
+    authorized?: (() => Promise<boolean>) | undefined;
+    unauthorizedMessage?: string | undefined;
+    timeoutMessage?: string | undefined;
+  },
+): Promise<void> {
+  const deadline = Date.now() + (options.timeoutMS ?? 60_000);
+  let delayMS = 100;
+  while (Date.now() < deadline) {
+    options.signal?.throwIfAborted();
+    if (options.authorized && !(await options.authorized())) {
+      throw new CommandError(
+        "conflict",
+        options.unauthorizedMessage ??
+          "Implementation startup was stopped or its authority changed",
+      );
+    }
+    try {
+      const probeSignal = options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(2_000)])
+        : AbortSignal.timeout(2_000);
+      const models = options.checkServerInfo
+        ? (
+            await Promise.all([
+              client.server.info({ signal: probeSignal }),
+              client.model.list(undefined, { signal: probeSignal }),
+            ])
+          )[1]
+        : await client.model.list(undefined, { signal: probeSignal });
+      if (
+        models.data.some(
+          (m) =>
+            (!options.providerID || m.providerID === options.providerID) &&
+            m.id === options.modelID,
+        )
+      ) {
+        if (options.authorized && !(await options.authorized())) {
+          throw new CommandError("conflict", "Build authority changed during startup");
+        }
+        return;
+      }
+    } catch (cause) {
+      if (cause instanceof CommandError) throw cause;
+      options.signal?.throwIfAborted();
+      // Only read-only readiness probes retry. No Session or prompt has been dispatched.
+    }
+    await Bun.sleep(delayMS);
+    delayMS = Math.min(delayMS * 2, 500);
+  }
+  throw new CommandError(
+    "unavailable",
+    options.timeoutMessage ??
+      "OpenCode and the configured Kabiro model did not become ready. The IDE remains available.",
+  );
+}
+
+export async function drainOpenCodeActive(
+  client: Pick<OpenCodeClient, "session">,
+  signal?: AbortSignal,
+  timeoutMS = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMS;
+  while (Date.now() < deadline && !signal?.aborted) {
+    const parsed = openCodeActiveSessionsSchema.safeParse(
+      await client.session.active({ signal: AbortSignal.timeout(2_000) }).catch(() => null),
+    );
+    if (parsed.success && Object.keys(parsed.data).length === 0) break;
+    await Bun.sleep(400);
+  }
 }
 
 const facades = {

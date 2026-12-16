@@ -4,17 +4,6 @@ import { agentTurn, change } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 
-// Trust internal mTLS between Kabiro and Substrate; authorize once at command entry.
-export function createChangeAgentTransport(
-  _database: ReturnType<typeof createDatabase>,
-  hub: RuntimeHub,
-  attemptID: string,
-  _turnID: string,
-  _ownerToken: string,
-) {
-  return (request: Request, path: string) => hub.request(attemptID, "agent", request, path);
-}
-
 export function createAgentCommitTransport(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,

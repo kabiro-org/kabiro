@@ -15,16 +15,15 @@ import { createAgentCandidates } from "./candidate-agent";
 import { createChangeAdmission, createReviewAdmission } from "./change-admission";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
-import {
-  type AgentActivity,
-  type AgentBrowser,
-  type Database,
-  opencode,
-  type RenewExecution,
-  type RuntimeController,
+import type {
+  AgentActivity,
+  AgentBrowser,
+  Database,
+  RenewExecution,
+  RuntimeController,
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
-import { createOpenCodeEvents } from "./opencode-adapter";
+import { createAttemptOpenCodeClient, createOpenCodeEvents } from "./opencode-adapter";
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop } from "./stop";
 
@@ -35,7 +34,9 @@ function createAgentActivity(
   browser: AgentBrowser | undefined,
 ): AgentActivity & { run(work: Promise<void>, changeID?: string): void } {
   const observationController = new AbortController();
-  const nativeEvents = createOpenCodeEvents((attemptID) => opencode(hub, attemptID));
+  const nativeEvents = createOpenCodeEvents((attemptID) =>
+    createAttemptOpenCodeClient(hub, attemptID),
+  );
   const activityListeners = new Map<string, Set<ActivityListener>>();
   const background = new Set<Promise<void>>();
   let closed = false;
@@ -112,7 +113,9 @@ export function createAgentController(
   const activity = createAgentActivity(hub, browser);
   const turns = createAgentTurnStore(database, mcpBinding);
   const usageJournal = createRecordedOpenCodeUsage(database);
-  const archives = createSessionArchives(database, (attemptID) => opencode(hub, attemptID));
+  const archives = createSessionArchives(database, (attemptID) =>
+    createAttemptOpenCodeClient(hub, attemptID),
+  );
   const modelSettings = models?.settings ?? createModelSettingsController(database);
   const modelConnections =
     models?.connections ??

@@ -9,8 +9,11 @@ import { agentTurn, change as changeTable, runtimeAttempt } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
-import { opencode } from "./controller-types";
-import { cancelQueuedOpenCodeInput, interruptOpenCodeSession } from "./opencode-adapter";
+import {
+  cancelQueuedOpenCodeInput,
+  createAttemptOpenCodeClient,
+  interruptOpenCodeSession,
+} from "./opencode-adapter";
 
 type Database = ReturnType<typeof createDatabase>;
 type SqlExecutor = Database["client"] | DatabaseTransaction;
@@ -103,7 +106,7 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         current.runtimeState === "ready" &&
         hub.connected(current.attemptID)
       ) {
-        const client = opencode(hub, current.attemptID);
+        const client = createAttemptOpenCodeClient(hub, current.attemptID);
         try {
           const res = await interruptOpenCodeSession(client, current.sessionID);
           if (res !== "absent" && current.promptID) {

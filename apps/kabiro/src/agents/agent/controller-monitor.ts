@@ -28,12 +28,11 @@ import { extractOpenCodeToolPart } from "./message-projection";
 import { bounded, readableError } from "./native-errors";
 import {
   createActivityWake,
-  createOpenCodeClient,
+  createAttemptOpenCodeClient,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
   readOpenCodeInputMessages,
 } from "./opencode-adapter";
-import { createChangeAgentTransport } from "./transport";
 import { classifyAgentTurn } from "./turn-lifecycle";
 
 export type AgentMonitorDeps = {
@@ -50,7 +49,7 @@ export type AgentMonitorDeps = {
   renewExecution: RenewExecution;
 };
 
-type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
+type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type MonitorState = {
   inactiveObservations: number;
   lastObservedAt: number;
@@ -481,9 +480,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         readAgentRow(database, changeID),
       ]);
       if (!initial?.sessionID) return;
-      const client = createOpenCodeClient(
-        createChangeAgentTransport(database, hub, initial.runtimeAttemptID, turnID, ownerToken),
-      );
+      const client = createAttemptOpenCodeClient(hub, initial.runtimeAttemptID);
       const state: MonitorState = {
         inactiveObservations: 0,
         lastObservedAt: performance.now(),

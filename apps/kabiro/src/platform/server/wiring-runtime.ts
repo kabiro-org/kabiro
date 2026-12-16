@@ -10,7 +10,7 @@ import { createForgejoReleases } from "#forge/releases";
 import { createBuildBrowserController } from "../../agents/agent/browser-controller";
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
-import { createOpenCodeClient } from "../../agents/agent/opencode-adapter";
+import { createAttemptOpenCodeClient } from "../../agents/agent/opencode-adapter";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
 import {
   createLearningMcpEndpoint,
@@ -278,11 +278,7 @@ export async function wireRuntime({
       if (relayDrain.has(turnID)) return;
       relayDrain.add(turnID);
       void recordedOpenCodeUsage
-        .drain(
-          turnID,
-          createOpenCodeClient((req, path) => runtimeHub.request(attemptID, "agent", req, path)),
-          sessionID,
-        )
+        .drain(turnID, createAttemptOpenCodeClient(runtimeHub, attemptID), sessionID)
         .catch((cause) =>
           logFailure("Background OpenCode usage drain failed", cause, {
             component: "model-relay",

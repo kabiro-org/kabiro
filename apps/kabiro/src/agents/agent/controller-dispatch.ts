@@ -28,7 +28,6 @@ import {
   type AgentSessionArchives,
   type AgentTurnStore,
   type AgentUsageJournal,
-  awaitConfiguredModel,
   awaitReadyChange,
   confirmNativeSession,
   type Database,
@@ -44,7 +43,8 @@ import {
 } from "./controller-types";
 import { bounded, readableError } from "./native-errors";
 import {
-  createOpenCodeClient,
+  awaitOpenCodeModel,
+  createAttemptOpenCodeClient,
   ensureOpenCodeMessageBoundary,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
@@ -52,7 +52,6 @@ import {
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
-import { createChangeAgentTransport } from "./transport";
 import {
   type AgentIntent,
   assertOpenCodeSessionMatches,
@@ -432,15 +431,14 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       turnSignal,
     );
     turnSignal.throwIfAborted();
-    const client = createOpenCodeClient(
-      createChangeAgentTransport(database, hub, readyChange.runtimeAttemptID, turnID, ownerToken),
-    );
+    const client = createAttemptOpenCodeClient(hub, readyChange.runtimeAttemptID);
     const [{ location }] = await Promise.all([
-      awaitConfiguredModel(
-        client,
-        modelId,
-        async () => !activity.isClosed() && !turnSignal.aborted,
-      ).then(() => readOpenCodeWorkspace(client)),
+      awaitOpenCodeModel(client, {
+        modelID: modelId,
+        providerID: "kabiro",
+        checkServerInfo: true,
+        authorized: async () => !activity.isClosed() && !turnSignal.aborted,
+      }).then(() => readOpenCodeWorkspace(client)),
       reviewAuthority ? Promise.resolve() : installNativeSkills(attemptID, intent),
     ]);
     if (!(await turns.beginDispatch(turnID, ownerToken))) {
@@ -640,7 +638,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
   async function reconcileObserved(
     ctx: RecoveryContext,
     attemptID: string,
-    client: ReturnType<typeof createOpenCodeClient>,
+    client: ReturnType<typeof createAttemptOpenCodeClient>,
     work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
     messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>,
     state: { queueWakeRequested: boolean },
@@ -725,9 +723,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         continue;
       }
       if (ctx.owned.authority.mode !== "build") return;
-      const client = createOpenCodeClient(
-        createChangeAgentTransport(database, hub, attemptID, ctx.turnID, ctx.ownerToken),
-      );
+      const client = createAttemptOpenCodeClient(hub, attemptID);
       try {
         const { location } = await readOpenCodeWorkspace(client);
         const signal = AbortSignal.any([turnSignal, AbortSignal.timeout(5_000)]);

@@ -15,7 +15,6 @@ import {
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
-import { createOpenCodeClient } from "./opencode-adapter";
 import { waitForBuildSandbox } from "./runtime-lifecycle";
 import type { createSessionArchives } from "./session-archive";
 import type { createChangeAgentStop } from "./stop";
@@ -119,45 +118,6 @@ export async function withExecutionRenewal(
   } finally {
     await stopLeaseRenewal();
   }
-}
-
-export function opencode(hub: RuntimeHub, attemptID: string) {
-  return createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
-}
-
-export async function awaitConfiguredModel(
-  client: ReturnType<typeof opencode>,
-  modelID: string,
-  authorized: () => Promise<boolean>,
-) {
-  const deadline = Date.now() + 60_000;
-  let delayMS = 100;
-  while (Date.now() < deadline) {
-    if (!(await authorized()))
-      throw new CommandError(
-        "conflict",
-        "Implementation startup was stopped or its authority changed",
-      );
-    try {
-      const [, models] = await Promise.all([
-        client.server.info({ signal: AbortSignal.timeout(2_000) }),
-        client.model.list(undefined, { signal: AbortSignal.timeout(2_000) }),
-      ]);
-      if (models.data.some((model) => model.providerID === "kabiro" && model.id === modelID)) {
-        if (!(await authorized()))
-          throw new CommandError("conflict", "Build authority changed during startup");
-        return;
-      }
-    } catch (cause) {
-      if (cause instanceof CommandError) throw cause;
-      // Only read-only readiness probes retry. No Session or prompt has been dispatched.
-    }
-    await Bun.sleep(delayMS);
-    delayMS = Math.min(delayMS * 2, 500);
-  }
-  throw new Error(
-    "OpenCode and the configured Kabiro model did not become ready. The IDE remains available.",
-  );
 }
 
 export async function readAgentRow(

@@ -14,8 +14,11 @@ export {
   type RawOpenCodeMessage,
 } from "./message-projection";
 export {
+  awaitOpenCodeModel,
   connectOpenCodeRemoteMcp,
+  createAttemptOpenCodeClient,
   createOpenCodeClient,
+  drainOpenCodeActive,
   ensureOpenCodeSession as ensureNativeOpenCodeSession,
   openCodeActiveSessionsSchema,
   readOpenCodeWorkspace,

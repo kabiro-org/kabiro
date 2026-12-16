@@ -10,7 +10,6 @@ import {
   type AgentActivity,
   type AgentSessionArchives,
   type Database,
-  opencode,
   readAgentRow,
 } from "./controller-types";
 import { createCodingContexts } from "./conversation-contexts";
@@ -21,7 +20,11 @@ import {
   readOpenCodePageMessages,
 } from "./message-projection";
 import { bounded } from "./native-errors";
-import { observeOpenCodeUsage, readOpenCodeWorkspace } from "./opencode-adapter";
+import {
+  createAttemptOpenCodeClient,
+  observeOpenCodeUsage,
+  readOpenCodeWorkspace,
+} from "./opencode-adapter";
 import {
   listOpenCodeSessionMessages,
   parseArchivedSessionFields,
@@ -134,7 +137,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
       contextID: match.original ? null : match.id,
     });
     try {
-      const client = opencode(hub, resolved.attemptID);
+      const client = createAttemptOpenCodeClient(hub, resolved.attemptID);
       const sessionIDs = [
         ...new Set(
           [match.nativeSessionId, archived.opencodeSessionID].filter((id): id is string =>
@@ -172,7 +175,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
           .map((i) => [i.promptID, i.bootstrap ? null : i.text]),
       );
     try {
-      const client = opencode(hub, attemptID);
+      const client = createAttemptOpenCodeClient(hub, attemptID);
       const checkoutDirectoryPromise = includeNavigation
         ? readOpenCodeWorkspace(client)
             .then((w) => w.checkoutDirectory)

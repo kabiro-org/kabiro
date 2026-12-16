@@ -2,7 +2,7 @@ import type { createDatabase } from "#db/client";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
-import { createOpenCodeClient } from "./opencode-adapter";
+import { createAttemptOpenCodeClient } from "./opencode-adapter";
 
 type BuildSandboxObservation = {
   active: boolean;
@@ -59,9 +59,7 @@ export function createCodingRuntimeShutdown(
   return async (attemptID) => {
     if (hub.connected(attemptID)) {
       try {
-        const client = createOpenCodeClient((request, path) =>
-          hub.request(attemptID, "agent", request, path),
-        );
+        const client = createAttemptOpenCodeClient(hub, attemptID);
         await usage.drainAttempt(attemptID, client);
         return;
       } catch {
