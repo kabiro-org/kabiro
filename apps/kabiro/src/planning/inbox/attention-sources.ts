@@ -327,18 +327,22 @@ async function collectVerification(
   );
 }
 
-export async function collectActionSources(ctx: InboxQueryContext): Promise<AttentionSource[]> {
+export async function collectActionSources(
+  ctx: InboxQueryContext,
+  onlyPrefix?: string,
+): Promise<AttentionSource[]> {
   const devIDs = scopeIDs(ctx.scopes, "develop");
   const devSet = new Set(devIDs);
+  const want = (...prefixes: string[]) => !onlyPrefix || prefixes.includes(onlyPrefix);
   return (
     await Promise.all([
-      collectQuestionAndRequirement(ctx, devSet),
-      devIDs.length > 0 ? collectDesign(ctx.db, devIDs) : [],
-      collectTurns(ctx),
-      devIDs.length > 0 ? collectChanges(ctx.db, devIDs) : [],
-      collectRecheck(ctx, devSet),
-      collectDeliveryAndReview(ctx, devSet),
-      devIDs.length > 0 ? collectVerification(ctx.db, devIDs) : [],
+      want("question", "requirement") ? collectQuestionAndRequirement(ctx, devSet) : [],
+      want("design") && devIDs.length > 0 ? collectDesign(ctx.db, devIDs) : [],
+      want("turn") ? collectTurns(ctx) : [],
+      want("change") && devIDs.length > 0 ? collectChanges(ctx.db, devIDs) : [],
+      want("recheck") ? collectRecheck(ctx, devSet) : [],
+      want("delivery", "review") ? collectDeliveryAndReview(ctx, devSet) : [],
+      want("verification") && devIDs.length > 0 ? collectVerification(ctx.db, devIDs) : [],
     ])
   ).flat();
 }

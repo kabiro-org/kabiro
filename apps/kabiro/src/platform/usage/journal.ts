@@ -169,8 +169,8 @@ export function createUsageJournal(database: Database) {
   return {
     begin,
     record,
-    settle: (operationID: string, outcome: UsageEntry["outcome"]) =>
-      closeOperation(operationID, outcome),
+    settle: (operationID: string, outcome: UsageEntry["outcome"], unknown = false) =>
+      closeOperation(operationID, outcome, unknown),
     abandon: (operationID: string) => closeOperation(operationID, "unknown", true),
     async advance(operationID: string, sessionID: string, sequence: number) {
       identity.parse(sessionID);
@@ -215,7 +215,7 @@ const messagesSchema = z.object({
   input_tokens_details: z.object({ cached_tokens: optCount }).optional(),
 });
 
-function mastraCounters(usage: unknown, provider: string): UsageCounters {
+function modelCounters(usage: unknown, provider: string): UsageCounters {
   let raw = usage;
   for (let i = 0; i < 3; i++) {
     const w = rawInput.safeParse(raw);
@@ -294,7 +294,7 @@ export function createModelUsage(
         eventID: `step:${++ordinal}`,
         source: "step",
         outcome: step.finishReason === "error" ? "failed" : "completed",
-        counters: mastraCounters(step.usage, provider),
+        counters: modelCounters(step.usage, provider),
         occurredAt: new Date().toISOString(),
       });
     },

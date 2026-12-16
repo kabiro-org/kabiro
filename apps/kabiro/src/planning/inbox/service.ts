@@ -6,6 +6,7 @@ import { inboxReceipt } from "#db/schema";
 import { receivesAttention } from "#domain/ticket";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { ACTION_PREFIX_SET } from "./attention-queries";
 import {
   type AttentionSource,
   collectActionSources,
@@ -123,7 +124,11 @@ async function loadViewerScopes(
 // The Inbox projects retained source records. It cannot approve, retry, dispatch,
 // or invent work. Resolved/superseded source state removes an obligation for all
 // recipients, independently of their personal read receipts.
-async function listPooled(database: InboxDatabase, userID: string): Promise<InboxView> {
+async function listPooled(
+  database: InboxDatabase,
+  userID: string,
+  onlyPrefix?: string,
+): Promise<InboxView> {
   const db = database.db;
   const { scopes, projectIDs } = await loadViewerScopes(db, userID);
   if (!projectIDs.length) return { items: [], count: 0 };
@@ -136,36 +141,44 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
     scopes,
     tickets: new Map(),
   };
+  const wantAction = !onlyPrefix || ACTION_PREFIX_SET.has(onlyPrefix);
+  const wantActivity = !onlyPrefix || !ACTION_PREFIX_SET.has(onlyPrefix);
   const [receiptRows, ticketStage, actionSources] = await Promise.all([
-    db
-      .select({
-        itemId: inboxReceipt.itemId,
-        seen: inboxReceipt.seenEventId,
-        archived: inboxReceipt.archived,
-      })
-      .from(inboxReceipt)
-      .where(eq(inboxReceipt.userId, userID)),
+    onlyPrefix
+      ? Promise.resolve([])
+      : db
+          .select({
+            itemId: inboxReceipt.itemId,
+            seen: inboxReceipt.seenEventId,
+            archived: inboxReceipt.archived,
+          })
+          .from(inboxReceipt)
+          .where(eq(inboxReceipt.userId, userID)),
     ticketsIn(db, userID, projectIDs).then(async (ticketRows) => {
       const tickets = new Map(ticketRows.map((row) => [row.id, row]));
       const followedIDs = ticketRows.filter((row) => row.following).map((row) => row.id);
-      const responsibleIDs = [
-        ...new Set(
-          ticketRows.flatMap((row) =>
-            row.responsibleId && row.state !== "done" && row.state !== "cancelled"
-              ? [row.responsibleId]
-              : [],
-          ),
-        ),
-      ];
+      const responsibleIDs = wantAction
+        ? [
+            ...new Set(
+              ticketRows.flatMap((row) =>
+                row.responsibleId && row.state !== "done" && row.state !== "cancelled"
+                  ? [row.responsibleId]
+                  : [],
+              ),
+            ),
+          ]
+        : [];
       const [responsibleByScope, activitySources] = await Promise.all([
         responsibleIDs.length > 0
           ? responsibleMembersIn(db, projectIDs, responsibleIDs)
           : Promise.resolve(new Map<string, { id: string; develop: boolean; manage: boolean }>()),
-        collectActivitySources({ ...baseCtx, followedIDs, tickets }),
+        wantActivity
+          ? collectActivitySources({ ...baseCtx, followedIDs, tickets }, onlyPrefix)
+          : Promise.resolve([]),
       ]);
       return { tickets, responsibleByScope, activitySources };
     }),
-    collectActionSources(baseCtx),
+    wantAction ? collectActionSources(baseCtx, onlyPrefix) : Promise.resolve([]),
   ]);
 
   const receipts = new Map(receiptRows.map((row) => [row.itemId, row]));
@@ -247,7 +260,9 @@ async function validateReceiptItem(
   userID: string,
   input: z.output<typeof inboxReceiptInput>,
 ): Promise<void> {
-  const view = await listPooled(database, userID);
+  const prefix = input.itemId.split(":")[0] ?? "";
+  if (!prefix) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
+  const view = await listPooled(database, userID, prefix);
   const item = view.items.find((entry) => entry.id === input.itemId);
   if (!item || item.eventId !== input.eventId) {
     throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);

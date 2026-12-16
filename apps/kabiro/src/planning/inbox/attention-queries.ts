@@ -45,7 +45,7 @@ export type InboxQueryContext = {
 export const LIMIT = 200;
 const ZOD_MSG =
   "Kabiro encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
-const ACTION_PREFIXES = [
+export const ACTION_PREFIXES = [
   "change",
   "recheck",
   "question",
@@ -56,6 +56,7 @@ const ACTION_PREFIXES = [
   "review",
   "verification",
 ] as const;
+export const ACTION_PREFIX_SET: ReadonlySet<string> = new Set(ACTION_PREFIXES);
 
 export const uuidList = (ids: string[]) =>
   ids.length
@@ -247,15 +248,20 @@ function groupDiscussion(
   }));
 }
 
-export async function collectActivitySources(ctx: InboxQueryContext): Promise<AttentionSource[]> {
+export async function collectActivitySources(
+  ctx: InboxQueryContext,
+  onlyPrefix?: string,
+): Promise<AttentionSource[]> {
   const devIDs = scopeIDs(ctx.scopes, "develop");
   const manageIDs = scopeIDs(ctx.scopes, "manage");
   const [devSet, followedSet] = [new Set(devIDs), new Set(ctx.followedIDs)];
   const pArr = uuidList(ctx.projectIDs);
+  const want = (prefix: string) => !onlyPrefix || onlyPrefix === prefix;
 
   const [conv, coding, feedback, resp, inputs] = await Promise.all([
-    ctx.db
-      .execute<DiscussionRow & { visibility: string | null }>(sql`
+    want("conversation")
+      ? ctx.db
+          .execute<DiscussionRow & { visibility: string | null }>(sql`
         SELECT ce.conversation_id AS "groupId", ce.id AS "eventId", tc.project_id AS "projectId",
           tc.ticket_id AS "ticketId", ce.body AS text, ce.payload->>'contextId' AS "contextId",
           ce.payload->>'visibility' AS visibility, ce.mentioned_user_ids AS "mentionedUserIds",
@@ -267,20 +273,21 @@ export async function collectActivitySources(ctx: InboxQueryContext): Promise<At
           AND ${followedOrMentionedSql(ctx, sql`ce.mentioned_user_ids`)}
           AND ce.actor='user' AND ce.kind IN ('user-message','answer') AND ce.created_by<>${ctx.userID}::uuid
         ORDER BY ce.created_at DESC, ce.ordinal DESC LIMIT ${LIMIT * 4}`)
-      .then((rows) =>
-        groupDiscussion(
-          rows.filter((r) => r.visibility !== "developer" || devSet.has(r.projectId)),
-          {
-            prefix: "conversation",
-            mentionTitle: "You were mentioned in Ticket chat",
-            activityTitle: "New Ticket discussion",
-            capability: "contribute",
-            userID: ctx.userID,
-            followedSet,
-          },
-        ),
-      ),
-    devIDs.length > 0
+          .then((rows) =>
+            groupDiscussion(
+              rows.filter((r) => r.visibility !== "developer" || devSet.has(r.projectId)),
+              {
+                prefix: "conversation",
+                mentionTitle: "You were mentioned in Ticket chat",
+                activityTitle: "New Ticket discussion",
+                capability: "contribute",
+                userID: ctx.userID,
+                followedSet,
+              },
+            ),
+          )
+      : [],
+    want("coding") && devIDs.length > 0
       ? ctx.db
           .execute<DiscussionRow>(sql`
             SELECT at.change_id AS "groupId", at.id AS "eventId", at.project_id AS "projectId",
@@ -304,18 +311,19 @@ export async function collectActivitySources(ctx: InboxQueryContext): Promise<At
             }),
           )
       : [],
-    ctx.db
-      .execute<{
-        id: string;
-        messages: Array<{
-          id: string;
-          authorId: string;
-          body: string;
-          createdAt: string;
-        }> | null;
-        projectId: string;
-        ticketId: string;
-      }>(sql`
+    want("feedback")
+      ? ctx.db
+          .execute<{
+            id: string;
+            messages: Array<{
+              id: string;
+              authorId: string;
+              body: string;
+              createdAt: string;
+            }> | null;
+            projectId: string;
+            ticketId: string;
+          }>(sql`
         SELECT rf.id, rf.messages, ch.project_id AS "projectId", ch.ticket_id AS "ticketId"
         FROM kabiro.review_feedback rf
         JOIN kabiro.change ch ON ch.id=rf.change_id
@@ -323,48 +331,52 @@ export async function collectActivitySources(ctx: InboxQueryContext): Promise<At
         WHERE ch.project_id=ANY(${pArr}) AND ${RECENT_TK}
           AND ${followedOrMentionedSql(ctx, sql`rf.mentioned_user_ids`)}
         ORDER BY rf.created_at DESC, rf.id DESC LIMIT ${LIMIT * 4}`)
-      .then((rows) =>
-        rows
-          .flatMap((r) => {
-            const following = followedSet.has(r.ticketId);
-            const matching = (r.messages ?? [])
-              .filter(
-                (m) =>
-                  m.authorId !== ctx.userID &&
-                  (following || mentionedPeople(m.body).includes(ctx.userID)),
-              )
-              .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-            const latest = matching[0];
-            if (!latest) return [];
-            const mentioned = mentionedPeople(latest.body).includes(ctx.userID);
-            return [
-              {
-                id: `feedback:${r.id}`,
-                kind: (mentioned ? "feedback-mention" : "feedback") as InboxItemKind,
-                eventId: latest.id,
-                projectId: r.projectId,
-                ticketId: r.ticketId,
-                title: mentioned ? "You were mentioned in review" : "New review discussion",
-                preview: latest.body,
-                createdAt: latest.createdAt,
-                updates: matching.length,
-                target: "review" as const,
-                targetId: r.id,
-                capability: "contribute" as const,
-              },
-            ];
-          })
-          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-          .slice(0, LIMIT),
-      ),
-    ctx.db
-      .execute<{
-        id: string;
-        projectId: string;
-        eventId: string;
-        createdAt: string;
-        actorName: string | null;
-      }>(sql`
+          .then((rows) =>
+            rows
+              .flatMap((r) => {
+                const following = followedSet.has(r.ticketId);
+                const matching = (r.messages ?? [])
+                  .filter(
+                    (m) =>
+                      m.authorId !== ctx.userID &&
+                      (following || mentionedPeople(m.body).includes(ctx.userID)),
+                  )
+                  .sort(
+                    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+                  );
+                const latest = matching[0];
+                if (!latest) return [];
+                const mentioned = mentionedPeople(latest.body).includes(ctx.userID);
+                return [
+                  {
+                    id: `feedback:${r.id}`,
+                    kind: (mentioned ? "feedback-mention" : "feedback") as InboxItemKind,
+                    eventId: latest.id,
+                    projectId: r.projectId,
+                    ticketId: r.ticketId,
+                    title: mentioned ? "You were mentioned in review" : "New review discussion",
+                    preview: latest.body,
+                    createdAt: latest.createdAt,
+                    updates: matching.length,
+                    target: "review" as const,
+                    targetId: r.id,
+                    capability: "contribute" as const,
+                  },
+                ];
+              })
+              .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+              .slice(0, LIMIT),
+          )
+      : [],
+    want("responsibility")
+      ? ctx.db
+          .execute<{
+            id: string;
+            projectId: string;
+            eventId: string;
+            createdAt: string;
+            actorName: string | null;
+          }>(sql`
         SELECT tk.id, tk.project_id AS "projectId", tk.responsibility_event->>'id' AS "eventId",
           tk.responsibility_event->>'createdAt' AS "createdAt", au.name AS "actorName"
         FROM kabiro.ticket tk
@@ -374,22 +386,23 @@ export async function collectActivitySources(ctx: InboxQueryContext): Promise<At
           AND (tk.responsibility_event->>'userId')=${ctx.userID}
           AND (tk.responsibility_event->>'actorId')<>${ctx.userID}
         ORDER BY tk.responsibility_event->>'createdAt' DESC LIMIT ${LIMIT}`)
-      .then((rows) =>
-        rows.map<AttentionSource>((r) => ({
-          id: `responsibility:${r.id}`,
-          kind: "responsibility",
-          eventId: r.eventId,
-          projectId: r.projectId,
-          ticketId: r.id,
-          title: "You are responsible for this Ticket",
-          preview: `${r.actorName ?? ""} assigned you responsibility. This does not start Agent work.`,
-          createdAt: r.createdAt,
-          updates: 1,
-          target: "ticket",
-          capability: "contribute",
-        })),
-      ),
-    manageIDs.length > 0
+          .then((rows) =>
+            rows.map<AttentionSource>((r) => ({
+              id: `responsibility:${r.id}`,
+              kind: "responsibility",
+              eventId: r.eventId,
+              projectId: r.projectId,
+              ticketId: r.id,
+              title: "You are responsible for this Ticket",
+              preview: `${r.actorName ?? ""} assigned you responsibility. This does not start Agent work.`,
+              createdAt: r.createdAt,
+              updates: 1,
+              target: "ticket",
+              capability: "contribute",
+            })),
+          )
+      : [],
+    want("input") && manageIDs.length > 0
       ? ctx.db
           .execute<{
             id: string;

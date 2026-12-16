@@ -2,7 +2,6 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, modelSettings, usageOperation } from "#db/schema";
 import type { ModelProvider } from "#domain/models";
-import { unknownCounters } from "#domain/usage";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { runBounded } from "../../shared/run-bounded";
 import { createUsageJournal, drainOpenCodeUsage, listOpenCodeSessionTree } from "./journal";
@@ -107,22 +106,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
       outcome: "completed" | "failed" | "interrupted" | "unknown",
       locallyDenied = false,
     ) {
-      const operationID = `turn:${turnID}`;
-      const [operation] = await database.db
-        .select({ createdAt: usageOperation.createdAt })
-        .from(usageOperation)
-        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
-      if (!operation) return;
-      if (outcome !== "completed" && !locallyDenied) {
-        await journal.record(operationID, {
-          eventID: "unobserved",
-          source: "unobserved",
-          outcome,
-          counters: unknownCounters(),
-          occurredAt: operation.createdAt.toISOString(),
-        });
-      }
-      await journal.settle(operationID, outcome);
+      await journal.settle(`turn:${turnID}`, outcome, outcome !== "completed" && !locallyDenied);
     },
     async preparePersonal(input: {
       operationID: string;
@@ -167,30 +151,17 @@ export function createRecordedOpenCodeUsage(database: Database) {
       outcome: "completed" | "failed" | "interrupted" | "unknown",
     ) {
       const [admitted] = await database.db
-        .select({
-          id: usageOperation.id,
-          createdAt: usageOperation.createdAt,
-          settledAt: usageOperation.settledAt,
-        })
+        .select({ id: usageOperation.id })
         .from(usageOperation)
-        .where(eq(usageOperation.id, operationID));
-      if (!admitted || admitted.settledAt !== null) return;
+        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
+      if (!admitted) return;
       let drainFailed = false;
       try {
         await drainSessions(operationID, client, root);
       } catch {
         drainFailed = true;
       }
-      if (drainFailed || outcome !== "completed") {
-        await journal.record(operationID, {
-          eventID: "unobserved",
-          source: "unobserved",
-          outcome,
-          counters: unknownCounters(),
-          occurredAt: admitted.createdAt.toISOString(),
-        });
-      }
-      await journal.settle(operationID, outcome);
+      await journal.settle(operationID, outcome, drainFailed || outcome !== "completed");
     },
     async drainAttempt(attemptID: string, client: Client) {
       for (const op of await attemptOperations(attemptID))
@@ -198,14 +169,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
     },
     async markUnavailable(attemptID: string) {
       for (const op of await attemptOperations(attemptID)) {
-        await journal.record(op.id, {
-          eventID: "storage-unavailable",
-          source: "unobserved",
-          outcome: "unknown",
-          counters: unknownCounters(),
-          occurredAt: op.createdAt.toISOString(),
-        });
-        await journal.settle(op.id, "unknown");
+        await journal.settle(op.id, "unknown", true);
       }
     },
   };
