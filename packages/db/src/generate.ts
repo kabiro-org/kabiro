@@ -7,9 +7,6 @@ import * as schema from "./schema";
 const nativeDirectory = resolve(import.meta.dir, "../native");
 const baseline = resolve(import.meta.dir, "../migrations/0001_baseline.sql");
 
-const afterTablesSuffixes = ["-foreign-keys.sql", "-triggers.sql", "-seeds.sql"];
-const isAfterTables = (file: string) => afterTablesSuffixes.some((suffix) => file.endsWith(suffix));
-
 /** Build-time composition only. Installations execute the single sealed SQL baseline. */
 export async function generateBaseline() {
   const statements = await generateMigration(generateDrizzleJson({}), generateDrizzleJson(schema));
@@ -22,11 +19,9 @@ export async function generateBaseline() {
     .filter((file) => /^\d{2}-[a-z-]+\.sql$/.test(file))
     .sort();
   const beforeTables: string[] = [];
-  const afterTables: string[] = [];
   for (const file of files) {
     const source = await readFile(resolve(nativeDirectory, file), "utf8");
-    const section = `-- Native ${file}.\n${source.trim()}\n`;
-    (isAfterTables(file) ? afterTables : beforeTables).push(section);
+    beforeTables.push(`-- Native ${file}.\n${source.trim()}\n`);
   }
   const source = [
     "-- Generated from Drizzle models and owned native PostgreSQL protections. Do not edit.",
@@ -36,7 +31,6 @@ export async function generateBaseline() {
     ...enums,
     ...beforeTables,
     ...tables,
-    ...afterTables,
     "",
   ].join("\n");
   const digest = createHash("sha256").update(source).digest("hex");

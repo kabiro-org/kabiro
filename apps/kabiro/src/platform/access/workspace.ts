@@ -17,7 +17,6 @@ export async function workspaceAuthorityIn(
   sql: DatabaseTransaction,
   workspaceID: string,
   userID: string,
-  write = false,
 ): Promise<WorkspaceAuthority> {
   const db = drizzleTransaction(sql);
   const [workspace] = await db
@@ -30,9 +29,7 @@ export async function workspaceAuthorityIn(
     .from(developmentWorkspace)
     .where(eq(developmentWorkspace.id, workspaceID));
   if (!workspace) throw new CommandError("not-found", "Workspace not found");
-  // Hold FOR SHARE on auth.user & project_membership only for state-mutating paths so
-  // concurrent account/membership revocations serialize properly while read hot paths stay lock-free.
-  await projectDevelopmentAuthorityIn(sql, userID, workspace.projectID, write);
+  await projectDevelopmentAuthorityIn(sql, userID, workspace.projectID);
   if (workspace.kind === "personal" && workspace.ownerID !== userID) {
     throw new CommandError("not-found", "Workspace not found");
   }
@@ -80,7 +77,7 @@ export async function workspaceWriteAuthorityIn(
   workspaceID: string,
   userID: string,
 ): Promise<WorkspaceAuthority> {
-  const workspace = await workspaceAuthorityIn(sql, workspaceID, userID, true);
+  const workspace = await workspaceAuthorityIn(sql, workspaceID, userID);
   if (workspace.changeID && (await hasActiveCodingTurnIn(sql, workspace.changeID))) {
     throw new CommandError(
       "conflict",

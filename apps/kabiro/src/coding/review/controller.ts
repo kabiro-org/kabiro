@@ -89,7 +89,7 @@ export async function reviewChangeIn(
     .from(change)
     .where(eq(change.id, changeID));
   if (!current) throw new CommandError("not-found", "Change not found");
-  await projectAccessIn(sql, userID, current.projectID, write);
+  await projectAccessIn(sql, userID, current.projectID);
   if (write && !EDITABLE_CHANGE_STATES.has(current.state))
     throw new CommandError("conflict", "Review feedback is read-only after Delivery starts");
   return current;

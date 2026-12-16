@@ -151,7 +151,7 @@ export async function personalGitRepository(
     );
   if (!record) return null;
   await database.client.begin((sql) =>
-    workspaceAuthorityIn(sql, active.workspaceID, active.userID, active.allowPush),
+    workspaceAuthorityIn(sql, active.workspaceID, active.userID),
   );
   return { repository: active.repository, allowPush: active.allowPush };
 }
@@ -200,7 +200,7 @@ export function createPersonalGit(
       await database.client.begin((sql) =>
         write
           ? workspaceWriteAuthorityIn(sql, workspaceID, userID)
-          : workspaceAuthorityIn(sql, workspaceID, userID, false),
+          : workspaceAuthorityIn(sql, workspaceID, userID),
       );
       throw new CommandError(
         row.attemptID ? "unavailable" : "conflict",
@@ -231,7 +231,7 @@ export function createPersonalGit(
   ) {
     await database.client.begin(async (sql) => {
       if (write) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
-      else await workspaceAuthorityIn(sql, workspaceID, userID, false);
+      else await workspaceAuthorityIn(sql, workspaceID, userID);
       const [current] = await drizzleTransaction(sql)
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)

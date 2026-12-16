@@ -1,9 +1,10 @@
 import { createDatabase } from "./client";
 import { migrationDigest, pendingMigrations, readMigration, shippedMigrations } from "./migrations";
+import { installationSetting } from "./schema";
 import { waitForDatabase } from "./wait";
 
 export async function runMigrations() {
-  const { client } = createDatabase(1);
+  const { client, db } = createDatabase(1);
   let locked = false;
   try {
     await waitForDatabase(client);
@@ -63,6 +64,13 @@ export async function runMigrations() {
         `;
       });
     }
+    await db
+      .insert(installationSetting)
+      .values([
+        { key: "maintenance", state: "disabled", payload: { enabled: false, requestedAt: null } },
+        { key: "attachment_storage", state: "ready", payload: { id: crypto.randomUUID() } },
+      ])
+      .onConflictDoNothing();
     return { applied: pending.map((file) => file.name), total: files.length };
   } catch (cause) {
     // A failed transactional step must roll back before releasing the session

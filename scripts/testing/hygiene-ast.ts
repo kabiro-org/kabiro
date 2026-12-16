@@ -3,7 +3,7 @@ import ts from "typescript";
 export const MAX_TS_FILE_LINES = 960;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
-const MAX_LIFECYCLE_TIMERS = 6;
+const MAX_LIFECYCLE_TIMERS = 2;
 
 export const stripComments = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");

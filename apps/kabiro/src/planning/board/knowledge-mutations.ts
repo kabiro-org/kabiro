@@ -17,10 +17,10 @@ export async function requireProjectAccess(
   db: PlanningTransaction,
   userID: string,
   projectID: string,
-  lock = true,
+  _lock = true,
   manage = false,
 ) {
-  await projectAuthorityIn(db, userID, projectID, manage, lock);
+  await projectAuthorityIn(db, userID, projectID, manage);
 }
 
 function classifyMovePageError(cause: unknown): CommandError {

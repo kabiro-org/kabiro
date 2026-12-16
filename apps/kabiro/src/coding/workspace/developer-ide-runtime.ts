@@ -118,7 +118,7 @@ export function createDeveloperIDERuntime(
       .leftJoin(ticket, eq(ticket.id, change.ticketId))
       .where(eq(developmentWorkspace.id, workspaceID));
     if (!row) throw new CommandError("not-found", "Workspace not found");
-    await projectDevelopmentAuthorityIn(database.client, userID, row.projectID, false);
+    await projectDevelopmentAuthorityIn(database.client, userID, row.projectID);
     if (row.kind === "personal" && row.ownerID !== userID)
       throw new CommandError("not-found", "Workspace not found");
     return row;

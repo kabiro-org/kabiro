@@ -282,7 +282,7 @@ export function createSubstrateExecution(
       if (sourceOnly === true) {
         if (!workspaceID || verificationID || isolated)
           throw new CommandError("forbidden", "Current Workspace Source grant required");
-        const ws = await workspaceAuthorityIn(tx, workspaceID, userID, true);
+        const ws = await workspaceAuthorityIn(tx, workspaceID, userID);
         const retained = await retainedSourceIn(tx, workspaceID, attemptID);
         if (!retained || retained.projectID !== config.projectID)
           throw new CommandError("conflict", "Current retained Actor Source grant required");

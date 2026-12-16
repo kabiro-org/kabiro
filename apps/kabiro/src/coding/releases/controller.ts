@@ -382,7 +382,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   return {
     async view(userID: string, projectID: string) {
-      const projectAccess = await projectAccessIn(database.client, userID, projectID, false);
+      const projectAccess = await projectAccessIn(database.client, userID, projectID);
       const canManageAccess = projectAccess.develop && projectAccess.manage;
       const [ctx, sha, releases, grantRows, [lastPublished]] = await Promise.all([
         project(projectID),

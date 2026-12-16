@@ -13,9 +13,10 @@ import {
   ticketDependency,
   ticketRevision,
 } from "#db/schema";
-import { insertInitialTicketIn } from "#db/ticket-authoring";
+import { insertInitialTicketIn, lockTicketDependenciesIn } from "#db/ticket-authoring";
 import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
+import { dependencyWouldCycle } from "#domain/ticket";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 
@@ -213,16 +214,15 @@ async function persistMembersAndDependencies(
             prerequisiteId: ticketDependency.prerequisiteId,
           })
           .from(ticketDependency)
-          .where(
-            and(
-              eq(ticketDependency.projectId, projectID),
-              inArray(ticketDependency.ticketId, reused),
-            ),
-          ),
+          .where(eq(ticketDependency.projectId, projectID)),
       ])
     : [[], []];
   const admitted = new Set(admittedRows.map((r) => r.ticketId));
   const existingEdges = new Set(edgeRows.map((r) => `${r.ticketId}:${r.prerequisiteId}`));
+  const workingEdges = edgeRows.map((r) => ({
+    ticketId: r.ticketId,
+    prerequisiteId: r.prerequisiteId,
+  }));
   const newEdges: Array<typeof ticketDependency.$inferInsert> = [];
   for (const member of input.proposal.members) {
     const id = identities.get(member.key) as string;
@@ -232,6 +232,13 @@ async function persistMembersAndDependencies(
       if (admitted.has(id)) {
         throw new CommandError("conflict", "Do not change dependencies of admitted implementation");
       }
+      if (dependencyWouldCycle(workingEdges, id, prerequisiteId)) {
+        throw new CommandError(
+          "conflict",
+          "Epic proposal dependencies would introduce a Ticket dependency cycle",
+        );
+      }
+      workingEdges.push({ ticketId: id, prerequisiteId });
       newEdges.push({ projectId: projectID, ticketId: id, prerequisiteId, createdBy: userID });
     }
   }
@@ -288,8 +295,8 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
     const digest = createHash("sha256").update(JSON.stringify(input.proposal)).digest("hex");
     return database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, projectID);
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended('ticket-dependencies:' || ${projectID}, 0))`;
       const db = drizzleTransaction(sql);
+      await lockTicketDependenciesIn(db, projectID);
       const [replay] = await db
         .select({
           id: epic.id,

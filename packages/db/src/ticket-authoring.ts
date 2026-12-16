@@ -1,9 +1,15 @@
 import { and, eq, sql } from "drizzle-orm";
-import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { type TicketFollowUpSource, ticket, ticketRevision } from "#db/schema";
+import {
+  authUser,
+  project,
+  projectMembership,
+  type TicketFollowUpSource,
+  ticket,
+  ticketRevision,
+} from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import { requirementDigest } from "#domain/digests";
 import { parseInitialRequirementMarkdown } from "#domain/requirement";
@@ -189,6 +195,15 @@ export async function insertInitialTicketIn(
   return created;
 }
 
+export async function lockTicketDependenciesIn(
+  db: Pick<Database, "execute">,
+  projectId: string,
+): Promise<void> {
+  await db.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket-dependencies:${projectId}`}, 0))`,
+  );
+}
+
 /** The authoritative create command shared by planning sync and Kabiro MCP. */
 export async function createPlanningTicketIn(
   db: Pick<Database, "insert" | "select" | "execute">,
@@ -196,19 +211,29 @@ export async function createPlanningTicketIn(
   value: unknown,
 ) {
   const input = createTicketInput.parse(value);
-  const access = z.array(z.object({ allowed: z.boolean() })).parse(
-    await db.execute(sql`
-    WITH account AS (SELECT id AS user_id, administrator_since FROM auth."user" WHERE id=${userID}::uuid
-      AND disabled_at IS NULL AND directory_disabled_at IS NULL FOR SHARE),
-    membership AS (SELECT user_id FROM kabiro.project_membership
-      WHERE project_id=${input.projectId}::uuid AND user_id=${userID}::uuid FOR SHARE),
-    project AS (SELECT id FROM kabiro.project WHERE id=${input.projectId}::uuid FOR SHARE)
-    SELECT EXISTS(SELECT 1 FROM project) AND EXISTS(SELECT 1 FROM account) AND
-      (EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
-       OR EXISTS(SELECT 1 FROM membership)) AS allowed
-  `),
+  const [access] = await db
+    .select({
+      disabledAt: authUser.disabledAt,
+      directoryDisabledAt: authUser.directoryDisabledAt,
+      administratorSince: authUser.administratorSince,
+      projectId: project.id,
+      memberUserId: projectMembership.userId,
+    })
+    .from(authUser)
+    .leftJoin(project, eq(project.id, input.projectId))
+    .leftJoin(
+      projectMembership,
+      and(eq(projectMembership.projectId, input.projectId), eq(projectMembership.userId, userID)),
+    )
+    .where(eq(authUser.id, userID));
+  const allowed = Boolean(
+    access &&
+      !access.disabledAt &&
+      !access.directoryDisabledAt &&
+      access.projectId &&
+      (access.administratorSince || access.memberUserId),
   );
-  if (!access[0]?.allowed) throw new Error("Project not found");
+  if (!allowed) throw new Error("Project not found");
   const state = input.state ?? "inbox";
   const initialRequirement =
     state === "ready" && input.description.trim()

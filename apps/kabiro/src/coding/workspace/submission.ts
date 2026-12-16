@@ -416,7 +416,7 @@ export function createWorkspaceSubmission(
         const existing = await findSubmission(input.requestID);
         if (existing) {
           await database.client.begin((sql) =>
-            workspaceAuthorityIn(sql, input.workspaceID, userID, true),
+            workspaceAuthorityIn(sql, input.workspaceID, userID),
           );
           sameInput(existing, userID, input);
           if (existing.state === "succeeded" || existing.state === "failed") return view(existing);

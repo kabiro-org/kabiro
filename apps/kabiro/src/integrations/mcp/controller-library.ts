@@ -48,11 +48,11 @@ export async function capabilitiesIn(
   userId: string,
   projectId?: string,
 ): Promise<LibraryCapabilities> {
-  const { systemManager } = await requireActiveAccountIn(sql, userId, true);
+  const { systemManager } = await requireActiveAccountIn(sql, userId);
   return {
     canManageSystem: systemManager,
     canManageProject: projectId
-      ? await projectAuthorityIn(sql, userId, projectId, false, true, { systemManager })
+      ? await projectAuthorityIn(sql, userId, projectId, false, { systemManager })
       : false,
   };
 }

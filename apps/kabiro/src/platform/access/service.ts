@@ -361,7 +361,7 @@ async function validateMembershipSettingIn(
   previous: Membership | undefined,
   setting: MembershipSetting,
 ) {
-  await requireActiveAccountIn(sql, targetID, true);
+  await requireActiveAccountIn(sql, targetID);
   if (targetID === actorID && setting.role === "developer" && previous?.role !== "developer")
     throw new CommandError("forbidden", "Another Project Manager must grant Developer access");
 }

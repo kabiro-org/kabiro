@@ -16,19 +16,18 @@ const backendPlaywrightIntegrationFiles = new Set([
   "test/integration/starter-preview-auth.test.ts",
 ]);
 const allowedBrowserIntervalFiles = new Set([
-  "apps/kabiro/src/platform/access/fresh-authentication.tsx",
   "apps/kabiro/src/planning/knowledge/workspace-generation.tsx",
   "apps/kabiro/src/app/ui/wait-elapsed.ts",
   "apps/kabiro/src/integrations/voice/voice-recorder.ts",
 ]);
 
-const MAX_NATIVE_SQL_LINES = 17;
+const MAX_NATIVE_SQL_LINES = 6;
 const MAX_PG_TRIGGERS = 0;
 const MAX_CREATE_EFFECT = 14;
 const MAX_CREATE_CHANGE_EFFECT = 45;
 const MAX_FOR_UPDATE_LOCKS = 40;
-const MAX_FOR_SHARE_LOCKS = 10;
-const MAX_ADVISORY_LOCKS = 5;
+const MAX_FOR_SHARE_LOCKS = 4;
+const MAX_ADVISORY_LOCKS = 4;
 
 type FileEntry = { file: string; source: string; clean: string };
 
@@ -280,8 +279,8 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
         `sql.unsafe() is forbidden in production code (use parameterized SQL): ${file}`,
       );
     forUpdates +=
-      source.match(/FOR\s+(?:NO\s+KEY\s+)?UPDATE|\.for\(\s*"(?:no key )?update"/g)?.length ?? 0;
-    forShares += source.match(/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/g)?.length ?? 0;
+      clean.match(/FOR\s+(?:NO\s+KEY\s+)?UPDATE|\.for\(\s*"(?:no key )?update"/g)?.length ?? 0;
+    forShares += clean.match(/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/g)?.length ?? 0;
     advisoryLocks += clean.match(/\bpg_advisory_(?:xact_)?lock\b/g)?.length ?? 0;
 
     if (!file.includes("i18n/locales/")) {
@@ -306,7 +305,7 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
     if (!allowedBrowserIntervalFiles.has(file))
       violations.push(`browser setInterval polling forbidden (use SSE or DOM observers): ${file}`);
   for (const allowed of allowedBrowserIntervalFiles)
-    if (!existsSync(resolve(root, allowed)))
+    if (!existsSync(resolve(root, allowed)) || !browserIntervals.has(allowed))
       violations.push(`stale allowedBrowserIntervalFiles entry in hygiene.ts: ${allowed}`);
   if (createEffects > MAX_CREATE_EFFECT)
     violations.push(

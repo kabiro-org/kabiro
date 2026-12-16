@@ -6,16 +6,11 @@ CREATE SCHEMA "kabiro";
 
 SET LOCAL search_path = kabiro, public;
 -- Native 01-extensions.sql.
--- Install after the Drizzle-owned auth and kabiro schemas, before types, routines and tables.
--- Compose functions before Drizzle tables/indexes/FKs, then native constraints/triggers/views/seeds.
--- The composer owns BEGIN/COMMIT, search_path and the final schema_migration digest.
-
+-- Install after the Drizzle-owned auth and kabiro schemas, before routines and tables.
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA kabiro;
-CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA kabiro;
 
 -- Native 04-planning-functions.sql.
--- Planning routines. Pure functions required before Drizzle tables and indexes.
-
+-- Planning routines required before Drizzle functional GIN indexes.
 CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT setweight(to_tsvector('simple', coalesce(title, '')), 'A') || setweight(to_tsvector('simple', coalesce(body, '')), 'B');
 $$;
@@ -1310,14 +1305,6 @@ CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" USIN
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" USING btree ("user_id","created_at" DESC NULLS FIRST);
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" USING btree ("change_id") WHERE ("kabiro"."verification"."state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]));
 CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspace_coding_session" USING btree ("workspace_id","space","updated_at" DESC NULLS LAST);
--- Native 11-installation-seeds.sql.
--- Seed the two installation singletons after tables and native guards.
--- schema_migration registration belongs to the composer and its final source digest.
-
-INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
-  ('maintenance','disabled','{"enabled":false,"requestedAt":null}'::jsonb),
-  ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
-
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'72c2f7e138ff26ed8ab71180a62d15443b1841a7a21e5b6086adf7ce32cb3d0d');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'292561fb82372bbfd3cf56c4d0c69ced1a37a507bd65b16ff1d7dbf39da26190');
 COMMIT;

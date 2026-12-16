@@ -94,7 +94,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     projectID: string,
     manage = false,
   ) {
-    const caps = await projectAccessIn(sql, userID, projectID, false);
+    const caps = await projectAccessIn(sql, userID, projectID);
     if (manage && !caps.manage)
       throw new CommandError("forbidden", "Project Manager access required");
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");

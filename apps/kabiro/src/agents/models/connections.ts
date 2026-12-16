@@ -424,7 +424,7 @@ export function createModelConnections(
       });
     },
     async save(userID: string, value: ModelConnectionWrite): Promise<ModelConnectionView> {
-      await requireSystemManagerIn(database.client, userID, undefined, false);
+      await requireSystemManagerIn(database.client, userID);
       const input = modelConnectionWrite.parse(value);
       const endpoint = validateModelEndpoint(input, endpointOrigins);
       if (!secrets.configured)

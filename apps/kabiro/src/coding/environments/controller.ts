@@ -54,7 +54,7 @@ export function createEnvironmentController(
     userID: string,
     environment: ProjectEnvironment,
   ): Promise<EnvironmentSettingsView> {
-    const access = await projectAccessIn(database.client, userID, projectID, false);
+    const access = await projectAccessIn(database.client, userID, projectID);
     if (!access.manage && !access.develop)
       throw new CommandError("forbidden", "Developer access required");
     const row = await current(database.client, projectID, environment);

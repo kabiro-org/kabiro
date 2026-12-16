@@ -19,12 +19,12 @@ function authorizeWorkspace(
   userID: string,
   workspaceID: string,
   write = false,
-  lockRead = false,
+  _lockRead = false,
 ) {
   return database.client.begin((sql) =>
     write
       ? workspaceWriteAuthorityIn(sql, workspaceID, userID)
-      : workspaceAuthorityIn(sql, workspaceID, userID, lockRead),
+      : workspaceAuthorityIn(sql, workspaceID, userID),
   );
 }
 

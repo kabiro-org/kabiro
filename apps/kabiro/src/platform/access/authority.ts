@@ -18,9 +18,8 @@ function authorityDb(target: AuthoritySQL): AuthorityDb {
   return "select" in target ? target : drizzleTransaction(target);
 }
 
-export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string, lock = false) {
-  const db = authorityDb(sql);
-  const query = db
+export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string) {
+  const [account] = await authorityDb(sql)
     .select({
       id: authUser.id,
       disabledAt: authUser.disabledAt,
@@ -29,7 +28,6 @@ export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string, 
     })
     .from(authUser)
     .where(eq(authUser.id, userID));
-  const [account] = lock ? await query.for("share") : await query;
   if (!account || account.disabledAt || account.directoryDisabledAt)
     throw new CommandError("forbidden", "Account access is disabled");
   return { systemManager: Boolean(account.administratorSince) };
@@ -39,18 +37,18 @@ export async function requireSystemManagerIn(
   sql: AuthoritySQL,
   userID: string,
   message = "System Manager access required",
-  lock = false,
 ) {
-  const { systemManager } = await requireActiveAccountIn(sql, userID, lock);
+  const { systemManager } = await requireActiveAccountIn(sql, userID);
   if (!systemManager) throw new CommandError("forbidden", message);
 }
 
-async function readUnlockedProjectAccess(
-  db: AuthorityDb,
+export async function projectAccessIn(
+  sql: AuthoritySQL,
   userID: string,
   projectID: string,
-  account: { systemManager: boolean } | undefined,
+  account?: { systemManager: boolean },
 ) {
+  const db = authorityDb(sql);
   if (!account) {
     const [row] = await db
       .select({
@@ -98,40 +96,14 @@ async function readUnlockedProjectAccess(
   );
 }
 
-export async function projectAccessIn(
-  sql: AuthoritySQL,
-  userID: string,
-  projectID: string,
-  lock = false,
-  account?: { systemManager: boolean },
-) {
-  const db = authorityDb(sql);
-  if (!lock) return readUnlockedProjectAccess(db, userID, projectID, account);
-  const { systemManager } = account ?? (await requireActiveAccountIn(sql, userID, true));
-  const memberQuery = db
-    .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
-    .from(projectMembership)
-    .where(and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, userID)));
-  const [[member], [row]] = await Promise.all([
-    memberQuery.for("share"),
-    db.select({ id: project.id }).from(project).where(eq(project.id, projectID)),
-  ]);
-  if (!row || (!member && !systemManager)) throw new CommandError("not-found", "Project not found");
-  return projectCapabilities(
-    systemManager ? "system-manager" : member?.role,
-    member?.manageProject,
-  );
-}
-
 export async function projectAuthorityIn(
   sql: AuthoritySQL,
   userID: string,
   projectID: string,
   manage = false,
-  lock = false,
   account?: { systemManager: boolean },
 ) {
-  const access = await projectAccessIn(sql, userID, projectID, lock, account);
+  const access = await projectAccessIn(sql, userID, projectID, account);
   if (manage && !access.manage)
     throw new CommandError("forbidden", "Project Manager access required");
   return access.manage;
@@ -141,10 +113,9 @@ export async function projectDevelopmentAuthorityIn(
   sql: AuthoritySQL,
   userID: string,
   projectID: string,
-  lock = false,
   account?: { systemManager: boolean },
 ) {
-  if (!(await projectAccessIn(sql, userID, projectID, lock, account)).develop)
+  if (!(await projectAccessIn(sql, userID, projectID, account)).develop)
     throw new CommandError("forbidden", "Developer access required");
 }
 

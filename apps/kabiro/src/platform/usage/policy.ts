@@ -35,15 +35,15 @@ async function authorizeUsageScopeIn(
   sql: UsageSQL,
   actorID: string,
   projectID: string | null,
-  options: { manage?: boolean; lock?: boolean } = {},
+  options: { manage?: boolean } = {},
 ) {
-  const { systemManager } = await requireActiveAccountIn(sql, actorID, options.lock ?? false);
+  const { systemManager } = await requireActiveAccountIn(sql, actorID);
   if (!projectID) {
     if (!systemManager)
       throw new CommandError("forbidden", "Kabiro usage requires System management");
     return { systemManager: true, manager: true };
   }
-  const access = await projectAccessIn(sql, actorID, projectID, options.lock ?? false, {
+  const access = await projectAccessIn(sql, actorID, projectID, {
     systemManager,
   });
   if (options.manage && !access.manage)
@@ -222,8 +222,8 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
     actorID: string,
     projectID: string | null,
     manage: boolean,
-    lock = false,
-  ) => authorizeUsageScopeIn(sql, actorID, projectID, { manage, lock });
+    _lock = false,
+  ) => authorizeUsageScopeIn(sql, actorID, projectID, { manage });
 
   async function readView(
     actorID: string,

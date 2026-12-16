@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { epic, ticket, ticketDependency } from "#db/schema";
+import { lockTicketDependenciesIn } from "#db/ticket-authoring";
 import { hasParentCycle } from "#domain/schema-primitives";
 import { dependencyWouldCycle } from "#domain/ticket";
 import { CommandError } from "../../shared/command-error";
@@ -27,9 +28,7 @@ async function lockTicketForDependency(
   ticketId: string,
   expectedVersion: number,
 ) {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket-dependencies:${projectId}`}, 0))`,
-  );
+  await lockTicketDependenciesIn(tx, projectId);
   const [current] = await tx
     .select({ version: ticket.version })
     .from(ticket)

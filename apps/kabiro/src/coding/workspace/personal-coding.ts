@@ -187,7 +187,7 @@ export function createPersonalCoding(
   ): Promise<PersonalCodingView> {
     const options = personalCodingViewInput.parse(rawOptions ?? {});
     const space: PersonalCodingSpace = options.space ?? "ide";
-    const target = await resolveWorkspace(database, workspaceID, userID, false);
+    const target = await resolveWorkspace(database, workspaceID, userID);
     const sessions = await loadSessions(database, workspaceID, space);
     const activeRow = pickSession(sessions, options.sessionId);
     const base = {
@@ -299,7 +299,7 @@ export function createPersonalCoding(
       | { kind: "cancel"; input: z.infer<typeof personalCodingFormCancelInput> },
   ): Promise<PersonalCodingView> {
     const space: PersonalCodingSpace = action.input.space ?? "ide";
-    const target = await resolveWorkspace(database, workspaceID, userID, true);
+    const target = await resolveWorkspace(database, workspaceID, userID);
     if (!isReady(target, true))
       throw new CommandError(
         "unavailable",
@@ -432,7 +432,7 @@ export function createPersonalCoding(
       userID: string,
       workspaceID: string,
     ): Promise<PersonalCodingSessionSummary[]> {
-      await resolveWorkspace(database, workspaceID, userID, false);
+      await resolveWorkspace(database, workspaceID, userID);
       return mapSessionSummaries(await loadAllSessions(database, workspaceID));
     },
 
@@ -449,7 +449,7 @@ export function createPersonalCoding(
     ): Promise<PersonalCodingView> {
       const input = personalCodingPromptInput.parse(raw);
       const space: PersonalCodingSpace = input.space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID, true);
+      const target = await resolveWorkspace(database, workspaceID, userID);
       if (!isReady(target, true))
         throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
       const [resolvedModel, sessions] = await Promise.all([
@@ -598,7 +598,7 @@ export function createPersonalCoding(
     ): Promise<PersonalCodingView> {
       const options = personalCodingViewInput.parse(rawOptions ?? {});
       const space: PersonalCodingSpace = options.space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID, true);
+      const target = await resolveWorkspace(database, workspaceID, userID);
       const session = pickSession(
         await loadSessions(database, workspaceID, space),
         options.sessionId,
@@ -644,7 +644,7 @@ export function createPersonalCoding(
     ): Promise<PersonalCodingView> {
       const space: PersonalCodingSpace =
         personalCodingViewInput.parse(rawOptions ?? {}).space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID, true);
+      const target = await resolveWorkspace(database, workspaceID, userID);
       const newRowID = crypto.randomUUID();
       await database.db.insert(workspaceCodingSession).values({
         id: newRowID,
@@ -666,7 +666,7 @@ export function createPersonalCoding(
     ): Promise<PersonalCodingView> {
       const options = personalCodingViewInput.parse(rawOptions ?? {});
       const space: PersonalCodingSpace = options.space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID, true);
+      const target = await resolveWorkspace(database, workspaceID, userID);
       if (!isReady(target, false))
         throw new CommandError("unavailable", "Workspace must be awake to undo the last turn.");
       const session = pickSession(
@@ -696,7 +696,7 @@ export function createPersonalCoding(
       workspaceID: string,
       path: string,
     ): Promise<{ path: string; diff: string }> {
-      await resolveWorkspace(database, workspaceID, userID, false);
+      await resolveWorkspace(database, workspaceID, userID);
       return { path, diff: (await git.diff(workspaceID, userID, path)).diff };
     },
 
@@ -708,7 +708,7 @@ export function createPersonalCoding(
     ): Promise<PersonalCodingView> {
       const options = personalCodingViewInput.parse(rawOptions ?? {});
       const space: PersonalCodingSpace = options.space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID, true);
+      const target = await resolveWorkspace(database, workspaceID, userID);
       const status = await readGitStatus(git, workspaceID, userID);
       const matched = path ? (status?.files.filter((i) => i.path === path) ?? []) : [];
       const items = path
@@ -744,7 +744,7 @@ export function createPersonalCoding(
       rawInput?: z.input<typeof personalCodingShipInput>,
     ): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> {
       const input = personalCodingShipInput.parse(rawInput ?? {});
-      const target = await resolveWorkspace(database, workspaceID, userID, true);
+      const target = await resolveWorkspace(database, workspaceID, userID);
       if (!isReady(target, false))
         throw new CommandError("unavailable", "Workspace must be awake to ship changes.");
       return shipWorkspaceToReview(database, git, {

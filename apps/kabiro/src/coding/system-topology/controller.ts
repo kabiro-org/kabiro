@@ -46,7 +46,7 @@ export function createSystemTopologyController(dependencies: {
   const repoScanCache = new Map<string, RepoScanResult>();
 
   async function requireSystemAuthority(userID: string, projectID: string) {
-    const access = await projectAccessIn(database.db, userID, projectID, false);
+    const access = await projectAccessIn(database.db, userID, projectID);
     if (!access.develop && !access.manage) {
       throw new CommandError(
         "forbidden",

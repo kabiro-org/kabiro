@@ -297,11 +297,11 @@ export function createIdentityConfiguration(
     },
     currentPolicy: () => withActive((auth) => auth.policy),
     async view(userID: string) {
-      await requireSystemManagerIn(database.client, userID, undefined, false);
+      await requireSystemManagerIn(database.client, userID);
       return buildView();
     },
     async save(userID: string, value: z.output<typeof identityConfigurationWrite>) {
-      await requireSystemManagerIn(database.client, userID, undefined, false);
+      await requireSystemManagerIn(database.client, userID);
       const input = identityConfigurationWrite.parse(value);
       if (input.configuration.issuer) {
         const url = new URL(input.configuration.issuer);

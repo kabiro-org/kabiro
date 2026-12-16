@@ -262,7 +262,6 @@ export async function resolvePersonalWorkspace(
   database: Database,
   workspaceID: string,
   userID: string,
-  write = false,
 ) {
   const [row] = await database.db
     .select({
@@ -284,11 +283,7 @@ export async function resolvePersonalWorkspace(
     .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
   if (!row) throw new CommandError("not-found", "Personal workspace not found");
-  if (write)
-    await database.client.begin((sql) =>
-      projectDevelopmentAuthorityIn(sql, userID, row.projectID, true),
-    );
-  else await projectDevelopmentAuthorityIn(database.client, userID, row.projectID, false);
+  await projectDevelopmentAuthorityIn(database.client, userID, row.projectID);
   if (row.ownerID !== userID) throw new CommandError("not-found", "Workspace not found");
   return {
     workspaceID: row.workspaceID,

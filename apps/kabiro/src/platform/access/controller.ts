@@ -14,20 +14,20 @@ type Database = ReturnType<typeof createDatabase>;
 
 export function createAccessController(database: Database) {
   async function isSystemManager(userID: string) {
-    const { systemManager } = await requireActiveAccountIn(database.client, userID, false);
+    const { systemManager } = await requireActiveAccountIn(database.client, userID);
     return systemManager;
   }
   async function requireSystemManager(userID: string) {
-    await requireSystemManagerIn(database.client, userID, undefined, false);
+    await requireSystemManagerIn(database.client, userID);
   }
   async function requireProject(userID: string, projectID: string, manage = false) {
-    await projectAuthorityIn(database.client, userID, projectID, manage, false);
+    await projectAuthorityIn(database.client, userID, projectID, manage);
   }
   async function requireDevelopment(userID: string, projectID: string) {
-    await projectDevelopmentAuthorityIn(database.client, userID, projectID, false);
+    await projectDevelopmentAuthorityIn(database.client, userID, projectID);
   }
   async function canDevelop(userID: string, projectID: string) {
-    return (await projectAccessIn(database.client, userID, projectID, false)).develop;
+    return (await projectAccessIn(database.client, userID, projectID)).develop;
   }
   async function requireRuntime(userID: string, attemptID: string, channel?: "app" | "ide") {
     const rows = await database.db

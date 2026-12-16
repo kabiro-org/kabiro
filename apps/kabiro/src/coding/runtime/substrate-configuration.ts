@@ -728,7 +728,7 @@ export async function substrateWorkspaceGrantIn(
   if (!(await lockChangeIn(sql, ws.changeID)).available)
     throw new CommandError("conflict", "Ticket execution is no longer active");
   if (sourceOnly) {
-    await workspaceAuthorityIn(sql, workspaceID, userID, true);
+    await workspaceAuthorityIn(sql, workspaceID, userID);
     return ws;
   }
   const [activeTurn] = await drizzleTransaction(sql)
