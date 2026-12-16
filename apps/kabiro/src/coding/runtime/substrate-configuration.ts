@@ -41,6 +41,14 @@ import { withRuntimeSingleflight } from "../../platform/installation/maintenance
 import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { readComputeSize, substrateResources } from "./substrate-resources";
+export {
+  absentBoundNativeResource,
+  createOrGetNativeResource,
+  deleteNativeActorAndTemplate,
+  deleteNativeResource,
+  ensureNativeResourceUid,
+  type NativeActorDeleteTarget,
+} from "./substrate-resources";
 import {
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
@@ -65,7 +73,6 @@ export type SubstrateIsolatedOwner = {
   promotionID: string | null;
 };
 
-const isNotFoundRPC = (e: unknown) => e instanceof SubstrateRPCError && e.code === "NotFound";
 export const isSourceTagFallbackRPC = (e: unknown) =>
   e instanceof SubstrateRPCError &&
   ["NotFound", "FailedPrecondition", "InvalidArgument"].includes(e.code);
@@ -327,40 +334,6 @@ export function configuredSubstrateInstallation() {
     : undefined;
 }
 
-export async function absentBoundNativeResource(
-  call: SubstrateCall,
-  method: string,
-  request: unknown,
-) {
-  try {
-    return await call(method, request);
-  } catch (error) {
-    if (isNotFoundRPC(error)) return null;
-    throw error;
-  }
-}
-
-export async function createOrGetNativeResource(
-  call: SubstrateCall,
-  kind: "Actor" | "ActorTemplate",
-  ref: { atespace: string; name: string },
-  createReq: unknown,
-) {
-  try {
-    return await call(`Create${kind}`, createReq);
-  } catch (error) {
-    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
-      const existing = await absentBoundNativeResource(
-        call,
-        `Get${kind}`,
-        kind === "Actor" ? { actor: ref } : { actorTemplate: ref },
-      );
-      if (existing) return existing;
-    }
-    throw error;
-  }
-}
-
 export function baseTagName(templateName: string, envVersion: number): string | null {
   if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName) || !Number.isInteger(envVersion) || envVersion < 0)
     return null;
@@ -487,42 +460,6 @@ export const substrateActorView = (actor: {
   state: actor.status.state,
   version: actor.metadata.version,
 });
-
-export async function deleteNativeResource(
-  call: SubstrateCall,
-  kind: "actor" | "template",
-  ref: { atespace: string; name: string },
-  expectedUid?: string,
-  expectedVersion?: string,
-): Promise<boolean> {
-  const isActor = kind === "actor";
-  const req = isActor ? { actor: ref } : { actorTemplate: ref };
-  const delMethod = isActor ? "DeleteActor" : "DeleteActorTemplate";
-  const getMethod = isActor ? "GetActor" : "GetActorTemplate";
-  const tryDelete = (uid: string, version: string) =>
-    call(delMethod, { ...req, options: { uid, version } });
-  try {
-    if (expectedUid && expectedVersion) {
-      try {
-        await tryDelete(expectedUid, expectedVersion);
-        return true;
-      } catch (cause) {
-        if (isNotFoundRPC(cause)) return true;
-        if (!(cause instanceof SubstrateRPCError && cause.code === "FailedPrecondition"))
-          return false;
-      }
-    }
-    const existing = await absentBoundNativeResource(call, getMethod, req);
-    if (!existing) return true;
-    const meta = (existing as { metadata?: { uid?: unknown; version?: unknown } }).metadata;
-    if (typeof meta?.uid !== "string" || typeof meta?.version !== "string") return false;
-    if (expectedUid && meta.uid !== expectedUid) return true;
-    await tryDelete(meta.uid, meta.version);
-    return true;
-  } catch (cause) {
-    return isNotFoundRPC(cause);
-  }
-}
 
 export async function readProjectEnvironmentIn(
   sql: SubstrateSQL,

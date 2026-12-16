@@ -2,12 +2,13 @@ package skills
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
-	"io"
-	"reflect"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/trust"
@@ -61,49 +62,53 @@ func TestNativeSkillsCancelledAdmission(t *testing.T) {
 	}
 }
 
-func TestNativeSkillsCommandUsesOnlyImmutableControlTools(t *testing.T) {
-	t.Setenv("BUN_OPTIONS", "--preload /workspace/project/untrusted.js")
-	t.Setenv("LD_PRELOAD", "/workspace/project/untrusted.so")
-	t.Setenv("KABIRO_OPENCODE_TOKEN", "must-not-inherit")
-	command := nativeSkillsCommand(t.Context(), `{"files":[]}`)
-	if command.Path != "/opt/kabiro/opencode/musl/bun" ||
-		!reflect.DeepEqual(command.Args, []string{nativeSkillsBun, "/opt/kabiro/opencode/server/install-skills.mjs"}) ||
-		command.Dir != "/" || !reflect.DeepEqual(command.Env, []string{"PATH=/usr/bin:/bin"}) ||
-		command.Cancel == nil || command.WaitDelay != 2*time.Second {
-		t.Fatalf("installer lost its fixed tools, environment or cancellation: %+v", command)
-	}
-	input, err := io.ReadAll(command.Stdin)
-	if err != nil || string(input) != `{"files":[]}` {
-		t.Fatalf("installer input: %q, %v", input, err)
-	}
-}
+func TestInstallSkillsToRootAtomicityIdempotencyAndSealing(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "admitted")
+	t.Cleanup(func() { _ = unsealAndRemove(root) })
 
-func TestNativeSkillsCommandCancellationReapsInstaller(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	command := nativeSkillsCommand(ctx, "")
-	command.Path, command.Args = "/bin/sh", []string{"sh", "-c", "exec sleep 60"}
-	if err := command.Start(); err != nil {
+	payload, err := json.Marshal(skillManifest{
+		Digest: "digest-a",
+		Files: []skillFileSpec{
+			{
+				Path:       "kabiro-11111111-2222-3333-4444-555555555555/SKILL.md",
+				Body:       base64.StdEncoding.EncodeToString([]byte("# Skill")),
+				Executable: false,
+			},
+			{
+				Path:       "kabiro-11111111-2222-3333-4444-555555555555/scripts/run.sh",
+				Body:       base64.StdEncoding.EncodeToString([]byte("#!/bin/sh\necho ok\n")),
+				Executable: true,
+			},
+		},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	cancel()
-	if err := command.Wait(); err == nil || command.ProcessState == nil {
-		t.Fatalf("cancelled installer was not reaped: %v", err)
-	}
-	if time.Since(start) > 3*time.Second {
-		t.Fatal("installer cancellation exceeded its pipe/reaping bound")
-	}
-}
 
-func TestNativeSkillsOutputIsBounded(t *testing.T) {
-	output := newNativeSkillsOutput()
-	for range 10 {
-		if count, err := output.Write([]byte(strings.Repeat("x", 3000))); count != 3000 || err != nil {
-			t.Fatalf("output was not drained: %d, %v", count, err)
-		}
+	if err := installSkillsToRoot(string(payload), root); err != nil {
+		t.Fatalf("first install failed: %v", err)
 	}
-	if output.Len() != 2000 {
-		t.Fatalf("retained %d output bytes", output.Len())
+	// Idempotent replay with same digest succeeds.
+	if err := installSkillsToRoot(string(payload), root); err != nil {
+		t.Fatalf("idempotent install failed: %v", err)
+	}
+	// Sealed permissions verified.
+	info, err := os.Stat(filepath.Join(root, "kabiro-11111111-2222-3333-4444-555555555555/scripts/run.sh"))
+	if err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("expected 0555 executable script, got %v %v", info, err)
+	}
+	// Different digest rejected.
+	other, _ := json.Marshal(skillManifest{Digest: "digest-b", Files: []skillFileSpec{}})
+	if err := installSkillsToRoot(string(other), root); err == nil || !strings.Contains(err.Error(), "already bound") {
+		t.Fatalf("expected conflict for differing digest, got %v", err)
+	}
+	// Traversal paths rejected.
+	bad, _ := json.Marshal(skillManifest{
+		Digest: "digest-c",
+		Files:  []skillFileSpec{{Path: "../escape.txt", Body: "", Executable: false}},
+	})
+	if err := installSkillsToRoot(string(bad), filepath.Join(parent, "bad")); err == nil {
+		t.Fatal("expected traversal path to be rejected")
 	}
 }

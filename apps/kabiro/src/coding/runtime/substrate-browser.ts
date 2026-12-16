@@ -21,8 +21,9 @@ import { type IdlePreemptHandler, resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import {
   cachedPersistentControl,
-  createOrGetNativeResource,
-  deleteNativeResource,
+  deleteNativeActorAndTemplate,
+  ensureNativeResourceUid,
+  type NativeActorDeleteTarget,
   resolveBrowserComputeSize,
   type SubstrateInstallationConfiguration,
   substrateDigestImageSchema,
@@ -35,69 +36,6 @@ import {
 } from "./substrate-template";
 
 type BrowserDatabase = ReturnType<typeof createDatabase>;
-
-type NativeActorDeleteTarget = {
-  atespace: string;
-  actorName: string;
-  templateName?: string | undefined;
-  actorUid?: string | undefined;
-  templateUid?: string | undefined;
-  actorDone?: boolean | undefined;
-  templateDone?: boolean | undefined;
-};
-
-async function ensureNativeResourceUid(
-  call: SubstrateCall,
-  options: {
-    kind: "Actor" | "ActorTemplate";
-    ref: { atespace: string; name: string };
-    existing?: string | null | undefined;
-    createReq: unknown;
-    label: string;
-    signal?: AbortSignal | undefined;
-    onCreated?: ((uid: string) => Promise<void>) | undefined;
-  },
-): Promise<string> {
-  if (options.existing) return options.existing;
-  options.signal?.throwIfAborted();
-  const res = (await createOrGetNativeResource(
-    call,
-    options.kind,
-    options.ref,
-    options.createReq,
-  )) as {
-    metadata?: { uid?: string };
-  };
-  const uid = res.metadata?.uid ?? "";
-  if (!uid) throw new Error(`${options.label} ${options.kind} UID is missing`);
-  await options.onCreated?.(uid);
-  return uid;
-}
-
-async function deleteNativeActorAndTemplate(call: SubstrateCall, opts: NativeActorDeleteTarget) {
-  const { atespace, actorName, actorDone = false, templateDone = false } = opts;
-  const tpl = opts.templateName ?? actorName;
-  const actorGone =
-    actorDone ||
-    !atespace ||
-    !actorName ||
-    (await deleteNativeResource(call, "actor", { atespace, name: actorName }, opts.actorUid));
-  const templateGone =
-    templateDone ||
-    !atespace ||
-    !tpl ||
-    (actorGone &&
-      (await deleteNativeResource(call, "template", { atespace, name: tpl }, opts.templateUid)));
-  const now = new Date().toISOString();
-  return {
-    patch: {
-      ...(actorGone && !actorDone ? { actorDeletedAt: now } : {}),
-      ...(templateGone && !templateDone ? { templateDeletedAt: now } : {}),
-    } as Record<string, string>,
-    completed: actorGone && templateGone,
-    now,
-  };
-}
 type BrowserSQL = BrowserDatabase["client"] | DatabaseTransaction;
 type BrowserAppSpec = {
   name: string;
