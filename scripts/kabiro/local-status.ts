@@ -1,14 +1,18 @@
-import { localBaseURL as baseURL, namespace, release, run as runLocal } from "./local-kube";
+import {
+  localBaseURL as baseURL,
+  kubectl as k,
+  namespace,
+  release,
+  run as runLocal,
+} from "./local-kube";
 
-const run = (command: string[]) => runLocal(command, { allowFailure: true, captureStderr: true });
+const opts = { allowFailure: true, captureStderr: true } as const;
+const kubectl = (args: readonly string[]) => k(args, opts);
 
 const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
-  run(["helm", "-n", namespace, "list", "-f", `^${release}$`]),
-  run(["kubectl", "-n", namespace, "get", "pods", "-o", "wide"]),
-  run([
-    "kubectl",
-    "-n",
-    namespace,
+  runLocal(["helm", "-n", namespace, "list", "-f", `^${release}$`], opts),
+  kubectl(["get", "pods", "-o", "wide"]),
+  kubectl([
     "exec",
     `deployment/${release}`,
     "--",
@@ -16,10 +20,7 @@ const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
     "-e",
     'const r = await fetch("http://127.0.0.1:3000/health/ready?installation=complete"); console.log(r.status, await r.text());',
   ]),
-  run([
-    "kubectl",
-    "-n",
-    namespace,
+  kubectl([
     "exec",
     `${release}-postgres-0`,
     "--",
@@ -31,10 +32,7 @@ const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
     "-tAc",
     "SELECT 'migrations=' || count(*) FROM kabiro.schema_migration; SELECT 'max_connections=' || current_setting('max_connections');",
   ]),
-  run([
-    "kubectl",
-    "-n",
-    namespace,
+  kubectl([
     "exec",
     `deployment/${release}`,
     "--",
