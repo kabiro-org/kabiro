@@ -6,6 +6,7 @@ import {
   UnifiedChatComposer,
 } from "../../app/desktop/chat-primitives";
 import { t } from "../../app/i18n/client";
+import { COMPOSER_INPUT_SHELL_BASE_CLASS } from "../../app/ui/client";
 import { AgentVoiceOrb } from "../../integrations/voice/client";
 import { markdownHTML } from "../../planning/editor/client";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
@@ -288,7 +289,7 @@ export function AgentStudioChatPane() {
       </div>
 
       <div class="flex-none px-4 pt-1 pb-3.5">
-        <div class="mx-auto w-full max-w-2xl">
+        <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} mx-auto w-full max-w-2xl`}>
           <UnifiedChatComposer
             formClass="playground-composer"
             textareaClass="text-sm"
@@ -304,13 +305,16 @@ export function AgentStudioChatPane() {
               sendIfReady();
             }}
             toolbarStart={
-              <span class="block truncate text-[11px] text-ink-faint">
-                {t("desktop.agentsPlaygroundComposerHint")}
-              </span>
+              <div class="min-w-0 self-center [grid-area:attachments]">
+                <span class="block truncate text-[11px] text-ink-faint">
+                  {t("desktop.agentsPlaygroundComposerHint")}
+                </span>
+              </div>
             }
             voiceDisabled={wb().sending()}
             onTranscript={(transcript) =>
               dictateIntoTextarea(chatTextarea, transcript, {
+                fallback: wb().chatInput(),
                 onValue: (v) => wb().setChatInput(v),
               })
             }

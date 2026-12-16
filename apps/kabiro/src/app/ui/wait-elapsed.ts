@@ -8,19 +8,17 @@ export function createWaitElapsed(
   resolveOrigin: (value: unknown) => number = () => Date.now(),
 ) {
   const [now, setNow] = createSignal(Date.now());
+  const key = createMemo(waiting);
   const started = createMemo(() => {
-    const value = waiting();
+    const value = key();
     return value ? resolveOrigin(value) : undefined;
   });
-  createEffect(
-    () => started() !== undefined,
-    (active) => {
-      if (!active) return;
-      setNow(Date.now());
-      const timer = setInterval(() => setNow(Date.now()), intervalMilliseconds);
-      return () => clearInterval(timer);
-    },
-  );
+  createEffect(started, (origin) => {
+    if (origin === undefined) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), intervalMilliseconds);
+    return () => clearInterval(timer);
+  });
   return () => {
     const origin = started();
     return origin === undefined ? 0 : Math.max(0, now() - origin);
