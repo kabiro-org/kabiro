@@ -56,6 +56,20 @@ jobs:
           mise exec -- helm lint "${chart[@]}"
           mise exec -- helm template kabiro "${chart[@]}" \
             | mise exec -- kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0
+      - name: Pull pinned test container images
+        run: |
+          set -euo pipefail
+          for image in $(mise exec -- bun -e 'const p = await Bun.file("deploy/helm/kabiro/image-pins.json").json(); console.log([p.postgres, p.forgejo].join("\n"))'); do
+            pulled=0
+            for attempt in 1 2 3; do
+              if docker pull "$image"; then
+                pulled=1
+                break
+              fi
+              sleep 5
+            done
+            test "$pulled" -eq 1
+          done
       # Same policy as the local gate: one retry for a timing flake, none for a repeated failure.
       - name: Check source, Connector and owned controllers
         env:

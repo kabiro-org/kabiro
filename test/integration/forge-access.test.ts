@@ -8,6 +8,7 @@ import { createChangeController } from "../../apps/kabiro/src/coding/change/cont
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { createForgeAccessReconciliation } from "../../apps/kabiro/src/platform/access/forge";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/runtime";
+import imagePins from "../../deploy/helm/kabiro/image-pins.json";
 import { ensureLocalForgeIdentity } from "../../scripts/kabiro/forge-identity";
 import { installForgeBrowserLogout } from "../../scripts/kabiro/forge-logout";
 import { fixture } from "../fixtures/change-agent-turns";
@@ -23,10 +24,19 @@ import {
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
-const runCmd = async (args: string[]) => {
-  const child = Bun.spawn(args, { stdout: "pipe", stderr: "ignore" });
-  const out = await new Response(child.stdout).text();
-  if ((await child.exited) !== 0) throw new Error(`Command ${args[0]} failed`);
+const runCmd = async (args: string[], suppressStderr = false) => {
+  const child = Bun.spawn(args, { stdout: "pipe", stderr: suppressStderr ? "ignore" : "pipe" });
+  const [out, err, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    suppressStderr ? Promise.resolve("") : new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (code !== 0) {
+    const detail = err.trim().slice(-500);
+    throw new Error(
+      `Command ${args.slice(0, 2).join(" ")} failed (exit ${code})${detail ? `: ${detail}` : ""}`,
+    );
+  }
   return out.trim();
 };
 
@@ -40,7 +50,8 @@ test("pinned Forgejo wires local identity and enforces Playwright browser SSO lo
   const forgePort = listener.port;
   await listener.stop(true);
   const origin = `http://127.0.0.1:${forgePort}`;
-  const forgejo = (...args: string[]) => runCmd(["docker", "exec", container, "forgejo", ...args]);
+  const forgejo = (...args: string[]) =>
+    runCmd(["docker", "exec", container, "forgejo", ...args], true);
   const waitHealth = () =>
     eventually(
       () => fetch(`${origin}/api/healthz`).catch(() => undefined),
@@ -64,7 +75,7 @@ test("pinned Forgejo wires local identity and enforces Playwright browser SSO lo
       ...env,
       "--publish",
       `127.0.0.1:${forgePort}:3000`,
-      "codeberg.org/forgejo/forgejo:17.0.0-rootless@sha256:6554520f7574602100b7d6620c6ac5b18cec30325f823777497eac36234f5cf8",
+      imagePins.forgejo,
     ]);
     created = true;
     await waitHealth();
