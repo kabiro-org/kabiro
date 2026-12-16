@@ -45,6 +45,25 @@ const patchCell = <T>(cell: QueryCell<T>, update: (cur: T) => T) => {
   if (cur !== undefined) cell.mutate(update(cur));
 };
 
+async function runOptimistic<TState, TResult>(
+  cell: QueryCell<TState>,
+  optimistic: (prev: TState) => TState | undefined,
+  execute: () => Promise<TResult>,
+  commit: (cur: TState, result: TResult) => TState,
+): Promise<TResult> {
+  const prev = untrack(cell.data);
+  const next = prev !== undefined ? optimistic(prev) : undefined;
+  if (next !== undefined) cell.mutate(next);
+  try {
+    const result = await execute();
+    patchCell(cell, (cur) => commit(cur, result));
+    return result;
+  } catch (cause) {
+    if (prev !== undefined) cell.mutate(prev);
+    throw cause;
+  }
+}
+
 export function seedBootstrapPlanningCache(
   userId: string,
   projects?: PlanningProjectsSnapshot,
@@ -97,25 +116,20 @@ export async function optimisticSetProjectBackground(
   run = (args: z.output<typeof projectBackgroundInput>) => setProjectBackground({ data: [args] }),
 ) {
   const args = projectBackgroundInput.parse(raw);
-  const prev = untrack(projectsQuery.data);
-  if (prev)
-    projectsQuery.mutate({
+  return runOptimistic(
+    projectsQuery,
+    (prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
         p.id === args.projectId ? { ...p, desktopBackgroundKey: args.desktopBackgroundKey } : p,
       ),
-    });
-  try {
-    const updated = await run(args);
-    patchCell(projectsQuery, (cur) => ({
+    }),
+    () => run(args),
+    (cur, updated) => ({
       ...cur,
       projects: cur.projects.map((p) => (p.id === updated.id ? updated : p)),
-    }));
-    return updated;
-  } catch (cause) {
-    if (prev) projectsQuery.mutate(prev);
-    throw cause;
-  }
+    }),
+  );
 }
 
 export async function optimisticMoveTicket(
@@ -124,27 +138,24 @@ export async function optimisticMoveTicket(
   run = (args: z.output<typeof moveTicketInput>) => movePlanningTicket({ data: [args] }),
 ) {
   const args = moveTicketInput.parse(raw);
-  const before = untrack(boardQuery.data);
-  const found =
-    before?.activeTickets.find((t) => t.id === args.ticketId) ??
-    before?.historyTickets.find((t) => t.id === args.ticketId);
-  if (before && found)
-    boardQuery.mutate(
-      upsertBoardTicket(before, {
-        ...found,
-        state: args.state,
-        version: args.expectedVersion + 1,
-        updatedAt: Date.now(),
-      }),
-    );
-  try {
-    const updated = await run(args);
-    patchCell(boardQuery, (b) => upsertBoardTicket(b, updated));
-    return updated;
-  } catch (cause) {
-    if (before) boardQuery.mutate(before);
-    throw cause;
-  }
+  return runOptimistic(
+    boardQuery,
+    (before) => {
+      const found =
+        before.activeTickets.find((t) => t.id === args.ticketId) ??
+        before.historyTickets.find((t) => t.id === args.ticketId);
+      return found
+        ? upsertBoardTicket(before, {
+            ...found,
+            state: args.state,
+            version: args.expectedVersion + 1,
+            updatedAt: Date.now(),
+          })
+        : undefined;
+    },
+    () => run(args),
+    upsertBoardTicket,
+  );
 }
 
 export async function createBoardTicket(

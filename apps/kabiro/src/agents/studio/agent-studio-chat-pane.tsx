@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type { ProjectAgentRunStep } from "#domain/project-agents";
 import {
   ChatEmptyState,
@@ -10,6 +10,8 @@ import {
 } from "../../app/desktop/chat-primitives";
 import { t } from "../../app/i18n/client";
 import { COMPOSER_INPUT_SHELL_BASE_CLASS } from "../../app/ui/client";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
+import { Icon } from "../../app/ui/icon";
 import { AgentVoiceOrb } from "../../integrations/voice/client";
 import { markdownHTML } from "../../planning/editor/client";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
@@ -64,7 +66,6 @@ function ComparisonPane(props: {
 }
 
 function ToolStepInspectorCard(props: { step: ProjectAgentRunStep }) {
-  const [expanded, setExpanded] = createSignal(false);
   const formattedOutput = () => {
     if (!props.step.structuredContent) return props.step.outputPreview ?? "";
     try {
@@ -82,36 +83,30 @@ function ToolStepInspectorCard(props: { step: ProjectAgentRunStep }) {
     ).filter(([, body]) => Boolean(body));
 
   return (
-    <div class="overflow-hidden rounded-md border border-line-subtle bg-window/80">
-      <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
-        <button
-          type="button"
-          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-semibold text-ink hover:text-river-deep"
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <span class="text-[10px] text-ink-faint">{expanded() ? "▾" : "▸"}</span>
+    <Collapsible class="group/step overflow-hidden rounded-md border border-line-subtle bg-window/80">
+      <CollapsibleTrigger class="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px] text-ink hover:text-river-deep [&>span>svg]:size-3 [&>span>svg]:text-ink-faint [&>span>svg]:-rotate-90 group-data-[open]/step:[&>span>svg]:rotate-0">
+        <span class="flex min-w-0 flex-1 items-center gap-1.5 text-left font-semibold">
+          <Icon name="chevron" />
           <span class={`size-1.5 flex-none rounded-full ${statusDotColor(props.step.status)}`} />
           <span class="truncate">{props.step.name}</span>
-        </button>
+        </span>
         <span class="flex-none text-ink-faint">{formatDuration(props.step.durationMs)}</span>
-      </div>
-      <Show when={expanded()}>
-        <div class="grid gap-2 border-t border-line-subtle bg-card/60 px-3 py-2 font-mono text-[11px]">
-          <For each={sections()}>
-            {([label, body, maxH]) => (
-              <div class="grid gap-0.5">
-                <span class="text-[10px] font-semibold text-ink-faint uppercase">{label}</span>
-                <pre
-                  class={`m-0 ${maxH} overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft`}
-                >
-                  {body}
-                </pre>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-    </div>
+      </CollapsibleTrigger>
+      <CollapsiblePanel class="grid gap-2 border-t border-line-subtle bg-card/60 px-3 py-2 font-mono text-[11px]">
+        <For each={sections()}>
+          {([label, body, maxH]) => (
+            <div class="grid gap-0.5">
+              <span class="text-[10px] font-semibold text-ink-faint uppercase">{label}</span>
+              <pre
+                class={`m-0 ${maxH} overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft`}
+              >
+                {body}
+              </pre>
+            </div>
+          )}
+        </For>
+      </CollapsiblePanel>
+    </Collapsible>
   );
 }
 
