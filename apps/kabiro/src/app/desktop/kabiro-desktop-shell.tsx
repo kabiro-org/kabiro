@@ -445,7 +445,10 @@ export function KabiroDesktopShell(props: {
     );
   }
 
-  const closeSetup = () => projectSetup?.show(false);
+  const closeSetup = () => {
+    projectSetup?.show(false);
+    if (!projectSetup?.pending()) projectSetup?.clear();
+  };
   return (
     <AttachmentProvider
       projectId={signals.selectedProjectID()}
@@ -515,8 +518,8 @@ export function KabiroDesktopShell(props: {
                 <ProjectSetupPanel
                   setup={setup()}
                   onSettings={() => {
-                    closeSetup();
                     workspaceActions.openSettings();
+                    closeSetup();
                   }}
                   onProject={(projectID) => {
                     closeSetup();

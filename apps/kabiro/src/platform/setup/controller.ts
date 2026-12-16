@@ -127,6 +127,107 @@ export function createProjectSetupController(options: {
     return observed.defaultBranch;
   }
 
+  const selectCommitted = (target: Pick<Database["db"], "select">, projectID: string) =>
+    target
+      .select({
+        id: project.id,
+        name: project.name,
+        slug: project.slug,
+        kind: expression<string | null>`${project.setupState}->'repositoryIntent'->>'kind'`,
+      })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+
+  async function commitCreatedProject(input: {
+    userID: string;
+    setupID: string;
+    projectID: string;
+    name: string;
+    slug: string;
+    kind: "starter" | "import";
+    branch: string;
+  }) {
+    let committedRow: { id: string; name: string; slug: string; kind: string | null } | undefined;
+    await sql.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      const [manager] = await tx
+        .select({ userID: authUser.id })
+        .from(authUser)
+        .where(and(eq(authUser.id, input.userID), isNotNull(authUser.administratorSince)));
+      if (!manager) throw new CommandError("forbidden", "System Manager access required");
+
+      const [existing] = await selectCommitted(tx, input.projectID);
+      if (existing) {
+        committedRow = existing;
+        return;
+      }
+
+      const repositoryUrl = new URL(
+        `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(input.slug)}`,
+        `${options.forgeOrigin}/`,
+      ).toString();
+      const intent = {
+        kind: input.kind,
+        state: "committed" as const,
+        userID: input.userID,
+        setupID: input.setupID,
+      };
+      await commitProjectRegistrationIn(
+        transaction,
+        { id: input.projectID, createdBy: input.userID },
+        {
+          createProject: () =>
+            options.createProjectIn(transaction, {
+              id: input.projectID,
+              slug: input.slug,
+              name: input.name,
+              repositoryUrl,
+              defaultBranch: input.branch,
+              actorTemplatePath: ".kabiro/actor-template.json",
+              createdBy: input.userID,
+            }),
+          afterAccessEnqueued: async (commitTx) => {
+            await commitTx
+              .update(project)
+              .set({
+                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(intent)}::jsonb)`,
+              })
+              .where(eq(project.id, input.projectID));
+          },
+        },
+      );
+    });
+    return committedRow;
+  }
+
+  const toView = (
+    row: { id: string; name: string; slug: string; kind: string | null },
+    fallbackKind: "starter" | "import",
+  ) =>
+    projectSetupView.parse({
+      projectID: row.id,
+      name: row.name,
+      slug: row.slug,
+      kind: row.kind === "import" || row.kind === "starter" ? row.kind : fallbackKind,
+    });
+
+  async function resolveUniqueConflict(
+    projectID: string,
+    slug: string,
+    kind: "starter" | "import",
+  ): Promise<ProjectSetupView | undefined> {
+    const [existing] = await selectCommitted(db, projectID);
+    if (existing) return toView(existing, kind);
+    const [taken] = await db
+      .select({ id: project.id })
+      .from(project)
+      .where(eq(project.slug, slug))
+      .limit(1);
+    if (taken) throw new CommandError("conflict", "A Project with that slug already exists.");
+    return undefined;
+  }
+
   async function create(userID: string, input: unknown): Promise<ProjectSetupView> {
     await access.requireSystemManager(userID);
     const value = projectSetupCreate.parse(input);
@@ -136,27 +237,8 @@ export function createProjectSetupController(options: {
 
     const setupID = deterministicSetupUUID("project-setup-id", userID, value.commandID);
     const projectID = deterministicSetupUUID("project-setup-project", userID, value.commandID);
-    const resultView = () =>
-      projectSetupView.parse({
-        projectID,
-        name: value.name,
-        slug: value.slug,
-        kind: value.kind,
-      });
-
-    const [replayed] = await db
-      .select({ id: project.id, name: project.name, slug: project.slug })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1);
-    if (replayed) {
-      return projectSetupView.parse({
-        projectID: replayed.id,
-        name: replayed.name,
-        slug: replayed.slug,
-        kind: value.kind,
-      });
-    }
+    const [replayed] = await selectCommitted(db, projectID);
+    if (replayed) return toView(replayed, value.kind);
 
     const [slugConflict] = await db
       .select({ id: project.id })
@@ -171,80 +253,25 @@ export function createProjectSetupController(options: {
         { setupID, slug: value.slug, kind: value.kind, sourceURL },
         value.importToken,
       );
-      let alreadyCommitted = false;
-
-      await sql.begin(async (transaction) => {
-        const tx = drizzleTransaction(transaction);
-        const [manager] = await tx
-          .select({ userID: authUser.id })
-          .from(authUser)
-          .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)));
-        if (!manager) throw new CommandError("forbidden", "System Manager access required");
-
-        const [existing] = await tx
-          .select({ id: project.id })
-          .from(project)
-          .where(eq(project.id, projectID));
-        if (existing) {
-          alreadyCommitted = true;
-          return;
-        }
-
-        const repositoryUrl = new URL(
-          `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(value.slug)}`,
-          `${options.forgeOrigin}/`,
-        ).toString();
-        const intent = {
-          kind: value.kind,
-          state: "committed" as const,
-          userID,
-          setupID,
-        };
-        await commitProjectRegistrationIn(
-          transaction,
-          { id: projectID, createdBy: userID },
-          {
-            createProject: () =>
-              options.createProjectIn(transaction, {
-                id: projectID,
-                slug: value.slug,
-                name: value.name,
-                repositoryUrl,
-                defaultBranch: branch,
-                actorTemplatePath: ".kabiro/actor-template.json",
-                createdBy: userID,
-              }),
-            afterAccessEnqueued: async (commitTx) => {
-              await commitTx
-                .update(project)
-                .set({
-                  setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(intent)}::jsonb)`,
-                })
-                .where(eq(project.id, projectID));
-            },
-          },
-        );
+      const committedRow = await commitCreatedProject({
+        userID,
+        setupID,
+        projectID,
+        name: value.name,
+        slug: value.slug,
+        kind: value.kind,
+        branch,
       });
-
-      if (!alreadyCommitted) {
-        await options.onCreated(projectID, userID);
-      }
-      return resultView();
+      if (committedRow) return toView(committedRow, value.kind);
+      await options.onCreated(projectID, userID);
+      return toView(
+        { id: projectID, name: value.name, slug: value.slug, kind: value.kind },
+        value.kind,
+      );
     } catch (error) {
       if (isUniqueViolation(error)) {
-        const [existing] = await db
-          .select({ id: project.id, name: project.name, slug: project.slug })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .limit(1);
-        if (existing) {
-          return projectSetupView.parse({
-            projectID: existing.id,
-            name: existing.name,
-            slug: existing.slug,
-            kind: value.kind,
-          });
-        }
+        const recovered = await resolveUniqueConflict(projectID, value.slug, value.kind);
+        if (recovered) return recovered;
       }
       logFailure("Project setup failed", error, {
         userId: userID,

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createDatabase } from "#db/client";
+import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
 import { signInCookie, withEnvSync } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 import { fixtureRuntime } from "./substrate";
@@ -127,7 +128,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       );
     }
     const environment = {
-      ...process.env,
+      ...verificationEnvironment(process.env),
       DATABASE_URL: databaseURL,
       KABIRO_HOST: "127.0.0.1",
       KABIRO_PORT: String(port),

@@ -59,7 +59,7 @@ async function runOptimistic<TState, TResult>(
     patchCell(cell, (cur) => commit(cur, result));
     return result;
   } catch (cause) {
-    if (prev !== undefined) cell.mutate(prev);
+    if (next !== undefined && prev !== undefined) cell.mutate(prev);
     throw cause;
   }
 }

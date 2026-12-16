@@ -30,7 +30,6 @@ export async function prepareBrowserBuild(
   environment: Environment,
   build: Build = buildKabiro,
   signal?: AbortSignal,
-  ownedDirectory?: string,
 ) {
   signal?.throwIfAborted();
   const inherited = environment["KABIRO_BUILD_DIRECTORY"];
@@ -42,9 +41,7 @@ export async function prepareBrowserBuild(
   const parent = resolve(root, ".kabiro/test-results/application-builds");
   await mkdir(parent, { recursive: true });
   signal?.throwIfAborted();
-  const directory = ownedDirectory
-    ? await mkdir(ownedDirectory).then(() => ownedDirectory)
-    : await mkdtemp(resolve(parent, "browser-ui-"));
+  const directory = await mkdtemp(resolve(parent, "browser-ui-"));
   environment["KABIRO_BUILD_DIRECTORY"] = directory;
   const dispose = async () => {
     if (environment["KABIRO_BUILD_DIRECTORY"] === directory)

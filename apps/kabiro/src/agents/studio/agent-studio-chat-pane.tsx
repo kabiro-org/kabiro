@@ -84,7 +84,7 @@ function ToolStepInspectorCard(props: { step: ProjectAgentRunStep }) {
 
   return (
     <Collapsible class="group/step overflow-hidden rounded-md border border-line-subtle bg-window/80">
-      <CollapsibleTrigger class="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px] text-ink hover:text-river-deep [&>span>svg]:size-3 [&>span>svg]:text-ink-faint [&>span>svg]:-rotate-90 group-data-[open]/step:[&>span>svg]:rotate-0">
+      <CollapsibleTrigger class="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px] text-ink hover:text-river-deep [&>span>svg]:size-3 [&>span>svg]:flex-none [&>span>svg]:text-ink-faint [&>span>svg]:-rotate-90 group-data-[open]/step:[&>span>svg]:rotate-0">
         <span class="flex min-w-0 flex-1 items-center gap-1.5 text-left font-semibold">
           <Icon name="chevron" />
           <span class={`size-1.5 flex-none rounded-full ${statusDotColor(props.step.status)}`} />

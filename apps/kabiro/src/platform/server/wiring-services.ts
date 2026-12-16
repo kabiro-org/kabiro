@@ -533,7 +533,6 @@ export async function wireProductAndServices({
     wikiSourceUpdates,
     setupReadiness,
     setupInspection,
-    projectSetup,
     projectService,
     externalMCP,
     projectAgentRoutes,

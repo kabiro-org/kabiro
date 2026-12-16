@@ -41,7 +41,7 @@ function fakeEnvStore(): EnvironmentSecrets {
 }
 
 describe("project setup integration", () => {
-  test("creates starter project synchronously with idempotent commandID replay and resets cleanly", () =>
+  test("creates starter project synchronously with idempotent commandID replay", () =>
     withDb(async (db) => {
       const dir = await mkdtemp(join(tmpdir(), "kabiro-setup-test-"));
       const configPath = join(dir, "native.json");
