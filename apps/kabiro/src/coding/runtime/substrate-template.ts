@@ -529,9 +529,7 @@ export type SubstrateIsolatedConfiguration = Omit<BaseSubstrateExecutionConfig, 
   };
 };
 export type SubstrateExecutionConfig =
-  | SubstrateConfiguration
-  | SubstrateVerificationConfiguration
-  | SubstrateIsolatedConfiguration;
+  SubstrateConfiguration | SubstrateVerificationConfiguration | SubstrateIsolatedConfiguration;
 export type StartAttemptHooks = {
   provisionIntent?: unknown;
   beforeInsertInTx?: (tx: DatabaseTransaction) => Promise<void>;

@@ -165,13 +165,18 @@ describe("Agent no-change outcome", () => {
                   )
                     return result;
                   return new Proxy(result, {
-                    get(t, prop, rec) {
-                      if (prop !== "values") return Reflect.get(t, prop, rec);
-                      return async () => {
-                        const rows = await t.values();
-                        await settleBetweenReads();
-                        return rows;
-                      };
+                    get(t, prop) {
+                      if (prop === "values" || prop === "raw") {
+                        return async () => {
+                          const rows = await (
+                            t[prop as "values" | "raw"] as () => Promise<unknown>
+                          )();
+                          await settleBetweenReads();
+                          return rows;
+                        };
+                      }
+                      const value = Reflect.get(t, prop, t);
+                      return typeof value === "function" ? value.bind(t) : value;
                     },
                   });
                 },

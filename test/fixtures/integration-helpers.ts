@@ -620,7 +620,7 @@ export function seedSetupReadinessTask(
     updatedAt: now,
     completedAt: state === "ready" ? now : null,
   });
-  return sql`UPDATE kabiro.project SET setup_readiness = jsonb_set(setup_readiness, ${`{${task}}`}::text[], ${entry}::jsonb) WHERE id=${projectId}`;
+  return sql`UPDATE kabiro.project SET setup_readiness = jsonb_set(setup_readiness, ${`{${task}}`}::text[], ${entry}::text::jsonb) WHERE id=${projectId}`;
 }
 
 export async function seedVerification(
@@ -640,7 +640,7 @@ export async function seedVerification(
   const [id, state] = [opts.id ?? uid(), opts.state ?? "succeeded"];
   const done = state === "succeeded" || state === "failed";
   await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
-    VALUES(${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${done ? sql`now()` : null},${JSON.stringify(opts.meta ?? {})}::jsonb)`;
+    VALUES(${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${done ? sql`now()` : null},${JSON.stringify(opts.meta ?? {})}::text::jsonb)`;
   return id;
 }
 
@@ -695,9 +695,9 @@ export async function seedApprovalAndMerge(
     candidateReviewId: opts.candidateReviewID ?? null,
   });
   await sql`UPDATE kabiro.change
-    SET delivery_approval = ${approval}::jsonb,
+    SET delivery_approval = ${approval}::text::jsonb,
       state = COALESCE(${opts.changeState ?? null}::text, state),
-      staging_promotion = COALESCE(${opts.stagingPromotion ?? null}::jsonb, staging_promotion),
+      staging_promotion = COALESCE(${opts.stagingPromotion ?? null}::text::jsonb, staging_promotion),
       meta = meta || jsonb_build_object('merge', jsonb_build_object(
         'id', ${uid()}::text, 'state', ${opts.mergeState}::text, 'approvalId', ${approvalID}::text,
         'commitSha', ${opts.commitSha}::text, 'baseSha', ${opts.baseSha ?? sha("a")}::text, 'pullRequestNumber', 1,

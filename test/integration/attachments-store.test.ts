@@ -384,7 +384,7 @@ test("attachment context pins authored sources to the exact turn and feedback so
     await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${conversationID},${f.projectID},${f.userID})`;
     const insertTurn = (r: AgentTurnRecord, digest: string) =>
       sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,authority,meta)
-        VALUES(${r.id},${r.commandId},${f.projectID},${conversationID},${f.userID},${JSON.stringify(r.command)}::jsonb,${JSON.stringify(r.authority)}::jsonb,${JSON.stringify({ inputDigest: digest })}::jsonb)`;
+        VALUES(${r.id},${r.commandId},${f.projectID},${conversationID},${f.userID},${JSON.stringify(r.command)}::text::jsonb,${JSON.stringify(r.authority)}::text::jsonb,${JSON.stringify({ inputDigest: digest })}::text::jsonb)`;
     const record: AgentTurnRecord = {
       id: crypto.randomUUID(),
       commandId: crypto.randomUUID(),
@@ -432,7 +432,7 @@ test("attachment context pins authored sources to the exact turn and feedback so
       [4, "user", isolated.file, null],
     ] as const)
       await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'plan',${attachmentMarkdown(file)},${JSON.stringify({ contextId: context })}::jsonb,${f.userID})`;
+        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'plan',${attachmentMarkdown(file)},${JSON.stringify({ contextId: context })}::text::jsonb,${f.userID})`;
     expect(await sql.begin((tx) => attachmentContextIn(tx, record.id))).toBe(before);
     expect(before).toContain(first.file.id);
     expect(before).not.toContain(later.file.id);
@@ -494,7 +494,7 @@ test("Build context reads the approved requirement revision rather than the late
       VALUES(${changeID},${f.projectID},${f.ticketID},${requirementID},'kabiro/change-0123456789ab',${"a".repeat(40)},'starting',${f.userID})`;
     const latest = attachmentMarkdown(newer.file);
     await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,meta,created_by)
-      VALUES(${crypto.randomUUID()},${f.ticketID},'document',1,${latest},${attachmentDigest(enc(latest))},${JSON.stringify({ title: "Unapproved edit", description: "", inputDigest: "b".repeat(64) })}::jsonb,${f.userID})`;
+      VALUES(${crypto.randomUUID()},${f.ticketID},'document',1,${latest},${attachmentDigest(enc(latest))},${JSON.stringify({ title: "Unapproved edit", description: "", inputDigest: "b".repeat(64) })}::text::jsonb,${f.userID})`;
     const conversationID = crypto.randomUUID();
     await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${conversationID},${f.projectID},${f.ticketID},${f.userID})`;
     for (const [ordinal, actor, file, payload] of [
@@ -503,10 +503,10 @@ test("Build context reads the approved requirement revision rather than the late
       [3, "project-agent", newer.file, {}],
     ] as const)
       await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'build',${attachmentMarkdown(file)},${JSON.stringify(payload)}::jsonb,${f.userID})`;
+        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'build',${attachmentMarkdown(file)},${JSON.stringify(payload)}::text::jsonb,${f.userID})`;
     const insertBuildTurn = (r: AgentTurnRecord, digest: string) =>
       sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta)
-        VALUES(${r.id},${r.commandId},${f.projectID},${f.ticketID},${changeID},${f.userID},${JSON.stringify(r.command)}::jsonb,${JSON.stringify(r.authority)}::jsonb,${JSON.stringify({ inputDigest: digest })}::jsonb)`;
+        VALUES(${r.id},${r.commandId},${f.projectID},${f.ticketID},${changeID},${f.userID},${JSON.stringify(r.command)}::text::jsonb,${JSON.stringify(r.authority)}::text::jsonb,${JSON.stringify({ inputDigest: digest })}::text::jsonb)`;
     const record: AgentTurnRecord = {
       id: crypto.randomUUID(),
       commandId: crypto.randomUUID(),

@@ -33,7 +33,7 @@ test("schema checks and partial indexes bind column objects rather than bare SQL
         if (is(chunk, PgColumn)) references++;
         else if (is(chunk, SQL)) chunk.queryChunks.forEach(inspect);
         else if (is(chunk, StringChunk)) {
-          const syntax = chunk.value.join("").replace(/'(?:''|[^'])*'/g, "");
+          const syntax = chunk.value.replace(/'(?:''|[^'])*'/g, "");
           for (const token of syntax.matchAll(/[A-Za-z_][A-Za-z_0-9]*/g))
             if (names.has(token[0])) bare.push(token[0]);
         }

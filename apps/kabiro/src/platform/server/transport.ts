@@ -119,10 +119,7 @@ export async function stopKabiroServers(
 }
 
 type KabiroSocketData =
-  | RuntimeSocketData
-  | DeveloperEditorSocketData
-  | AgentVoiceLiveSocketData
-  | DesktopVncSocketData;
+  RuntimeSocketData | DeveloperEditorSocketData | AgentVoiceLiveSocketData | DesktopVncSocketData;
 
 type KabiroTransportServices = KabiroProtocolServices &
   Pick<

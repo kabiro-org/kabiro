@@ -167,7 +167,7 @@ function buildObservedPatch(
             : runtimeAttempt.state,
       readyAt: ready ? query`coalesce(${runtimeAttempt.readyAt}, now())` : runtimeAttempt.readyAt,
       appReadyAt: ready
-        ? query`${JSON.stringify(healthy)}::jsonb || ${runtimeAttempt.appReadyAt}`
+        ? query`${JSON.stringify(healthy)}::text::jsonb || ${runtimeAttempt.appReadyAt}`
         : runtimeAttempt.appReadyAt,
       failure,
       updatedAt: query`now()`,

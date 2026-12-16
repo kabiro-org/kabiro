@@ -40,12 +40,7 @@ export const TICKET_REF_CLASS =
   "orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]";
 
 export type OrchestratorTicketStage =
-  | "review"
-  | "building"
-  | "spec"
-  | "ideas"
-  | "done"
-  | "cancelled";
+  "review" | "building" | "spec" | "ideas" | "done" | "cancelled";
 export interface RunningTaskEntry {
   readonly id: string;
   readonly kind: "ticket" | "coding";

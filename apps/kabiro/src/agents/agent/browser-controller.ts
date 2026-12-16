@@ -379,7 +379,7 @@ export function createBuildBrowserController(
         .update(browserSession)
         .set({
           state: "active",
-          meta: query`${browserSession.meta} || jsonb_build_object('inspectionContext', ${JSON.stringify(inspection)}::jsonb)`,
+          meta: query`${browserSession.meta} || jsonb_build_object('inspectionContext', ${JSON.stringify(inspection)}::text::jsonb)`,
           updatedAt: query`clock_timestamp()`,
         })
         .where(and(eq(browserSession.id, session.id), ne(browserSession.state, "closed")))

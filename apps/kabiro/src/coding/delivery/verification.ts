@@ -248,9 +248,9 @@ export function createDeliveryVerification(
       UPDATE kabiro.verification
       SET state=${succeeded ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
           meta=meta || jsonb_build_object('diagnosis', CASE WHEN ${succeeded} THEN
-            CASE WHEN octet_length((COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::jsonb)::text)<=24000
-              THEN COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::jsonb ELSE NULLIF(meta->'diagnosis','null'::jsonb) END
-            ELSE ${diagJson}::jsonb END)
+            CASE WHEN octet_length((COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
+              THEN COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb ELSE NULLIF(meta->'diagnosis','null'::jsonb) END
+            ELSE ${diagJson}::text::jsonb END)
       WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (NULLIF(meta->'diagnosis','null'::jsonb) IS NULL OR ${succeeded})
       RETURNING change_id AS "changeId", NULLIF(meta->'diagnosis','null'::jsonb) AS diagnosis`;
     if (recorded) await notifyChangeById(db, recorded.changeId);
@@ -325,7 +325,7 @@ export function createDeliveryVerification(
         });
         const [failed] = await database.client<{ changeId: string }[]>`
           UPDATE kabiro.verification SET state='failed', summary=${diag.summary}, completed_at=now(), updated_at=now(),
-              meta=meta || jsonb_build_object('diagnosis', ${JSON.stringify(diag)}::jsonb)
+              meta=meta || jsonb_build_object('diagnosis', ${JSON.stringify(diag)}::text::jsonb)
           WHERE id=${v.id} AND runtime_attempt_id=${v.runtimeAttemptID} AND state IN ('pending','runner-starting','running')
           RETURNING change_id AS "changeId"`;
         if (failed) await notifyChangeById(db, failed.changeId);

@@ -182,7 +182,7 @@ test(
         ];
 
         await sql`UPDATE kabiro.project SET repository_url=${`${publicURL}/kabiro/${repo}.git`} WHERE id=${owned.projectID}`;
-        await sql`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload) VALUES('forge_connection','ready',${owned.userID},${JSON.stringify({ sourceName: "Kabiro", discoveryUrl: "https://example.invalid/oidc", redirectUri: "https://example.invalid/callback", sourceId: 1, intendedBy: owned.userID, observedAt: new Date().toISOString() })}::jsonb)`;
+        await sql`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload) VALUES('forge_connection','ready',${owned.userID},${JSON.stringify({ sourceName: "Kabiro", discoveryUrl: "https://example.invalid/oidc", redirectUri: "https://example.invalid/callback", sourceId: 1, intendedBy: owned.userID, observedAt: new Date().toISOString() })}::text::jsonb)`;
         const protections: Array<{ protectedFiles?: string }> = [];
         let [failGrant, loseProtect] = [false, false];
         const access = createForgeAccessReconciliation({

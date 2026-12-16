@@ -34,8 +34,8 @@ async function seedRunningActor(f: Fixture, actor: NativeActor, sessionID?: stri
   await f.database.client.begin(async (sql) => {
     await sql`UPDATE kabiro.runtime_attempt
       SET state='starting',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
-        observation=${JSON.stringify(observation)}::jsonb,
-        meta=jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify(bound)}::jsonb)
+        observation=${JSON.stringify(observation)}::text::jsonb,
+        meta=jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify(bound)}::text::jsonb)
       WHERE id=${f.attemptID}`;
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
@@ -57,8 +57,8 @@ test(
         await sql.begin(async (tx) => {
           await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
           VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'starting',${f.userID},${f.atespace},${actorUID},
-            jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: substrateActorSelector("owned-native-secret", f.attemptID) })}::jsonb),
-            ${JSON.stringify({ configuration: { connection: f.config.connection } })}::jsonb)`;
+            jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: substrateActorSelector("owned-native-secret", f.attemptID) })}::text::jsonb),
+            ${JSON.stringify({ configuration: { connection: f.config.connection } })}::text::jsonb)`;
           await tx`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
           await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id='ses_owned_unresolved',session_state='working',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
         });

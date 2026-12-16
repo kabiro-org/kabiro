@@ -156,7 +156,7 @@ test(
                     await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
                     await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
                   VALUES(${verificationID},${f.changeID},${revision},1,1,${f.userID},
-                    ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-private-runner-token", runnerJobHandle: "owned-exact-job" })}::jsonb)`;
+                    ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-private-runner-token", runnerJobHandle: "owned-exact-job" })}::text::jsonb)`;
 
                     await expect(
                       runtime.startVerification(verificationID, uid()),
@@ -283,7 +283,7 @@ test(
                     provisioningAttemptID = runtimeIdentity(verificationID, 1).attemptID;
                     await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
                   VALUES(${verificationID},${f.changeID},${distinctRevision},2,102,${f.userID},
-                    ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-distinct-runner-token", runnerJobHandle: "owned-distinct-job" })}::jsonb)`;
+                    ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-distinct-runner-token", runnerJobHandle: "owned-distinct-job" })}::text::jsonb)`;
                     runtime = controller(configuration);
                     expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(
                       provisioningAttemptID,
@@ -553,7 +553,7 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
         const verificationID = uid();
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
           VALUES(${verificationID},${owned.changeID},${"d".repeat(40)},1,1,${owned.userID},
-            ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-token", runnerJobHandle: "owned-exact-job" })}::jsonb)`;
+            ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-token", runnerJobHandle: "owned-exact-job" })}::text::jsonb)`;
         const authorized = await sql.begin((tx) =>
           substrateVerificationAuthorityIn(tx, owned.projectID, verificationID, owned.userID),
         );

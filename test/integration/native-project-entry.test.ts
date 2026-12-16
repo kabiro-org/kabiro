@@ -142,7 +142,7 @@ async function entryFixture(
           ${generation},${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
             'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb),
-          ${provisionIntent}::jsonb)`;
+          ${provisionIntent}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (f.kind === "ticket")
         await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID} WHERE id=${f.changeID}`;
@@ -219,9 +219,9 @@ async function isolatedEntryFixture(
       };
       if (kind === "verification")
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
-          VALUES(${ownerID},${f.changeID},${"a".repeat(40)},1,1,${f.userID},${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: "owned-entry-job" })}::jsonb)`;
+          VALUES(${ownerID},${f.changeID},${"a".repeat(40)},1,1,${f.userID},${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: "owned-entry-job" })}::text::jsonb)`;
       else if (kind === "staging")
-        await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb WHERE id=${f.projectID}`;
+        await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::text::jsonb WHERE id=${f.projectID}`;
       else {
         const nowIso = new Date().toISOString();
         await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
@@ -242,7 +242,7 @@ async function isolatedEntryFixture(
               cleanedAt: null,
               completedAt: null,
               updatedAt: nowIso,
-            })}::jsonb,${f.userID})`;
+            })}::text::jsonb,${f.userID})`;
       }
       const atespace = { metadata: { uid: crypto.randomUUID() } };
       const template = { metadata: { uid: crypto.randomUUID(), version: "1" } };
@@ -281,7 +281,7 @@ async function isolatedEntryFixture(
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
           ${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(binding)}::jsonb),
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(binding)}::text::jsonb),
           ${JSON.stringify(intent)}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (kind === "verification")

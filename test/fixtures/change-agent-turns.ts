@@ -53,7 +53,7 @@ export async function disableStarterSkillsIn(
       updatedAt: now,
     };
     await sql`UPDATE kabiro.library_item
-      SET choices = CASE WHEN choices ? ${key} THEN choices ELSE jsonb_set(choices, ARRAY[${key}::text], ${JSON.stringify(record)}::jsonb, true) END
+      SET choices = CASE WHEN choices ? ${key} THEN choices ELSE jsonb_set(choices, ARRAY[${key}::text], ${JSON.stringify(record)}::text::jsonb, true) END
       WHERE id = ${choice.libraryId} AND kind = 'skill'`;
   }
 }

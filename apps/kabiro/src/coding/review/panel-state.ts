@@ -316,8 +316,7 @@ export type PreviewPopoverState =
   | { kind: "composer" }
   | { kind: "feedback"; feedbackID: string };
 export type PreviewDocumentState =
-  | { kind: "unloaded" }
-  | { kind: "loaded"; documentID: string; page: string };
+  { kind: "unloaded" } | { kind: "loaded"; documentID: string; page: string };
 export type PreviewDraftState = { capture: PanelReviewCapture | undefined; dirty: boolean };
 export type PreviewReviewData = { feedback: ReviewFeedback[]; readOnly: boolean };
 
@@ -423,9 +422,7 @@ export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | nu
 
 type ComposerPosition = { x: number; y: number };
 export type ReviewLoadState =
-  | { kind: "loading" }
-  | { kind: "failed" }
-  | { kind: "loaded"; view: VisualReview };
+  { kind: "loading" } | { kind: "failed" } | { kind: "loaded"; view: VisualReview };
 export type ComposerPhase =
   | { kind: "closed"; position: ComposerPosition; capture?: PanelReviewCapture | undefined }
   | { kind: "marking"; position: ComposerPosition; capture: PanelReviewCapture }

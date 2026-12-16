@@ -211,7 +211,7 @@ export function createSubstrateExecution(
     const [res] = await sql<{ id: string }[]>`
       UPDATE kabiro.runtime_attempt
       SET actor_uid = COALESCE(actor_uid, ${actor.metadata.uid}::uuid),
-          observation = ${JSON.stringify(toRuntimeActorObservation(actor))}::jsonb
+          observation = ${JSON.stringify(toRuntimeActorObservation(actor))}::text::jsonb
       WHERE id=${attemptID} AND deleted_at IS NULL AND (actor_uid IS NULL OR actor_uid=${actor.metadata.uid}::uuid)
       RETURNING id`;
     if (!res) throw new Error("Native current Actor UID binding changed");
@@ -359,9 +359,9 @@ export function createSubstrateExecution(
       fields.provisionIntent !== undefined ? JSON.stringify(fields.provisionIntent) : null;
     const [promoted] = await tx<{ id: string }[]>`
       UPDATE kabiro.runtime_attempt
-      SET state='starting', atespace=${atespace}, declared_apps=${JSON.stringify(declaredApps)}::jsonb,
-          revision=${fields.revision}, created_by=${fields.userID}, meta=${JSON.stringify(meta)}::jsonb,
-          provision_intent=COALESCE(provision_intent, ${provisionJson}::jsonb), updated_at=now()
+      SET state='starting', atespace=${atespace}, declared_apps=${JSON.stringify(declaredApps)}::text::jsonb,
+          revision=${fields.revision}, created_by=${fields.userID}, meta=${JSON.stringify(meta)}::text::jsonb,
+          provision_intent=COALESCE(provision_intent, ${provisionJson}::text::jsonb), updated_at=now()
       WHERE id=${attemptID} AND project_id=${fields.projectId} AND generation=${config.generation} AND atespace IS NULL
       RETURNING id`;
     if (!promoted) {
@@ -564,7 +564,7 @@ export function createSubstrateExecution(
       attemptID,
       {
         state: "paused",
-        meta: expression`${runtimeAttempt.meta} || jsonb_build_object('checkpoint', ${JSON.stringify(checkpoint)}::jsonb)`,
+        meta: expression`${runtimeAttempt.meta} || jsonb_build_object('checkpoint', ${JSON.stringify(checkpoint)}::text::jsonb)`,
         ...(!alreadySuspended ? { observation: toRuntimeActorObservation(returned) } : {}),
         failure: expression`CASE WHEN ${runtimeAttempt.readyAt} IS NULL THEN ${runtimeAttempt.failure} ELSE NULL END`,
         updatedAt: expression`now()`,

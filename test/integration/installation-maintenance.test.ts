@@ -47,7 +47,7 @@ function setKnowledgeGeneration(
     updatedAt: now,
     completedAt: state === "failed" ? now : null,
   });
-  return sql`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generation', ${payload}::jsonb) WHERE id = ${projectId}`;
+  return sql`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generation', ${payload}::text::jsonb) WHERE id = ${projectId}`;
 }
 
 test(

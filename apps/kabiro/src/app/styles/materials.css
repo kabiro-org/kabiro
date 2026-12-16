@@ -174,12 +174,12 @@
       translate: 0 -0.5px;
       scale: var(--glass-lift-scale);
       &:not(
-          .home-dump-send,
-          .lane-add-ticket,
-          .primary-button,
-          .stage-drop-pill,
-          [data-active="true"]
-        ) {
+        .home-dump-send,
+        .lane-add-ticket,
+        .primary-button,
+        .stage-drop-pill,
+        [data-active="true"]
+      ) {
         border-color: var(--glass-border-strong);
         background-image: var(--glass-sheen-hover);
       }

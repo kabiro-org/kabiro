@@ -80,11 +80,11 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     if (next) {
       await database.client`
         UPDATE kabiro.project_release SET state=${next.state}, failure=${next.failure ?? null},
-          attempt = CASE WHEN attempt->>'id'=${row.attemptID} THEN attempt || ${merged}::jsonb ELSE attempt END
+          attempt = CASE WHEN attempt->>'id'=${row.attemptID} THEN attempt || ${merged}::text::jsonb ELSE attempt END
         WHERE id=${row.id} AND state<>'published'`;
     } else {
       await database.client`
-        UPDATE kabiro.project_release SET attempt = attempt || ${merged}::jsonb
+        UPDATE kabiro.project_release SET attempt = attempt || ${merged}::text::jsonb
         WHERE id=${row.id} AND attempt->>'id'=${row.attemptID}`;
     }
     await notifyReleaseInvalidation(database.db, row.projectID);
@@ -299,7 +299,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     const merged = JSON.stringify({ state: "published", updatedAt: new Date().toISOString() });
     await database.client`
       UPDATE kabiro.project_release SET state='published', release_url=${url}, published_at=now(), failure=NULL,
-        attempt = CASE WHEN attempt->>'id'=${row.attemptID} THEN attempt || ${merged}::jsonb ELSE attempt END
+        attempt = CASE WHEN attempt->>'id'=${row.attemptID} THEN attempt || ${merged}::text::jsonb ELSE attempt END
       WHERE id=${row.id} AND state='publishing'`;
     await notifyReleaseInvalidation(database.db, row.projectID);
     row.state = "published";

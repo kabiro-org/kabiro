@@ -254,7 +254,7 @@ export function createKnowledgeController(
         const [saved] = await db
           .update(projectTable)
           .set({
-            knowledgeState: expression`jsonb_set(COALESCE(${projectTable.knowledgeState}, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(nextEntry)}::jsonb, true)`,
+            knowledgeState: expression`jsonb_set(COALESCE(${projectTable.knowledgeState}, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(nextEntry)}::text::jsonb, true)`,
           })
           .where(
             and(

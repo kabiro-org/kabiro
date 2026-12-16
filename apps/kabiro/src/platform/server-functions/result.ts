@@ -2,8 +2,7 @@ import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage, sessionExpiredMessage } from "../../shared/command-error";
 
 export type ServerResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; status: number; message: string };
+  { ok: true; value: T } | { ok: false; status: number; message: string };
 
 export function isServerResult(value: unknown): value is ServerResult<unknown> {
   if (!value || typeof value !== "object" || !("ok" in value)) return false;

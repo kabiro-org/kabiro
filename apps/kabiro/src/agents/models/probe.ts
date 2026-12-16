@@ -1,4 +1,4 @@
-import { ai, ToolChoice, tool } from "@opencode/ai";
+import { ai, tool } from "@opencode/ai";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import { model as deepseekModel } from "@opencode/ai/providers/deepseek";
 import { model as googleModel } from "@opencode/ai/providers/google";
@@ -78,7 +78,6 @@ async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<Mo
         }).settings,
       };
       const createModel = buildProviderModels[input.connection.provider ?? "openai"] ?? openaiModel;
-      const nativeFetch = globalThis.fetch;
       await input.usageSink?.begin();
       admitted = true;
       const response = await ai.generate(
@@ -95,17 +94,16 @@ async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<Mo
               input: z.toJSONSchema(probeOutput),
             }),
           ],
-          toolChoice: ToolChoice.named("kabiro_connection_probe"),
-          fetch: Object.assign(
-            async (request: string | URL | Request, init?: RequestInit) => {
-              const res = await nativeFetch(request, init);
-              state.limits = reportedModelLimits(res.headers);
-              return res;
-            },
-            { preconnect: nativeFetch.preconnect },
-          ),
+          toolChoice: { type: "tool", name: "kabiro_connection_probe" },
         },
-        { signal },
+        {
+          signal,
+          middleware: async (request, next) => {
+            const res = await next(request);
+            state.limits = reportedModelLimits(res.headers);
+            return res;
+          },
+        },
       );
       const native = response.usage;
       await input.usageSink?.record({
@@ -124,7 +122,9 @@ async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<Mo
         occurredAt: new Date().toISOString(),
       });
       await input.usageSink?.settle("completed");
-      const calls = response.toolCalls.filter((call) => call.name === "kabiro_connection_probe");
+      const calls = response.message.content
+        .filter((part) => part.type === "tool-call")
+        .filter((call) => call.name === "kabiro_connection_probe");
       state.toolCall = calls.length === 1;
       return state.toolCall && probeOutput.safeParse(calls[0]?.input).success;
     },

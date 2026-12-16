@@ -43,10 +43,7 @@ export type InvalidationEvent =
 type DrizzleExecutor = Pick<ReturnType<typeof drizzleTransaction>, "select" | "execute">;
 
 export type InvalidationTarget =
-  | postgres.Sql
-  | postgres.TransactionSql
-  | postgres.ReservedSql
-  | DrizzleExecutor;
+  postgres.Sql | postgres.TransactionSql | postgres.ReservedSql | DrizzleExecutor;
 
 const ev = (
   projectId: string,

@@ -58,8 +58,25 @@ describe("repository mirror state machine", () => {
               : query.includes('"project"') && !query.includes("repository_url")
                 ? [[projectID, "Alpha"]]
                 : [];
+          const enc = new TextEncoder();
+          const raw = Object.assign(
+            rows.map((row) =>
+              row.map((v) =>
+                v == null ? null : enc.encode(typeof v === "string" ? v : JSON.stringify(v)),
+              ),
+            ),
+            {
+              columns: (rows[0] ?? []).map((v, i) => ({
+                name: `c${i}`,
+                type: typeof v === "string" || v == null ? 25 : 3802,
+                parser:
+                  typeof v === "string" || v == null ? undefined : (s: string) => JSON.parse(s),
+              })),
+            },
+          );
           return {
             values: () => Promise.resolve(rows),
+            raw: () => Promise.resolve(raw),
           };
         },
       },

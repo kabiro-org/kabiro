@@ -370,7 +370,7 @@ test(
         commitSha: sha("b"),
         state: "succeeded",
         userID: u,
-      })}::jsonb WHERE id=${c1}`;
+      })}::text::jsonb WHERE id=${c1}`;
       await db.client`UPDATE kabiro.ticket SET state='done' WHERE id=${t1}`;
 
       // Prerequisite now passes and admission succeeds.

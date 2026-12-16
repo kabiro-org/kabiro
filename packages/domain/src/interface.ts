@@ -25,8 +25,7 @@ type GroupableTicket = { id: string; epicId?: string | null };
 type EpicLabel = { id: string; title: string; parentId?: string | null };
 
 type BoardGroup<T> =
-  | { kind: "ticket"; ticket: T }
-  | { kind: "epic"; epic: EpicLabel; tickets: T[] };
+  { kind: "ticket"; ticket: T } | { kind: "epic"; epic: EpicLabel; tickets: T[] };
 
 /** Group one stage only, preserving the first occurrence and every member's order. */
 export function boardGroups<T extends GroupableTicket>(

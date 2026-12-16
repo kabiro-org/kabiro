@@ -218,7 +218,7 @@ export async function retainLearningArtifactsIn(
     await drizzleTransaction(sql)
       .update(agentTurn)
       .set({
-        meta: typedSQL`${agentTurn.meta} || jsonb_build_object('learningArtifacts', ${JSON.stringify(retained)}::jsonb)`,
+        meta: typedSQL`${agentTurn.meta} || jsonb_build_object('learningArtifacts', ${JSON.stringify(retained)}::text::jsonb)`,
       })
       .where(eq(agentTurn.id, turn.id));
 }

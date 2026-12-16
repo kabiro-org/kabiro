@@ -58,7 +58,7 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
             ],
             allowCustom: true,
           },
-        })}::jsonb
+        })}::text::jsonb
       )
     `;
     const reqBody = JSON.stringify({

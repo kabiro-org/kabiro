@@ -121,7 +121,7 @@ async function setupDelivery(f: ReviewFixture) {
   async function complete(result: ReturnType<typeof candidateReviewResultInput.parse>) {
     const turn = await f.activeReview();
     await f.turns.settle(turn.id, turn.ownerToken, "completed", result.summary, async (tx) => {
-      await tx`UPDATE kabiro.candidate_review SET state=${result.verdict}, result=${JSON.stringify(result)}::jsonb, completed_at=now() WHERE id=${f.reviewID}`;
+      await tx`UPDATE kabiro.candidate_review SET state=${result.verdict}, result=${JSON.stringify(result)}::text::jsonb, completed_at=now() WHERE id=${f.reviewID}`;
       await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
     });
   }
@@ -323,7 +323,7 @@ describe("Candidate review source tools and Verification diagnostics", () => {
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
           action_run_id,created_by,state,summary,completed_at,meta)
           VALUES(${failedVerificationID},${f.changeID},${failedCommit},1,7,${f.userID},'failed',${diag.summary},now(),
-            ${JSON.stringify({ diagnosis: diag })}::jsonb)`;
+            ${JSON.stringify({ diagnosis: diag })}::text::jsonb)`;
         const repair = await createChangeAdmission(f.database, buildModelID).admit(
           f.changeID,
           f.userID,

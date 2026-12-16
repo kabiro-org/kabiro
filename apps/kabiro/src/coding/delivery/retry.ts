@@ -212,7 +212,7 @@ async function retryPromotionIn(
     createdBy: userID,
   });
   const [updated] = await sql<{ id: string }[]>`
-    UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::jsonb
+    UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
     WHERE id=${changeID} AND state='delivering' AND staging_promotion->>'id'=${step.promotionID} RETURNING id`;
   if (!updated) conflict("Another Main Preview promotion is already active.");
   await notifyChangeById(sql, changeID, { releases: true });

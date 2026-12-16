@@ -288,7 +288,7 @@ export async function saveLibraryChoiceIn(
             createdBy: current?.createdBy ?? p.userId,
             createdAt: current?.createdAt,
           }),
-        )}::jsonb, true)`;
+        )}::text::jsonb, true)`;
   const updateWhere =
     p.expectedVersion !== undefined
       ? and(

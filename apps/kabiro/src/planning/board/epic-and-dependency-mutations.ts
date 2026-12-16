@@ -78,7 +78,7 @@ async function assertValidEpicParent(
 ) {
   const epics = await tx.query.epic.findMany({
     columns: { id: true, parentId: true },
-    where: (row, { eq: whereEq }) => whereEq(row.projectId, projectId),
+    where: { projectId },
   });
   if (!epics.some((row) => row.id === parentId)) {
     throw new CommandError("not-found", "Parent Epic not found");
@@ -117,8 +117,7 @@ export async function updateEpic(
     await lockEpicHierarchy(tx, args.projectId);
   }
   const current = await tx.query.epic.findFirst({
-    where: (row, { and: whereAnd, eq: whereEq }) =>
-      whereAnd(whereEq(row.id, args.epicId), whereEq(row.projectId, args.projectId)),
+    where: { id: args.epicId, projectId: args.projectId },
   });
   if (!current || current.version !== args.expectedVersion) {
     throw new CommandError("conflict", "Epic version conflict");
@@ -169,7 +168,7 @@ export async function addTicketDependency(
   }
   const admitted = await tx.query.change.findFirst({
     columns: { id: true },
-    where: (row, { eq: whereEq }) => whereEq(row.ticketId, args.ticketId),
+    where: { ticketId: args.ticketId },
   });
   if (admitted) {
     throw new CommandError(

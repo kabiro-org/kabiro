@@ -5,10 +5,7 @@
  */
 
 type OtelAttributeValue =
-  | { stringValue: string }
-  | { intValue: string }
-  | { doubleValue: number }
-  | { boolValue: boolean };
+  { stringValue: string } | { intValue: string } | { doubleValue: number } | { boolValue: boolean };
 
 function toOtelAttributes(record: Record<string, string | number | boolean | undefined>) {
   const attributes: Array<{ key: string; value: OtelAttributeValue }> = [];

@@ -41,7 +41,7 @@ async function seedProposal(o: Fixture, payload: Record<string, unknown>, ticket
   await o.database
     .client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode) VALUES(${convID},${o.projectID},${ticketId},${o.userID},'plan')`;
   await o.database
-    .client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload) VALUES(${entryID},${convID},1,'requirement','project-agent','plan','Review',${JSON.stringify(payload)}::jsonb)`;
+    .client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload) VALUES(${entryID},${convID},1,'requirement','project-agent','plan','Review',${JSON.stringify(payload)}::text::jsonb)`;
   return { convID, entryID };
 }
 

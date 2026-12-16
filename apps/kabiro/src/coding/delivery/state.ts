@@ -483,7 +483,10 @@ export async function getDeliveryView(database: Database, changeID: string) {
     verificationComputeWait,
     actionRunUrl: row.actionRunUrl,
     openReviewThreads: row.openReviewThreads,
-    approvedAt: row.approvedAt,
+    approvedAt:
+      (row.approvedAt as unknown) instanceof Date
+        ? (row.approvedAt as unknown as Date).toISOString()
+        : row.approvedAt,
     ...mapVerificationPart(row, diag),
     pullRequestNumber: pr?.number ?? null,
     pullRequestUrl: pr?.url ?? null,

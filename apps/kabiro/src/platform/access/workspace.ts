@@ -16,9 +16,7 @@ import { CommandError } from "../../shared/command-error";
 
 type WorkspaceDb = Pick<ReturnType<typeof createDatabase>["db"], "select">;
 export type WorkspaceSQL =
-  | DatabaseTransaction
-  | ReturnType<typeof createDatabase>["client"]
-  | WorkspaceDb;
+  DatabaseTransaction | ReturnType<typeof createDatabase>["client"] | WorkspaceDb;
 
 function workspaceDb(target: WorkspaceSQL): WorkspaceDb {
   return "select" in target ? target : drizzleTransaction(target);

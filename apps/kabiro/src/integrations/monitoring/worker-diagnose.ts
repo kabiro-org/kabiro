@@ -280,8 +280,8 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             startedAt: query<Date>`now()`,
             modelId,
             meta: query`${monitoringIncident.meta} || jsonb_build_object(
-              'modelConnection', ${JSON.stringify(reference ?? null)}::jsonb,
-              'skillAssignment', ${JSON.stringify(skillAssignment)}::jsonb
+              'modelConnection', ${JSON.stringify(reference ?? null)}::text::jsonb,
+              'skillAssignment', ${JSON.stringify(skillAssignment)}::text::jsonb
             )`,
           })
           .where(
@@ -317,7 +317,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
       await monitoringAuthorityIn(database, sql, incident.id);
       const settledBase = {
-        meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`,
+        meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::text::jsonb)`,
         ownerToken: null,
         ownerExpiresAt: null,
         settledAt: query<Date>`now()`,

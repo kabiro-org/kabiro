@@ -541,7 +541,7 @@ export function createChangeAdmission(
           'codingPromptText', ${promptText}::text,
           'codingBootstrap', ${input.kind === "change-start" || !ctx.nativeConfirmed}::boolean,
           'codingSessionTitle', ${ctx.title}::text,
-          'codingSkillAttachments', ${JSON.stringify(skillAttachments)}::jsonb,
+          'codingSkillAttachments', ${JSON.stringify(skillAttachments)}::text::jsonb,
           'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
         )`,
       })

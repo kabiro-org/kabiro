@@ -81,13 +81,13 @@ async function saveKnowledgeStateIn(
     SET knowledge_state =
       ${
         settle && state.lastSucceededCommitSha
-          ? query`jsonb_set(jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::jsonb, true), ARRAY['lastSucceededCommitSha'], ${JSON.stringify(state.lastSucceededCommitSha)}::jsonb, true)`
-          : query`jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::jsonb, true)`
+          ? query`jsonb_set(jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::text::jsonb, true), ARRAY['lastSucceededCommitSha'], ${JSON.stringify(state.lastSucceededCommitSha)}::text::jsonb, true)`
+          : query`jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::text::jsonb, true)`
       },
       setup_readiness =
       ${
         settledWiki
-          ? query`jsonb_set(COALESCE(setup_readiness, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(settledWiki)}::jsonb, true)`
+          ? query`jsonb_set(COALESCE(setup_readiness, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(settledWiki)}::text::jsonb, true)`
           : query`setup_readiness`
       }
     WHERE id=${projectID}
@@ -298,7 +298,7 @@ async function updateExistingPage(
     UPDATE kabiro.knowledge_page
     SET title=${page.title}, version=version+1, current_revision_id=${blobs.revisionID},
       current_body=${blobs.mergedBody}, generated_body=${blobs.storedGeneratedBody},
-      source_commit_sha=${input.commitSha}, citations=${citations}::jsonb,
+      source_commit_sha=${input.commitSha}, citations=${citations}::text::jsonb,
       icon=CASE WHEN ${icon}::text IS NOT NULL AND (icon IS NULL OR icon='knowledge') THEN ${icon}::text ELSE icon END,
       updated_at=now(), updated_by=${input.userID}
     WHERE id=${page.id}
@@ -337,7 +337,7 @@ async function writePublishedPagesIn(
     const citations = JSON.stringify(pageCitations(page.sources, input.commitSha));
     await db.execute(query`
       INSERT INTO kabiro.knowledge_page (id, project_id, slug, title, current_revision_id, current_body, generated_body, source_commit_sha, citations, created_by, updated_by, sort_order, icon)
-      VALUES (${identity(page.slug)}, ${input.projectID}, ${page.slug}, ${page.title}, ${blobs.revisionID}, ${blobs.mergedBody}, ${blobs.storedGeneratedBody}, ${input.commitSha}, ${citations}::jsonb, ${input.userID}, ${input.userID}, ${input.pages.length + index}, ${page.icon ?? "knowledge"})`);
+      VALUES (${identity(page.slug)}, ${input.projectID}, ${page.slug}, ${page.title}, ${blobs.revisionID}, ${blobs.mergedBody}, ${blobs.storedGeneratedBody}, ${input.commitSha}, ${citations}::text::jsonb, ${input.userID}, ${input.userID}, ${input.pages.length + index}, ${page.icon ?? "knowledge"})`);
     await bindWikiAttachments(db, input, blobs.revisionID, blobs.mergedBody);
     revIds.push(blobs.revisionID);
   }

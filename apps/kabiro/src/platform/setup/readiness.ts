@@ -122,7 +122,7 @@ export function createSetupReadiness(input: {
           .where(
             and(
               eq(project.id, projectID),
-              expression`COALESCE(${project.setupReadiness}, '{}'::jsonb) = ${JSON.stringify(rawCurrent ?? {})}::jsonb`,
+              expression`COALESCE(${project.setupReadiness}, '{}'::jsonb) = ${JSON.stringify(rawCurrent ?? {})}::text::jsonb`,
             ),
           )
           .returning({ id: project.id });
@@ -154,12 +154,12 @@ export function createSetupReadiness(input: {
         const planned = transform(existing);
         if (!planned) return { done: true as const, result: undefined };
         const keyGuard = existing
-          ? expression`(${project.setupReadiness}->${name}) = ${JSON.stringify(existing)}::jsonb`
+          ? expression`(${project.setupReadiness}->${name}) = ${JSON.stringify(existing)}::text::jsonb`
           : expression`NOT (COALESCE(${project.setupReadiness}, '{}'::jsonb) ? ${name})`;
         const [saved] = await tx
           .update(project)
           .set({
-            setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY[${name}::text], ${JSON.stringify(planned.next)}::jsonb, true)`,
+            setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY[${name}::text], ${JSON.stringify(planned.next)}::text::jsonb, true)`,
           })
           .where(and(eq(project.id, projectID), keyGuard))
           .returning({ id: project.id });
@@ -482,12 +482,12 @@ export function createSetupReadiness(input: {
       const [updated] = await tx
         .update(project)
         .set({
-          setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(nextEntry)}::jsonb, true)`,
+          setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(nextEntry)}::text::jsonb, true)`,
         })
         .where(
           and(
             eq(project.id, projectID),
-            expression`(${project.setupReadiness}->'wiki') = ${JSON.stringify(wikiEntry)}::jsonb`,
+            expression`(${project.setupReadiness}->'wiki') = ${JSON.stringify(wikiEntry)}::text::jsonb`,
             expression`${project.knowledgeState}->'generation'->>'id' = ${generationID}`,
             expression`${project.knowledgeState}->'generation'->>'state' = ${gen.state}`,
           ),

@@ -121,12 +121,12 @@
       justify-self: end;
     }
     :is(
-        .work-settings,
-        .model-settings-body,
-        .usage-settings,
-        .repository-mirrors,
-        .setup-settings
-      ) {
+      .work-settings,
+      .model-settings-body,
+      .usage-settings,
+      .repository-mirrors,
+      .setup-settings
+    ) {
       margin-inline: auto;
       width: 100%;
       max-width: calc(var(--settings-canvas-max) + 2 * var(--settings-canvas-inline));
@@ -181,12 +181,12 @@
         row-gap: 0.25rem;
       }
       :is(
-          .work-settings,
-          .model-settings-body,
-          .usage-settings,
-          .repository-mirrors,
-          .setup-settings
-        ) {
+        .work-settings,
+        .model-settings-body,
+        .usage-settings,
+        .repository-mirrors,
+        .setup-settings
+      ) {
         padding: 0.75rem 1rem 1.25rem;
       }
       :is(.environment-settings, .input-settings) {

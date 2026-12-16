@@ -208,8 +208,8 @@
       min-width: var(--touch-target);
     }
     input:where(
-        :not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])
-      ),
+      :not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])
+    ),
     textarea {
       min-height: var(--touch-target);
       font-size: var(--text-lg);

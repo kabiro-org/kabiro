@@ -131,7 +131,7 @@ test.each(["Coding", "completed Review"])(
                 ],
                 findings: [],
                 ui: "not-applicable",
-              })}::jsonb WHERE id=${f.reviewID}`;
+              })}::text::jsonb WHERE id=${f.reviewID}`;
             await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
           },
         );

@@ -304,7 +304,7 @@ export function createCandidateReviewController(
           .where(
             and(
               eq(candidateReview.id, current.id),
-              query`${candidateReview.result}=${JSON.stringify(result)}::jsonb`,
+              query`${candidateReview.result}=${JSON.stringify(result)}::text::jsonb`,
             ),
           );
         if (!same) throw new CommandError("conflict", "The immutable review report changed");

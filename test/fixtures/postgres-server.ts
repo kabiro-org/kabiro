@@ -100,7 +100,7 @@ async function startOwnedPostgres(owner: string, command = docker, network?: str
     "--env",
     "POSTGRES_DB=kabiro",
     "--tmpfs",
-    "/var/lib/postgresql/data",
+    "/var/lib/postgresql",
     "--publish",
     "127.0.0.1::5432",
     image,

@@ -386,10 +386,10 @@ export function createSubstrateBrowsers(
     const [updated] =
       kind === "browser"
         ? await database.client<{ id: string }[]>`
-            UPDATE kabiro.browser_session SET native = native || ${JSON.stringify(patch)}::jsonb, updated_at = clock_timestamp()
+            UPDATE kabiro.browser_session SET native = native || ${JSON.stringify(patch)}::text::jsonb, updated_at = clock_timestamp()
             WHERE id=${sessionId} AND runtime_attempt_id=${attemptID} AND native IS NOT NULL RETURNING id`
         : await database.client<{ id: string }[]>`
-            UPDATE kabiro.runtime_attempt SET preview_desktop = preview_desktop || ${JSON.stringify(patch)}::jsonb, updated_at = clock_timestamp()
+            UPDATE kabiro.runtime_attempt SET preview_desktop = preview_desktop || ${JSON.stringify(patch)}::text::jsonb, updated_at = clock_timestamp()
             WHERE id=${attemptID} AND preview_desktop->>'sessionId'=${sessionId} RETURNING id`;
     if (updated) await notifyRuntimeAttemptById(database.db, attemptID);
   }
@@ -467,7 +467,7 @@ export function createSubstrateBrowsers(
           apps: a.apps,
         },
       };
-      await sql`UPDATE kabiro.browser_session SET native=${JSON.stringify(created)}::jsonb, updated_at=clock_timestamp() WHERE id=${scope.id}`;
+      await sql`UPDATE kabiro.browser_session SET native=${JSON.stringify(created)}::text::jsonb, updated_at=clock_timestamp() WHERE id=${scope.id}`;
       await notifyRuntimeAttemptById(sql, scope.attemptID);
       return created;
     });
@@ -543,7 +543,7 @@ export function createSubstrateBrowsers(
           ...(steppedUpFrom ? { oomStepUpFrom: steppedUpFrom } : {}),
           ...(lastOom ? { lastOomSize: lastOom } : {}),
         };
-        await sql`UPDATE kabiro.runtime_attempt SET preview_desktop=${JSON.stringify(next)}::jsonb, updated_at=clock_timestamp() WHERE id=${attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET preview_desktop=${JSON.stringify(next)}::text::jsonb, updated_at=clock_timestamp() WHERE id=${attemptID}`;
         await notifyRuntimeAttemptById(sql, attemptID);
       });
       if (staleCleanup)

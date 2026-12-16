@@ -56,7 +56,7 @@ async function seedPendingCases(db: Db, o: Owned, count = 6) {
       settledAt: new Date(Date.now() - (count - i) * 60_000).toISOString(),
     };
     await db.client`INSERT INTO kabiro.learning_case(id,project_id,reviewer_id,activity,outcome,settled_at,snapshot,selected)
-      VALUES(${item.id},${o.projectID},${o.userID},${item.activity},${item.outcome},${item.settledAt}::timestamptz,${JSON.stringify(item)}::jsonb,true)`;
+      VALUES(${item.id},${o.projectID},${o.userID},${item.activity},${item.outcome},${item.settledAt}::timestamptz,${JSON.stringify(item)}::text::jsonb,true)`;
   }
 }
 
@@ -322,8 +322,8 @@ describe("OpenCode learning & polyglot guardrails", () => {
           (${freshReviewId},${freshVerificationId},2,${o.changeID},${freshSha},${HEAD_SHA},'changes-requested','{"summary":"Fresh blocker"}'::jsonb,'[]'::jsonb,${o.userID},${duringAudit.toISOString()}::timestamptz)`;
       await db.client`INSERT INTO kabiro.review_feedback(id,change_id,commit_sha,kind,state,author_id,messages,created_at)
         VALUES
-          (${staleFeedbackId},${o.changeID},${staleSha},'thread','open',${o.userID},${JSON.stringify([{ id: "stale-msg", authorId: o.userID, author: "Dev", body: "Old feedback", createdAt: beforeAudit.toISOString() }])}::jsonb,${beforeAudit.toISOString()}::timestamptz),
-          (${freshFeedbackId},${o.changeID},${freshSha},'thread','open',${o.userID},${JSON.stringify([{ id: "fresh-msg", authorId: o.userID, author: "Dev", body: "New feedback", createdAt: duringAudit.toISOString() }])}::jsonb,${duringAudit.toISOString()}::timestamptz)`;
+          (${staleFeedbackId},${o.changeID},${staleSha},'thread','open',${o.userID},${JSON.stringify([{ id: "stale-msg", authorId: o.userID, author: "Dev", body: "Old feedback", createdAt: beforeAudit.toISOString() }])}::text::jsonb,${beforeAudit.toISOString()}::timestamptz),
+          (${freshFeedbackId},${o.changeID},${freshSha},'thread','open',${o.userID},${JSON.stringify([{ id: "fresh-msg", authorId: o.userID, author: "Dev", body: "New feedback", createdAt: duringAudit.toISOString() }])}::text::jsonb,${duringAudit.toISOString()}::timestamptz)`;
 
       const filteredCtx = await collectRepoAuditContext(db.db, o.projectID);
       expect(filteredCtx.mergedSinceLastAudit).toBe(1);
@@ -344,8 +344,8 @@ describe("OpenCode learning & polyglot guardrails", () => {
       await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,state,input,authority,meta,outcome_summary)
         VALUES(${turnId},${uid()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},'completed',
           '{"kind":"change-start","text":"Implement feature"}'::jsonb,
-          ${JSON.stringify({ mode: "build", modelId: "m1", requirementRevisionId: o.revisionID })}::jsonb,
-          ${JSON.stringify({ committedSha: commitSha, parentSha: HEAD_SHA })}::jsonb,
+          ${JSON.stringify({ mode: "build", modelId: "m1", requirementRevisionId: o.revisionID })}::text::jsonb,
+          ${JSON.stringify({ committedSha: commitSha, parentSha: HEAD_SHA })}::text::jsonb,
           'Implemented feature')`;
       await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,state,summary,created_by,completed_at)
         VALUES(${verificationId},${o.changeID},${commitSha},1,'succeeded','OK',${o.userID},now())`;
@@ -355,7 +355,7 @@ describe("OpenCode learning & polyglot guardrails", () => {
           '[]'::jsonb,${o.userID},${turnId},now())`;
       await db.client`INSERT INTO kabiro.review_feedback(id,change_id,commit_sha,kind,state,author_id,messages)
         VALUES(${feedbackId},${o.changeID},${commitSha},'thread','open',${o.userID},
-          ${JSON.stringify([{ id: uid(), authorId: o.userID, author: "Dev", body: "Please use timingSafeEqual here", createdAt: new Date().toISOString() }])}::jsonb)`;
+          ${JSON.stringify([{ id: uid(), authorId: o.userID, author: "Dev", body: "Please use timingSafeEqual here", createdAt: new Date().toISOString() }])}::text::jsonb)`;
       await db.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,outcome,steps,settled_at)
         VALUES(${`turn:${turnId}`},${o.projectID},${o.userID},'coding','opencode','openai','m1','completed',2,now())`;
 

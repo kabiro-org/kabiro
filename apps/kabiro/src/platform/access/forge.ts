@@ -289,7 +289,7 @@ export function createForgeIdentityRoutes(options: {
         payload: typedSQL`${installationSetting.payload} || ${JSON.stringify({
           sourceId: sourceID,
           observedAt,
-        })}::jsonb`,
+        })}::text::jsonb`,
         updatedBy: userID,
         updatedAt: typedSQL`now()`,
       })

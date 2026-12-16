@@ -90,7 +90,7 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
       ...over,
     });
   const setAttempt = (id: string, state: string, over: Record<string, unknown> = {}) =>
-    database.client`UPDATE kabiro.project_release SET attempt=${JSON.stringify({ id, releaseId: id, commandId: id, ordinal: 1, state, runId: null, runnerId: null, runnerUuid: null, runnerToken: null, jobHandle: null, runtimeAttemptId: null, cleanedAt: null, completedAt: null, updatedAt: new Date().toISOString(), ...over })}::jsonb WHERE id=${id}`;
+    database.client`UPDATE kabiro.project_release SET attempt=${JSON.stringify({ id, releaseId: id, commandId: id, ordinal: 1, state, runId: null, runnerId: null, runnerUuid: null, runnerToken: null, jobHandle: null, runtimeAttemptId: null, cleanedAt: null, completedAt: null, updatedAt: new Date().toISOString(), ...over })}::text::jsonb WHERE id=${id}`;
 
   const [sha, releaseID] = ["a".repeat(40), uid()];
   let [creates, readTokens, delivered, failRevoke] = [0, 0, false, false];
@@ -245,7 +245,7 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
       await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revID},${tkID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${userID})`;
       await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${tkID}`;
       await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by) VALUES(${chID},${projectID},${tkID},${revID},${`kabiro/change-${chID.replaceAll("-", "").slice(0, 12)}`},${sha2},'active',${userID})`;
-      await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: sha2, runtimeAttemptId: null })}::jsonb WHERE id=${projectID}`;
+      await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: sha2, runtimeAttemptId: null })}::text::jsonb WHERE id=${projectID}`;
     });
     const staging = await execution.startStaging(userID);
     await database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${staging}`;
@@ -268,7 +268,7 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
     });
     await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
     const now = new Date().toISOString();
-    await database.client`UPDATE kabiro.change SET staging_promotion=${JSON.stringify({ id: uid(), ordinal: 1, commitSha: sha2, previousRuntimeAttemptId: null, replacementRuntimeAttemptId: null, state: "succeeded", lastError: null, createdBy: null, requestedAt: now, updatedAt: now, completedAt: now })}::jsonb WHERE id=${chID}`;
+    await database.client`UPDATE kabiro.change SET staging_promotion=${JSON.stringify({ id: uid(), ordinal: 1, commitSha: sha2, previousRuntimeAttemptId: null, replacementRuntimeAttemptId: null, state: "succeeded", lastError: null, createdBy: null, requestedAt: now, updatedAt: now, completedAt: now })}::text::jsonb WHERE id=${chID}`;
     head = "c".repeat(40);
     await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
     head = sha2;

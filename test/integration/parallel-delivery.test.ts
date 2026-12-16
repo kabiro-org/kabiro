@@ -102,7 +102,7 @@ async function passingReview(f: Fixture) {
       criteria: [{ criterion: 1, status: "passed", evidence: "Verified" }],
       findings: [],
       ui: "not-applicable",
-    })}::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
+    })}::text::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
     await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
   });
 }
@@ -170,7 +170,7 @@ describe("Parallel delivery coordination and integration", () => {
           commitSha: f.commit,
           state: "failed",
           userID: f.userID,
-        })}::jsonb WHERE id=${f.changeID}`;
+        })}::text::jsonb WHERE id=${f.changeID}`;
         await queue.release(f.changeID);
         expect(await queue.claim(f.projectID, other.changeID)).toBe(false);
       }),
@@ -320,7 +320,7 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
           const attemptID = await native.startVerification(verificationID, f.userID);
           await native.stop(attemptID);
           await sql`UPDATE kabiro.verification SET state='failed',completed_at=now(),
-            meta=meta || jsonb_build_object('diagnosis',${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space", jobs: [] })}::jsonb)
+            meta=meta || jsonb_build_object('diagnosis',${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space", jobs: [] })}::text::jsonb)
             WHERE id=${verificationID}`;
 
           expect(
@@ -367,8 +367,8 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
             },
           });
           await sql`UPDATE kabiro.change SET state='delivering',
-            meta=meta || ${mergeMeta}::jsonb,
-            staging_promotion=${promoJson}::jsonb WHERE id=${f.changeID}`;
+            meta=meta || ${mergeMeta}::text::jsonb,
+            staging_promotion=${promoJson}::text::jsonb WHERE id=${f.changeID}`;
 
           const retryCmd = uid();
           expect(

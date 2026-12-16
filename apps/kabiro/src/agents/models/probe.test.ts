@@ -161,26 +161,27 @@ test("OpenCode Promise cancellation aborts fetch and HTTP errors retain diagnost
   const ctrl = new AbortController();
   const reason = new DOMException("owned-stop", "AbortError");
   const model = openaiModel("m", { apiKey: "k", baseURL: "https://owned.invalid/v1" });
-  const customFetch = Object.assign(
-    async (_r: string | URL | Request, init?: RequestInit) => {
-      const s = init?.signal;
-      if (!s) throw new Error("Missing AbortSignal");
-      started.resolve(s);
-      return new Promise<Response>((_res, rej) => {
-        s.addEventListener(
-          "abort",
-          () => {
-            aborted.resolve();
-            rej(s.reason);
-          },
-          { once: true },
-        );
-      });
-    },
-    { preconnect: fetch.preconnect },
-  );
   const pending = ai
-    .generate({ model, prompt: "Check.", fetch: customFetch }, { signal: ctrl.signal })
+    .generate(
+      { model, prompt: "Check." },
+      {
+        signal: ctrl.signal,
+        middleware: async (request) => {
+          const s = request.signal;
+          started.resolve(s);
+          return new Promise<Response>((_res, rej) => {
+            s.addEventListener(
+              "abort",
+              () => {
+                aborted.resolve();
+                rej(s.reason);
+              },
+              { once: true },
+            );
+          });
+        },
+      },
+    )
     .catch((c: unknown) => c);
   try {
     const tSig = await within(started.promise);
@@ -193,18 +194,19 @@ test("OpenCode Promise cancellation aborts fetch and HTTP errors retain diagnost
     await pending;
   }
   let reqs = 0;
-  const errFetch = Object.assign(
-    async () => {
-      reqs++;
-      return Response.json(
-        { error: { message: "owned-sensitive" } },
-        { status: 429, headers: { "x-ratelimit-remaining-tokens": "0" } },
-      );
-    },
-    { preconnect: fetch.preconnect },
-  );
   const cause = await ai
-    .generate({ model, prompt: "Check.", fetch: errFetch })
+    .generate(
+      { model, prompt: "Check." },
+      {
+        middleware: async () => {
+          reqs++;
+          return Response.json(
+            { error: { message: "owned-sensitive" } },
+            { status: 429, headers: { "x-ratelimit-remaining-tokens": "0" } },
+          );
+        },
+      },
+    )
     .catch((c: unknown) => c);
   expect(cause).toBeInstanceOf(AIError);
   if (cause instanceof AIError)

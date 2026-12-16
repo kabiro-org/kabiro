@@ -4,12 +4,37 @@ import type postgres from "postgres";
 import { drizzleTransaction, isUniqueViolation } from "./client";
 import { authUser } from "./schema";
 
+const encode = new TextEncoder();
+function rawRows(rows: unknown[][]) {
+  return Object.assign(
+    rows.map((row) =>
+      row.map((v) =>
+        v === null || v === undefined
+          ? null
+          : encode.encode(
+              typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v),
+            ),
+      ),
+    ),
+    {
+      columns: (rows[0] ?? []).map((v, i) => ({
+        name: `c${i}`,
+        type: v instanceof Date ? 1184 : typeof v === "string" || v == null ? 25 : 3802,
+        parser:
+          typeof v === "string" || v instanceof Date || v == null
+            ? undefined
+            : (s: string) => JSON.parse(s),
+      })),
+    },
+  );
+}
+
 function connection(rows: unknown[][]) {
   const statements: Array<{ text: string; parameters: unknown[] }> = [];
   const client = {
     unsafe(text: string, parameters: unknown[]) {
       statements.push({ text, parameters });
-      return { values: async () => rows };
+      return { values: async () => rows, raw: async () => rawRows(rows) };
     },
     begin() {
       throw new Error("The adapter must not open another transaction");

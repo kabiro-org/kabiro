@@ -146,7 +146,7 @@ export function createSessionArchives(database: Database, client: (attemptID: st
     await database.db
       .update(agentTurn)
       .set({
-        meta: sql`${agentTurn.meta} || jsonb_build_object('retainedTranscript', ${payload}::jsonb)`,
+        meta: sql`${agentTurn.meta} || jsonb_build_object('retainedTranscript', ${payload}::text::jsonb)`,
       })
       .where(
         and(
@@ -192,7 +192,7 @@ export function createSessionArchives(database: Database, client: (attemptID: st
           .select({ contexts: ticketConversation.contexts })
           .from(ticketConversation)
           .where(
-            sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ id: target }])}::jsonb`,
+            sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ id: target }])}::text::jsonb`,
           )
           .limit(1);
         const ctx = conv?.contexts.find(

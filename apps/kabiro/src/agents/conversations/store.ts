@@ -438,7 +438,7 @@ export async function contextCommandIn(transaction: DatabaseTransaction, command
     .select({ conversationID: ticketConversation.id, contexts: ticketConversation.contexts })
     .from(ticketConversation)
     .where(
-      sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ commandId: command.commandID }])}::jsonb`,
+      sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ commandId: command.commandID }])}::text::jsonb`,
     )
     .limit(1);
   const previous = row?.contexts.find((context) => context.commandId === command.commandID);
@@ -507,7 +507,7 @@ async function updateConversationContextsIn(
     .where(
       and(
         eq(ticketConversation.id, conversationID),
-        sql`COALESCE(${ticketConversation.contexts}, '[]'::jsonb) = ${JSON.stringify(row.contexts ?? [])}::jsonb`,
+        sql`COALESCE(${ticketConversation.contexts}, '[]'::jsonb) = ${JSON.stringify(row.contexts ?? [])}::text::jsonb`,
       ),
     )
     .returning({ id: ticketConversation.id });

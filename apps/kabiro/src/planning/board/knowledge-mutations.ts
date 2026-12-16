@@ -42,8 +42,7 @@ export async function moveKnowledgePage(
   await lockWikiTreeIn(db, args.projectId);
   const pages = await db.query.knowledgePage.findMany({
     columns: { id: true, parentId: true, sortOrder: true, version: true, title: true },
-    where: (row, { and: whereAnd, eq: whereEq }) =>
-      whereAnd(whereEq(row.projectId, args.projectId), whereEq(row.state, "active")),
+    where: { projectId: args.projectId, state: "active" },
   });
   const current = pages.find((page) => page.id === args.pageId);
   if (!current || current.version !== args.expectedVersion) {

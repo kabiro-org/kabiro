@@ -204,12 +204,12 @@ export async function appendLoadedSkillRevisionIdsIn(
   await drizzleTransaction(sql)
     .update(agentTurn)
     .set({
-      meta: expression`jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', ${existing} || COALESCE((SELECT jsonb_agg(to_jsonb(id) ORDER BY ord) FROM jsonb_array_elements_text(${encoded}::jsonb) WITH ORDINALITY AS incoming(id, ord) WHERE NOT (${existing} ? incoming.id)), '[]'::jsonb), true)`,
+      meta: expression`jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', ${existing} || COALESCE((SELECT jsonb_agg(to_jsonb(id) ORDER BY ord) FROM jsonb_array_elements_text(${encoded}::text::jsonb) WITH ORDINALITY AS incoming(id, ord) WHERE NOT (${existing} ? incoming.id)), '[]'::jsonb), true)`,
     })
     .where(
       and(
         eq(agentTurn.id, turnID),
-        expression`NOT (${existing} ?& ARRAY(SELECT jsonb_array_elements_text(${encoded}::jsonb)))`,
+        expression`NOT (${existing} ?& ARRAY(SELECT jsonb_array_elements_text(${encoded}::text::jsonb)))`,
       ),
     );
 }
@@ -306,7 +306,7 @@ async function bindAdmittedTurnMcpIn(
       await db
         .update(agentTurn)
         .set({
-          meta: expression`${agentTurn.meta} || jsonb_build_object('admittedMcp', ${JSON.stringify(copied)}::jsonb)`,
+          meta: expression`${agentTurn.meta} || jsonb_build_object('admittedMcp', ${JSON.stringify(copied)}::text::jsonb)`,
         })
         .where(eq(agentTurn.id, record.id));
     }
@@ -330,7 +330,7 @@ async function bindAdmittedTurnMcpIn(
     await db
       .update(agentTurn)
       .set({
-        meta: expression`jsonb_set(${agentTurn.meta}, '{admittedMcp}', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(admitted)}::jsonb, true)`,
+        meta: expression`jsonb_set(${agentTurn.meta}, '{admittedMcp}', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(admitted)}::text::jsonb, true)`,
       })
       .where(eq(agentTurn.id, record.id));
   }

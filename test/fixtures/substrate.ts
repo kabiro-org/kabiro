@@ -486,7 +486,7 @@ export async function recordRuntimeEnvironmentIntent(
     version: cur ? Number(cur.version) : 0,
     secretKey: cur?.secretKey ?? null,
   };
-  await sql`UPDATE kabiro.runtime_attempt SET meta = meta || jsonb_build_object('environmentIntent', ${JSON.stringify(next)}::jsonb), updated_at=now()
+  await sql`UPDATE kabiro.runtime_attempt SET meta = meta || jsonb_build_object('environmentIntent', ${JSON.stringify(next)}::text::jsonb), updated_at=now()
     WHERE id=${attemptID} AND NULLIF(meta->'environmentIntent','null'::jsonb) IS NULL`;
   return next;
 }
@@ -527,7 +527,7 @@ export async function recordUncreatedWorkspaceAttempt(
     const binding = JSON.stringify({ connectorURL: value.connectorURL, egressHosts: [] });
     await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta)
       VALUES(${attemptID},${scope.projectID},${scope.changeID},${value.workspaceID},${value.generation},${value.revision ?? scope.revision},'starting',${value.createdBy},${`proj-${scope.projectID.replaceAll("-", "")}`},
-        jsonb_build_object('parentConnectorTokenHash',${value.parentHash}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${binding}::jsonb))`;
+        jsonb_build_object('parentConnectorTokenHash',${value.parentHash}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${binding}::text::jsonb))`;
     if (value.recordEnvironment !== false) await recordRuntimeEnvironmentIntent(sql, attemptID);
     if (state !== "starting")
       await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;

@@ -106,11 +106,11 @@ export async function admittedProjectContext(
   const relationships = ticketID
     ? await db
         .select({
-          source: expression<string>`'epic'::text`,
+          source: expression<string>`'epic'::text`.as("source"),
           id: epic.id,
           title: epic.title,
-          version: expression<number>`${epic.version}::integer`,
-          relationship: expression<string>`'parent-epic'::text`,
+          version: expression<number>`${epic.version}::integer`.as("version"),
+          relationship: expression<string>`'parent-epic'::text`.as("relationship"),
         })
         .from(epic)
         .innerJoin(ticket, eq(ticket.epicId, epic.id))
@@ -118,11 +118,14 @@ export async function admittedProjectContext(
         .unionAll(
           db
             .select({
-              source: expression<string>`'ticket'::text`,
+              source: expression<string>`'ticket'::text`.as("source"),
               id: ticket.id,
               title: ticket.title,
-              version: expression<number>`${ticket.version}::integer`,
-              relationship: expression<string>`CASE WHEN ${ticketDependency.ticketId}=${ticketID} THEN 'prerequisite' ELSE 'dependent' END`,
+              version: expression<number>`${ticket.version}::integer`.as("version"),
+              relationship:
+                expression<string>`CASE WHEN ${ticketDependency.ticketId}=${ticketID} THEN 'prerequisite' ELSE 'dependent' END`.as(
+                  "relationship",
+                ),
             })
             .from(ticketDependency)
             .innerJoin(

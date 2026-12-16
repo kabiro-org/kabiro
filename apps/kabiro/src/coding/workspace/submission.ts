@@ -274,7 +274,7 @@ export function createWorkspaceSubmission(
               state: "succeeded",
               commitSha: commitSHA,
               error: null,
-            })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
+            })}::text::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
           )`,
         })
         .where(eq(change.id, saved.changeID));
@@ -332,7 +332,7 @@ export function createWorkspaceSubmission(
               state: "failed",
               commitSha: null,
               error: message,
-            })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
+            })}::text::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
           )`,
         })
         .where(

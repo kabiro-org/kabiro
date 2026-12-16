@@ -234,12 +234,12 @@ async function seedStagingPromotion(
     VALUES(${verificationID},${f.changeID},${opts.commitSha},${pr},'succeeded',${pr},${f.userID},now())`;
   if (reviewState !== "missing")
     await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,state,result,completed_at)
-      VALUES(${reviewID},${verificationID},${f.changeID},${opts.commitSha},${opts.baseSha},${f.userID},${reviewState},${reviewState === "passed" ? '{"verdict":"passed"}' : null}::jsonb,CASE WHEN ${reviewState === "passed"} THEN now() ELSE NULL END)`;
+      VALUES(${reviewID},${verificationID},${f.changeID},${opts.commitSha},${opts.baseSha},${f.userID},${reviewState},${reviewState === "passed" ? '{"verdict":"passed"}' : null}::text::jsonb,CASE WHEN ${reviewState === "passed"} THEN now() ELSE NULL END)`;
   const now = new Date().toISOString();
   await sql`UPDATE kabiro.change SET
-    delivery_approval = ${JSON.stringify({ id: approvalID, verificationId: verificationID, commitSha: opts.commitSha, approvedBy: f.userID, approvedAt: now, candidateReviewId: reviewState === "missing" ? null : reviewID })}::jsonb,
+    delivery_approval = ${JSON.stringify({ id: approvalID, verificationId: verificationID, commitSha: opts.commitSha, approvedBy: f.userID, approvedAt: now, candidateReviewId: reviewState === "missing" ? null : reviewID })}::text::jsonb,
     meta = meta || jsonb_build_object('merge',jsonb_build_object('id',${uid()}::text,'state','succeeded','approvalId',${approvalID}::text,'commitSha',${opts.commitSha}::text,'baseSha',${opts.baseSha}::text,'pullRequestNumber',${pr}::int,'mergeSha',${opts.commitSha}::text,'error',NULL::text,'createdBy',${f.userID}::text,'createdAt',now()::text,'updatedAt',now()::text,'completedAt',now()::text)),
-    staging_promotion = ${JSON.stringify({ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, state: "pending", lastError: null, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null })}::jsonb
+    staging_promotion = ${JSON.stringify({ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, state: "pending", lastError: null, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null })}::text::jsonb
     WHERE id=${f.changeID}`;
   return promotionID;
 }
@@ -426,7 +426,7 @@ test(
           await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
           await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
             VALUES(${releaseID},${f.projectID},${uid()},'1.2.3',${revision},'Fixture','running',
-              ${JSON.stringify({ id: publicationID, releaseId: releaseID, commandId: uid(), ordinal: 1, state: "running", dispatchIntendedAt: new Date().toISOString(), runId: 1, runnerId: null, runnerUuid: uid(), runnerToken: "secret-pub-token", jobHandle: "pub-job", runtimeAttemptId: null, cleanedAt: null, completedAt: null, updatedAt: new Date().toISOString() })}::jsonb,${f.userID})`;
+              ${JSON.stringify({ id: publicationID, releaseId: releaseID, commandId: uid(), ordinal: 1, state: "running", dispatchIntendedAt: new Date().toISOString(), runId: 1, runnerId: null, runnerUuid: uid(), runnerToken: "secret-pub-token", jobHandle: "pub-job", runtimeAttemptId: null, cleanedAt: null, completedAt: null, updatedAt: new Date().toISOString() })}::text::jsonb,${f.userID})`;
           const runtime = owned.controller();
           await expect(runtime.startPublication(publicationID, uid())).rejects.toThrow();
           process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "http://git.native.test";

@@ -98,7 +98,7 @@ async function assertEditableTicket(
   expectedVersion: number,
 ) {
   const current = await tx.query.ticket.findFirst({
-    where: (row, { eq: wEq }) => wEq(row.id, ticketId),
+    where: { id: ticketId },
   });
   if (current?.trashedAt) throw new CommandError("conflict", "Restore the Ticket before editing");
   if (current?.convertedToEpicId)
@@ -445,8 +445,7 @@ export function createPlanningService(
         await assertEditableTicket(tx, args.projectId, args.ticketId, args.expectedVersion);
         if (args.epicId) {
           const target = await tx.query.epic.findFirst({
-            where: (row, { and: wAnd, eq: wEq }) =>
-              wAnd(wEq(row.id, args.epicId ?? ""), wEq(row.projectId, args.projectId)),
+            where: { id: args.epicId, projectId: args.projectId },
           });
           if (!target) throw new CommandError("not-found", "Epic not found");
         }

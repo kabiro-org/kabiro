@@ -27,8 +27,7 @@ export const createReleaseSecrets = (options?: OpenBaoOptions): ReleaseSecrets =
   createTypedOpenBaoStore(credential, undefined, options);
 export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
 export type ReleaseDb =
-  | ReturnType<typeof drizzleTransaction>
-  | ReturnType<typeof createDatabase>["db"];
+  ReturnType<typeof drizzleTransaction> | ReturnType<typeof createDatabase>["db"];
 
 export const notifyReleaseInvalidation = (
   db: ReleaseDb | DatabaseTransaction | ReturnType<typeof createDatabase>["client"],
@@ -119,7 +118,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
           .where(
             and(
               eq(projectTable.id, projectID),
-              query`COALESCE(${projectTable.releaseGrants}, '[]'::jsonb) = ${JSON.stringify(current)}::jsonb`,
+              query`COALESCE(${projectTable.releaseGrants}, '[]'::jsonb) = ${JSON.stringify(current)}::text::jsonb`,
             ),
           )
           .returning({ id: projectTable.id });

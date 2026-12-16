@@ -285,8 +285,8 @@ test("PostgreSQL context titles prefer the earliest authored entry, then admitte
         for (const [index, text] of ["Earliest\n admitted input", "Later input"].entries())
           await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,authority,state,meta,created_at)
           VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${projectID},${ticketID},${conversationID},${userID},
-            ${JSON.stringify({ kind: "project-message", contextId: inputContext, text })}::jsonb,
-            '{"mode":"plan"}','completed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb,${new Date(1000 + index).toISOString()})`;
+            ${JSON.stringify({ kind: "project-message", contextId: inputContext, text })}::text::jsonb,
+            '{"mode":"plan"}','completed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::text::jsonb,${new Date(1000 + index).toISOString()})`;
         await appendConversationEntry(tx, conversationID, {
           ...message("Ignore agent reply", userID, entryContext),
           actor: "project-agent",

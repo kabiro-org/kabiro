@@ -128,7 +128,7 @@ export function createEnvironmentController(
       const [saved] = await db
         .update(project)
         .set({
-          environments: expression`jsonb_set(COALESCE(${project.environments}, '{}'::jsonb), ARRAY[${environment}::text], ${JSON.stringify(entry)}::jsonb, true)`,
+          environments: expression`jsonb_set(COALESCE(${project.environments}, '{}'::jsonb), ARRAY[${environment}::text], ${JSON.stringify(entry)}::text::jsonb, true)`,
         })
         .where(
           and(

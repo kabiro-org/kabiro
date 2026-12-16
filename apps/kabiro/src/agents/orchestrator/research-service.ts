@@ -136,12 +136,12 @@ export async function searchResearch(
       .unionAll(
         db
           .select({
-            source: sql<Source>`'ticket'::text`,
+            source: sql<Source>`'ticket'::text`.as("source"),
             id: ticket.id,
             label: ticket.title,
             body: ticketRevision.canonicalContent,
             updatedAt: ticket.updatedAt,
-            vector: docVec,
+            vector: docVec.as("vector"),
           })
           .from(ticketRevision)
           .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
@@ -158,12 +158,15 @@ export async function searchResearch(
       .unionAll(
         db
           .select({
-            source: sql<Source>`'ticket'::text`,
+            source: sql<Source>`'ticket'::text`.as("source"),
             id: ticket.id,
             label: ticket.title,
             body: ticketRevision.canonicalContent,
             updatedAt: ticket.updatedAt,
-            vector: sql`kabiro.research_vector(${ticket.title},${ticketRevision.canonicalContent})`,
+            vector:
+              sql`kabiro.research_vector(${ticket.title},${ticketRevision.canonicalContent})`.as(
+                "vector",
+              ),
           })
           .from(ticketRevision)
           .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
@@ -188,12 +191,12 @@ export async function searchResearch(
       .unionAll(
         db
           .select({
-            source: sql<Source>`'epic'::text`,
+            source: sql<Source>`'epic'::text`.as("source"),
             id: epic.id,
             label: epic.title,
             body: epic.description,
             updatedAt: epic.updatedAt,
-            vector: epicVec,
+            vector: epicVec.as("vector"),
           })
           .from(epic)
           .crossJoin(input)
@@ -208,12 +211,12 @@ export async function searchResearch(
       .unionAll(
         db
           .select({
-            source: sql<Source>`'knowledge'::text`,
+            source: sql<Source>`'knowledge'::text`.as("source"),
             id: knowledgePage.id,
             label: knowledgePage.title,
             body: knowledgePage.currentBody,
             updatedAt: knowledgePage.updatedAt,
-            vector: kbVec,
+            vector: kbVec.as("vector"),
           })
           .from(knowledgePage)
           .crossJoin(input)
@@ -322,10 +325,10 @@ export async function readResearch(
     source === "ticket"
       ? await db
           .select({
-            source: sql<string>`'epic'::text`,
+            source: sql<string>`'epic'::text`.as("source"),
             id: epic.id,
             label: epic.title,
-            relationship: sql<string>`'parent-epic'::text`,
+            relationship: sql<string>`'parent-epic'::text`.as("relationship"),
           })
           .from(epic)
           .innerJoin(ticket, eq(ticket.epicId, epic.id))
@@ -333,10 +336,13 @@ export async function readResearch(
           .unionAll(
             db
               .select({
-                source: sql<string>`'ticket'::text`,
+                source: sql<string>`'ticket'::text`.as("source"),
                 id: ticket.id,
                 label: ticket.title,
-                relationship: sql<string>`CASE WHEN ${ticketDependency.ticketId}=${id} THEN 'prerequisite' ELSE 'dependent' END`,
+                relationship:
+                  sql<string>`CASE WHEN ${ticketDependency.ticketId}=${id} THEN 'prerequisite' ELSE 'dependent' END`.as(
+                    "relationship",
+                  ),
               })
               .from(ticketDependency)
               .innerJoin(

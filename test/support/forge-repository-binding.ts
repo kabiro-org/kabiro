@@ -103,6 +103,31 @@ export function useForgeBindingEnvironment(binding = forgeBinding) {
   };
 }
 
+const encode = new TextEncoder();
+function rawRows(rows: unknown[][]) {
+  return Object.assign(
+    rows.map((row) =>
+      row.map((v) =>
+        v === null || v === undefined
+          ? null
+          : encode.encode(
+              typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v),
+            ),
+      ),
+    ),
+    {
+      columns: (rows[0] ?? []).map((v, i) => ({
+        name: `c${i}`,
+        type: v instanceof Date ? 1184 : typeof v === "string" || v == null ? 25 : 3802,
+        parser:
+          typeof v === "string" || v instanceof Date || v == null
+            ? undefined
+            : (s: string) => JSON.parse(s),
+      })),
+    },
+  );
+}
+
 // Replace only database I/O. Controllers still run their authority code and
 // Drizzle's actual builder/result mapping; unexpected queries fail the test.
 export function forgeBindingDatabase(
@@ -122,7 +147,7 @@ export function forgeBindingDatabase(
       unsafe(text: string, parameters: unknown[]) {
         statements.push({ text, parameters });
         const rows = typed(text, parameters);
-        return { values: async () => rows };
+        return { values: async () => rows, raw: async () => rawRows(rows) };
       },
       async begin<T>(work: (sql: unknown) => Promise<T>): Promise<T> {
         return work(client);

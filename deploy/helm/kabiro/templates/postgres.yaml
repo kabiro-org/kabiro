@@ -55,7 +55,6 @@ spec:
           env:
             - {name: POSTGRES_DB, value: kabiro}
             - {name: POSTGRES_USER, value: kabiro}
-            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
@@ -83,7 +82,7 @@ spec:
           resources:
             {{- toYaml .Values.postgres.resources | nindent 12 }}
           volumeMounts:
-            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: data, mountPath: /var/lib/postgresql}
             - {name: socket, mountPath: /var/run/postgresql}
             - {name: temporary, mountPath: /tmp}
       volumes:

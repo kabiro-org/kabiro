@@ -316,7 +316,7 @@ rTest("independent Review freezes evidence comments for exact candidate only", a
       createdAt: new Date().toISOString(),
     },
   ];
-  await x.sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,messages) VALUES(${uid()},${f.changeID},${f.userID},'comment',${sha("a")},${J(staleMsgs)}::jsonb)`;
+  await x.sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,messages) VALUES(${uid()},${f.changeID},${f.userID},'comment',${sha("a")},${J(staleMsgs)}::text::jsonb)`;
   const body = `Independent native evidence for ${f.commit}. Inspect its provenance, not an implementer verdict.\n${attachmentMarkdown(current)}`;
   await x.comment("comment", body);
   const active = await f.activeReview();
@@ -512,7 +512,7 @@ test.each(["agent", "integration"] as const)(
         });
         const meta = J({ inputDigest: "a".repeat(64), attachmentContexts: { admission } });
         const inp = J({ kind: i === 3 ? "change-review" : "change-prompt" });
-        await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,meta,created_at) VALUES(${must(ids[i])},${uid()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${inp}::jsonb,${J(auth)}::jsonb,'stopped',${meta}::jsonb,${`2100-01-01T00:00:00.000${us}Z`}::timestamptz)`;
+        await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,meta,created_at) VALUES(${must(ids[i])},${uid()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${inp}::text::jsonb,${J(auth)}::text::jsonb,'stopped',${meta}::text::jsonb,${`2100-01-01T00:00:00.000${us}Z`}::timestamptz)`;
       }
       if (source === "agent") {
         await x.sql`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${f.commit}::text, 'committedAt', '2100-01-01T00:00:00.000250Z') WHERE id=${must(ids[0])}`;
@@ -537,7 +537,7 @@ test.each(["agent", "integration"] as const)(
         command,
         authority: { ...f.initial.authority, review },
       };
-      await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta) VALUES(${record.id},${record.commandId},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${J(command)}::jsonb,${J(record.authority)}::jsonb,${J({ inputDigest: "b".repeat(64) })}::jsonb)`;
+      await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta) VALUES(${record.id},${record.commandId},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${J(command)}::text::jsonb,${J(record.authority)}::text::jsonb,${J({ inputDigest: "b".repeat(64) })}::text::jsonb)`;
       const turnsBefore = await x.sql`SELECT id FROM kabiro.agent_turn ORDER BY id`;
       await x.sql.begin((tx) => freezeAttachmentContextIn(tx, record));
       const frozen = await x.sql.begin((tx) => attachmentContextIn(tx, record.id));

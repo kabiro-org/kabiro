@@ -197,8 +197,8 @@ export async function approveDelivery(
       const [transitioned] = await sql<{ id: string }[]>`
         UPDATE kabiro.change
         SET state='delivering', failure=NULL, version=version+1,
-            delivery_approval=COALESCE(${approvalJson}::jsonb, delivery_approval),
-            meta=CASE WHEN ${mergeJson}::jsonb IS NOT NULL THEN meta || jsonb_build_object('merge', ${mergeJson}::jsonb) ELSE meta END
+            delivery_approval=COALESCE(${approvalJson}::text::jsonb, delivery_approval),
+            meta=CASE WHEN ${mergeJson}::text::jsonb IS NOT NULL THEN meta || jsonb_build_object('merge', ${mergeJson}::text::jsonb) ELSE meta END
         WHERE id=${changeID} AND state='active' RETURNING id`;
       if (!transitioned)
         throw new CommandError(

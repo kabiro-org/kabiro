@@ -27,25 +27,25 @@
     "sha3_256": "b6ced585c750916b1052667239a12c25a7ff34e7f06e1e6e01ecb0427657d9c4"
   },
   "alpine": {
-    "version": "3.23",
-    "image": "docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
+    "version": "3.25",
+    "image": "docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
   },
   "debian": {
-    "version": "bookworm-slim",
-    "image": "docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+    "version": "trixie-slim",
+    "image": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
   },
   "node": {
-    "version": "26.14.0",
-    "image": "docker.io/library/node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc"
+    "version": "26.15.0",
+    "image": "docker.io/library/node:26.15.0-alpine3.25@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3"
   },
   "nodeDevelopment": {
-    "version": "26.14.0",
-    "image": "docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c"
+    "version": "26.15.0",
+    "image": "docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"
   },
   "go": {
-    "version": "1.27.4",
-    "image": "docker.io/library/golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd",
-    "testImage": "docker.io/library/golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea"
+    "version": "1.27.5",
+    "image": "docker.io/library/golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d",
+    "testImage": "docker.io/library/golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c"
   },
   "theia": {
     "version": "1.77.0",
@@ -53,11 +53,11 @@
     "lockfile": "deploy/theia-ide/package-lock.json"
   },
   "openCode": {
-    "version": "2.3.2"
+    "version": "2.5.1"
   },
   "openCodeServer": {
-    "version": "2.3.2",
-    "integrity": "sha512-WWmNiyW3YPNKngsQty5/tJdIblzE45Hqa5VKtPbpAyWv7YvjB0gSDFIvWm1obVLnmX3b8gGOjd76WQiN4wl5mQ==",
+    "version": "2.5.1",
+    "integrity": "sha512-YtPzazC3oH77TiQvGWvfMIWoQzP7cfohPOnwlgGP0CMqspkIit8DhvibEutW5wiJHKRTX9xqXsgyEOuvK1sEcg==",
     "lockfile": "deploy/opencode-server/bun.lock",
     "bunImage": "docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18",
     "bun": {
@@ -84,12 +84,12 @@
     }
   },
   "openCodeClient": {
-    "version": "2.3.2",
-    "integrity": "sha512-zwlR1Q0MQxpLJU4tILaaNyHrexNQpTbquy4Lv4i5lwkSba5MMuhK0tsPmGhyLIrqAyY+sY1qI75dOzOpsCJK7Q=="
+    "version": "2.5.1",
+    "integrity": "sha512-BjRH9kN2Tazqr0Vr/dJE4NWzkxJTWodoBaBwLdfUC7AOn3NyMocRaQggEFrDyWHdXBpwg/1Uywt0d6JSVFKZ1w=="
   },
   "ffmpeg": {
-    "version": "5.1.9",
-    "debianPackage": "7:5.1.9-0+deb12u1"
+    "version": "7.1.6",
+    "debianPackage": "7:7.1.6-0+deb13u1"
   },
   "chromeDevToolsMcp": {
     "version": "1.13.0",
@@ -102,8 +102,8 @@
     "source": "https://github.com/vercel-labs/agent-desktop"
   },
   "browserBundle": {
-    "version": "1.65.1",
-    "image": "mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579"
+    "version": "1.66.0",
+    "image": "mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe"
   },
   "forgejoRunner": {
     "version": "13.2.0",

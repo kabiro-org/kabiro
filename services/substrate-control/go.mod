@@ -2,7 +2,7 @@ module kabiro.dev/services/substrate-control
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	go.ate.dev/substrate v1.0.1

@@ -215,31 +215,31 @@ async function loadDailyMetrics(db: ViewDrizzle, projectId: string | null) {
       .where(and(gte(caseRecord.settledAt, start), caseScope))
       .groupBy(caseDay),
   );
-  const col0 = (cte: unknown, col: unknown) => n0(typedSQL`${cte}.${col}`);
-  const dayEq = (cte: { day: unknown }) => typedSQL`${cte}.${cte.day} = ${d}.${d.day}`;
+  const col0 = (col: unknown) => n0(typedSQL`${col}`);
+  const dayEq = (cte: { day: unknown }) => typedSQL`${cte.day} = ${d.day}`;
   return db
     .with(d, o, c, v)
     .select({
-      date: typedSQL<string>`${d}.${d.day}::text`,
-      operations: col0(o, o.operations),
-      completed: col0(o, o.completed),
-      failed: col0(o, o.failed),
-      unknown: col0(o, o.unknown),
-      incomplete: typedSQL<boolean>`coalesce(${c}.${c.incomplete},false) OR coalesce(${o}.${o.missingUsage},false)`,
+      date: typedSQL<string>`${d.day}::text`,
+      operations: col0(o.operations),
+      completed: col0(o.completed),
+      failed: col0(o.failed),
+      unknown: col0(o.unknown),
+      incomplete: typedSQL<boolean>`coalesce(${c.incomplete},false) OR coalesce(${o.missingUsage},false)`,
       elapsedSeconds: o.elapsed,
-      observed: col0(v, v.observed),
-      selected: col0(v, v.selected),
-      reviewed: col0(v, v.reviewed),
-      supported: col0(v, v.supported),
-      problems: col0(v, v.problems),
-      avoidable: col0(v, v.avoidable),
-      reworkKnown: col0(v, v.reworkKnown),
+      observed: col0(v.observed),
+      selected: col0(v.selected),
+      reviewed: col0(v.reviewed),
+      supported: col0(v.supported),
+      problems: col0(v.problems),
+      avoidable: col0(v.avoidable),
+      reworkKnown: col0(v.reworkKnown),
     })
     .from(d)
     .leftJoin(o, dayEq(o))
     .leftJoin(c, dayEq(c))
     .leftJoin(v, dayEq(v))
-    .orderBy(asc(typedSQL`${d}.${d.day}`));
+    .orderBy(asc(d.day));
 }
 
 export async function loadLearningView(

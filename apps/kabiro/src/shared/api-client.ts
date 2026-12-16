@@ -36,9 +36,7 @@ function parseResponse<TSchema extends z.ZodType>(
 }
 
 type JSONProtocolPath =
-  | "/api/auth/sign-out"
-  | "/api/auth/sign-in/sso"
-  | `/api/changes/${string}/review/stills`;
+  "/api/auth/sign-out" | "/api/auth/sign-in/sso" | `/api/changes/${string}/review/stills`;
 
 // Better Auth owns its session protocol; still images use multipart bytes.
 // Product reads and commands must use named Server Functions instead.

@@ -696,7 +696,7 @@ export function createVisualReviewController(
           .set({
             meta: query`${agentTurn.meta} || jsonb_build_object(
               'reviewFeedbackBatch',
-              COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', ${JSON.stringify(input.feedback)}::jsonb)
+              COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', ${JSON.stringify(input.feedback)}::text::jsonb)
             )`,
           })
           .where(eq(agentTurn.id, turnId));

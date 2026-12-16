@@ -330,6 +330,7 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
     ];
     let written: Array<{ id: string }> = [];
     const tx = Object.assign(() => Promise.resolve([]), {
+      json: (v: unknown) => v,
       unsafe(query: string, params: unknown[] = []) {
         const lower = query.toLowerCase();
         const rows = lower.startsWith("select ")
@@ -341,7 +342,25 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
           const raw = params[0];
           written = (typeof raw === "string" ? JSON.parse(raw) : raw) as Array<{ id: string }>;
         }
-        return Object.assign(Promise.resolve(rows), { values: () => Promise.resolve(rows) });
+        const enc = new TextEncoder();
+        const raw = Object.assign(
+          rows.map((row) =>
+            row.map((v) =>
+              v == null ? null : enc.encode(typeof v === "string" ? v : JSON.stringify(v)),
+            ),
+          ),
+          {
+            columns: (rows[0] ?? []).map((v, i) => ({
+              name: `c${i}`,
+              type: typeof v === "string" || v == null ? 25 : 3802,
+              parser: typeof v === "string" || v == null ? undefined : (s: string) => JSON.parse(s),
+            })),
+          },
+        );
+        return Object.assign(Promise.resolve(rows), {
+          values: () => Promise.resolve(rows),
+          raw: () => Promise.resolve(raw),
+        });
       },
     });
     await insertContextIn(tx as never, {

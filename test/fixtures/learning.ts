@@ -151,9 +151,9 @@ export async function retainedEditProposal(
   await database.client`INSERT INTO kabiro.learning_review(id,project_id,kind,commit_sha,reviewer_id,rubric,model_id,
     state,input,result,owner_token,owner_expires_at,completed_at)
     VALUES(${reviewId},${input.projectId},'work','0000000000000000000000000000000000000001',${input.userId},'work-review/v2','owned-model',
-      'completed',${snapshot}::jsonb,
-      ${JSON.stringify(result)}::jsonb,${crypto.randomUUID()},now(),now())`;
+      'completed',${snapshot}::text::jsonb,
+      ${JSON.stringify(result)}::text::jsonb,${crypto.randomUUID()},now(),now())`;
   await database.client`INSERT INTO kabiro.learning_proposal(id,review_id,ordinal,content)
-    VALUES(${id},${reviewId},0,${JSON.stringify(content)}::jsonb)`;
+    VALUES(${id},${reviewId},0,${JSON.stringify(content)}::text::jsonb)`;
   return { id, reviewId, source, content };
 }

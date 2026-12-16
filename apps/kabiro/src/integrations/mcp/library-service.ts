@@ -315,7 +315,7 @@ export function createMCPLibrary(database: MCPDatabase) {
           id,
           {
             projectGrants: enabled
-              ? expression`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(payload)}::jsonb, true)`
+              ? expression`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(payload)}::text::jsonb, true)`
               : expression`${libraryItem.projectGrants} - ${projectId}::text`,
           },
           grantGuard,
@@ -379,7 +379,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         await drizzleTransaction(sql)
           .update(agentTurn)
           .set({
-            meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) ? ${full.id} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{admittedMcp}', jsonb_set(COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb), ARRAY[${full.id}::text], ${JSON.stringify(payload)}::jsonb, true), true) END`,
+            meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) ? ${full.id} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{admittedMcp}', jsonb_set(COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb), ARRAY[${full.id}::text], ${JSON.stringify(payload)}::text::jsonb, true), true) END`,
           })
           .where(eq(agentTurn.id, turnId));
       }

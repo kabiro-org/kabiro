@@ -16,8 +16,7 @@ export type ExternalIdentityRecord = {
 };
 
 type ExternalIdentityQuery =
-  | { issuer: string; subject: string }
-  | { issuer: string; directorySubject: string };
+  { issuer: string; subject: string } | { issuer: string; directorySubject: string };
 
 type CreateExternalIdentityInput = {
   issuer: string;

@@ -23,11 +23,7 @@ import { ticket, ticketRevision } from "./tickets";
 
 type ConversationActor = "user" | "project-agent" | "change-agent" | "system";
 type ConversationEntryKind =
-  | "user-message"
-  | "agent-message"
-  | "question"
-  | "answer"
-  | "requirement";
+  "user-message" | "agent-message" | "question" | "answer" | "requirement";
 
 export type ConversationContextRecord = {
   id: string;

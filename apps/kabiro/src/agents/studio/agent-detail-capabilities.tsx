@@ -218,13 +218,7 @@ export function AgentCoreSection() {
 }
 
 type CapabilityCardId =
-  | "knowledge"
-  | "tools"
-  | "guardrails"
-  | "voice"
-  | "memory"
-  | "channels"
-  | "workflows";
+  "knowledge" | "tools" | "guardrails" | "voice" | "memory" | "channels" | "workflows";
 
 type CapabilityPill = {
   key: string;

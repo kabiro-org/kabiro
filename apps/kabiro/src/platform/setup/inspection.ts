@@ -63,7 +63,7 @@ export function createSetupInspection(input: {
     await db
       .update(projectTable)
       .set({
-        setupState: expression`${projectTable.setupState} || jsonb_build_object('inspection', ${JSON.stringify(record)}::jsonb)`,
+        setupState: expression`${projectTable.setupState} || jsonb_build_object('inspection', ${JSON.stringify(record)}::text::jsonb)`,
       })
       .where(eq(projectTable.id, projectID));
     await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });

@@ -9,12 +9,7 @@ export type AttachmentBindingDB = Pick<
 >;
 
 export type AttachmentReferenceKind =
-  | "ticket"
-  | "requirement"
-  | "knowledge"
-  | "conversation"
-  | "feedback"
-  | "turn";
+  "ticket" | "requirement" | "knowledge" | "conversation" | "feedback" | "turn";
 
 class AttachmentContextError extends Error {
   readonly code = "23514";

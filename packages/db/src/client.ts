@@ -1,26 +1,19 @@
-import {
-  createTableRelationsHelpers,
-  type ExtractTablesWithRelations,
-  extractTablesRelationalConfig,
-} from "drizzle-orm";
+import { defineRelations } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { drizzle, PostgresJsDatabase, PostgresJsSession } from "drizzle-orm/postgres-js";
+import {
+  drizzle,
+  PostgresJsDatabase,
+  PostgresJsSession,
+  postgresJsCodecs,
+} from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "./schema";
 
 type DatabaseConnection = postgres.Sql | postgres.TransactionSql | postgres.ReservedSql;
 export type DatabaseTransaction = postgres.TransactionSql;
-const databases = new WeakMap<DatabaseConnection, PostgresJsDatabase<typeof schema>>();
-const tables = extractTablesRelationalConfig<ExtractTablesWithRelations<typeof schema>>(
-  schema,
-  createTableRelationsHelpers,
-);
-const relationalSchema = {
-  fullSchema: schema,
-  schema: tables.tables,
-  tableNamesMap: tables.tableNamesMap,
-};
-const dialect = new PgDialect();
+const relations = defineRelations(schema);
+type SchemaRelations = typeof relations;
+const databases = new WeakMap<DatabaseConnection, PostgresJsDatabase<SchemaRelations>>();
 
 /** True when `cause` (or any wrapped `.cause`) is a PostgreSQL unique_violation (`23505`). */
 export function isUniqueViolation(cause: unknown): boolean {
@@ -35,25 +28,30 @@ export function isUniqueViolation(cause: unknown): boolean {
 /** Bind typed queries to the caller's existing connection, without opening another transaction. */
 export function drizzleTransaction(
   client: postgres.ReservedSql,
-): Omit<PostgresJsDatabase<typeof schema>, "transaction">;
+): Omit<PostgresJsDatabase<SchemaRelations>, "transaction">;
 export function drizzleTransaction(
   client: postgres.Sql | postgres.TransactionSql,
-): PostgresJsDatabase<typeof schema>;
+): PostgresJsDatabase<SchemaRelations>;
 export function drizzleTransaction(client: DatabaseConnection) {
   const existing = databases.get(client);
   if (existing) return existing;
   // Root postgres.Sql exposes `options.parsers`; TransactionSql/ReservedSql do not.
   const db =
     "options" in client
-      ? drizzle(client as postgres.Sql, { schema })
-      : Object.assign(
-          new PostgresJsDatabase<typeof schema>(
-            dialect,
-            new PostgresJsSession(client as unknown as postgres.Sql, dialect, relationalSchema),
-            relationalSchema,
-          ),
-          { $client: client },
-        );
+      ? drizzle({ client: client as postgres.Sql, relations })
+      : (() => {
+          const txDialect = new PgDialect({
+            codecs: postgresJsCodecs(client as unknown as postgres.Sql),
+          });
+          return Object.assign(
+            new PostgresJsDatabase<SchemaRelations>(
+              txDialect,
+              new PostgresJsSession(client as unknown as postgres.Sql, txDialect, relations),
+              relations,
+            ),
+            { $client: client },
+          );
+        })();
   databases.set(client, db);
   return db;
 }

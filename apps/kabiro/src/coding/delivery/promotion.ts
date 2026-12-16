@@ -71,7 +71,7 @@ export async function ensurePullRequest(
     state: "succeeded",
   });
   const [updated] = await db.execute<{ id: string }>(
-    query`UPDATE kabiro.change SET meta = meta || jsonb_build_object('pullRequest', ${prJson}::jsonb) WHERE id=${change.id} RETURNING id`,
+    query`UPDATE kabiro.change SET meta = meta || jsonb_build_object('pullRequest', ${prJson}::text::jsonb) WHERE id=${change.id} RETURNING id`,
   );
   if (updated) await notifyChangeById(db, change.id);
   return { repository, pullRequest };
@@ -89,7 +89,7 @@ async function ensurePromotionIn(
   if (!preview) {
     preview = { state: "pending", revision: merge.commitSha, runtimeAttemptId: null };
     const [set] = await sql<{ id: string }[]>`
-      UPDATE kabiro.project SET staging_preview=${JSON.stringify(preview)}::jsonb, updated_at=now()
+      UPDATE kabiro.project SET staging_preview=${JSON.stringify(preview)}::text::jsonb, updated_at=now()
       WHERE id=${change.projectID} AND staging_preview IS NULL RETURNING id`;
     if (set) await notifyInvalidation(sql, { projectId: change.projectID, scope: "lifecycle" });
   }
@@ -101,7 +101,7 @@ async function ensurePromotionIn(
     createdBy: change.userID,
   });
   const [inserted] = await sql<{ id: string }[]>`
-    UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::jsonb
+    UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
     WHERE id=${change.id} AND staging_promotion IS NULL AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='succeeded'
     RETURNING id`;
   if (inserted) await notifyChangeById(sql, change.id, { releases: true });
@@ -159,7 +159,7 @@ export async function reconcileMerge(
       await sql`
         UPDATE kabiro.change SET state='delivering', failure=NULL, version=version+1,
             meta = CASE WHEN meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending'
-              THEN jsonb_set(meta, '{merge}', (meta->'merge') || ${patch}::jsonb) ELSE meta END
+              THEN jsonb_set(meta, '{merge}', (meta->'merge') || ${patch}::text::jsonb) ELSE meta END
         WHERE id=${change.id}`;
       await notifyChangeById(sql, change.id);
       await ensurePromotionIn(sql, change, merge);
@@ -191,8 +191,8 @@ export function createDeliveryPromotion(
     await database.client`
       UPDATE kabiro.change
       SET staging_promotion = CASE WHEN ${preserveCompletedAt}
-        THEN staging_promotion || ${patchJson}::jsonb || jsonb_build_object('completedAt', COALESCE(NULLIF(staging_promotion->>'completedAt','')::timestamptz, now()), 'updatedAt', now())
-        ELSE staging_promotion || ${patchJson}::jsonb || jsonb_build_object('updatedAt', now()) END
+        THEN staging_promotion || ${patchJson}::text::jsonb || jsonb_build_object('completedAt', COALESCE(NULLIF(staging_promotion->>'completedAt','')::timestamptz, now()), 'updatedAt', now())
+        ELSE staging_promotion || ${patchJson}::text::jsonb || jsonb_build_object('updatedAt', now()) END
       WHERE id=${changeID} AND staging_promotion->>'id'=${promoID}`;
     await notifyChangeById(database.db, changeID, { releases: true });
   }
@@ -312,7 +312,7 @@ export function createDeliveryPromotion(
         revision: cur.commitSha,
         runtimeAttemptId: cur.replacementRuntimeAttemptId,
       });
-      await tx`UPDATE kabiro.project SET staging_preview=${previewJson}::jsonb, updated_at=now() WHERE id=${change.projectID}`;
+      await tx`UPDATE kabiro.project SET staging_preview=${previewJson}::text::jsonb, updated_at=now() WHERE id=${change.projectID}`;
       await tx`UPDATE kabiro.ticket SET state='done', version=version+1, updated_at=now() WHERE id=${change.ticketID}`;
       await broadcastWorkerGateIn(tx, {
         projectId: change.projectID,

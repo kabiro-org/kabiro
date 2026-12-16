@@ -180,7 +180,7 @@ async function runWikiContractSuite(db: TestDb) {
     createdAt: now,
     updatedAt: now,
   };
-  await db.client`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generation', ${JSON.stringify(gen)}::jsonb, 'lastSucceededCommitSha', NULL::text, 'sourceUpdate', knowledge_state->'sourceUpdate') WHERE id=${projectId}`;
+  await db.client`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generation', ${JSON.stringify(gen)}::text::jsonb, 'lastSucceededCommitSha', NULL::text, 'sourceUpdate', knowledge_state->'sourceUpdate') WHERE id=${projectId}`;
   const pages = await db.client<
     WikiPageSnapshot[]
   >`SELECT id,slug,title,current_body AS body,version::int AS version,current_revision_id AS "revisionId",parent_id AS "parentId",state,citations FROM kabiro.knowledge_page WHERE project_id=${projectId}`;

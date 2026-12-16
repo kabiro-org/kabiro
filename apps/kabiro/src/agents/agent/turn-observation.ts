@@ -28,8 +28,7 @@ export function createUsageObservations(now: () => number = Date.now) {
 }
 
 type Target =
-  | { changeID: string; turnID?: string }
-  | { conversationID: string; contextID?: string };
+  { changeID: string; turnID?: string } | { conversationID: string; contextID?: string };
 
 export async function readTurnObservation(
   database: ReturnType<typeof createDatabase>,

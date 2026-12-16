@@ -120,14 +120,10 @@ function ActivityCollapsibleCard(props: {
             </Show>
           </div>
         </Show>
-        <pre class={`activity-command-full m-0 ${ACTIVITY_PRE_CLASS}`} tabindex="0">
-          {props.message.text}
-        </pre>
+        <pre class={`activity-command-full m-0 ${ACTIVITY_PRE_CLASS}`}>{props.message.text}</pre>
         <Show when={props.activity.detail}>
           {(detail) => (
-            <pre class={`activity-output mt-1.5 mb-0 mx-0 ${ACTIVITY_PRE_CLASS}`} tabindex="0">
-              {detail()}
-            </pre>
+            <pre class={`activity-output mt-1.5 mb-0 mx-0 ${ACTIVITY_PRE_CLASS}`}>{detail()}</pre>
           )}
         </Show>
         <Show when={props.activity.truncated}>

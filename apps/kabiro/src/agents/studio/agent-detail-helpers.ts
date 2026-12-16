@@ -216,8 +216,7 @@ export async function streamAgentChatTurn(input: {
 }
 
 export type EvalImportParseResult =
-  | { ok: true; cases: readonly StudioEvalUpsert[] }
-  | { ok: false; error: string };
+  { ok: true; cases: readonly StudioEvalUpsert[] } | { ok: false; error: string };
 
 const MAX_IMPORT_EVAL_CASES = 100;
 

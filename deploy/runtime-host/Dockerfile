@@ -1,4 +1,4 @@
-FROM docker.io/library/golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS connector
+FROM docker.io/library/golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS connector
 
 WORKDIR /src/services/runtime-connector
 COPY services/runtime-connector/go.mod services/runtime-connector/go.sum ./
@@ -6,13 +6,12 @@ RUN go mod download
 COPY services/runtime-connector ./
 RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
 
-FROM docker.io/library/node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc AS node
+FROM docker.io/library/node:26.15.0-alpine3.25@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS node
 
 FROM docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS opencode-server
 ARG TARGETARCH
 WORKDIR /opt/kabiro/opencode/server
 COPY deploy/opencode-server/package.json deploy/opencode-server/bun.lock ./
-COPY patches/gitlab-ai-provider-zod4-types.patch /opt/kabiro/patches/gitlab-ai-provider-zod4-types.patch
 # Keep upstream dynamic native assets intact for both glibc and musl Linux containers.
 RUN cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --frozen-lockfile --ignore-scripts --production --os=linux --libc='*' --cpu="$cpu" \
   && rm -rf \
@@ -76,7 +75,7 @@ RUN runner_arch="$(node -e "process.stdout.write(process.argv[1] === 'arm64' ? '
   && chmod 0555 /usr/local/bin/forgejo-runner \
   && test "$(forgejo-runner --version | awk '{print $3}')" = "v$runner_version"
 
-FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS theia
+FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS theia
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
@@ -95,10 +94,10 @@ COPY deploy/theia-ide/kabiro-ide-extension ./kabiro-ide-extension
 RUN npm run build \
   && chmod -R u=rwX,go=rX /src/deploy/theia-ide/browser-app/lib /src/deploy/theia-ide/browser-app/package.json
 
-# Stay on glibc bookworm-slim: Theia's browser-app/lib bundles glibc native addons
+# Stay on glibc trixie-slim: Theia's browser-app/lib bundles glibc native addons
 # (watcher.node, drivelist.node, keytar.node, pty.node), and @theia/bundle-plugin@1.77.0
 # fails to resolve musl @parcel/watcher packages on Alpine (detect-libc@2 family vs familySync).
-FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS developer-ide
+FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS developer-ide
 COPY --from=theia /src/deploy/theia-ide/browser-app/lib /opt/kabiro/theia/lib
 COPY --from=theia /src/deploy/theia-ide/browser-app/package.json /opt/kabiro/theia/package.json
 USER 1000:1000
@@ -106,13 +105,13 @@ ENV XDG_CONFIG_HOME=/home/node/.kabiro-theia
 ENV THEIA_CONFIG_DIR=/home/node/.kabiro-theia
 ENTRYPOINT ["node", "/opt/kabiro/theia/lib/backend/main.js", "--hostname", "0.0.0.0", "--port", "4400", "--session-preference", "security.workspace.trust.enabled=false"]
 
-FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime-host-base
+FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime-host-base
 
 COPY --from=connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 RUN apk add --no-cache ca-certificates git libgcc libstdc++ \
   && kabiro-runtime-connector 2>&1 | grep -q 'usage: kabiro-runtime-connector'
 
-LABEL org.opencontainers.image.source="https://github.com/maxcodefaster/kabiro"
+LABEL org.opencontainers.image.source="https://github.com/kabiro-org/kabiro"
 LABEL org.opencontainers.image.version="0.1.0"
 
 ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector"]

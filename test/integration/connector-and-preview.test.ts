@@ -286,7 +286,7 @@ test.each([
           );
           if (state !== "first-open")
             await database.client`UPDATE kabiro.project
-              SET staging_preview=${JSON.stringify({ state: "pending", revision, runtimeAttemptId: null })}::jsonb WHERE id=${project}`;
+              SET staging_preview=${JSON.stringify({ state: "pending", revision, runtimeAttemptId: null })}::text::jsonb WHERE id=${project}`;
           if (hasAttempt) {
             native = await nativeJobsFixture(database, project, contract);
             attempt = await native.startStaging(owner);
@@ -379,7 +379,7 @@ test.each(["Build", "Staging"] as const)(
             ownedFixture = owned;
             if (target === "Staging") {
               await database.client`UPDATE kabiro.project
-                SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
+                SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::text::jsonb
                 WHERE id=${owned.projectID}`;
               await peer.startStaging(owned.projectID, owned.userID, {
                 version: 1,

@@ -191,7 +191,7 @@ export function createProjectSetupController(options: {
             await commitTx
               .update(project)
               .set({
-                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(intent)}::jsonb)`,
+                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(intent)}::text::jsonb)`,
               })
               .where(eq(project.id, input.projectID));
           },

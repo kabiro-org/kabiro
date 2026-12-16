@@ -65,11 +65,7 @@ export type IdentityConfigurationView = {
 export const passwordPolicy = { minLength: 12, maxLength: 128 } as const;
 
 type PasswordChangeRefusal =
-  | "current-required"
-  | "mismatch"
-  | "too-short"
-  | "too-long"
-  | "unchanged";
+  "current-required" | "mismatch" | "too-short" | "too-long" | "unchanged";
 
 const passwordChangeMessages: Record<PasswordChangeRefusal, string> = {
   "current-required": "Enter your current password.",

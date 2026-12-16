@@ -295,7 +295,7 @@ run(
           actorDeletedAt: null,
           templateDeletedAt: null,
         },
-      )}::jsonb)`;
+      )}::text::jsonb)`;
     const deletesBefore = f.count("DeleteActor");
     await f.native.reconcilePreviewDesktops();
     expect(f.count("DeleteActor")).toBe(deletesBefore);

@@ -160,7 +160,7 @@ async function runNativeAdapterProof(
           projectTemplate,
           templateSHA256,
         },
-      )}::jsonb)`;
+      )}::text::jsonb)`;
     const runtimeEnvironmentByActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
       f.database,
       {

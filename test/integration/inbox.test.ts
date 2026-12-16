@@ -99,7 +99,7 @@ async function retainedCodingTurn(
   const auth = JSON.stringify({ mode: "build", requirementRevisionId: o.revisionID });
   await o.database.client.begin(async (sql) => {
     await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,outcome_summary,meta,mentioned_user_ids,created_at)
-      VALUES(${id},${crypto.randomUUID()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::jsonb,${auth}::jsonb,${state},'Owned retained outcome',${JSON.stringify({ inputDigest: createHash("sha256").update(input).digest("hex") })}::jsonb,${mentionedPeople(text)},${at.toISOString()})`;
+      VALUES(${id},${crypto.randomUUID()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::text::jsonb,${auth}::text::jsonb,${state},'Owned retained outcome',${JSON.stringify({ inputDigest: createHash("sha256").update(input).digest("hex") })}::text::jsonb,${mentionedPeople(text)},${at.toISOString()})`;
     await sql`UPDATE kabiro.agent_turn
       SET coding_session_id=${o.sessionID},coding_prompt_id=${promptID},
         meta=meta || jsonb_build_object('codingPromptText',${text}::text,'codingBootstrap',false,'codingSessionTitle','Owned Inbox context','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
@@ -231,7 +231,7 @@ test("Inbox retains responsibility and personal receipts while deriving current 
 
 test("Delivery, review supersession and blocked Inputs use the actual decision categories and independent management right", async () => {
   await withCandidateInbox(async ({ db, o, h }) => {
-    await db.client`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ summary: "Exact candidate inspected." })}::jsonb,completed_at=now() WHERE id=${o.reviewID}`;
+    await db.client`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ summary: "Exact candidate inspected." })}::text::jsonb,completed_at=now() WHERE id=${o.reviewID}`;
     const taskID = `delivery:${o.reviewID}`;
     expect(await h.has(o.userID, taskID)).toBe(true);
     const fbID = crypto.randomUUID();
@@ -250,7 +250,7 @@ test("Delivery, review supersession and blocked Inputs use the actual decision c
     await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions)
       VALUES(${hookID},${o.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${mgrID},'Clarify the received product request.')`;
     await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,reason,meta)
-      VALUES(${incID},${hookID},${o.projectID},${policyID},1,${"d".repeat(64)},'Owned request','blocked','Connected source needs authorization.',${JSON.stringify({ payloadDigest: "e".repeat(64), context: "Retained request" })}::jsonb)`;
+      VALUES(${incID},${hookID},${o.projectID},${policyID},1,${"d".repeat(64)},'Owned request','blocked','Connected source needs authorization.',${JSON.stringify({ payloadDigest: "e".repeat(64), context: "Retained request" })}::text::jsonb)`;
     expect(await h.find(mgrID, `input:${incID}`)).toMatchObject({
       target: "inputs",
       needsAction: false,
@@ -453,7 +453,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
       },
     ];
     const fbMentions = [...new Set(fbMessages.flatMap((m) => mentionedPeople(m.body)))];
-    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha,messages,mentioned_user_ids) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)},${JSON.stringify(fbMessages)}::jsonb,${fbMentions})`;
+    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha,messages,mentioned_user_ids) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)},${JSON.stringify(fbMessages)}::text::jsonb,${fbMentions})`;
     expect(await h.find(contrib, `feedback:${fbID}`)).toMatchObject({
       eventId: msgB,
       target: "review",
@@ -475,7 +475,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${privID},${o.projectID},${contrib})`;
     const privQ = await add("question", "Private question", {}, privID);
     await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,authority,state,meta)
-      VALUES(${privTurn},${crypto.randomUUID()},${o.projectID},${privID},${contrib},'{"kind":"project-message"}','{"mode":"plan"}','failed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
+      VALUES(${privTurn},${crypto.randomUUID()},${o.projectID},${privID},${contrib},'{"kind":"project-message"}','{"mode":"plan"}','failed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::text::jsonb)`;
     for (const viewer of [peer, admin, o.userID])
       expect(
         (await svc.list(viewer)).items.some(
@@ -510,7 +510,7 @@ test("technical-design and failed Coding attention follows current revisions, pa
     const design = async (id: string, ordinal: number, basis: string, prev: string | null) => {
       const content = `Owned design ${ordinal}`;
       await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,requirement_revision_id,previous_revision_id,ordinal,canonical_content,content_digest,meta,created_by,author_kind)
-        VALUES(${id},${tid},'technical_design',${basis},${prev},${ordinal},${content},${createHash("sha256").update(content).digest("hex")},${JSON.stringify({ sourceCommit: "a".repeat(40), citations: [], diagramRenders: [], rendererVersion: "owned-inbox-test" })}::jsonb,${o.userID},'human')`;
+        VALUES(${id},${tid},'technical_design',${basis},${prev},${ordinal},${content},${createHash("sha256").update(content).digest("hex")},${JSON.stringify({ sourceCommit: "a".repeat(40), citations: [], diagramRenders: [], rendererVersion: "owned-inbox-test" })}::text::jsonb,${o.userID},'human')`;
     };
     await design(desID, 1, revID, null);
     expect(await h.find(o.userID, `design:${desID}`)).toMatchObject({
@@ -536,7 +536,7 @@ test("technical-design and failed Coding attention follows current revisions, pa
       planID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${convID},${o.projectID},${tid},${o.userID})`;
     await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,authority,state,meta)
-      VALUES(${planID},${crypto.randomUUID()},${o.projectID},${tid},${convID},${o.userID},'{"kind":"project-message","intent":"technical-planning"}','{"mode":"plan"}','pending',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
+      VALUES(${planID},${crypto.randomUUID()},${o.projectID},${tid},${convID},${o.userID},'{"kind":"project-message","intent":"technical-planning"}','{"mode":"plan"}','pending',${JSON.stringify({ inputDigest: "a".repeat(64) })}::text::jsonb)`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
     await db.client`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${planID}`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(true);

@@ -20,29 +20,13 @@ import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
 export type ChangeAgentState =
-  | "starting"
-  | "working"
-  | "waiting"
-  | "stopped"
-  | "failed"
-  | "committed";
+  "starting" | "working" | "waiting" | "stopped" | "failed" | "committed";
 
 type ChangeState =
-  | "starting"
-  | "active"
-  | "cancelling"
-  | "cancelled"
-  | "failed"
-  | "delivering"
-  | "delivered";
+  "starting" | "active" | "cancelling" | "cancelled" | "failed" | "delivering" | "delivered";
 
 type VerificationState =
-  | "pending"
-  | "runner-starting"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "cancelled";
+  "pending" | "runner-starting" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type DeliveryApprovalRecord = {
   id: string;
