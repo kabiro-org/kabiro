@@ -487,6 +487,7 @@ export type LiveQuery<T, Scope = string> = {
   reload: (overrideScope?: Scope) => Promise<void>;
   reset: () => void;
   mutate: (next: T | undefined) => void;
+  subscribe: (listener: (value: T, scope: Scope) => void) => () => void;
 };
 
 const sameScope = <Scope,>(a: Scope, b: Scope): boolean =>
@@ -620,6 +621,11 @@ export function createLiveQuery<T, Scope = string>(
   );
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
+  const listeners = new Set<(value: T, scope: Scope) => void>();
+  const notifySuccess = (value: T, scope: Scope) => {
+    options.onSuccess?.(value, scope);
+    for (const listener of listeners) listener(value, scope);
+  };
   let gen = 0;
   let controller: AbortController | undefined;
   let disposed = false;
@@ -659,7 +665,8 @@ export function createLiveQuery<T, Scope = string>(
       setEntry({ scope: target, value: fresh });
       setError("");
       setLoading(false);
-      return options.onSuccess?.(fresh, target);
+      notifySuccess(fresh, target);
+      return;
     }
     const local = new AbortController();
     controller = local;
@@ -680,7 +687,7 @@ export function createLiveQuery<T, Scope = string>(
       if (cacheKey) setStaleCache(cacheKey, value);
       setEntry({ scope: target, value });
       setError("");
-      options.onSuccess?.(value, target);
+      notifySuccess(value, target);
     } catch (cause) {
       if (!isCurrent()) return;
       if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
@@ -763,6 +770,17 @@ export function createLiveQuery<T, Scope = string>(
         if (cacheKey) setStaleCache(cacheKey, next);
         setEntry({ scope: cur, value: next });
       }
+    },
+    subscribe(listener: (value: T, scope: Scope) => void) {
+      listeners.add(listener);
+      const cur = untrack(entry);
+      const activeScope = untrack(options.scope);
+      if (cur !== undefined && activeScope !== undefined && sameScope(cur.scope, activeScope)) {
+        listener(cur.value, cur.scope);
+      }
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }

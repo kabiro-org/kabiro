@@ -33,7 +33,6 @@ function withMappedItems(base: InboxView, mapItem: (item: InboxItem) => InboxIte
 export function createInboxClient() {
   const [pendingActions, setPendingActions] = createSignal<Record<string, PendingInboxAction>>({});
   const [actionError, setActionError] = createSignal("");
-  const loadedListeners = new Set<(view: InboxView) => void>();
   let disposed = false;
 
   const inbox = createLiveQuery<InboxView, "inbox">({
@@ -43,10 +42,7 @@ export function createInboxClient() {
     fetch: (_scope, signal) => getInbox({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: REFRESH_ERROR,
     formatError: (cause) => failureMessage(cause, REFRESH_ERROR),
-    onSuccess: (next) => {
-      setActionError("");
-      for (const listener of loadedListeners) listener(next);
-    },
+    onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
   });
 
@@ -112,15 +108,16 @@ export function createInboxClient() {
       window.removeEventListener("kabiro-review-changed", wake);
     };
   });
-  const onLoaded = (listener: (next: InboxView) => void) => {
-    loadedListeners.add(listener);
-    const existing = untrack(inbox.data);
-    if (existing) listener(existing);
-    return () => {
-      loadedListeners.delete(listener);
-    };
+  return {
+    view,
+    loading: inbox.loading,
+    busy,
+    pendingActions,
+    error,
+    refresh,
+    mark,
+    onLoaded: (listener: (next: InboxView) => void) => inbox.subscribe((v) => listener(v)),
   };
-  return { view, loading: inbox.loading, busy, pendingActions, error, refresh, mark, onLoaded };
 }
 
 export function revealInboxSource(selector: string, signal: AbortSignal) {

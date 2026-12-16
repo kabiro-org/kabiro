@@ -345,7 +345,7 @@ export interface KabiroAgentStateDependencies {
     | "windowState"
     | "conversationSelection"
     | "permissions"
-    | "onDetailLoaded"
+    | "ticketDetailQuery"
   >;
   sessionUserID: () => string;
   selectedChange: () => Change | undefined;
@@ -643,7 +643,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
   let observedProposalContext = "";
   let observedProposalID: string | undefined;
   onCleanup(
-    dependencies.core.onDetailLoaded((detail) => {
+    dependencies.core.ticketDetailQuery.subscribe((detail) => {
       const key = untrack(conversationSelection.key);
       const proposal = detail.proposal?.id;
       if (key !== observedProposalContext) {
