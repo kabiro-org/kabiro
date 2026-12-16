@@ -219,6 +219,7 @@ export interface DesktopCore {
   readonly lifecycleQuery: PrimaryDesktopQueries["lifecycleQuery"];
   readonly ticketDetailQuery: LiveQuery<TicketDetail, { projectId: string; ticketId: string }>;
   readonly deliveryQuery: PrimaryDesktopQueries["deliveryQuery"];
+  readonly onDetailLoaded: PrimaryDesktopQueries["onDetailLoaded"];
   readonly permissions: ReturnType<typeof createKabiroProjectPermissions>;
   readonly board: ReturnType<typeof createBoardProjection>;
   readonly windowState: ReturnType<typeof createKabiroWindowState>;

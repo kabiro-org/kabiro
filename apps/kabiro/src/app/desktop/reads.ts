@@ -99,6 +99,14 @@ export function createPrimaryDesktopQueries(input: {
     },
   );
 
+  const detailListeners = new Set<(body: TicketDetail) => void>();
+  const onDetailLoaded = (listener: (body: TicketDetail) => void) => {
+    detailListeners.add(listener);
+    return () => {
+      detailListeners.delete(listener);
+    };
+  };
+
   const ticketDetailQuery: LiveQuery<TicketDetail, { projectId: string; ticketId: string }> =
     createSyncedQuery<TicketDetail, { projectId: string; ticketId: string }>(
       input.setSyncError,
@@ -134,6 +142,7 @@ export function createPrimaryDesktopQueries(input: {
               input.workspaces.update({ ...tab, label: body.ticket.title }, projectId);
             }
           }
+          for (const listener of detailListeners) listener(body);
         },
       },
     );
@@ -162,7 +171,7 @@ export function createPrimaryDesktopQueries(input: {
     fetch: ({ changeId }, signal) => getDelivery(withSignal(signal, [changeId])),
   });
 
-  return { lifecycleQuery, ticketDetailQuery, deliveryQuery };
+  return { lifecycleQuery, ticketDetailQuery, deliveryQuery, onDetailLoaded };
 }
 
 type ConversationScope = {

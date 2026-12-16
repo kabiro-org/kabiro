@@ -339,7 +339,13 @@ export interface ImplementationPreparation {
 export interface KabiroAgentStateDependencies {
   core: Pick<
     DesktopCore,
-    "userID" | "signals" | "board" | "windowState" | "conversationSelection" | "permissions"
+    | "userID"
+    | "signals"
+    | "board"
+    | "windowState"
+    | "conversationSelection"
+    | "permissions"
+    | "onDetailLoaded"
   >;
   sessionUserID: () => string;
   selectedChange: () => Change | undefined;
@@ -636,9 +642,10 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
 
   let observedProposalContext = "";
   let observedProposalID: string | undefined;
-  createChangeEffect(
-    () => [conversationSelection.key(), signals.detail()?.proposal?.id] as const,
-    ([key, proposal]) => {
+  onCleanup(
+    dependencies.core.onDetailLoaded((detail) => {
+      const key = untrack(conversationSelection.key);
+      const proposal = detail.proposal?.id;
       if (key !== observedProposalContext) {
         observedProposalContext = key;
         observedProposalID = proposal;
@@ -648,13 +655,13 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
         proposal &&
         proposal !== observedProposalID &&
         signals.clarificationOrigins.has(key) &&
-        windowState.workspaceView() === "ticket"
+        untrack(windowState.workspaceView) === "ticket"
       ) {
         windowState.setAgentOpen(false);
         signals.clarificationOrigins.delete(key);
       }
       observedProposalID = proposal;
-    },
+    }),
   );
 
   return {

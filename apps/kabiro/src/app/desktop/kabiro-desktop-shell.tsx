@@ -286,23 +286,26 @@ export function KabiroDesktopShell(props: {
 
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();
-  createEffect(derived.allNeedsYouItems, (items) => {
-    if (!baselinePrimed) {
+  onSettled(() =>
+    desktop.controllers.inboxState.inbox.onLoaded((inboxView) => {
+      const items = inboxView.items.filter((item) => item.needsAction && item.target !== "inputs");
+      if (!baselinePrimed) {
+        for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
+        baselinePrimed = true;
+        return;
+      }
+      const projectID = untrack(signals.selectedProjectID);
+      const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
+        chatOpen: untrack(windowState.agentOpen),
+        assistantTicketID: untrack(signals.assistantTicketID),
+        selectedProjectID: projectID,
+        chatTargetKind: untrack(() => signals.chatTarget().kind),
+      });
       for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
-      baselinePrimed = true;
-      return;
-    }
-    const projectID = untrack(signals.selectedProjectID);
-    const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
-      chatOpen: untrack(windowState.agentOpen),
-      assistantTicketID: untrack(signals.assistantTicketID),
-      selectedProjectID: projectID,
-      chatTargetKind: untrack(() => signals.chatTarget().kind),
-    });
-    for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
-    for (const item of fresh.slice(0, 3))
-      showInboxToast(item, projectID, (next) => derived.openCrossProjectInboxItem(next));
-  });
+      for (const item of fresh.slice(0, 3))
+        showInboxToast(item, projectID, (next) => derived.openCrossProjectInboxItem(next));
+    }),
+  );
 
   const resolveLocalContext = () => {
     const detail = signals.detail();
