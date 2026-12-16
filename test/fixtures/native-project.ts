@@ -1,19 +1,11 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import type { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import {
-  type SubstrateInstallationConfiguration,
-  substrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
-import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
-import {
-  requireNativeForgeOrigin,
-  requireNativeRuntimeArtifact,
-} from "../../scripts/kabiro/native-installation";
 import template from "./native-project/actor-template.json";
 
 const content = `${JSON.stringify(template, null, 2)}\n`;
@@ -82,57 +74,6 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
     },
     egressHosts: ["git.example"],
   };
-}
-
-// A new owned control plane gets its own database attribution. This does not
-// rewrite any retained installation, Actor binding or operator configuration.
-function requireNativeLiveHost(
-  host = { platform: process.platform as string, uid: process.getuid?.() },
-) {
-  if (host.platform !== "linux" || host.uid !== 1000)
-    throw Error("Live Kabiro runtime proof requires a Linux control plane running as UID 1000");
-}
-
-export function nativeLiveConfiguration(
-  value: unknown,
-  database: string,
-  forge: Record<string, string | undefined>,
-  host = { platform: process.platform as string, uid: process.getuid?.() },
-) {
-  requireNativeLiveHost(host);
-  if (!/^owned_[a-f0-9]{32}$/.test(database))
-    throw Error("Live Kabiro runtime proof requires its exactly owned database");
-  const configuration = substrateInstallationConfiguration(value);
-  if (configuration.deployment !== "fresh-workspaces")
-    throw Error("Live Kabiro proof must use the normal fresh-workspaces Substrate path");
-  nativeRuntimeArchitecture(configuration.runtime);
-  if (configuration.connection.tokenFile === configuration.provisioner.tokenFile)
-    throw Error("Live Kabiro proof requires separate native Owner and Editor credentials");
-  requireNativeForgeOrigin(forge, configuration);
-  return { ...configuration, database };
-}
-
-export async function nativeLiveArtifacts(
-  configuration: ReturnType<typeof nativeLiveConfiguration>,
-  runtimeHostImage: string,
-  directory = ".kabiro",
-) {
-  const artifacts = await requirePublishedRuntimeArtifacts(directory);
-  requireNativeRuntimeArtifact(configuration, artifacts);
-  if (runtimeHostImage !== artifacts["runtime-host"])
-    throw Error("Live Kabiro tools differ from the selected artifact generation");
-  return artifacts;
-}
-
-export async function saveNativeLiveConfiguration(file: string, value: unknown, retained: boolean) {
-  const text = `${JSON.stringify(value)}\n`;
-  if (retained) {
-    if ((await readFile(file, "utf8")) !== text)
-      throw Error("Retained native fixture configuration differs; recreate the owned fixture");
-    return file;
-  }
-  await writeFile(file, text, { flag: "wx", mode: 0o600 });
-  return file;
 }
 
 // Exact authored source only; never recursively copy a checkout, generated output

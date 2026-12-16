@@ -431,7 +431,7 @@ export async function withTestDb<T>(
 ): Promise<T> {
   const { kabiroProcess } = await import("./kabiro-process");
   return withOwnedResource(
-    () => (opts.env ? kabiroProcess(undefined, opts.env) : kabiroProcess()),
+    () => (opts.env ? kabiroProcess(opts.env) : kabiroProcess()),
     async (host) => {
       const db = host.connect(opts.maxConnections);
       try {

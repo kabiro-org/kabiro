@@ -463,7 +463,7 @@ describe("implementation options", () => {
           ({ url: forgeUrl }) =>
             withOwnedResource(
               () =>
-                kabiroProcess(undefined, {
+                kabiroProcess({
                   KABIRO_FORGEJO_API_URL: `${forgeUrl}/api/v1/`,
                   KABIRO_FORGEJO_OWNER: "owned",
                   KABIRO_MODEL_BASE_URL: `${providerUrl}/v1`,

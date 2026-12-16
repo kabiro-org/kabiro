@@ -23,7 +23,7 @@ const runMigrate = (url: string) =>
 
 test("shipped baseline migration applies cleanly, is idempotent, and records its digest", async () => {
   if (!sharedServer) throw new Error("Owned test PostgreSQL server is not initialized");
-  const target = await ownedTestDatabase(sharedServer.identity, uid(), false, "template0");
+  const target = await ownedTestDatabase(sharedServer.identity, uid(), "template0");
   const client = postgres(target.url, { max: 1 });
   try {
     const first = await runMigrate(target.url);

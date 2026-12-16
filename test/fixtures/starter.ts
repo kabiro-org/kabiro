@@ -58,7 +58,7 @@ export async function starterApplication() {
   }
   try {
     if (!postgres) throw new Error("Owned Starter PostgreSQL identity is missing");
-    database = await ownedTestDatabase(postgres, id, false, "template0");
+    database = await ownedTestDatabase(postgres, id, "template0");
     const env = {
       ...process.env,
       DATABASE_URL: database.url,

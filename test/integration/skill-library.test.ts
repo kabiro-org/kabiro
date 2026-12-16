@@ -240,7 +240,7 @@ async function createSkillFixture(live = false) {
     KABIRO_PROJECT_AGENT_MODEL: init.modelID,
   };
   const prev = Object.keys(env).map((k) => [k, process.env[k]] as const);
-  const proc = await kabiroProcess(undefined, { KABIRO_PROJECT_AGENT_MODEL: init.modelID });
+  const proc = await kabiroProcess({ KABIRO_PROJECT_AGENT_MODEL: init.modelID });
   const db = proc.connect();
   const dispose = async () => {
     for (const [k, v] of prev)

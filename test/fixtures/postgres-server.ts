@@ -1,8 +1,8 @@
 import postgres from "postgres";
+import imagePins from "../../deploy/helm/kabiro/image-pins.json";
 import { runCommand } from "../../scripts/kubernetes/command";
 
-const image =
-  "docker.io/library/postgres:16.14-bookworm@sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8";
+const image = imagePins.postgres;
 const label = "kabiro.test-postgres";
 const orphanNetworkMinAgeMS = 30_000;
 export type PostgresIdentity = { owner: string; url: string };
@@ -201,7 +201,6 @@ export async function resolveTestPostgres(): Promise<{
 export async function ownedTestDatabase(
   identity: PostgresIdentity,
   id: string,
-  retained = false,
   template: "kabiro" | "template0" = "kabiro",
 ) {
   await verify(identity);
@@ -210,22 +209,15 @@ export async function ownedTestDatabase(
   // Do not connect to the template itself while cloning it.
   const admin = postgres(identity.url.replace(/\/kabiro$/, "/postgres"), { max: 1 });
   try {
-    if (retained) {
-      const [existing] = await admin<
-        { name: string }[]
-      >`SELECT datname AS name FROM pg_database WHERE datname=${name}`;
-      if (!existing) throw new Error("Retained owned test database is missing");
-    } else {
-      // Serialize template cloning across parallel controller workers sharing one server.
-      const lockKey = template === "kabiro" ? 90421001 : 90421002;
-      await admin`SELECT pg_advisory_lock(${lockKey})`;
-      try {
-        await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE ${template}`);
-      } finally {
-        await admin`SELECT pg_advisory_unlock(${lockKey})`.catch(() => {
-          // Closing the single-connection admin client in outer finally releases the session lock.
-        });
-      }
+    // Serialize template cloning across parallel controller workers sharing one server.
+    const lockKey = template === "kabiro" ? 90421001 : 90421002;
+    await admin`SELECT pg_advisory_lock(${lockKey})`;
+    try {
+      await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE ${template}`);
+    } finally {
+      await admin`SELECT pg_advisory_unlock(${lockKey})`.catch(() => {
+        // Closing the single-connection admin client in outer finally releases the session lock.
+      });
     }
   } finally {
     await admin.end();

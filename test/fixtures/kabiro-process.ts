@@ -1,27 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { z } from "zod";
 import { createDatabase } from "#db/client";
-import {
-  createPersistentSubstrateControl,
-  type SubstrateCall,
-  SubstrateRPCError,
-  substrateConnection,
-} from "#runtime-kubernetes/substrate-control";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { runtimeArtifactEnvironment } from "../../scripts/kabiro/artifacts";
-import { runEnvironmentCommand } from "../../scripts/kubernetes/command";
-import {
-  kubernetesCommand,
-  kubernetesConnectionEnvironment,
-} from "../../scripts/kubernetes/config";
-import { dockerRun, signInCookie, withEnvSync } from "./integration-helpers";
-import {
-  nativeLiveArtifacts,
-  nativeLiveConfiguration,
-  saveNativeLiveConfiguration,
-} from "./native-project";
-import { ownedTestDatabase } from "./postgres-server";
+import { signInCookie, withEnvSync } from "./integration-helpers";
+import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 import { fixtureRuntime } from "./substrate";
 
 export const ownedKabiroSigningSecret = "owned-process-auth-secret-not-a-production-credential";
@@ -31,8 +12,6 @@ function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
   // repository's .env here would reintroduce live models and credentials.
   return [process.execPath, "--no-env-file", entrypoint, ...args];
 }
-
-const docker = (...args: string[]) => dockerRun(args, { label: "Owned Kabiro database" });
 
 export async function eventually<T>(
   read: () => Promise<T>,
@@ -49,85 +28,37 @@ export async function eventually<T>(
   throw new Error(message);
 }
 
+export type KabiroProcessOverrides = {
+  KABIRO_MODEL_IDS?: string;
+  KABIRO_PROJECT_AGENT_MODEL?: string;
+  KABIRO_AGENT_MODEL_ID?: string;
+  KABIRO_MODEL_BASE_URL?: string;
+  KABIRO_MODEL_API_KEY?: string;
+  KABIRO_PLANNING_MODEL_BASE_URL?: string;
+  KABIRO_PLANNING_MODEL_API_KEY?: string;
+  KABIRO_BROWSER_TOOLS_IMAGE?: string;
+  KABIRO_EXECUTION_IDLE_MINUTES?: string;
+  KABIRO_OPENBAO_URL?: string;
+  KABIRO_OPENBAO_TOKEN_FILE?: string;
+  KABIRO_OPENBAO_CA_FILE?: string;
+  KABIRO_FORGEJO_API_URL?: string;
+  KABIRO_FORGEJO_PUBLIC_URL?: string;
+  KABIRO_FORGEJO_OWNER?: string;
+  KABIRO_FORGEJO_ADMIN_TOKEN?: string;
+  KABIRO_FORGE_ISSUER_URL?: string;
+  KABIRO_FORGE_DISCOVERY_URL?: string;
+  KABIRO_HOST?: string;
+  KABIRO_GIT_IMPORT_ORIGINS?: string;
+  KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION?: string;
+  KABIRO_STARTER_IMAGES?: string;
+};
+
 // Separate database and listener. Never restart the user's Kabiro or recover its runtimes.
-export async function kabiroProcess(
-  liveRuntime?: {
-    runtimeHostImage: string;
-    forgejoToken: string;
-    artifactDirectory?: string;
-  },
-  modelOverrides?: {
-    KABIRO_MODEL_IDS?: string;
-    KABIRO_PROJECT_AGENT_MODEL?: string;
-    KABIRO_AGENT_MODEL_ID?: string;
-    KABIRO_MODEL_BASE_URL?: string;
-    KABIRO_MODEL_API_KEY?: string;
-    KABIRO_PLANNING_MODEL_BASE_URL?: string;
-    KABIRO_PLANNING_MODEL_API_KEY?: string;
-    KABIRO_BROWSER_TOOLS_IMAGE?: string;
-    KABIRO_EXECUTION_IDLE_MINUTES?: string;
-    KABIRO_OPENBAO_URL?: string;
-    KABIRO_OPENBAO_TOKEN_FILE?: string;
-    KABIRO_OPENBAO_CA_FILE?: string;
-    KABIRO_FORGEJO_API_URL?: string;
-    KABIRO_FORGEJO_PUBLIC_URL?: string;
-    KABIRO_FORGEJO_OWNER?: string;
-    KABIRO_FORGEJO_ADMIN_TOKEN?: string;
-    KABIRO_FORGE_ISSUER_URL?: string;
-    KABIRO_FORGE_DISCOVERY_URL?: string;
-    KABIRO_HOST?: string;
-    KABIRO_GIT_IMPORT_ORIGINS?: string;
-    KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION?: string;
-    KABIRO_STARTER_IMAGES?: string;
-  },
-  retained?: { id: string; base: string },
-) {
-  if (
-    retained &&
-    (!/^[a-f0-9-]{36}$/.test(retained.id) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(retained.base))
-  )
-    throw new Error("Invalid retained owned Kabiro identity");
-  const id = retained?.id ?? crypto.randomUUID();
-  const nativeFile = modelOverrides?.KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION;
-  let commissionedNative: ReturnType<typeof nativeLiveConfiguration> | undefined;
-  if (liveRuntime) {
-    if (!nativeFile)
-      throw Error(
-        "Live Kabiro proof requires its explicit owned Substrate installation configuration",
-      );
-    commissionedNative = nativeLiveConfiguration(
-      await Bun.file(nativeFile).json(),
-      `owned_${id.replaceAll("-", "")}`,
-      modelOverrides ?? {},
-    );
-  }
-  const publishedArtifacts =
-    liveRuntime && commissionedNative
-      ? await nativeLiveArtifacts(
-          commissionedNative,
-          liveRuntime.runtimeHostImage,
-          liveRuntime.artifactDirectory,
-        )
-      : null;
-  const publishedRuntimeImages = publishedArtifacts
-    ? {
-        KABIRO_BROWSER_TOOLS_IMAGE: publishedArtifacts["browser-tools"],
-        ...(commissionedNative
-          ? {
-              KABIRO_STARTER_IMAGES: runtimeArtifactEnvironment(
-                publishedArtifacts,
-                nativeRuntimeArchitecture(commissionedNative.runtime),
-              ).KABIRO_STARTER_IMAGES,
-            }
-          : {}),
-      }
-    : {};
-  const container = `kabiro-owned-commit-process-${id}`;
+export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
+  const id = crypto.randomUUID();
   const processes: ReturnType<typeof Bun.spawn>[] = [];
-  let created = false;
+  let pg: Awaited<ReturnType<typeof resolveTestPostgres>> | undefined;
   let shared: Awaited<ReturnType<typeof ownedTestDatabase>> | undefined;
-  let ownedDatabaseURL: string | undefined;
-  let migrated = false;
   async function shutdown() {
     for (const child of processes) {
       if (child.exitCode === null) child.kill("SIGTERM");
@@ -136,126 +67,24 @@ export async function kabiroProcess(
   }
   async function dispose() {
     await shutdown();
-    if (commissionedNative && ownedDatabaseURL && migrated) {
-      const database = withEnvSync({ DATABASE_URL: ownedDatabaseURL }, () => createDatabase(1));
-      try {
-        await requireResetResourcesAbsent(
-          await readResetResources(database),
-          async (kind, name, namespace) => {
-            const result = await runEnvironmentCommand(
-              kubernetesCommand([
-                "get",
-                kind,
-                name,
-                ...(namespace ? ["-n", namespace] : []),
-                "--ignore-not-found",
-                "-o",
-                "json",
-              ]),
-              kubernetesConnectionEnvironment(),
-              { timeoutMS: 15_000, outputBytes: 1024 * 1024 },
-            );
-            if (result.exitCode !== 0)
-              throw Error(
-                "Native fixture cleanup inventory is unavailable; owned database retained",
-              );
-            return !!result.stdout.trim();
-          },
-        );
-      } finally {
-        await database.client.end({ timeout: 1 });
-      }
-    }
-    if (shared) {
-      await shared.dispose();
+    try {
+      await shared?.dispose();
+    } finally {
       shared = undefined;
-      return;
+      await pg?.dispose();
+      pg = undefined;
     }
-    if (!created) return;
-    const owner = await docker(
-      "inspect",
-      "--format",
-      '{{index .Config.Labels "kabiro.owned-commit-process"}}',
-      container,
-    );
-    if (owner !== id) throw new Error("Owned Kabiro database cleanup refused");
-    await docker("rm", "--force", container);
-    created = false;
   }
   try {
-    const sharedIdentity = process.env["KABIRO_TEST_POSTGRES"];
-    if (sharedIdentity) {
-      shared = await ownedTestDatabase(JSON.parse(sharedIdentity), id, Boolean(retained));
-    } else if (retained) {
-      const owner = await docker(
-        "inspect",
-        "--format",
-        '{{index .Config.Labels "kabiro.owned-commit-process"}}',
-        container,
-      );
-      if (owner !== id) throw new Error("Retained Kabiro database ownership differs");
-    } else {
-      console.info(`Owned Kabiro PostgreSQL intended: ${container}`);
-      await docker(
-        "run",
-        "--detach",
-        "--name",
-        container,
-        "--label",
-        `kabiro.owned-commit-process=${id}`,
-        "--env",
-        "POSTGRES_USER=kabiro",
-        "--env",
-        "POSTGRES_PASSWORD=owned-process-not-a-secret",
-        "--env",
-        `POSTGRES_DB=owned_${id.replaceAll("-", "")}`,
-        "--tmpfs",
-        "/var/lib/postgresql/data",
-        "--publish",
-        "127.0.0.1::5432",
-        "docker.io/library/postgres:16.14-bookworm@sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8",
-      );
-    }
-    created = !shared;
-    const databasePort = shared
-      ? ""
-      : (await docker("port", container, "5432/tcp")).split(":").at(-1);
-    if (!shared && (!databasePort || !/^\d+$/.test(databasePort)))
-      throw new Error("Owned database port missing");
-    const databaseURL =
-      shared?.url ??
-      `postgresql://kabiro:owned-process-not-a-secret@127.0.0.1:${databasePort}/owned_${id.replaceAll("-", "")}`;
-    ownedDatabaseURL = databaseURL;
-    const migration = shared
-      ? undefined
-      : Bun.spawn([process.execPath, "packages/db/src/migrate.ts"], {
-          env: { ...process.env, DATABASE_URL: databaseURL },
-          stdout: "ignore",
-          stderr: "pipe",
-        });
-    const [error, status] = await Promise.all([
-      migration ? new Response(migration.stderr).text() : "",
-      migration?.exited ?? 0,
-    ]);
-    if (status !== 0) throw new Error(`Owned migration failed: ${error}`);
-    migrated = true;
-    const reservation = retained
-      ? undefined
-      : Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    const port = retained ? Number(new URL(retained.base).port) : reservation?.port;
+    pg = await resolveTestPostgres();
+    shared = await ownedTestDatabase(pg.identity, id);
+    const databaseURL = shared.url;
+    const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const port = reservation.port;
+    await reservation.stop(true);
     if (!port) throw new Error("Owned Kabiro listener port missing");
-    await reservation?.stop(true);
     const base = `http://127.0.0.1:${port}`;
     let nativeConfiguration = modelOverrides?.KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION;
-    if (commissionedNative) {
-      const directory = resolve(".kabiro/test-results/kabiro-process", id);
-      await mkdir(directory, { recursive: true });
-      nativeConfiguration = await saveNativeLiveConfiguration(
-        resolve(directory, "substrate-live.json"),
-        commissionedNative,
-        !!retained,
-      );
-    }
     if (!nativeConfiguration) {
       const directory = resolve(".kabiro/test-results/kabiro-process", id);
       await mkdir(directory, { recursive: true });
@@ -300,31 +129,20 @@ export async function kabiroProcess(
     const environment = {
       ...process.env,
       DATABASE_URL: databaseURL,
-      KABIRO_HOST: liveRuntime ? "0.0.0.0" : "127.0.0.1",
+      KABIRO_HOST: "127.0.0.1",
       KABIRO_PORT: String(port),
       KABIRO_BASE_URL: base,
       KABIRO_STATE_DIRECTORY: `.kabiro/test-results/kabiro-process/${id}`,
       KABIRO_ADMIN_EMAIL: `owned-${id}@kabiro.local`,
       KABIRO_ADMIN_PASSWORD: "owned-process-password-not-a-secret",
       KABIRO_AUTH_SECRET: ownedKabiroSigningSecret,
-      KABIRO_FORGEJO_API_URL: liveRuntime
-        ? "http://127.0.0.1:33030/api/v1/"
-        : "http://127.0.0.1:9/api/v1/",
-      KABIRO_FORGEJO_TOKEN: liveRuntime?.forgejoToken ?? "owned-unused-forge-token",
-      KABIRO_FORGEJO_OWNER: liveRuntime ? "kabiro-mutation" : "owned-process-fixture",
-      KABIRO_MODEL_BASE_URL: liveRuntime
-        ? process.env["KABIRO_MODEL_BASE_URL"]
-        : "http://127.0.0.1:9/v1",
-      KABIRO_MODEL_API_KEY: liveRuntime
-        ? process.env["KABIRO_MODEL_API_KEY"]
-        : "owned-unused-model-token",
-      KABIRO_PLANNING_MODEL_BASE_URL: liveRuntime
-        ? process.env["KABIRO_PLANNING_MODEL_BASE_URL"]
-        : "",
-      KABIRO_PLANNING_MODEL_API_KEY: liveRuntime
-        ? process.env["KABIRO_PLANNING_MODEL_API_KEY"]
-        : "",
-      ...publishedRuntimeImages,
+      KABIRO_FORGEJO_API_URL: "http://127.0.0.1:9/api/v1/",
+      KABIRO_FORGEJO_TOKEN: "owned-unused-forge-token",
+      KABIRO_FORGEJO_OWNER: "owned-process-fixture",
+      KABIRO_MODEL_BASE_URL: "http://127.0.0.1:9/v1",
+      KABIRO_MODEL_API_KEY: "owned-unused-model-token",
+      KABIRO_PLANNING_MODEL_BASE_URL: "",
+      KABIRO_PLANNING_MODEL_API_KEY: "",
       ...modelOverrides,
       // An operator template must not overwrite this fixture's fresh database attribution.
       KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: nativeConfiguration,
@@ -341,9 +159,6 @@ export async function kabiroProcess(
       nativeConfiguration,
       processes,
       shutdown,
-      async pause() {
-        await shutdown();
-      },
       connect: (max = 10) => withEnvSync({ DATABASE_URL: databaseURL }, () => createDatabase(max)),
       async start(entrypoint = "apps/kabiro/src/server.ts", args: string[] = []) {
         const child = Bun.spawn(kabiroProcessCommand(entrypoint, args), {
@@ -380,89 +195,7 @@ export async function kabiroProcess(
       dispose,
     };
   } catch (cause) {
-    if (retained) {
-      await shutdown();
-    } else await dispose();
+    await dispose();
     throw cause;
   }
-}
-
-const kubernetesName = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,252}$/);
-const resetResources = z.strictObject({
-  nativeScopes: z.array(
-    z.strictObject({
-      name: z.string().regex(/^(?:fa|proj)-[a-f0-9]{32}$/),
-      connection: substrateConnection,
-    }),
-  ),
-  capacityPools: z.array(z.strictObject({ namespace: kubernetesName, name: kubernetesName })),
-});
-export type ResetResources = z.infer<typeof resetResources>;
-
-/** Read the disposable database, never a cluster-wide ownership guess. */
-async function readResetResources(database: ReturnType<typeof createDatabase>) {
-  return database.client.begin(async (sql) => {
-    const pending = await sql`SELECT id FROM kabiro.runtime_attempt
-      WHERE state NOT IN ('stopped','failed') LIMIT 1`;
-    const unsettled = await sql`SELECT id AS change_id FROM kabiro.change
-      WHERE session_state IN ('starting','working')
-      UNION ALL SELECT change_id FROM kabiro.agent_turn
-      WHERE state IN ('pending','dispatching','running','uncertain') LIMIT 1`;
-    if (pending.length || unsettled.length)
-      throw new Error("Reset refused: finish active runtimes and unconfirmed Coding Stop first");
-    const uncertain = await sql`SELECT 1 FROM kabiro.installation_setting
-      WHERE key LIKE 'runtime_worker_capacity:%'
-        AND payload#>>'{payload,attemptedAt}' IS NOT NULL
-        AND NULLIF(payload#>'{result,pool}','null'::jsonb) IS NULL
-        AND NOT COALESCE((payload#>>'{payload,rejected}')::boolean, false) LIMIT 1`;
-    if (uncertain.length)
-      throw new Error(
-        "Reset refused: a native create outcome is unconfirmed; its original intent was retained",
-      );
-    // Include provisioning intents that never reached an Actor binding. An
-    // uncertain create or partially created template is not an empty runtime.
-    const scopes = await sql<{ name: string; connection: unknown }[]>`
-      SELECT atespace AS name,meta#>'{bindingIntent,connection}' AS connection FROM kabiro.runtime_attempt
-      WHERE atespace IS NOT NULL
-      UNION
-      SELECT COALESCE(atespace,'proj-'||replace(project_id::text,'-','')) AS name,provision_intent#>'{configuration,connection}' AS connection
-        FROM kabiro.runtime_attempt WHERE provision_intent IS NOT NULL`;
-    const pools = await sql<{ namespace: string; name: string }[]>`
-      SELECT payload#>>'{payload,intent,pool,metadata,namespace}' AS namespace,
-        payload#>>'{payload,intent,pool,metadata,name}' AS name FROM kabiro.installation_setting
-      WHERE key LIKE 'runtime_worker_capacity:%'`;
-    return resetResources.parse({
-      nativeScopes: scopes,
-      capacityPools: pools,
-    });
-  });
-}
-
-/** Read-only. Reset never deletes native resources on the operator's behalf. */
-export async function requireResetResourcesAbsent(
-  input: ResetResources,
-  observeKubernetes: (kind: "workerpool", name: string, namespace?: string) => Promise<boolean>,
-  native: (
-    connection: ResetResources["nativeScopes"][number]["connection"],
-  ) => SubstrateCall = createPersistentSubstrateControl,
-) {
-  const resources = resetResources.parse(input);
-  for (const scope of resources.nativeScopes) {
-    let absent = false;
-    try {
-      await native(scope.connection)("GetAtespace", { atespace: { name: scope.name } });
-    } catch (error) {
-      if (!(error instanceof SubstrateRPCError) || error.code !== "NotFound") throw error;
-      absent = true;
-    }
-    if (!absent)
-      throw new Error(
-        `Reset refused: native scope ${scope.name} still exists. Finish its exactly owned Substrate cleanup first`,
-      );
-  }
-  for (const pool of resources.capacityPools)
-    if (await observeKubernetes("workerpool", pool.name, pool.namespace))
-      throw new Error(
-        `Reset refused: native capacity WorkerPool ${pool.namespace}/${pool.name} still exists`,
-      );
 }

@@ -3,11 +3,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "vite";
-import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import {
-  type ResetResources,
-  requireResetResourcesAbsent,
-} from "../../test/fixtures/kabiro-process";
 import { nativeInstallationFixture } from "../../test/fixtures/native-project";
 import { fixtureValue } from "../../test/fixtures/value";
 import upstream from "../../upstream.json";
@@ -134,105 +129,6 @@ describe("native installation validation", () => {
         expect(() => reqForge({ ...env, KABIRO_FORGEJO_PUBLIC_URL: o }, cfg)).toThrow();
     } finally {
       await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("reset-resources absence checks", () => {
-  const connection = nativeInstallationFixture().connection;
-  const resources: ResetResources = {
-    nativeScopes: [{ name: `fa-${"a".repeat(32)}`, connection }],
-    capacityPools: [{ namespace: "ate-system", name: "kabiro-capacity-owned" }],
-  };
-  const absent = () => async () => {
-    throw new SubstrateRPCError("NotFound", "absent");
-  };
-  const checkReset = requireResetResourcesAbsent;
-
-  test("reads exact resources and refuses existing scopes, errors, remaining K8s resources, and invalid identities", async () => {
-    const calls: unknown[] = [];
-    await checkReset(
-      resources,
-      async (...args) => {
-        calls.push(args);
-        return false;
-      },
-      (sel) => {
-        expect(sel).toEqual(connection);
-        return async (m, r) => {
-          calls.push([m, r]);
-          throw new SubstrateRPCError("NotFound", "absent");
-        };
-      },
-    );
-    expect(calls).toEqual([
-      ["GetAtespace", { atespace: { name: resources.nativeScopes[0]?.name } }],
-      ["workerpool", "kabiro-capacity-owned", "ate-system"],
-    ]);
-
-    const scopeCalls: string[] = [];
-    for (const res of [{ metadata: { uid: crypto.randomUUID() } }, null, {}])
-      await expect(
-        checkReset(
-          resources,
-          async () => {
-            throw new Error("K8s forbidden");
-          },
-          () => async (m) => {
-            scopeCalls.push(m);
-            return res;
-          },
-        ),
-      ).rejects.toThrow("native scope");
-    expect(scopeCalls).toEqual(["GetAtespace", "GetAtespace", "GetAtespace"]);
-
-    for (const err of [
-      new Error("Owned transport unavailable"),
-      new SubstrateRPCError("PermissionDenied", "denied"),
-      new SubstrateRPCError("Unavailable", "unavailable"),
-    ])
-      await expect(
-        checkReset(
-          resources,
-          async () => false,
-          () => async () => {
-            throw err;
-          },
-        ),
-      ).rejects.toBe(err);
-
-    await expect(checkReset(resources, async (k) => k === "workerpool", absent)).rejects.toThrow(
-      "capacity WorkerPool",
-    );
-    await expect(
-      checkReset(
-        resources,
-        async () => {
-          throw new Error("Kubernetes read failed");
-        },
-        absent,
-      ),
-    ).rejects.toThrow("Kubernetes read failed");
-
-    for (const bad of [
-      { ...resources, nativeScopes: [{ ...resources.nativeScopes[0], name: "foreign" }] },
-      { ...resources, capacityPools: [{ namespace: "../other", name: "pool" }] },
-    ]) {
-      let io = 0;
-      await expect(
-        checkReset(
-          bad as ResetResources,
-          async () => {
-            io++;
-            return false;
-          },
-          () => async () => {
-            io++;
-            return null;
-          },
-        ),
-      ).rejects.toThrow();
-      expect(io).toBe(0);
     }
   });
 });

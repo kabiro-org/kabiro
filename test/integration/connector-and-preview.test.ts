@@ -354,7 +354,7 @@ test.each(["Build", "Staging"] as const)(
     await withOwnedResource(controlledForgeProtection, async (forge) => {
       await withOwnedResource(
         () =>
-          kabiroProcess(undefined, {
+          kabiroProcess({
             KABIRO_FORGEJO_ADMIN_TOKEN: forge.KABIRO_FORGEJO_ADMIN_TOKEN,
             KABIRO_FORGEJO_API_URL: forge.KABIRO_FORGEJO_API_URL,
             KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",

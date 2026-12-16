@@ -93,7 +93,7 @@ test("pinned Forgejo wires local identity and enforces Playwright browser SSO lo
       "--raw",
     );
 
-    wiredKabiro = await kabiroProcess(undefined, {
+    wiredKabiro = await kabiroProcess({
       KABIRO_FORGEJO_API_URL: `${origin}/api/v1/`,
       KABIRO_FORGEJO_PUBLIC_URL: origin,
       KABIRO_FORGEJO_OWNER: "kabiro-control",
