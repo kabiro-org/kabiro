@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	go.ate.dev/substrate v1.0.1
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
