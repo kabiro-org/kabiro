@@ -79,20 +79,6 @@ export async function isAdministratorIn(sql: DatabaseTransaction, userId: string
   return Boolean(admin);
 }
 
-export async function lockLibraryItemIn(
-  sql: DatabaseTransaction,
-  kind: LibraryKind,
-  id: string,
-  mode: "update" | "no key update" | "share" = "update",
-) {
-  const [row] = await drizzleTransaction(sql)
-    .select()
-    .from(libraryItem)
-    .where(libraryItemWhere(kind, id))
-    .for(mode);
-  return row;
-}
-
 export const listVisibleLibraryItemsIn = (
   sql: DatabaseTransaction,
   kind: LibraryKind,

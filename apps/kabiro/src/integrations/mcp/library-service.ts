@@ -19,8 +19,6 @@ import {
 import {
   canEditLibraryEntry,
   canManageLibraryScope,
-  defaultLibraryCover,
-  libraryCoverInput,
   type MCPAssignment,
   type MCPLibraryView,
   type MCPRole,
@@ -33,11 +31,6 @@ import {
 } from "#domain/skills-and-mcp";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import {
-  initializeLibraryCoverIn,
-  libraryCoversIn,
-  saveLibraryCoverIn,
-} from "../library-covers/api";
 import {
   authorizeIn,
   capabilitiesIn,
@@ -70,11 +63,6 @@ async function viewMCPLibraryIn(
 ): Promise<MCPLibraryView> {
   const access = await capabilitiesIn(sql, userId, projectId);
   const entries = await listVisibleLibraryItemsIn(sql, "mcp", userId, projectId);
-  const covers = await libraryCoversIn(
-    sql,
-    "mcp",
-    entries.map((e) => e.id),
-  );
   const mappedEntries = entries.flatMap((entry) => {
     const current = parseCurrentMCPRevision(entry);
     if (!current) return [];
@@ -95,7 +83,6 @@ async function viewMCPLibraryIn(
         scope: entry.scope,
         ownerId: entry.ownerId,
         projectId: entry.projectId,
-        cover: covers.get(entry.id) ?? null,
         editable,
         current,
         connection:
@@ -197,27 +184,10 @@ export function createMCPLibrary(database: MCPDatabase) {
                 "MCP ownership cannot change; create a separate shared definition",
               );
           },
-          async onInserted(inserted) {
-            if (content.provider === "custom")
-              await initializeLibraryCoverIn(
-                sql,
-                "mcp",
-                inserted.id,
-                defaultLibraryCover(inserted.id),
-                userId,
-              );
-            await notifyMCPItemInvalidationIn(sql, inserted);
-          },
+          onInserted: (inserted) => notifyMCPItemInvalidationIn(sql, inserted),
           onUpdated: (updated) => notifyMCPItemInvalidationIn(sql, updated),
         });
         return { saved: true };
-      });
-    },
-    cover: async (value: unknown, userId: string) => {
-      const input = libraryCoverInput.parse(value);
-      return database.client.begin(async (sql) => {
-        await authorizeIn(sql, input.libraryId, userId);
-        return saveLibraryCoverIn(sql, "mcp", input, userId);
       });
     },
     choose: async (value: unknown, userId: string) => {

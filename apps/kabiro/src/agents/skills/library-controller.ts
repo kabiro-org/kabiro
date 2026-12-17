@@ -6,7 +6,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   type LibraryItemFailure,
   listVisibleLibraryItemsIn,
-  lockLibraryItemIn,
   saveLibraryChoiceIn,
   upsertLibraryCurrentRevisionIn,
   visibleLibraryChoices,
@@ -16,10 +15,8 @@ import {
   buildLibraryChoiceRecord,
   canEditLibraryEntry,
   canManageLibraryScope,
-  defaultLibraryCover,
   type LibraryCapabilities,
   libraryChoiceKey,
-  libraryCoverInput,
   NIL_UUID,
   resolveLibraryChoice,
   type SkillContent,
@@ -32,11 +29,6 @@ import {
   skillRevisionInput,
   skillScopeInput,
 } from "#domain/skills-and-mcp";
-import {
-  initializeLibraryCoverIn,
-  libraryCoversIn,
-  saveLibraryCoverIn,
-} from "../../integrations/library-covers/api";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { repositorySkillImportInput, skillImportInput } from "./commands";
@@ -153,11 +145,6 @@ async function viewSkillLibraryIn(
 ): Promise<SkillLibraryView> {
   const access = existingAccess ?? (await skillCapabilitiesIn(sql, userId, projectId));
   const visible = await listVisibleLibraryItemsIn(sql, "skill", userId, projectId);
-  const covers = await libraryCoversIn(
-    sql,
-    "skill",
-    visible.map((i) => i.id),
-  );
   const choices = visibleLibraryChoices(visible, userId, projectId).map(
     ({ libraryId, choice: { scope, role, state } }) => ({ libraryId, scope, role, state }),
   );
@@ -169,7 +156,6 @@ async function viewSkillLibraryIn(
             scope: skillScopeInput.parse(library.scope),
             ownerId: library.ownerId,
             projectId: library.projectId,
-            cover: covers.get(library.id) ?? null,
             editable: canEditLibraryEntry(library, userId, access),
             current: parseSkillRevisionRow({
               id: library.currentRevisionId,
@@ -225,7 +211,10 @@ async function inspectSkillRevisionIn(
 async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: string) {
   const input = skillLibrarySaveInput.parse(value);
   await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
-  const existing = await lockLibraryItemIn(sql, "skill", input.libraryId);
+  const [existing] = await drizzleTransaction(sql)
+    .select({ latestRevision: libraryItem.latestRevision })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, input.libraryId)));
   const saved = await upsertLibraryCurrentRevisionIn(sql, {
     kind: "skill",
     ...input,
@@ -241,8 +230,6 @@ async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: str
       )
         throw new CommandError("not-found", "Skill not found");
     },
-    onInserted: (inserted) =>
-      initializeLibraryCoverIn(sql, "skill", inserted.id, defaultLibraryCover(inserted.id), userId),
     fail,
   });
   return { libraryId: saved.libraryId, revisionId: saved.revisionId };
@@ -320,20 +307,6 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
     saveIn: saveSkillIn,
     save: (value: unknown, userId: string) =>
       database.client.begin((sql) => saveSkillIn(sql, skillLibrarySaveInput.parse(value), userId)),
-    cover: (value: unknown, userId: string) =>
-      database.client.begin(async (sql) => {
-        const input = libraryCoverInput.parse(value);
-        const library = await lockLibraryItemIn(sql, "skill", input.libraryId);
-        if (!library || (library.scope === "personal" && library.ownerId !== userId))
-          throw new CommandError("not-found", "Skill not found");
-        await authorizeSkillScopeIn(
-          sql,
-          userId,
-          skillScopeInput.parse(library.scope),
-          library.projectId ?? undefined,
-        );
-        return saveLibraryCoverIn(sql, "skill", input, userId);
-      }),
     chooseIn: chooseSkillIn,
     choose: (value: unknown, userId: string, projectId?: string) =>
       database.client.begin((sql) => chooseSkillIn(sql, value, userId, projectId)),

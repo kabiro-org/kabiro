@@ -1,7 +1,6 @@
 import { For, Show } from "solid-js";
 import { monitoringSourceAvailable } from "#domain/monitoring";
 import {
-  type LibraryCoverKey,
   type MCPChoice,
   type MCPDefinition,
   type MCPRole,
@@ -23,9 +22,7 @@ import {
   grantMCPProject,
   reviewMCPAccess,
   saveMCPChoice,
-  saveMCPCover,
 } from "../../platform/server-functions/integrations";
-import { LibraryCoverPicker } from "../library-covers/picker";
 import {
   cover,
   localizedMCPState,
@@ -152,7 +149,7 @@ export function MCPLibraryDetail(props: {
       variant="mcp"
       ariaLabel={t("settingsOps.mcpDetailAria")}
       actionsLabel={t("settingsOps.mcpActionsAria")}
-      coverSrc={cover(latest().content.provider, props.item.cover)}
+      coverSrc={cover(latest().content.provider)}
       title={latest().content.name}
       description={latest().content.description}
       origin={t("settingsOps.mcpDetailOrigin", {
@@ -166,20 +163,6 @@ export function MCPLibraryDetail(props: {
       editDisabled={props.busy || props.setupBlocked || props.hasDraft}
       onEdit={() => props.onEdit(latest().content, props.item)}
     >
-      <Show when={props.item.editable && !props.setupBlocked}>
-        <LibraryCoverPicker
-          kind="mcp"
-          cover={props.item.cover}
-          busy={props.busy}
-          onSave={(key: LibraryCoverKey, expectedVersion: number) =>
-            props.mutate(
-              () => saveMCPCover({ data: [{ libraryId: props.item.id, key, expectedVersion }] }),
-              "Cover saved.",
-            )
-          }
-        />
-      </Show>
-
       <section
         class="mcp-connection mx-auto mt-6 grid w-full max-w-[65ch] gap-3"
         aria-label={t("settingsOps.mcpConnectionAria")}

@@ -1,14 +1,7 @@
 import { type Accessor, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
-import type {
-  LibraryCover,
-  MCPDefinition,
-  MCPLibraryView,
-  MCPRole,
-  mcpSaveInput,
-} from "#domain/skills-and-mcp";
+import type { MCPDefinition, MCPLibraryView, MCPRole, mcpSaveInput } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { libraryCoverURL } from "../library-covers/catalog";
 
 export type MCPScope = "personal" | "project" | "system";
 export type MCPEntry = MCPLibraryView["entries"][number];
@@ -28,10 +21,8 @@ export type MCPDetailState = {
   authorizationUrl?: string | undefined;
 };
 
-export const cover = (provider: string, selected?: LibraryCover | null) =>
-  selected
-    ? libraryCoverURL(selected.key, "mcp")
-    : `/art/mcp/${provider === "sentry" || provider === "datadog" ? provider : "custom"}.webp`;
+export const cover = (provider: string) =>
+  `/art/mcp/${provider === "sentry" || provider === "datadog" ? provider : "custom"}.webp`;
 
 export const endpointHost = (endpoint: string | undefined) =>
   endpoint ? new URL(endpoint).host : "";

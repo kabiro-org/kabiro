@@ -27,7 +27,6 @@ import {
   studioScaffoldAgentInput,
 } from "#domain/project-agents";
 import {
-  libraryCoverInput,
   type SkillRole,
   skillChoiceInput,
   skillLibrarySaveInput,
@@ -271,11 +270,6 @@ export const saveSkill = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillLibrarySaveInput))
   .handler(({ data: [input], context: { kabiro } }) => kabiro.skills.save(kabiro.actorID, input));
-
-export const saveSkillCover = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(libraryCoverInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.skills.cover(kabiro.actorID, input));
 
 export const saveSkillChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])

@@ -1,6 +1,5 @@
 import {
   type LibraryChoice,
-  type LibraryCover,
   resolveLibraryChoice,
   type SkillContent,
   type SkillLibraryEntry,
@@ -9,7 +8,6 @@ import {
   type SkillScope,
 } from "#domain/skills-and-mcp";
 import type { LibraryFilterState } from "../../app/ui/library-chrome";
-import { libraryCoverURL } from "../../integrations/library-covers/catalog";
 
 const covers: Readonly<Record<string, string>> = {
   "faca0001-0000-4000-8000-000000000001": "requirements-interview",
@@ -51,10 +49,8 @@ const summaries: Readonly<Record<string, [original: string, short: string]>> = {
   ],
 };
 
-export const skillCover = (libraryId: string, cover?: LibraryCover | null) =>
-  cover
-    ? libraryCoverURL(cover.key, "skill")
-    : `/art/skills/${covers[libraryId] ?? "personal-fallback"}.webp`;
+export const skillCover = (libraryId: string) =>
+  `/art/skills/${covers[libraryId] ?? "personal-fallback"}.webp`;
 
 export function skillSummary(content: Pick<SkillContent, "key" | "description">) {
   const summary = summaries[content.key];

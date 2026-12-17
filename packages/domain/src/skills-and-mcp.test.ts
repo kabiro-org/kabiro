@@ -4,7 +4,6 @@ import * as N from "../../../apps/kabiro/src/agents/skills/controller";
 import { previewSkillImport } from "../../../apps/kabiro/src/agents/skills/library-controller";
 import { starterSkills } from "../../../apps/kabiro/src/agents/skills/starters";
 import { fixtureValue } from "../../../test/fixtures/value";
-import * as LC from "./skills-and-mcp";
 import * as M from "./skills-and-mcp";
 import * as SK from "./skills-and-mcp";
 import * as SL from "./skills-and-mcp";
@@ -240,29 +239,4 @@ test("skill library, skills schema, starters, import preview, native invocation,
     M.resolveMCPChoice([b], lid, "planning"),
     M.resolveMCPChoice([b], uid(), "build"),
   ]).toEqual(["personal", "disable", "system", undefined, undefined]);
-
-  expect([
-    LC.libraryCoverCatalog.length,
-    new Set(LC.libraryCoverCatalog.map((c) => c.key)).size,
-    new Set(LC.libraryCoverCatalog.map((c) => c.name)).size,
-  ]).toEqual([30, 30, 30]);
-  const cid = "10000000-0000-4000-8000-000000000001";
-  const defs = Array.from({ length: 300 }, (_, i) =>
-    LC.defaultLibraryCover(`10000000-0000-4000-8000-${String(i).padStart(12, "0")}`),
-  );
-  expect(LC.defaultLibraryCover(cid)).toBe(LC.defaultLibraryCover(cid));
-  expect([
-    new Set(defs).size,
-    defs.every((k) => LC.libraryCoverCatalog.some((c) => c.key === k)),
-  ]).toEqual([30, true]);
-  const cov = { libraryId: uid(), key: "woven-ribbons" as const, expectedVersion: 1 };
-  expect(LC.libraryCoverInput.parse(cov)).toEqual(cov);
-  for (const ex of [
-    { key: "https://e.com/i.webp" },
-    { key: "../skills/x" },
-    { key: "" },
-    { expectedVersion: -1 },
-    { content: {} },
-  ])
-    expect(ok(LC.libraryCoverInput, { ...cov, ...ex })).toBe(false);
 });

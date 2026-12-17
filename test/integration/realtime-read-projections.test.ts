@@ -11,7 +11,6 @@ import {
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { recordAgentRun } from "../../apps/kabiro/src/agents/studio/controller-views";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
-import { saveLibraryCoverIn } from "../../apps/kabiro/src/integrations/library-covers/store";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
@@ -324,7 +323,7 @@ test(
   "SSE invalidations cover inputs, agents, sources, personal-coding and membership changes without leaking secrets",
   () =>
     withOwnedResource(monitoringFixture, async (fixture) => {
-      const { database, projectId, source } = fixture;
+      const { database, projectId } = fixture;
       const hub = createReadInvalidationHub(database);
       const rawPayloads: string[] = [];
       const unsubs: Array<() => void> = [];
@@ -422,12 +421,6 @@ test(
               ownerId: fixture.userId,
               grantedProjectIds: [projectId],
             }),
-          );
-          await saveLibraryCoverIn(
-            tx,
-            "mcp",
-            { libraryId: source.id, key: "folded-planes", expectedVersion: 1 },
-            fixture.userId,
           );
         });
         for (const scope of ["sources", "inputs"] as const)

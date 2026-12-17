@@ -5,7 +5,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, change, libraryItem } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import {
-  type libraryCoverInput,
   librarySkillAssignments,
   type SkillInvocationView,
   type SkillRevision,
@@ -249,8 +248,6 @@ export function createSkillService(
       preview(userID, input, true),
     save: (userID: string, input: z.output<typeof skillLibrarySaveInput>) =>
       skills.library.save(input, userID),
-    cover: (userID: string, input: z.output<typeof libraryCoverInput>) =>
-      skills.library.cover(input, userID),
     choose: (userID: string, input: z.output<typeof skillChoiceInput>) =>
       skills.chooseLibrary(input, userID, input.projectId),
     sourceUpdate: (userID: string, id: string, projectID?: string) =>

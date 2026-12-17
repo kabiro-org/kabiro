@@ -213,16 +213,6 @@ export const knowledgeEn = {
   inboxMoveToActivityAria: "Move to Activity: {{ title }}",
   inboxArchiveAria: "Archive: {{ title }}",
 
-  // Library cover picker
-  coverSaveFailed: "Your cover choice is kept. Try again, or reload the library if it changed.",
-  coverAppearance: "Cover appearance",
-  coverChange: "Change cover",
-  coverSelection: "Cover selection",
-  coverChoose: "Choose a cover",
-  coverSelected: "{{ name }} selected",
-  coverSelectHint: "Select an illustration.",
-  coverSave: "Save cover",
-
   // Learning target labels & scopes
   learningTargetSkill: "Skill",
   learningTargetInput: "Project Input",

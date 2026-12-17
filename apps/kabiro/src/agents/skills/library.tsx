@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type {
-  LibraryCoverKey,
   SkillContent,
   SkillLibraryEntry,
   SkillLibraryView,
@@ -28,7 +27,6 @@ import {
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { LibraryCoverPicker } from "../../integrations/library-covers/picker";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import {
   checkSkillSourceUpdate,
@@ -36,7 +34,6 @@ import {
   previewRepositorySkill,
   previewSkillImport,
   saveSkillChoice,
-  saveSkillCover,
 } from "../../platform/server-functions/agents";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
@@ -93,7 +90,6 @@ function SkillDetail(props: {
   onEdit: (entry: SkillLibraryEntry) => void;
   onCheckSource: (entry: SkillLibraryEntry) => void;
   onHeading: (el: HTMLHeadingElement) => void;
-  onCover: (key: LibraryCoverKey, expectedVersion: number) => Promise<boolean>;
 }) {
   const [sourceOpen, setSourceOpen] = createSignal(false);
   const rev = () => props.entry.current;
@@ -105,7 +101,7 @@ function SkillDetail(props: {
       variant="skill"
       ariaLabel={t("settingsOps.skillsDetailAria")}
       actionsLabel={t("settingsOps.skillsActionsAria")}
-      coverSrc={skillCover(props.entry.id, props.entry.cover)}
+      coverSrc={skillCover(props.entry.id)}
       title={rev().content.name}
       description={rev().content.description}
       origin={
@@ -146,14 +142,6 @@ function SkillDetail(props: {
         </>
       }
     >
-      <Show when={props.entry.editable}>
-        <LibraryCoverPicker
-          kind="skill"
-          cover={props.entry.cover}
-          busy={props.busy}
-          onSave={props.onCover}
-        />
-      </Show>
       <section class="skill-reading mx-auto w-full max-w-[65ch] [&>h4]:text-lg">
         <h4>{t("common.instructions")}</h4>
         <MarkdownReader
@@ -681,7 +669,7 @@ export function SkillLibrary(props: {
                   <LibraryCoverCard
                     variant="skill"
                     id={`skill-open-${entry.id}`}
-                    src={skillCover(entry.id, entry.cover)}
+                    src={skillCover(entry.id)}
                     title={entry.current.content.name}
                     description={skillSummary(entry.current.content)}
                     pressed={selectedId() === entry.id}
@@ -707,15 +695,6 @@ export function SkillLibrary(props: {
                     onClose={closeSkill}
                     onEdit={edit}
                     onCheckSource={checkSource}
-                    onCover={(key, expectedVersion) =>
-                      mutate(
-                        () =>
-                          saveSkillCover({
-                            data: [{ libraryId: entry().id, key, expectedVersion }],
-                          }),
-                        "Cover saved.",
-                      )
-                    }
                     onHeading={(el) => {
                       detailHeading = el;
                     }}

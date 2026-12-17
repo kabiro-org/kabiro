@@ -624,7 +624,6 @@ describe("MCP library state and navigation", () => {
       scope: "project",
       ownerId: null,
       projectId: "proj-1",
-      cover: null,
       editable: true,
       current: { id: "rev-1", revision: 1, digest: "d1", content: def },
       connection: {
