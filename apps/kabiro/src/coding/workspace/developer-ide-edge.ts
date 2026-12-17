@@ -33,7 +33,7 @@ function scopeTheiaConnectionCookie(headers: Headers, runtimePath: string): stri
   const rawCookies = headers.getSetCookie();
   const candidates = rawCookies.length ? rawCookies : [headers.get("set-cookie") ?? ""];
   for (const header of candidates) {
-    const tok = header.match(/(?:^|,\s*)theia-connection-token=([^;,\s]+)/)?.[1];
+    const tok = header.match(/(?:^|,\s*)theia-connection-token=([^;,]+)(?:;|,|$)/)?.[1];
     if (tok && THEIA_TOKEN_RE.test(tok)) {
       return `theia-connection-token=${tok}; Path=${runtimePath}; HttpOnly; SameSite=None; Secure; Partitioned`;
     }

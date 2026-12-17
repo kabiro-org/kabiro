@@ -111,6 +111,10 @@ test("quiet observation follows external compute transitions without waking comp
   expect(context.allowsWrite(runtime.workspaceID)).toBe(false);
   await Bun.sleep(0);
   expect(context.allowsWrite(runtime.workspaceID)).toBe(true);
+  // Re-selecting the same settled workspace preserves canWrite without desync.
+  context.select(runtime.workspaceID);
+  expect(context.allowsWrite(runtime.workspaceID)).toBe(true);
+  await Bun.sleep(0);
   await context.observe();
   await context.use();
   expect(states).toEqual(["loading", "stopped"]);

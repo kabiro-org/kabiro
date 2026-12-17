@@ -92,7 +92,6 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
     rtCtx.kabiroProcessHub.attach(this);
     this.#subs = [
       rtCtx.kabiroRuntimeContext.subscribe((s) => {
-        this.#onRuntime(rtCtx.readyRuntime(s));
         this.#dropViews((v) => !rtCtx.kabiroRuntimeContext.allowsWrite(v.runtime.workspaceID));
         if (
           this.#termID &&
@@ -102,7 +101,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
           this.#termID = undefined;
           this.#svcName = this.#defaultSvc();
         }
-        this.#render();
+        this.#onRuntime(rtCtx.readyRuntime(s));
       }),
       this.themes?.onDidColorThemeChange(() => {
         const [m, o] = [this.#mode(), term.resolveTerminalThemeOptions()];

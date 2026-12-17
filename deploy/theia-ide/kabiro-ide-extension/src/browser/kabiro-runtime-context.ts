@@ -145,7 +145,6 @@ export class KabiroRuntimeContext {
   #cancel: AbortController | undefined;
   #observing = false;
   #pausing = false;
-  #writable = false;
   #lastActivity = -Infinity;
   #preparationFailure: string | undefined;
 
@@ -182,7 +181,6 @@ export class KabiroRuntimeContext {
     const same = workspaceID === this.#value?.workspaceID;
     const signal = this.#resetCancel();
     const selection = ++this.#selection;
-    this.#writable = false;
     this.#lastActivity = -Infinity;
     this.#preparationFailure = undefined;
     if (!same || !this.#value || this.#value.state === "loading")
@@ -194,19 +192,14 @@ export class KabiroRuntimeContext {
       void this.observe();
   }
   allowsWrite(workspaceID: string) {
-    return this.#value?.workspaceID === workspaceID && this.#writable;
+    return this.#value?.workspaceID === workspaceID && this.#value.canWrite === true;
   }
   agentActiveFor(workspaceID: string) {
     return this.#value?.workspaceID === workspaceID && this.#value.writerState === "agent";
   }
   async use() {
     const cur = this.#value;
-    if (
-      !cur ||
-      !this.#writable ||
-      cur.state !== "ready" ||
-      Date.now() - this.#lastActivity < 15_000
-    )
+    if (cur?.canWrite !== true || cur.state !== "ready" || Date.now() - this.#lastActivity < 15_000)
       return;
     this.#lastActivity = Date.now();
     try {
@@ -248,7 +241,7 @@ export class KabiroRuntimeContext {
     const cur = this.#value;
     if (
       !cur?.attemptID ||
-      !this.#writable ||
+      cur.canWrite !== true ||
       this.#pausing ||
       (cur.state !== "ready" && cur.state !== "failed")
     )
@@ -340,8 +333,6 @@ export class KabiroRuntimeContext {
     }
   }
   #set(value: KabiroRuntimeState) {
-    if (value.workspaceID !== this.#value?.workspaceID) this.#writable = false;
-    if (typeof value.canWrite === "boolean") this.#writable = value.canWrite;
     if (
       this.#value?.workspaceID === value.workspaceID &&
       this.#value.attemptID === value.attemptID &&

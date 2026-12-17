@@ -10,7 +10,7 @@ Living architectural record & checklist for the greenfield root-debloat executed
 4. **Direct on `main`, Wave by Wave:** Atomic, compiling commits directly on `main` with full `mise exec -- bun run check` green after every wave and `scripts/testing/hygiene.ts` ratchets locked to zero headroom.
 5. **Protected Core Product Features (100 % Preserved):**
    - **Remote SSH** (`sshgateway` + `sshserver`) — 100 % functional & verified with `-race`.
-   - **Theia Developer IDE** (`deploy/theia-ide/`) — 100 % functional & surgically debloated (`112/112` tests green).
+   - **Theia Developer IDE** (`deploy/theia-ide/`) — 100 % functional & surgically debloated (`49/49` unit tests across 5 suites in `deploy/theia-ide/test/`).
    - **Focus Review Auto-Zoom Camera** (`coding/review/camera.ts`, `recording-stage.tsx`, `recording_cues.go`) — 100 % intact.
 
 ## Locked Architectural Floor (`scripts/testing/hygiene.ts`)
@@ -20,9 +20,10 @@ Living architectural record & checklist for the greenfield root-debloat executed
 | `FOR UPDATE` locks | 18 | **2** | **−89 %** |
 | `FOR SHARE` locks | 4 | **0** | **−100 %** |
 | `pg_advisory_*lock` | 4 | **1** *(migrate only)* | **−75 %** |
-| `createEffect` | 11 | **4** | **−64 %** |
-| `createChangeEffect` | 41 | **26** | **−37 %** |
-| Owned TS modules (`architecture.ts`) | 658 | **648** | **−10 modules** |
+| `createEffect` | 11 | **1** | **−91 %** |
+| `createChangeEffect` | 41 | **29** | **−29 %** |
+| Max TS/TSX file LOC | 960 | **920** | **−40 LOC cap** |
+| Owned TS modules (`architecture.ts`) | 658 | **582** | **−76 modules** |
 | Deleted dead/redundant files | — | **48+ files deleted** | `fflate` out of prod deps |
 
 ---
