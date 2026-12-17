@@ -2,7 +2,7 @@ import type { z } from "zod";
 import type { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
 import type { createAccessController } from "../../platform/access/api";
 import { agentActivityStream } from "./activity-stream";
-import type { newCodingConversationInput } from "./commands";
+import type { newCodingConversationInput } from "#domain/agent-execution";
 import type { AgentView } from "./contracts";
 import type { createAgentController } from "./controller";
 import { navigationMessages } from "./message-projection";

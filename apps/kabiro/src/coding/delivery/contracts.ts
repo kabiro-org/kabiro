@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { candidateReviewResultInput } from "#domain/review";
-import { optionalEnum, optionalString } from "../../shared/optional-values";
+import { optionalEnum, optionalString } from "#domain/schema-primitives";
 
 const nullishOptional = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (v == null ? undefined : v), schema.optional()).optional();

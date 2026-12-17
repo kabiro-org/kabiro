@@ -6,7 +6,7 @@ import { agentTurn, change, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { projectReadInput, projectSearchInput } from "#domain/conversation";
 import { versionSuggestions } from "#domain/project";
-import type { AgentTurnRecord } from "../../agents/agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { appendConversationEntry, ensureConversationIn } from "../../agents/conversations/api";
 import type {
   projectReadInput as orchestratorReadInput,

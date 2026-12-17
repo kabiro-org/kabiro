@@ -22,7 +22,7 @@ import {
   ticketRevision,
 } from "#db/schema";
 import { type AttachmentSummary, attachmentIDs, attachmentLimits } from "#domain/conversation";
-import type { AgentTurnRecord } from "../../agents/agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import type { PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";

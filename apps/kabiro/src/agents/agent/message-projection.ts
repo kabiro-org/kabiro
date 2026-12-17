@@ -1,5 +1,5 @@
 import type { AgentTodoItem } from "./contracts";
-import { bounded, readableError } from "./native-errors";
+import { bounded, readableError } from "./controller-types";
 
 type ActivityNavigation = { path: string; diff?: string; truncated?: boolean };
 type ActivityStatus = "pending" | "streaming" | "running" | "completed" | "error";

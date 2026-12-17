@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { technicalPlanningBaseInput } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { admittedTicketContext } from "../../apps/kabiro/src/agents/orchestrator/ticket-context";

@@ -2,18 +2,23 @@ import { and, eq, sql as expression, isNotNull, ne, type SQL } from "drizzle-orm
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
+import type { TurnObservation } from "#domain/conversation";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/types";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
-import { CommandError } from "../../shared/command-error";
+import {
+  CommandError,
+  plainErrorMessage,
+  plainFailureMessage,
+  unreachableMessage,
+} from "../../shared/command-error";
 import { observedNativeSkillIds } from "../skills/api";
 import { appendLoadedSkillRevisionIdsIn, type createAgentTurnStore } from "../turn-authority/api";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
-import { waitForBuildSandbox } from "./runtime-lifecycle";
 import type { createSessionArchives } from "./session-archive";
-import type { createChangeAgentStop } from "./stop";
+import { type createChangeAgentStop, waitForBuildSandbox } from "./stop";
 
 export type Database = ReturnType<typeof createDatabase>;
 
@@ -233,4 +238,81 @@ export async function recordNativeSkillLoads(
   if (loaded.length) {
     await database.db.transaction((tx) => appendLoadedSkillRevisionIdsIn(tx, turnID, loaded));
   }
+}
+
+export function projectFailureNotice(turn: Pick<TurnObservation, "state" | "summary">) {
+  if (turn.state === "stopped")
+    return "This response was stopped. Your input is saved; no request was resent.";
+  return `${turn.summary ?? "The assistant could not finish this response. Your input is saved."} No request was resent. Send a new message when you are ready to continue.`;
+}
+
+export function bounded(value: string, limit: number) {
+  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+}
+
+function rawError(value: unknown) {
+  if (value instanceof Error) return value.message;
+  if (value && typeof value === "object") {
+    if ("message" in value && typeof value.message === "string") return value.message;
+    if ("data" in value && value.data && typeof value.data === "object") {
+      if ("message" in value.data && typeof value.data.message === "string")
+        return value.data.message;
+    }
+  }
+  return typeof value === "string"
+    ? value
+    : "The agent stopped unexpectedly. Your work is safe. Retry to continue.";
+}
+
+export function readableError(value: unknown, context?: "tool" | "browser") {
+  const raw = rawError(value);
+  const failure = plainFailureMessage(raw);
+  if (!context || raw.startsWith("Kabiro Coding allowance paused subsequent inference."))
+    return failure;
+  const plain = plainErrorMessage(raw);
+  if (
+    failure !== plain ||
+    plain === unreachableMessage ||
+    (plain === raw &&
+      /\bmcp\b.*(?:connect|transport)|\bconnection (?:closed|failed|failure)\b|\bnot connected\b/i.test(
+        raw,
+      ))
+  ) {
+    return context === "browser"
+      ? "Kabiro could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation."
+      : "Kabiro could not confirm the tool result. Check the tool connection and its current state before another action.";
+  }
+  return plain;
+}
+
+export function createAgentCommitTransport(
+  database: ReturnType<typeof createDatabase>,
+  hub: RuntimeHub,
+) {
+  return async (
+    attemptID: string,
+    operation: Record<string, string> & {
+      operationId: string;
+      action: "git-prepare-commit" | "git-prepare-integration" | "git-push";
+      expectedSha: string;
+      commitSha?: string;
+      branch?: string;
+    },
+  ) => {
+    const [active] = await database.db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .innerJoin(changeTable, eq(changeTable.id, agentTurn.changeId))
+      .where(
+        and(
+          eq(agentTurn.id, operation.operationId),
+          eq(agentTurn.state, "completed"),
+          eq(changeTable.sessionActiveTurnId, operation.operationId),
+          eq(changeTable.sessionState, "waiting"),
+        ),
+      );
+    if (!active)
+      throw new CommandError("conflict", "Build commit authority changed before dispatch");
+    return hub.parentOperation(attemptID, operation);
+  };
 }

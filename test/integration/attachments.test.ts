@@ -5,7 +5,7 @@ import { ticket } from "#db/schema";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import type { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";

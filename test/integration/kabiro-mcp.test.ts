@@ -13,7 +13,7 @@ import { personalWorkspaceIdentity } from "#domain/digests";
 import { workspaceSSHUsername } from "#domain/workspace";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import {
   projectResearchTools,
   readResearch,

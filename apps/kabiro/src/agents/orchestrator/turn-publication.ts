@@ -6,7 +6,7 @@ import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversati
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { CommandError } from "../../shared/command-error";
-import type { AgentTurnRecord } from "../agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import {
   appendConversationEntry,
   broadcastWorkerGateIn,

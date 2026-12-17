@@ -22,7 +22,7 @@ import {
   recordNativeSkillLoads,
 } from "./controller-types";
 import { extractOpenCodeToolPart } from "./message-projection";
-import { bounded, readableError } from "./native-errors";
+import { bounded, readableError } from "./controller-types";
 import {
   createActivityWake,
   createAttemptOpenCodeClient,

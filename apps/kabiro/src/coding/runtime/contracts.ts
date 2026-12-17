@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { optionalEnum, optionalString } from "../../shared/optional-values";
+import { optionalEnum, optionalString } from "#domain/schema-primitives";
 
 export const runtimeAttemptSchema = z.object({
   computeWait: optionalString,

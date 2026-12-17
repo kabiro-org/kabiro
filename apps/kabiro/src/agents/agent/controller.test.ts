@@ -10,7 +10,7 @@ import {
   navigationMessages,
   projectMessages,
 } from "./message-projection";
-import { projectFailureNotice, readableError } from "./native-errors";
+import { projectFailureNotice, readableError } from "./controller-types";
 import { observeOpenCodeUsage } from "./opencode-adapter";
 import { parseArchivedSessionFields, parseRetainedMessages } from "./session-archive";
 import { classifyAgentTurn } from "./turn-lifecycle";

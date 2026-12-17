@@ -17,7 +17,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore, createUsageObservations, readTurnObservation } from "../agent/api";
-import type { AgentTurnRecord } from "../agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import {
   type ConversationRow,
   contextCommandIn,

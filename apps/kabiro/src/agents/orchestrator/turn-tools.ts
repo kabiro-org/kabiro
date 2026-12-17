@@ -20,7 +20,7 @@ import {
 import { attachmentContextIn, createAttachmentTools } from "../../planning/attachments/api";
 import { codeReadInput } from "../../planning/knowledge/contracts";
 import { CommandError } from "../../shared/command-error";
-import type { AgentTurnRecord } from "../agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import type { ConversationEntry } from "../conversations/api";
 import { appendLoadedSkillRevisionIdsIn } from "../turn-authority/api";
 import { readResearch, searchResearch } from "./research-service";

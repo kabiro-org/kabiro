@@ -24,7 +24,7 @@ import {
   type projectMessages,
   readOpenCodePageMessages,
 } from "./message-projection";
-import { bounded } from "./native-errors";
+import { bounded } from "./controller-types";
 import {
   createAttemptOpenCodeClient,
   observeOpenCodeUsage,

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  type AgentTurnState,
   interviewAnswerInput,
   nonTicketConversationSpaceInput,
   planningIntentInput,
@@ -454,3 +455,17 @@ export function verificationRepairInstructions(input: {
     "Inspect the current checkout, fix the demonstrated failure, run the relevant local checks, and finish without committing or pushing. Kabiro will create the next commit and run fresh Verification.",
   ].join("\n\n");
 }
+
+export type AgentTurnRecord = {
+  id: string;
+  commandId: string;
+  command: AgentTurnCommand;
+  authority: AgentTurnAuthority;
+  state: AgentTurnState;
+  outcomeSummary: string | null;
+};
+
+export const newCodingConversationInput = z.strictObject({
+  commandId: z.uuid(),
+  contextId: z.uuid().nullable(),
+});

@@ -16,7 +16,7 @@ import {
   readOpenCodeWorkspace,
   syncOpenCodeInputGuidance,
 } from "./opencode-adapter";
-import { createCodingRuntimeShutdown, waitForBuildSandbox } from "./runtime-lifecycle";
+import { createCodingRuntimeShutdown, waitForBuildSandbox } from "./stop";
 import { assertOpenCodeSessionMatches, buildGoalInstructions } from "./turn-lifecycle";
 
 const sid = "ses_owned";

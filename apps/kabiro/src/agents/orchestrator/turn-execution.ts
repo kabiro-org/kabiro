@@ -14,7 +14,7 @@ import { readPreviousTechnicalDesign } from "../../planning/technical-design/api
 import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { createAgentTurnStore } from "../agent/api";
-import type { AgentTurnRecord } from "../agent/turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import {
   appendConversationEntry,
   type ConversationEntry,

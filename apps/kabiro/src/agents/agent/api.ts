@@ -19,9 +19,10 @@ export {
   ensureOpenCodeSession as ensureNativeOpenCodeSession,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
-export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-lifecycle";
 export {
+  type CodingRuntimeShutdown,
   createChangeAgentStop,
+  createCodingRuntimeShutdown,
   requireStoppedAgentInputsIn,
 } from "./stop";
 export { createUsageObservations, readTurnObservation } from "./turn-observation";

@@ -11,8 +11,8 @@ import {
 import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore } from "../turn-authority/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
-import { bounded, readableError } from "./native-errors";
-import { createAgentCommitTransport } from "./transport";
+import { bounded, readableError } from "./controller-types";
+import { createAgentCommitTransport } from "./controller-types";
 
 type Database = ReturnType<typeof createDatabase>;
 

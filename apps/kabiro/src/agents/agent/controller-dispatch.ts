@@ -36,7 +36,7 @@ import {
   readCurrentChange,
   recordNativeSkillLoads,
 } from "./controller-types";
-import { bounded, readableError } from "./native-errors";
+import { bounded, readableError } from "./controller-types";
 import {
   awaitOpenCodeModel,
   createAttemptOpenCodeClient,
@@ -54,7 +54,7 @@ import {
   classifyAgentTurn,
   prepareOpenCodeTurnSession,
 } from "./turn-lifecycle";
-import type { AgentTurnRecord } from "./turn-record";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 
 export type AgentDispatchDeps = {
   database: Database;

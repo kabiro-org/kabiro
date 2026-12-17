@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { SourceCitation } from "#domain/conversation";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
 import type { PlanningTicket } from "../../planning/board/contracts";
-import { optionalString } from "../../shared/optional-values";
+import { optionalString } from "#domain/schema-primitives";
 
 export type RequirementProposal = {
   id: string;
