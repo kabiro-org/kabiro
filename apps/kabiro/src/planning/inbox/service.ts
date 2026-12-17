@@ -40,13 +40,7 @@ const peopleIn = (tx: DatabaseTransaction, projectID: string): Promise<Attention
     .select({ id: authUser.id, name: authUser.name, ...memberCapabilities })
     .from(projectMembership)
     .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
-    .where(
-      and(
-        eq(projectMembership.projectId, projectID),
-        isNull(authUser.disabledAt),
-        isNull(authUser.directoryDisabledAt),
-      ),
-    )
+    .where(and(eq(projectMembership.projectId, projectID), isNull(authUser.disabledAt)))
     .orderBy(sql`lower(${authUser.name})`, authUser.id);
 
 async function ticketsIn(
@@ -212,7 +206,7 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
     manage: boolean | null;
   }>(sql`
     WITH viewer AS (
-      SELECT au.id, (au.disabled_at IS NOT NULL OR au.directory_disabled_at IS NOT NULL) AS disabled,
+      SELECT au.id, (au.disabled_at IS NOT NULL) AS disabled,
         (au.administrator_since IS NOT NULL) AS is_admin
       FROM auth."user" au WHERE au.id = ${userID}::uuid
     )
@@ -285,7 +279,6 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
                   inArray(projectMembership.userId, responsibleIDs),
                   inArray(projectMembership.projectId, projectIDs),
                   isNull(authUser.disabledAt),
-                  isNull(authUser.directoryDisabledAt),
                 ),
               )
           : [],

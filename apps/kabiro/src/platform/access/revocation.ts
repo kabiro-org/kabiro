@@ -23,13 +23,12 @@ export function createAccessRevocation(database: Database, revoke: AccountRevoke
       const [row] = await database.db
         .select({
           disabledAt: authUser.disabledAt,
-          directoryDisabledAt: authUser.directoryDisabledAt,
         })
         .from(authUser)
         .where(eq(authUser.id, userID))
         .limit(1);
       if (!row) return false;
-      await revoke(userID, Boolean(row.disabledAt || row.directoryDisabledAt));
+      await revoke(userID, Boolean(row.disabledAt));
       return true;
     },
     async reconcileForgeAccounts(): Promise<void> {
@@ -40,7 +39,6 @@ export function createAccessRevocation(database: Database, revoke: AccountRevoke
         .where(
           and(
             isNull(authUser.disabledAt),
-            isNull(authUser.directoryDisabledAt),
             or(
               isNotNull(authUser.administratorSince),
               exists(

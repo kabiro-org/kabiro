@@ -114,7 +114,6 @@ export async function resolveAuthorizedWorkspaceIn(
       authorName: authUser.name,
       authorEmail: authUser.email,
       disabledAt: authUser.disabledAt,
-      directoryDisabledAt: authUser.directoryDisabledAt,
       administratorSince: authUser.administratorSince,
       role: projectMembership.role,
       manageProject: projectMembership.manageProject,
@@ -144,7 +143,7 @@ export async function resolveAuthorizedWorkspaceIn(
     .limit(1);
 
   if (!row) throw new CommandError("not-found", options.notFoundMessage ?? "Workspace not found");
-  if (!row.accountUserID || row.disabledAt || row.directoryDisabledAt)
+  if (!row.accountUserID || row.disabledAt)
     throw new CommandError("forbidden", "Account access is disabled");
   const systemManager = Boolean(row.administratorSince);
   if (!row.role && !systemManager) throw new CommandError("not-found", "Project not found");
@@ -166,7 +165,6 @@ export async function resolveAuthorizedWorkspaceIn(
   const {
     accountUserID: _a,
     disabledAt: _d,
-    directoryDisabledAt: _dd,
     administratorSince: _as,
     role: _r,
     manageProject: _mp,

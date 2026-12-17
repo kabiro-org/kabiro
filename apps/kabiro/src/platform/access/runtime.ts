@@ -257,12 +257,7 @@ export function createRuntimeAccess(
         ),
       )
       .where(
-        and(
-          eq(runtimeAttempt.id, grant.attemptID),
-          isNull(authUser.disabledAt),
-          isNull(authUser.directoryDisabledAt),
-          credentialExists,
-        ),
+        and(eq(runtimeAttempt.id, grant.attemptID), isNull(authUser.disabledAt), credentialExists),
       )
       .limit(1);
     if (!row) return false;

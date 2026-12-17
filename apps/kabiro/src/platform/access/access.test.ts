@@ -179,10 +179,9 @@ describe("access profile contracts", () => {
 
   test("direct access revocation drains the target user across runtime, realtime, and Forge", async () => {
     const activeUser = "11111111-1111-4111-8111-111111111111";
-    const lookupRows = new Map<
-      string,
-      { disabledAt: Date | null; directoryDisabledAt: Date | null }
-    >([[activeUser, { disabledAt: null, directoryDisabledAt: null }]]);
+    const lookupRows = new Map<string, { disabledAt: Date | null }>([
+      [activeUser, { disabledAt: null }],
+    ]);
 
     const database = {
       db: {
@@ -294,7 +293,6 @@ describe("access profile contracts", () => {
                               mode: "local",
                               sessionDays: 7,
                               directoryEnabled: false,
-                              directorySubjectClaim: "oid",
                             },
                             activatedBy: "u",
                             activatedAt: new Date().toISOString(),
@@ -672,7 +670,6 @@ describe("access profile contracts", () => {
           makeSelectChain(() => [
             {
               disabledAt: null,
-              directoryDisabledAt: null,
               administratorSince: new Date(),
               projectId: projectID,
               role: "developer",

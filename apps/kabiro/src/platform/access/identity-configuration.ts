@@ -112,14 +112,6 @@ function policy(configuration: IdentityConfiguration): IdentityPolicy {
           },
         }
       : {}),
-    ...(configuration.directoryToken
-      ? {
-          directory: {
-            token: configuration.directoryToken,
-            subjectClaim: configuration.directorySubjectClaim,
-          },
-        }
-      : {}),
   };
 }
 
@@ -218,8 +210,6 @@ export function createIdentityConfiguration(
     const metadata = current?.metadata ?? {
       mode: "local" as const,
       sessionDays: 7,
-      directoryEnabled: false,
-      directorySubjectClaim: "oid",
     };
     return {
       version: current?.version ?? 0,
@@ -228,7 +218,6 @@ export function createIdentityConfiguration(
       issuer: metadata.issuer ?? null,
       clientID: metadata.clientID ?? null,
       domain: metadata.domain ?? null,
-      directoryEnabled: metadata.directoryEnabled,
       storeConfigured: secrets.configured,
     };
   }

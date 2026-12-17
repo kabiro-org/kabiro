@@ -55,13 +55,7 @@ export function createDeveloperIDEController(database: Database, configuredURL?:
         ),
       })
       .from(authUser)
-      .where(
-        and(
-          eq(authUser.id, userID),
-          isNull(authUser.disabledAt),
-          isNull(authUser.directoryDisabledAt),
-        ),
-      );
+      .where(and(eq(authUser.id, userID), isNull(authUser.disabledAt)));
     if (!access) throw new CommandError("forbidden", "Account access is disabled");
     if (!access.administratorSince && !access.isDeveloper)
       throw new CommandError("forbidden", "Developer access required");

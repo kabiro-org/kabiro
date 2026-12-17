@@ -20,12 +20,11 @@ export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string) 
   const [account] = await authorityDb(sql)
     .select({
       disabledAt: authUser.disabledAt,
-      directoryDisabledAt: authUser.directoryDisabledAt,
       administratorSince: authUser.administratorSince,
     })
     .from(authUser)
     .where(eq(authUser.id, userID));
-  if (!account || account.disabledAt || account.directoryDisabledAt)
+  if (!account || account.disabledAt)
     throw new CommandError("forbidden", "Account access is disabled");
   return { systemManager: Boolean(account.administratorSince) };
 }
@@ -50,7 +49,6 @@ export async function projectAccessIn(
     const [row] = await db
       .select({
         disabledAt: authUser.disabledAt,
-        directoryDisabledAt: authUser.directoryDisabledAt,
         administratorSince: authUser.administratorSince,
         projectId: project.id,
         role: projectMembership.role,
@@ -63,8 +61,7 @@ export async function projectAccessIn(
         and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
       )
       .where(eq(authUser.id, userID));
-    if (!row || row.disabledAt || row.directoryDisabledAt)
-      throw new CommandError("forbidden", "Account access is disabled");
+    if (!row || row.disabledAt) throw new CommandError("forbidden", "Account access is disabled");
     const systemManager = Boolean(row.administratorSince);
     if (!row.projectId || (!row.role && !systemManager))
       throw new CommandError("not-found", "Project not found");

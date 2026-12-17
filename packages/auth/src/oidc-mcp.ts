@@ -103,7 +103,6 @@ export function createOidcMcpHelpers(deps: {
           and(
             activeSessionPolicyWhere(userID, policy, sessionID),
             isNull(authUser.disabledAt),
-            isNull(authUser.directoryDisabledAt),
             eq(oauthClient.disabled, false),
             eq(oauthClient.tokenEndpointAuthMethod, "none"),
             arrayContains(oauthConsent.scopes, ["kabiro:read"]),

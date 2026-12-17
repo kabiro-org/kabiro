@@ -18,7 +18,6 @@ export type AccountExternalIdentityRecord = {
   id: string;
   issuer: string;
   subject: string;
-  directorySubject: string | null;
   createdAt: string;
 };
 
@@ -36,35 +35,6 @@ export const oauthClientAssertion = authSchema.table("oauthClientAssertion", {
   id: text("id").primaryKey().notNull(),
   expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
 });
-
-export const scimConnectionBinding = authSchema.table(
-  "scimConnectionBinding",
-  {
-    id: text("id").primaryKey().notNull(),
-    connectionId: text("connectionId").notNull(),
-    connectionKey: text("connectionKey").notNull(),
-    provisioningDomainId: text("provisioningDomainId").notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
-    decommissionedAt: timestamp("decommissionedAt", { withTimezone: true }),
-    decommissionStatus: text("decommissionStatus").default("active").notNull(),
-    decommissionCursorUserId: text("decommissionCursorUserId"),
-    decommissionReconciledUserCount: integer("decommissionReconciledUserCount")
-      .default(0)
-      .notNull(),
-    decommissionBatchCount: integer("decommissionBatchCount").default(0).notNull(),
-    decommissionRevision: integer("decommissionRevision").default(0).notNull(),
-    decommissionCompletedAt: timestamp("decommissionCompletedAt", { withTimezone: true }),
-    decommissionLeaseId: text("decommissionLeaseId"),
-    decommissionLeaseExpiresAt: timestamp("decommissionLeaseExpiresAt", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("scimConnectionBinding_connectionId_idx").using(
-      "btree",
-      table.connectionId.asc().nullsLast(),
-    ),
-    unique("scimConnectionBinding_connectionKey_key").on(table.connectionKey),
-  ],
-);
 
 export const authVerification = authSchema.table(
   "verification",
@@ -120,7 +90,6 @@ export const authUser = authSchema.table(
     emailVerified: boolean("email_verified").default(false).notNull(),
     image: text("image"),
     disabledAt: timestamp("disabled_at", { withTimezone: true }),
-    directoryDisabledAt: timestamp("directory_disabled_at", { withTimezone: true }),
     disabledBy: uuid("disabled_by"),
     administratorSince: timestamp("administrator_since", { withTimezone: true }),
     externalIdentities: jsonb("external_identities")
@@ -402,202 +371,6 @@ export const oauthConsent = authSchema.table(
       foreignColumns: [authUser.id],
       name: "oauthConsent_userId_fkey",
     }),
-  ],
-);
-
-export const scimGroup = authSchema.table(
-  "scimGroup",
-  {
-    id: text("id").primaryKey().notNull(),
-    connectionId: text("connectionId").notNull(),
-    provisioningDomainId: text("provisioningDomainId").notNull(),
-    revision: integer("revision").default(0).notNull(),
-    displayName: text("displayName").notNull(),
-    displayNameKey: text("displayNameKey").notNull(),
-    externalId: text("externalId"),
-    externalIdKey: text("externalIdKey"),
-    orderKey: text("orderKey").notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
-    updatedAt: timestamp("updatedAt", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("scimGroup_connectionId_idx").using("btree", table.connectionId.asc().nullsLast()),
-    index("scimGroup_provisioningDomainId_idx").using(
-      "btree",
-      table.provisioningDomainId.asc().nullsLast(),
-    ),
-    unique("scimGroup_displayNameKey_key").on(table.displayNameKey),
-    unique("scimGroup_externalIdKey_key").on(table.externalIdKey),
-    unique("scimGroup_orderKey_key").on(table.orderKey),
-  ],
-);
-
-export const scimGroupMember = authSchema.table(
-  "scimGroupMember",
-  {
-    id: text("id").primaryKey().notNull(),
-    connectionId: text("connectionId").notNull(),
-    groupId: text("groupId").notNull(),
-    scimUserId: text("scimUserId").notNull(),
-    membershipKey: text("membershipKey").notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("scimGroupMember_connectionId_idx").using("btree", table.connectionId.asc().nullsLast()),
-    index("scimGroupMember_groupId_idx").using("btree", table.groupId.asc().nullsLast()),
-    index("scimGroupMember_scimUserId_idx").using("btree", table.scimUserId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.groupId],
-      foreignColumns: [scimGroup.id],
-      name: "scimGroupMember_groupId_fkey",
-    }),
-    foreignKey({
-      columns: [table.scimUserId],
-      foreignColumns: [scimUser.id],
-      name: "scimGroupMember_scimUserId_fkey",
-    }),
-    unique("scimGroupMember_membershipKey_key").on(table.membershipKey),
-  ],
-);
-
-export const scimUser = authSchema.table(
-  "scimUser",
-  {
-    id: text("id").primaryKey().notNull(),
-    connectionId: text("connectionId").notNull(),
-    provisioningDomainId: text("provisioningDomainId").notNull(),
-    userId: uuid("userId").notNull(),
-    connectionUserKey: text("connectionUserKey").notNull(),
-    userName: text("userName").notNull(),
-    userNameKey: text("userNameKey").notNull(),
-    primaryEmail: text("primaryEmail").notNull(),
-    workEmailValueIndex: text("workEmailValueIndex").notNull(),
-    emailValueIndex: text("emailValueIndex").notNull(),
-    displayName: text("displayName").notNull(),
-    formattedName: text("formattedName").notNull(),
-    givenName: text("givenName"),
-    familyName: text("familyName"),
-    serializedEmails: text("serializedEmails").notNull(),
-    serializedAttributes: text("serializedAttributes"),
-    externalId: text("externalId"),
-    externalIdKey: text("externalIdKey"),
-    active: boolean("active").notNull(),
-    orderKey: text("orderKey").notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
-    updatedAt: timestamp("updatedAt", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("scimUser_connectionId_idx").using("btree", table.connectionId.asc().nullsLast()),
-    index("scimUser_provisioningDomainId_idx").using(
-      "btree",
-      table.provisioningDomainId.asc().nullsLast(),
-    ),
-    index("scimUser_userId_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "scimUser_userId_fkey",
-    }),
-    unique("scimUser_connectionUserKey_key").on(table.connectionUserKey),
-    unique("scimUser_userNameKey_key").on(table.userNameKey),
-    unique("scimUser_externalIdKey_key").on(table.externalIdKey),
-    unique("scimUser_orderKey_key").on(table.orderKey),
-  ],
-);
-
-export const scimIdentityTombstone = authSchema.table(
-  "scimIdentityTombstone",
-  {
-    id: text("id").primaryKey().notNull(),
-    connectionId: text("connectionId").notNull(),
-    provisioningDomainId: text("provisioningDomainId").notNull(),
-    externalId: text("externalId").notNull(),
-    externalIdKey: text("externalIdKey").notNull(),
-    userId: uuid("userId").notNull(),
-    profile: text("profile").notNull(),
-    deletedAt: timestamp("deletedAt", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("scimIdentityTombstone_connectionId_idx").using(
-      "btree",
-      table.connectionId.asc().nullsLast(),
-    ),
-    index("scimIdentityTombstone_provisioningDomainId_idx").using(
-      "btree",
-      table.provisioningDomainId.asc().nullsLast(),
-    ),
-    index("scimIdentityTombstone_userId_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "scimIdentityTombstone_userId_fkey",
-    }),
-    unique("scimIdentityTombstone_externalIdKey_key").on(table.externalIdKey),
-  ],
-);
-
-export const scimProjectionGrant = authSchema.table(
-  "scimProjectionGrant",
-  {
-    id: text("id").primaryKey().notNull(),
-    connectionId: text("connectionId").notNull(),
-    provisioningDomainId: text("provisioningDomainId").notNull(),
-    scimUserId: text("scimUserId").notNull(),
-    userId: uuid("userId").notNull(),
-    sourceKind: text("sourceKind").notNull(),
-    sourceId: text("sourceId").notNull(),
-    sourceValue: text("sourceValue"),
-    role: text("role").notNull(),
-    grantKey: text("grantKey").notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
-    updatedAt: timestamp("updatedAt", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("scimProjectionGrant_connectionId_idx").using(
-      "btree",
-      table.connectionId.asc().nullsLast(),
-    ),
-    index("scimProjectionGrant_provisioningDomainId_idx").using(
-      "btree",
-      table.provisioningDomainId.asc().nullsLast(),
-    ),
-    index("scimProjectionGrant_scimUserId_idx").using("btree", table.scimUserId.asc().nullsLast()),
-    index("scimProjectionGrant_userId_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.scimUserId],
-      foreignColumns: [scimUser.id],
-      name: "scimProjectionGrant_scimUserId_fkey",
-    }),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "scimProjectionGrant_userId_fkey",
-    }),
-    unique("scimProjectionGrant_grantKey_key").on(table.grantKey),
-  ],
-);
-
-export const scimSubject = authSchema.table(
-  "scimSubject",
-  {
-    id: text("id").primaryKey().notNull(),
-    userId: uuid("userId").notNull(),
-    profileSourceId: text("profileSourceId"),
-    revision: integer("revision").notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
-    updatedAt: timestamp("updatedAt", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("scimSubject_profileSourceId_idx").using(
-      "btree",
-      table.profileSourceId.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "scimSubject_userId_fkey",
-    }),
-    unique("scimSubject_userId_key").on(table.userId),
   ],
 );
 

@@ -58,7 +58,7 @@ export async function hasActivePolicySession(
         .select({ id: authSession.id })
         .from(authSession)
         .innerJoin(authUser, eq(authUser.id, authSession.userId))
-        .where(and(baseWhere, isNull(authUser.disabledAt), isNull(authUser.directoryDisabledAt)))
+        .where(and(baseWhere, isNull(authUser.disabledAt)))
         .limit(1)
     : await db.select({ id: authSession.id }).from(authSession).where(baseWhere).limit(1);
   return Boolean(row);
@@ -88,13 +88,12 @@ export function createSessionAccessHelpers(deps: {
     const [access] = await db
       .select({
         disabledAt: authUser.disabledAt,
-        directoryDisabledAt: authUser.directoryDisabledAt,
         administratorSince: authUser.administratorSince,
       })
       .from(authUser)
       .where(eq(authUser.id, resolved.user.id))
       .limit(1);
-    if (!access || access.disabledAt || access.directoryDisabledAt) return null;
+    if (!access || access.disabledAt) return null;
     if (isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy)) return null;
     return { ...resolved, systemManager: Boolean(access.administratorSince) };
   }

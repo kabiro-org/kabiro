@@ -644,9 +644,7 @@ test("model connection resolve() isolates cache by version, rejects version mism
     stored.set(secretKey, { commandID: uid(), connectionID: id, provider, endpoint, apiKey });
   }
   let [dbReads, secretReads, mismatch] = [0, 0, false];
-  const accs = [
-    { id: managerID, disabledAt: null, directoryDisabledAt: null, administratorSince: new Date() },
-  ];
+  const accs = [{ id: managerID, disabledAt: null, administratorSince: new Date() }];
   const accRes = () => Object.assign(Promise.resolve(accs), { for: () => Promise.resolve(accs) });
   const query = async (condition: SQL) => {
     dbReads += 1;

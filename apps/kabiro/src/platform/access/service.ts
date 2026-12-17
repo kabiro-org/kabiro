@@ -55,7 +55,6 @@ async function ensureOtherProjectManagerIn(
         ne(projectMembership.userId, excludeUserID),
         eq(projectMembership.manageProject, true),
         isNull(authUser.disabledAt),
-        isNull(authUser.directoryDisabledAt),
       ),
     )
     .limit(1);
@@ -290,7 +289,6 @@ export function createAccessService(options: {
           name: authUser.name,
           email: authUser.email,
           disabled: query<boolean>`${authUser.disabledAt} IS NOT NULL`,
-          directoryDisabled: query<boolean>`${authUser.directoryDisabledAt} IS NOT NULL`,
           systemManager: query<boolean>`${authUser.administratorSince} IS NOT NULL`,
         })
         .from(authUser)
@@ -342,7 +340,6 @@ export function createAccessService(options: {
                         ne(other.userId, userID),
                         eq(other.manageProject, true),
                         isNull(authUser.disabledAt),
-                        isNull(authUser.directoryDisabledAt),
                       ),
                     ),
                 ),

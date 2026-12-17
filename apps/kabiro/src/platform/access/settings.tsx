@@ -331,13 +331,11 @@ export function AccessSettings(props: {
                       </div>
                       <small class="text-ink-muted text-xs">
                         {t(
-                          user.directoryDisabled
-                            ? "settingsCore.accessStatusDirectoryDisabled"
-                            : user.disabled
-                              ? "common.disabled"
-                              : user.systemManager
-                                ? "settingsCore.accessStatusSystemManager"
-                                : "common.account",
+                          user.disabled
+                            ? "common.disabled"
+                            : user.systemManager
+                              ? "settingsCore.accessStatusSystemManager"
+                              : "common.account",
                         )}
                       </small>
                       <Show

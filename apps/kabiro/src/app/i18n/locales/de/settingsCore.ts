@@ -52,11 +52,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   identityDomainLabel: "Unternehmensdomain",
   identityDomainPlaceholder: "company.com",
   identityCallbackLabel: "Callback:",
-  identityScimToggle: "Optionale Verzeichnis-Bereitstellung konfigurieren (SCIM)",
-  identityScimTokenLabel: "SCIM-Bearer-Token",
-  identityScimClaimLabel: "Stabiler Verzeichnis-Claim",
-  identityScimNote:
-    "SCIM-Endpunkt: {{ origin }}/api/auth/scim/v2. Die Entra externalId muss zum verifizierten oid-Claim passen. Verzeichnisänderungen vergeben keine Projektrollen.",
   identitySessionDurationLabel: "Browser-Sitzungsdauer",
   identitySessionDurationHint:
     "Tage, wird bei Aktivität verlängert. Unternehmens-Anmeldungen werden täglich neu geprüft.",
@@ -150,7 +145,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   accessDirectoryManagedNote:
     "Konten werden über dein Unternehmensverzeichnis verwaltet (SSO/SCIM).",
   accessAddAccount: "Konto hinzufügen",
-  accessStatusDirectoryDisabled: "Durch Verzeichnis deaktiviert",
   accessStatusSystemManager: "System-Manager",
   accessProtectedOwnAccount: "Dein eigenes Konto muss verfügbar bleiben.",
   accessProtectedEmergencyAdmin: "Der Notfall-Administrator muss verfügbar bleiben.",

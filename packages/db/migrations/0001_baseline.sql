@@ -110,7 +110,6 @@ CREATE TABLE "auth"."user" (
 	"email_verified" boolean DEFAULT false NOT NULL,
 	"image" text,
 	"disabled_at" timestamp with time zone,
-	"directory_disabled_at" timestamp with time zone,
 	"disabled_by" uuid,
 	"administrator_since" timestamp with time zone,
 	"external_identities" jsonb DEFAULT '[]' NOT NULL,
@@ -681,106 +680,6 @@ CREATE TABLE "kabiro"."schema_migration" (
 	"source_digest" text NOT NULL
 );
 
-CREATE TABLE "auth"."scimConnectionBinding" (
-	"id" text PRIMARY KEY,
-	"connectionId" text NOT NULL,
-	"connectionKey" text NOT NULL CONSTRAINT "scimConnectionBinding_connectionKey_key" UNIQUE,
-	"provisioningDomainId" text NOT NULL,
-	"createdAt" timestamp with time zone NOT NULL,
-	"decommissionedAt" timestamp with time zone,
-	"decommissionStatus" text DEFAULT 'active' NOT NULL,
-	"decommissionCursorUserId" text,
-	"decommissionReconciledUserCount" integer DEFAULT 0 NOT NULL,
-	"decommissionBatchCount" integer DEFAULT 0 NOT NULL,
-	"decommissionRevision" integer DEFAULT 0 NOT NULL,
-	"decommissionCompletedAt" timestamp with time zone,
-	"decommissionLeaseId" text,
-	"decommissionLeaseExpiresAt" timestamp with time zone
-);
-
-CREATE TABLE "auth"."scimGroup" (
-	"id" text PRIMARY KEY,
-	"connectionId" text NOT NULL,
-	"provisioningDomainId" text NOT NULL,
-	"revision" integer DEFAULT 0 NOT NULL,
-	"displayName" text NOT NULL,
-	"displayNameKey" text NOT NULL CONSTRAINT "scimGroup_displayNameKey_key" UNIQUE,
-	"externalId" text,
-	"externalIdKey" text CONSTRAINT "scimGroup_externalIdKey_key" UNIQUE,
-	"orderKey" text NOT NULL CONSTRAINT "scimGroup_orderKey_key" UNIQUE,
-	"createdAt" timestamp with time zone NOT NULL,
-	"updatedAt" timestamp with time zone NOT NULL
-);
-
-CREATE TABLE "auth"."scimGroupMember" (
-	"id" text PRIMARY KEY,
-	"connectionId" text NOT NULL,
-	"groupId" text NOT NULL,
-	"scimUserId" text NOT NULL,
-	"membershipKey" text NOT NULL CONSTRAINT "scimGroupMember_membershipKey_key" UNIQUE,
-	"createdAt" timestamp with time zone NOT NULL
-);
-
-CREATE TABLE "auth"."scimIdentityTombstone" (
-	"id" text PRIMARY KEY,
-	"connectionId" text NOT NULL,
-	"provisioningDomainId" text NOT NULL,
-	"externalId" text NOT NULL,
-	"externalIdKey" text NOT NULL CONSTRAINT "scimIdentityTombstone_externalIdKey_key" UNIQUE,
-	"userId" uuid NOT NULL,
-	"profile" text NOT NULL,
-	"deletedAt" timestamp with time zone NOT NULL
-);
-
-CREATE TABLE "auth"."scimProjectionGrant" (
-	"id" text PRIMARY KEY,
-	"connectionId" text NOT NULL,
-	"provisioningDomainId" text NOT NULL,
-	"scimUserId" text NOT NULL,
-	"userId" uuid NOT NULL,
-	"sourceKind" text NOT NULL,
-	"sourceId" text NOT NULL,
-	"sourceValue" text,
-	"role" text NOT NULL,
-	"grantKey" text NOT NULL CONSTRAINT "scimProjectionGrant_grantKey_key" UNIQUE,
-	"createdAt" timestamp with time zone NOT NULL,
-	"updatedAt" timestamp with time zone NOT NULL
-);
-
-CREATE TABLE "auth"."scimSubject" (
-	"id" text PRIMARY KEY,
-	"userId" uuid NOT NULL CONSTRAINT "scimSubject_userId_key" UNIQUE,
-	"profileSourceId" text,
-	"revision" integer NOT NULL,
-	"createdAt" timestamp with time zone NOT NULL,
-	"updatedAt" timestamp with time zone NOT NULL
-);
-
-CREATE TABLE "auth"."scimUser" (
-	"id" text PRIMARY KEY,
-	"connectionId" text NOT NULL,
-	"provisioningDomainId" text NOT NULL,
-	"userId" uuid NOT NULL,
-	"connectionUserKey" text NOT NULL CONSTRAINT "scimUser_connectionUserKey_key" UNIQUE,
-	"userName" text NOT NULL,
-	"userNameKey" text NOT NULL CONSTRAINT "scimUser_userNameKey_key" UNIQUE,
-	"primaryEmail" text NOT NULL,
-	"workEmailValueIndex" text NOT NULL,
-	"emailValueIndex" text NOT NULL,
-	"displayName" text NOT NULL,
-	"formattedName" text NOT NULL,
-	"givenName" text,
-	"familyName" text,
-	"serializedEmails" text NOT NULL,
-	"serializedAttributes" text,
-	"externalId" text,
-	"externalIdKey" text CONSTRAINT "scimUser_externalIdKey_key" UNIQUE,
-	"active" boolean NOT NULL,
-	"orderKey" text NOT NULL CONSTRAINT "scimUser_orderKey_key" UNIQUE,
-	"createdAt" timestamp with time zone NOT NULL,
-	"updatedAt" timestamp with time zone NOT NULL
-);
-
 CREATE TABLE "auth"."ssoProvider" (
 	"id" text PRIMARY KEY,
 	"issuer" text NOT NULL,
@@ -1037,23 +936,6 @@ CREATE INDEX "runtime_attempt_project_created_at_idx" ON "kabiro"."runtime_attem
 CREATE INDEX "runtime_attempt_project_state_created_at_idx" ON "kabiro"."runtime_attempt" ("project_id","state","created_at" DESC NULLS LAST);
 CREATE INDEX "runtime_attempt_active_alloc_idx" ON "kabiro"."runtime_attempt" ("project_id") WHERE "atespace" IS NOT NULL AND "deleted_at" IS NULL AND "state" <> 'paused'::text;
 CREATE INDEX "runtime_attempt_preview_desktop_open_idx" ON "kabiro"."runtime_attempt" ("project_id") WHERE "preview_desktop" IS NOT NULL AND (("preview_desktop"->>'actorDeletedAt') IS NULL OR ("preview_desktop"->>'templateDeletedAt') IS NULL);
-CREATE INDEX "scimConnectionBinding_connectionId_idx" ON "auth"."scimConnectionBinding" ("connectionId");
-CREATE INDEX "scimGroup_connectionId_idx" ON "auth"."scimGroup" ("connectionId");
-CREATE INDEX "scimGroup_provisioningDomainId_idx" ON "auth"."scimGroup" ("provisioningDomainId");
-CREATE INDEX "scimGroupMember_connectionId_idx" ON "auth"."scimGroupMember" ("connectionId");
-CREATE INDEX "scimGroupMember_groupId_idx" ON "auth"."scimGroupMember" ("groupId");
-CREATE INDEX "scimGroupMember_scimUserId_idx" ON "auth"."scimGroupMember" ("scimUserId");
-CREATE INDEX "scimIdentityTombstone_connectionId_idx" ON "auth"."scimIdentityTombstone" ("connectionId");
-CREATE INDEX "scimIdentityTombstone_provisioningDomainId_idx" ON "auth"."scimIdentityTombstone" ("provisioningDomainId");
-CREATE INDEX "scimIdentityTombstone_userId_idx" ON "auth"."scimIdentityTombstone" ("userId");
-CREATE INDEX "scimProjectionGrant_connectionId_idx" ON "auth"."scimProjectionGrant" ("connectionId");
-CREATE INDEX "scimProjectionGrant_provisioningDomainId_idx" ON "auth"."scimProjectionGrant" ("provisioningDomainId");
-CREATE INDEX "scimProjectionGrant_scimUserId_idx" ON "auth"."scimProjectionGrant" ("scimUserId");
-CREATE INDEX "scimProjectionGrant_userId_idx" ON "auth"."scimProjectionGrant" ("userId");
-CREATE INDEX "scimSubject_profileSourceId_idx" ON "auth"."scimSubject" ("profileSourceId");
-CREATE INDEX "scimUser_connectionId_idx" ON "auth"."scimUser" ("connectionId");
-CREATE INDEX "scimUser_provisioningDomainId_idx" ON "auth"."scimUser" ("provisioningDomainId");
-CREATE INDEX "scimUser_userId_idx" ON "auth"."scimUser" ("userId");
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at" DESC,"id" DESC);
@@ -1168,13 +1050,6 @@ ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_project_i
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_verification_id_fkey" FOREIGN KEY ("verification_id") REFERENCES "kabiro"."verification"("id");
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_workspace_change_fk" FOREIGN KEY ("workspace_id","change_id") REFERENCES "kabiro"."development_workspace"("id","change_id");
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_workspace_project_fk" FOREIGN KEY ("workspace_id","project_id") REFERENCES "kabiro"."development_workspace"("id","project_id");
-ALTER TABLE "auth"."scimGroupMember" ADD CONSTRAINT "scimGroupMember_groupId_fkey" FOREIGN KEY ("groupId") REFERENCES "auth"."scimGroup"("id");
-ALTER TABLE "auth"."scimGroupMember" ADD CONSTRAINT "scimGroupMember_scimUserId_fkey" FOREIGN KEY ("scimUserId") REFERENCES "auth"."scimUser"("id");
-ALTER TABLE "auth"."scimIdentityTombstone" ADD CONSTRAINT "scimIdentityTombstone_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
-ALTER TABLE "auth"."scimProjectionGrant" ADD CONSTRAINT "scimProjectionGrant_scimUserId_fkey" FOREIGN KEY ("scimUserId") REFERENCES "auth"."scimUser"("id");
-ALTER TABLE "auth"."scimProjectionGrant" ADD CONSTRAINT "scimProjectionGrant_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
-ALTER TABLE "auth"."scimSubject" ADD CONSTRAINT "scimSubject_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
-ALTER TABLE "auth"."scimUser" ADD CONSTRAINT "scimUser_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
 ALTER TABLE "auth"."ssoProvider" ADD CONSTRAINT "ssoProvider_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_converted_to_epic_id_fkey" FOREIGN KEY ("converted_to_epic_id") REFERENCES "kabiro"."epic"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
@@ -1209,5 +1084,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_fk" FOR
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5fb9714c89f3f9fd9edccae80649a15d4258fab236f41faab8f5794f708f7e8b');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'f716332586437f7c2183abf2085f5aee7b2b15769486c755d1442652295a8a32');
 COMMIT;

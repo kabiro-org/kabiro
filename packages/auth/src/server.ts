@@ -2,16 +2,11 @@ import { sso } from "@better-auth/sso";
 import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { betterAuthSchema } from "#db/schema";
-import {
-  type AuthDatabase,
-  createExternalIdentityStore,
-  reconcileDirectoryAccess,
-} from "./adapter-bridge";
+import { type AuthDatabase, createExternalIdentityStore } from "./adapter-bridge";
 import { forgeBackchannelOrigin, kabiroForgeIssuer, requireLocalForgeIssuer } from "./forge-issuer";
 import { createOidcMcpHelpers } from "./oidc-mcp";
 import {
   developmentAdministratorPassword,
-  directoryProvisioning,
   emergencyAdministratorID,
   type IdentityPolicy,
   type IdentityPolicyStatus,
@@ -56,11 +51,6 @@ function createBetterAuthInstance(params: {
     plugins: [
       identityPolicy(policy),
       ...kabiroForgeIssuer(database, secret, baseURL, policy),
-      ...directoryProvisioning(policy, {
-        findExternalIdentity: externalIdentities.findExternalIdentity,
-        reconcileAccess: (userId, active, txAdapter) =>
-          reconcileDirectoryAccess(database.db, userId, active, txAdapter),
-      }),
       ...(policy.provider
         ? [
             sso({

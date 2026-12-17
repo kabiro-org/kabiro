@@ -11,11 +11,6 @@ export const identityConfiguration = z
     clientID: trimmed(512).optional(),
     clientSecret: z.string().min(16).max(4096).optional(),
     domain: trimmed(253).optional(),
-    directoryToken: z.string().min(32).max(4096).optional(),
-    directorySubjectClaim: z
-      .string()
-      .regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,127}$/)
-      .default("oid"),
   })
   .superRefine((v, ctx) => {
     if (v.mode === "oidc" && (!v.issuer || !v.clientID || !v.clientSecret || !v.domain))
@@ -23,7 +18,7 @@ export const identityConfiguration = z
         code: "custom",
         message: "Company sign-in requires issuer, client ID, client secret and domain",
       });
-    if (v.mode === "local" && (v.issuer || v.clientID || v.clientSecret || v.directoryToken))
+    if (v.mode === "local" && (v.issuer || v.clientID || v.clientSecret))
       ctx.addIssue({ code: "custom", message: "Local sign-in does not use provider credentials" });
   });
 
@@ -35,8 +30,8 @@ export const identityConfigurationWrite = z.strictObject({
 export type IdentityConfiguration = z.output<typeof identityConfiguration>;
 
 export function identityMetadata(configuration: IdentityConfiguration) {
-  const { clientSecret: _, directoryToken, ...metadata } = configuration;
-  return { ...metadata, directoryEnabled: Boolean(directoryToken) };
+  const { clientSecret: _, ...metadata } = configuration;
+  return metadata;
 }
 
 export type IdentityConfigurationView = {
@@ -46,7 +41,6 @@ export type IdentityConfigurationView = {
   issuer: string | null;
   clientID: string | null;
   domain: string | null;
-  directoryEnabled: boolean;
   storeConfigured: boolean;
 };
 

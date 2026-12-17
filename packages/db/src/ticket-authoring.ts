@@ -205,7 +205,6 @@ export async function createPlanningTicketIn(
   const [access] = await db
     .select({
       disabledAt: authUser.disabledAt,
-      directoryDisabledAt: authUser.directoryDisabledAt,
       administratorSince: authUser.administratorSince,
       projectId: project.id,
       memberUserId: projectMembership.userId,
@@ -220,7 +219,6 @@ export async function createPlanningTicketIn(
   const allowed = Boolean(
     access &&
       !access.disabledAt &&
-      !access.directoryDisabledAt &&
       access.projectId &&
       (access.administratorSince || access.memberUserId),
   );

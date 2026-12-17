@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { hashPassword } from "better-auth/crypto";
 import { z } from "zod";
-import { reconcileDirectoryAccess } from "#auth/adapter-bridge";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
 import { personalWorkspaceIdentity } from "#domain/digests";
@@ -892,15 +891,9 @@ test(
       });
       try {
         const userID = await seedUser(db.client, { name: "Revoked member" });
-        await db.client`INSERT INTO auth.session(id,user_id,token,expires_at) VALUES(${uid()},${userID},${uid()},now()+interval '7 days')`;
-        await reconcileDirectoryAccess(db.db, userID, false);
-        expect(await db.client`SELECT id FROM auth.session WHERE user_id=${userID}`).toHaveLength(
-          0,
-        );
         const calls: Array<{ id: string; disabled: boolean }> = [];
         observer = createAccessRevocation(db, async (id, disabled) => {
           calls.push({ id, disabled });
-          if (id === userID && disabled) await reconcileDirectoryAccess(db.db, id, true);
         });
         expect([await observer.drainUser(userID), await observer.drainUser(userID)]).toEqual([
           true,

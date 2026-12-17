@@ -1,10 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  acquireActiveSCIMUserLink,
-  type SCIMIdentityResolutionContext,
-  type SCIMIdentityResolutionInput,
-  scim,
-} from "@better-auth/scim";
 import type { SSOOptions, SSOUserResolutionInput } from "@better-auth/sso";
 import {
   APIError,
@@ -30,7 +24,6 @@ export const emergencyAdministratorID = "01994a7d-0000-7000-8000-000000000001";
 export type IdentityPolicy = {
   sessionDays: number;
   provider?: NonNullable<SSOOptions["defaultSSO"]>[number];
-  directory?: { token: string; subjectClaim: string };
   emergencyOnly?: boolean;
 };
 export type IdentityPolicyStatus = {
@@ -43,9 +36,8 @@ export async function requireAccountAccess(database: DBTransactionAdapter, userI
   const access = await database.findOne<{
     id: string;
     disabledAt: Date | null;
-    directoryDisabledAt: Date | null;
   }>({ model: "user", where: [{ field: "id", value: userId }] });
-  if (!access || access.disabledAt || access.directoryDisabledAt)
+  if (!access || access.disabledAt)
     throw new APIError("FORBIDDEN", {
       code: "ACCOUNT_DISABLED",
       message: "Account access is disabled",
@@ -96,7 +88,6 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
       user: {
         fields: {
           disabledAt: { type: "date", required: false, input: false, returned: false },
-          directoryDisabledAt: { type: "date", required: false, input: false, returned: false },
           externalIdentities: { type: "json", required: false, input: false, returned: false },
         },
       },
@@ -198,37 +189,9 @@ export async function resolveIdentity(
     issuer: input.accountKey.issuer,
     subject: input.accountKey.accountId,
   });
-  let provisionedUserId: string | undefined;
-  if (policy.directory) {
-    const externalId = claims[policy.directory.subjectClaim];
-    if (typeof externalId !== "string" || !externalId)
-      throw new APIError("FORBIDDEN", { code: "DIRECTORY_IDENTITY_REQUIRED" });
-    const link = await acquireActiveSCIMUserLink(
-      { connectionId: "company", externalId },
-      { database },
-    );
-    if (
-      !link ||
-      (previous && (previous.userId !== link.userId || previous.directorySubject !== externalId))
-    )
-      throw new APIError("FORBIDDEN", { code: "DIRECTORY_ACCESS_DISABLED" });
-    provisionedUserId = link.userId;
-  }
-
   if (previous) {
     await requireAccountAccess(database, previous.userId);
     return { action: "link", userId: previous.userId, profile: "preserve" } as const;
-  }
-  if (provisionedUserId) {
-    await requireAccountAccess(database, provisionedUserId);
-    const directorySubject = claims[policy.directory?.subjectClaim ?? ""];
-    await externalIdentities.createExternalIdentity(database, {
-      issuer: input.accountKey.issuer,
-      subject: input.accountKey.accountId,
-      userId: provisionedUserId,
-      directorySubject: typeof directorySubject === "string" ? directorySubject : null,
-    });
-    return { action: "link", userId: provisionedUserId, profile: "preserve" } as const;
   }
 
   const email = input.providerUser.email.toLowerCase();
@@ -257,59 +220,7 @@ export async function resolveIdentity(
     issuer: input.accountKey.issuer,
     subject: input.accountKey.accountId,
     userId,
-    directorySubject: null,
   });
   await requireAccountAccess(database, userId);
   return { action: "link", userId, profile: "preserve" } as const;
-}
-
-export function directoryProvisioning(
-  policy: IdentityPolicy,
-  callbacks: {
-    findExternalIdentity: ExternalIdentityStore["findExternalIdentity"];
-    reconcileAccess: (
-      userId: string,
-      active: boolean,
-      database: DBTransactionAdapter,
-    ) => Promise<void>;
-  },
-): BetterAuthPlugin[] {
-  if (!policy.directory) return [];
-  if (!policy.provider) throw new Error("Directory provisioning requires company sign-in");
-  const issuer = policy.provider.oidcConfig?.issuer ?? "";
-  const native = scim({
-    connections: [
-      {
-        id: "company",
-        credentials: [{ type: "bearer", id: "company-directory", token: policy.directory.token }],
-      },
-    ],
-    identity: {
-      async resolveUser(
-        input: SCIMIdentityResolutionInput,
-        _context: SCIMIdentityResolutionContext,
-      ) {
-        if (!input.resource.externalId)
-          throw new APIError("BAD_REQUEST", {
-            message: "A stable directory externalId is required",
-          });
-        const bound = await callbacks.findExternalIdentity({
-          issuer,
-          directorySubject: input.resource.externalId,
-        });
-        return bound
-          ? { action: "link", userId: bound.userId, profile: "preserve" }
-          : { action: "create" };
-      },
-      reconcileUser: (input, context) =>
-        callbacks.reconcileAccess(input.userId, input.active, context.database),
-    },
-  });
-  const {
-    scimManagedConnection: _c,
-    scimManagedCredential: _cr,
-    scimManagedConnectionEvent: _e,
-    ...schema
-  } = native.schema;
-  return [{ ...native, schema }];
 }

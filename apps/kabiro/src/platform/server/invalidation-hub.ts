@@ -88,7 +88,6 @@ async function loadUserAuthority(
     db
       .select({
         disabledAt: authUser.disabledAt,
-        directoryDisabledAt: authUser.directoryDisabledAt,
         administratorSince: authUser.administratorSince,
       })
       .from(authUser)
@@ -98,7 +97,7 @@ async function loadUserAuthority(
       .from(projectMembership)
       .where(eq(projectMembership.userId, userID)),
   ]);
-  const active = Boolean(access && !access.disabledAt && !access.directoryDisabledAt);
+  const active = Boolean(access && !access.disabledAt);
   return {
     active,
     systemManager: active && Boolean(access?.administratorSince),

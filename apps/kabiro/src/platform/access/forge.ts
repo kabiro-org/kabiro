@@ -112,7 +112,6 @@ export function createForgeAccessReconciliation(options: {
             isAdmin: typedSQL<boolean>`${authUser.administratorSince} IS NOT NULL`,
             allowed: typedSQL<boolean>`${and(
               isNull(authUser.disabledAt),
-              isNull(authUser.directoryDisabledAt),
               or(
                 isNotNull(authUser.administratorSince),
                 exists(

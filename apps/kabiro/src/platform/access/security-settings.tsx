@@ -13,7 +13,6 @@ import {
   t,
 } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
-import { Checkbox } from "../../app/ui/checkbox";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -531,7 +530,6 @@ function IdentitySettings() {
       mode: (view?.mode ?? "local") as string,
       issuer: view?.issuer ?? "",
       days: view?.sessionDays ?? 7,
-      showDirectory: false,
       formEdited: false,
     }),
     isDirty: (draft, saved) =>
@@ -540,8 +538,7 @@ function IdentitySettings() {
           (draft.formEdited ||
             draft.mode !== saved.mode ||
             draft.days !== saved.sessionDays ||
-            draft.issuer !== (saved.issuer ?? "") ||
-            draft.showDirectory),
+            draft.issuer !== (saved.issuer ?? "")),
       ),
   });
   const action = createSettingsAction({ fallbackError: t("settingsCore.identityUpdateFailed") });
@@ -563,10 +560,6 @@ function IdentitySettings() {
             clientID: values.get("clientID"),
             clientSecret: values.get("clientSecret"),
             domain: values.get("domain"),
-            ...(values.get("directoryToken")
-              ? { directoryToken: values.get("directoryToken") }
-              : {}),
-            directorySubjectClaim: values.get("directorySubjectClaim") || "oid",
           }
         : {}),
     });
@@ -673,45 +666,6 @@ function IdentitySettings() {
                   {t("settingsCore.identityCallbackLabel")}{" "}
                   <code class="wrap-anywhere">{browserOrigin()}/api/auth/sso/callback/company</code>
                 </p>
-                <label class="control-check">
-                  <Checkbox
-                    checked={form.draft.showDirectory}
-                    disabled={busy()}
-                    onCheckedChange={(checked) => form.patch({ showDirectory: checked === true })}
-                  />
-                  {t("settingsCore.identityScimToggle")}
-                </label>
-                <Show when={form.draft.showDirectory}>
-                  <div class="access-directory-fields grid gap-3 p-4 border border-line-subtle rounded-md bg-card shadow-card">
-                    <SettingsField
-                      for="identity-scim-token"
-                      label={t("settingsCore.identityScimTokenLabel")}
-                    >
-                      <Input
-                        id="identity-scim-token"
-                        name="directoryToken"
-                        type="password"
-                        minlength={32}
-                        disabled={busy()}
-                        autocomplete="new-password"
-                      />
-                    </SettingsField>
-                    <SettingsField
-                      for="identity-scim-claim"
-                      label={t("settingsCore.identityScimClaimLabel")}
-                    >
-                      <Input
-                        id="identity-scim-claim"
-                        name="directorySubjectClaim"
-                        defaultValue="oid"
-                        disabled={busy()}
-                      />
-                    </SettingsField>
-                    <p class="model-settings-note">
-                      {t("settingsCore.identityScimNote", { origin: browserOrigin() })}
-                    </p>
-                  </div>
-                </Show>
               </Show>
               <SettingsField
                 for="identity-session-days"

@@ -82,11 +82,8 @@ test(
         membership: false,
       });
       const access = createAccessController(database);
-      for (const revoked of ["member", "administrator", "account", "directory"] as const) {
-        await database.db
-          .update(authUser)
-          .set({ disabledAt: null, directoryDisabledAt: null })
-          .where(eq(authUser.id, userID));
+      for (const revoked of ["member", "administrator", "account"] as const) {
+        await database.db.update(authUser).set({ disabledAt: null }).where(eq(authUser.id, userID));
         if (revoked === "administrator")
           await database.db
             .update(authUser)
@@ -114,12 +111,9 @@ test(
         else
           await database.db
             .update(authUser)
-            .set(revoked === "account" ? { disabledAt: now } : { directoryDisabledAt: now })
+            .set({ disabledAt: now })
             .where(eq(authUser.id, userID));
-        const message =
-          revoked === "account" || revoked === "directory"
-            ? "Account access is disabled"
-            : "Project not found";
+        const message = revoked === "account" ? "Account access is disabled" : "Project not found";
         await expect(access.requireDevelopment(userID, projectID)).rejects.toThrow(message);
         await expect(access.canDevelop(userID, projectID)).rejects.toThrow(message);
       }
