@@ -36,8 +36,6 @@ test("requirement revisions and technical design coverage", () => {
   expect(() => validateTechnicalDesignCoverage(missing, cr)).toThrow();
   const extra = { ...td, validation: [...td.validation, { criterion: 4, check: "Invented" }] };
   expect(() => validateTechnicalDesignCoverage(extra, cr)).toThrow();
-  const tooMany = { ...td, diagrams: [...td.diagrams, ...td.diagrams, ...td.diagrams] };
-  expect(technicalDesignContentInput.safeParse(tooMany).success).toBe(false);
 });
 
 test.each([

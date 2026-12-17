@@ -37,15 +37,6 @@ const technicalDraftInput = technicalDesignContentInput.extend({
       z.strictObject({ criterion: z.number().int().min(1).max(100), check: z.string().max(2_000) }),
     )
     .max(100),
-  diagrams: z
-    .array(
-      z.strictObject({
-        title: z.string().max(160),
-        description: z.string().max(2_000),
-        source: z.string().max(16_000),
-      }),
-    )
-    .max(2),
 });
 
 export type TechnicalDesignEditorState =

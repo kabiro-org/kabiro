@@ -118,7 +118,7 @@ describe("technical planning", () => {
         const detail = await svc.detail(o.userID, tid);
         expect(detail.technicalDesigns?.[0]?.content).toEqual(planningDesign);
         const editID = uid();
-        const edited = { ...planningDesign, diagrams: [] };
+        const edited = { ...planningDesign, risks: [...planningDesign.risks, "Updated risk."] };
         expect(
           await svc.saveTechnicalDesign(o.userID, tid, {
             commandId: editID,
@@ -304,7 +304,7 @@ describe("technical planning", () => {
           ticketID: tid,
           userID: o.userID,
           base: techBase,
-          content: { ...planningDesign, diagrams: [] },
+          content: planningDesign,
           citations: [],
         }),
       );
@@ -313,7 +313,7 @@ describe("technical planning", () => {
       await readOnlySvc(db, docs).saveTechnicalDesign(o.userID, tid, {
         commandId: manualID,
         expectedRevisionId: designID,
-        content: { ...planningDesign, diagrams: [] },
+        content: planningDesign,
       });
       expect(
         (
@@ -364,7 +364,7 @@ describe("technical planning", () => {
                 previousDesignId: null,
                 sourceCommit: "a".repeat(40),
               },
-              content: { ...planningDesign, diagrams: [] },
+              content: planningDesign,
               citations: [],
             }),
           );
@@ -419,7 +419,7 @@ describe("technical planning", () => {
 });
 
 describe("technical planning publication", () => {
-  test("the real planning controller publishes a source-grounded design when its optional diagram cannot render", () => {
+  test("the real planning controller publishes a source-grounded technical design", () => {
     const commitSha = "a".repeat(40);
     const content = {
       context: "The existing setup unnecessarily requires private migration references.",
@@ -428,13 +428,6 @@ describe("technical planning publication", () => {
       assumptions: [],
       risks: [],
       validation: [{ criterion: 1, check: "Run setup without private repository access." }],
-      diagrams: [
-        {
-          title: "Optional setup overview",
-          description: "The exact diagram source remains available if rendering fails.",
-          source: "@startuml\nthis is invalid syntax\n@enduml",
-        },
-      ],
     };
     let requests = 0,
       reads = 0;

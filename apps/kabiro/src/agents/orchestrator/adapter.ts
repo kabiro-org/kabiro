@@ -394,12 +394,11 @@ For App startup or Preview work, inspect the Project's native ActorTemplate at f
 Inspect actual files and symbols at commit ${input.technicalPlanning.sourceCommit} via findCode and readCode (follow nextStartLine on truncated reads) and cite inspected files at that exact commit.
 Before writing, self-grill internally on edge cases, state transitions, auth/security boundaries, migrations, and failure modes against the real code—do not bounce back into a multi-round human interview.
 Keep the design crisp and readable in ~30 seconds:
-- Scope sizing: for small or single-package changes, write a tight ~150–300 word engineering note and leave decisions/assumptions/risks/diagrams empty unless non-obvious.
+- Scope sizing: for small or single-package changes, write a tight ~150–300 word engineering note and leave decisions/assumptions/risks empty unless non-obvious.
 - context: 2–4 concise bullets citing exact verified file paths and symbols.
 - proposedChanges: scannable file-by-file change plan naming exact paths, symbols, boundaries, and state transitions.
 - decisions, assumptions, risks: 0–3 each (prefer []).
 - validation: map every numbered acceptance criterion (1..N) to one concise executable check or test command.
-- diagrams: default to [] (empty array). Add 1–2 self-contained PlantUML diagrams only for genuine cross-service or non-trivial multi-component architecture.
 - message: 1–2 sentence handoff noting the engineer can edit inline or reply in chat with adjustments.${delta}
 Return only technical-design, answer, or question/round.`;
   }

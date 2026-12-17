@@ -12,7 +12,7 @@ import {
 import type { TechnicalDesignContent } from "#domain/requirement";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
-import { Input, Textarea } from "../../app/ui/input";
+import { Textarea } from "../../app/ui/input";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { MarkdownReader } from "../editor/markdown-reader";
@@ -81,31 +81,6 @@ function TechnicalProse(props: {
       html={html()}
       onCitation={props.onCitation}
     />
-  );
-}
-
-function ArchitectureFigure(props: { diagram: TechnicalDesignContent["diagrams"][number] }) {
-  return (
-    <figure class="ticket-architecture-figure m-0 grid min-w-0 gap-2 [.ticket-architecture-figure+&]:mt-5 [.ticket-architecture-figure+&]:border-t [.ticket-architecture-figure+&]:border-line-subtle [.ticket-architecture-figure+&]:pt-4">
-      <figcaption class="grid gap-1">
-        <div class="ticket-architecture-heading flex flex-wrap items-baseline justify-between gap-3">
-          <h3>{props.diagram.title}</h3>
-        </div>
-        <p class="m-0 text-sm leading-[var(--leading-body)] text-ink-muted">
-          {props.diagram.description}
-        </p>
-      </figcaption>
-      <Collapsible class="ticket-diagram-source mt-1 text-xs text-ink-muted" defaultOpen>
-        <CollapsibleTrigger class={COLLAPSIBLE_TRIGGER_CLASS}>
-          {t("tickets.designPlantUmlSource")}
-        </CollapsibleTrigger>
-        <CollapsiblePanel>
-          <pre class="mt-2 mb-0 max-h-80 overflow-auto rounded-sm bg-code p-3 font-mono text-xs leading-[1.6]">
-            <code>{props.diagram.source}</code>
-          </pre>
-        </CollapsiblePanel>
-      </Collapsible>
-    </figure>
   );
 }
 
@@ -207,14 +182,6 @@ function TechnicalDesignEditorForm(props: {
   onChange: (content: TechnicalDesignContent) => void;
   onSubmit: () => void;
 }) {
-  const patchDiagram = (
-    index: number,
-    patch: Partial<TechnicalDesignContent["diagrams"][number]>,
-  ) =>
-    props.onChange({
-      ...props.draft,
-      diagrams: props.draft.diagrams.map((v, i) => (i === index ? { ...v, ...patch } : v)),
-    });
   return (
     <form
       id={props.formID}
@@ -282,68 +249,6 @@ function TechnicalDesignEditorForm(props: {
               )}
             </Repeat>
           </div>
-        </Show>
-        <Repeat count={props.draft.diagrams.length}>
-          {(index) => (
-            <div class={`${DESIGN_CARD_CLASS} ticket-diagram-editor gap-3`}>
-              <label class={FIELD_LABEL_CLASS}>
-                {t("tickets.designDiagramTitleLabel", { number: index + 1 })}
-                <Input
-                  class="font-normal"
-                  value={props.draft.diagrams[index]?.title ?? ""}
-                  onValueChange={(title) => patchDiagram(index, { title })}
-                />
-              </label>
-              <label class={FIELD_LABEL_CLASS}>
-                {t("tickets.designDiagramExplanation")}
-                <Textarea
-                  class={TEXTAREA_CLASS}
-                  rows={2}
-                  value={props.draft.diagrams[index]?.description ?? ""}
-                  onValueChange={(description) => patchDiagram(index, { description })}
-                />
-              </label>
-              <label class={FIELD_LABEL_CLASS}>
-                {t("tickets.designPlantUmlSource")}
-                <Textarea
-                  class={`ticket-plantuml-editor ${TEXTAREA_CLASS} font-mono text-xs`}
-                  rows={8}
-                  spellcheck={false}
-                  value={props.draft.diagrams[index]?.source ?? ""}
-                  onValueChange={(source) => patchDiagram(index, { source })}
-                />
-              </label>
-              <button
-                type="button"
-                class="workspace-action"
-                onClick={() =>
-                  props.onChange({
-                    ...props.draft,
-                    diagrams: props.draft.diagrams.filter((_, i) => i !== index),
-                  })
-                }
-              >
-                {t("tickets.designRemoveDiagram")}
-              </button>
-            </div>
-          )}
-        </Repeat>
-        <Show when={props.draft.diagrams.length < 2}>
-          <button
-            type="button"
-            class="workspace-action"
-            onClick={() =>
-              props.onChange({
-                ...props.draft,
-                diagrams: [
-                  ...props.draft.diagrams,
-                  { title: "", description: "", source: "@startuml\n\n@enduml" },
-                ],
-              })
-            }
-          >
-            {t("tickets.designAddDiagram")}
-          </button>
         </Show>
       </fieldset>
     </form>
@@ -563,13 +468,6 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
           )}
         </Show>
       </ChapterSection>
-      <Show when={props.revision.content.diagrams.length}>
-        <ChapterSection id="ticket-architecture" title={t("tickets.chapterArchitecture")}>
-          <For each={props.revision.content.diagrams}>
-            {(diagram) => <ArchitectureFigure diagram={diagram} />}
-          </For>
-        </ChapterSection>
-      </Show>
       <ChapterSection id="ticket-validation" title={t("tickets.chapterValidation")}>
         <p class="ticket-chapter-description mt-0 mb-3 text-sm leading-[var(--leading-body)] text-ink-muted">
           {t("tickets.designValidationDescription")}

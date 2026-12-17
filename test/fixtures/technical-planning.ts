@@ -40,15 +40,6 @@ export const planningDesign: TechnicalDesignContent = {
         "Call the export command as a member without invoice access. Expect permission denied and no invoice data.",
     },
   ],
-  diagrams: [
-    {
-      title: "Invoice export boundaries",
-      description:
-        "The new export command reuses existing access checks and invoice storage. Only the command and CSV response are new.",
-      source:
-        '@startuml\nleft to right direction\nskinparam backgroundColor transparent\nskinparam shadowing false\nskinparam componentStyle rectangle\ncomponent "Invoice list\\nexisting" as List\ncomponent "Export command\\nnew" as Export\ncomponent "Account access\\nexisting" as Access\ncomponent "Invoice store\\nexisting" as Store\nList --> Export : selected period\nExport --> Access : authorize\nExport --> Store : read invoices\nExport --> List : CSV or empty result\n@enduml',
-    },
-  ],
 };
 
 export function verificationReceipt(

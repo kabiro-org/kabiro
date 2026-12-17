@@ -278,7 +278,6 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
       assumptions: [],
       risks: [],
       validation: [{ criterion: 1, check: "Check" }],
-      diagrams: [],
     });
     if (parsed.success || !parsed.error.issues[0]) throw new Error("Expected issue");
     expect(technicalDesignProblem(parsed.error.issues[0])).toBe("Current system cannot be empty.");

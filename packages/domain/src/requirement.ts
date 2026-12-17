@@ -83,25 +83,6 @@ export function canonicalRequirementContent(input: RequirementContent) {
 const longText = trimmed(12_000);
 const shortItem = trimmed(2_000);
 
-const architectureDiagramInput = z
-  .strictObject({ title: trimmed(160), description: shortItem, source: trimmed(16_000) })
-  .superRefine(({ source }, context) => {
-    if (
-      !/^@startuml(?:[ \t]+[A-Za-z][A-Za-z0-9_-]{0,80})?[ \t]*\r?\n/.test(source) ||
-      !/\r?\n@enduml$/.test(source) ||
-      (source.match(/@startuml/g) ?? []).length !== 1 ||
-      (source.match(/@enduml/g) ?? []).length !== 1 ||
-      /^\s*!/m.test(source) ||
-      /%|:\/\/|\[\[|<(?:img|image|script|svg|iframe)\b/i.test(source) ||
-      /@(?:start|end)(?!uml\b)/i.test(source)
-    )
-      context.addIssue({
-        code: "custom",
-        path: ["source"],
-        message: "Use one self-contained PlantUML diagram without includes, links or macros.",
-      });
-  });
-
 export const technicalDesignContentInput = z.strictObject({
   context: longText.describe("2–4 concise bullets citing exact verified file paths and symbols."),
   proposedChanges: longText.describe(
@@ -130,12 +111,6 @@ export const technicalDesignContentInput = z.strictObject({
     )
     .min(1)
     .max(100),
-  diagrams: z
-    .array(architectureDiagramInput)
-    .max(2)
-    .describe(
-      "Default []. Include 1–2 PlantUML diagrams ONLY for genuine multi-service, multi-process, or cross-boundary architecture changes.",
-    ),
 });
 export type TechnicalDesignContent = z.infer<typeof technicalDesignContentInput>;
 

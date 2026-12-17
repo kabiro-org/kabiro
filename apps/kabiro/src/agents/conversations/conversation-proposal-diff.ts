@@ -118,7 +118,6 @@ const designFields: Record<string, string> = {
   assumptions: "Assumptions",
   risks: "Risks",
   validation: "Validation",
-  diagrams: "Diagram",
 };
 
 export function technicalDesignProblem(issue: {

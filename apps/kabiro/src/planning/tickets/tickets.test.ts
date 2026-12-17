@@ -163,7 +163,6 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
     assumptions: ["S"],
     risks: ["D"],
     validation: [{ criterion: 1, check: "test" }],
-    diagrams: [{ title: "F", description: "T", source: "@startuml\nA->B\n@enduml" }],
   };
   const html = formatTechnicalDesignHTML("Handler[^1] `[^2]` <script>x</script>", [
     {
