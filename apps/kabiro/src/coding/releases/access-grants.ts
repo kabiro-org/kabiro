@@ -1,4 +1,4 @@
-import { and, eq, sql as query } from "drizzle-orm";
+import { eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -103,32 +103,21 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     projectID: string,
     fn: (grants: ReleaseAccessGrantRecord[]) => ReleaseAccessGrantRecord[],
   ) {
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const saved = await database.client.begin(async (tx) => {
+    await releaseLocks.run(`grants:${projectID}`, () =>
+      database.client.begin(async (tx) => {
         const db = drizzleTransaction(tx);
         const [row] = await db
           .select({ releaseGrants: projectTable.releaseGrants })
           .from(projectTable)
           .where(eq(projectTable.id, projectID));
-        if (!row) return true;
-        const current = row.releaseGrants ?? [];
-        const [updated] = await db
+        if (!row) return;
+        await db
           .update(projectTable)
-          .set({ releaseGrants: fn(current), updatedAt: query`now()` })
-          .where(
-            and(
-              eq(projectTable.id, projectID),
-              query`COALESCE(${projectTable.releaseGrants}, '[]'::jsonb) = ${JSON.stringify(current)}::text::jsonb`,
-            ),
-          )
-          .returning({ id: projectTable.id });
-        if (!updated) return false;
+          .set({ releaseGrants: fn(row.releaseGrants ?? []), updatedAt: query`now()` })
+          .where(eq(projectTable.id, projectID));
         await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
-        return true;
-      });
-      if (saved) return;
-    }
-    throw new CommandError("conflict", "Release access grants changed concurrently. Try again.");
+      }),
+    );
   }
 
   async function provisionMachine(
