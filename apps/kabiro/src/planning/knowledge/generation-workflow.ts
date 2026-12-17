@@ -50,7 +50,7 @@ export type WikiGenerationInput = {
 type SourceFile = { path: string; content: string };
 type DraftPage = { body: string; sources: string[]; id?: unknown; title?: unknown };
 
-const maximumTopicConcurrency = 3;
+const maximumTopicConcurrency = 6;
 const overviewHardLimit = 3_000;
 const TOOL_ROUNDS: Record<string, number> = { "topic-planner": 8, writer: 6 };
 const TOKENS = { default: 8_000, writer: 12_000, max: 32_000 };

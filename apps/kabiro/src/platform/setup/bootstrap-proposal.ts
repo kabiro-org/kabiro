@@ -147,6 +147,7 @@ function detectStack(
       stack: "go",
       label: "Go",
       image: requirePin("goWork"),
+      prepCommand: "GOMODCACHE=/tmp/go-mod-cache go mod download",
       verifyRun: "go test ./...",
     };
   }
@@ -155,15 +156,20 @@ function detectStack(
       stack: "dotnet",
       label: ".NET / C#",
       image: requirePin("dotnetWork"),
+      prepCommand: "[ -d obj ] || dotnet restore --nologo",
       verifyRun: "dotnet test",
     };
   }
   if (paths.has("pyproject.toml") || paths.has("requirements.txt")) {
+    const install = paths.has("requirements.txt")
+      ? ".venv/bin/pip install --no-cache-dir -r requirements.txt"
+      : ".venv/bin/pip install --no-cache-dir -e .";
     return {
       stack: "python",
       label: "Python",
       image: requirePin("pythonWork"),
-      verifyRun: "pytest",
+      prepCommand: `([ ! -d .git ] || grep -qxF .venv .git/info/exclude 2>/dev/null || echo .venv >> .git/info/exclude); ([ -x .venv/bin/python ] || (python3 -m venv .venv && ${install}))`,
+      verifyRun: "if [ -x .venv/bin/pytest ]; then .venv/bin/pytest; else pytest; fi",
     };
   }
   return {
