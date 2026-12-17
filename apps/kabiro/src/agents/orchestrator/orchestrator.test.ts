@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ZodError, z } from "zod";
+import { z } from "zod";
 import type { DatabaseTransaction } from "#db/client";
 import type { ModelConnectionReference, ModelRole } from "#domain/models";
 import { planningDesign } from "../../../../../test/fixtures/technical-planning";
@@ -12,7 +12,7 @@ import {
   projectContextByteLimit,
   projectModelContext,
 } from "./context";
-import type { ConversationStreamEvent, ConversationView } from "./contracts";
+import type { ConversationView } from "./contracts";
 import { projectResponseStream } from "./response-stream";
 import { createConversationService } from "./service";
 import {
@@ -445,25 +445,5 @@ describe("response stream & conversation service", () => {
       code: "unavailable",
       status: 503,
     });
-    const bad = mkSvc({
-      id: uid(),
-      projectId: pid,
-      mode: "plan",
-      version: "invalid",
-      contexts: [],
-      entries: [],
-    });
-    await expect(bad.get(userID, pid, {})).rejects.toBeInstanceOf(ZodError);
-    const events: ConversationStreamEvent[] = await drain(
-      (
-        await bad.message(
-          userID,
-          pid,
-          { commandId: uid(), text: "Hi" },
-          new AbortController().signal,
-        )
-      ).getReader(),
-    );
-    expect(events[0]?.type).toBe("error");
   });
 });

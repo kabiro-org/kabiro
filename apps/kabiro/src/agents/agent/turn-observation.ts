@@ -2,8 +2,8 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, libraryItem, modelSettings, ticketConversation } from "#db/schema";
 import type { AgentTurnAuthority } from "#domain/agent-execution";
-import { turnObservationInput } from "#domain/conversation";
-import { type TurnUsage, turnUsageInput, unavailableTurnUsage } from "#domain/usage";
+import type { TurnObservation } from "#domain/conversation";
+import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
 
 export function createUsageObservations(now: () => number = Date.now) {
   const observations = new Map<string, { usage: TurnUsage; expires: number }>();
@@ -14,7 +14,7 @@ export function createUsageObservations(now: () => number = Date.now) {
     record(id: string, usage: TurnUsage) {
       prune();
       observations.delete(id);
-      observations.set(id, { usage: turnUsageInput.parse(usage), expires: now() + 30 * 60_000 });
+      observations.set(id, { usage, expires: now() + 30 * 60_000 });
       if (observations.size > 128) {
         const oldest = observations.keys().next().value;
         if (oldest !== undefined) observations.delete(oldest);
@@ -108,10 +108,13 @@ export async function readTurnObservation(
             sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], ${libraryItem.currentRevisionId})`,
           )
       )
-        .filter((skill): skill is typeof skill & { id: string } => skill.id !== null)
+        .filter(
+          (skill): skill is typeof skill & { id: string; digest: string } =>
+            skill.id !== null && skill.digest !== null,
+        )
         .map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }))
     : [];
-  return turnObservationInput.parse({
+  return {
     id: row.id,
     commandId: row.commandId,
     state: row.state,
@@ -125,6 +128,7 @@ export async function readTurnObservation(
     (row.provider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai") === "openai"
       ? { codingReasoning: authority.codingReasoning }
       : {}),
+    usage: unavailableTurnUsage(),
     skills,
-  });
+  } satisfies TurnObservation;
 }

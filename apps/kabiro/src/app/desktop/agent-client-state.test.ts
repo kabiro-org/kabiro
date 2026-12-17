@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { turnObservationInput } from "#domain/conversation";
+import type { TurnObservation } from "#domain/conversation";
+import { unavailableTurnUsage } from "#domain/usage";
 import type { ActivityEvent, AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
@@ -31,17 +32,18 @@ const unavailable: AgentView = {
   messages: [],
 };
 
-function makeTurn(overrides: Record<string, unknown> = {}) {
-  return turnObservationInput.parse({
+function makeTurn(overrides: Partial<TurnObservation> = {}): TurnObservation {
+  return {
     id: crypto.randomUUID(),
     commandId: crypto.randomUUID(),
     state: "running",
     engine: "opencode",
     mode: "build",
     modelId: "owned-model",
+    usage: unavailableTurnUsage(),
     skills: [],
     ...overrides,
-  });
+  };
 }
 
 describe("agent-view-state", () => {

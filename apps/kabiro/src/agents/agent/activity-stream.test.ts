@@ -11,7 +11,7 @@ import {
   createBuildBrowserEndpoint,
   decodeBuildBrowserCall,
 } from "./browser-endpoint";
-import { type ActivityEvent, type AgentView, agentViewSchema } from "./contracts";
+import type { ActivityEvent, AgentView } from "./contracts";
 import { observeAgentStream } from "./observe-stream";
 import { createAgentService } from "./service";
 
@@ -133,26 +133,25 @@ test.each([0, 20])("slow reader keeps only newest snapshot (%dms coalescing)", a
   }
 });
 
-const sampleView = (): AgentView =>
-  agentViewSchema.parse({
-    state: "working",
-    messagesAvailable: true,
-    sessionAvailable: true,
-    runtimeConnected: true,
-    messages: [
-      {
-        id: "tool-1",
-        role: "tool",
-        text: "Read source",
-        at: 1,
-        activity: {
-          name: "read",
-          status: "completed",
-          navigation: { path: "src/secret.ts" },
-        },
+const sampleView = (): AgentView => ({
+  state: "working",
+  messagesAvailable: true,
+  sessionAvailable: true,
+  runtimeConnected: true,
+  messages: [
+    {
+      id: "tool-1",
+      role: "tool",
+      text: "Read source",
+      at: 1,
+      activity: {
+        name: "read",
+        status: "completed",
+        navigation: { path: "src/secret.ts" },
       },
-    ],
-  });
+    },
+  ],
+});
 
 test.each([true, false])(
   "createAgentService get and activity use single-pass auth/navigation (developer=%s)",

@@ -1,19 +1,16 @@
 import { z } from "zod";
-import { isoTimestamp, nonEmpty, nonNegInt, safeNonNegInt } from "./schema-primitives";
+import { nonEmpty, nonNegInt } from "./schema-primitives";
 
-const nullableCount = safeNonNegInt.nullable();
-
-export const turnUsageInput = z.object({
-  source: z.enum(["ai-sdk-provider", "opencode-provider", "unavailable"]),
-  coverage: z.enum(["complete", "partial", "unavailable"]),
-  inputTokens: nullableCount,
-  outputTokens: nullableCount,
-  reasoningTokens: nullableCount,
-  cacheReadTokens: nullableCount,
-  cacheWriteTokens: nullableCount,
-  observedAt: isoTimestamp.nullable(),
-});
-export type TurnUsage = z.infer<typeof turnUsageInput>;
+export type TurnUsage = {
+  source: "ai-sdk-provider" | "opencode-provider" | "unavailable";
+  coverage: "complete" | "partial" | "unavailable";
+  inputTokens: number | null;
+  outputTokens: number | null;
+  reasoningTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  observedAt: string | null;
+};
 
 export const unavailableTurnUsage = (): TurnUsage => ({
   source: "unavailable",
@@ -26,26 +23,17 @@ export const unavailableTurnUsage = (): TurnUsage => ({
   observedAt: null,
 });
 
-export const usagePurpose = z.enum([
-  "coding",
-  "research",
-  "requirements",
-  "wiki",
-  "setup",
-  "probe",
-  "learning",
-]);
-export type UsagePurpose = z.infer<typeof usagePurpose>;
+export type UsagePurpose =
+  "coding" | "research" | "requirements" | "wiki" | "setup" | "probe" | "learning";
 
 // Token counters are disjoint. Reasoning is a detail of output.
-export const usageCounters = z.object({
-  input: nullableCount,
-  output: nullableCount,
-  cacheRead: nullableCount,
-  cacheWrite: nullableCount,
-  reasoning: nullableCount,
-});
-export type UsageCounters = z.infer<typeof usageCounters>;
+export type UsageCounters = {
+  input: number | null;
+  output: number | null;
+  cacheRead: number | null;
+  cacheWrite: number | null;
+  reasoning: number | null;
+};
 
 export const unknownCounters = (): UsageCounters => ({
   input: null,

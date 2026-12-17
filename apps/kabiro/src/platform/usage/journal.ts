@@ -4,30 +4,26 @@ import { z } from "zod";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { usageOperation } from "#db/schema";
-import { type UsageCounters, unknownCounters, usageCounters, usagePurpose } from "#domain/usage";
+import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
 import { runBounded } from "../../shared/run-bounded";
 
-const identity = z.string().min(1).max(400);
-const nonNegSafeInt = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const operation = z.object({
-  id: identity,
-  projectID: z.uuid().nullable(),
-  userID: z.uuid().nullable(),
-  purpose: usagePurpose,
-  engine: z.enum(["opencode", "ai-sdk"]),
-  provider: z.string().min(1).max(100),
-  model: z.string().min(1).max(200),
-});
-export type UsageOperation = z.infer<typeof operation>;
+export type UsageOperation = {
+  id: string;
+  projectID: string | null;
+  userID: string | null;
+  purpose: UsagePurpose;
+  engine: "opencode" | "ai-sdk";
+  provider: string;
+  model: string;
+};
 
-const entry = z.object({
-  eventID: identity,
-  source: z.enum(["step", "title", "compaction", "unobserved"]),
-  outcome: z.enum(["completed", "failed", "interrupted", "unknown"]),
-  counters: usageCounters,
-  occurredAt: z.iso.datetime(),
-});
-export type UsageEntry = z.infer<typeof entry>;
+export type UsageEntry = {
+  eventID: string;
+  source: "step" | "title" | "compaction" | "unobserved";
+  outcome: "completed" | "failed" | "interrupted" | "unknown";
+  counters: UsageCounters;
+  occurredAt: string;
+};
 
 type Database = Pick<ReturnType<typeof createDatabase>, "db"> & {
   client: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
@@ -99,13 +95,9 @@ export function createUsageJournal(database: Database) {
   }
 
   return {
-    async begin(
-      input: UsageOperation,
-      baselines: Array<{ sessionID: string; sequence: number }> = [],
-    ) {
-      const v = operation.parse(input);
+    async begin(v: UsageOperation, baselines: Array<{ sessionID: string; sequence: number }> = []) {
       for (const { sessionID, sequence } of baselines) {
-        cursors.set(cursorKey(v.id, identity.parse(sessionID)), nonNegSafeInt.parse(sequence));
+        cursors.set(cursorKey(v.id, sessionID), sequence);
       }
       await database.db
         .insert(usageOperation)
@@ -122,14 +114,9 @@ export function createUsageJournal(database: Database) {
     },
     async record(
       operationID: string,
-      input: UsageEntry,
+      value: UsageEntry,
       cursor?: { sessionID: string; sequence: number },
     ) {
-      const value = entry.parse(input);
-      if (cursor) {
-        identity.parse(cursor.sessionID);
-        nonNegSafeInt.parse(cursor.sequence);
-      }
       const seen = seenEvents.get(operationID) ?? new Set<string>();
       if (!seenEvents.has(operationID)) seenEvents.set(operationID, seen);
       if (seen.has(value.eventID)) return;
@@ -174,8 +161,8 @@ export function createUsageJournal(database: Database) {
       finalize(operationID, { kind: "close", outcome: "unknown", unknown: true }),
     markUnknown: (operationID: string) => finalize(operationID, { kind: "unknown" }),
     async advance(operationID: string, sessionID: string, sequence: number) {
-      const key = cursorKey(operationID, identity.parse(sessionID));
-      cursors.set(key, Math.max(cursors.get(key) ?? 0, nonNegSafeInt.parse(sequence)));
+      const key = cursorKey(operationID, sessionID);
+      cursors.set(key, Math.max(cursors.get(key) ?? 0, sequence));
     },
     cursor: async (operationID: string, sessionID: string) =>
       cursors.get(cursorKey(operationID, sessionID)) ?? 0,
@@ -190,6 +177,7 @@ export function createUsageJournal(database: Database) {
   };
 }
 
+const nonNegSafeInt = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const optCount = nonNegSafeInt.optional();
 const rawInput = z.object({ raw: z.unknown().optional() }).loose();
 const chatSchema = z.object({
@@ -223,13 +211,13 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
   const msg = messagesSchema.safeParse(raw);
   if (provider === "anthropic" && msg.success && "input_tokens" in msg.data) {
     const d = msg.data;
-    return usageCounters.parse({
+    return {
       input: d.input_tokens ?? null,
       output: d.output_tokens ?? null,
       cacheRead: d.cache_read_input_tokens ?? null,
       cacheWrite: d.cache_creation_input_tokens ?? null,
       reasoning: d.output_tokens_details?.thinking_tokens ?? null,
-    });
+    };
   }
   const c = chatSchema.safeParse(raw).data;
   const r = msg.success ? msg.data : undefined;
@@ -239,7 +227,7 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
     r?.input_tokens_details?.cached_tokens;
   const write = c?.prompt_tokens_details?.cache_write_tokens ?? 0;
   const total = c?.prompt_tokens ?? r?.input_tokens;
-  return usageCounters.parse({
+  return {
     input:
       c?.prompt_cache_miss_tokens ??
       (total !== undefined && read !== undefined && total >= read + write
@@ -252,7 +240,7 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
       c?.completion_tokens_details?.reasoning_tokens ??
       r?.output_tokens_details?.reasoning_tokens ??
       null,
-  });
+  };
 }
 
 export type ModelUsageSink = {

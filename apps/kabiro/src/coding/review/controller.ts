@@ -16,12 +16,12 @@ import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   feedbackCreateInput,
   feedbackDispatchInput,
-  feedbackSchema,
   feedbackToolCallInput,
   feedbackToolCatalogue,
   feedbackUpdateInput,
   pendingReviewThreads,
   type ReviewCue,
+  type ReviewFeedback,
   reviewCueSchema,
   type VisualReview,
 } from "#domain/review";
@@ -68,7 +68,7 @@ async function feedbackIn(sql: DatabaseTransaction | Database["client"], changeI
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
     LEFT JOIN latest_dispatch dispatch ON dispatch.feedback_id=feedback.id::text
     WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`;
-  return z.array(feedbackSchema).parse(rows);
+  return rows as unknown as ReviewFeedback[];
 }
 
 const EDITABLE_CHANGE_STATES = new Set(["active", "starting"]);

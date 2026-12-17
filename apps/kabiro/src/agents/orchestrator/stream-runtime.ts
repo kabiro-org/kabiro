@@ -1,4 +1,4 @@
-import { type ProjectAgentProgress, projectAgentProgressInput } from "#domain/conversation";
+import type { ProjectAgentProgress } from "#domain/conversation";
 
 export type ProjectStreamRuntime = ReturnType<typeof createProjectStreamRuntime>;
 
@@ -7,11 +7,9 @@ export function createProjectStreamRuntime() {
 
   return {
     async publishProgress(runId: string, progress: ProjectAgentProgress) {
-      const parsed = projectAgentProgressInput.safeParse(progress);
-      if (!parsed.success) return;
       const set = listeners.get(runId);
       if (!set) return;
-      for (const listener of [...set]) listener(parsed.data);
+      for (const listener of [...set]) listener(progress);
     },
     async subscribeProgress(runId: string, onProgress: (progress: ProjectAgentProgress) => void) {
       let set = listeners.get(runId);

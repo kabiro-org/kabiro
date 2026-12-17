@@ -5,7 +5,7 @@ import { model as googleModel } from "@opencode/ai/providers/google";
 import { model as openaiModel } from "@opencode/ai/providers/openai/responses";
 import { z } from "zod";
 import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
-import { unknownCounters, usageCounters } from "#domain/usage";
+import { unknownCounters } from "#domain/usage";
 import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
 import { createModelUsage } from "../../platform/usage/api";
 import { ModelExecutionBoundError, nativeInputSize, runAiSdkLoop } from "./execution-policy";
@@ -111,13 +111,13 @@ async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<Mo
         source: "step",
         outcome: "completed",
         counters: native
-          ? usageCounters.parse({
+          ? {
               input: native.nonCachedInputTokens ?? null,
               output: native.outputTokens ?? null,
               cacheRead: native.cacheReadInputTokens ?? null,
               cacheWrite: native.cacheWriteInputTokens ?? null,
               reasoning: native.reasoningTokens ?? null,
-            })
+            }
           : unknownCounters(),
         occurredAt: new Date().toISOString(),
       });

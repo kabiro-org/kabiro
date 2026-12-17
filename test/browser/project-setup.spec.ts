@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { setupInspectionView, setupReadiness } from "#domain/project";
+import type { SetupInspectionView } from "#domain/project";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
 import {
   expectNoHorizontalOverflow,
@@ -36,7 +36,7 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
               kind: input.kind,
               projectID,
             }),
-          readiness: async () => setupReadiness.parse(nativePreparationReadiness()),
+          readiness: async () => nativePreparationReadiness(),
         },
       });
       await mockUnavailableWorkspaceRuntime(page);
@@ -64,26 +64,25 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
               kind: "import",
               projectID,
             }),
-          inspection: async () =>
-            setupInspectionView.parse({
-              id: crypto.randomUUID(),
-              projectID,
-              sourceCommit: "a".repeat(40),
-              state: "failed",
-              failure:
-                "Missing required configuration files: .kabiro/system.json. Open Kabiro's Orchestrator to author them.",
-            }),
-          inspect: async () => {
+          inspection: async (): Promise<SetupInspectionView> => ({
+            id: crypto.randomUUID(),
+            projectID,
+            sourceCommit: "a".repeat(40),
+            state: "failed",
+            failure:
+              "Missing required configuration files: .kabiro/system.json. Open Kabiro's Orchestrator to author them.",
+          }),
+          inspect: async (): Promise<SetupInspectionView> => {
             checks++;
-            return setupInspectionView.parse({
+            return {
               id: crypto.randomUUID(),
               projectID,
               sourceCommit: "a".repeat(40),
               state: "complete",
               failure: null,
-            });
+            };
           },
-          readiness: async () => setupReadiness.parse(nativePreparationReadiness()),
+          readiness: async () => nativePreparationReadiness(),
         },
       });
       await mockUnavailableWorkspaceRuntime(page);

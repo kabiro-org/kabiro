@@ -257,22 +257,21 @@ export const feedbackDispatchInput = z.strictObject({
   feedback: z.array(z.strictObject({ id: z.uuid(), version: posInt })).min(1),
 });
 
-export const feedbackSchema = z.object({
-  id: z.uuid(),
-  kind: z.enum(["comment", "thread"]),
-  state: z.enum(["open", "implemented", "resolved"]),
-  version: posInt,
-  authorId: z.string(),
-  author: z.string(),
-  commitSha: z.string(),
-  annotation: annotationInput.nullable(),
-  createdAt: z.string(),
-  correctionState: z.enum(["pending", "running", "sent", "retry"]).nullish(),
-  messages: z.array(
-    z.object({ id: z.uuid(), author: z.string(), body: z.string(), createdAt: z.string() }),
-  ),
-});
-export type ReviewFeedback = z.infer<typeof feedbackSchema>;
+type ReviewAnnotation = z.infer<typeof annotationInput>;
+
+export type ReviewFeedback = {
+  id: string;
+  kind: "comment" | "thread";
+  state: "open" | "implemented" | "resolved";
+  version: number;
+  authorId: string;
+  author: string;
+  commitSha: string;
+  annotation: ReviewAnnotation | null;
+  createdAt: string;
+  correctionState?: "pending" | "running" | "sent" | "retry" | null | undefined;
+  messages: Array<{ id: string; author: string; body: string; createdAt: string }>;
+};
 
 export const pendingReviewThreads = (feedback: readonly ReviewFeedback[]) =>
   feedback.filter(
@@ -282,39 +281,34 @@ export const pendingReviewThreads = (feedback: readonly ReviewFeedback[]) =>
       (!i.correctionState || i.correctionState === "pending" || i.correctionState === "retry"),
   );
 
-export const visualReviewSchema = z.object({
-  feedback: z.array(feedbackSchema),
-  readOnly: z.boolean().optional(),
-  currentCommitSha: z.string().optional(),
-  canSendCorrections: z.boolean().optional(),
-  recordingCurrent: z.boolean().optional(),
-  recording: z
-    .object({
-      id: z.uuid(),
-      state: z.enum(["intended", "recording", "complete", "unavailable", "deleted"]),
-      format: z.literal("video").optional(),
-      commitSha: z.string(),
-      durationMs: z.number().nonnegative().nullable(),
-      reason: z.string().nullable(),
-    })
-    .nullable(),
-  scenarios: z.array(
-    z.object({
-      id: z.string(),
-      title: z.string(),
-      category: z.enum(["normal", "error", "boundary"]),
-      observationKind: z.enum(["app", "source"]).nullish(),
-      startedMs: z.number().nonnegative(),
-      endedMs: z.number().nonnegative().nullable(),
-      status: z.enum(["passed", "failed", "unverified"]).nullable(),
-      expected: z.string().optional(),
-      observed: z.string().nullable().optional(),
-      hasRecordingPosition: z.boolean().optional(),
-    }),
-  ),
-  cues: z.array(reviewCueSchema).max(256).optional(),
-});
-export type VisualReview = z.infer<typeof visualReviewSchema>;
+export type VisualReview = {
+  feedback: ReviewFeedback[];
+  readOnly?: boolean | undefined;
+  currentCommitSha?: string | undefined;
+  canSendCorrections?: boolean | undefined;
+  recordingCurrent?: boolean | undefined;
+  recording: {
+    id: string;
+    state: "intended" | "recording" | "complete" | "unavailable" | "deleted";
+    format?: "video" | undefined;
+    commitSha: string;
+    durationMs: number | null;
+    reason: string | null;
+  } | null;
+  scenarios: Array<{
+    id: string;
+    title: string;
+    category: "normal" | "error" | "boundary";
+    observationKind?: "app" | "source" | null | undefined;
+    startedMs: number;
+    endedMs: number | null;
+    status: "passed" | "failed" | "unverified" | null;
+    expected?: string | undefined;
+    observed?: string | null | undefined;
+    hasRecordingPosition?: boolean | undefined;
+  }>;
+  cues?: ReviewCue[] | undefined;
+};
 
 export const feedbackToolCallInput = z.discriminatedUnion("name", [
   z.strictObject({ name: z.literal("feedback_list"), arguments: z.strictObject({}) }),

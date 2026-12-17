@@ -188,13 +188,7 @@ test("project registration, capabilities, release, environment, and setup", () =
       " ",
     ),
   );
-  for (const task of ["development", "preview-image"])
-    expect([
-      ok(S.setupTask, task),
-      ok(S.setupReadiness, [
-        { task, state: "ready", commandID: uid(), operationID: null, failure: null },
-      ]),
-    ]).toEqual([false, false]);
+  for (const task of ["development", "preview-image"]) expect(ok(S.setupTask, task)).toBe(false);
   expect([
     S.projectImportOrigins(),
     S.projectImportOrigins(" https://git.e.test:8443/,https://git.e.test:8443 "),
@@ -245,22 +239,6 @@ test("project registration, capabilities, release, environment, and setup", () =
       sourceURL: "",
     }),
   ).toBe(true);
-  expect(
-    ok(S.projectSetupView, {
-      projectID: uid(),
-      name: "Valid App",
-      slug: "valid-app",
-      kind: "starter",
-    }),
-  ).toBe(true);
-  expect(
-    ok(S.projectSetupView, {
-      projectID: uid(),
-      name: "",
-      slug: "valid-app",
-      kind: "starter",
-    }),
-  ).toBe(false);
 
   const sf = (path: string, content = "bounded") => ok(S.setupFile, { path, content });
   for (const p of [
@@ -285,23 +263,4 @@ test("project registration, capabilities, release, environment, and setup", () =
   for (const c of ["a", "a".repeat(64_000), "é".repeat(32_000)]) expect(sf(dp, c)).toBe(true);
   for (const c of ["", "a".repeat(64_001), "é".repeat(32_001)]) expect(sf(dp, c)).toBe(false);
   expect(ok(S.setupFile, { path: dp, content: "FROM node:24", overwrite: true })).toBe(false);
-
-  expect(
-    ok(S.setupInspectionView, {
-      id: crypto.randomUUID(),
-      projectID: crypto.randomUUID(),
-      sourceCommit: "a".repeat(40),
-      state: "complete",
-      failure: null,
-    }),
-  ).toBe(true);
-  expect(
-    ok(S.setupInspectionView, {
-      id: crypto.randomUUID(),
-      projectID: crypto.randomUUID(),
-      sourceCommit: "a".repeat(40),
-      state: "inspecting",
-      failure: null,
-    }),
-  ).toBe(false);
 });

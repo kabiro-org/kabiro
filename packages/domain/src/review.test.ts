@@ -152,19 +152,6 @@ test("visual review, browser/desktop tools, and verification scope", () => {
   ];
   expect(VR.pendingReviewThreads(all)).toEqual([th, pend, ret]);
 
-  for (const format of ["video", undefined] as const) {
-    const rec = {
-      id: uid(),
-      state: "complete" as const,
-      commitSha: "a".repeat(40),
-      durationMs: 4200,
-      reason: null,
-      ...(format !== undefined ? { format } : {}),
-    };
-    const p = VR.visualReviewSchema.parse({ feedback: [], recording: rec, scenarios: [] });
-    expect(p.recording?.format).toBe(format);
-  }
-
   const ins = B.buildBrowserInstructions("turn");
   for (const s of [
     "primaryApp is always the browser channel app",

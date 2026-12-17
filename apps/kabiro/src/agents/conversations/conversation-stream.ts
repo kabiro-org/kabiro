@@ -1,11 +1,30 @@
-import {
-  type ConversationStreamEvent,
-  type ConversationView,
-  conversationStreamEventSchema,
-  type ProjectAgentProgress,
+import type {
+  ConversationStreamEvent,
+  ConversationView,
+  ProjectAgentProgress,
 } from "#domain/conversation";
 import { CommandError } from "../../shared/command-error";
 import { waitAbortable } from "../../shared/event-stream";
+
+const STREAM_EVENT_TYPES = new Set([
+  "admitted",
+  "heartbeat",
+  "progress",
+  "answer",
+  "answer-delta",
+  "complete",
+  "error",
+]);
+
+function parseConversationStreamEvent(
+  value: unknown,
+): { success: true; data: ConversationStreamEvent } | { success: false } {
+  if (!value || typeof value !== "object") return { success: false };
+  const type = (value as Record<string, unknown>)["type"];
+  return typeof type === "string" && STREAM_EVENT_TYPES.has(type)
+    ? { success: true, data: value as ConversationStreamEvent }
+    : { success: false };
+}
 
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
 const DEFAULT_RECONNECT_DELAY_MS = 500;
@@ -114,7 +133,7 @@ export function streamConversation(
       "The response stream timed out waiting for updates. Your saved message will not be sent again.",
     disconnectMessage:
       "The response stream disconnected. Your saved message will not be sent again.",
-    parse: (value) => conversationStreamEventSchema.safeParse(value),
+    parse: parseConversationStreamEvent,
     onInvalidFrame() {
       throw new Error(
         "Kabiro returned an invalid response stream. Your saved message will not be sent again.",
@@ -197,7 +216,7 @@ export function observeConversationStream(
         open,
         signal,
         disconnectMessage: "Conversation observation disconnected",
-        parse: (value) => conversationStreamEventSchema.safeParse(value),
+        parse: parseConversationStreamEvent,
         onInvalidFrame() {
           terminal = true;
           options.onError?.("Kabiro returned an invalid response stream.");

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { visualReviewSchema } from "#domain/review";
+import type { VisualReview } from "#domain/review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import {
   createReviewService,
@@ -102,7 +102,7 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
         ]),
       );
       const feedbackId = fixtureValue(created.feedbackId, "created.feedbackId");
-      const view = visualReviewSchema.parse(await native("getVisualReview", [f.changeID]));
+      const view = (await native("getVisualReview", [f.changeID])) as VisualReview;
       expect(view.feedback).toHaveLength(1);
 
       await native("updateReviewFeedback", [

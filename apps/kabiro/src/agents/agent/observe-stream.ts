@@ -1,11 +1,17 @@
-import { z } from "zod";
 import { observeReconnectingStream, readEventStream } from "../conversations/client";
-import { type ActivityEvent, type AgentView, agentViewSchema } from "./contracts";
+import type { ActivityEvent, AgentView } from "./contracts";
 
-const eventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("snapshot"), view: agentViewSchema }),
-  z.object({ type: z.literal("heartbeat") }),
-]);
+function parseActivityEvent(
+  value: unknown,
+): { success: true; data: ActivityEvent<AgentView> } | { success: false } {
+  if (!value || typeof value !== "object") return { success: false };
+  const record = value as Record<string, unknown>;
+  if (record["type"] === "heartbeat") return { success: true, data: { type: "heartbeat" } };
+  if (record["type"] === "snapshot" && record["view"] && typeof record["view"] === "object") {
+    return { success: true, data: value as ActivityEvent<AgentView> };
+  }
+  return { success: false };
+}
 
 export type Observation = {
   signal: AbortSignal;
@@ -27,7 +33,7 @@ export function observeAgentStream(
         open,
         signal,
         disconnectMessage: "Build observation disconnected",
-        parse: (value) => eventSchema.safeParse(value),
+        parse: parseActivityEvent,
         onInvalidFrame() {
           throw new Error("Build observation received an invalid event");
         },

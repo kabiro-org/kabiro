@@ -12,7 +12,7 @@ import {
 import * as A from "./conversation";
 import * as CL from "./conversation";
 import * as CV from "./conversation";
-import { type EpicProposal, epicProposalInput, turnObservationInput } from "./conversation";
+import { type EpicProposal, epicProposalInput } from "./conversation";
 
 const uid = () => crypto.randomUUID();
 
@@ -152,21 +152,6 @@ test("conversation, interviews, agent turns, clarification, epics, and attachmen
       requirementRevisionId: uid(),
     }),
   ).toThrow("do not match");
-
-  const obs = {
-    id: uid(),
-    commandId: uid(),
-    state: "running",
-    engine: "ai-sdk",
-    mode: "plan",
-    modelId: "o",
-    skills: [],
-    progress: { phase: "reading", completedLookups: 16 },
-  };
-  expect([
-    turnObservationInput.parse(obs).progress?.completedLookups,
-    ok(turnObservationInput, { ...obs, progress: { phase: "reading", completedLookups: -1 } }),
-  ]).toEqual([16, false]);
 
   const cq = { id: "q", ordinal: 1, kind: "question" };
   expect([

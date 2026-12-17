@@ -12,7 +12,7 @@ import type {
   conversationReadInput,
   conversationStopInput,
 } from "./commands";
-import { conversationViewSchema } from "./contracts";
+import type { ConversationView } from "./contracts";
 import type { createProjectAgentController } from "./controller";
 import { projectResponseStream } from "./response-stream";
 
@@ -24,17 +24,30 @@ export function createConversationService(options: {
   >;
 }) {
   const { access, controller } = options;
-  const date = (value: unknown) => (value instanceof Date ? value.toISOString() : value);
-  function dto(value: Awaited<ReturnType<typeof controller.get>>) {
+  const date = (value: unknown) => (value instanceof Date ? value.toISOString() : String(value));
+  function dto(value: Awaited<ReturnType<typeof controller.get>>): ConversationView | null {
     if (!value) return null;
-    return conversationViewSchema.parse({
+    return {
       ...value,
+      version: Number(value.version),
+      ticketId: value.ticketId ?? undefined,
+      contextId: value.contextId ?? null,
+      activeCodingContextId: value.activeCodingContextId ?? null,
+      isActiveCoding: value.isActiveCoding ?? true,
+      codingHistory: (value.codingHistory ?? null) as ConversationView["codingHistory"],
       contexts: value.contexts.map((context) => ({
         ...context,
+        ordinal: Number(context.ordinal),
         createdAt: date(context["createdAt"]),
       })),
-      entries: value.entries.map((entry) => ({ ...entry, createdAt: date(entry["createdAt"]) })),
-    });
+      entries: value.entries.map((entry) => ({
+        ...entry,
+        ordinal: Number(entry.ordinal),
+        inReplyToEntryId: entry.inReplyToEntryId ?? undefined,
+        requirementRevisionId: entry.requirementRevisionId ?? undefined,
+        createdAt: date(entry["createdAt"]),
+      })),
+    };
   }
   function required(value: Awaited<ReturnType<typeof controller.get>>) {
     const result = dto(value);

@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { type AgentMessage, agentMessageSchema, turnObservationInput } from "#domain/conversation";
-import { optionalString } from "../../shared/optional-values";
+import { type AgentMessage, agentMessageSchema, type TurnObservation } from "#domain/conversation";
 
 export { type AgentMessage, agentMessageSchema };
 
@@ -13,19 +12,17 @@ export const agentTodoItemSchema = z.object({
 });
 export type AgentTodoItem = z.infer<typeof agentTodoItemSchema>;
 
-export const agentViewSchema = z.object({
-  computeWait: optionalString,
-  state: z.enum(["idle", "starting", "working", "waiting", "stopped", "failed", "committed"]),
-  runtimeState: optionalString,
-  lastError: optionalString,
-  commitSHA: optionalString,
-  messages: z.array(agentMessageSchema),
-  admittedMessages: z.array(agentMessageSchema.extend({ role: z.literal("user") })).optional(),
-  todos: z.array(agentTodoItemSchema).max(30).optional(),
-  messagesAvailable: z.boolean(),
-  sessionAvailable: z.boolean(),
-  runtimeConnected: z.boolean(),
-  turn: turnObservationInput.optional(),
-});
-
-export type AgentView = z.infer<typeof agentViewSchema>;
+export type AgentView = {
+  computeWait?: string | undefined;
+  state: "idle" | "starting" | "working" | "waiting" | "stopped" | "failed" | "committed";
+  runtimeState?: string | undefined;
+  lastError?: string | undefined;
+  commitSHA?: string | undefined;
+  messages: AgentMessage[];
+  admittedMessages?: Array<AgentMessage & { role: "user" }> | undefined;
+  todos?: AgentTodoItem[] | undefined;
+  messagesAvailable: boolean;
+  sessionAvailable: boolean;
+  runtimeConnected: boolean;
+  turn?: TurnObservation | undefined;
+};

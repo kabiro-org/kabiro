@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { projectSetupView, setupReadiness } from "#domain/project";
+import type { ProjectSetupView, SetupTask, SetupTaskView } from "#domain/project";
 import { test as base, openProjectMenu } from "../../fixtures/browser-test";
 import { signIn as suiteSignIn } from "../../support/kabiro-fixture";
 
@@ -25,29 +25,32 @@ export async function openSetupDialog(page: Page, signIn: SignIn) {
   return page.getByRole("region", { name: "Project setup", exact: true });
 }
 
-export function makeSetupResult(
-  overrides: Partial<Parameters<typeof projectSetupView.parse>[0]> = {},
-) {
-  return projectSetupView.parse({
+export function makeSetupResult(overrides: Partial<ProjectSetupView> = {}): ProjectSetupView {
+  return {
     projectID: crypto.randomUUID(),
     name: "Owned recovery import",
     slug: `recovery-${crypto.randomUUID().slice(0, 8)}`,
     kind: "import",
     ...overrides,
-  });
+  };
 }
 
-export function nativePreparationReadiness() {
-  return setupReadiness.parse([
-    ...["configuration", "development-secrets", "preview-secrets", "protection", "hook"].map(
-      (task) => ({
-        task,
-        state: "ready",
-        commandID: crypto.randomUUID(),
-        operationID: null,
-        failure: null,
-      }),
-    ),
+export function nativePreparationReadiness(): SetupTaskView[] {
+  const readyTasks: SetupTask[] = [
+    "configuration",
+    "development-secrets",
+    "preview-secrets",
+    "protection",
+    "hook",
+  ];
+  return [
+    ...readyTasks.map((task) => ({
+      task,
+      state: "ready" as const,
+      commandID: crypto.randomUUID(),
+      operationID: null,
+      failure: null,
+    })),
     {
       task: "wiki",
       state: "running",
@@ -62,5 +65,5 @@ export function nativePreparationReadiness() {
       operationID: null,
       failure: "Project preparation failed. Check the saved commands, then retry Main Preview.",
     },
-  ]);
+  ];
 }

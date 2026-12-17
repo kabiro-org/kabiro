@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { codingReasoningInput } from "./models";
+import type { CodingReasoning } from "./models";
 import { requirementContentInput, technicalDesignContentInput } from "./requirement";
 import {
   buildToolCatalogue,
@@ -12,7 +12,7 @@ import {
   trimmedOpt,
   UUID_PATTERN,
 } from "./schema-primitives";
-import { turnUsageInput, unavailableTurnUsage } from "./usage";
+import type { TurnUsage } from "./usage";
 
 export const nonTicketConversationSpaceInput = z.enum(["project", "system", "agents"]);
 export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
@@ -442,96 +442,79 @@ const agentTurnStates = [
 ] as const;
 export type AgentTurnState = (typeof agentTurnStates)[number];
 
-export const projectAgentProgressInput = z.object({
-  phase: z.enum(["guidance", "thinking", "searching", "reading", "validating"]),
-  completedLookups: nonNegInt,
-});
-export type ProjectAgentProgress = z.infer<typeof projectAgentProgressInput>;
+export type ProjectAgentProgress = {
+  phase: "guidance" | "thinking" | "searching" | "reading" | "validating";
+  completedLookups: number;
+};
 
-export const turnObservationInput = z.object({
-  id: z.uuid(),
-  commandId: z.uuid(),
-  state: z.enum(agentTurnStates),
-  summary: z.string().nullable().optional(),
-  engine: z.enum(["ai-sdk", "opencode"]),
-  mode: conversationModeInput,
-  purpose: z.literal("review").optional(),
-  modelId: z.string(),
-  codingReasoning: codingReasoningInput.optional(),
-  usage: turnUsageInput.default(unavailableTurnUsage),
-  progress: projectAgentProgressInput.optional(),
-  skills: z
-    .array(
-      z.object({
-        id: z.uuid(),
-        name: z.string(),
-        revision: posInt,
-        digest: z.string(),
-        loaded: z.boolean(),
-      }),
-    )
-    .max(16),
-});
-export type TurnObservation = z.infer<typeof turnObservationInput>;
+export type TurnObservation = {
+  id: string;
+  commandId: string;
+  state: AgentTurnState;
+  summary?: string | null | undefined;
+  engine: "ai-sdk" | "opencode";
+  mode: ConversationMode;
+  purpose?: "review" | undefined;
+  modelId: string;
+  codingReasoning?: CodingReasoning | undefined;
+  usage: TurnUsage;
+  progress?: ProjectAgentProgress | undefined;
+  skills: Array<{
+    id: string;
+    name: string;
+    revision: number;
+    digest: string;
+    loaded: boolean;
+  }>;
+};
 
-const conversationEntrySchema = z.object({
-  id: z.string(),
-  ordinal: z.coerce.number(),
-  kind: z.enum(["user-message", "agent-message", "question", "answer", "requirement"]),
-  actor: z.enum(["user", "project-agent", "change-agent", "system"]),
-  mode: conversationModeInput,
-  body: z.string(),
-  payload: z.record(z.string(), z.unknown()),
-  citations: z.array(sourceCitationInput),
-  inReplyToEntryId: optionalString,
-  requirementRevisionId: optionalString,
-  createdAt: z.string(),
-});
-export type ConversationEntry = z.infer<typeof conversationEntrySchema>;
+export type ConversationEntry = {
+  id: string;
+  ordinal: number;
+  kind: "user-message" | "agent-message" | "question" | "answer" | "requirement";
+  actor: "user" | "project-agent" | "change-agent" | "system";
+  mode: ConversationMode;
+  body: string;
+  payload: Record<string, unknown>;
+  citations: SourceCitation[];
+  inReplyToEntryId?: string | undefined;
+  requirementRevisionId?: string | undefined;
+  createdAt: string;
+};
 
-export const conversationViewSchema = z.object({
-  id: z.string(),
-  projectId: z.string(),
-  ticketId: optionalString,
-  space: nonTicketConversationSpaceInput.optional(),
-  mode: conversationModeInput,
-  version: z.coerce.number(),
-  contextId: z.uuid().nullable().default(null),
-  activeCodingContextId: z.uuid().nullable().default(null),
-  isActiveCoding: z.boolean().default(true),
-  contexts: z
-    .array(
-      z.object({
-        id: z.uuid(),
-        kind: z.enum(["research", "coding"]),
-        title: z.string(),
-        ordinal: posInt,
-        original: z.boolean(),
-        createdAt: z.string(),
-      }),
-    )
-    .default([]),
-  codingHistory: z
-    .object({
-      messages: z.array(agentMessageSchema),
-      admittedMessages: z.array(agentMessageSchema),
-      messagesAvailable: z.boolean(),
-      turn: turnObservationInput.nullable(),
-    })
-    .nullable()
-    .default(null),
-  entries: z.array(conversationEntrySchema),
-  turn: turnObservationInput.optional(),
-});
-export type ConversationView = z.infer<typeof conversationViewSchema>;
+export type ConversationView = {
+  id: string;
+  projectId: string;
+  ticketId?: string | undefined;
+  space?: NonTicketConversationSpace | undefined;
+  mode: ConversationMode;
+  version: number;
+  contextId: string | null;
+  activeCodingContextId: string | null;
+  isActiveCoding: boolean;
+  contexts: Array<{
+    id: string;
+    kind: "research" | "coding";
+    title: string;
+    ordinal: number;
+    original: boolean;
+    createdAt: string;
+  }>;
+  codingHistory: {
+    messages: AgentMessage[];
+    admittedMessages: AgentMessage[];
+    messagesAvailable: boolean;
+    turn: TurnObservation | null;
+  } | null;
+  entries: ConversationEntry[];
+  turn?: TurnObservation | undefined;
+};
 
-export const conversationStreamEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("admitted"), turnId: z.uuid() }),
-  z.object({ type: z.literal("heartbeat") }),
-  z.object({ type: z.literal("progress"), turnId: z.uuid(), progress: projectAgentProgressInput }),
-  z.object({ type: z.literal("answer"), turnId: z.uuid(), text: z.string().max(12_000) }),
-  z.object({ type: z.literal("answer-delta"), turnId: z.uuid(), delta: z.string().max(12_000) }),
-  z.object({ type: z.literal("complete"), conversation: conversationViewSchema }),
-  z.object({ type: z.literal("error"), error: z.string() }),
-]);
-export type ConversationStreamEvent = z.infer<typeof conversationStreamEventSchema>;
+export type ConversationStreamEvent =
+  | { type: "admitted"; turnId: string }
+  | { type: "heartbeat" }
+  | { type: "progress"; turnId: string; progress: ProjectAgentProgress }
+  | { type: "answer"; turnId: string; text: string }
+  | { type: "answer-delta"; turnId: string; delta: string }
+  | { type: "complete"; conversation: ConversationView }
+  | { type: "error"; error: string };

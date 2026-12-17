@@ -1,12 +1,5 @@
 import { z } from "zod";
-import {
-  gitCommitSha,
-  nonEmpty,
-  nonNegInt,
-  sha1Hex,
-  trimmed,
-  trimmedOpt,
-} from "./schema-primitives";
+import { nonEmpty, nonNegInt, sha1Hex, trimmed, trimmedOpt } from "./schema-primitives";
 
 export type ProjectRole = "product-contributor" | "developer";
 
@@ -343,14 +336,13 @@ export const projectSetupCreate = projectSetupFields
   })
   .strict();
 
-export const projectSetupView = z.strictObject({
-  projectID: z.uuid(),
-  name: trimmed(200),
-  slug: slugSchema,
-  kind: projectSetupFields.shape.kind,
-});
 export type ProjectSetupFields = z.output<typeof projectSetupFields>;
-export type ProjectSetupView = z.output<typeof projectSetupView>;
+export type ProjectSetupView = {
+  projectID: string;
+  name: string;
+  slug: string;
+  kind: "starter" | "import";
+};
 
 export const setupTask = z.enum([
   "configuration",
@@ -361,17 +353,14 @@ export const setupTask = z.enum([
   "wiki",
   "main-preview",
 ]);
-export const setupReadiness = z.array(
-  z.strictObject({
-    task: setupTask,
-    state: z.enum(["pending", "running", "ready", "failed"]),
-    commandID: z.uuid(),
-    operationID: z.uuid().nullable(),
-    failure: z.string().nullable(),
-  }),
-);
 export type SetupTask = z.output<typeof setupTask>;
-export type SetupTaskView = z.output<typeof setupReadiness>[number];
+export type SetupTaskView = {
+  task: SetupTask;
+  state: "pending" | "running" | "ready" | "failed";
+  commandID: string;
+  operationID: string | null;
+  failure: string | null;
+};
 
 export const setupFile = z.strictObject({
   path: z
@@ -384,14 +373,13 @@ export const setupFile = z.strictObject({
   }),
 });
 
-export const setupInspectionView = z.strictObject({
-  id: z.uuid(),
-  projectID: z.uuid(),
-  sourceCommit: gitCommitSha,
-  state: z.enum(["complete", "failed"]),
-  failure: z.string().nullable(),
-});
-export type SetupInspectionView = z.output<typeof setupInspectionView>;
+export type SetupInspectionView = {
+  id: string;
+  projectID: string;
+  sourceCommit: string;
+  state: "complete" | "failed";
+  failure: string | null;
+};
 
 export function projectImportOrigins(
   value = "https://github.com,https://gitlab.com,https://codeberg.org,https://bitbucket.org,https://dev.azure.com",
