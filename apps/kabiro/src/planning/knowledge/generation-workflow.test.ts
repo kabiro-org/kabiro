@@ -96,30 +96,63 @@ async function handleMockOpenAI(
     (role === "planner"
       ? { output: { topics: opts.topics ?? [] } }
       : { output: page(`Body of ${t?.slug ?? "topic"}.`, t?.paths?.slice(0, 1)) });
-  const message =
-    "tool" in reply
-      ? {
-          role: "assistant",
-          content: null,
-          tool_calls: [
-            {
-              id: `r-${reqs}`,
-              type: "function",
-              function: { name: "readSource", arguments: JSON.stringify({ paths: reply.tool }) },
-            },
-          ],
-        }
-      : { role: "assistant", content: "raw" in reply ? reply.raw : JSON.stringify(reply.output) };
+  const chunks: unknown[] = [];
+  if ("tool" in reply) {
+    chunks.push({
+      id: "w",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "m",
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: `r-${reqs}`,
+                type: "function",
+                function: { name: "readSource", arguments: JSON.stringify({ paths: reply.tool }) },
+              },
+            ],
+          },
+          finish_reason: null,
+        },
+      ],
+    });
+  } else {
+    chunks.push({
+      id: "w",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "m",
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            content: "raw" in reply ? reply.raw : JSON.stringify(reply.output),
+          },
+          finish_reason: null,
+        },
+      ],
+    });
+  }
   const finish_reason =
     "tool" in reply ? "tool_calls" : "raw" in reply ? (reply.finish ?? "stop") : "stop";
-  return Response.json({
+  chunks.push({
     id: "w",
-    object: "chat.completion",
+    object: "chat.completion.chunk",
     created: 1,
     model: "m",
-    choices: [{ index: 0, message, finish_reason }],
+    choices: [{ index: 0, delta: {}, finish_reason }],
     usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
   });
+  return new Response(
+    `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  );
 }
 
 async function runRaw(opts: Opts) {

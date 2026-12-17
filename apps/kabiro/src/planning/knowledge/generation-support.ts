@@ -56,8 +56,22 @@ export function wikiGenerationFailureMessage(cause: unknown, fallback: string) {
     findCause(cause, (rec) => {
       if (rec["name"] === "ModelExecutionBoundError")
         return "The Wiki update reached its configured model execution bounds. No additional provider request was started. Saved pages are retained.";
-      if (rec["name"] !== "AI_APICallError") return undefined;
-      const status = rec["statusCode"];
+      const reason =
+        rec["reason"] && typeof rec["reason"] === "object"
+          ? (rec["reason"] as Record<string, unknown>)
+          : undefined;
+      const http =
+        reason?.["http"] && typeof reason["http"] === "object"
+          ? (reason["http"] as Record<string, unknown>)
+          : undefined;
+      const isApiError = rec["name"] === "AI_APICallError" || rec["_tag"] === "AI.Error";
+      if (!isApiError) return undefined;
+      const status =
+        typeof rec["statusCode"] === "number"
+          ? rec["statusCode"]
+          : typeof http?.["status"] === "number"
+            ? http["status"]
+            : undefined;
       if (typeof status === "number" && status >= 500 && status <= 599)
         return "The Wiki provider could not complete its request because of a server error. Kabiro did not automatically repeat the request. Saved pages are retained.";
       return PROBE_MESSAGES[modelProbeFailure(rec) ?? ""];

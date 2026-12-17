@@ -9,17 +9,17 @@ import {
   type WikiPageSnapshot,
   wikiGenerationOutput,
 } from "#domain/knowledge";
+import type { LanguageModel } from "@opencode/ai";
 import {
-  type AiSdkLanguageModel,
-  type AiSdkToolDef,
+  type ModelToolDef,
   nativeStepGuard,
-  runAiSdkLoop,
+  runModelLoop,
 } from "../../agents/models/execution-policy";
 import type {
   ModelUsageSink,
   ResolvedModelConnection,
 } from "../../agents/models/inference-contracts";
-import { createAiSdkModel, modelProviderOptions } from "../../agents/models/native";
+import { createNativeModel } from "../../agents/models/native";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import { createModelUsage } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
@@ -230,7 +230,7 @@ function openSourceScope(
           return findReadableCodePaths(inventory, query);
         },
       },
-    } satisfies Record<string, AiSdkToolDef>,
+    } satisfies Record<string, ModelToolDef>,
   };
 }
 
@@ -313,7 +313,6 @@ function validateTopicDraft(
 type AskRuntime = {
   connection: ResolvedModelConnection;
   modelId: string;
-  providerOptions: ReturnType<typeof modelProviderOptions>;
   requests?: { remaining: number } | undefined;
   usageSink?: WikiGenerationInput["usageSink"];
   signal: AbortSignal;
@@ -333,7 +332,7 @@ const repairPrompt = (idx: number, cause: unknown, truncated: boolean) => {
 };
 
 async function invokeStage<T extends z.ZodType>(
-  stage: { model: AiSdkLanguageModel; system: string; tools: Record<string, AiSdkToolDef> },
+  stage: { model: LanguageModel; system: string; tools: Record<string, ModelToolDef> },
   schema: T,
   payload: unknown,
   tokens: number,
@@ -354,7 +353,7 @@ async function invokeStage<T extends z.ZodType>(
     ...(rt.requests ? { requests: rt.requests } : {}),
   });
   try {
-    const res = await runAiSdkLoop({
+    const res = await runModelLoop({
       model: stage.model,
       system: stage.system,
       prompt: JSON.stringify(payload),
@@ -372,7 +371,6 @@ async function invokeStage<T extends z.ZodType>(
         await guard(step);
         if (!allowTools || step.stepNumber >= rounds) return { toolChoice: "none" as const };
       },
-      ...(rt.providerOptions ? { providerOptions: rt.providerOptions } : {}),
     });
     rt.signal.throwIfAborted();
     failed = false;
@@ -395,7 +393,7 @@ async function askWithRepair<T extends z.ZodType>(
   const rounds = TOOL_ROUNDS[id] ?? 2;
   const baseTokens = id === "writer" ? TOKENS.writer : TOKENS.default;
   const stage = {
-    model: await createAiSdkModel(rt.connection, rt.modelId),
+    model: createNativeModel(rt.connection, rt.modelId),
     tools,
     system: `${support.WIKI_INSTRUCTIONS}\n${task}\nYou have at most ${rounds} rounds of tool calls.`,
   };
@@ -485,7 +483,6 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
   const rt: AskRuntime = {
     connection,
     modelId: input.modelId,
-    providerOptions: modelProviderOptions(connection, input.modelId),
     requests: input.providerRequests,
     usageSink: input.usageSink,
     signal,

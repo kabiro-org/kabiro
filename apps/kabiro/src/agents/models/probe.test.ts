@@ -453,22 +453,68 @@ test("Planning probe Anthropic flow, HTTP errors, pre-aborted Stop, and probe ex
     };
     expect(b.tools.some((t) => t.name === "probe")).toBe(true);
     if (step === 2) expect(JSON.stringify(b.messages)).toContain(okVal);
-    const content =
-      step === 1
-        ? [{ type: "tool_use", id: "t1", name: "probe", input: {} }]
-        : [{ type: "text", text: okArgs }];
-    return Response.json(
-      {
-        id: `m${step}`,
-        type: "message",
-        role: "assistant",
-        model: b.model,
-        content,
-        stop_reason: step === 1 ? "tool_use" : "end_turn",
-        stop_sequence: null,
-        usage: { input_tokens: 3, output_tokens: 5 },
-      },
-      { headers: anthHeaders },
+    const events: Array<[string, unknown]> = [
+      [
+        "message_start",
+        {
+          type: "message_start",
+          message: {
+            id: `m${step}`,
+            type: "message",
+            role: "assistant",
+            model: b.model,
+            content: [],
+            usage: { input_tokens: 3, output_tokens: 0 },
+          },
+        },
+      ],
+      ...(step === 1
+        ? ([
+            [
+              "content_block_start",
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "tool_use", id: "t1", name: "probe", input: {} },
+              },
+            ],
+            [
+              "content_block_delta",
+              {
+                type: "content_block_delta",
+                index: 0,
+                delta: { type: "input_json_delta", partial_json: "{}" },
+              },
+            ],
+          ] as Array<[string, unknown]>)
+        : ([
+            [
+              "content_block_start",
+              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            ],
+            [
+              "content_block_delta",
+              {
+                type: "content_block_delta",
+                index: 0,
+                delta: { type: "text_delta", text: okArgs },
+              },
+            ],
+          ] as Array<[string, unknown]>)),
+      ["content_block_stop", { type: "content_block_stop", index: 0 }],
+      [
+        "message_delta",
+        {
+          type: "message_delta",
+          delta: { stop_reason: step === 1 ? "tool_use" : "end_turn" },
+          usage: { output_tokens: 5 },
+        },
+      ],
+      ["message_stop", { type: "message_stop" }],
+    ];
+    return new Response(
+      events.map(([ev, data]) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+      { headers: { "content-type": "text/event-stream", ...anthHeaders } },
     );
   });
   const r = await runPlan(s.url, "anthropic", "claude-haiku-4-5");

@@ -1,15 +1,21 @@
+import {
+  AIError,
+  ai,
+  type LanguageModel,
+  type Message,
+  type ToolResultPart,
+  tool,
+  type Usage,
+} from "@opencode/ai";
 import { z } from "zod";
 import { ModelExecutionBoundError, modelExecutionBound } from "../../shared/model-execution-bound";
-import type { createAiSdkModel } from "./native";
 
 export { ModelExecutionBoundError, modelExecutionBound };
 
-export type AiSdkLanguageModel = Awaited<ReturnType<typeof createAiSdkModel>>;
-type AiSdkCallOptions = Parameters<AiSdkLanguageModel["doStream"]>[0];
-export type AiSdkPrompt = AiSdkCallOptions["prompt"];
-type AiSdkMessage = AiSdkPrompt[number];
+type ModelPromptMessage = Message | Message.Input;
+export type ModelPrompt = ModelPromptMessage[];
 
-export type AiSdkToolDef = {
+export type ModelToolDef = {
   description: string;
   inputSchema: z.ZodType;
   execute: (args: unknown) => Promise<unknown>;
@@ -21,8 +27,8 @@ export type AiSdkToolDef = {
   };
 };
 
-export type AiSdkStepSummary = {
-  usage: { raw?: unknown; inputTokens?: unknown; outputTokens?: unknown };
+export type ModelStepSummary = {
+  usage: Usage | { raw?: unknown; inputTokens?: unknown; outputTokens?: unknown };
   finishReason: string;
   headers?: Record<string, string> | undefined;
   toolCalls: Array<{ toolCallId: string; toolName: string; args: unknown }>;
@@ -37,100 +43,42 @@ export type AiSdkStepSummary = {
 
 type ParsedToolCall = { toolCallId: string; toolName: string; args: unknown; parseError?: string };
 
-function parseToolCall(toolCallId: string, toolName: string, input: unknown): ParsedToolCall {
-  if (typeof input !== "string") return { toolCallId, toolName, args: input ?? {} };
-  if (!input.trim()) return { toolCallId, toolName, args: {} };
-  try {
-    return { toolCallId, toolName, args: JSON.parse(input) };
-  } catch (cause) {
-    if (cause instanceof SyntaxError)
-      return {
-        toolCallId,
-        toolName,
-        args: {},
-        parseError: `Invalid JSON arguments for tool call: ${cause.message}`,
-      };
-    throw cause;
-  }
+function toCleanJsonSchema(schema: z.ZodType, io?: "input") {
+  const out = z.toJSONSchema(schema, io ? { io } : undefined) as Record<string, unknown>;
+  delete out["$schema"];
+  return out;
 }
 
-const normalizeFinishReason = (reason: unknown) =>
-  typeof reason === "string"
-    ? reason
-    : ((reason as { unified?: string } | undefined)?.unified ?? "other");
-
-async function invokeStreamStep(
-  model: AiSdkLanguageModel,
-  callOptions: AiSdkCallOptions,
-  signal: AbortSignal,
-  onDelta?: (chunk: string) => void,
-) {
-  let stepText = "";
-  const toolCalls: ParsedToolCall[] = [];
-  let usage: AiSdkStepSummary["usage"] = {};
-  let finishReason = "other";
-  const res = await model.doStream(callOptions);
-  const reader = res.stream.getReader();
-  let completed = false;
-  try {
-    for (;;) {
-      signal.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) {
-        completed = true;
-        break;
-      }
-      if (value.type === "error") throw value.error;
-      if (value.type === "text-delta") {
-        stepText += value.delta;
-        if (value.delta) onDelta?.(value.delta);
-      } else if (value.type === "tool-call")
-        toolCalls.push(parseToolCall(value.toolCallId, value.toolName, value.input));
-      else if (value.type === "finish") {
-        usage = value.usage as AiSdkStepSummary["usage"];
-        finishReason = normalizeFinishReason(value.finishReason);
-      }
-    }
-  } finally {
-    if (!completed) await reader.cancel().catch(() => {});
-    reader.releaseLock();
+function toToolResultValue(
+  rawResult: unknown,
+  toModelOutput: ModelToolDef["toModelOutput"],
+): ToolResultPart["result"] {
+  if (toModelOutput) {
+    const out = toModelOutput(rawResult);
+    return {
+      type: "content",
+      value: out.value.map((part) =>
+        part.type === "image-data"
+          ? {
+              type: "file" as const,
+              uri: `data:${part.mediaType};base64,${part.data}`,
+              mime: part.mediaType,
+            }
+          : { type: "text" as const, text: part.text },
+      ),
+    };
   }
-  return { stepText, toolCalls, usage, finishReason, headers: res.response?.headers };
-}
-
-async function invokeModelStep(
-  model: AiSdkLanguageModel,
-  callOptions: AiSdkCallOptions,
-  stream: boolean,
-  signal: AbortSignal,
-  onDelta?: (chunk: string) => void,
-) {
-  if (stream) return invokeStreamStep(model, callOptions, signal, onDelta);
-  let stepText = "";
-  const toolCalls: ParsedToolCall[] = [];
-  const res = await model.doGenerate(callOptions);
-  for (const part of res.content) {
-    if (part.type === "text") stepText += part.text;
-    else if (part.type === "tool-call")
-      toolCalls.push(parseToolCall(part.toolCallId, part.toolName, part.input));
-  }
-  if (res.structuredOutputText !== undefined) stepText = res.structuredOutputText;
-  return {
-    stepText,
-    toolCalls,
-    usage: res.usage as AiSdkStepSummary["usage"],
-    finishReason: normalizeFinishReason(res.finishReason),
-    headers: res.response?.headers,
-  };
+  if (typeof rawResult === "string") return { type: "text", value: rawResult };
+  return { type: "json", value: rawResult ?? null };
 }
 
 async function runToolCalls(
   toolCalls: readonly ParsedToolCall[],
-  tools: Record<string, AiSdkToolDef> | undefined,
+  tools: Record<string, ModelToolDef> | undefined,
   signal: AbortSignal,
 ) {
-  const results: AiSdkStepSummary["toolResults"] = [];
-  const failCall = (tc: ParsedToolCall, msg: string) => {
+  const results: ModelStepSummary["toolResults"] = [];
+  const failCall = (tc: ParsedToolCall, msg: string): ToolResultPart => {
     results.push({
       toolCallId: tc.toolCallId,
       toolName: tc.toolName,
@@ -139,14 +87,14 @@ async function runToolCalls(
       isError: true,
     });
     return {
-      type: "tool-result" as const,
-      toolCallId: tc.toolCallId,
-      toolName: tc.toolName,
-      output: { type: "error-text" as const, value: msg },
+      type: "tool-result",
+      id: tc.toolCallId,
+      name: tc.toolName,
+      result: { type: "error", value: msg },
     };
   };
   const parts = await Promise.all(
-    toolCalls.map(async (tc) => {
+    toolCalls.map(async (tc): Promise<ToolResultPart> => {
       const def = tools?.[tc.toolName];
       if (!def) return failCall(tc, `Unknown tool: ${tc.toolName}`);
       if (tc.parseError) return failCall(tc, tc.parseError);
@@ -160,16 +108,11 @@ async function runToolCalls(
           result: rawResult,
           isError: false,
         });
-        const output = def.toModelOutput
-          ? def.toModelOutput(rawResult)
-          : typeof rawResult === "string"
-            ? { type: "text" as const, value: rawResult }
-            : { type: "json" as const, value: (rawResult ?? null) as never };
         return {
-          type: "tool-result" as const,
-          toolCallId: tc.toolCallId,
-          toolName: tc.toolName,
-          output: output as never,
+          type: "tool-result",
+          id: tc.toolCallId,
+          name: tc.toolName,
+          result: toToolResultValue(rawResult, def.toModelOutput),
         };
       } catch (cause) {
         if (signal.aborted) throw cause;
@@ -207,74 +150,119 @@ function parseStructuredLoopOutput(finalText: string, schema: z.ZodType, truncat
   throw checked.error;
 }
 
-function toCleanJsonSchema(schema: z.ZodType, io?: "input") {
-  const out = z.toJSONSchema(schema, io ? { io } : undefined) as Record<string, unknown>;
-  delete out["$schema"];
-  return out;
+async function streamModelStep(params: {
+  model: LanguageModel;
+  system: string;
+  messages: ModelPrompt;
+  tools: ReturnType<typeof tool>[];
+  toolChoice: "auto" | "none" | "required" | undefined;
+  maxOutputTokens: number | undefined;
+  signal: AbortSignal;
+  onDelta: ((chunk: string) => void) | undefined;
+}) {
+  let stepText = "";
+  const toolCalls: ParsedToolCall[] = [];
+  const seenToolIDs = new Set<string>();
+  let usage: Usage | undefined;
+  let finishReason = "unknown";
+  let assistantMessage: Message | undefined;
+  let headers: Record<string, string> | undefined;
+
+  const events = ai.stream(
+    {
+      model: params.model,
+      system: params.system,
+      messages: params.messages,
+      ...(params.tools.length
+        ? { tools: params.tools, toolChoice: params.toolChoice ?? "auto" }
+        : {}),
+      ...(params.maxOutputTokens !== undefined ? { maxTokens: params.maxOutputTokens } : {}),
+    },
+    {
+      signal: params.signal,
+      middleware: async (request, next) => {
+        const response = await next(request);
+        headers = Object.fromEntries(response.headers.entries());
+        return response;
+      },
+    },
+  );
+
+  for await (const event of events) {
+    params.signal.throwIfAborted();
+    if (event.type === "text-delta") {
+      stepText += event.text;
+      if (event.text) params.onDelta?.(event.text);
+    } else if (event.type === "tool-input-error") {
+      seenToolIDs.add(event.id);
+      toolCalls.push({
+        toolCallId: event.id,
+        toolName: event.name,
+        args: {},
+        parseError: `Invalid JSON arguments for tool call: ${event.raw.slice(0, 200)}`,
+      });
+    } else if (event.type === "tool-call" && !seenToolIDs.has(event.id)) {
+      seenToolIDs.add(event.id);
+      toolCalls.push({ toolCallId: event.id, toolName: event.name, args: event.input ?? {} });
+    } else if (event.type === "finish") {
+      usage = event.usage;
+      finishReason = event.reason;
+      assistantMessage = event.message;
+    }
+  }
+
+  if (assistantMessage && !stepText) {
+    stepText = assistantMessage.content
+      .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+      .map((part) => part.text)
+      .join("");
+  }
+  return { stepText, toolCalls, usage, finishReason, assistantMessage, headers };
 }
 
-function buildStepCallOptions(
-  prompt: AiSdkPrompt,
-  toolEntries: Array<[string, AiSdkToolDef]>,
-  stepConfig: { activeTools?: string[]; toolChoice?: "auto" | "none" | "required" } | undefined,
-  jsonOutputSchema: Record<string, unknown> | undefined,
-  options: {
-    maxOutputTokens?: number;
-    providerOptions?: Record<string, Record<string, unknown>>;
-    abortSignal: AbortSignal;
-  },
-): AiSdkCallOptions {
-  const activeSet = stepConfig?.activeTools ? new Set(stepConfig.activeTools) : undefined;
-  const activeToolDefs = toolEntries
-    .filter(([name]) => !activeSet || activeSet.has(name))
-    .map(([name, def]) => ({
-      type: "function" as const,
-      name,
-      description: def.description,
-      inputSchema: toCleanJsonSchema(def.inputSchema, "input") as never,
-    }));
-  return {
-    prompt,
-    ...(activeToolDefs.length
-      ? { tools: activeToolDefs, toolChoice: { type: stepConfig?.toolChoice ?? "auto" } }
-      : {}),
-    ...(jsonOutputSchema && (stepConfig?.toolChoice === "none" || !activeToolDefs.length)
-      ? {
-          responseFormat: {
-            type: "json" as const,
-            schema: jsonOutputSchema as never,
-            name: "response",
-          },
-        }
-      : {}),
-    ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: options.maxOutputTokens } : {}),
-    ...(options.providerOptions ? { providerOptions: options.providerOptions as never } : {}),
-    abortSignal: options.abortSignal,
-  };
+function appendAssistantTurn(
+  messages: ModelPrompt,
+  step: Awaited<ReturnType<typeof streamModelStep>>,
+) {
+  if (step.assistantMessage) {
+    messages.push(step.assistantMessage);
+    return;
+  }
+  if (!step.stepText && !step.toolCalls.length) return;
+  messages.push({
+    role: "assistant",
+    content: [
+      ...(step.stepText ? [{ type: "text" as const, text: step.stepText }] : []),
+      ...step.toolCalls.map((tc) => ({
+        type: "tool-call" as const,
+        id: tc.toolCallId,
+        name: tc.toolName,
+        input: tc.args,
+      })),
+    ],
+  });
 }
 
-export async function runAiSdkLoop(options: {
-  model: AiSdkLanguageModel;
+export async function runModelLoop(options: {
+  model: LanguageModel;
   system: string;
   prompt?: string;
   messages?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
-  tools?: Record<string, AiSdkToolDef>;
+  tools?: Record<string, ModelToolDef>;
   outputSchema?: z.ZodType;
   maxSteps: number;
   maxOutputTokens?: number;
-  stream?: boolean;
   abortSignal: AbortSignal;
-  providerOptions?: Record<string, Record<string, unknown>>;
-  preparePrompt?: (messages: AiSdkPrompt) => Promise<AiSdkPrompt> | AiSdkPrompt;
+  preparePrompt?: (messages: ModelPrompt) => Promise<ModelPrompt> | ModelPrompt;
   prepareStep?: (args: {
     stepNumber: number;
-    messages: AiSdkPrompt;
+    messages: ModelPrompt;
     systemMessages: readonly unknown[];
   }) => Promise<{ activeTools?: string[]; toolChoice?: "auto" | "none" | "required" } | undefined>;
-  onStepFinish?: (step: AiSdkStepSummary) => Promise<void> | void;
+  onStepFinish?: (step: ModelStepSummary) => Promise<void> | void;
   onDelta?: (chunk: string) => void;
   onText?: (text: string) => Promise<void> | void;
-}): Promise<{ text: string; object: unknown; steps: AiSdkStepSummary[] }> {
+}): Promise<{ text: string; object: unknown; steps: ModelStepSummary[] }> {
   const toolEntries = Object.entries(options.tools ?? {});
   const jsonOutputSchema = options.outputSchema
     ? toCleanJsonSchema(options.outputSchema)
@@ -282,14 +270,10 @@ export async function runAiSdkLoop(options: {
   const systemText = jsonOutputSchema
     ? `${options.system}\n\nRespond with a single valid JSON object matching this schema:\n${JSON.stringify(jsonOutputSchema)}`
     : options.system;
-  const initialMessages: AiSdkMessage[] = options.messages
-    ? options.messages.map((m) => ({
-        role: m.role,
-        content: [{ type: "text" as const, text: m.content }],
-      }))
+  const messages: ModelPrompt = options.messages
+    ? options.messages.map((m) => ({ role: m.role, content: [{ type: "text", text: m.content }] }))
     : [{ role: "user", content: [{ type: "text", text: options.prompt ?? "" }] }];
-  const messages: AiSdkMessage[] = [{ role: "system", content: systemText }, ...initialMessages];
-  const steps: AiSdkStepSummary[] = [];
+  const steps: ModelStepSummary[] = [];
   let finalText = "";
 
   for (let stepNumber = 0; stepNumber < options.maxSteps; stepNumber++) {
@@ -297,44 +281,41 @@ export async function runAiSdkLoop(options: {
     const preparedMessages = options.preparePrompt
       ? await options.preparePrompt(messages)
       : messages;
-    const stepConfig =
-      (await options.prepareStep?.({
-        stepNumber,
-        messages: preparedMessages,
-        systemMessages: [],
-      })) ?? undefined;
-    const callOptions = buildStepCallOptions(
-      preparedMessages,
-      toolEntries,
-      stepConfig,
-      jsonOutputSchema,
-      options,
-    );
-    const step = await invokeModelStep(
-      options.model,
-      callOptions,
-      Boolean(options.stream || options.onDelta),
-      options.abortSignal,
-      options.onDelta,
-    );
-    const assistantParts = [
-      ...(step.stepText ? [{ type: "text" as const, text: step.stepText }] : []),
-      ...step.toolCalls.map((tc) => ({
-        type: "tool-call" as const,
-        toolCallId: tc.toolCallId,
-        toolName: tc.toolName,
-        input: tc.args,
-      })),
-    ];
-    if (assistantParts.length)
-      messages.push({ role: "assistant", content: assistantParts as never });
+    const stepConfig = await options.prepareStep?.({
+      stepNumber,
+      messages: preparedMessages,
+      systemMessages: [systemText],
+    });
+    const activeSet = stepConfig?.activeTools ? new Set(stepConfig.activeTools) : undefined;
+    const activeTools = toolEntries
+      .filter(([name]) => !activeSet || activeSet.has(name))
+      .map(([name, def]) =>
+        tool({
+          name,
+          description: def.description,
+          input: toCleanJsonSchema(def.inputSchema, "input"),
+        }),
+      );
+
+    const step = await streamModelStep({
+      model: options.model,
+      system: systemText,
+      messages: preparedMessages,
+      tools: activeTools,
+      toolChoice: stepConfig?.toolChoice,
+      maxOutputTokens: options.maxOutputTokens,
+      signal: options.abortSignal,
+      onDelta: options.onDelta,
+    });
+    appendAssistantTurn(messages, step);
+
     const { parts: toolParts, results: toolResults } = step.toolCalls.length
       ? await runToolCalls(step.toolCalls, options.tools, options.abortSignal)
       : { parts: [], results: [] };
-    if (toolParts.length) messages.push({ role: "tool", content: toolParts as never });
+    if (toolParts.length) messages.push({ role: "tool", content: toolParts });
 
-    const summary: AiSdkStepSummary = {
-      usage: step.usage,
+    const summary: ModelStepSummary = {
+      usage: step.usage ?? {},
       finishReason: step.finishReason,
       headers: step.headers,
       toolCalls: step.toolCalls.map(({ toolCallId, toolName, args }) => ({
@@ -374,6 +355,17 @@ export function nativeInputSize(input: {
     (_key, value: unknown) => {
       if (!value || typeof value !== "object" || !input.maxMediaBytes) return value;
       const part = value as Record<string, unknown>;
+      const isFileImage =
+        part["type"] === "file" &&
+        typeof part["mime"] === "string" &&
+        part["mime"].startsWith("image/") &&
+        typeof part["uri"] === "string" &&
+        part["uri"].startsWith("data:");
+      if (isFileImage) {
+        const uri = part["uri"] as string;
+        mediaBytes += Math.ceil((uri.replace(/^data:[^,]+,/, "").length * 3) / 4);
+        return { ...part, uri: "[bounded image]" };
+      }
       const isImage =
         part["type"] === "image-data" ||
         part["type"] === "image" ||
@@ -427,6 +419,22 @@ export function nativeStepGuard(input: {
 export function knownModelRejection(cause: unknown) {
   let current = cause;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+    if (current instanceof AIError) {
+      const reason = current.reason;
+      const status = "status" in reason ? reason.status : undefined;
+      if (
+        (typeof status === "number" && [400, 401, 403, 404, 413, 422, 429].includes(status)) ||
+        [
+          "InvalidRequestError",
+          "AuthenticationError",
+          "RateLimitError",
+          "QuotaExceededError",
+          "ContentPolicyError",
+        ].includes(reason._tag)
+      ) {
+        return true;
+      }
+    }
     const record = current as Record<string, unknown>;
     if (record["name"] === "ModelExecutionBoundError") return true;
     const status = record["statusCode"] ?? record["status"];

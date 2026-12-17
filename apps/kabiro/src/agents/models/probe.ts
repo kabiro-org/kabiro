@@ -8,9 +8,9 @@ import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
 import { unknownCounters } from "#domain/usage";
 import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
 import { createModelUsage } from "../../platform/usage/api";
-import { ModelExecutionBoundError, nativeInputSize, runAiSdkLoop } from "./execution-policy";
+import { ModelExecutionBoundError, nativeInputSize, runModelLoop } from "./execution-policy";
 import type { ModelProbeInput } from "./inference-contracts";
-import { createAiSdkModel, modelProviderOptions } from "./native";
+import { createNativeModel } from "./native";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
 const probeOutput = z
@@ -152,10 +152,9 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
     15_000,
     async (signal, state) => {
       usage = createModelUsage(input.usageSink, input.connection.provider ?? "openai", signal);
-      const model = await createAiSdkModel(input.connection, input.modelId);
-      const options = modelProviderOptions(input.connection, input.modelId);
+      const model = createNativeModel(input.connection, input.modelId);
       await usage.begin();
-      const result = await runAiSdkLoop({
+      const result = await runModelLoop({
         model,
         system:
           "Call probe exactly once. Then return verified:true and its exact value using the output schema. Do nothing else.",
@@ -175,7 +174,6 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
         maxSteps: 2,
         maxOutputTokens: 128,
         abortSignal: signal,
-        ...(options ? { providerOptions: options } : {}),
         preparePrompt: (messages) => {
           const size = nativeInputSize({ messages, systemMessages: [] });
           if (size.textBytes > 32 * 1024) throw new ModelExecutionBoundError("input");

@@ -25,6 +25,20 @@ export function reportedModelLimits(
   };
 }
 
+function errorHttpStatus(rec: Record<string, unknown>): number | undefined {
+  if (typeof rec["statusCode"] === "number") return rec["statusCode"];
+  if (typeof rec["status"] === "number") return rec["status"];
+  const http = rec["http"];
+  if (
+    http &&
+    typeof http === "object" &&
+    typeof (http as Record<string, unknown>)["status"] === "number"
+  ) {
+    return (http as Record<string, unknown>)["status"] as number;
+  }
+  return undefined;
+}
+
 export function modelProbeFailure(
   cause: unknown,
   signal?: AbortSignal,
@@ -33,17 +47,15 @@ export function modelProbeFailure(
     return signal.reason instanceof Error && signal.reason.name === "TimeoutError"
       ? "timeout"
       : "stopped";
-  let current = cause;
+  let current: unknown = cause;
   for (let depth = 0; depth < 6 && current && typeof current === "object"; depth++) {
-    const parsed = z
-      .object({ statusCode: z.number().optional(), status: z.number().optional() })
-      .safeParse(current);
-    const status = parsed.success ? (parsed.data.statusCode ?? parsed.data.status) : undefined;
+    const rec = current as Record<string, unknown>;
+    const status = errorHttpStatus(rec);
     if (status === 401) return "invalid-credentials";
     if (status === 403 || status === 404) return "model-denied";
     if (status === 429) return "rate-limited";
     if (status === 400 || status === 422) return "unsupported";
-    current = "cause" in current ? current.cause : undefined;
+    current = rec["reason"] ?? rec["cause"];
   }
   return cause instanceof z.ZodError ? "unsupported" : "unavailable";
 }

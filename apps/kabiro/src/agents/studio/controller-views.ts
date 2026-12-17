@@ -19,9 +19,9 @@ import type { createWorkspaceCommands } from "../../coding/workspace/api";
 import type { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
-import { runAiSdkLoop } from "../models/execution-policy";
+import { runModelLoop } from "../models/execution-policy";
 import { detectModelProvider, type ResolvedModelConnection } from "../models/inference-contracts";
-import { createAiSdkModel, modelProviderOptions } from "../models/native";
+import { createNativeModel } from "../models/native";
 import type { DevelopmentRuntimeSecrets, WorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
 
@@ -347,32 +347,12 @@ const previewText = (value: unknown, max = 500) => {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
-function resolveChatProviderOptions(
-  connection: ResolvedModelConnection,
-  modelId: string,
-  reasoningEffort: AgentReasoningEffort | null,
-) {
-  const base = modelProviderOptions(connection, modelId);
-  if (!reasoningEffort) return base;
-  const provider = connection.provider ?? "openai";
-  if (provider === "openai")
-    return {
-      ...base,
-      openai: {
-        ...(base?.openai ?? {}),
-        reasoningEffort: reasoningEffort === "minimal" ? "low" : reasoningEffort,
-      },
-    };
-  if (provider === "google")
-    return { ...base, google: { thinkingConfig: { thinkingLevel: reasoningEffort } } };
-  return base;
-}
-
 async function executeProjectAgentChat(
   input: ProjectAgentChatExecutionInput,
 ): Promise<ProjectAgentChatExecutionResult> {
   const startedAt = Date.now();
-  const model = await createAiSdkModel(input.connection, input.modelId);
+  const effort = input.reasoningEffort === "minimal" ? "low" : (input.reasoningEffort ?? undefined);
+  const model = createNativeModel(input.connection, input.modelId, { reasoningEffort: effort });
   const system = [
     input.instructions.trim() || `You are ${input.name}, a helpful project agent.`,
     ...(input.knowledgeDocs.length > 0
@@ -396,21 +376,15 @@ async function executeProjectAgentChat(
       : []),
     { role: "user", content: input.message },
   ];
-  const providerOptions = resolveChatProviderOptions(
-    input.connection,
-    input.modelId,
-    input.reasoningEffort,
-  );
   const modelStepStart = Date.now();
-  const response = await runAiSdkLoop({
+  const response = await runModelLoop({
     model,
     system,
     messages,
     maxSteps: 1,
     maxOutputTokens: 4_000,
     abortSignal: timeoutSignal(input.signal, 90_000),
-    ...(providerOptions ? { providerOptions } : {}),
-    ...(input.onDelta ? { stream: true, onDelta: input.onDelta } : {}),
+    ...(input.onDelta ? { onDelta: input.onDelta } : {}),
   });
   const outputText = response.text.trim();
   const rawUsage = response.steps[0]?.usage as
@@ -465,9 +439,8 @@ export async function gradeAgentEvalResponse(input: {
   connection: ResolvedModelConnection;
   signal?: AbortSignal | undefined;
 }): Promise<{ pass: boolean; score: number; reason: string }> {
-  const providerOptions = modelProviderOptions(input.connection, input.modelId);
-  const response = await runAiSdkLoop({
-    model: await createAiSdkModel(input.connection, input.modelId),
+  const response = await runModelLoop({
+    model: createNativeModel(input.connection, input.modelId),
     system:
       "You are a strict, fair QA evaluator. Compare the actual agent answer against the expected criteria. Return pass=true only if the actual answer clearly satisfies the expected requirement, score between 0.0 and 1.0, and a short 1-sentence reason in the same language as the prompt/expected criteria.",
     prompt: JSON.stringify({
@@ -479,7 +452,6 @@ export async function gradeAgentEvalResponse(input: {
     maxSteps: 1,
     maxOutputTokens: 600,
     abortSignal: timeoutSignal(input.signal, 45_000),
-    ...(providerOptions ? { providerOptions } : {}),
   });
   return evalVerdictSchema.parse(response.object);
 }

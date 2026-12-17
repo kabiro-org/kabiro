@@ -10,8 +10,8 @@ import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
-  type AiSdkPrompt,
   ModelExecutionBoundError,
+  type ModelPrompt,
   nativeInputSize,
 } from "../models/execution-policy";
 import { projectReadInput, projectSearchInput, researchSource } from "./contracts";
@@ -453,10 +453,8 @@ export function projectResearchTools(
   ];
 }
 
-type Prompt = AiSdkPrompt;
+type Prompt = ModelPrompt;
 type ToolMessage = Extract<Prompt[number], { role: "tool" }>;
-type ToolResultPart = Extract<ToolMessage["content"][number], { type: "tool-result" }>;
-type JsonToolOutput = Extract<ToolResultPart["output"], { type: "json" }>["value"];
 const maximumInputBytes = 256 * 1024;
 const maximumMediaBytes = 16 * 1024 * 1024;
 const COMPACTABLE_READ_TOOLS = new Set([
@@ -537,26 +535,22 @@ function runCompactionPass(
   let bytes = initialBytes;
   for (let m = 0; m < projected.length && bytes > maximumInputBytes; m++) {
     const msg = projected[m];
-    if (msg?.role !== "tool") continue;
-    let content: ToolMessage["content"] | undefined;
+    if (msg?.role !== "tool" || !Array.isArray(msg.content)) continue;
+    let content: Array<Extract<ToolMessage["content"], readonly unknown[]>[number]> | undefined;
     for (let p = 0; p < msg.content.length && bytes > maximumInputBytes; p++) {
       const part = msg.content[p];
-      if (
-        part?.type !== "tool-result" ||
-        latestCalls.has(part.toolCallId) ||
-        part.output.type !== "json"
-      )
+      if (part?.type !== "tool-result" || latestCalls.has(part.id) || part.result.type !== "json")
         continue;
-      const call = calls.get(part.toolCallId);
-      if (call?.toolName !== part.toolName) continue;
-      const out = compactToolOutput(part.toolName, part.output.value, call.input, codeOnly);
+      const call = calls.get(part.id);
+      if (!call || call.toolName !== part.name) continue;
+      const out = compactToolOutput(part.name, part.result.value, call.input, codeOnly);
       if (!out) continue;
       const saved =
-        Buffer.byteLength(JSON.stringify(part.output.value)) -
+        Buffer.byteLength(JSON.stringify(part.result.value)) -
         Buffer.byteLength(JSON.stringify(out));
       if (saved <= 0) continue;
       content ??= [...msg.content];
-      content[p] = { ...part, output: { type: "json", value: out as JsonToolOutput } };
+      content[p] = { ...part, result: { type: "json", value: out } };
       bytes -= saved;
     }
     if (content) projected[m] = { ...msg, content };
@@ -577,12 +571,15 @@ function compactResearchPromptWithSize(prompt: Prompt): {
   const calls = new Map<string, { toolName: string; input: unknown }>();
   let latestCalls = new Set<string>();
   for (const message of prompt) {
-    if (message.role !== "assistant") continue;
-    const stepCalls = message.content.filter((part) => part.type === "tool-call");
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    const stepCalls = message.content.filter(
+      (part): part is Extract<(typeof message.content)[number], { type: "tool-call" }> =>
+        typeof part === "object" && part !== null && part.type === "tool-call",
+    );
     if (!stepCalls.length) continue;
-    latestCalls = new Set(stepCalls.map((part) => part.toolCallId));
+    latestCalls = new Set(stepCalls.map((part) => part.id));
     for (const part of stepCalls) {
-      calls.set(part.toolCallId, { toolName: part.toolName, input: part.input });
+      calls.set(part.id, { toolName: part.name, input: part.input });
     }
   }
   const projected = [...prompt];

@@ -31,14 +31,54 @@ function mcpChatReply(
   message: Record<string, unknown>,
   toolCall: boolean,
 ) {
-  return Response.json({
+  const content = typeof message["content"] === "string" ? message["content"] : "";
+  const toolCalls = Array.isArray(message["tool_calls"])
+    ? (message["tool_calls"] as Array<{
+        id: string;
+        type: string;
+        function: { name: string; arguments: string };
+      }>)
+    : [];
+  const chunks: unknown[] = [];
+  if (content) {
+    chunks.push({
+      id,
+      object: "chat.completion.chunk",
+      created: 1,
+      model,
+      choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+    });
+  }
+  for (const [index, tc] of toolCalls.entries()) {
+    chunks.push({
+      id,
+      object: "chat.completion.chunk",
+      created: 1,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: [{ index, id: tc.id, type: "function", function: tc.function }],
+          },
+          finish_reason: null,
+        },
+      ],
+    });
+  }
+  chunks.push({
     id,
-    object: "chat.completion",
+    object: "chat.completion.chunk",
     created: 1,
     model,
-    choices: [{ index: 0, message, finish_reason: toolCall ? "tool_calls" : "stop" }],
+    choices: [{ index: 0, delta: {}, finish_reason: toolCall ? "tool_calls" : "stop" }],
     usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
   });
+  return new Response(
+    `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  );
 }
 
 describe("MCP planning, sources, network egress, canonical digests, and OAuth callback", () => {

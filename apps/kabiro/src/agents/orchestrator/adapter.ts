@@ -14,9 +14,9 @@ import type { MCPSourceTool } from "../../integrations/mcp/api";
 import { codeReadInput, type codeReadResult } from "../../planning/knowledge/contracts";
 import { createModelUsage, type ModelUsageSink } from "../../platform/usage/api";
 import type { ConversationEntry } from "../conversations/api";
-import { type AiSdkStepSummary, type AiSdkToolDef, runAiSdkLoop } from "../models/execution-policy";
+import { type ModelStepSummary, type ModelToolDef, runModelLoop } from "../models/execution-policy";
 import { asRecord, type ResolvedModelConnection } from "../models/inference-contracts";
-import { createAiSdkModel, modelProviderOptions } from "../models/native";
+import { createNativeModel } from "../models/native";
 import { invokedSkills, nativeSkillId } from "../skills/api";
 import {
   buildProjectModelContext,
@@ -43,7 +43,27 @@ import {
 
 export function observeProjectUsage(steps: readonly { usage: unknown }[]): TurnUsage {
   const observations = steps.flatMap(({ usage }) => {
-    let raw = asRecord(usage);
+    const direct = asRecord(usage);
+    if (
+      direct &&
+      (typeof direct["inputTokens"] === "number" || typeof direct["outputTokens"] === "number")
+    ) {
+      const entry = {
+        inputTokens: direct["inputTokens"],
+        outputTokens: direct["outputTokens"],
+        reasoningTokens: direct["reasoningTokens"],
+        cacheReadTokens: direct["cacheReadInputTokens"],
+        cacheWriteTokens: direct["cacheWriteInputTokens"],
+      };
+      const vals = Object.values(entry).filter((v) => v !== undefined);
+      if (
+        vals.some((v) => typeof v === "number" && v > 0) &&
+        vals.every((v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0)
+      ) {
+        return [entry as Partial<Record<keyof typeof entry, number>>];
+      }
+    }
+    let raw = direct;
     for (let i = 0; i < 3 && raw && asRecord(raw["raw"]); i++) raw = asRecord(raw["raw"]);
     if (!raw) return [];
     const prompt = asRecord(raw["prompt_tokens_details"] ?? raw["input_tokens_details"]);
@@ -185,7 +205,7 @@ function formatSkillDoc(rev: SkillRevision): string {
 function buildSkillTools(
   eligible: readonly SkillRevision[],
   bounded: BoundedLookup,
-): Record<string, AiSdkToolDef> {
+): Record<string, ModelToolDef> {
   if (!eligible.length) return {};
   const byName = new Map(eligible.map((rev) => [nativeSkillId(rev), rev]));
   const catalogue = eligible
@@ -229,11 +249,11 @@ function buildProjectTools(
   input: ProjectResponseInput,
   eligible: readonly SkillRevision[],
   bounded: BoundedLookup,
-): Record<string, AiSdkToolDef> {
+): Record<string, ModelToolDef> {
   const wrapSourceTools = (
     list: readonly MCPSourceTool[],
     keyFor: (tool: MCPSourceTool) => string,
-  ): Record<string, AiSdkToolDef> =>
+  ): Record<string, ModelToolDef> =>
     Object.fromEntries(
       list.map((tool) => [
         tool.name,
@@ -249,7 +269,7 @@ function buildProjectTools(
     );
   const code = input.research.code;
   const discoveredCode = new Set<string>();
-  const codeTools: Record<string, AiSdkToolDef> = code
+  const codeTools: Record<string, ModelToolDef> = code
     ? {
         findCode: {
           description:
@@ -293,7 +313,7 @@ function buildProjectTools(
       }
     : {};
   const attRead = input.attachmentRead;
-  const attachmentTools: Record<string, AiSdkToolDef> = attRead
+  const attachmentTools: Record<string, ModelToolDef> = attRead
     ? {
         attachment_list: {
           description:
@@ -329,7 +349,7 @@ function buildProjectTools(
         },
       }
     : {};
-  const kabiroTools: Record<string, AiSdkToolDef> = input.kabiroTools
+  const kabiroTools: Record<string, ModelToolDef> = input.kabiroTools
     ? wrapSourceTools(input.kabiroTools, (t) => (t.name === "searchProject" ? "search" : "kabiro"))
     : {
         searchProject: {
@@ -434,7 +454,7 @@ Mode: ${input.mode}. Skills provide guidance within this role.${explicit.length 
 }
 
 function collectLoadedSkillsFromStep(
-  step: AiSdkStepSummary,
+  step: ModelStepSummary,
   eligible: readonly SkillRevision[],
 ): string[] {
   const loaded = new Set<string>();
@@ -560,7 +580,6 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     Boolean(input.inputTask),
     Boolean(input.technicalPlanning),
   );
-  const providerOptions = modelProviderOptions(input.connection, input.modelId);
   const usage = createModelUsage(
     input.usageSink,
     input.connection.provider ?? "openai",
@@ -573,7 +592,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     const guidance = await loadSelectedSkillGuidance(input, eligible, explicit);
     progress("thinking");
     const maxSteps = input.technicalPlanning ? 30 : 20;
-    const model = await createAiSdkModel(input.connection, input.modelId);
+    const model = createNativeModel(input.connection, input.modelId);
     const canStreamAnswer = Boolean(!input.requirementsInterview && input.answerText);
     let stepBuffer = "";
     let lastStreamedAnswer = "";
@@ -584,14 +603,13 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       const delivered = Promise.resolve(input.answerText?.(text)).catch(() => {});
       pendingStream = pendingStream.then(() => delivered);
     };
-    const response = await runAiSdkLoop({
+    const response = await runModelLoop({
       model,
       system: buildProjectInstructions(input, explicit, guidance),
       prompt: context,
       tools: buildProjectTools(input, eligible, bounded),
       outputSchema,
       maxSteps,
-      stream: canStreamAnswer,
       ...(canStreamAnswer
         ? {
             onDelta: (chunk: string) => {
@@ -602,7 +620,6 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
           }
         : {}),
       abortSignal: input.signal,
-      ...(providerOptions ? { providerOptions } : {}),
       preparePrompt: (prompt) => prepareResearchPrompt(prompt, input.signal),
       prepareStep: async ({ stepNumber }) => {
         input.signal.throwIfAborted();

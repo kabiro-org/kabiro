@@ -50,33 +50,55 @@ const chatJson = (
   content: string | null,
   toolCalls?: Array<{ id: string; name: string; args: unknown }>,
   usage = { prompt_tokens: 10, completion_tokens: 5 },
-) =>
-  Response.json({
+) => {
+  const chunks: unknown[] = [];
+  if (content) {
+    chunks.push({
+      id: `c-${model}`,
+      object: "chat.completion.chunk",
+      created: 1,
+      model,
+      choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+    });
+  }
+  for (const [index, tc] of (toolCalls ?? []).entries()) {
+    chunks.push({
+      id: `c-${model}`,
+      object: "chat.completion.chunk",
+      created: 1,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: [
+              {
+                index,
+                id: tc.id,
+                type: "function",
+                function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+              },
+            ],
+          },
+          finish_reason: null,
+        },
+      ],
+    });
+  }
+  chunks.push({
     id: `c-${model}`,
-    object: "chat.completion",
+    object: "chat.completion.chunk",
     created: 1,
     model,
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: "assistant",
-          content,
-          ...(toolCalls
-            ? {
-                tool_calls: toolCalls.map((tc) => ({
-                  id: tc.id,
-                  type: "function",
-                  function: { name: tc.name, arguments: JSON.stringify(tc.args) },
-                })),
-              }
-            : {}),
-        },
-        finish_reason: toolCalls ? "tool_calls" : "stop",
-      },
-    ],
+    choices: [{ index: 0, delta: {}, finish_reason: toolCalls ? "tool_calls" : "stop" }],
     usage,
   });
+  return new Response(
+    `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  );
+};
 
 const sseChat = (model: string, text: string) =>
   new Response(
@@ -336,8 +358,8 @@ describe("research context compaction", () => {
       content: [
         {
           type: "tool-call",
-          toolCallId: id,
-          toolName: "readCode",
+          id,
+          name: "readCode",
           input: { commitSha, path: `src/${id}.ts`, startLine: 1, lineCount: 80 },
         },
       ],
@@ -347,9 +369,9 @@ describe("research context compaction", () => {
       content: [
         {
           type: "tool-result",
-          toolCallId: id,
-          toolName: "readCode",
-          output: {
+          id,
+          name: "readCode",
+          result: {
             type: "json",
             value: {
               body,

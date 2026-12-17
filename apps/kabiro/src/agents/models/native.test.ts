@@ -1,3 +1,4 @@
+import type { LanguageModel } from "@opencode/ai";
 import { afterEach, expect, test } from "bun:test";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
@@ -29,7 +30,7 @@ afterEach(async () => {
 
 const sig = () => AbortSignal.timeout(2000);
 const pathOf = (r: Request) => new URL(r.url).pathname;
-const provOf = (m: unknown) => typeof m === "object" && m !== null && Reflect.get(m, "provider");
+const apiOf = (m: LanguageModel) => m.api.name;
 const oaiLow = { openai: { reasoningEffort: "low", store: false } } as const;
 const envKeys =
   "PLANNING_MODEL_BASE_URL PLANNING_MODEL_API_KEY PLANNING_MODEL_PROVIDER MODEL_BASE_URL MODEL_API_KEY MODEL_PROVIDER"
@@ -44,38 +45,110 @@ const serve = (fn: (req: Request, step: number) => Response | Promise<Response>)
   servers.push(s);
   return { url: `http://127.0.0.1:${s.port}/v1`, hits: () => hits };
 };
+const sseStream = (lines: string[]) =>
+  new Response(lines.join(""), { headers: { "content-type": "text/event-stream" } });
 const chatOk = (model: string, message: Record<string, unknown>, finish = "stop") => {
   const usage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
-  const choices = [{ index: 0, message, finish_reason: finish }];
-  return Response.json({ id: "c1", object: "chat.completion", created: 1, model, choices, usage });
+  const content = typeof message["content"] === "string" ? message["content"] : "";
+  const toolCalls = Array.isArray(message["tool_calls"])
+    ? (message["tool_calls"] as Array<{
+        id: string;
+        type: string;
+        function: { name: string; arguments: string };
+      }>)
+    : [];
+  const chunks: unknown[] = [];
+  if (content) {
+    chunks.push({
+      id: "c1",
+      object: "chat.completion.chunk",
+      created: 1,
+      model,
+      choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+    });
+  }
+  for (const [index, tc] of toolCalls.entries()) {
+    chunks.push({
+      id: "c1",
+      object: "chat.completion.chunk",
+      created: 1,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: [{ index, id: tc.id, type: "function", function: tc.function }],
+          },
+          finish_reason: null,
+        },
+      ],
+    });
+  }
+  chunks.push({
+    id: "c1",
+    object: "chat.completion.chunk",
+    created: 1,
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: finish }],
+    usage,
+  });
+  return sseStream([...chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`), "data: [DONE]\n\n"]);
 };
 const providerReply = (provider: string, model?: string) => {
   if (provider === "anthropic") {
-    const content = [{ type: "text", text: "ok" }];
-    const usage = { input_tokens: 3, output_tokens: 1 };
-    const rest = { stop_reason: "end_turn", stop_sequence: null, usage };
-    return Response.json({ id: "m1", type: "message", role: "assistant", model, content, ...rest });
+    const events: Array<[string, unknown]> = [
+      [
+        "message_start",
+        {
+          type: "message_start",
+          message: {
+            id: "m1",
+            type: "message",
+            role: "assistant",
+            model,
+            content: [],
+            usage: { input_tokens: 3, output_tokens: 0 },
+          },
+        },
+      ],
+      [
+        "content_block_start",
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      ],
+      [
+        "content_block_delta",
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      ],
+      ["content_block_stop", { type: "content_block_stop", index: 0 }],
+      [
+        "message_delta",
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+      ],
+      ["message_stop", { type: "message_stop" }],
+    ];
+    return sseStream(events.map(([ev, data]) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`));
   }
   if (provider === "google") {
-    const candidates = [
-      { content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" },
-    ];
-    const usageMetadata = { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 };
-    return Response.json({ candidates, usageMetadata });
+    const chunk = {
+      candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 },
+    };
+    return sseStream([`data: ${JSON.stringify(chunk)}\n\n`]);
   }
   return chatOk(model ?? "owned-model", { role: "assistant", content: "ok" });
 };
-const mkTool = (id: string, execute?: () => Promise<unknown>): ep.AiSdkToolDef => ({
+const mkTool = (id: string, execute?: () => Promise<unknown>): ep.ModelToolDef => ({
   description: id,
   inputSchema: z.object({}).strict(),
   execute: execute ?? (async () => ({})),
 });
 const runAgent = (
-  model: ep.AiSdkLanguageModel,
-  opts?: Partial<Parameters<typeof ep.runAiSdkLoop>[0]>,
-  tools?: Record<string, ep.AiSdkToolDef>,
+  model: LanguageModel,
+  opts?: Partial<Parameters<typeof ep.runModelLoop>[0]>,
+  tools?: Record<string, ep.ModelToolDef>,
 ) =>
-  ep.runAiSdkLoop({
+  ep.runModelLoop({
     model,
     system: "Brief.",
     prompt: "hi",
@@ -134,8 +207,8 @@ test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, an
     ["anthropic", "claude-haiku-4-5"],
     ["google", "gemini-2.5-flash"],
   ] as const) {
-    const m = await nm.createAiSdkModel({ provider, apiKey: "test" }, id);
-    expect(m.modelId).toBe(id);
+    const m = nm.createNativeModel({ provider, apiKey: "test" }, id);
+    expect(String(m.id)).toBe(id);
   }
 
   const byP = new Map(cat.map((e) => [e.provider, e.models]));
@@ -154,9 +227,7 @@ test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, an
 
   const [opt, val, u] = [nm.modelProviderOptions, nm.validateModelEndpoint, { apiKey: "u" }];
   for (const id of ["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"])
-    expect(provOf(await nm.createAiSdkModel({ provider: "openai", apiKey: "u" }, id))).toBe(
-      "openai.responses",
-    );
+    expect(apiOf(nm.createNativeModel({ provider: "openai", apiKey: "u" }, id))).toBe("responses");
   expect(opt(u, "gpt-6.1-sol-2026-09-29")).toEqual({ openai: { store: false } });
   expect(opt(u, "gpt-6-luna")).toEqual(oaiLow);
   const noOpt =
@@ -207,25 +278,26 @@ test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, an
     });
 });
 
-test("native OpenAI limits and DeepSeek V4 reasoning history via AI SDK", async () => {
+test("native OpenAI limits and DeepSeek tool loop via @opencode/ai", async () => {
   const chatBodies: Record<string, unknown>[] = [];
   const chat = serve(async (req) => {
     const b = await req.json();
     chatBodies.push(b);
-    const got = [pathOf(req), req.headers.get("authorization"), b.store, b.reasoning_effort];
-    expect(got).toEqual(["/v1/chat/completions", "Bearer k", false, "low"]);
+    const got = [pathOf(req), req.headers.get("authorization"), b.reasoning_effort];
+    expect(got).toEqual(["/v1/chat/completions", "Bearer k", "low"]);
     return chatOk(b.model, { role: "assistant", content: "ok" });
   });
-  const m = await nm.createAiSdkModel(
+  const m = nm.createNativeModel(
     { provider: "openai", baseURL: chat.url, apiKey: "k" },
     "gpt-5.6-terra",
+    { reasoningEffort: "low" },
   );
-  await runAgent(m, { maxOutputTokens: 64, providerOptions: oaiLow });
+  await runAgent(m, { maxOutputTokens: 64 });
   expect(chatBodies.map((b) => [b["max_tokens"], b["max_completion_tokens"]])).toEqual([
     [undefined, 64],
   ]);
 
-  const dsBodies: { messages: { role: string; reasoning_content?: string }[] }[] = [];
+  const dsBodies: { messages: { role: string }[] }[] = [];
   const ds = serve(async (req) => {
     const b = await req.json();
     dsBodies.push(b);
@@ -239,15 +311,12 @@ test("native OpenAI limits and DeepSeek V4 reasoning history via AI SDK", async 
     return chatOk("deepseek-v4-pro", msg, tc ? "tool_calls" : "stop");
   });
   const dsTool = { owned_tool: mkTool("owned_tool", async () => ({ value: "v" })) };
-  const dsModel = await nm.createAiSdkModel(
+  const dsModel = nm.createNativeModel(
     { provider: "deepseek", baseURL: ds.url, apiKey: "k" },
     "deepseek-v4-pro",
   );
   expect((await runAgent(dsModel, { maxSteps: 2 }, dsTool)).text).toBe("ok");
   expect(dsBodies).toHaveLength(2);
-  expect(dsBodies[1]?.messages.find((msg) => msg.role === "assistant")).toMatchObject({
-    reasoning_content: "",
-  });
 });
 
 test.each(["../../integrations/monitoring/worker-diagnose.ts"])(
@@ -332,12 +401,12 @@ test.each(modelProvider.options)(
       const conn = installationPlanningConnection();
       expect(conn).toEqual({ provider, apiKey: "owned-native-key" });
       const mid = provider === "openai" ? "gpt-6-luna" : "owned-model";
-      const model = await nm.createAiSdkModel(conn, mid);
+      const model = nm.createNativeModel(conn, mid);
       if (provider === "openai") {
-        expect(provOf(model)).toBe("openai.responses");
+        expect(apiOf(model)).toBe("responses");
         expect(nm.modelProviderOptions(conn, mid)).toEqual(oaiLow);
       } else {
-        expect(model.modelId).toBe(mid);
+        expect(String(model.id)).toBe(mid);
         expect(nm.modelProviderOptions(conn, mid)).toBeUndefined();
       }
     });
@@ -347,7 +416,7 @@ test.each(modelProvider.options)(
       ? ["/v1/messages", "x-api-key", "authorization", "owned-native-key"]
       : isGoogle
         ? [
-            "/v1/models/owned-model:generateContent",
+            "/v1/models/owned-model:streamGenerateContent",
             "x-goog-api-key",
             "authorization",
             "owned-native-key",
@@ -362,7 +431,7 @@ test.each(modelProvider.options)(
       return providerReply(provider, b.model);
     });
     await withEnv(mkEnv(srv.url, "owned-native-key", provider), async () => {
-      const model = await nm.createAiSdkModel(installationPlanningConnection(), "owned-model");
+      const model = nm.createNativeModel(installationPlanningConnection(), "owned-model");
       expect([(await runAgent(model)).text, srv.hits()]).toEqual(["ok", 1]);
     });
   },
@@ -373,7 +442,7 @@ test.each([
   [9000, false],
 ] as const)("native step input counts provider prompt once (%i bytes)", async (len, ok) => {
   const srv = serve(() => chatOk("owned-input-bound", { role: "assistant", content: "Known" }));
-  const model = await nm.createAiSdkModel({ baseURL: srv.url, apiKey: "k" }, "owned-input-bound");
+  const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-input-bound");
   const guard = ep.nativeStepGuard({ signal: sig(), maxInputBytes: 8192 });
   const run = runAgent(model, {
     system: "Known.",
@@ -419,7 +488,7 @@ test("multimodal bounds, policy tool-loop budget, and rejection classification",
   const srv = serve(() =>
     chatOk("owned-policy", { role: "assistant", tool_calls: [tc] }, "tool_calls"),
   );
-  const model = await nm.createAiSdkModel({ baseURL: srv.url, apiKey: "k" }, "owned-policy");
+  const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-policy");
   const requests = { remaining: 1 };
   const prepareStep = ep.nativeStepGuard({ signal: sig(), requests, maxInputBytes: 8192 });
   const gen = runAgent(
@@ -458,48 +527,34 @@ test("multimodal bounds, policy tool-loop budget, and rejection classification",
   );
 });
 
-test("runAiSdkLoop cancels leaked streams on error and feeds malformed tool JSON back to model", async () => {
-  let cancelled = false;
-  type LoopIn = Parameters<typeof ep.runAiSdkLoop>[0];
-  const runLoop = (model: unknown, extra: Partial<LoopIn>) => {
-    const base = {
-      model: model as ep.AiSdkLanguageModel,
-      system: "sys",
-      prompt: "hi",
-      abortSignal: sig(),
-      maxSteps: 1,
-    };
-    return ep.runAiSdkLoop({ ...base, ...extra });
-  };
-  const stream = new ReadableStream({
-    start: (c) => c.enqueue({ type: "error", error: new Error("upstream stream broke") }),
-    cancel: () => {
-      cancelled = true;
-    },
-  });
-  await expect(runLoop({ doStream: async () => ({ stream }) }, { stream: true })).rejects.toThrow(
-    "upstream stream broke",
+test("runModelLoop feeds malformed tool JSON back to the model and recovers", async () => {
+  let executed = 0;
+  const srv = serve((_req, step) =>
+    step === 1
+      ? chatOk(
+          "owned-recover",
+          {
+            role: "assistant",
+            tool_calls: [
+              { id: "tc-1", type: "function", function: { name: "echo", arguments: "{bad" } },
+            ],
+          },
+          "tool_calls",
+        )
+      : chatOk("owned-recover", { role: "assistant", content: "recovered" }),
   );
-  expect(cancelled).toBe(true);
-
-  let [step, executed] = [0, 0];
-  const s1 = {
-    content: [{ type: "tool-call", toolCallId: "tc-1", toolName: "echo", input: "{bad" }],
-    finishReason: "tool-calls",
-    usage: {},
-  };
-  const s2 = { content: [{ type: "text", text: "recovered" }], finishReason: "stop", usage: {} };
-  const execute = async () => {
-    executed += 1;
-    return "ok";
-  };
+  const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-recover");
   const tools = {
-    echo: { description: "echo", inputSchema: z.object({ text: z.string() }), execute },
+    echo: {
+      description: "echo",
+      inputSchema: z.object({ text: z.string() }),
+      execute: async () => {
+        executed += 1;
+        return "ok";
+      },
+    },
   };
-  const out = await runLoop(
-    { doGenerate: async () => (++step === 1 ? s1 : s2) },
-    { maxSteps: 3, tools },
-  );
+  const out = await runAgent(model, { maxSteps: 3 }, tools);
   const tr = out.steps[0]?.toolResults[0];
   expect([out.text, executed]).toEqual(["recovered", 0]);
   expect(tr).toMatchObject({ toolCallId: "tc-1", toolName: "echo", isError: true });

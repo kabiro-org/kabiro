@@ -1,3 +1,8 @@
+import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
+import { model as deepseekModel } from "@opencode/ai/providers/deepseek";
+import { model as googleModel } from "@opencode/ai/providers/google";
+import { model as openaiChatModel } from "@opencode/ai/providers/openai/chat";
+import { model as openaiResponsesModel } from "@opencode/ai/providers/openai/responses";
 import { type ModelConnectionMetadata, type ModelProvider, modelIdInput } from "#domain/models";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
@@ -177,37 +182,44 @@ export function validateModelEndpoint(
   return url.toString().replace(/\/$/, "");
 }
 
-export async function createAiSdkModel(connection: ResolvedModelConnection, modelId: string) {
-  const provider = connection.provider ?? "openai";
-  const id = modelIdInput.parse(modelId);
-  if (id.startsWith(`${provider}/`))
-    throw new CommandError("conflict", "Select the provider model ID without a provider prefix");
-  const baseURL = connection.baseURL;
-  const responses = modelProviderOptions(connection, id) !== undefined;
-  const options = { apiKey: connection.apiKey, ...(baseURL ? { baseURL } : {}) };
-  switch (provider) {
-    case "anthropic": {
-      const { createAnthropic } = await import("@ai-sdk/anthropic");
-      return createAnthropic(options)(id);
-    }
-    case "deepseek": {
-      const { createDeepSeek } = await import("@ai-sdk/deepseek");
-      return createDeepSeek(options)(id);
-    }
-    case "google": {
-      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
-      return createGoogleGenerativeAI(options)(id);
-    }
-    case "openai": {
-      const { createOpenAI } = await import("@ai-sdk/openai");
-      const sdk = createOpenAI(options);
-      return responses ? sdk.responses(id) : sdk.chat(id);
-    }
-  }
-}
-
 export function modelProviderOptions(connection: ResolvedModelConnection, modelId: string) {
   if ((connection.provider ?? "openai") !== "openai") return undefined;
   const options = openaiResponsesOptions.get(modelId);
   return options ? { openai: { ...options } } : undefined;
+}
+
+export function createNativeModel(
+  connection: ResolvedModelConnection,
+  modelId: string,
+  extra?: { reasoningEffort?: "low" | "medium" | "high" | undefined },
+) {
+  const provider = connection.provider ?? "openai";
+  const id = modelIdInput.parse(modelId);
+  if (id.startsWith(`${provider}/`))
+    throw new CommandError("conflict", "Select the provider model ID without a provider prefix");
+  const base = {
+    apiKey: connection.apiKey,
+    ...(connection.baseURL ? { baseURL: connection.baseURL } : {}),
+  };
+  switch (provider) {
+    case "anthropic":
+      return anthropicModel(id, base);
+    case "deepseek":
+      return deepseekModel(id, base);
+    case "google":
+      return googleModel(id, base);
+    case "openai": {
+      const preset = openaiResponsesOptions.get(id);
+      const settings = {
+        ...base,
+        ...(preset ? { store: preset.store } : {}),
+        ...(extra?.reasoningEffort
+          ? { reasoningEffort: extra.reasoningEffort }
+          : preset?.reasoningEffort
+            ? { reasoningEffort: preset.reasoningEffort }
+            : {}),
+      };
+      return preset ? openaiResponsesModel(id, settings) : openaiChatModel(id, settings);
+    }
+  }
 }

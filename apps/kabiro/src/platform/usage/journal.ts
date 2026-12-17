@@ -201,7 +201,33 @@ const messagesSchema = z.object({
   input_tokens_details: z.object({ cached_tokens: optCount }).optional(),
 });
 
+function normalizedUsageCounters(usage: unknown): UsageCounters | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+  const u = usage as Record<string, unknown>;
+  const num = (key: string) => (typeof u[key] === "number" ? (u[key] as number) : undefined);
+  const [nonCached, totalIn, output, read, write, reasoning] = [
+    num("nonCachedInputTokens"),
+    num("inputTokens"),
+    num("outputTokens"),
+    num("cacheReadInputTokens"),
+    num("cacheWriteInputTokens"),
+    num("reasoningTokens"),
+  ];
+  if (nonCached === undefined && totalIn === undefined && output === undefined) return undefined;
+  return {
+    input:
+      nonCached ??
+      (totalIn !== undefined ? Math.max(0, totalIn - (read ?? 0) - (write ?? 0)) : null),
+    output: output ?? null,
+    cacheRead: read ?? null,
+    cacheWrite: write ?? 0,
+    reasoning: reasoning ?? null,
+  };
+}
+
 function modelCounters(usage: unknown, provider: string): UsageCounters {
+  const direct = normalizedUsageCounters(usage);
+  if (direct) return direct;
   let raw = usage;
   for (let i = 0; i < 3; i++) {
     const w = rawInput.safeParse(raw);
