@@ -29,7 +29,7 @@ export function productionBuildEnvironment(environment: Record<string, string | 
 
 function needsTheiaTestBuild(source: string) {
   return scanImports(source).some(({ path }) =>
-    /\/deploy\/theia-ide\/(?:node_modules\/|kabiro-ide-extension\/lib\/)/.test(path),
+    /(?:\/deploy\/theia-ide|\.\.)\/(?:node_modules\/|kabiro-ide-extension\/lib\/)/.test(path),
   );
 }
 

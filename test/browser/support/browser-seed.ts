@@ -11,7 +11,7 @@ import {
   seedProjectGraph,
 } from "../../fixtures/integration-helpers";
 import { browserBootstrap, mockKabiroFunctions } from "../../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../../support/kabiro-fixture";
+import { deleteKabiroProject, signIn } from "../../fixtures/kabiro-fixture";
 
 export type BrowserProjectSeed = {
   id?: string;

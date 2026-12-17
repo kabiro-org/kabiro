@@ -6,8 +6,8 @@ import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { developerIDEOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
-import { signIn } from "../support/kabiro-fixture";
-import { luminance, rgb } from "../support/visual-contrast";
+import { signIn } from "../fixtures/kabiro-fixture";
+import { luminance, rgb } from "../fixtures/visual-contrast";
 import { expectNoHorizontalOverflow, unavailableWorkspaceMocks } from "./support/browser-seed";
 
 // --- Editor cookie isolation ---

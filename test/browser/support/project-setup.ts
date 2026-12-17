@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { ProjectSetupView, SetupTask, SetupTaskView } from "#domain/project";
 import { test as base, openProjectMenu } from "../../fixtures/browser-test";
-import { signIn as suiteSignIn } from "../../support/kabiro-fixture";
+import { signIn as suiteSignIn } from "../../fixtures/kabiro-fixture";
 
 export type SignIn = (page: Page) => Promise<void>;
 

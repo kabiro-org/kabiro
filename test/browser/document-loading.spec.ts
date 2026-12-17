@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { test } from "../fixtures/browser-test";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { deleteKabiroProject, signIn } from "../fixtures/kabiro-fixture";
 import {
   expectNoHorizontalOverflow,
   mockUnavailableWorkspaceRuntime,

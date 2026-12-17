@@ -18,7 +18,7 @@
         "scripts/**/*.test.ts",
         "test/browser/**/*.spec.ts",
         "test/integration/**/*.test.ts",
-        "test/support/**/*.test.ts",
+        "deploy/theia-ide/test/**/*.test.ts",
         "apps/**/*.test.{ts,tsx}",
         "packages/**/*.test.{ts,tsx}"
       ],

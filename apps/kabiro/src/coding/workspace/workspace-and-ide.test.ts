@@ -13,7 +13,7 @@ import {
   isTreeTouchClick,
   treeTouchGesture,
 } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-tree-touch";
-import { luminance } from "../../../../../test/support/visual-contrast";
+import { luminance } from "../../../../../test/fixtures/visual-contrast";
 import {
   isThemePreference,
   readStoredThemePreference,

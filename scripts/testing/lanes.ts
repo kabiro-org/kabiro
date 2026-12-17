@@ -257,7 +257,7 @@ if (import.meta.main) {
   if (!["unit", "controllers", "native"].includes(lane)) throw new Error("Unknown test lane");
   const roots =
     lane === "unit"
-      ? ["apps/kabiro/src", "packages", "scripts", "test/support"]
+      ? ["apps/kabiro/src", "packages", "scripts", "deploy/theia-ide/test"]
       : ["test/integration"];
   const paths: string[] = [];
   for (const r of roots)

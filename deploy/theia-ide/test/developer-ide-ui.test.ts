@@ -3,21 +3,21 @@ import {
   KabiroSourceClient,
   SourceResponseError,
   type SourceTransport,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-source-client";
-import { workspaceResource } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
-import { KabiroWorkspaceLabels } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-labels";
+} from "../kabiro-ide-extension/lib/browser/kabiro-source-client";
+import { workspaceResource } from "../kabiro-ide-extension/lib/browser/kabiro-workspace-files";
+import { KabiroWorkspaceLabels } from "../kabiro-ide-extension/lib/browser/kabiro-workspace-labels";
 import {
   AgentFollowGate,
   activityNavigationMessage,
-} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-activity-message";
-import { KabiroWorkspaceFileSearch } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-workspace-file-search";
+} from "../kabiro-ide-extension/src/browser/kabiro-activity-message";
+import { KabiroWorkspaceFileSearch } from "../kabiro-ide-extension/src/browser/kabiro-workspace-file-search";
 import {
   KabiroWriteContext,
   kabiroWriterLabel,
-} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-write-context";
-import type { StatusBarEntry } from "../../deploy/theia-ide/node_modules/@theia/core/lib/browser/status-bar/status-bar";
-import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
-import { FileStat } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
+} from "../kabiro-ide-extension/src/browser/kabiro-write-context";
+import type { StatusBarEntry } from "../node_modules/@theia/core/lib/browser/status-bar/status-bar";
+import URI from "../node_modules/@theia/core/lib/common/uri";
+import { FileStat } from "../node_modules/@theia/filesystem/lib/common/files";
 
 const statusBarWrites: Array<{ id: string; entry: StatusBarEntry }> = [];
 function latestStatusBarEntry() {
@@ -25,19 +25,16 @@ function latestStatusBarEntry() {
   if (!write) throw new Error("Status bar did not receive the updated entry");
   return write.entry;
 }
-mock.module(
-  "../../deploy/theia-ide/node_modules/@theia/core/lib/browser/status-bar/status-bar",
-  () => ({
-    StatusBarImpl: class {
-      async setElement(id: string, entry: StatusBarEntry) {
-        statusBarWrites.push({ id, entry });
-      }
-    },
-  }),
-);
+mock.module("../node_modules/@theia/core/lib/browser/status-bar/status-bar", () => ({
+  StatusBarImpl: class {
+    async setElement(id: string, entry: StatusBarEntry) {
+      statusBarWrites.push({ id, entry });
+    }
+  },
+}));
 const markdownInputs: string[] = [];
 mock.module(
-  "../../deploy/theia-ide/node_modules/@theia/monaco-editor-core/esm/vs/base/browser/markdownRenderer",
+  "../node_modules/@theia/monaco-editor-core/esm/vs/base/browser/markdownRenderer",
   () => ({
     renderAsPlaintext(value: { value: string }) {
       markdownInputs.push(value.value);
@@ -45,9 +42,7 @@ mock.module(
     },
   }),
 );
-const { KabiroStatusBar } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-status-bar"
-);
+const { KabiroStatusBar } = await import("../kabiro-ide-extension/src/browser/kabiro-status-bar");
 
 function stubFileSearchTransport(
   tree: Record<string, Array<{ name: string; kind: "file" | "directory" }>>,

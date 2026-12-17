@@ -3,18 +3,14 @@ import {
   languageConnection,
   languagePreset,
   languageRequest,
-} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-language-connection";
-import { TextmateRegistry } from "../../deploy/theia-ide/node_modules/@theia/monaco/lib/browser/textmate/textmate-registry";
-import {
-  loadWASM,
-  OnigScanner,
-  OnigString,
-} from "../../deploy/theia-ide/node_modules/vscode-oniguruma";
-import { parseRawGrammar, Registry } from "../../deploy/theia-ide/node_modules/vscode-textmate";
+} from "../kabiro-ide-extension/src/browser/kabiro-language-connection";
+import { TextmateRegistry } from "../node_modules/@theia/monaco/lib/browser/textmate/textmate-registry";
+import { loadWASM, OnigScanner, OnigString } from "../node_modules/vscode-oniguruma";
+import { parseRawGrammar, Registry } from "../node_modules/vscode-textmate";
 
 const registered: Array<{ id: string; extensions: string[] }> = [];
 const configurations = new Map<string, unknown>();
-mock.module("../../deploy/theia-ide/node_modules/@theia/monaco-editor-core", () => ({
+mock.module("../node_modules/@theia/monaco-editor-core", () => ({
   languages: {
     register: (language: { id: string; extensions: string[] }) => registered.push(language),
     setLanguageConfiguration: (id: string, configuration: unknown) =>
@@ -22,16 +18,13 @@ mock.module("../../deploy/theia-ide/node_modules/@theia/monaco-editor-core", () 
   },
 }));
 const { KabiroLanguageGrammars, kabiroLanguages } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-language-grammars"
+  "../kabiro-ide-extension/lib/browser/kabiro-language-grammars"
 );
 const registry = new TextmateRegistry();
 new KabiroLanguageGrammars().registerTextmateLanguage(registry);
 await loadWASM(
   await Bun.file(
-    new URL(
-      "../../deploy/theia-ide/node_modules/vscode-oniguruma/release/onig.wasm",
-      import.meta.url,
-    ),
+    new URL("../node_modules/vscode-oniguruma/release/onig.wasm", import.meta.url),
   ).arrayBuffer(),
 );
 

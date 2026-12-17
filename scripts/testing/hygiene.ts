@@ -84,7 +84,7 @@ async function checkUnitTestContracts(violations: string[]) {
         "apps/**/*.test.{ts,tsx}",
         "packages/**/*.test.{ts,tsx}",
         "scripts/**/*.test.ts",
-        "test/support/**/*.test.ts",
+        "deploy/theia-ide/test/**/*.test.ts",
       ].map((p) => loadGlob(p)),
     )
   ).flat();

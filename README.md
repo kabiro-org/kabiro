@@ -146,7 +146,7 @@ Kabiro owns product authority, approvals, and execution intent; pinned official 
 | `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Better Auth (`auth`), Forgejo adapter (`forge`), and Kubernetes/Substrate profile (`runtime-kubernetes`). |
 | `services/` | Go runtime services: `runtime-connector` (in-Actor connector) and `substrate-control` (Substrate API/router bridge). |
 | `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md) (with built-in Traefik v3 edge + public ACME DNS-01 TLS + TCP SSH), [Substrate operator profile](deploy/substrate/README.md), and container images (`kabiro`, `theia-ide`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
-| `test/` | Playwright browser journeys (`test/browser/`), controller/database/native integration suites (`test/integration/`), and shared fixtures (`test/fixtures/`, `test/support/`). |
+| `test/` | Playwright browser journeys (`test/browser/`), controller/database/native integration suites (`test/integration/`), and shared fixtures (`test/fixtures/`). |
 | `scripts/` & `templates/` | Local launcher, test lane runners, release qualification gates, and starter/release templates. |
 
 ## Commands and test lanes

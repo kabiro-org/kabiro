@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { AIError, ai } from "@opencode/ai";
 import { model as openaiModel } from "@opencode/ai/providers/openai/responses";
-import { fakeResponsesOutput } from "../../../../../test/support/fake-openai-responses";
+import { fakeResponsesOutput } from "../../../../../test/fixtures/fake-openai-responses";
 import type { UsageEntry } from "../../platform/usage/journal";
 import { modelProbeExplanation } from "./connection-state";
 import { probeModel } from "./probe";

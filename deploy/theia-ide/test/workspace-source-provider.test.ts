@@ -1,24 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import composition from "../../deploy/theia-ide/browser-app/package.json";
+import composition from "../browser-app/package.json";
 import {
   KabiroSourceClient,
   type SourceChange,
   SourceResponseError,
   type SourceTransport,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-source-client";
+} from "../kabiro-ide-extension/lib/browser/kabiro-source-client";
 import {
   KabiroWorkspaceFiles,
   workspaceResource,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
+} from "../kabiro-ide-extension/lib/browser/kabiro-workspace-files";
 import {
   requestedWorkspace,
   selectedWorkspaceLocation,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-location";
-import { KabiroWorkspaceSearch } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-search";
-import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
-import { FileOperationError } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
-import type { SearchInWorkspaceResult } from "../../deploy/theia-ide/node_modules/@theia/search-in-workspace/lib/common/search-in-workspace-interface";
+} from "../kabiro-ide-extension/lib/browser/kabiro-workspace-location";
+import { KabiroWorkspaceSearch } from "../kabiro-ide-extension/lib/browser/kabiro-workspace-search";
+import URI from "../node_modules/@theia/core/lib/common/uri";
+import { FileOperationError } from "../node_modules/@theia/filesystem/lib/common/files";
+import type { SearchInWorkspaceResult } from "../node_modules/@theia/search-in-workspace/lib/common/search-in-workspace-interface";
 
 function stubSourceEvents(readyState = 2) {
   const original = globalThis.EventSource;

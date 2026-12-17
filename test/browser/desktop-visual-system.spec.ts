@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { openProjectMenu, test } from "../fixtures/browser-test";
-import { signIn } from "../support/kabiro-fixture";
+import { signIn } from "../fixtures/kabiro-fixture";
 import {
   createBrowserSession,
   expectNoHorizontalOverflow,

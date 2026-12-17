@@ -5,8 +5,8 @@ import {
   kabiroTerminalClosePath,
   kabiroTerminalPath,
   runtimePreparationCopy,
-} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
-import { fixtureValue } from "../fixtures/value";
+} from "../kabiro-ide-extension/src/browser/kabiro-runtime-context";
+import { fixtureValue } from "../../../test/fixtures/value";
 
 const base =
   "http://developer.1.h3000.editor.runtime.localhost:3000/editor/11111111-1111-4111-8111-111111111111/1/";

@@ -8,7 +8,7 @@ import {
   forgeBindingDatabase,
   forgeRepositoryBindingMatrix,
   useForgeBindingEnvironment,
-} from "../../../../../test/support/forge-repository-binding";
+} from "../../../../../test/fixtures/forge-repository-binding";
 import { createKnowledgeController } from "./controller";
 import { kabiroForgeSource } from "./forge-source";
 import { listDirectory, repositoryMap } from "./generation-support";

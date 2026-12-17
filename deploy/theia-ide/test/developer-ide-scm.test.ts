@@ -2,16 +2,16 @@ import { describe, expect, test } from "bun:test";
 import {
   activeIDEFile,
   setActiveIDEFile,
-} from "../../apps/kabiro/src/app/desktop/desktop-space-state";
+} from "../../../apps/kabiro/src/app/desktop/desktop-space-state";
 import {
   createDeveloperIDESession,
   handleEditorFrameMessage,
-} from "../../apps/kabiro/src/coding/workspace/ide-messages";
-import { personalCodingPromptInput } from "../../apps/kabiro/src/coding/workspace/personal-coding";
+} from "../../../apps/kabiro/src/coding/workspace/ide-messages";
+import { personalCodingPromptInput } from "../../../apps/kabiro/src/coding/workspace/personal-coding";
 import {
   KabiroGitClient,
   kabiroGitStatus,
-} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-git-client";
+} from "../kabiro-ide-extension/src/browser/kabiro-git-client";
 
 const workspaceID = "11111111-1111-4111-8111-111111111111";
 const baseURL = "https://editor.invalid/editor/22222222-2222-4222-8222-222222222222/1/";

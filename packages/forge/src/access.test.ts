@@ -3,7 +3,7 @@ import { fixtureValue } from "../../../test/fixtures/value";
 import {
   forgeBinding,
   forgeRepositoryBindingMatrix,
-} from "../../../test/support/forge-repository-binding";
+} from "../../../test/fixtures/forge-repository-binding";
 import { createForgejoAccess, forgeUsername } from "./access";
 import { createForgejoReleases, type PublicationRun } from "./releases";
 import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "./repository";

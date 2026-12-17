@@ -3,7 +3,8 @@ import { prepareTestPrerequisites, verificationEnvironment } from "./test-prereq
 
 const root = resolve(import.meta.dir, "../..");
 const selected: string[] = [];
-for await (const path of new Bun.Glob("test/support/**/*.test.ts").scan(root)) selected.push(path);
+for await (const path of new Bun.Glob("deploy/theia-ide/test/**/*.test.ts").scan(root))
+  selected.push(path);
 const env = verificationEnvironment(process.env);
 await prepareTestPrerequisites(selected, env);
 const child = Bun.spawn(

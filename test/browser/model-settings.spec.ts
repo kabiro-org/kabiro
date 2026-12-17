@@ -5,7 +5,7 @@ import { serverCall } from "../../apps/kabiro/src/platform/server-functions/resu
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
-import { signIn } from "../support/kabiro-fixture";
+import { signIn } from "../fixtures/kabiro-fixture";
 import {
   expectNoHorizontalOverflow,
   mockUnavailableWorkspaceRuntime,

@@ -4,7 +4,7 @@ import { defaultExecutionPolicy, type ExecutionPolicy } from "#domain/usage";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { mockUsageFunctions } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { deleteKabiroProject, signIn } from "../fixtures/kabiro-fixture";
 import {
   expectNoHorizontalOverflow,
   mockUnavailableWorkspaceRuntime,
