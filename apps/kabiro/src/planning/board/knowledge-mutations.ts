@@ -53,18 +53,13 @@ export async function moveKnowledgePage(
     throw classifyMovePageError(cause);
   }
   const byId = new Map(pages.map((page) => [page.id, page]));
-  const updates: Array<{
-    id: string;
-    sortOrder: number;
-    expectedVersion: number;
-    version: number;
-  }> = [];
+  const updates: Array<{ id: string; sortOrder: number; version: number }> = [];
   let nextVersion = current.version;
   for (const [sortOrder, id] of order.entries()) {
     const page = byId.get(id);
     if (page && (page.sortOrder !== sortOrder || page.parentId !== args.parentId)) {
       const bumped = page.version + 1;
-      updates.push({ id, sortOrder, expectedVersion: page.version, version: bumped });
+      updates.push({ id, sortOrder, version: bumped });
       if (id === args.pageId) nextVersion = bumped;
     }
   }
@@ -77,35 +72,15 @@ export async function moveKnowledgePage(
       updates.map((u) => sql`${u.sortOrder}::integer`),
       sql`, `,
     );
-    const expectedVersionArray = sql.join(
-      updates.map((u) => sql`${u.expectedVersion}::bigint`),
-      sql`, `,
-    );
-    const versionArray = sql.join(
-      updates.map((u) => sql`${u.version}::bigint`),
-      sql`, `,
-    );
-    const updated = await db.execute<{ id: string }>(sql`
+    await db.execute(sql`
       UPDATE kabiro.knowledge_page AS kp
       SET parent_id = ${args.parentId}::uuid,
           sort_order = u.sort_order,
-          version = u.version,
+          version = kp.version + 1,
           updated_at = now()
-      FROM unnest(
-        ARRAY[${idArray}]::uuid[],
-        ARRAY[${sortOrderArray}]::integer[],
-        ARRAY[${expectedVersionArray}]::bigint[],
-        ARRAY[${versionArray}]::bigint[]
-      ) AS u(id, sort_order, expected_version, version)
-      WHERE kp.id = u.id
-        AND kp.project_id = ${args.projectId}::uuid
-        AND kp.state = 'active'
-        AND kp.version = u.expected_version
-      RETURNING kp.id
+      FROM unnest(ARRAY[${idArray}]::uuid[], ARRAY[${sortOrderArray}]::integer[]) AS u(id, sort_order)
+      WHERE kp.id = u.id AND kp.project_id = ${args.projectId}::uuid AND kp.state = 'active'
     `);
-    if (updated.length !== updates.length) {
-      throw new CommandError("conflict", "Wiki page order changed. Try again.");
-    }
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   }
   return { pageId: args.pageId, parentId: args.parentId, version: nextVersion };
@@ -126,11 +101,10 @@ export async function setKnowledgePageIcon(
       updatedAt: sql`CASE WHEN ${knowledgePage.icon} = ${args.icon} THEN ${knowledgePage.updatedAt} ELSE now() END`,
     })
     .where(
-      sql`${knowledgePage.id} = ${args.pageId}::uuid AND ${knowledgePage.projectId} = ${args.projectId}::uuid AND ${knowledgePage.state} = 'active' AND ${knowledgePage.version} = ${args.expectedVersion}`,
+      sql`${knowledgePage.id} = ${args.pageId}::uuid AND ${knowledgePage.projectId} = ${args.projectId}::uuid AND ${knowledgePage.state} = 'active'`,
     )
     .returning({ id: knowledgePage.id, icon: knowledgePage.icon, version: knowledgePage.version });
-  if (!updated) throw new CommandError("conflict", "Wiki page changed. Try again.");
-  if (updated.version !== args.expectedVersion)
-    await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
+  if (!updated) throw new CommandError("not-found", "Wiki page not found.");
+  await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   return { pageId: updated.id, icon: updated.icon, version: updated.version };
 }

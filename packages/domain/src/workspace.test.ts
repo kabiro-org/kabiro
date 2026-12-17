@@ -5,12 +5,10 @@ import { join } from "node:path";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "./digests";
 import {
   computeOpenSSHFingerprint,
-  decodeUTF8Text,
   type LocalIDEKind,
   localAgentPrompt,
   parseOpenSSHPublicKey,
   parseWorkspaceSSHUsername,
-  UTF8TextPageError,
   workspaceLocalIDEURL,
   workspaceSSHCommand,
   workspaceSSHConfigBlock,
@@ -18,9 +16,7 @@ import {
   workspaceSSHUsername,
 } from "./workspace";
 
-const enc = (s: string) => new TextEncoder().encode(s);
-
-test("workspace identities, SSH helpers, key fingerprint, and UTF-8 paging", async () => {
+test("workspace identities, SSH helpers, and key fingerprint", async () => {
   const pid = "20e65e28-8bad-4c05-a063-3b629808d549";
   const u1 = "01994a7d-0000-7000-8000-000000000001";
   const c1 = "01994a7d-0000-7000-8000-000000000002";
@@ -98,9 +94,4 @@ test("workspace identities, SSH helpers, key fingerprint, and UTF-8 paging", asy
     'workspace({ action: "ssh" })',
   ])
     expect(pr).toContain(s);
-
-  const boms = enc("\ufeff\ufffd\ufeff");
-  expect(decodeUTF8Text(boms)).toBe("\ufeff\ufffd\ufeff");
-  expect(() => decodeUTF8Text(Uint8Array.from([0xe2, 0x82]))).toThrow(UTF8TextPageError);
-  expect(decodeUTF8Text(enc("valid"))).toBe("valid");
 });

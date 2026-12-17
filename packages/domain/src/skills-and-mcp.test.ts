@@ -241,24 +241,6 @@ test("skill library, skills schema, starters, import preview, native invocation,
     M.resolveMCPChoice([b], uid(), "build"),
   ]).toEqual(["personal", "disable", "system", undefined, undefined]);
 
-  const tool = {
-    name: "read",
-    description: "R",
-    inputSchema: { type: "object" as const },
-    digest: "a".repeat(64),
-    readOnlyHint: false,
-  };
-  expect(() =>
-    M.validateMCPSelection([tool], [{ name: "read", digest: tool.digest }]),
-  ).not.toThrow();
-  for (const sel of [
-    [],
-    [{ name: "read", digest: "b".repeat(64) }],
-    [{ name: "write", digest: tool.digest }],
-    [tool, tool],
-  ])
-    expect(() => M.validateMCPSelection([tool], sel)).toThrow();
-
   expect([
     LC.libraryCoverCatalog.length,
     new Set(LC.libraryCoverCatalog.map((c) => c.key)).size,

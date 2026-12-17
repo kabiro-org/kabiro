@@ -2,7 +2,7 @@ import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { libraryItem } from "#db/schema";
-import { type LibraryCoverKey, libraryCoverState } from "#domain/skills-and-mcp";
+import type { LibraryCoverKey } from "#domain/skills-and-mcp";
 import { CommandError } from "../../shared/command-error";
 
 type LibraryKind = "skill" | "mcp";
@@ -58,7 +58,12 @@ export async function libraryCoversIn(
         isNotNull(libraryItem.coverKey),
       ),
     );
-  return new Map(rows.map((row) => [row.libraryId, libraryCoverState.parse(row)]));
+  return new Map(
+    rows.map((row) => [
+      row.libraryId,
+      { libraryId: row.libraryId, key: row.key, version: row.version },
+    ]),
+  );
 }
 
 export async function initializeLibraryCoverIn(
@@ -82,7 +87,7 @@ export async function initializeLibraryCoverIn(
 export async function saveLibraryCoverIn(
   sql: DatabaseTransaction,
   kind: LibraryKind,
-  input: { libraryId: string; key: LibraryCoverKey; expectedVersion: number },
+  input: { libraryId: string; key: LibraryCoverKey; expectedVersion?: number },
   userId: string,
 ) {
   const db = drizzleTransaction(sql);
@@ -90,34 +95,12 @@ export async function saveLibraryCoverIn(
     .update(libraryItem)
     .set({
       coverKey: input.key,
-      coverVersion: expression<number>`CASE WHEN ${libraryItem.coverKey} IS NOT DISTINCT FROM ${input.key} THEN ${libraryItem.coverVersion} ELSE ${input.expectedVersion + 1} END`,
+      coverVersion: expression<number>`CASE WHEN ${libraryItem.coverKey} IS NOT DISTINCT FROM ${input.key} THEN COALESCE(${libraryItem.coverVersion}, 1) ELSE COALESCE(${libraryItem.coverVersion}, 0) + 1 END`,
       coverUpdatedBy: userId,
     })
-    .where(
-      and(
-        eq(libraryItem.kind, kind),
-        eq(libraryItem.id, input.libraryId),
-        expression`COALESCE(${libraryItem.coverVersion}, 0) = ${input.expectedVersion}`,
-      ),
-    )
+    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)))
     .returning(coverInvalidationReturning);
-  if (updated) {
-    await notifyMCPCoverInvalidation(sql, kind, updated);
-    return { saved: true };
-  }
-  const [current] = await db
-    .select({
-      key: libraryItem.coverKey,
-      version: libraryItem.coverVersion,
-      updatedBy: libraryItem.coverUpdatedBy,
-    })
-    .from(libraryItem)
-    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)));
-  if (
-    current?.version === input.expectedVersion + 1 &&
-    current.key === input.key &&
-    current.updatedBy === userId
-  )
-    return { saved: true };
-  throw new CommandError("conflict", "This cover changed elsewhere. Reload before saving.");
+  if (!updated) throw new CommandError("not-found", "Library item not found.");
+  await notifyMCPCoverInvalidation(sql, kind, updated);
+  return { saved: true };
 }

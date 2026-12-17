@@ -514,25 +514,6 @@ export const resolveMCPChoice: (
   personal?: boolean,
 ) => MCPChoice | undefined = resolveScopedChoice;
 
-export function validateMCPSelection(
-  available: MCPTool[],
-  selected: Array<{ name: string; digest: string }>,
-) {
-  if (
-    !selected.length ||
-    new Set(selected.map((t) => t.name)).size !== selected.length ||
-    selected.some((t) => !available.some((c) => c.name === t.name && c.digest === t.digest))
-  )
-    throw new Error("Review the current tools before approving read-only access");
-  for (const tool of available.filter((t) => selected.some((item) => item.name === t.name))) {
-    try {
-      z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
-    } catch {
-      throw new Error(`The input schema for "${tool.name}" is not supported by the agent adapter`);
-    }
-  }
-}
-
 // Suggestions are definitions, never pre-authorized connections or enabled defaults.
 export const recommendedMCPs: MCPDefinition[] = [
   {

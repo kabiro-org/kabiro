@@ -238,17 +238,3 @@ export async function computeOpenSSHFingerprint(wireBytes: Uint8Array): Promise<
   for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
   return `SHA256:${btoa(binary).replace(/=+$/, "")}`;
 }
-
-export class UTF8TextPageError extends Error {}
-
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-const invalidEncoding = "UTF-8 text page contains invalid encoding; use a binary file transfer";
-
-export function decodeUTF8Text(content: Uint8Array): string {
-  try {
-    return decoder.decode(content);
-  } catch {
-    throw new UTF8TextPageError(invalidEncoding);
-  }
-}
