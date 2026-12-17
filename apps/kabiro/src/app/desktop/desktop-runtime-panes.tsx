@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, lazy, Show } from "solid-js";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import { retryableMainPreview } from "../../coding/runtime/client";
-import type { RuntimeDockTarget } from "../../coding/runtime/contracts";
+import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import {
   ensureChangeSource,
@@ -16,9 +16,9 @@ import { t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import {
-  type RuntimeContextOption,
   type RuntimeContextStatusTone,
-  type RuntimeContextSubOption,
+  type RuntimePickerItem,
+  type RuntimePickerSection,
   type SplitPaneSlot,
   setActiveIDEFile,
   useDesktopWorkspace,
@@ -33,14 +33,33 @@ export const LazyRuntimeWorkspaceTabs = lazy(async () => ({
 const LazyDeveloperIDEWorkspace = lazy(async () => ({
   default: (await import("../../coding/workspace/developer-ide-workspace")).DeveloperIDEWorkspace,
 }));
-const DeveloperIDEWorkspace = LazyDeveloperIDEWorkspace;
-const RuntimeWorkspaceTabs = LazyRuntimeWorkspaceTabs;
+
+const matchesPreviewTarget = (tab: WorkspaceTab, target: RuntimeDockTarget | undefined): boolean =>
+  Boolean(
+    target &&
+      (tab.id === `preview:${target.id}` ||
+        (target.attemptId &&
+          tab.attemptID === target.attemptId &&
+          tab.appChannel === target.appChannel)),
+  );
 
 export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDependencies) {
   const { signals, workspaces, windowState, permissions, mutate } = dependencies.core;
   const { agentState, presentation } = dependencies;
   const { workspaceActions, reads } = dependencies.controllers;
   const preparingPreviews = new Set<string>();
+
+  const openTab = (tab: WorkspaceTab, activate = true) =>
+    activate ? workspaceActions.openWorkspaceTab(tab) : workspaceActions.upsertBackgroundTab(tab);
+
+  async function withPreviewLock<T>(tabID: string, task: () => Promise<T>): Promise<T> {
+    preparingPreviews.add(tabID);
+    try {
+      return await task();
+    } finally {
+      preparingPreviews.delete(tabID);
+    }
+  }
 
   async function openIDETarget(target: RuntimeDockTarget, options?: { activate?: boolean }) {
     const projectID = signals.selectedProjectID();
@@ -60,8 +79,7 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
       ...(change ? { ticketID: change.ticketId } : {}),
     };
     const opening: WorkspaceTab = { ...baseTab, ...(workspaceID ? { workspaceID } : {}) };
-    if (options?.activate === false) workspaceActions.upsertBackgroundTab(opening);
-    else workspaceActions.openWorkspaceTab(opening);
+    openTab(opening, options?.activate !== false);
     await mutate(
       async () => {
         const source = await (target.workspaceId
@@ -70,16 +88,11 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
             ? ensureChangeSource({ data: [target.changeId] })
             : ensurePersonalSource({ data: [projectID] })
         ).catch((cause: unknown) => {
-          workspaces.update(
-            {
-              ...opening,
-              preparationFailure:
-                cause instanceof Error
-                  ? plainErrorMessage(cause.message)
-                  : t("desktop.errWorkspaceFilesFailed"),
-            },
-            projectID,
-          );
+          const failure =
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("desktop.errWorkspaceFilesFailed");
+          workspaces.update({ ...opening, preparationFailure: failure }, projectID);
           throw cause;
         });
         workspaces.update({ ...baseTab, workspaceID: source.workspaceID }, projectID);
@@ -94,16 +107,7 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
     const activate = options?.activate !== false;
     const existing = workspaces
       .tabs()
-      .find(
-        (tab) =>
-          tab.view === "preview" &&
-          (tab.id === `preview:${target.id}` ||
-            Boolean(
-              target.attemptId &&
-                tab.attemptID === target.attemptId &&
-                tab.appChannel === target.appChannel,
-            )),
-      );
+      .find((tab) => tab.view === "preview" && matchesPreviewTarget(tab, target));
     const readyOrPreparing =
       existing &&
       (preparingPreviews.has(existing.id) ||
@@ -123,13 +127,11 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
       ...(target.attemptId ? { attemptID: target.attemptId } : {}),
       ...(target.appChannel ? { appChannel: target.appChannel } : {}),
     };
-    if (activate) workspaceActions.openWorkspaceTab(previewTab);
-    else workspaceActions.upsertBackgroundTab(previewTab);
+    openTab(previewTab, activate);
     if (target.attemptId || !target.projectId) return;
     const stagingProjectID = target.projectId;
-    preparingPreviews.add(tabID);
-    try {
-      await mutate(
+    await withPreviewLock(tabID, () =>
+      mutate(
         async () => {
           const attempt = await ensureStaging({ data: [stagingProjectID] });
           workspaces.update({ ...previewTab, attemptID: attempt.id }, projectID);
@@ -137,10 +139,8 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
         },
         () => signals.selectedProjectID() === projectID,
         `runtime:${tabID}`,
-      );
-    } finally {
-      preparingPreviews.delete(tabID);
-    }
+      ),
+    );
   }
 
   return {
@@ -195,14 +195,11 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
         .find((a) => a.id === tab.attemptID && a.projectId === projectID);
       if (tab.view !== "preview" || !retryableMainPreview(original, projectID))
         throw new Error(t("desktop.errMainPreviewNotSettled"));
-      preparingPreviews.add(tab.id);
-      try {
+      await withPreviewLock(tab.id, async () => {
         const attempt = await ensureStaging({ data: [projectID] });
         workspaces.update({ ...tab, attemptID: attempt.id }, projectID);
         await reads.refreshServerState();
-      } finally {
-        preparingPreviews.delete(tab.id);
-      }
+      });
     },
     ticketPreviewTarget(changeID: string | undefined) {
       if (!changeID) return undefined;
@@ -237,26 +234,32 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
             c.workspaceId !== null,
         );
       if (!attempt) return undefined;
-      const tab = {
+      const tab: WorkspaceTab = {
         id: `preview:workspace:${attempt.workspaceId}:${process}`,
-        view: "preview" as const,
+        view: "preview",
         label: t("desktop.developmentTabLabel", { label }),
         attemptID,
         appChannel: process,
       };
-      if (options?.activate === false) workspaceActions.upsertBackgroundTab(tab);
-      else workspaceActions.openWorkspaceTab(tab);
+      openTab(tab, options?.activate !== false);
       return tab.id;
     },
   };
 }
 
+type GroupKey = "project" | "ticket" | "other";
+
+const GROUP_LABELS: Record<GroupKey, () => string> = {
+  project: () => t("desktop.runtimeGroupProject"),
+  ticket: () => t("desktop.runtimeGroupTickets"),
+  other: () => t("desktop.runtimeGroupOther"),
+};
+
 function splitChannelLabel(label: string): { channel?: string; title: string } {
-  const separator = label.indexOf(" · ");
-  if (separator <= 0) return { title: label };
-  const channel = label.slice(0, separator).trim();
-  const title = label.slice(separator + 3).trim();
-  return title ? { channel, title } : { title: label };
+  const sep = label.indexOf(" · ");
+  if (sep <= 0) return { title: label };
+  const title = label.slice(sep + 3).trim();
+  return title ? { channel: label.slice(0, sep).trim(), title } : { title: label };
 }
 
 function stripPaneLabelPrefix(
@@ -270,111 +273,233 @@ function stripPaneLabelPrefix(
   return label.startsWith(englishPrefix) ? label.slice(englishPrefix.length) : label;
 }
 
-function createStickyMount(wanted: () => boolean) {
-  const [forced, setForced] = createSignal(false);
-  const mounted = createMemo<boolean>((prev) => Boolean(prev || forced() || wanted()));
-  return { mounted, forceMount: () => setForced(true) };
-}
+const previewEnvKey = (target: { id: string; attemptId?: string }) =>
+  target.id.startsWith("staging:")
+    ? "env:staging"
+    : target.attemptId
+      ? `env:attempt:${target.attemptId}`
+      : `env:target:${target.id}`;
 
-function previewEnvironmentKey(target: { id: string; attemptId?: string }) {
-  if (target.id.startsWith("staging:")) return "env:staging";
-  return target.attemptId ? `env:attempt:${target.attemptId}` : `env:target:${target.id}`;
-}
-
-function previewStatusTone(state: string | undefined): RuntimeContextStatusTone | undefined {
-  if (!state) return undefined;
-  if (state === "running" || state === "ready") return "success";
-  if (state === "failed" || state === "stopped") return "danger";
-  return "warning";
-}
+const previewStatusTone = (state: string | undefined): RuntimeContextStatusTone | undefined =>
+  !state
+    ? undefined
+    : state === "running" || state === "ready"
+      ? "success"
+      : state === "failed" || state === "stopped"
+        ? "danger"
+        : "warning";
 
 function previewAppPillLabel(target: { id: string; label: string; appChannel?: string }) {
   if (target.id.startsWith("staging:")) return target.label;
   const { channel, title } = splitChannelLabel(target.label);
   if (channel) return channel;
-  if (target.appChannel && target.appChannel !== "app") {
+  if (target.appChannel && target.appChannel !== "app")
     return target.appChannel.replace(/^app-/, "").replaceAll("-", " ");
-  }
   return title === "My Workspace" || title === t("desktop.myWorkspace") ? "App" : title;
 }
 
-function matchesPreviewTarget(tab: WorkspaceTab, target: RuntimeDockTarget | undefined): boolean {
-  if (!target) return false;
+function buildIDEPickerSections(
+  targets: readonly RuntimeDockTarget[],
+  changes: readonly { id: string; ticketId: string }[],
+): RuntimePickerSection[] {
+  const project: RuntimePickerItem[] = [];
+  const ticket: RuntimePickerItem[] = [];
+  for (const target of targets) {
+    if (!target.changeId) {
+      project.push({
+        id: target.id,
+        label: t("desktop.myWorkspace"),
+        triggerLabel: t("desktop.myWorkspaceMain"),
+        badge: "main",
+        detail: target.detail,
+      });
+    } else {
+      const change = changes.find((c) => c.id === target.changeId);
+      const badge = change ? ticketReference(change.ticketId) : undefined;
+      ticket.push({
+        id: target.id,
+        label: target.label,
+        badge,
+        triggerBadge: badge,
+        detail: target.detail,
+      });
+    }
+  }
+  return [
+    ...(project.length ? [{ key: "project", label: GROUP_LABELS.project(), items: project }] : []),
+    ...(ticket.length ? [{ key: "ticket", label: GROUP_LABELS.ticket(), items: ticket }] : []),
+  ];
+}
+
+function resolvePreviewEnvMeta(
+  envKey: string,
+  first: RuntimeDockTarget,
+  attempts: readonly RuntimeAttempt[],
+  changes: readonly { id: string; ticketId: string }[],
+): { group: GroupKey; label: string; triggerLabel: string; badge?: string | undefined } {
+  const attempt = first.attemptId ? attempts.find((c) => c.id === first.attemptId) : undefined;
+  const { title } = splitChannelLabel(first.label);
+  if (envKey === "env:staging") {
+    return {
+      group: "project",
+      label: t("desktop.liveApp"),
+      triggerLabel: t("desktop.liveAppMain"),
+      badge: "main",
+    };
+  }
+  if (attempt?.changeId) {
+    const change = changes.find((c) => c.id === attempt.changeId);
+    return {
+      group: "ticket",
+      label: title,
+      triggerLabel: title,
+      badge: change ? ticketReference(change.ticketId) : undefined,
+    };
+  }
+  if (attempt?.workspaceKind === "personal") {
+    return {
+      group: "project",
+      label: t("desktop.myWorkspace"),
+      triggerLabel: t("desktop.myWorkspaceDev"),
+      badge: "dev",
+    };
+  }
+  return { group: "other", label: title, triggerLabel: title };
+}
+
+function buildPreviewPickerSections(
+  targets: readonly RuntimeDockTarget[],
+  attempts: readonly RuntimeAttempt[],
+  changes: readonly { id: string; ticketId: string }[],
+  previews: readonly AppPreview[],
+): RuntimePickerSection[] {
+  const grouped = new Map<string, RuntimeDockTarget[]>();
+  for (const target of targets) {
+    const key = previewEnvKey(target);
+    const list = grouped.get(key);
+    if (list) list.push(target);
+    else grouped.set(key, [target]);
+  }
+  const singles: Record<GroupKey, RuntimePickerItem[]> = { project: [], ticket: [], other: [] };
+  const multi: Record<GroupKey, RuntimePickerSection[]> = { project: [], ticket: [], other: [] };
+  const statusFor = (target: RuntimeDockTarget) => {
+    const hit = previews.find(
+      (item) =>
+        item.channel === target.appChannel &&
+        (target.attemptId ? item.attemptID === target.attemptId : !item.attemptID),
+    );
+    return {
+      portBadge: hit?.port ? `:${hit.port}` : undefined,
+      statusTone: previewStatusTone(hit?.process?.state ?? hit?.state),
+    };
+  };
+
+  for (const [envKey, envTargets] of grouped) {
+    const first = envTargets[0];
+    if (!first) continue;
+    const meta = resolvePreviewEnvMeta(envKey, first, attempts, changes);
+    const triggerBadge = meta.group !== "project" ? meta.badge : undefined;
+    if (envTargets.length === 1) {
+      singles[meta.group].push({
+        id: first.id,
+        label: meta.label,
+        triggerLabel: meta.triggerLabel,
+        badge: meta.badge,
+        triggerBadge,
+        detail: first.detail,
+        ...statusFor(first),
+      });
+    } else {
+      multi[meta.group].push({
+        key: `env:${envKey}`,
+        label: meta.label,
+        badge: meta.badge,
+        detail: t("desktop.appCount", { count: envTargets.length }),
+        items: envTargets.map((target) => {
+          const subLabel = previewAppPillLabel(target);
+          return {
+            id: target.id,
+            label: subLabel,
+            triggerLabel: meta.label,
+            triggerSubLabel: subLabel,
+            triggerBadge,
+            ...statusFor(target),
+          };
+        }),
+      });
+    }
+  }
+
+  return (["project", "ticket", "other"] as const).flatMap((groupKey) => [
+    ...(singles[groupKey].length
+      ? [{ key: groupKey, label: GROUP_LABELS[groupKey](), items: singles[groupKey] }]
+      : []),
+    ...multi[groupKey],
+  ]);
+}
+
+function resolveSelectedTargetID(
+  tab: WorkspaceTab | undefined,
+  prefix: string,
+  targets: readonly RuntimeDockTarget[],
+  fallbackMatch: (target: RuntimeDockTarget, tab: WorkspaceTab, stripped: string) => boolean,
+): string {
+  if (!tab) return targets[0]?.id ?? "";
+  const stripped = tab.id.startsWith(prefix) ? tab.id.slice(prefix.length) : tab.id;
   return (
-    tab.id === `preview:${target.id}` ||
-    Boolean(
-      target.attemptId &&
-        tab.attemptID === target.attemptId &&
-        tab.appChannel === target.appChannel,
-    )
+    targets.find((target) => target.id === stripped)?.id ??
+    targets.find((target) => fallbackMatch(target, tab, stripped))?.id ??
+    stripped
   );
 }
 
-function externalURLFor(tab: WorkspaceTab | undefined): string | undefined {
-  return tab ? workspaceTabRuntimeURL(tab) : undefined;
-}
-
-function ExternalLinkAction(props: { href: string | undefined; ariaLabel: string }) {
-  return (
-    <Show when={props.href}>
-      {(url) => (
-        <a
-          class="workspace-action"
-          data-icon-only="true"
-          aria-label={props.ariaLabel}
-          title={t("desktop.openInNewTab")}
-          href={url()}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Icon name="external" />
-        </a>
-      )}
-    </Show>
-  );
+interface PaneHostProps {
+  slotFor: (pane: SplitPaneSlot) => "primary" | "secondary" | undefined;
+  paneVisible: (pane: SplitPaneSlot) => boolean;
+  isSplit: () => boolean;
+  onClosePane: (slot: SplitPaneSlot) => void;
+  onHeaderContextMenu: (event: MouseEvent, slot: SplitPaneSlot) => void;
 }
 
 function RuntimePaneShell(props: {
   slot: "ide" | "preview";
-  windowSlot: "primary" | "secondary" | undefined;
-  visible: boolean;
+  host: PaneHostProps;
   prewarming: boolean;
   mounted: boolean;
   title: string;
   pickerAriaLabel: string;
-  options: readonly RuntimeContextOption[];
+  sections: readonly RuntimePickerSection[];
   selectedID: string;
   fallbackLabel: string | undefined;
   singleOptionNote: string;
   onSelect: (id: string) => void;
   externalURL: string | undefined;
   externalAriaLabel: string;
-  isSplit: boolean;
-  onSwap: (() => void) | undefined;
-  onClose: () => void;
+  onSwap: () => void;
   closeLabel: string;
-  onHeaderContextMenu: (event: MouseEvent) => void;
   children: JSX.Element;
 }) {
+  const visible = () => props.host.paneVisible(props.slot);
+  const split = () => props.host.isSplit();
   return (
     <section
       class={`tiled-split-pane workspace-window workspace-window-${props.slot}`}
-      data-slot={props.windowSlot}
-      data-prewarming={!props.visible && props.prewarming ? "true" : undefined}
+      data-slot={props.host.slotFor(props.slot)}
+      data-prewarming={!visible() && props.prewarming ? "true" : undefined}
       aria-label={props.title}
-      aria-hidden={!props.visible ? "true" : undefined}
-      hidden={!props.visible && !props.prewarming}
-      inert={!props.visible}
+      aria-hidden={!visible() ? "true" : undefined}
+      hidden={!visible() && !props.prewarming}
+      inert={!visible()}
     >
       <WindowHeader
         slot={props.slot}
         icon={props.slot}
         title={props.title}
         context={
-          <Show when={props.options.length > 0}>
+          <Show when={props.sections.length > 0}>
             <RuntimeContextPicker
               ariaLabel={props.pickerAriaLabel}
-              options={props.options}
+              sections={props.sections}
               selectedID={props.selectedID}
               fallbackLabel={props.fallbackLabel}
               singleOptionNote={props.singleOptionNote}
@@ -383,15 +508,29 @@ function RuntimePaneShell(props: {
           </Show>
         }
         actions={
-          <ExternalLinkAction href={props.externalURL} ariaLabel={props.externalAriaLabel} />
+          <Show when={props.externalURL}>
+            {(url) => (
+              <a
+                class="workspace-action"
+                data-icon-only="true"
+                aria-label={props.externalAriaLabel}
+                title={t("desktop.openInNewTab")}
+                href={url()}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Icon name="external" />
+              </a>
+            )}
+          </Show>
         }
         hasActions={Boolean(props.externalURL)}
-        split={props.isSplit}
-        draggable={props.isSplit}
-        onSwap={props.isSplit ? props.onSwap : undefined}
-        onClose={props.onClose}
+        split={split()}
+        draggable={split()}
+        onSwap={split() ? props.onSwap : undefined}
+        onClose={() => props.host.onClosePane(props.slot)}
         closeLabel={props.closeLabel}
-        onContextMenu={props.onHeaderContextMenu}
+        onContextMenu={(event) => props.host.onHeaderContextMenu(event, props.slot)}
       />
       <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
         <Show when={props.mounted}>
@@ -402,13 +541,7 @@ function RuntimePaneShell(props: {
   );
 }
 
-export function DesktopRuntimePanes(props: {
-  slotFor: (pane: SplitPaneSlot) => "primary" | "secondary" | undefined;
-  paneVisible: (pane: SplitPaneSlot) => boolean;
-  isSplit: () => boolean;
-  onClosePane: (slot: SplitPaneSlot) => void;
-  onHeaderContextMenu: (event: MouseEvent, slot: SplitPaneSlot) => void;
-}) {
+export function DesktopRuntimePanes(props: PaneHostProps) {
   const {
     bootstrap,
     core: { signals, permissions, workspaces, windowState, pending, setError },
@@ -432,17 +565,13 @@ export function DesktopRuntimePanes(props: {
       return `${signals.selectedProjectID() ?? ""}|${presentation.selectedChange()?.id ?? ""}|${active?.view === kind ? active.id : ""}|${ticketMode}`;
     });
     const [pin, setPin] = createSignal<{ readonly scopeKey: string; readonly targetID: string }>();
-    const targetID = createMemo(() => {
-      const current = pin();
-      return current && current.scopeKey === scopeKey() ? current.targetID : undefined;
-    });
     return {
-      targetID,
+      targetID: createMemo(() => (pin()?.scopeKey === scopeKey() ? pin()?.targetID : undefined)),
       setTargetID: (id: string) => setPin({ scopeKey: scopeKey(), targetID: id }),
     };
   }
 
-  function resolveRuntimePaneTab(
+  function resolvePaneTab(
     kind: "ide" | "preview",
     matchers: {
       pinned: (tab: WorkspaceTab, pinnedID: string) => boolean;
@@ -451,23 +580,19 @@ export function DesktopRuntimePanes(props: {
     },
     pinnedID: string | undefined,
   ): WorkspaceTab | undefined {
-    const tabs = workspaces.tabs();
-    if (pinnedID) {
-      const pinnedTab = tabs.find((tab) => tab.view === kind && matchers.pinned(tab, pinnedID));
-      if (pinnedTab) return pinnedTab;
-    }
+    const tabs = workspaces.tabs().filter((tab) => tab.view === kind);
+    const pinnedTab = pinnedID ? tabs.find((tab) => matchers.pinned(tab, pinnedID)) : undefined;
+    if (pinnedTab) return pinnedTab;
     const active = windowState.activeWorkspaceTab();
     if (active?.view === kind) return active;
     if (space() === "ticket") {
-      const ticketTab = tabs.find((tab) => tab.view === kind && matchers.ticket(tab));
+      const ticketTab = tabs.find(matchers.ticket);
       if (ticketTab) return ticketTab;
     }
     const projectID = signals.selectedProjectID();
-    if (!projectID) return undefined;
-    return (
-      tabs.find((tab) => tab.view === kind && matchers.projectDefault(tab, projectID)) ??
-      tabs.find((tab) => tab.view === kind)
-    );
+    return projectID
+      ? (tabs.find((tab) => matchers.projectDefault(tab, projectID)) ?? tabs[0])
+      : undefined;
   }
 
   const idePin = createScopedPanePin("ide");
@@ -475,20 +600,26 @@ export function DesktopRuntimePanes(props: {
   const [ideFocusLogs, setIDEFocusLogs] = createSignal<
     { id: string; process?: string | undefined } | undefined
   >();
-
-  const ideMount = createStickyMount(
-    () => props.paneVisible("ide") || workspaces.tabs().some((tab) => tab.view === "ide"),
-  );
+  const [ideForced, setIDEForced] = createSignal(false);
   const hasMountedPreview = () => workspaces.tabs().some((tab) => tab.view === "preview");
-  const previewMount = createStickyMount(() => props.paneVisible("preview") || hasMountedPreview());
+  const ideMounted = createMemo<boolean>((prev) =>
+    Boolean(
+      prev ||
+        ideForced() ||
+        props.paneVisible("ide") ||
+        workspaces.tabs().some((t) => t.view === "ide"),
+    ),
+  );
+  const previewMounted = createMemo<boolean>((prev) =>
+    Boolean(prev || props.paneVisible("preview") || hasMountedPreview()),
+  );
 
-  // Unified IDE & Preview tab resolution: explicit pane context pick -> active tab -> Ticket context -> Project default.
   const resolvedIDETab = createMemo(() => {
     const changeID = presentation.selectedChange()?.id;
-    return resolveRuntimePaneTab(
+    return resolvePaneTab(
       "ide",
       {
-        pinned: (tab, pinnedID) => tab.id === `ide:${pinnedID}`,
+        pinned: (tab, id) => tab.id === `ide:${id}`,
         ticket: (tab) => Boolean(changeID && tab.changeID === changeID),
         projectDefault: (tab, projectID) => tab.id === `ide:personal:${projectID}`,
       },
@@ -499,13 +630,13 @@ export function DesktopRuntimePanes(props: {
   const resolvedPreviewTab = createMemo(() => {
     const pinnedID = previewPin.targetID();
     const pinnedTarget = pinnedID
-      ? agentState.previewTargets().find((candidate) => candidate.id === pinnedID)
+      ? agentState.previewTargets().find((c) => c.id === pinnedID)
       : undefined;
     const ticketTarget =
       space() === "ticket"
         ? runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
         : undefined;
-    return resolveRuntimePaneTab(
+    return resolvePaneTab(
       "preview",
       {
         pinned: (tab, id) => tab.id === id || matchesPreviewTarget(tab, pinnedTarget),
@@ -516,209 +647,86 @@ export function DesktopRuntimePanes(props: {
     );
   });
 
-  const selectedIDETargetID = createMemo(() => {
-    const tab = resolvedIDETab();
-    const targets = agentState.ideTargets();
-    if (!tab) return targets[0]?.id ?? "";
-    const stripped = tab.id.startsWith("ide:") ? tab.id.slice(4) : tab.id;
-    const matched =
-      targets.find((target) => target.id === stripped) ??
-      (tab.changeID ? targets.find((target) => target.changeId === tab.changeID) : undefined) ??
-      (tab.workspaceID
-        ? targets.find((target) => target.workspaceId === tab.workspaceID)
-        : undefined);
-    return matched?.id ?? stripped;
-  });
+  const selectedIDETargetID = createMemo(() =>
+    resolveSelectedTargetID(resolvedIDETab(), "ide:", agentState.ideTargets(), (target, tab) =>
+      Boolean(
+        (tab.changeID && target.changeId === tab.changeID) ||
+          (tab.workspaceID && target.workspaceId === tab.workspaceID),
+      ),
+    ),
+  );
+  const selectedPreviewTargetID = createMemo(() =>
+    resolveSelectedTargetID(
+      resolvedPreviewTab(),
+      "preview:",
+      agentState.previewTargets(),
+      (target, tab, stripped) =>
+        Boolean(
+          (target.attemptId &&
+            tab.attemptID === target.attemptId &&
+            tab.appChannel === target.appChannel) ||
+            (stripped.startsWith("staging:") && target.id.startsWith("staging:")),
+        ),
+    ),
+  );
+  const ideSections = createMemo(() =>
+    buildIDEPickerSections(agentState.ideTargets(), signals.changes()),
+  );
+  const previewSections = createMemo(() =>
+    buildPreviewPickerSections(
+      agentState.previewTargets(),
+      signals.attempts(),
+      signals.changes(),
+      signals.appPreviews(),
+    ),
+  );
 
-  const selectedPreviewTargetID = createMemo(() => {
-    const tab = resolvedPreviewTab();
-    const targets = agentState.previewTargets();
-    if (!tab) return targets[0]?.id ?? "";
-    const stripped = tab.id.startsWith("preview:") ? tab.id.slice(8) : tab.id;
-    const matched =
-      targets.find((target) => target.id === stripped) ??
-      targets.find(
-        (target) =>
-          target.attemptId &&
-          tab.attemptID === target.attemptId &&
-          tab.appChannel === target.appChannel,
-      ) ??
-      (stripped.startsWith("staging:")
-        ? targets.find((target) => target.id.startsWith("staging:"))
-        : undefined);
-    return matched?.id ?? stripped;
-  });
-
-  const ideContextOptions = createMemo<RuntimeContextOption[]>(() => {
-    const changes = signals.changes();
-    return agentState.ideTargets().map((target) => {
-      if (!target.changeId) {
-        return {
-          id: target.id,
-          label: t("desktop.myWorkspace"),
-          triggerLabel: t("desktop.myWorkspaceMain"),
-          badge: "main",
-          detail: target.detail,
-          group: "project",
-        };
-      }
-      const change = changes.find((candidate) => candidate.id === target.changeId);
-      return {
-        id: target.id,
-        label: target.label,
-        triggerLabel: target.label,
-        badge: change ? ticketReference(change.ticketId) : undefined,
-        detail: target.detail,
-        group: "ticket",
-      };
-    });
-  });
-
-  const selectedPreviewTarget = createMemo(() => {
-    const id = selectedPreviewTargetID();
-    const targets = agentState.previewTargets();
-    return targets.find((candidate) => candidate.id === id) ?? targets[0];
-  });
-
-  const previewContextOptions = createMemo<RuntimeContextOption[]>(() => {
-    const targets = agentState.previewTargets();
-    const attempts = signals.attempts();
-    const changes = signals.changes();
-    const previews = signals.appPreviews();
-    const grouped = new Map<string, RuntimeDockTarget[]>();
-    for (const target of targets) {
-      const key = previewEnvironmentKey(target);
-      const list = grouped.get(key);
-      if (list) list.push(target);
-      else grouped.set(key, [target]);
-    }
-
-    const toSubOptions = (envTargets: RuntimeDockTarget[]): RuntimeContextSubOption[] =>
-      envTargets.map((target) => {
-        const preview = previews.find(
-          (item) =>
-            item.channel === target.appChannel &&
-            (target.attemptId ? item.attemptID === target.attemptId : !item.attemptID),
-        );
-        return {
-          id: target.id,
-          label: previewAppPillLabel(target),
-          badge: preview?.port ? `:${preview.port}` : undefined,
-          statusTone: previewStatusTone(preview?.process?.state ?? preview?.state),
-        };
-      });
-
-    const options: RuntimeContextOption[] = [];
-    for (const [envKey, envTargets] of grouped) {
-      const first = envTargets[0];
-      if (!first) continue;
-      const children = toSubOptions(envTargets);
-      const detail =
-        envTargets.length > 1 ? t("desktop.appCount", { count: envTargets.length }) : first.detail;
-      const attempt = first.attemptId
-        ? attempts.find((candidate) => candidate.id === first.attemptId)
-        : undefined;
-      const { title } = splitChannelLabel(first.label);
-      const meta: Pick<RuntimeContextOption, "label" | "triggerLabel" | "badge" | "group"> =
-        envKey === "env:staging"
-          ? {
-              label: t("desktop.liveApp"),
-              triggerLabel: t("desktop.liveAppMain"),
-              badge: "main",
-              group: "project",
-            }
-          : attempt?.changeId
-            ? {
-                label: title,
-                triggerLabel: title,
-                badge: (() => {
-                  const change = changes.find((candidate) => candidate.id === attempt.changeId);
-                  return change ? ticketReference(change.ticketId) : undefined;
-                })(),
-                group: "ticket",
-              }
-            : attempt?.workspaceKind === "personal"
-              ? {
-                  label: t("desktop.myWorkspace"),
-                  triggerLabel: t("desktop.myWorkspaceDev"),
-                  badge: "dev",
-                  group: "project",
-                }
-              : { label: title, triggerLabel: title, group: "other" };
-      options.push({ id: envKey, ...meta, detail, children });
-    }
-    return options;
-  });
-
-  function enterSplitIDEPreview() {
-    windowState.openBeside("ide", "preview");
-  }
-
-  function openPinnedIDETarget(target: RuntimeDockTarget) {
+  const tabURL = (tab: WorkspaceTab | undefined) => (tab ? workspaceTabRuntimeURL(tab) : undefined);
+  const openPinnedIDETarget = (target: RuntimeDockTarget) => {
     idePin.setTargetID(target.id);
     return runtimeNavigation.openIDETarget(target, {
       activate: windowState.activeWorkspaceTab()?.view === "ide",
     });
-  }
-
-  function selectIDETarget(targetID: string) {
-    const target = agentState.ideTargets().find((candidate) => candidate.id === targetID);
-    if (!target) return;
-    void openPinnedIDETarget(target);
-  }
-
-  function selectPreviewTarget(targetID: string) {
-    const targets = agentState.previewTargets();
-    const currentChannel = selectedPreviewTarget()?.appChannel;
-    const target =
-      targets.find((candidate) => candidate.id === targetID) ??
-      targets.find(
-        (candidate) =>
-          previewEnvironmentKey(candidate) === targetID && candidate.appChannel === currentChannel,
-      ) ??
-      targets.find(
-        (candidate) =>
-          previewEnvironmentKey(candidate) === targetID && candidate.appChannel === "app",
-      ) ??
-      targets.find((candidate) => previewEnvironmentKey(candidate) === targetID);
+  };
+  const selectIDETarget = (targetID: string) => {
+    const target = agentState.ideTargets().find((c) => c.id === targetID);
+    if (target) void openPinnedIDETarget(target);
+  };
+  const selectPreviewTarget = (targetID: string) => {
+    const target = agentState.previewTargets().find((c) => c.id === targetID);
     if (!target) return;
     void runtimeNavigation.openPreviewTarget(target, {
       activate: windowState.activeWorkspaceTab()?.view === "preview",
     });
     previewPin.setTargetID(target.id);
-  }
-
-  function openLogsInIDE(process?: string) {
+  };
+  const openLogsInIDE = (process?: string) => {
     if (!permissions.canDevelopProject()) return;
-    ideMount.forceMount();
+    setIDEForced(true);
     setIDEFocusLogs({ id: crypto.randomUUID(), process });
-    enterSplitIDEPreview();
-  }
+    windowState.openBeside("ide", "preview");
+  };
 
   return (
     <>
       <RuntimePaneShell
         slot="ide"
-        windowSlot={props.slotFor("ide")}
-        visible={props.paneVisible("ide")}
-        prewarming={ideMount.mounted()}
-        mounted={ideMount.mounted()}
+        host={props}
+        prewarming={ideMounted()}
+        mounted={ideMounted()}
         title={t("desktop.ide")}
         pickerAriaLabel={t("desktop.ideContextAria")}
-        options={ideContextOptions()}
+        sections={ideSections()}
         selectedID={selectedIDETargetID()}
         fallbackLabel={stripPaneLabelPrefix(resolvedIDETab()?.label, t("desktop.ide"), "IDE · ")}
         singleOptionNote={t("desktop.ideSingleOptionNote")}
         onSelect={selectIDETarget}
-        externalURL={externalURLFor(resolvedIDETab())}
+        externalURL={tabURL(resolvedIDETab())}
         externalAriaLabel={t("desktop.openIdeNewTab")}
-        isSplit={props.isSplit()}
         onSwap={windowState.swapPanes}
-        onClose={() => props.onClosePane("ide")}
         closeLabel={t("desktop.closeIde")}
-        onHeaderContextMenu={(event) => props.onHeaderContextMenu(event, "ide")}
       >
-        <DeveloperIDEWorkspace
+        <LazyDeveloperIDEWorkspace
           userID={bootstrap.session.user.id}
           projectID={signals.selectedProjectID()}
           allowed={permissions.canDevelopProject()}
@@ -743,7 +751,7 @@ export function DesktopRuntimePanes(props: {
               { activate: false },
             );
             if (!tabID) return;
-            enterSplitIDEPreview();
+            windowState.openBeside("ide", "preview");
             previewPin.setTargetID(tabID);
           }}
           navigation={signals.ideNavigation()}
@@ -773,13 +781,12 @@ export function DesktopRuntimePanes(props: {
 
       <RuntimePaneShell
         slot="preview"
-        windowSlot={props.slotFor("preview")}
-        visible={props.paneVisible("preview")}
+        host={props}
         prewarming={hasMountedPreview()}
-        mounted={previewMount.mounted()}
+        mounted={previewMounted()}
         title={t("common.preview")}
         pickerAriaLabel={t("desktop.previewContextAria")}
-        options={previewContextOptions()}
+        sections={previewSections()}
         selectedID={selectedPreviewTargetID()}
         fallbackLabel={stripPaneLabelPrefix(
           resolvedPreviewTab()?.label,
@@ -788,15 +795,12 @@ export function DesktopRuntimePanes(props: {
         )}
         singleOptionNote={t("desktop.previewSingleOptionNote")}
         onSelect={selectPreviewTarget}
-        externalURL={externalURLFor(resolvedPreviewTab())}
+        externalURL={tabURL(resolvedPreviewTab())}
         externalAriaLabel={t("desktop.openPreviewNewTab")}
-        isSplit={props.isSplit()}
         onSwap={windowState.swapPanes}
-        onClose={() => props.onClosePane("preview")}
         closeLabel={t("desktop.closePreview")}
-        onHeaderContextMenu={(event) => props.onHeaderContextMenu(event, "preview")}
       >
-        <RuntimeWorkspaceTabs
+        <LazyRuntimeWorkspaceTabs
           projectID={signals.selectedProjectID() ?? ""}
           tabs={workspaces.tabs()}
           activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}

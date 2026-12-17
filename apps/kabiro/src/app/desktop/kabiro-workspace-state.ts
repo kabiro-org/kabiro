@@ -120,23 +120,30 @@ type PrimaryDesktopQueries = ReturnType<typeof createPrimaryDesktopQueries>;
 export function createKabiroWorkspaceSignals(
   [state, setState]: ReturnType<typeof createDesktopWorkspaceStore>,
   queries: PrimaryDesktopQueries,
+  hooks?: {
+    onProjectChange?: (projectID: string | undefined) => void;
+    onChatTargetChange?: () => void;
+  },
 ) {
   const write =
-    <K extends keyof DesktopWorkspaceStore>(key: K) =>
+    <K extends keyof DesktopWorkspaceStore>(
+      key: K,
+      onChange?: (next: DesktopWorkspaceStore[K]) => void,
+    ) =>
     (
       next:
         | DesktopWorkspaceStore[K]
         | ((prev: DesktopWorkspaceStore[K]) => DesktopWorkspaceStore[K]),
     ) => {
+      const prev = untrack(() => state[key]);
       const value =
         typeof next === "function"
-          ? (next as (prev: DesktopWorkspaceStore[K]) => DesktopWorkspaceStore[K])(
-              untrack(() => state[key]),
-            )
+          ? (next as (prev: DesktopWorkspaceStore[K]) => DesktopWorkspaceStore[K])(prev)
           : next;
       setState((s) => {
         s[key] = value;
       });
+      if (!Object.is(prev, value)) onChange?.(value);
       return value;
     };
 
@@ -144,11 +151,11 @@ export function createKabiroWorkspaceSignals(
     state,
     setState,
     selectedProjectID: () => state.selectedProjectID,
-    setSelectedProjectID: write("selectedProjectID"),
+    setSelectedProjectID: write("selectedProjectID", hooks?.onProjectChange),
     selectedTicketID: () => state.selectedTicketID,
     setSelectedTicketID: write("selectedTicketID"),
     chatTarget: () => state.chatTarget,
-    setChatTarget: write("chatTarget"),
+    setChatTarget: write("chatTarget", hooks?.onChatTargetChange),
     chatHistory: () => state.chatHistory,
     setChatHistory: write("chatHistory"),
     crossProjectReturn: () => state.crossProjectReturn,

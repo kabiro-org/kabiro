@@ -29,14 +29,12 @@ export function PlanningSyncStatus(props: {
 
   const hasPartialErrors = () =>
     props.queries.some((query) => Boolean(query.error())) || Boolean(reads?.errors().length);
-
   const progress = () => {
     const state = connection.state()?.name;
     if (connection.hiddenTabDisconnect()) return "";
     if (state === "connecting" || state === "disconnected") return t("settingsOps.syncConnecting");
     return props.queries.some((query) => query.loading()) ? t("settingsOps.syncLoadingWork") : "";
   };
-
   const hasError = () => {
     const state = connection.state()?.name;
     return (
@@ -47,9 +45,9 @@ export function PlanningSyncStatus(props: {
   };
 
   // Routine startup & brief reconnects stay invisible unless they genuinely stall (>5s / >1.5s).
-  const progressWaited = createWaitElapsed(() => (progress() ? "progress" : undefined), 500);
+  const progressElapsed = createWaitElapsed(() => (progress() ? "progress" : undefined), 500);
   const errorElapsed = createWaitElapsed(() => (hasError() ? "error" : undefined), 500);
-  const waited = () => progressWaited() >= 5_000;
+  const waited = () => progressElapsed() >= 5_000;
   const errorWaited = () => errorElapsed() >= 1_500;
 
   async function retry() {
@@ -79,20 +77,25 @@ export function PlanningSyncStatus(props: {
     return waited() ? progress() : "";
   };
 
-  const showRetry = () =>
-    connection.state()?.name !== "needs-auth" &&
-    browserOnline() &&
-    (Boolean(props.readError) || (hasError() && errorWaited()));
-
   let wasConnected = false;
   const handleConnectionTransition = (state: string | undefined) => {
-    if (state === "connected") {
-      if (!wasConnected) wasConnected = true;
-      else for (const query of props.queries) if (query.error()) query.retry();
+    if (state === "connected" && wasConnected) {
+      for (const query of props.queries) if (query.error()) query.retry();
     } else if (state && state !== "connecting") {
       wasConnected = true;
     }
   };
+  const toastAction = (needsAuth: boolean, canRetry: boolean) =>
+    needsAuth
+      ? {
+          label: t("settingsOps.syncSignInAgainBtn"),
+          onAction: () => location.reload(),
+          dismiss: false,
+        }
+      : canRetry
+        ? { label: t("common.retry"), onAction: () => retry(), dismiss: false }
+        : undefined;
+
   createChangeEffect(
     () => {
       const state = connection.state()?.name;
@@ -102,27 +105,20 @@ export function PlanningSyncStatus(props: {
         text,
         needsAuth: state === "needs-auth",
         isProgress: text !== "" && text === progress(),
-        canRetry: showRetry(),
-        busy: retrying(),
+        canRetry:
+          state !== "needs-auth" &&
+          browserOnline() &&
+          (Boolean(props.readError) || (hasError() && errorWaited())),
       };
     },
     (snapshot, prev) => {
       if (snapshot.state !== prev?.state) handleConnectionTransition(snapshot.state);
       if (!snapshot.text) return notify.dismiss(SYNC_TOAST_ID);
-      const action = snapshot.needsAuth
-        ? {
-            label: t("settingsOps.syncSignInAgainBtn"),
-            onAction: () => location.reload(),
-            dismiss: false,
-          }
-        : snapshot.canRetry
-          ? { label: t("common.retry"), onAction: () => retry(), dismiss: false }
-          : undefined;
       const options = {
         id: SYNC_TOAST_ID,
         duration: Infinity,
         dismissible: false,
-        action,
+        action: toastAction(snapshot.needsAuth, snapshot.canRetry),
         meta: {
           role: "status" as const,
           ariaLabel: t("settingsOps.syncAriaLabel"),
@@ -130,9 +126,12 @@ export function PlanningSyncStatus(props: {
           transient: snapshot.isProgress,
         },
       };
-      if (snapshot.isProgress) notify.loading(snapshot.text, options);
-      else if (snapshot.needsAuth) notify.error(snapshot.text, options);
-      else notify.warning(snapshot.text, options);
+      const show = snapshot.isProgress
+        ? notify.loading
+        : snapshot.needsAuth
+          ? notify.error
+          : notify.warning;
+      show(snapshot.text, options);
     },
   );
 

@@ -1,5 +1,3 @@
-import type { Accessor } from "solid-js";
-import { createSignal } from "solid-js";
 import type { EpicProposal } from "#domain/conversation";
 import type { CodingReasoning } from "#domain/models";
 import type { TechnicalDesignContent } from "#domain/requirement";
@@ -54,7 +52,6 @@ export interface ComposerRequest {
   readonly text?: string | undefined;
   readonly replace?: boolean | undefined;
   readonly focus: boolean;
-  readonly nonce: number;
 }
 export interface PendingInterviewAnswerState {
   key: string;
@@ -587,14 +584,25 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
   const { planning, windowState, signals, permissions } = core;
   const { workspaceActions, knowledge, reads } = controllers;
 
-  let nextNonce = 0;
-  const [composerRequest, setComposerRequest] = createSignal<ComposerRequest | undefined>();
+  let pendingComposerRequest: ComposerRequest | undefined;
+  let composerHandler: ((request: ComposerRequest) => boolean) | undefined;
+  const flushComposerRequest = () => {
+    if (pendingComposerRequest && composerHandler?.(pendingComposerRequest))
+      pendingComposerRequest = undefined;
+  };
   const composerRequests = {
-    composerRequest: composerRequest as Accessor<ComposerRequest | undefined>,
-    requestComposer: (input: { text?: string; replace?: boolean; focus?: boolean }) =>
-      setComposerRequest({ ...input, focus: input.focus ?? true, nonce: ++nextNonce }),
-    consumeComposerRequest: (nonce: number) =>
-      setComposerRequest((cur) => (cur?.nonce === nonce ? undefined : cur)),
+    requestComposer: (input: { text?: string; replace?: boolean; focus?: boolean }) => {
+      pendingComposerRequest = { ...input, focus: input.focus ?? true };
+      queueMicrotask(flushComposerRequest);
+    },
+    registerHandler: (handler: (request: ComposerRequest) => boolean) => {
+      composerHandler = handler;
+      queueMicrotask(flushComposerRequest);
+      return () => {
+        if (composerHandler === handler) composerHandler = undefined;
+      };
+    },
+    flush: flushComposerRequest,
   };
 
   const runtimeNavigation = createRuntimeNavigation(dependencies);

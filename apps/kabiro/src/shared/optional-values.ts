@@ -5,11 +5,6 @@ export const optionalString = z.preprocess(
   z.string().optional(),
 );
 
-export const optionalNumber = z.preprocess(
-  (value) => (value === null ? undefined : value),
-  z.number().optional(),
-);
-
 export function optionalEnum<const TValues extends readonly [string, ...string[]]>(
   values: TValues,
 ) {

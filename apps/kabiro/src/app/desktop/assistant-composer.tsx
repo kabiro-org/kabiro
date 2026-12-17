@@ -490,9 +490,8 @@ function OrchestratorComposerBody(props: {
       ),
   });
 
-  bindComposerRequestSync({
-    request: composerRequests.composerRequest,
-    consume: composerRequests.consumeComposerRequest,
+  const notifyComposerReady = bindComposerRequestSync({
+    controller: composerRequests,
     textarea: textareaElement,
     disabled: inputDisabled,
     blocked: assistantContextLoading,
@@ -659,6 +658,7 @@ function OrchestratorComposerBody(props: {
           textareaRef={(el) => {
             setTextareaElement(el);
             agentState.restoreMessageDraft(el, scope);
+            notifyComposerReady();
           }}
           ariaLabel={t(
             !isBuild() && activeReplyTarget()

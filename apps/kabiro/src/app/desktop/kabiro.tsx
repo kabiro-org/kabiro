@@ -1,5 +1,5 @@
 import type { Accessor, SourceAccessor } from "solid-js";
-import { createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import { epicProposalInput, type StudioFocus } from "#domain/conversation";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createWorkspaceState } from "../../coding/workspace/state";
@@ -41,7 +41,6 @@ import {
   createDesktopCommandState,
   createDesktopLifecycleGuard,
   createKabiroWindowState,
-  type DesktopState,
   readStoredDesktopState,
   writeStoredDesktopState,
 } from "./kabiro-window-state";
@@ -420,7 +419,50 @@ function buildDesktopContext(
         s.syncError = msg;
       }),
   });
-  const signals = createKabiroWorkspaceSignals(storePair, primaryQueries);
+  let hydratedProjectID: string | undefined;
+  let hydratingDesktopState = false;
+  const persistDesktopState = () => {
+    const projectID = untrack(signals.selectedProjectID);
+    if (
+      lifecycle.disposed ||
+      hydratingDesktopState ||
+      !projectID ||
+      hydratedProjectID !== projectID
+    )
+      return;
+    const target = untrack(signals.chatTarget);
+    writeStoredDesktopState(userID, projectID, {
+      chatOpen: untrack(windowState.agentOpen),
+      activeThreadTicketId: target.kind === "ticket" ? target.ticketID : null,
+    });
+  };
+  const hydrateProjectDesktopState = (projectID: string | undefined) => {
+    if (lifecycle.disposed) return;
+    if (!projectID) {
+      hydratedProjectID = undefined;
+      return void signals.setChatTarget({ kind: "orchestrator" });
+    }
+    if (hydratedProjectID === projectID) return;
+    hydratingDesktopState = true;
+    try {
+      const saved = readStoredDesktopState(userID, projectID);
+      const nextThread = saved.activeThreadTicketId ?? undefined;
+      signals.setChatTarget(
+        nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
+      );
+      if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
+        windowState.dockChat();
+        void controllers.reads.refreshConversation(projectID, nextThread).catch(() => undefined);
+      } else if (!saved.chatOpen) windowState.closeChat();
+      hydratedProjectID = projectID;
+    } finally {
+      hydratingDesktopState = false;
+    }
+  };
+  const signals = createKabiroWorkspaceSignals(storePair, primaryQueries, {
+    onProjectChange: hydrateProjectDesktopState,
+    onChatTargetChange: persistDesktopState,
+  });
 
   const [userProfile, setUserProfile] = createSignal<UserProfileSnapshot>({
     id: userID,
@@ -462,6 +504,7 @@ function buildDesktopContext(
     saveDesktopBackground: (projectId, desktopBackgroundKey) =>
       optimisticSetProjectBackground(planning.projectsQuery, { projectId, desktopBackgroundKey }),
     setError,
+    onChatOpenChange: persistDesktopState,
   });
 
   const trashScope = () => {
@@ -527,6 +570,7 @@ function buildDesktopContext(
       if (parsed.success && !signals.epicProposals()[entry.id])
         signals.setEpicProposals((current) => ({ ...current, [entry.id]: parsed.data }));
     },
+    onReady: () => queueMicrotask(() => commands.composerRequests.flush()),
   });
   const projectSetup = initialSession.systemManager ? createProjectSetupInteraction() : undefined;
 
@@ -594,47 +638,7 @@ function buildDesktopContext(
     personalDraftKey: () => `ticket-draft:${props.session.user.id}:${signals.selectedProjectID()}`,
   });
 
-  // Persist per-project chat dock & active ticket thread state.
-  let hydratedProjectID: string | undefined;
-  let prevProjectID: string | undefined = "__uninitialized__";
-  let lastSavedSignature = "";
-  createChangeEffect(
-    () =>
-      [
-        signals.selectedProjectID(),
-        windowState.agentOpen(),
-        signals.chatTarget().kind === "ticket"
-          ? (signals.chatTarget() as { ticketID: string }).ticketID
-          : null,
-      ] as const,
-    ([projectID, nextChatOpen, activeThreadTicketId]) => {
-      if (lifecycle.disposed) return;
-      if (prevProjectID !== projectID) {
-        prevProjectID = projectID;
-        hydratedProjectID = undefined;
-        lastSavedSignature = "";
-        if (!projectID) return signals.setChatTarget({ kind: "orchestrator" });
-        const saved = readStoredDesktopState(userID, projectID);
-        const nextThread = saved.activeThreadTicketId ?? undefined;
-        signals.setChatTarget(
-          nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
-        );
-        if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
-          windowState.dockChat();
-          void controllers.reads.refreshConversation(projectID, nextThread).catch(() => undefined);
-        } else if (!saved.chatOpen) windowState.closeChat();
-        lastSavedSignature = JSON.stringify({ projectID, ...saved });
-        hydratedProjectID = projectID;
-        return;
-      }
-      if (!projectID || hydratedProjectID !== projectID) return;
-      const payload: DesktopState = { chatOpen: nextChatOpen, activeThreadTicketId };
-      const signature = JSON.stringify({ projectID, ...payload });
-      if (signature === lastSavedSignature) return;
-      lastSavedSignature = signature;
-      writeStoredDesktopState(userID, projectID, payload);
-    },
-  );
+  onSettled(() => hydrateProjectDesktopState(untrack(signals.selectedProjectID)));
 
   return {
     bootstrap: props,

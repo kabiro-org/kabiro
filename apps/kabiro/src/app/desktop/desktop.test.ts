@@ -13,7 +13,6 @@ import {
   type ChatTarget,
   clampSplitRatio,
   closePane,
-  countRuntimeContextChoices,
   createInitialDesktopLayout,
   DesktopWorkspaceContext,
   defaultStageSlot,
@@ -27,11 +26,11 @@ import {
   planSplitDrop,
   popChatHistory,
   pushChatHistory,
-  type RuntimeContextOption,
+  type RuntimePickerSection,
   resolveDesktopSpace,
   resolvePaneLayout,
   resolvePersonalDraftOpen,
-  resolveSelectedRuntimeContext,
+  resolvePickerSelection,
   resolveTimelineItemChapter,
   selectOpenTicketPills,
   swapPanes,
@@ -385,22 +384,20 @@ describe("desktop-space-state and layout transitions", () => {
       ),
     ).toBe("Review & revisions");
 
-    const options: RuntimeContextOption[] = [
+    const sections: RuntimePickerSection[] = [
       {
-        id: "env:staging",
+        key: "env:staging",
         label: "Live App",
-        group: "project",
-        children: [
+        items: [
           { id: "staging:p1:app", label: "App" },
           { id: "staging:p1:admin", label: "Admin" },
         ],
       },
     ];
-    expect(countRuntimeContextChoices(options)).toBe(2);
-    expect(resolveSelectedRuntimeContext(options, "staging:p1:admin", false)?.child?.label).toBe(
-      "Admin",
-    );
-    expect(resolveSelectedRuntimeContext(options, "missing", true)).toBeUndefined();
+    const resolved = resolvePickerSelection(sections, "staging:p1:admin", false);
+    expect(resolved.choiceCount).toBe(2);
+    expect(resolved.item?.label).toBe("Admin");
+    expect(resolvePickerSelection(sections, "missing", true).item).toBeUndefined();
   });
 });
 

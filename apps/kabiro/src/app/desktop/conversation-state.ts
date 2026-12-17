@@ -32,6 +32,7 @@ export function createConversationState(input: {
   space?: Accessor<NonTicketConversationSpace>;
   selection: Selection;
   onEntry(entry: ConversationView["entries"][number]): void;
+  onReady?: () => void;
 }) {
   const [stored, setStored] = createSignal<ConversationView>();
   const [cache, setCache] = createSignal<ReadonlyMap<string, ConversationView | null>>(new Map());
@@ -210,6 +211,7 @@ export function createConversationState(input: {
     const readyKey = `assistant:${input.selection.scope()}:${value?.contextId ?? input.selection.selected() ?? "original"}`;
     writeCache(readyKey, value ?? null);
     input.selection.setReadyKey(readyKey);
+    input.onReady?.();
     for (const entry of value?.entries ?? []) input.onEntry(entry);
   }
   function deleteScopeIfTurn<T extends { turnId: string }>(

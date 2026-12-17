@@ -35,8 +35,27 @@ export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
 export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
 export type SplitDropSide = "left" | "right";
 export type TicketNarrativeStage = "Planning" | "Implementation" | "Review & revisions";
-export type RuntimeContextGroup = "project" | "ticket" | "other";
 export type RuntimeContextStatusTone = "success" | "warning" | "danger";
+
+export interface RuntimePickerItem {
+  readonly id: string;
+  readonly label: string;
+  readonly badge?: string | undefined;
+  readonly detail?: string | undefined;
+  readonly portBadge?: string | undefined;
+  readonly statusTone?: RuntimeContextStatusTone | undefined;
+  readonly triggerLabel?: string | undefined;
+  readonly triggerBadge?: string | undefined;
+  readonly triggerSubLabel?: string | undefined;
+}
+
+export interface RuntimePickerSection {
+  readonly key: string;
+  readonly label: string;
+  readonly badge?: string | undefined;
+  readonly detail?: string | undefined;
+  readonly items: readonly RuntimePickerItem[];
+}
 
 export interface DesktopLayoutState {
   readonly workspaceVisible: boolean;
@@ -57,27 +76,6 @@ export interface SplitDropPlan {
   readonly companion: SplitPaneSlot | null;
   readonly desiredLeft: SplitPaneSlot;
   readonly desiredRight: SplitPaneSlot | null;
-}
-export interface RuntimeContextSubOption {
-  id: string;
-  label: string;
-  badge?: string | undefined;
-  detail?: string | undefined;
-  statusTone?: RuntimeContextStatusTone | undefined;
-}
-export interface RuntimeContextOption {
-  id: string;
-  label: string;
-  triggerLabel?: string | undefined;
-  badge?: string | undefined;
-  detail?: string | undefined;
-  group: RuntimeContextGroup;
-  statusTone?: RuntimeContextStatusTone | undefined;
-  children?: readonly RuntimeContextSubOption[] | undefined;
-}
-export interface ResolvedRuntimeContext {
-  option: RuntimeContextOption;
-  child?: RuntimeContextSubOption | undefined;
 }
 export interface InterviewReplyTarget {
   readonly entryID: string;
@@ -445,26 +443,23 @@ export const [activeIDEFile, setActiveIDEFile] = createSignal<
   { readonly workspaceID: string; readonly path: string } | undefined
 >(undefined);
 
-export function resolveSelectedRuntimeContext(
-  options: readonly RuntimeContextOption[],
+export function resolvePickerSelection(
+  sections: readonly RuntimePickerSection[],
   selectedID: string,
-  hasFallbackLabel: boolean,
-): ResolvedRuntimeContext | undefined {
-  for (const option of options) {
-    const child = option.children?.find((c) => c.id === selectedID);
-    if (child) return { option, child };
+  hasFallback: boolean,
+): { item: RuntimePickerItem | undefined; choiceCount: number } {
+  let choiceCount = 0;
+  let first: RuntimePickerItem | undefined;
+  let exact: RuntimePickerItem | undefined;
+  for (const section of sections) {
+    for (const item of section.items) {
+      choiceCount++;
+      first ??= item;
+      if (!exact && item.id === selectedID) exact = item;
+    }
   }
-  const exact = options.find((o) => o.id === selectedID);
-  if (exact) {
-    return { option: exact, child: exact.children?.length === 1 ? exact.children[0] : undefined };
-  }
-  if (hasFallbackLabel || options.length === 0) return undefined;
-  const first = options[0];
-  return first ? { option: first, child: first.children?.[0] } : undefined;
+  return { item: exact ?? (hasFallback ? undefined : first), choiceCount };
 }
-
-export const countRuntimeContextChoices = (options: readonly RuntimeContextOption[]): number =>
-  options.reduce((total, option) => total + Math.max(1, option.children?.length ?? 0), 0);
 
 const TERMINAL_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
 

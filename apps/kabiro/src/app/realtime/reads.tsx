@@ -54,7 +54,8 @@ const KabiroReads = createContext<{
     source: Accessor<ReadSource>,
     read: (signal: AbortSignal) => Promise<void>,
     onError?: (cause: unknown) => void,
-  ): void;
+    initial?: boolean,
+  ): () => void;
   errors: Accessor<readonly string[]>;
   retry(): void;
   connection: Accessor<ReadConnectionState>;
@@ -88,20 +89,13 @@ export function isUnauthorizedError(cause: unknown): boolean {
 const [onlineSignal, setOnlineSignal] = createSignal(
   typeof navigator === "undefined" || navigator.onLine !== false,
 );
-const onlineSubs = new Set<(online: boolean) => void>();
 let onlineListening = false;
-function ensureOnlineListeners(): void {
-  if (onlineListening || typeof window === "undefined") return;
-  onlineListening = true;
-  const emit = (online: boolean) => {
-    setOnlineSignal(online);
-    for (const sub of onlineSubs) sub(online);
-  };
-  window.addEventListener("online", () => emit(true));
-  window.addEventListener("offline", () => emit(false));
-}
 export const browserOnline: Accessor<boolean> = () => {
-  ensureOnlineListeners();
+  if (!onlineListening && typeof window !== "undefined") {
+    onlineListening = true;
+    window.addEventListener("online", () => setOnlineSignal(true));
+    window.addEventListener("offline", () => setOnlineSignal(false));
+  }
   return onlineSignal();
 };
 const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
@@ -127,9 +121,10 @@ async function probeSessionAuth(
     if (res.status === 401 || res.status === 403) return { status: "unauthenticated" };
     if (!res.ok) return { status: "unknown" };
     const body = (await res.json()) as { user?: { id?: unknown } | null } | null;
-    if (!body || typeof body !== "object" || !body.user) return { status: "unauthenticated" };
-    const userId = typeof body.user.id === "string" ? body.user.id : undefined;
-    return userId ? { status: "authenticated", userId } : { status: "authenticated" };
+    if (!body?.user || typeof body !== "object") return { status: "unauthenticated" };
+    return typeof body.user.id === "string"
+      ? { status: "authenticated", userId: body.user.id }
+      : { status: "authenticated" };
   } catch {
     return { status: "unknown" };
   }
@@ -248,33 +243,31 @@ function attachInvalidationStream(options: {
     delayMs = RECONNECT_MIN_MS;
     connect();
   };
-  const onOnline = (online: boolean) => {
-    if (!active()) return;
-    if (!online) {
-      clearTimers();
-      return options.onConnectionChange({ name: "disconnected", reason: "offline" });
-    }
-    if (document.hidden) return;
-    if (!open()) {
+  const reconnectOrResync = () => {
+    if (!open() && typeof EventSource !== "undefined") {
       reconnectFresh();
       if (everConnected) return;
     }
     options.resyncAll();
+  };
+  const onOnline = () => {
+    if (active() && !document.hidden) reconnectOrResync();
+  };
+  const onOffline = () => {
+    if (!active()) return;
+    clearTimers();
+    options.onConnectionChange({ name: "disconnected", reason: "offline" });
   };
   const wake = () => {
     if (!active() || document.hidden || open() || Date.now() - lastWakeAt < 2_000) return;
     lastWakeAt = Date.now();
-    if (typeof EventSource !== "undefined") {
-      reconnectFresh();
-      if (everConnected) return;
-    }
-    options.resyncAll();
+    reconnectOrResync();
   };
   const onVisibility = () => (document.hidden ? clearTimers() : wake());
 
   connect();
-  ensureOnlineListeners();
-  onlineSubs.add(onOnline);
+  window.addEventListener("online", onOnline);
+  window.addEventListener("offline", onOffline);
   window.addEventListener("focus", wake);
   document.addEventListener("visibilitychange", onVisibility);
 
@@ -287,7 +280,8 @@ function attachInvalidationStream(options: {
     dispose() {
       closed = true;
       clearTimers();
-      onlineSubs.delete(onOnline);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", onVisibility);
       closeStream();
@@ -300,7 +294,6 @@ let activeAuthIdentity: string | undefined;
 export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [connection, setConnection] = createSignal<ReadConnectionState>({ name: "connecting" });
-  const retries = new Set<() => void>();
   const observers = new Set<Observer>();
   let needsAuth = false;
   let controls: ReturnType<typeof attachInvalidationStream> | undefined;
@@ -354,6 +347,7 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
     source: Accessor<ReadSource>,
     read: (signal: AbortSignal) => Promise<void>,
     onError?: (cause: unknown) => void,
+    initial = true,
   ) => {
     const key = `${crypto.randomUUID()}:read`;
     const clearError = () =>
@@ -374,25 +368,26 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
         onError?.(cause);
       },
     });
-    const retry = () => !needsAuth && void refresh.refresh();
+    const trigger = () => !needsAuth && void refresh.refresh();
     const reg: Observer = {
       matches: (payload) => untrack(() => matchesSource(source(), payload)),
-      invalidate: retry,
-      resync: () => !needsAuth && untrack(() => Boolean(source())) && void refresh.refresh(),
+      invalidate: trigger,
+      resync: () => untrack(() => Boolean(source())) && trigger(),
     };
     observers.add(reg);
-    retries.add(retry);
     onCleanup(() => {
-      retries.delete(retry);
       observers.delete(reg);
       refresh.stop();
       clearError();
     });
-    const serialized = createMemo(() => JSON.stringify(source()));
-    createEffect(serialized, (val) => {
-      clearError();
-      if (!needsAuth && val !== "null") void refresh.refresh();
-    });
+    if (initial) {
+      const serialized = createMemo(() => JSON.stringify(source()));
+      createEffect(serialized, (val) => {
+        clearError();
+        if (val !== "null") trigger();
+      });
+    }
+    return clearError;
   };
 
   return KabiroReads({
@@ -402,7 +397,7 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
       retry: () => {
         if (needsAuth) return;
         IN_FLIGHT.clear();
-        for (const fn of retries) fn();
+        for (const obs of observers) obs.invalidate();
       },
       connection,
       markNeedsAuth,
@@ -461,8 +456,7 @@ export function toPlanningResult<TData, TScope, TResult>(
     loading: () =>
       !active() ? true : query.loading() || (query.data() === undefined && !query.error()),
     error: () => {
-      if (!active()) return undefined;
-      const message = query.error();
+      const message = active() ? query.error() : "";
       return message ? { message, retry } : undefined;
     },
     retry,
@@ -506,33 +500,26 @@ const sameScope = <Scope,>(a: Scope, b: Scope): boolean =>
     b !== null &&
     JSON.stringify(a) === JSON.stringify(b));
 
-type InFlightEntry = {
-  promise: Promise<unknown>;
-  controller: AbortController;
-  waiters: number;
-};
+type CacheEntry = { value: unknown; freshUntil?: number | undefined };
+type InFlightEntry = { promise: Promise<unknown>; controller: AbortController; waiters: number };
 
-const STALE_CACHE = new Map<string, unknown>();
-const FRESH_UNTIL = new Map<string, number>();
+const CACHE = new Map<string, CacheEntry>();
 const IN_FLIGHT = new Map<string, InFlightEntry>();
 
-function setStaleCache(key: string, value: unknown): void {
-  STALE_CACHE.delete(key);
-  STALE_CACHE.set(key, value);
-  if (STALE_CACHE.size > 48) {
-    const oldest = STALE_CACHE.keys().next().value;
-    if (oldest !== undefined) {
-      STALE_CACHE.delete(oldest);
-      FRESH_UNTIL.delete(oldest);
-    }
+function setCache(key: string, value: unknown, freshUntil?: number): void {
+  CACHE.delete(key);
+  CACHE.set(key, freshUntil !== undefined ? { value, freshUntil } : { value });
+  if (CACHE.size > 48) {
+    const oldest = CACHE.keys().next().value;
+    if (oldest !== undefined) CACHE.delete(oldest);
   }
 }
 
 export function getLiveQueryCache<T>(key: string): T | undefined {
-  if (!STALE_CACHE.has(key)) return undefined;
-  const value = STALE_CACHE.get(key) as T;
-  setStaleCache(key, value);
-  return value;
+  const entry = CACHE.get(key);
+  if (!entry) return undefined;
+  setCache(key, entry.value, entry.freshUntil);
+  return entry.value as T;
 }
 
 export function seedLiveQueryCache(
@@ -540,30 +527,27 @@ export function seedLiveQueryCache(
   value: unknown,
   opts?: { readonly freshMs?: number },
 ): void {
-  setStaleCache(key, value);
-  if (opts?.freshMs && opts.freshMs > 0) FRESH_UNTIL.set(key, Date.now() + opts.freshMs);
-  else FRESH_UNTIL.delete(key);
+  setCache(key, value, opts?.freshMs && opts.freshMs > 0 ? Date.now() + opts.freshMs : undefined);
 }
 export const deleteLiveQueryCache = (key: string): void => {
-  STALE_CACHE.delete(key);
-  FRESH_UNTIL.delete(key);
+  CACHE.delete(key);
   IN_FLIGHT.delete(key);
 };
 export const clearLiveQueryCache = (): void => {
-  STALE_CACHE.clear();
-  FRESH_UNTIL.clear();
+  CACHE.clear();
   IN_FLIGHT.clear();
 };
 
 function consumeFreshCache<T>(key: string | undefined, allowFresh: boolean): T | undefined {
-  if (!key) return undefined;
-  const until = FRESH_UNTIL.get(key);
-  if (until === undefined) return undefined;
-  FRESH_UNTIL.delete(key);
-  return allowFresh && Date.now() <= until && STALE_CACHE.has(key)
-    ? (STALE_CACHE.get(key) as T)
-    : undefined;
+  const entry = key ? CACHE.get(key) : undefined;
+  if (!entry || entry.freshUntil === undefined) return undefined;
+  const until = entry.freshUntil;
+  entry.freshUntil = undefined;
+  return allowFresh && Date.now() <= until ? (entry.value as T) : undefined;
 }
+
+const abortReason = (signal: AbortSignal) =>
+  signal.reason ?? new DOMException("Aborted", "AbortError");
 
 function dedupedFetch<T>(
   key: string | undefined,
@@ -571,9 +555,7 @@ function dedupedFetch<T>(
   signal: AbortSignal,
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-  }
+  if (signal.aborted) return Promise.reject(abortReason(signal));
   if (!key || !allowFresh) {
     if (key) IN_FLIGHT.delete(key);
     return run(signal);
@@ -595,12 +577,11 @@ function dedupedFetch<T>(
   active.waiters += 1;
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
-      active.waiters -= 1;
-      if (active.waiters <= 0) {
+      if (--active.waiters <= 0) {
         if (IN_FLIGHT.get(key) === active) IN_FLIGHT.delete(key);
         active.controller.abort();
       }
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      reject(abortReason(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
     (active.promise as Promise<T>).then(
@@ -608,9 +589,9 @@ function dedupedFetch<T>(
         signal.removeEventListener("abort", onAbort);
         resolve(value);
       },
-      (error) => {
+      (err) => {
         signal.removeEventListener("abort", onAbort);
-        reject(error);
+        reject(err);
       },
     );
   });
@@ -620,99 +601,71 @@ export function createLiveQuery<T, Scope = string>(
   options: LiveQueryOptions<T, Scope>,
 ): LiveQuery<T, Scope> {
   const owner = useKabiroReadStatus();
-  const initialScope = untrack(options.scope);
-  const initialKey = initialScope !== undefined ? options.staleCacheKey?.(initialScope) : undefined;
+  const cachedEntry = (scope: Scope | undefined) => {
+    const key = scope !== undefined ? options.staleCacheKey?.(scope) : undefined;
+    const hit = key ? CACHE.get(key) : undefined;
+    return scope !== undefined && hit
+      ? { scope, value: hit.value as T, stale: true as const }
+      : undefined;
+  };
   const [entry, setEntry] = createSignal<{ scope: Scope; value: T; stale?: boolean } | undefined>(
-    initialScope !== undefined && initialKey && STALE_CACHE.has(initialKey)
-      ? { scope: initialScope, value: STALE_CACHE.get(initialKey) as T, stale: true }
-      : undefined,
+    cachedEntry(untrack(options.scope)),
   );
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
-  const listeners = new Set<(value: T, scope: Scope) => void>();
-  const errorListeners = new Set<(cause: unknown, scope: Scope) => void>();
-  const notifySuccess = (value: T, scope: Scope) => {
-    options.onSuccess?.(value, scope);
-    for (const listener of listeners) listener(value, scope);
-  };
-  const notifyError = (cause: unknown, scope: Scope) => {
-    options.onError?.(cause, scope);
-    for (const listener of errorListeners) listener(cause, scope);
-  };
+  const subscribers = new Set<{
+    onValue: (value: T, scope: Scope) => void;
+    onError?: ((cause: unknown, scope: Scope) => void) | undefined;
+  }>();
+
   let gen = 0;
   let controller: AbortController | undefined;
   let activeRun: { target: Scope; promise: Promise<T | undefined> } | undefined;
   let disposed = false;
 
-  const abortInFlight = () => {
+  const cancelInFlight = () => {
+    gen++;
     controller?.abort();
     controller = undefined;
+    activeRun = undefined;
   };
   const reset = () => {
     if (disposed) return;
-    gen++;
-    abortInFlight();
-    activeRun = undefined;
+    cancelInFlight();
     setError("");
     setLoading(false);
   };
-  const warmFromCache = (target: Scope, cacheKey: string | undefined): boolean => {
+  const warmFromCache = (target: Scope): boolean => {
     const cur = untrack(entry);
     if (cur !== undefined && sameScope(cur.scope, target)) return true;
-    if (cacheKey === undefined || !STALE_CACHE.has(cacheKey)) return false;
-    setEntry({ scope: target, value: STALE_CACHE.get(cacheKey) as T, stale: true });
+    const hit = cachedEntry(target);
+    if (!hit) return false;
+    setEntry(hit);
     return true;
   };
+  const notifySuccess = (value: T, scope: Scope) => {
+    options.onSuccess?.(value, scope);
+    for (const sub of subscribers) sub.onValue(value, scope);
+  };
+  const commitSuccess = (target: Scope, value: T, cacheKey?: string) => {
+    if (cacheKey) setCache(cacheKey, value);
+    setEntry({ scope: target, value });
+    setError("");
+    setLoading(false);
+  };
+
   const formatRunError = (cause: unknown) =>
     options.formatError
       ? options.formatError(cause)
       : cause instanceof Error
         ? plainErrorMessage(cause.message)
         : options.fallbackError;
-
-  const commitSuccess = (target: Scope, value: T, cacheKey?: string) => {
-    if (cacheKey) setStaleCache(cacheKey, value);
-    setEntry({ scope: target, value });
-    setError("");
-    setLoading(false);
+  const handleRunError = (cause: unknown, target: Scope) => {
+    if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
+    setError(formatRunError(cause));
+    options.onError?.(cause, target);
+    for (const sub of subscribers) sub.onError?.(cause, target);
   };
-
-  async function executeRun(
-    target: Scope,
-    cacheKey: string | undefined,
-    allowFresh: boolean,
-    reqGen: number,
-    local: AbortController,
-    runEntry: { target: Scope; promise: Promise<T | undefined> },
-    cleanup: () => void,
-  ): Promise<T | undefined> {
-    const isCurrent = () =>
-      !disposed &&
-      reqGen === gen &&
-      !local.signal.aborted &&
-      sameScope(untrack(options.scope), target);
-    let fetched: { value: T } | undefined;
-    try {
-      const value = await dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
-        options.fetch(target, sig),
-      );
-      if (!isCurrent()) return undefined;
-      commitSuccess(target, value, cacheKey);
-      fetched = { value };
-    } catch (cause) {
-      if (!isCurrent()) return undefined;
-      if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
-      setError(formatRunError(cause));
-      notifyError(cause, target);
-    } finally {
-      cleanup();
-      if (controller === local) controller = undefined;
-      if (activeRun === runEntry) activeRun = undefined;
-      if (!disposed && reqGen === gen) setLoading(false);
-    }
-    if (fetched) notifySuccess(fetched.value, target);
-    return fetched?.value;
-  }
 
   function run(
     target: Scope,
@@ -722,7 +675,8 @@ export function createLiveQuery<T, Scope = string>(
     if (disposed || externalSignal?.aborted || owner?.connection().name === "needs-auth")
       return Promise.resolve(undefined);
     if (allowFresh && activeRun && sameScope(activeRun.target, target)) return activeRun.promise;
-    abortInFlight();
+    controller?.abort();
+    controller = undefined;
     const reqGen = ++gen;
     const cacheKey = options.staleCacheKey?.(target);
     const fresh = consumeFreshCache<T>(cacheKey, allowFresh);
@@ -735,48 +689,45 @@ export function createLiveQuery<T, Scope = string>(
     controller = local;
     const onAbort = () => local.abort();
     externalSignal?.addEventListener("abort", onAbort, { once: true });
-    if (!warmFromCache(target, cacheKey)) setLoading(true);
-    const runEntry: { target: Scope; promise: Promise<T | undefined> } = {
-      target,
-      promise: Promise.resolve(undefined),
-    };
-    const runPromise = executeRun(target, cacheKey, allowFresh, reqGen, local, runEntry, () =>
-      externalSignal?.removeEventListener("abort", onAbort),
-    );
-    runEntry.promise = runPromise;
-    activeRun = runEntry;
-    return runPromise;
+    if (!warmFromCache(target)) setLoading(true);
+    const isCurrent = () =>
+      !disposed &&
+      reqGen === gen &&
+      !local.signal.aborted &&
+      sameScope(untrack(options.scope), target);
+    let currentRun: { target: Scope; promise: Promise<T | undefined> } | undefined;
+    const promise = (async (): Promise<T | undefined> => {
+      let fetched: { value: T } | undefined;
+      try {
+        const value = await dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
+          options.fetch(target, sig),
+        );
+        if (!isCurrent()) return undefined;
+        commitSuccess(target, value, cacheKey);
+        fetched = { value };
+      } catch (cause) {
+        if (!isCurrent()) return undefined;
+        handleRunError(cause, target);
+      } finally {
+        externalSignal?.removeEventListener("abort", onAbort);
+        if (controller === local) controller = undefined;
+        if (activeRun === currentRun) activeRun = undefined;
+        if (!disposed && reqGen === gen) setLoading(false);
+      }
+      if (fetched) notifySuccess(fetched.value, target);
+      return fetched?.value;
+    })();
+    currentRun = { target, promise };
+    activeRun = currentRun;
+    return promise;
   }
 
   onCleanup(() => {
     disposed = true;
-    gen++;
-    abortInFlight();
-    activeRun = undefined;
+    cancelInFlight();
   });
 
-  let lastSourceKey: string | undefined;
-  let lastObservedSourceKey: string | undefined;
-  createChangeEffect(options.scope, (curScope) => {
-    if (curScope !== undefined && activeRun && sameScope(activeRun.target, curScope)) {
-      lastSourceKey = JSON.stringify(untrack(() => options.readSource(curScope)));
-      return;
-    }
-    reset();
-    if (curScope === undefined) {
-      lastSourceKey = undefined;
-      lastObservedSourceKey = undefined;
-      return;
-    }
-    warmFromCache(curScope, options.staleCacheKey?.(curScope));
-    const source = untrack(() => options.readSource(curScope));
-    const sourceKey = JSON.stringify(source);
-    const sameReadSource = lastSourceKey !== undefined && sourceKey === lastSourceKey;
-    lastSourceKey = sourceKey;
-    if (!owner || source === null || sameReadSource) void run(curScope, undefined, true);
-  });
-
-  observeKabiroRead(
+  const clearProviderError = owner?.observe(
     () => {
       const cur = options.scope();
       return cur !== undefined ? options.readSource(cur) : null;
@@ -784,14 +735,19 @@ export function createLiveQuery<T, Scope = string>(
     (signal) => {
       if (options.shouldRefresh && !options.shouldRefresh()) return Promise.resolve();
       const cur = untrack(options.scope);
-      if (cur === undefined) return Promise.resolve();
-      const nextSourceKey = JSON.stringify(untrack(() => options.readSource(cur)));
-      const isInitialForScope = nextSourceKey !== lastObservedSourceKey;
-      lastSourceKey = nextSourceKey;
-      lastObservedSourceKey = nextSourceKey;
-      return run(cur, signal, isInitialForScope).then(() => undefined);
+      return cur !== undefined ? run(cur, signal, false).then(() => undefined) : Promise.resolve();
     },
+    undefined,
+    false,
   );
+
+  createChangeEffect(options.scope, (curScope) => {
+    reset();
+    clearProviderError?.();
+    if (curScope === undefined) return;
+    warmFromCache(curScope);
+    if (!options.shouldRefresh || options.shouldRefresh()) void run(curScope, undefined, true);
+  });
 
   const data: Accessor<T | undefined> = createMemo(() => {
     if (owner?.connection().name === "needs-auth") return undefined;
@@ -827,35 +783,19 @@ export function createLiveQuery<T, Scope = string>(
     reset,
     mutate(next: T | undefined) {
       if (disposed) return;
-      gen++;
-      abortInFlight();
-      activeRun = undefined;
-      setLoading(false);
-      setError("");
+      reset();
       const cur = untrack(options.scope);
       const cacheKey = cur !== undefined ? options.staleCacheKey?.(cur) : undefined;
-      if (cacheKey) {
-        FRESH_UNTIL.delete(cacheKey);
-        IN_FLIGHT.delete(cacheKey);
-      }
-      if (next === undefined) {
-        if (cacheKey) STALE_CACHE.delete(cacheKey);
-        setEntry(undefined);
-      } else if (cur !== undefined) {
-        if (cacheKey) setStaleCache(cacheKey, next);
+      if (cacheKey) deleteLiveQueryCache(cacheKey);
+      if (next === undefined) setEntry(undefined);
+      else if (cur !== undefined) {
+        if (cacheKey) setCache(cacheKey, next);
         setEntry({ scope: cur, value: next });
       }
     },
-    subscribe(
-      listener: (value: T, scope: Scope) => void,
-      subscribeOptions?: {
-        replayStale?: boolean;
-        onError?: (cause: unknown, scope: Scope) => void;
-      },
-    ) {
-      listeners.add(listener);
-      const onError = subscribeOptions?.onError;
-      if (onError) errorListeners.add(onError);
+    subscribe(listener, subscribeOptions) {
+      const sub = { onValue: listener, onError: subscribeOptions?.onError };
+      subscribers.add(sub);
       const cur = untrack(entry);
       const activeScope = untrack(options.scope);
       if (
@@ -868,8 +808,7 @@ export function createLiveQuery<T, Scope = string>(
         listener(cur.value, cur.scope);
       }
       return () => {
-        listeners.delete(listener);
-        if (onError) errorListeners.delete(onError);
+        subscribers.delete(sub);
       };
     },
   };

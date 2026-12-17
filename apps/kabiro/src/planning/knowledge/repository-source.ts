@@ -17,7 +17,7 @@ import { kabiroForgeSource } from "./forge-source";
 
 type RepositoryFile = { path: string; sha: string; size: number };
 
-export function createAsyncCache<T>(maxEntries: number, maxBytes?: number) {
+function createAsyncCache<T>(maxEntries: number, maxBytes?: number) {
   const entries = new Map<string, { promise: Promise<T>; bytes: number }>();
   let totalBytes = 0;
   const evict = () => {

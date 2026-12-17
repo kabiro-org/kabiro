@@ -1,5 +1,4 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
 import {
   HEADER_SWITCHER_TRIGGER_CLASS,
@@ -13,40 +12,37 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
+
 import {
-  countRuntimeContextChoices,
-  type RuntimeContextGroup,
-  type RuntimeContextOption,
+  resolvePickerSelection,
   type RuntimeContextStatusTone,
-  resolveSelectedRuntimeContext,
+  type RuntimePickerItem,
+  type RuntimePickerSection,
 } from "./desktop-space-state";
 
 export interface RuntimeContextPickerProps {
   ariaLabel: string;
-  options: readonly RuntimeContextOption[];
+  sections: readonly RuntimePickerSection[];
   selectedID: string;
   fallbackLabel?: string | undefined;
-  projectGroupLabel?: string | undefined;
-  ticketGroupLabel?: string | undefined;
-  otherGroupLabel?: string | undefined;
   singleOptionNote?: string | undefined;
   onSelect: (id: string) => void;
 }
 
-interface GroupedSection {
-  key: string;
-  label: string;
-  badge?: string | undefined;
-  items: readonly {
-    id: string;
-    label: string;
-    title: string;
-    badge?: string | undefined;
-    detail?: string | undefined;
-    portBadge?: string | undefined;
-    statusTone?: RuntimeContextStatusTone | undefined;
-    selected: boolean;
-  }[];
+const itemRowTitle = (item: RuntimePickerItem): string =>
+  item.badge
+    ? `${item.badge} · ${item.label}`
+    : item.portBadge
+      ? `${item.label} (${item.portBadge})`
+      : item.label;
+
+function itemTriggerTitle(item: RuntimePickerItem): string {
+  const base = item.triggerLabel ?? item.label;
+  const badge = item.badge ?? item.triggerBadge;
+  const withBadge = badge && !base.startsWith(badge) ? `${badge} · ${base}` : base;
+  return item.triggerSubLabel
+    ? `${withBadge} · ${item.triggerSubLabel}${item.portBadge ? ` (${item.portBadge})` : ""}`
+    : withBadge;
 }
 
 const STATUS_DOT_CLASS: Record<RuntimeContextStatusTone, string> = {
@@ -71,14 +67,15 @@ function StatusDot(props: { tone: RuntimeContextStatusTone | undefined; slot?: b
 }
 
 function ContextOptionRow(props: {
-  item: GroupedSection["items"][number];
+  item: RuntimePickerItem;
+  selected: boolean;
   onChoose: (id: string) => void;
 }) {
   return (
     <MenuItem
       class={`runtime-context-option ${MENU_ACTIVE_ITEM_CLASS}`}
-      data-selected={props.item.selected ? "true" : undefined}
-      title={props.item.title}
+      data-selected={props.selected ? "true" : undefined}
+      title={itemRowTitle(props.item)}
       onSelect={() => props.onChoose(props.item.id)}
     >
       <StatusDot tone={props.item.statusTone} slot />
@@ -92,7 +89,7 @@ function ContextOptionRow(props: {
             )}
           </Show>
           <span
-            class={`runtime-context-option-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm ${props.item.selected ? "font-semibold" : "font-medium"}`}
+            class={`runtime-context-option-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm ${props.selected ? "font-semibold" : "font-medium"}`}
           >
             {props.item.label}
           </span>
@@ -113,7 +110,7 @@ function ContextOptionRow(props: {
             </span>
           )}
         </Show>
-        <Show when={props.item.selected}>
+        <Show when={props.selected}>
           <span
             class="runtime-context-option-check inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
             aria-hidden="true"
@@ -126,115 +123,16 @@ function ContextOptionRow(props: {
   );
 }
 
-function mapGroupSections(
-  groupKey: RuntimeContextGroup,
-  label: string,
-  entries: readonly RuntimeContextOption[],
-  selectedID: string,
-  selectedOptionID: string | undefined,
-): GroupedSection[] {
-  const result: GroupedSection[] = [];
-  let singles: GroupedSection["items"][number][] = [];
-  let chunk = 0;
-  const flushSingles = () => {
-    if (!singles.length) return;
-    result.push({ key: `${groupKey}:${chunk++}`, label, items: singles });
-    singles = [];
-  };
-  for (const option of entries) {
-    if ((option.children?.length ?? 0) > 1) {
-      flushSingles();
-      result.push({
-        key: `env:${option.id}`,
-        label: option.label,
-        badge: option.badge,
-        items: (option.children ?? []).map((child) => ({
-          id: child.id,
-          label: child.label,
-          title: child.badge ? `${child.label} (${child.badge})` : child.label,
-          detail: child.detail,
-          portBadge: child.badge,
-          statusTone: child.statusTone,
-          selected: child.id === selectedID,
-        })),
-      });
-    } else {
-      const singleChild = option.children?.length === 1 ? option.children[0] : undefined;
-      singles.push({
-        id: singleChild?.id ?? option.id,
-        label: option.label,
-        title: option.badge ? `${option.badge} · ${option.label}` : option.label,
-        badge: option.badge,
-        detail: option.detail,
-        portBadge: singleChild?.badge,
-        statusTone: singleChild?.statusTone ?? option.statusTone,
-        selected: selectedOptionID === option.id,
-      });
-    }
-  }
-  flushSingles();
-  return result;
-}
-
 export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
   const [open, setOpen] = createSignal(false);
-
-  const selected = createMemo(() =>
-    resolveSelectedRuntimeContext(props.options, props.selectedID, Boolean(props.fallbackLabel)),
+  const resolved = createMemo(() =>
+    resolvePickerSelection(props.sections, props.selectedID, Boolean(props.fallbackLabel)),
   );
-  const isSingle = () => countRuntimeContextChoices(props.options) <= 1;
-  const activeSubOption = () => {
-    const cur = selected();
-    return cur?.child && (cur.option.children?.length ?? 0) > 1 ? cur.child : undefined;
-  };
-  const activeStatusTone = () => selected()?.child?.statusTone ?? selected()?.option.statusTone;
-
-  // Flatten multi-app environments into first-class sections so Preview matches IDE & Chat pickers.
-  const sections = createMemo<GroupedSection[]>(() => {
-    const byGroup: Record<RuntimeContextGroup, RuntimeContextOption[]> = {
-      project: [],
-      ticket: [],
-      other: [],
-    };
-    for (const option of props.options) byGroup[option.group ?? "other"].push(option);
-    const groupLabels: Record<RuntimeContextGroup, string> = {
-      project: props.projectGroupLabel ?? t("desktop.runtimeGroupProject"),
-      ticket: props.ticketGroupLabel ?? t("desktop.runtimeGroupTickets"),
-      other: props.otherGroupLabel ?? t("desktop.runtimeGroupOther"),
-    };
-    const selectedOptionID = selected()?.option.id;
-    return (["project", "ticket", "other"] as const).flatMap((groupKey) =>
-      byGroup[groupKey].length
-        ? mapGroupSections(
-            groupKey,
-            groupLabels[groupKey],
-            byGroup[groupKey],
-            props.selectedID,
-            selectedOptionID,
-          )
-        : [],
-    );
-  });
-
+  const active = () => resolved().item;
+  const isSingle = () => resolved().choiceCount <= 1;
   const triggerTitle = () => {
-    const cur = selected();
-    if (!cur) return props.fallbackLabel ?? props.ariaLabel;
-    const baseText = cur.option.triggerLabel ?? cur.option.label;
-    const withBadge =
-      cur.option.badge && !baseText.startsWith(cur.option.badge)
-        ? `${cur.option.badge} · ${baseText}`
-        : baseText;
-    const sub = activeSubOption();
-    return sub ? `${withBadge} · ${sub.label}${sub.badge ? ` (${sub.badge})` : ""}` : withBadge;
-  };
-  const triggerPrimaryText = () => {
-    const cur = selected();
-    if (!cur) return props.fallbackLabel ?? "";
-    return activeSubOption() ? cur.option.label : (cur.option.triggerLabel ?? cur.option.label);
-  };
-  const triggerBadge = () => {
-    const cur = selected();
-    return cur?.option.badge && cur.option.group !== "project" ? cur.option.badge : undefined;
+    const item = active();
+    return item ? itemTriggerTitle(item) : (props.fallbackLabel ?? props.ariaLabel);
   };
   const choose = (id: string) => {
     if (id && id !== props.selectedID) props.onSelect(id);
@@ -245,7 +143,7 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
       <Menu
         open={open()}
         onOpenChange={(next) => {
-          if (!next || props.options.length > 0) setOpen(next);
+          if (!next || props.sections.length > 0) setOpen(next);
         }}
       >
         <MenuTrigger
@@ -260,8 +158,8 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
             event.stopPropagation();
           }}
         >
-          <StatusDot tone={activeStatusTone()} />
-          <Show when={triggerBadge()}>
+          <StatusDot tone={active()?.statusTone} />
+          <Show when={active()?.triggerBadge}>
             {(badge) => (
               <span class="runtime-context-trigger-badge flex-none font-mono text-[11px] font-semibold leading-none text-river-deep max-[480px]:hidden">
                 {badge()}
@@ -269,16 +167,16 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
             )}
           </Show>
           <span class="runtime-context-trigger-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-            {triggerPrimaryText()}
+            {active()?.triggerLabel ?? active()?.label ?? props.fallbackLabel ?? ""}
           </span>
-          <Show when={activeSubOption()}>
+          <Show when={active()?.triggerSubLabel}>
             {(sub) => (
               <>
                 <span class="flex-none text-ink-faint" aria-hidden="true">
                   ·
                 </span>
                 <span class="max-w-[112px] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-xs font-normal text-ink-muted">
-                  {sub().label}
+                  {sub()}
                 </span>
               </>
             )}
@@ -296,14 +194,17 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
           align="start"
           aria-label={props.ariaLabel}
         >
-          <For each={sections()} keyed={(section) => section.key}>
+          <For each={props.sections} keyed={(section) => section.key}>
             {(section, index) => (
               <>
                 <Show when={index() > 0}>
                   <MenuSeparator class="runtime-context-separator" />
                 </Show>
                 <MenuGroup class="runtime-context-group m-0 grid min-w-0 gap-0.5 border-0 p-0">
-                  <MenuGroupLabel class="runtime-context-group-label flex items-center gap-1.5">
+                  <MenuGroupLabel
+                    class="runtime-context-group-label flex items-center gap-1.5"
+                    title={section().detail}
+                  >
                     <Show when={section().badge}>
                       {(badge) => (
                         <span class="font-mono text-[10px] font-semibold text-river-deep">
@@ -314,7 +215,13 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
                     <span class="truncate">{section().label}</span>
                   </MenuGroupLabel>
                   <For each={section().items} keyed={(item) => item.id}>
-                    {(item) => <ContextOptionRow item={item()} onChoose={choose} />}
+                    {(item) => (
+                      <ContextOptionRow
+                        item={item()}
+                        selected={item().id === props.selectedID}
+                        onChoose={choose}
+                      />
+                    )}
                   </For>
                 </MenuGroup>
               </>

@@ -169,6 +169,7 @@ export interface KabiroWindowStateDependencies {
   canManageProject: () => boolean;
   saveDesktopBackground: (projectId: string, key: DesktopBackgroundKey) => Promise<unknown>;
   setError: Setter<string>;
+  onChatOpenChange?: ((open: boolean) => void) | undefined;
 }
 
 export function createKabiroWindowState(dependencies: KabiroWindowStateDependencies) {
@@ -206,11 +207,13 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   function updateLayout(updater: (cur: DesktopLayoutState) => DesktopLayoutState) {
     let restore = false;
     let closedWorkspace = false;
+    let chatOpenChanged = false;
     let committed = untrack(layoutState);
     setLayoutState((prev) => {
       const next = updater(prev);
       committed = next;
       if (next === prev) return prev;
+      if ((prev.primary === "chat") !== (next.primary === "chat")) chatOpenChanged = true;
       if (!next.workspaceVisible) closedWorkspace = true;
       if (
         !next.workspaceVisible &&
@@ -225,6 +228,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     });
     if (closedWorkspace) setWorkspaceFocusTarget(undefined);
     if (restore) restoreOpenerFocus(workspaceOpener, workspaceVisible);
+    if (chatOpenChanged) dependencies.onChatOpenChange?.(committed.primary === "chat");
     return committed;
   }
 
@@ -628,9 +632,10 @@ export function createKabiroWorkspaceActions(dependencies: {
     if (!fromInbox) signals.setCrossProjectReturn(undefined);
     if (publish || fromInbox) projectSetup?.show(false);
     dependencies.agentState.resetAgentView();
-    signals.setChatTarget({ kind: "orchestrator" });
+    const switchingProject = signals.selectedProjectID() !== projectID;
     signals.setChatHistory([]);
-    signals.setSelectedProjectID(projectID);
+    if (switchingProject) signals.setSelectedProjectID(projectID);
+    else signals.setChatTarget({ kind: "orchestrator" });
     signals.setSelectedTicketID(undefined);
     windowState.openStageBoard();
     dependencies.resetKnowledge();
@@ -638,7 +643,7 @@ export function createKabiroWorkspaceActions(dependencies: {
     onSettled(() => {
       if (signals.selectedProjectID() !== projectID || !windowState.agentOpen()) return;
       void dependencies
-        .refreshConversation(projectID, undefined)
+        .refreshConversation(projectID, signals.assistantTicketID())
         .catch(setSyncFailure(() => t("desktop.errConversationCouldNotLoad")));
     });
     windowState.closeMenus();

@@ -1,14 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onCleanup,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type { Ticket } from "../../coding/change/contracts";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
@@ -448,26 +439,22 @@ export function setTextareaValue(
   if (options?.resize !== false) resizeComposer(textarea);
 }
 
+export interface ComposerRequestController {
+  registerHandler(handler: (request: ComposerRequest) => boolean): () => void;
+  flush(): void;
+}
+
 export function bindComposerRequestSync(options: {
-  request: () => ComposerRequest | undefined;
-  consume: (nonce: number) => void;
+  controller: ComposerRequestController;
   textarea: () => HTMLTextAreaElement | undefined;
   disabled?: () => boolean;
   blocked?: () => boolean;
   onApplyText?: (text: string, request: ComposerRequest, textarea: HTMLTextAreaElement) => void;
-}) {
-  const syncKey = createMemo(() => {
-    const req = options.request();
-    return req && options.textarea() && !options.blocked?.()
-      ? `${req.nonce}:${options.disabled?.() ?? false}`
-      : "";
-  });
-  createEffect(syncKey, (key) => {
-    if (!key) return;
-    const req = untrack(options.request);
+}): () => void {
+  const apply = (req: ComposerRequest): boolean => {
     const textarea = untrack(options.textarea);
+    if (!textarea?.isConnected || untrack(() => options.blocked?.())) return false;
     const disabled = untrack(() => options.disabled?.() ?? false);
-    if (!req || !textarea) return;
     if (req.text) {
       if (options.onApplyText) options.onApplyText(req.text, req, textarea);
       else if ((req.replace || !textarea.value.trim()) && (!disabled || !req.replace)) {
@@ -478,8 +465,10 @@ export function bindComposerRequestSync(options: {
       }
     }
     if (req.focus && !disabled && !textarea.disabled) textarea.focus({ preventScroll: true });
-    options.consume(req.nonce);
-  });
+    return true;
+  };
+  onCleanup(options.controller.registerHandler(apply));
+  return () => queueMicrotask(options.controller.flush);
 }
 
 function insertTicketIntoComposer(

@@ -613,9 +613,8 @@ export function PersonalCodingComposerBody(props: {
   const { composerRequests } = props.desktop.commands;
   const c = props.c;
 
-  bindComposerRequestSync({
-    request: composerRequests.composerRequest,
-    consume: composerRequests.consumeComposerRequest,
+  const notifyComposerReady = bindComposerRequestSync({
+    controller: composerRequests,
     textarea: c.textareaElement,
     onApplyText: (nextText, request, textarea) => {
       if (request.replace || !untrack(c.draft).trim()) {
@@ -686,7 +685,10 @@ export function PersonalCodingComposerBody(props: {
         layout="stacked"
         onSubmit={(e) => void c.submit(e, false)}
         textareaClass="text-sm"
-        textareaRef={c.setTextareaElement}
+        textareaRef={(el) => {
+          c.setTextareaElement(el);
+          notifyComposerReady();
+        }}
         value={c.draft()}
         onValueChange={c.setDraft}
         ariaLabel={t("desktop.messageConversationAria")}

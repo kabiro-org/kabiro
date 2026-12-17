@@ -1,6 +1,6 @@
 import { diffChars } from "diff";
 import { z } from "zod";
-import { hasParentCycle, nonEmpty, nonNegInt, posInt, trimmed } from "./schema-primitives";
+import { hasParentCycle, nonEmpty, posInt, trimmed } from "./schema-primitives";
 
 const knowledgePageInput = z.strictObject({
   title: trimmed(200),
@@ -43,17 +43,13 @@ export const wikiGenerationOutput = z.strictObject({
     .max(12),
 });
 
-export const wikiGenerationProgress = z.strictObject({
-  phase: z.enum(["planning", "writing", "publishing", "done"]),
-  topicsTotal: nonNegInt.max(100),
-  topicsDone: nonNegInt.max(100),
-  currentTopic: z.string().max(200).nullable(),
-  stats: z
-    .strictObject({ modelSteps: nonNegInt, toolRounds: nonNegInt, pausedMs: nonNegInt })
-    .optional(),
-});
-
-export type WikiGenerationProgress = z.infer<typeof wikiGenerationProgress>;
+export type WikiGenerationProgress = {
+  phase: "planning" | "writing" | "publishing" | "done";
+  topicsTotal: number;
+  topicsDone: number;
+  currentTopic: string | null;
+  stats?: { modelSteps: number; toolRounds: number; pausedMs: number };
+};
 
 export type WikiPageSnapshot = {
   id: string;
