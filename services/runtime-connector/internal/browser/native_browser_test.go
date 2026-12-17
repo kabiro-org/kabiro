@@ -473,16 +473,16 @@ func TestNativeBrowserPeerWebSocketHTTPAndProxy(t *testing.T) {
 					}
 				case "app-socket-message":
 					if ended == "upstream" && string(fr.RawData) == "finish" {
-						w, _ := encodeNativeBrowserBinary(nativeBrowserBinAppSocket, 0, fr.ID, []byte("last frame"))
+						w, _ := protocol.EncodeBinarySocketFrame(nativeBrowserBinAppSocket, protocol.BinaryFlagWSText, fr.ID, []byte("last frame"))
 						_ = f.remote.WriteMessage(websocket.BinaryMessage, w)
 						_ = f.remote.WriteJSON(nativeBrowserFrame{Type: "app-socket-close", ID: fr.ID})
 						return
 					}
-					var fl byte
+					fl := protocol.BinaryFlagWSText
 					if fr.MessageType == websocket.BinaryMessage {
-						fl = 1
+						fl = protocol.BinaryFlagWSBinary
 					}
-					if w, _ := encodeNativeBrowserBinary(nativeBrowserBinAppSocket, fl, fr.ID, fr.RawData); f.remote.WriteMessage(websocket.BinaryMessage, w) != nil {
+					if w, _ := protocol.EncodeBinarySocketFrame(nativeBrowserBinAppSocket, fl, fr.ID, fr.RawData); f.remote.WriteMessage(websocket.BinaryMessage, w) != nil {
 						return
 					}
 				default:
@@ -823,7 +823,13 @@ func TestNativeBrowserPeerValidationCancellationInspectionAndBinary(t *testing.T
 		{nativeBrowserBinAppData, 0, "req-1", "app-data", []byte{1, 2, 3, 4}, 0},
 		{nativeBrowserBinAppSocket, 1, "ws-1", "app-socket-message", []byte{}, websocket.BinaryMessage},
 	} {
-		wire, err := encodeNativeBrowserBinary(tc.op, tc.fl, tc.id, tc.data)
+		var wire []byte
+		var err error
+		if tc.op == nativeBrowserBinAppSocket {
+			wire, err = protocol.EncodeBinarySocketFrame(tc.op, tc.fl, tc.id, tc.data)
+		} else {
+			wire, err = protocol.EncodeBinaryStreamFrame(tc.op, tc.id, tc.data)
+		}
 		mustOK(t, err)
 		dec, err := decodeNativeBrowserBinary(wire)
 		check(t, err == nil && dec.Type == tc.typ && dec.ID == tc.id && dec.MessageType == tc.msgType && dec.RawData != nil && bytes.Equal(dec.RawData, tc.data), tc.typ)

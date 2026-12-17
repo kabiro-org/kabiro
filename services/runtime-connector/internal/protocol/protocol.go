@@ -87,32 +87,66 @@ const (
 	BinaryFlagWSBinary       byte = 0x01
 )
 
+// EncodeBinaryStreamFrame encodes [opcode][1B idLen][idBytes][payload].
+func EncodeBinaryStreamFrame(opcode byte, id string, payload []byte) ([]byte, error) {
+	if len(id) == 0 || len(id) > 255 {
+		return nil, errors.New("invalid binary frame stream id")
+	}
+	buf := make([]byte, 2+len(id)+len(payload))
+	buf[0], buf[1] = opcode, byte(len(id))
+	copy(buf[2:], id)
+	copy(buf[2+len(id):], payload)
+	return buf, nil
+}
+
+// EncodeBinarySocketFrame encodes [opcode][1B flags][1B idLen][idBytes][payload].
+func EncodeBinarySocketFrame(opcode, flags byte, id string, payload []byte) ([]byte, error) {
+	if len(id) == 0 || len(id) > 255 {
+		return nil, errors.New("invalid binary frame stream id")
+	}
+	if flags != BinaryFlagWSText && flags != BinaryFlagWSBinary {
+		return nil, errors.New("invalid binary websocket flags")
+	}
+	buf := make([]byte, 3+len(id)+len(payload))
+	buf[0], buf[1], buf[2] = opcode, flags, byte(len(id))
+	copy(buf[3:], id)
+	copy(buf[3+len(id):], payload)
+	return buf, nil
+}
+
+// DecodeBinaryStreamFrame decodes [opcode][1B idLen][idBytes][payload].
+func DecodeBinaryStreamFrame(raw []byte) (string, []byte, error) {
+	if len(raw) < 2 {
+		return "", nil, errors.New("binary frame too short")
+	}
+	idLen := int(raw[1])
+	if idLen == 0 || 2+idLen > len(raw) {
+		return "", nil, errors.New("invalid binary stream-data frame")
+	}
+	return string(raw[2 : 2+idLen]), raw[2+idLen:], nil
+}
+
+// DecodeBinarySocketFrame decodes [opcode][1B flags][1B idLen][idBytes][payload].
+func DecodeBinarySocketFrame(raw []byte) (byte, string, []byte, error) {
+	if len(raw) < 3 {
+		return 0, "", nil, errors.New("binary websocket-message frame too short")
+	}
+	flags, idLen := raw[1], int(raw[2])
+	if (flags != BinaryFlagWSText && flags != BinaryFlagWSBinary) || idLen == 0 || 3+idLen > len(raw) {
+		return 0, "", nil, errors.New("invalid binary websocket-message frame")
+	}
+	return flags, string(raw[3 : 3+idLen]), raw[3+idLen:], nil
+}
+
 // EncodeBinaryFrame encodes hot data frames as raw binary WebSocket payloads:
 //   - 0x01 stream-data:       [0x01][1B idLen][idBytes][payload]
 //   - 0x02 websocket-message: [0x02][1B flags: 0x00=text, 0x01=binary][1B idLen][idBytes][payload]
 func EncodeBinaryFrame(opcode, flags byte, id string, payload []byte) ([]byte, error) {
-	if len(id) == 0 || len(id) > 255 {
-		return nil, errors.New("invalid binary frame stream id")
-	}
 	switch opcode {
 	case BinaryOpStreamData:
-		buf := make([]byte, 2+len(id)+len(payload))
-		buf[0] = opcode
-		buf[1] = byte(len(id))
-		copy(buf[2:], id)
-		copy(buf[2+len(id):], payload)
-		return buf, nil
+		return EncodeBinaryStreamFrame(opcode, id, payload)
 	case BinaryOpWebSocketMessage:
-		if flags != BinaryFlagWSText && flags != BinaryFlagWSBinary {
-			return nil, errors.New("invalid binary websocket flags")
-		}
-		buf := make([]byte, 3+len(id)+len(payload))
-		buf[0] = opcode
-		buf[1] = flags
-		buf[2] = byte(len(id))
-		copy(buf[3:], id)
-		copy(buf[3+len(id):], payload)
-		return buf, nil
+		return EncodeBinarySocketFrame(opcode, flags, id, payload)
 	default:
 		return nil, fmt.Errorf("unknown binary frame opcode: 0x%02x", opcode)
 	}
@@ -125,24 +159,21 @@ func DecodeBinaryFrame(raw []byte) (Message, error) {
 	}
 	switch raw[0] {
 	case BinaryOpStreamData:
-		idLen := int(raw[1])
-		if idLen == 0 || 2+idLen > len(raw) {
-			return Message{}, errors.New("invalid binary stream-data frame")
+		id, payload, err := DecodeBinaryStreamFrame(raw)
+		if err != nil {
+			return Message{}, err
 		}
-		return Message{Type: "stream-data", StreamID: string(raw[2 : 2+idLen]), RawData: raw[2+idLen:]}, nil
+		return Message{Type: "stream-data", StreamID: id, RawData: payload}, nil
 	case BinaryOpWebSocketMessage:
-		if len(raw) < 3 {
-			return Message{}, errors.New("binary websocket-message frame too short")
-		}
-		flags, idLen := raw[1], int(raw[2])
-		if (flags != BinaryFlagWSText && flags != BinaryFlagWSBinary) || idLen == 0 || 3+idLen > len(raw) {
-			return Message{}, errors.New("invalid binary websocket-message frame")
+		flags, id, payload, err := DecodeBinarySocketFrame(raw)
+		if err != nil {
+			return Message{}, err
 		}
 		mt := 1
 		if flags == BinaryFlagWSBinary {
 			mt = 2
 		}
-		return Message{Type: "websocket-message", StreamID: string(raw[3 : 3+idLen]), MessageType: mt, RawData: raw[3+idLen:]}, nil
+		return Message{Type: "websocket-message", StreamID: id, MessageType: mt, RawData: payload}, nil
 	default:
 		return Message{}, fmt.Errorf("unknown binary frame opcode: 0x%02x", raw[0])
 	}

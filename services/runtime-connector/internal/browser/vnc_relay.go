@@ -25,55 +25,31 @@ const (
 	nativeBrowserBinAppSocket = byte(0x03)
 )
 
-func encodeNativeBrowserBinary(opcode, flags byte, id string, payload []byte) ([]byte, error) {
-	if len(id) == 0 || len(id) > 255 {
-		return nil, errors.New("invalid native Browser binary frame id")
-	}
-	if opcode == nativeBrowserBinAppSocket {
-		if flags != 0 && flags != 1 {
-			return nil, errors.New("invalid native Browser binary socket flags")
-		}
-		buf := make([]byte, 3+len(id)+len(payload))
-		buf[0], buf[1], buf[2] = opcode, flags, byte(len(id))
-		copy(buf[3:], id)
-		copy(buf[3+len(id):], payload)
-		return buf, nil
-	}
-	buf := make([]byte, 2+len(id)+len(payload))
-	buf[0], buf[1] = opcode, byte(len(id))
-	copy(buf[2:], id)
-	copy(buf[2+len(id):], payload)
-	return buf, nil
-}
-
 func decodeNativeBrowserBinary(raw []byte) (nativeBrowserFrame, error) {
 	if len(raw) < 2 {
 		return nativeBrowserFrame{}, errors.New("native Browser binary frame too short")
 	}
 	switch raw[0] {
 	case nativeBrowserBinVNCData, nativeBrowserBinAppData:
-		idLen := int(raw[1])
-		if idLen == 0 || 2+idLen > len(raw) {
-			return nativeBrowserFrame{}, errors.New("invalid native Browser binary data frame")
+		id, payload, err := protocol.DecodeBinaryStreamFrame(raw)
+		if err != nil {
+			return nativeBrowserFrame{}, err
 		}
 		kind := "vnc-data"
 		if raw[0] == nativeBrowserBinAppData {
 			kind = "app-data"
 		}
-		return nativeBrowserFrame{Type: kind, ID: string(raw[2 : 2+idLen]), RawData: raw[2+idLen:]}, nil
+		return nativeBrowserFrame{Type: kind, ID: id, RawData: payload}, nil
 	case nativeBrowserBinAppSocket:
-		if len(raw) < 3 {
-			return nativeBrowserFrame{}, errors.New("native Browser binary socket frame too short")
-		}
-		flags, idLen := raw[1], int(raw[2])
-		if (flags != 0 && flags != 1) || idLen == 0 || 3+idLen > len(raw) {
-			return nativeBrowserFrame{}, errors.New("invalid native Browser binary socket frame")
+		flags, id, payload, err := protocol.DecodeBinarySocketFrame(raw)
+		if err != nil {
+			return nativeBrowserFrame{}, err
 		}
 		mt := websocket.TextMessage
-		if flags == 1 {
+		if flags == protocol.BinaryFlagWSBinary {
 			mt = websocket.BinaryMessage
 		}
-		return nativeBrowserFrame{Type: "app-socket-message", ID: string(raw[3 : 3+idLen]), MessageType: mt, RawData: raw[3+idLen:]}, nil
+		return nativeBrowserFrame{Type: "app-socket-message", ID: id, MessageType: mt, RawData: payload}, nil
 	default:
 		return nativeBrowserFrame{}, errors.New("unknown native Browser binary frame opcode")
 	}
@@ -101,14 +77,14 @@ func readNativeBrowserFrame(conn *websocket.Conn) (nativeBrowserFrame, error) {
 func encodeNativeBrowserWireFrame(frame nativeBrowserFrame) (int, []byte, error) {
 	switch frame.Type {
 	case "vnc-data":
-		wire, err := encodeNativeBrowserBinary(nativeBrowserBinVNCData, 0, frame.ID, frame.RawData)
+		wire, err := protocol.EncodeBinaryStreamFrame(nativeBrowserBinVNCData, frame.ID, frame.RawData)
 		return websocket.BinaryMessage, wire, err
 	case "app-socket-message":
-		flags := byte(0)
+		flags := protocol.BinaryFlagWSText
 		if frame.MessageType == websocket.BinaryMessage {
-			flags = 1
+			flags = protocol.BinaryFlagWSBinary
 		}
-		wire, err := encodeNativeBrowserBinary(nativeBrowserBinAppSocket, flags, frame.ID, frame.RawData)
+		wire, err := protocol.EncodeBinarySocketFrame(nativeBrowserBinAppSocket, flags, frame.ID, frame.RawData)
 		return websocket.BinaryMessage, wire, err
 	}
 	return 0, nil, nil

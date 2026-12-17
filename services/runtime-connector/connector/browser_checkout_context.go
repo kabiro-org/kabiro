@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,14 +28,9 @@ func readBrowserCheckoutContext(ctx context.Context, assignment protocol.Assignm
 	if err != nil || !info.IsDir() {
 		return nil, errors.New("browser checkout context is unavailable")
 	}
-	declared := false
-	for _, channel := range assignment.Channels {
-		if channel.Kind == "app" && channel.Name == app && protocol.ChannelPattern.MatchString(app) {
-			declared = true
-			break
-		}
-	}
-	if !declared {
+	if !protocol.ChannelPattern.MatchString(app) || !slices.ContainsFunc(assignment.Channels, func(ch protocol.Channel) bool {
+		return ch.Kind == "app" && ch.Name == app
+	}) {
 		return nil, errors.New("browser App is not declared in this Workspace")
 	}
 	gitInfo, err := os.Lstat(filepath.Join(workspace, ".git"))

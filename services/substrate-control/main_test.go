@@ -329,162 +329,70 @@ func TestServeModeExitsPromptlyOnContextCancel(t *testing.T) {
 	}
 }
 
-func TestConnCacheRotationDefersCloseUntilReleased(t *testing.T) {
-	c, ca := startTestControlServer(t, nil)
+func TestConnCacheReusesRotatesAndCloses(t *testing.T) {
+	c1, ca1 := startTestControlServer(t, nil)
+	c2, _ := startTestControlServer(t, nil)
 	cache := &connCache{}
 	defer cache.close()
 
-	conn1, release1, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
+	conn1A, err := cache.get(c1.Endpoint, c1.ServerName, c1.CAFile)
 	if err != nil {
-		t.Fatalf("acquire conn1: %v", err)
+		t.Fatalf("get c1 first: %v", err)
 	}
-	conn1Dup, release1Dup, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
+	conn1B, err := cache.get(c1.Endpoint, c1.ServerName, c1.CAFile)
 	if err != nil {
-		t.Fatalf("acquire conn1Dup: %v", err)
+		t.Fatalf("get c1 second: %v", err)
 	}
-	if conn1Dup != conn1 {
+	if conn1B != conn1A {
 		t.Fatal("expected cached connection reuse before CA rotation")
 	}
 
-	_, extraCA := testCertificate(t, "extra.invalid")
-	rotatedCA := append(append([]byte(nil), ca...), extraCA...)
-	if err := os.WriteFile(c.CAFile, rotatedCA, 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	conn2, release2, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
+	conn2, err := cache.get(c2.Endpoint, c2.ServerName, c2.CAFile)
 	if err != nil {
-		t.Fatalf("acquire conn2 after rotation: %v", err)
+		t.Fatalf("get c2: %v", err)
 	}
-	if conn2 == conn1 {
-		t.Fatal("expected new connection after CA rotation")
-	}
-	if conn1.GetState() == connectivity.Shutdown {
-		t.Fatal("rotated connection closed while in-flight RPCs still held refs")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer rotated-api-audience-token")
-	req := c
-	req.Method = "GetActor"
-	req.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
-	if _, err := dispatchRPC(ctx, ate.NewControlClient(conn1), req); err != nil {
-		t.Fatalf("in-flight RPC over rotated connection failed: %v", err)
-	}
-
-	release1()
-	release1() // idempotent release must not double-decrement
-	if conn1.GetState() == connectivity.Shutdown {
-		t.Fatal("rotated connection closed before final ref was released")
-	}
-
-	release1Dup()
-	if conn1.GetState() != connectivity.Shutdown {
-		t.Fatalf("expected rotated connection Shutdown after final release, got %v", conn1.GetState())
-	}
-	if conn2.GetState() == connectivity.Shutdown {
-		t.Fatal("active rotated connection was unexpectedly closed")
-	}
-
-	release2()
-	cache.close()
-	if conn2.GetState() != connectivity.Shutdown {
-		t.Fatalf("expected active connection Shutdown after cache.close, got %v", conn2.GetState())
-	}
-}
-
-func TestConnCacheCoexistsMultipleKeysAndCachesTokens(t *testing.T) {
-	c1, _ := startTestControlServer(t, nil)
-	c2, _ := startTestControlServer(t, nil)
-
-	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	reads := 0
-	cache := &connCache{
-		now: func() time.Time { return now },
-		readFile: func(path string) ([]byte, error) {
-			reads++
-			return os.ReadFile(path)
-		},
-	}
-	defer cache.close()
-
-	conn1A, rel1A, err := cache.acquire(c1.Endpoint, c1.ServerName, c1.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c1 first: %v", err)
-	}
-	rel1A()
-
-	conn2A, rel2A, err := cache.acquire(c2.Endpoint, c2.ServerName, c2.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c2 first: %v", err)
-	}
-	rel2A()
-
-	if conn1A == conn2A {
+	if conn2 == conn1A {
 		t.Fatal("distinct endpoints unexpectedly shared a gRPC connection")
 	}
+
+	_, extraCA := testCertificate(t, "extra.invalid")
+	rotatedCA := append(append([]byte(nil), ca1...), extraCA...)
+	if err := os.WriteFile(c1.CAFile, rotatedCA, 0600); err != nil {
+		t.Fatal(err)
+	}
+	conn1Rotated, err := cache.get(c1.Endpoint, c1.ServerName, c1.CAFile)
+	if err != nil {
+		t.Fatalf("get c1 after rotation: %v", err)
+	}
+	if conn1Rotated == conn1A {
+		t.Fatal("expected new connection after CA rotation")
+	}
 	if conn1A.GetState() == connectivity.Shutdown {
-		t.Fatal("acquiring second key retired the first connection")
+		t.Fatal("previous connection closed prematurely while RPCs could still be in flight")
 	}
 
-	// Alternating back and forth must reuse both cached connections without re-reading CAs.
-	readsBeforeAlt := reads
-	conn1B, rel1B, err := cache.acquire(c1.Endpoint, c1.ServerName, c1.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c1 second: %v", err)
-	}
-	rel1B()
-	conn2B, rel2B, err := cache.acquire(c2.Endpoint, c2.ServerName, c2.CAFile)
-	if err != nil {
-		t.Fatalf("acquire c2 second: %v", err)
-	}
-	rel2B()
-	if conn1B != conn1A || conn2B != conn2A {
-		t.Fatal("alternating endpoints did not reuse cached connections")
-	}
-	if reads != readsBeforeAlt {
-		t.Fatalf("expected 0 CA re-reads on cache hit, got %d", reads-readsBeforeAlt)
-	}
-
-	// Token caching: repeated reads hit cache; file update invalidates immediately; TTL forces refresh.
-	tokenReadsBefore := reads
-	tok1, err := cache.readToken(c1.TokenFile)
+	tok1, err := readToken(c1.TokenFile)
 	if err != nil || tok1 != "rotated-api-audience-token" {
 		t.Fatalf("first readToken: %q %v", tok1, err)
 	}
-	tok2, err := cache.readToken(c1.TokenFile)
-	if err != nil || tok2 != tok1 {
-		t.Fatalf("second readToken: %q %v", tok2, err)
-	}
-	if reads-tokenReadsBefore != 1 {
-		t.Fatalf("expected 1 disk read for repeated unchanged token, got %d", reads-tokenReadsBefore)
-	}
-
-	// Updating the token file immediately invalidates the cache.
-	if err := os.WriteFile(c1.TokenFile, []byte("updated-token-value"), 0600); err != nil {
+	if err := os.WriteFile(c1.TokenFile, []byte("updated-token-value\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tok3, err := cache.readToken(c1.TokenFile)
-	if err != nil || tok3 != "updated-token-value" {
-		t.Fatalf("updated readToken: %q %v", tok3, err)
+	tok2, err := readToken(c1.TokenFile)
+	if err != nil || tok2 != "updated-token-value" {
+		t.Fatalf("updated readToken: %q %v", tok2, err)
 	}
-	if reads-tokenReadsBefore != 2 {
-		t.Fatalf("expected disk read after token update, got %d total", reads-tokenReadsBefore)
+	if err := os.WriteFile(c1.TokenFile, []byte("   \n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-
-	// Advancing past fileCacheTTL triggers a fresh read from disk.
-	now = now.Add(fileCacheTTL + time.Second)
-	tok4, err := cache.readToken(c1.TokenFile)
-	if err != nil || tok4 != "updated-token-value" {
-		t.Fatalf("post-TTL readToken: %q %v", tok4, err)
-	}
-	if reads-tokenReadsBefore != 3 {
-		t.Fatalf("expected disk read after TTL expiry, got %d total", reads-tokenReadsBefore)
+	if _, err := readToken(c1.TokenFile); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("expected InvalidArgument for empty token, got %v", err)
 	}
 
 	cache.close()
-	if conn1A.GetState() != connectivity.Shutdown || conn2A.GetState() != connectivity.Shutdown {
-		t.Fatalf("cache.close did not shut down both connections: %v / %v", conn1A.GetState(), conn2A.GetState())
+	for name, conn := range map[string]*grpc.ClientConn{"c1": conn1A, "c1-rotated": conn1Rotated, "c2": conn2} {
+		if conn.GetState() != connectivity.Shutdown {
+			t.Fatalf("expected %s Shutdown after cache.close, got %v", name, conn.GetState())
+		}
 	}
 }

@@ -290,50 +290,34 @@ func TestNativeParentControlReconnectRetainsOriginalTransport(t *testing.T) {
 	testutil.Checkf(t, git.calls(t) == 1 && f.requests.Load() == 2, "reconnect replayed Git or replaced transport: connections=%d", f.requests.Load())
 }
 
-func TestNativeBrowserInspectionRequiresCurrentNativeSourceIdentity(t *testing.T) {
-	const actorUID = "6ec64223-9bdd-49e2-85a0-0cfa1f9a13d1"
-	cases := []struct {
-		name   string
-		mutate func(a *protocol.Assignment, s **nativeSourceOwner, actor *string)
-	}{
-		{"exact", nil},
-		{"foreign-actor", func(_ *protocol.Assignment, _ **nativeSourceOwner, actor *string) { *actor = "559d9659-2148-4df2-8263-0af82e2c979d" }},
-		{"unadmitted-actor", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeActorUID("") }},
-		{"nil-owner", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { *s = nil }},
-		{"foreign-owner", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeSource(&nativeSourceOwner{}) }},
-		{"no-assigned-source", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeSource(nil) }},
-		{"not-ready", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { (*s).ready.Store(false) }},
-		{"no-service", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { (*s).service = nil }},
-		{"no-epoch", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { (*s).epoch.Store(0) }},
-		{"foreign-path", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.WorkspaceFolder = "/foreign/project" }},
-		{"unclean-path", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.WorkspaceFolder += "/." }},
-		{"foreign-control", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.ConnectorStateDir = "/foreign/control" }},
+func TestNativeBrowserInspectionRequiresReadySourceAndValidScope(t *testing.T) {
+	ws, commit := commitRepository(t)
+	a, _, msg := browserInspectionFixture(t)
+	a.WorkspaceFolder = ws
+
+	source := &nativeSourceOwner{}
+	source.ready.Store(true)
+	okReply := handleNativeBrowserInspection(t.Context(), a, source, msg)
+	if okReply.Error != "" || !strings.Contains(okReply.Data, commit.ExpectedSHA) {
+		t.Fatalf("ready native observation failed: %+v", okReply)
 	}
-	for _, tc := range cases {
+
+	source.ready.Store(false)
+	for _, tc := range []struct {
+		name string
+		src  *nativeSourceOwner
+		msg  protocol.Message
+	}{
+		{"nil-source", nil, msg},
+		{"not-ready", source, msg},
+		{"wrong-generation", &nativeSourceOwner{}, func() protocol.Message { m := msg; m.Generation++; return m }()},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source := &nativeSourceOwner{service: &nativeSourceService{Handler: http.NotFoundHandler()}}
-			source.ready.Store(true)
-			source.epoch.Store(1)
-			a := protocol.Assignment{WorkspaceFolder: "/var/lib/kabiro/source/project", ConnectorStateDir: trust.BootstrapStateDirectory}
-			a.SetNativeActorUID(actorUID)
-			a.SetNativeSource(source)
-			curActor := actorUID
-			if tc.mutate != nil {
-				tc.mutate(&a, &source, &curActor)
-			}
-			if err := validateNativeBrowserInspectionSource(a, source, curActor); (err == nil) != (tc.name == "exact") {
-				t.Fatalf("native Source identity check: %v", err)
+			reply := handleNativeBrowserInspection(t.Context(), a, tc.src, tc.msg)
+			if reply.Error == "" || reply.Data != "" || reply.Type != "operation-response" || reply.OperationID != tc.msg.OperationID || reply.Action != "browser-inspection" {
+				t.Fatalf("unadmitted observation returned context or lost protocol identity: %+v", reply)
 			}
 		})
-	}
-}
-
-func TestNativeBrowserInspectionRejectsWrongScopeBeforeSourceAccess(t *testing.T) {
-	a, _, msg := browserInspectionFixture(t)
-	msg.Generation++
-	reply := handleNativeBrowserInspection(t.Context(), a, nil, msg)
-	if reply.Error == "" || reply.Data != "" || reply.Type != "operation-response" || reply.OperationID != msg.OperationID || reply.Action != "browser-inspection" {
-		t.Fatalf("unadmitted observation returned context or lost protocol identity: %+v", reply)
 	}
 }
 

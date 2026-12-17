@@ -69,7 +69,7 @@ func commitRepository(t *testing.T) (string, protocol.Message) {
 
 func remoteGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	out, err := hardenedGitOutputWithEnv(context.Background(), dir, nil, args...)
+	out, err := hardenedGitOutputWithEnv(context.Background(), dir, nil, nil, args...)
 	testutil.Must(t, err)
 	return out
 }
@@ -87,8 +87,7 @@ func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) 
 	msg.MergeParentSHA = commitChange(t, ws, name, "ticket A\n", "Ticket A")
 	remote := t.TempDir()
 	remoteGit(t, remote, "init", "--bare")
-	testutil.Must(t, transferNativeCommit(context.Background(), ws, remote, msg.MergeParentSHA, false))
-	remoteGit(t, remote, "update-ref", "refs/heads/main", msg.MergeParentSHA)
+	remoteGit(t, remote, "fetch", "--no-tags", ws, msg.MergeParentSHA+":refs/heads/main")
 	msg.RepositoryURL, msg.Action = "file://"+remote, "git-prepare-integration"
 	commitGit(t, ws, "checkout", msg.Branch)
 	return ws, msg
@@ -431,33 +430,6 @@ func TestIntegrationCommitsConflictsAndRejections(t *testing.T) {
 	})
 }
 
-func TestNativeGitEphemeralRemoteRepoAndShallowTransfer(t *testing.T) {
-	dir, cleanup, err := nativeRemoteRepository(context.Background())
-	testutil.Must(t, err)
-	_, headErr := os.Stat(filepath.Join(dir, "HEAD"))
-	testutil.Check(t, headErr == nil, "ephemeral bare repo was not initialized")
-	cleanup()
-	_, statErr := os.Stat(dir)
-	testutil.Check(t, os.IsNotExist(statErr), "ephemeral bare repo was not cleaned up")
-
-	origin, _ := commitRepository(t)
-	baseHead := commitChange(t, origin, "app.txt", "second\n", "Second commit")
-	shallow := filepath.Join(ownedTempDir(t, "kabiro-shallow-git-"), "shallow")
-	commitGit(t, origin, "clone", "--depth=1", "file://"+origin, shallow)
-
-	rootSHA := commitGit(t, origin, "rev-parse", "HEAD~1")
-	commitGit(t, origin, "checkout", "-b", "side", rootSHA)
-	sideSHA := commitChange(t, origin, "side.txt", "from-root\n", "Side commit from root")
-
-	privateRepo := t.TempDir()
-	remoteGit(t, privateRepo, "init", "--bare")
-	testutil.Must(t, transferNativeCommit(context.Background(), origin, privateRepo, sideSHA, false))
-	testutil.Must(t, transferNativeCommit(context.Background(), shallow, privateRepo, sideSHA, true))
-	testutil.Check(t, hasNativeCommit(context.Background(), shallow, true, sideSHA), "shallow dst missing transferred commit")
-	testutil.Check(t, hasNativeCommit(context.Background(), shallow, true, rootSHA), "shallow dst missing ancestor commit")
-	testutil.Check(t, commitGit(t, shallow, "rev-parse", "HEAD") == baseHead, "transfer mutated shallow HEAD")
-}
-
 func TestPersonalGitPorcelainV2EdgeCasesAndBranchValidation(t *testing.T) {
 	for _, b := range []string{"main", "feat/quick-fix_1.0"} {
 		testutil.Checkf(t, ValidGitBranchName(b), "valid branch rejected: %q", b)
@@ -541,61 +513,22 @@ func TestPersonalGitBatchedPathsAndSkipEnrich(t *testing.T) {
 	testutil.Checkf(t, len(st.Files) == 0 && len(st.Branches) == 0 && len(st.Commits) == 0, "batched discard failed: %+v", st)
 }
 
-func packSizes(t *testing.T, packDir string) map[string]int64 {
-	t.Helper()
-	sizes := map[string]int64{}
-	entries, err := os.ReadDir(packDir)
-	if os.IsNotExist(err) {
-		return sizes
-	}
-	testutil.Must(t, err)
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".pack") {
-			continue
-		}
-		info, statErr := entry.Info()
-		testutil.Must(t, statErr)
-		sizes[entry.Name()] = info.Size()
-	}
-	return sizes
-}
-
-func TestNativeGitPrivateCacheReusesDeltaPacksAndPreservesSecurity(t *testing.T) {
+func TestDirectPushAndIntegrationFetchPreserveSecurityAndLease(t *testing.T) {
 	ws, msg := commitRepository(t)
-	cacheDir := nativeRemoteCacheDir(ws)
-	t.Cleanup(func() { _ = os.RemoveAll(cacheDir) })
+	baseHead := msg.ExpectedSHA
 
-	// Create a 128 KiB incompressible blob so full-history packs are unmistakably large.
-	large := make([]byte, 128<<10)
-	var state uint64 = 0x9e3779b97f4a7c15
-	for i := range large {
-		state ^= state << 13
-		state ^= state >> 7
-		state ^= state << 17
-		large[i] = byte(state)
-	}
-	largePath := filepath.Join(ws, "large.bin")
-	testutil.Must(t, os.WriteFile(largePath, large, 0600))
-	if os.Geteuid() == 0 {
-		testutil.Must(t, os.Chown(largePath, 1000, 1000))
-	}
-	commitGit(t, ws, "add", "-A")
-	commitGit(t, ws, "-c", "commit.gpgsign=false", "commit", "-m", "Add large fixture")
-	baseHead := commitGit(t, ws, "rev-parse", "HEAD")
-
-	remote := ownedTempDir(t, "kabiro-delta-remote-")
+	remote := ownedTempDir(t, "kabiro-direct-remote-")
 	commitGit(t, remote, "init", "--bare")
 	commitGit(t, ws, "push", remote, "HEAD:refs/heads/"+msg.Branch)
 	commitGit(t, ws, "push", remote, "HEAD:refs/heads/main")
 
-	// Prepare an upstream commit on main before chowning the bare remote to root (Linux UID 0).
-	other := ownedTempDir(t, "kabiro-delta-other-")
+	other := ownedTempDir(t, "kabiro-direct-other-")
 	commitGit(t, other, "clone", remote, ".")
 	commitGit(t, other, "config", "user.name", "Other")
 	commitGit(t, other, "config", "user.email", "other@kabiro.local")
 	commitGit(t, other, "config", "commit.gpgsign", "false")
 	commitGit(t, other, "checkout", "main")
-	mergeParent := commitChange(t, other, "upstream.txt", "tiny upstream change\n", "Upstream change")
+	mergeParent := commitChange(t, other, "upstream.txt", "upstream change\n", "Upstream change")
 	commitGit(t, other, "push", "origin", "main")
 	if os.Geteuid() == 0 {
 		testutil.Must(t, filepath.WalkDir(remote, func(p string, _ os.DirEntry, walkErr error) error {
@@ -611,89 +544,42 @@ func TestNativeGitPrivateCacheReusesDeltaPacksAndPreservesSecurity(t *testing.T)
 	msg.Username = "forge-user"
 	msg.Password = "super-secret-password"
 
-	// Push #1 populates the per-workspace Parent-private bare cache.
-	commitFile(t, ws, "delta1.txt", "first small edit\n")
+	commitFile(t, ws, "edit1.txt", "first edit\n")
 	sha1, err := PrepareCommit(context.Background(), ws, msg)
 	testutil.Must(t, err)
 	msg.CommitSHA = sha1
 	pushed1, err := PushCommit(context.Background(), ws, msg)
 	testutil.Checkf(t, err == nil && pushed1 == sha1, "push #1 failed: %q %v", pushed1, err)
 
-	info1, err := os.Stat(cacheDir)
-	testutil.Must(t, err)
-	beforePacks := packSizes(t, filepath.Join(cacheDir, "objects", "pack"))
-	var firstPackTotal int64
-	for _, sz := range beforePacks {
-		firstPackTotal += sz
-	}
-	testutil.Checkf(t, firstPackTotal > 64<<10, "expected initial cache pack to contain large blob, got %d bytes", firstPackTotal)
-
-	// Push #2 must reuse the same cache directory and transfer only a tiny delta pack.
-	msg.OperationID = "owned-operation-2"
-	msg.ExpectedSHA = sha1
-	commitFile(t, ws, "delta2.txt", "second tiny edit\n")
-	sha2, err := PrepareCommit(context.Background(), ws, msg)
-	testutil.Must(t, err)
-	msg.CommitSHA = sha2
-	pushed2, err := PushCommit(context.Background(), ws, msg)
-	testutil.Checkf(t, err == nil && pushed2 == sha2, "push #2 failed: %q %v", pushed2, err)
-
-	info2, err := os.Stat(cacheDir)
-	testutil.Must(t, err)
-	testutil.Check(t, os.SameFile(info1, info2), "private bare cache was recreated instead of reused")
-
-	afterPacks := packSizes(t, filepath.Join(cacheDir, "objects", "pack"))
-	var newPackBytes int64
-	newPackCount := 0
-	for name, sz := range afterPacks {
-		if _, existed := beforePacks[name]; !existed {
-			newPackCount++
-			newPackBytes += sz
-		}
-	}
-	testutil.Checkf(t, newPackCount > 0 && newPackBytes < 8<<10, "expected small delta pack on push #2, got %d packs totaling %d bytes", newPackCount, newPackBytes)
-
-	// Verify bare cache config contains only minimal hardcoded config and zero credentials/URLs.
-	cfgBytes, err := os.ReadFile(filepath.Join(cacheDir, "config"))
+	// Credentials and push destination URL must never leak into workspace Git config.
+	cfgBytes, err := os.ReadFile(filepath.Join(ws, ".git", "config"))
 	testutil.Must(t, err)
 	cfgText := string(cfgBytes)
-	testutil.Checkf(t, strings.Contains(strings.ToLower(cfgText), "followredirects = false") &&
-		!strings.Contains(cfgText, "super-secret-password") &&
+	testutil.Checkf(t, !strings.Contains(cfgText, "super-secret-password") &&
 		!strings.Contains(cfgText, "forge-user") &&
-		!strings.Contains(cfgText, remote) &&
-		!strings.Contains(strings.ToLower(cfgText), "[remote "),
-		"private bare cache config leaked credentials or remote config:\n%s", cfgText)
+		!strings.Contains(cfgText, remote),
+		"workspace git config leaked credentials or remote URL:\n%s", cfgText)
 
-	// Fetch integration into workspace via the reused cache must also transfer only a tiny delta pack.
-	wsPacksBefore := packSizes(t, filepath.Join(ws, ".git", "objects", "pack"))
+	// Direct integration fetch + merge + push.
 	intMsg := msg
 	intMsg.Action = "git-prepare-integration"
-	intMsg.OperationID = "owned-operation-3"
-	intMsg.ExpectedSHA = sha2
+	intMsg.OperationID = "owned-operation-2"
+	intMsg.ExpectedSHA = sha1
 	intMsg.MergeParentSHA = mergeParent
 	mergeSHA, err := PrepareCommit(context.Background(), ws, intMsg)
 	testutil.Must(t, err)
-	wsPacksAfter := packSizes(t, filepath.Join(ws, ".git", "objects", "pack"))
-	var wsDeltaBytes int64
-	for name, sz := range wsPacksAfter {
-		if _, existed := wsPacksBefore[name]; !existed {
-			wsDeltaBytes += sz
-		}
-	}
-	testutil.Checkf(t, wsDeltaBytes > 0 && wsDeltaBytes < 8<<10, "expected small delta pack on integration fetch, got %d bytes", wsDeltaBytes)
 
-	// Verify --force-with-lease and ancestry checks are still enforced against a stale lease.
+	// Verify --force-with-lease rejects a stale expected SHA.
 	staleMsg := msg
-	staleMsg.ExpectedSHA = baseHead // remote is at sha2, not baseHead
+	staleMsg.ExpectedSHA = baseHead
 	staleMsg.CommitSHA = mergeSHA
 	_, err = PushCommit(context.Background(), ws, staleMsg)
 	testutil.Check(t, err != nil, "stale --force-with-lease push was admitted")
 
-	// Verify corrupted cache is cleanly recreated and push succeeds.
-	testutil.Must(t, os.WriteFile(filepath.Join(cacheDir, "config"), []byte("[remote \"evil\"]\nurl = https://bad\n"), 0600))
 	pushMerge := msg
-	pushMerge.ExpectedSHA = sha2
+	pushMerge.ExpectedSHA = sha1
 	pushMerge.CommitSHA = mergeSHA
-	pushed3, err := PushCommit(context.Background(), ws, pushMerge)
-	testutil.Checkf(t, err == nil && pushed3 == mergeSHA, "push failed to recover from corrupted cache: %q %v", pushed3, err)
+	pushed2, err := PushCommit(context.Background(), ws, pushMerge)
+	testutil.Checkf(t, err == nil && pushed2 == mergeSHA, "merge push failed: %q %v", pushed2, err)
+	testutil.Check(t, remoteGit(t, remote, "rev-parse", "refs/heads/"+msg.Branch) == mergeSHA, "remote branch did not advance to mergeSHA")
 }

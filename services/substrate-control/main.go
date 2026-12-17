@@ -73,15 +73,14 @@ func callWithCache(ctx context.Context, c command, cache *connCache) (proto.Mess
 	if c.Endpoint == "" || c.ServerName != "api.ate-system.svc" || c.CAFile == "" || c.TokenFile == "" {
 		return nil, invalidArg("explicit endpoint, serving name api.ate-system.svc and projected CA/token files required")
 	}
-	trimmedToken, err := cache.readToken(c.TokenFile)
+	trimmedToken, err := readToken(c.TokenFile)
 	if err != nil {
 		return nil, err
 	}
-	conn, release, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
+	conn, err := cache.get(c.Endpoint, c.ServerName, c.CAFile)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+trimmedToken)
 	return dispatchRPC(ctx, ate.NewControlClient(conn), c)
 }
