@@ -481,3 +481,101 @@ test("new Projects receive catalogue backgrounds without changing identities", (
       await db.client`SELECT to_jsonb(project) AS project FROM kabiro.project project ORDER BY id`,
     ).toEqual(before);
   }, 1));
+
+test("project registration validates default branch, slug match, and manager/account authority without writes", () =>
+  withDb(async (db) => {
+    const userID = await seedUser(db.client, { name: "Owned registration manager", admin: true });
+    const makeSvc = (overrides: Partial<Parameters<typeof createProjectService>[0]> = {}) =>
+      createProjectService({
+        database: db,
+        localRepositoryOrigin: "https://forge.invalid",
+        forgeOwner: "owned",
+        readDefaultBranch: async () => "main",
+        onRegistered: async () => {},
+        ...overrides,
+      });
+    const input = (slug: string, defaultBranch = "main") => ({
+      slug,
+      name: "Owned Project",
+      repositoryUrl: `https://forge.invalid/owned/${slug}.git`,
+      defaultBranch,
+      actorTemplatePath: ".kabiro/actor-template.json",
+    });
+
+    // Rejects slug mismatch, branch mismatch, and unavailable Forge lookup without persisting rows
+    for (const [slug, readDefaultBranch, expected] of [
+      [
+        "mismatched-slug",
+        async () => "main",
+        { code: "invalid", message: "Project repository name must match its slug." },
+      ],
+      [
+        `branch-mismatch-${uid().slice(0, 8)}`,
+        async () => "trunk",
+        { code: "invalid", message: "Project branch must match the repository default branch." },
+      ],
+      [
+        `branch-unavail-${uid().slice(0, 8)}`,
+        async () => {
+          throw new Error("Forge lookup failed");
+        },
+        { code: "unavailable" },
+      ],
+    ] as const) {
+      let prepared = 0;
+      const req =
+        slug === "mismatched-slug"
+          ? { ...input(slug), repositoryUrl: "https://forge.invalid/owned/other-name.git" }
+          : input(slug);
+      await expect(
+        makeSvc({ readDefaultBranch, onRegistered: async () => void prepared++ }).register(
+          userID,
+          req,
+        ),
+      ).rejects.toMatchObject(expected);
+      expect(prepared).toBe(0);
+    }
+    expect(await db.client`SELECT id FROM kabiro.project`).toHaveLength(0);
+
+    // Rejects non-manager, account-disabled, and directory-disabled actors before Forge lookup
+    for (const [sqlUpdate, expected] of [
+      [
+        `UPDATE auth."user" SET administrator_since=NULL WHERE id=$1`,
+        "System Manager access required",
+      ],
+      [
+        `UPDATE auth."user" SET administrator_since=now(), disabled_at=now() WHERE id=$1`,
+        "Account access is disabled",
+      ],
+      [
+        `UPDATE auth."user" SET disabled_at=NULL, directory_disabled_at=now() WHERE id=$1`,
+        "Account access is disabled",
+      ],
+    ] as const) {
+      await db.client.unsafe(sqlUpdate, [userID]);
+      let reads = 0;
+      await expect(
+        makeSvc({
+          readDefaultBranch: async () => {
+            reads++;
+            return "main";
+          },
+        }).register(userID, input(`revoked-${uid().slice(0, 8)}`)),
+      ).rejects.toMatchObject({ code: "forbidden", message: expected });
+      expect(reads).toBe(0);
+    }
+    await db.client`UPDATE auth."user" SET directory_disabled_at=NULL WHERE id=${userID}`;
+
+    // Admits non-main default branch and persists ActorTemplate without creating runtime attempts
+    let prepared = 0;
+    const project = await makeSvc({
+      readDefaultBranch: async () => "trunk",
+      onRegistered: async () => void prepared++,
+    }).register(userID, input(`native-${uid().slice(0, 8)}`, "trunk"));
+    expect([project.defaultBranch, project.actorTemplatePath, prepared]).toEqual([
+      "trunk",
+      ".kabiro/actor-template.json",
+      1,
+    ]);
+    expect(await db.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
+  }));

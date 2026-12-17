@@ -9,6 +9,7 @@ import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencod
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import type { createSubstrateBrowsers, RuntimeHub } from "../../apps/kabiro/src/coding/runtime/api";
 import { buildModelID, fixture } from "./change-agent-turns";
+import { applyEnv, uid } from "./integration-helpers";
 
 export async function candidateReviewFixture(
   canonical?: string,
@@ -16,13 +17,13 @@ export async function candidateReviewFixture(
   environmentSetup?: Parameters<typeof fixture>[4],
 ) {
   const owned = await fixture(canonical, undefined, database, undefined, environmentSetup);
-  await owned.database
-    .client`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/owned/review.git' WHERE id=${owned.projectID}`;
+  const sql = owned.database.client;
+  await sql`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/owned/review.git' WHERE id=${owned.projectID}`;
   const turns = createAgentTurnStore(owned.database);
   const initial = await createChangeAdmission(owned.database, buildModelID).admit(
     owned.changeID,
     owned.userID,
-    { kind: "change-start", commandId: crypto.randomUUID() },
+    { kind: "change-start", commandId: uid() },
   );
   const owner = await turns.claimPending(initial.turn.id);
   if (!owner?.ownerToken) throw new Error("Missing owned initial lease");
@@ -33,33 +34,12 @@ export async function candidateReviewFixture(
     "completed",
     "Owned implementation completed",
   );
-  const commit = "d".repeat(40);
-  const verificationID = crypto.randomUUID();
-  const reviewID = crypto.randomUUID();
-  await owned.database.client`UPDATE kabiro.change SET
-    head_sha=${commit},
-    meta=meta || jsonb_build_object(
-      'committedAt', now()::text,
-      'commitSource', 'agent',
-      'sessionImplementationSessionId', opencode_session_id,
-      'sessionImplementationSessionConfirmedAt', meta->>'sessionNativeSessionConfirmedAt'
-    ),
-    session_active_turn_id=${initial.turn.id}
-    WHERE id=${owned.changeID}`;
-  await owned.database.client`UPDATE kabiro.agent_turn SET
-    meta=meta || jsonb_build_object(
-      'committedSha', ${commit}::text,
-      'parentSha', ${"a".repeat(40)}::text,
-      'committedAt', now()::text
-    )
-    WHERE id=${initial.turn.id}`;
-  await owned.database
-    .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
-    action_run_id,created_by,state,summary,completed_at)
-    VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now())`;
-  await owned.database
-    .client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by)
-    VALUES(${reviewID},${verificationID},${owned.changeID},${commit},${"a".repeat(40)},${owned.userID})`;
+  const [commit, verificationID, reviewID] = ["d".repeat(40), uid(), uid()];
+  await sql`UPDATE kabiro.change SET head_sha=${commit}, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent', 'sessionImplementationSessionId', opencode_session_id, 'sessionImplementationSessionConfirmedAt', meta->>'sessionNativeSessionConfirmedAt'), session_active_turn_id=${initial.turn.id} WHERE id=${owned.changeID}`;
+  await sql`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${commit}::text, 'parentSha', ${"a".repeat(40)}::text, 'committedAt', now()::text) WHERE id=${initial.turn.id}`;
+  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at) VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now())`;
+  await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by) VALUES(${reviewID},${verificationID},${owned.changeID},${commit},${"a".repeat(40)},${owned.userID})`;
+
   async function activeReview(targetID: string = reviewID) {
     const accepted = await createReviewAdmission(owned.database)(
       owned.changeID,
@@ -68,38 +48,32 @@ export async function candidateReviewFixture(
     );
     const turn = await turns.claimPending(accepted.turn.id);
     if (!turn?.ownerToken) throw new Error("Missing owned review lease");
-    const [intent] = await owned.database.client<{ session: string }[]>`
+    const [intent] = await sql<{ session: string }[]>`
       SELECT coding_session_id AS session FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
     if (!intent) throw new Error("Missing owned review intent");
-    await owned.database
-      .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${turn.id}`;
-    await owned.database.client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
-      opencode_session_id=${intent.session},session_state='starting' WHERE id=${owned.changeID}`;
+    await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${turn.id}`;
+    await sql`UPDATE kabiro.change SET session_active_turn_id=${turn.id}, opencode_session_id=${intent.session}, session_state='starting' WHERE id=${owned.changeID}`;
     await turns.beginDispatch(turn.id, turn.ownerToken);
-    // This retained running review must exist in the native peer too. An ID
-    // pattern alone is not proof that its Session was ever created.
-    await createOpenCodeClient((request, path) =>
-      owned.hub.request(owned.attemptID, "opencode", request, path),
+    await createOpenCodeClient((req, path) =>
+      owned.hub.request(owned.attemptID, "opencode", req, path),
     ).session.create({
       id: intent.session,
       location: { directory: "/workspace/project" },
       model: { id: buildModelID, providerID: "kabiro" },
       permissions: candidateReviewPermissions,
     });
-    await turns.markRunning(turn.id, turn.ownerToken, async (sql) => {
-      await sql`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
-      await sql`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`;
+    await turns.markRunning(turn.id, turn.ownerToken, async (tx) => {
+      await tx`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
+      await tx`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`;
     });
     return { ...turn, ownerToken: turn.ownerToken, sessionID: intent.session };
   }
-  // Injected Forge readers still require the owned Project's configured binding.
-  const previousOwner = process.env["KABIRO_FORGEJO_OWNER"];
-  process.env["KABIRO_FORGEJO_OWNER"] = "owned";
-  function restoreEnvironment() {
+
+  const restoreOwner = applyEnv({ KABIRO_FORGEJO_OWNER: "owned" });
+  const restoreEnvironment = () => {
     owned.restoreEnvironment();
-    if (previousOwner === undefined) delete process.env["KABIRO_FORGEJO_OWNER"];
-    else process.env["KABIRO_FORGEJO_OWNER"] = previousOwner;
-  }
+    restoreOwner();
+  };
   return {
     ...owned,
     restoreEnvironment,
@@ -118,17 +92,14 @@ export async function candidateReviewFixture(
     activeReview,
     async review(targetID: string = reviewID) {
       return (
-        await owned.database.client<
+        await sql<
           { state: string; result: unknown; evidence: unknown[]; turnID: string | null }[]
-        >`
-        SELECT state,result,evidence,turn_id AS "turnID" FROM kabiro.candidate_review WHERE id=${targetID}`
+        >`SELECT state,result,evidence,turn_id AS "turnID" FROM kabiro.candidate_review WHERE id=${targetID}`
       )[0];
     },
   };
 }
 
-// Product-controller tests use a controlled native owner. Reusing the existing
-// recorded Hub peer here does not retain a Parent browser execution path in Kabiro.
 export function createBuildBrowserFixture(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
@@ -142,12 +113,10 @@ export function createBuildBrowserFixture(
     async prepare(_scope, signal) {
       signal?.throwIfAborted();
     },
-    operation(scope, operation) {
-      return hub.parentOperation(scope.attemptID, operation);
-    },
+    operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
     async close(scope) {
       await hub.parentOperation(scope.attemptID, {
-        operationId: crypto.randomUUID(),
+        operationId: uid(),
         action: "browser-close",
         runtimeAttemptId: scope.attemptID,
         generation: scope.generation,

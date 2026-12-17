@@ -1,11 +1,26 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { sql as expression } from "drizzle-orm";
 import { createDatabase } from "#db/client";
+import { agentTurn, libraryItem } from "#db/schema";
+import { canonicalRequirementContent } from "#domain/requirement";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
+import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
+import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
+import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
-import { fixture } from "../fixtures/change-agent-turns";
-import { withEnvSync, withOwnedResource } from "../fixtures/integration-helpers";
+import { buildModelID, fixture } from "../fixtures/change-agent-turns";
+import {
+  createMemorySecrets,
+  uid,
+  withEnvSync,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import {
   ownedTestDatabase,
@@ -527,4 +542,276 @@ describe("Agent observation loss", () => {
       30_000,
     );
   }
+});
+
+describe("Change Agent turns admission, observation & transport", () => {
+  test("readTurnObservation preserves pinned provider/skill order, admission replays/guards requirements, and prompt commits or stops cleanly", () => {
+    const longCriteria = Array.from({ length: 5 }, (_, idx) =>
+      `Criterion ${idx + 1}: ${"Preserve complete approved requirement criteria. ".repeat(35)}`.trim(),
+    );
+    const canonical = canonicalRequirementContent({
+      summary: "Large specification",
+      acceptanceCriteria: longCriteria,
+      nonGoals: [],
+    });
+    return withOwnedResource(
+      () => fixture(canonical),
+      async (owned) => {
+        const sql = owned.database.client;
+        const admission = createChangeAdmission(owned.database, buildModelID);
+        const until = (check: () => Promise<boolean>) =>
+          eventually(check, Boolean, "Owned Build assertion did not become true", 5_000);
+
+        // 1. Bootstrap intent retains full requirement without truncation & replays idempotently
+        const cmd = uid();
+        const first = await admission.admit(owned.changeID, owned.userID, {
+          kind: "change-start",
+          commandId: cmd,
+        });
+        expect(
+          await admission.admit(owned.changeID, owned.userID, {
+            kind: "change-start",
+            commandId: cmd,
+          }),
+        ).toEqual({ turn: first.turn, replayed: true });
+        const intent = await admission.intent(first.turn.id);
+        for (const criterion of longCriteria) expect(intent.text).toContain(criterion);
+        const store = createAgentTurnStore(owned.database);
+        const lease = await store.claimPending(first.turn.id);
+        if (!lease?.ownerToken) throw new Error("Missing claim");
+        await store.beginDispatch(first.turn.id, lease.ownerToken);
+        await store.settle(first.turn.id, lease.ownerToken, "completed", "Done");
+
+        // 2. readTurnObservation keeps pinned provider & skill order without leaking private fields
+        const [existingConv] = await sql<
+          { id: string }[]
+        >`SELECT id FROM kabiro.ticket_conversation WHERE ticket_id = ${owned.ticketID} LIMIT 1`;
+        const conversationID = existingConv?.id ?? uid();
+        if (!existingConv)
+          await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by) VALUES (${conversationID}, ${owned.projectID}, ${owned.ticketID}, 'build', ${owned.userID})`;
+        const [connectionID, skillA, skillB, turnID] = [uid(), uid(), uid(), uid()];
+        const [manager] = await sql<
+          { id: string }[]
+        >`SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL LIMIT 1`;
+        if (!manager) throw new Error("Missing manager");
+        const models = createModelConnections(
+          owned.database,
+          createMemorySecrets(new Map<string, StoredModelConnection>()),
+          "owned-projection-key",
+          [],
+          async () => {
+            throw new Error("No inference");
+          },
+        );
+        await models.save(manager.id, {
+          commandID: uid(),
+          connectionID,
+          version: 0,
+          provider: "openai",
+          endpoint: null,
+          apiKey: "private-key",
+        });
+        await owned.database.db.insert(libraryItem).values(
+          [skillA, skillB].map((id, i) => ({
+            id: uid(),
+            kind: "skill" as const,
+            storageKey: `proj-${i}-${id}`,
+            scope: "personal" as const,
+            ownerId: owned.userID,
+            latestRevision: i + 1,
+            currentRevisionId: id,
+            currentContent: { name: `Public Skill ${i}`, instructions: "private-skill-body" },
+            currentContentDigest: "a".repeat(64),
+            currentCreatedBy: owned.userID,
+            currentCreatedAt: new Date(),
+          })),
+        );
+        await owned.database.db.insert(agentTurn).values({
+          id: turnID,
+          commandId: uid(),
+          projectId: owned.projectID,
+          ticketId: owned.ticketID,
+          conversationId: conversationID,
+          changeId: owned.changeID,
+          createdBy: owned.userID,
+          state: "running",
+          ownerToken: uid(),
+          ownerExpiresAt: expression`clock_timestamp() + interval '1 minute'`,
+          input: { kind: "change-prompt", commandId: uid(), text: "private-command-body" },
+          authority: {
+            mode: "build",
+            modelId: buildModelID,
+            requirementRevisionId: owned.revisionID,
+            codingReasoning: "medium",
+            modelConnection: { connectionID, version: 1 },
+            skillRevisionIds: [skillB, skillA],
+            requiredSkillRevisionIds: [],
+          },
+          meta: {},
+        });
+        const obs = await readTurnObservation(owned.database, { changeID: owned.changeID, turnID });
+        expect(obs).toMatchObject({
+          id: turnID,
+          engine: "opencode",
+          skills: [
+            { id: skillB, name: "Public Skill 1", revision: 2, loaded: false },
+            { id: skillA, name: "Public Skill 0", revision: 1, loaded: false },
+          ],
+        });
+        expect(JSON.stringify(obs)).not.toContain("private-");
+        await sql`UPDATE kabiro.agent_turn SET state='stopped', owner_token=NULL, owner_expires_at=NULL WHERE id=${turnID}`;
+
+        // 3. Prompt dispatches, settles on completion, and commits candidate
+        const ctl = owned.controller();
+        const promptCmd = uid();
+        await ctl.prompt(owned.changeID, "Implement requested change", owned.userID, promptCmd);
+        await owned.requested;
+        owned.acceptResponse();
+        owned.release();
+        await until(async () => (await owned.turn(promptCmd))?.state === "running");
+        owned.finish("Implementation complete.");
+        await until(async () => (await owned.turn(promptCmd))?.state === "completed");
+        await until(async () => (await ctl.get(owned.changeID)).state === "committed");
+        expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
+
+        // 4. Stop persists intent, confirms interruption, and settles turn as stopped
+        await owned.nextInput();
+        const stopCmd = uid();
+        await ctl.prompt(owned.changeID, "Long turn", owned.userID, stopCmd);
+        await owned.requested;
+        expect((await ctl.stop(owned.changeID)).state).toBe("stopped");
+        owned.release();
+        await until(async () => (await owned.turn(stopCmd))?.state === "stopped");
+        await createChangeAgentStop(owned.database, owned.hub).confirm(owned.changeID);
+
+        // 5. Unapproved newer requirement blocks admission
+        const newer = canonicalRequirementContent({
+          summary: "New",
+          acceptanceCriteria: ["Approval"],
+          nonGoals: [],
+        });
+        await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+            SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${newer}, ${createHash("sha256").update(newer).digest("hex")}, created_by
+            FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
+        await expect(
+          admission.admit(owned.changeID, owned.userID, {
+            kind: "change-prompt",
+            commandId: uid(),
+            text: "Blocked",
+          }),
+        ).rejects.toMatchObject({ code: "conflict" });
+      },
+    );
+  }, 30_000);
+
+  test(
+    "Agent turn store enforces atomic admission, single active owner, lease fencing, quarantine, and read fallback",
+    () =>
+      withOwnedResource(fixture, async (owned) => {
+        const sql = owned.database.client;
+        const store = createAgentTurnStore(owned.database);
+        const convID = uid();
+        await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, created_by) VALUES (${convID}, ${owned.projectID}, ${owned.userID})`;
+        const cmd = {
+          kind: "project-message" as const,
+          commandId: uid(),
+          projectId: owned.projectID,
+          createdBy: owned.userID,
+          conversationId: convID,
+          ticketId: null,
+          text: "Investigate project",
+        };
+        const auth = {
+          mode: "plan" as const,
+          conversationVersion: 1,
+          modelId: "owned-model",
+          skillRevisionIds: [],
+          requiredSkillRevisionIds: [],
+        };
+        const addEntry = async (tx: Parameters<typeof appendConversationEntry>[0]) => {
+          await appendConversationEntry(tx, convID, {
+            kind: "user-message",
+            actor: "user",
+            mode: "plan",
+            body: cmd.text,
+            payload: {},
+            citations: [],
+            inReplyToEntryId: null,
+            requirementRevisionId: null,
+            createdBy: owned.userID,
+          });
+        };
+
+        // Atomic rollback + idempotent replay + single active owner
+        await expect(
+          store.admit(cmd, auth, async (tx) => {
+            await addEntry(tx);
+            throw new Error("Injected failure");
+          }),
+        ).rejects.toThrow("Injected failure");
+        expect(await store.getByCommand(cmd.commandId)).toBeNull();
+        const admissions = await Promise.all(
+          Array.from({ length: 4 }, () => store.admit(cmd, auth, addEntry)),
+        );
+        expect(new Set(admissions.map((r) => r.turn.id)).size).toBe(1);
+        expect(admissions.filter((r) => !r.replayed)).toHaveLength(1);
+        await expect(store.admit({ ...cmd, commandId: uid() }, auth)).rejects.toThrow();
+
+        // Exclusive claim, expiry takeover, stale-owner fencing, and completion
+        const turnID = admissions[0]?.turn.id ?? "";
+        const claims = await Promise.all(
+          Array.from({ length: 4 }, () => store.claimPending(turnID)),
+        );
+        const first = claims.find((c) => c !== null);
+        expect(claims.filter((c) => c !== null)).toHaveLength(1);
+        if (!first?.ownerToken) throw new Error("Missing owner");
+        await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turnID}`;
+        const recovered = await store.claimPending(turnID);
+        if (!recovered?.ownerToken) throw new Error("Missing recovered owner");
+        expect(await store.beginDispatch(turnID, first.ownerToken)).toBeNull();
+        expect(await store.beginDispatch(turnID, recovered.ownerToken)).toMatchObject({
+          state: "dispatching",
+        });
+        expect(await store.markRunning(turnID, recovered.ownerToken, async () => {})).toBe(true);
+        expect(await store.settle(turnID, first.ownerToken, "completed", "Stale")).toBe(false);
+        expect(await store.settle(turnID, recovered.ownerToken, "completed", "Owned result")).toBe(
+          true,
+        );
+
+        // Quarantine expired Project turn and allow follow-up
+        const next = await store.admit({ ...cmd, commandId: uid() }, auth);
+        const nextLease = await store.claimPending(next.turn.id);
+        if (!nextLease?.ownerToken) throw new Error("Missing lease");
+        await store.beginDispatch(next.turn.id, nextLease.ownerToken);
+        expect(await store.quarantineExpiredProject(next.turn.id)).toBe(false);
+        await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${next.turn.id}`;
+        expect(await store.quarantineExpiredProject(next.turn.id)).toBe(true);
+        expect(await store.get(next.turn.id)).toMatchObject({ state: "failed", ownerToken: null });
+
+        // Read projection keeps admitted human inputs readable when runtime history returns 503
+        const origReq = owned.hub.request.bind(owned.hub);
+        try {
+          const admission = createChangeAdmission(owned.database, buildModelID);
+          const { turn: pTurn } = await admission.admit(owned.changeID, owned.userID, {
+            kind: "change-prompt",
+            commandId: uid(),
+            text: "Prüfe 界 exact human input",
+          });
+          const pIntent = await admission.intent(pTurn.id);
+          owned.hub.request = async (a, ch, req, path) =>
+            new URL(req.url).pathname.endsWith("/message")
+              ? Response.json({ error: "Unavailable" }, { status: 503 })
+              : origReq(a, ch, req, path);
+          expect(await owned.controller().get(owned.changeID)).toMatchObject({
+            messagesAvailable: false,
+            admittedMessages: [
+              { id: pIntent.promptID, role: "user", text: "Prüfe 界 exact human input" },
+            ],
+          });
+        } finally {
+          owned.hub.request = origReq;
+        }
+      }),
+    30_000,
+  );
 });

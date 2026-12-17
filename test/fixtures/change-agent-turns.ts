@@ -13,38 +13,30 @@ import {
   approveTicketRequirement,
   seedProjectGraph,
   seedUser,
+  uid,
 } from "./integration-helpers";
 import { kabiroProcess } from "./kabiro-process";
 import { recordRuntimeEnvironmentIntent } from "./substrate";
 import { fixtureValue } from "./value";
 
-const { KABIRO_AGENT_MODEL_ID } = process.env;
-export const buildModelID = KABIRO_AGENT_MODEL_ID ?? "kabiro-coding-model";
+export const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
-// Owned transport fixtures opt out of starter defaults through canonical Project choices.
 export async function disableStarterSkillsIn(
   sql: DatabaseTransaction,
   userID: string,
   projectID: string,
   database: ReturnType<typeof createDatabase>,
 ) {
-  const skills = createSkillController(database);
-  const view = await skills.getLibraryIn(sql, userID, projectID);
+  const view = await createSkillController(database).getLibraryIn(sql, userID, projectID);
   const now = new Date().toISOString();
-  for (const choice of view.choices.filter(
-    (item) => item.scope === "system" && item.state === "enable",
-  )) {
-    const key = libraryChoiceKey(
-      "project",
-      projectID,
-      "00000000-0000-0000-0000-000000000000",
-      choice.role,
-    );
-    const record = {
+  const nilUser = "00000000-0000-0000-0000-000000000000";
+  for (const c of view.choices.filter((i) => i.scope === "system" && i.state === "enable")) {
+    const key = libraryChoiceKey("project", projectID, nilUser, c.role);
+    const rec = {
       scope: "project",
       contextId: projectID,
-      userId: "00000000-0000-0000-0000-000000000000",
-      role: choice.role,
+      userId: nilUser,
+      role: c.role,
       state: "disable",
       revisionId: null,
       version: 1,
@@ -52,13 +44,10 @@ export async function disableStarterSkillsIn(
       createdAt: now,
       updatedAt: now,
     };
-    await sql`UPDATE kabiro.library_item
-      SET choices = CASE WHEN choices ? ${key} THEN choices ELSE jsonb_set(choices, ARRAY[${key}::text], ${JSON.stringify(record)}::text::jsonb, true) END
-      WHERE id = ${choice.libraryId} AND kind = 'skill'`;
+    await sql`UPDATE kabiro.library_item SET choices = CASE WHEN choices ? ${key} THEN choices ELSE jsonb_set(choices, ARRAY[${key}::text], ${JSON.stringify(rec)}::text::jsonb, true) END WHERE id = ${c.libraryId} AND kind = 'skill'`;
   }
 }
 
-// Actual controller, published OpenCode client and PostgreSQL. External acceptance is injected.
 export async function fixture(
   canonical = canonicalRequirementContent({
     summary: "Owned Build regression",
@@ -75,11 +64,7 @@ export async function fixture(
 ) {
   const host = externalDatabase ? undefined : await kabiroProcess();
   const database = externalDatabase ?? fixtureValue(host, "host").connect();
-  const userID = crypto.randomUUID();
-  const projectID = crypto.randomUUID();
-  const ticketID = crypto.randomUUID();
-  const revisionID = crypto.randomUUID();
-  const changeID = crypto.randomUUID();
+  const [userID, projectID, ticketID, revisionID, changeID] = [uid(), uid(), uid(), uid(), uid()];
   const workspaceID = ticketWorkspaceIdentity(changeID).workspaceID;
   const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
   const suffix = projectID.replaceAll("-", "").slice(0, 12);
@@ -115,33 +100,16 @@ export async function fixture(
       if (host) await disableStarterSkillsIn(sql, userID, projectID, database);
       await environmentSetup?.(sql, { userID, projectID });
       await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
-      await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by)
-        VALUES (${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${`kabiro/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
-      await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id,
-      source_branch, source_revision, created_by)
-      VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${`kabiro/change-${suffix}`},
-        ${baseSHA}, ${userID})`;
+      const branch = `kabiro/change-${suffix}`;
+      await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by) VALUES (${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branch}, ${baseSHA}, 'active', ${userID})`;
+      await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by) VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${branch}, ${baseSHA}, ${userID})`;
       if (deferredRuntime) return;
-      // Controlled ready state only. No native Create has been dispatched.
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
         VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
-          jsonb_build_object(
-            'parentConnectorTokenHash', ${"b".repeat(64)}::text,
-            'createIntendedAt', now()::text,
-            'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-            'bindingIntent', '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}'::jsonb
-          ))`;
+          jsonb_build_object('parentConnectorTokenHash', ${"b".repeat(64)}::text, 'createIntendedAt', now()::text, 'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text, 'bindingIntent', '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}'::jsonb))`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id = ${attemptID},
-        session_runtime_attempt_id = ${attemptID}, opencode_session_id = ${sessionID},
-        session_state = 'committed',
-        session_created_by = ${userID}, session_updated_at = now(),
-        meta = meta || jsonb_build_object(
-          'sessionNativeSessionConfirmedAt', now()::text,
-          'sessionCreatedAt', now()::text
-        )
-        WHERE id = ${changeID}`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, session_runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_created_by=${userID}, session_updated_at=now(), meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${changeID}`;
     })
     .catch(async (cause: unknown) => {
       try {
@@ -152,29 +120,23 @@ export async function fixture(
       }
       throw cause;
     });
-  let requested = Promise.withResolvers<void>();
-  let release = Promise.withResolvers<void>();
-  let payloadStart = 0;
-  let acceptedPrompts = 0;
-  let loseResponse = true;
-  let finished = false;
+
+  let [requested, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let [payloadStart, acceptedPrompts, interruptRequests] = [0, 0, 0];
+  let [loseResponse, finished] = [true, false];
   let completionText = [
     "```kabiro-build-result",
     JSON.stringify({
       status: "ready",
       summary: "Owned fixture implementation and checks completed.",
       criteria: (JSON.parse(canonical) as { acceptanceCriteria: string[] }).acceptanceCriteria.map(
-        (_criterion, index) => ({
-          criterion: index + 1,
-          evidence: "Controlled fixture acceptance.",
-        }),
+        (_, i) => ({ criterion: i + 1, evidence: "Controlled fixture acceptance." }),
       ),
       checks: [{ command: "owned-fixture-check", passed: true }],
       remaining: [],
     }),
     "```",
   ].join("\n");
-  let interruptRequests = 0;
   const commitCalls: string[] = [];
   const payloads: unknown[] = [];
   const cancelledInputs = new Set<string>();
@@ -190,7 +152,7 @@ export async function fixture(
   const activityStreams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const publishActivity = () => {
     const frame = new TextEncoder().encode(
-      `data: ${JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type: "server.connected", data: {} })}\n\n`,
+      `data: ${JSON.stringify({ id: `evt_${uid()}`, type: "server.connected", data: {} })}\n\n`,
     );
     for (const stream of activityStreams) stream.enqueue(frame);
   };
@@ -204,40 +166,35 @@ export async function fixture(
           data: [...nativeInstructions].map(([key, value]) => ({ key, value })),
         });
       const key = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
-      if (request.method === "PUT") {
-        const body = (await request.json()) as { value: unknown };
-        nativeInstructions.set(key, body.value);
-      } else if (request.method === "DELETE") nativeInstructions.delete(key);
+      if (request.method === "PUT")
+        nativeInstructions.set(key, ((await request.json()) as { value: unknown }).value);
+      else if (request.method === "DELETE") nativeInstructions.delete(key);
       return new Response(null, { status: 204 });
     }
     if (
+      request.method === "PUT" &&
       ["/api/experimental/mcp/kabiro_browser", "/api/experimental/mcp/kabiro_sources"].includes(
         path,
-      ) &&
-      request.method === "PUT"
+      )
     ) {
       nativeMCPServers.add(path.slice(path.lastIndexOf("/") + 1));
       return new Response(null, { status: 204 });
     }
-    // OpenCode's native discovery protocol, not Kabiro's retired UI API.
     if (path === "/api/mcp")
       return Response.json({
-        data: [...nativeMCPServers].map((name) => ({
-          name,
-          status: { status: "connected" },
-        })),
+        data: [...nativeMCPServers].map((name) => ({ name, status: { status: "connected" } })),
       });
     if (path === "/api/event")
       return new Response(
         new ReadableStream<Uint8Array>({
-          start(controller) {
-            activityStreams.add(controller);
+          start(c) {
+            activityStreams.add(c);
             publishActivity();
             request.signal.addEventListener(
               "abort",
               () => {
-                activityStreams.delete(controller);
-                controller.close();
+                activityStreams.delete(c);
+                c.close();
               },
               { once: true },
             );
@@ -264,20 +221,19 @@ export async function fixture(
           content: "",
         })),
       });
-    if (path === "/api/shell") return Response.json({ data: [] });
+    if (path === "/api/model")
+      return Response.json({ data: [{ providerID: "kabiro", id: buildModelID }] });
     if (path.endsWith("/log"))
       return new Response(
         `data: ${JSON.stringify({ type: "log.synced", aggregateID: path.split("/").at(-2), seq: 1 })}\n\n`,
         { headers: { "content-type": "text/event-stream" } },
       );
     if (path === "/api/session") {
-      if (request.method === "POST") {
-        const body = await request.json();
-        nativeSessions.add(body.id);
-        if (body.permissions) nativePermissions.set(body.id, structuredClone(body.permissions));
-        return Response.json({ data: body });
-      }
-      return Response.json({ data: [], cursor: {} });
+      if (request.method !== "POST") return Response.json({ data: [], cursor: {} });
+      const body = await request.json();
+      nativeSessions.add(body.id);
+      if (body.permissions) nativePermissions.set(body.id, structuredClone(body.permissions));
+      return Response.json({ data: body });
     }
     if (path.endsWith("/interrupt")) {
       interruptRequests += 1;
@@ -313,7 +269,7 @@ export async function fixture(
     }
     if (request.method === "DELETE" && path.includes("/inbox/")) {
       cancelledInputs.add(
-        decodeURIComponent(fixtureValue(path.split("/").at(-1), 'path.split("/").at(-1)')),
+        decodeURIComponent(fixtureValue(path.split("/").at(-1), "inbox entry id")),
       );
       return new Response(null, { status: 204 });
     }
@@ -337,15 +293,6 @@ export async function fixture(
             : [],
       });
     }
-    if (path === "/api/model")
-      return Response.json({
-        data: [
-          {
-            providerID: "kabiro",
-            id: buildModelID,
-          },
-        ],
-      });
     const nativeID = path.match(/^\/api\/session\/([^/]+)$/)?.[1];
     if (nativeID && nativeSessions.has(nativeID)) {
       if (request.method === "PATCH") {
@@ -360,17 +307,23 @@ export async function fixture(
             ? { permissions: structuredClone(nativePermissions.get(nativeID)) }
             : {}),
           location: { directory: "/workspace/project" },
-          model: {
-            providerID: "kabiro",
-            id: buildModelID,
-          },
+          model: { providerID: "kabiro", id: buildModelID },
         },
       });
     }
-    if (path.endsWith("/active")) {
-      return Response.json({ data: {} });
-    }
-    if (path.endsWith("/message") && finished) {
+    if (path.endsWith("/active")) return Response.json({ data: {} });
+    if (path.endsWith("/message")) {
+      if (!finished)
+        return Response.json({
+          data: [
+            {
+              id: `msg_owned_boundary_${suffix}`,
+              type: "agent-selected",
+              agent: "build",
+              time: { created: 0 },
+            },
+          ],
+        });
       const prompt = payloads.at(-1) as { id: string; text: string } | undefined;
       return Response.json({
         data: [
@@ -398,17 +351,6 @@ export async function fixture(
         ],
       });
     }
-    if (path.endsWith("/message"))
-      return Response.json({
-        data: [
-          {
-            id: `msg_owned_boundary_${suffix}`,
-            type: "agent-selected",
-            agent: "build",
-            time: { created: 0 },
-          },
-        ],
-      });
     return Response.json({ data: [] });
   };
   hub.parentOperation = async (_attempt, operation) => {
@@ -416,32 +358,27 @@ export async function fixture(
     if (!operationID || !action) throw new Error("Owned commit operation identity required");
     if (action === "skills-install") {
       const manifest = JSON.parse(String(operation["data"])) as { files: { path: string }[] };
-      installedSkills = [...new Set(manifest.files.map((file) => file.path.split("/")[0] ?? ""))];
+      installedSkills = [...new Set(manifest.files.map((f) => f.path.split("/")[0] ?? ""))];
       return { commitSHA: "", remoteSHA: "" };
     }
     if (action === "workspace-git") {
       const payload = JSON.parse(String(operation["data"] ?? "{}")) as { branch?: string };
       return {
-        data: JSON.stringify({
-          head: "d".repeat(40),
-          branch: payload.branch ?? "main",
-          files: [],
-        }),
+        data: JSON.stringify({ head: "d".repeat(40), branch: payload.branch ?? "main", files: [] }),
       };
     }
-    const records = await database.client<Array<{ state: string }>>`
-      SELECT turn.state FROM kabiro.agent_turn turn WHERE turn.id = ${operationID}`;
-    expect(records[0]?.state).toBe("completed");
+    const [row] = await database.client<
+      Array<{ state: string }>
+    >`SELECT state FROM kabiro.agent_turn WHERE id = ${operationID}`;
+    expect(row?.state).toBe("completed");
     commitCalls.push(action);
     return { commitSHA: "d".repeat(40), remoteSHA: "d".repeat(40) };
   };
   const controllers = new Set<ReturnType<typeof createAgentController>>();
   async function shutdown() {
     release.resolve();
-    const joined = await Promise.allSettled(
-      [...controllers].map((controller) => controller.shutdown()),
-    );
-    const failed = joined.find((result) => result.status === "rejected");
+    const joined = await Promise.allSettled([...controllers].map((c) => c.shutdown()));
+    const failed = joined.find((r) => r.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
   }
   const controller = (startPersisted: () => Promise<null> = async () => null) => {
@@ -466,12 +403,9 @@ export async function fixture(
     publishActivity,
     restoreEnvironment,
     shutdown,
-    // Reset only the controlled peer's transient input state between complete
-    // scenarios. Product turns, Sessions, runtime identities and usage remain.
     async nextInput() {
       const active =
-        await database.client`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID}
-        AND state IN ('pending','dispatching','running') LIMIT 1`;
+        await database.client`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running') LIMIT 1`;
       if (active.length) throw Error("Controlled peer cannot reset an unsettled input");
       requested = Promise.withResolvers<void>();
       release = Promise.withResolvers<void>();
@@ -496,11 +430,10 @@ export async function fixture(
     requests: () => acceptedPrompts,
     interrupts: () => interruptRequests,
     async turn(commandID: string) {
-      const rows = await database.client<
+      const [row] = await database.client<
         Array<{ id: string; state: string; input: unknown; summary: string | null }>
-      >`
-        SELECT id, state, input, outcome_summary AS summary FROM kabiro.agent_turn WHERE command_id = ${commandID}`;
-      return rows[0];
+      >`SELECT id, state, input, outcome_summary AS summary FROM kabiro.agent_turn WHERE command_id = ${commandID}`;
+      return row;
     },
     async dispose() {
       release.resolve();
@@ -511,75 +444,57 @@ export async function fixture(
         } catch (cause) {
           stopFailure = cause;
         }
-        // Do not remove records while an unjoined observer may still use them.
         await shutdown();
         if (!host) {
           await database.client.begin(async (sql) => {
-            // The live reconciler may still be preparing grants for this owned user.
             await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`forge-account:${userID}`},0))`;
-            const safe = await sql<
+            const [safe] = await sql<
               Array<{ id: string }>
-            >`SELECT project.id FROM kabiro.project project
-            WHERE project.id = ${projectID} AND project.created_by = ${userID} AND project.slug = ${`build-turn-${suffix}`}
-              AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt attempt
-                WHERE attempt.project_id=project.id AND attempt.actor_uid IS NOT NULL) FOR UPDATE`;
-            if (!safe[0]) throw new Error("Owned non-created Build fixture cleanup refused");
+            >`SELECT id FROM kabiro.project WHERE id=${projectID} AND created_by=${userID} AND slug=${`build-turn-${suffix}`} AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE project_id=project.id AND actor_uid IS NOT NULL) FOR UPDATE`;
+            if (!safe) throw new Error("Owned non-created Build fixture cleanup refused");
             await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
             await sql`SET LOCAL session_replication_role = replica`;
             await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
-            await sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`;
-            await sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`;
-            await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
-            await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
-            await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;
-            await sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`;
-            await sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN
-            (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`;
-            await sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`;
-            await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
-            (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`;
-            await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
-            await sql`UPDATE kabiro.library_item
-            SET choices = COALESCE(
-              (SELECT jsonb_object_agg(k, v)
-               FROM jsonb_each(choices) AS e(k, v)
-               WHERE v->>'contextId' IS DISTINCT FROM ${projectID}::text
-                 AND v->>'createdBy' IS DISTINCT FROM ${userID}::text),
-              '{}'::jsonb
-            )
-            WHERE choices <> '{}'::jsonb`;
-            await sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`;
-            await sql`UPDATE kabiro.library_item SET project_grants = project_grants - ${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`;
+            for (const step of [
+              () => sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`,
+              () => sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`,
+              () => sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`,
+              () => sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`,
+              () => sql`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${changeID}`,
+              () => sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`,
+              () =>
+                sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`,
+              () => sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`,
+              () =>
+                sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`,
+              () => sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`,
+              () =>
+                sql`UPDATE kabiro.library_item SET choices=COALESCE((SELECT jsonb_object_agg(k,v) FROM jsonb_each(choices) AS e(k,v) WHERE v->>'contextId' IS DISTINCT FROM ${projectID}::text AND v->>'createdBy' IS DISTINCT FROM ${userID}::text),'{}'::jsonb) WHERE choices<>'{}'::jsonb`,
+              () =>
+                sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`,
+              () =>
+                sql`UPDATE kabiro.library_item SET project_grants=project_grants-${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`,
+              () => sql`SET LOCAL session_replication_role = origin`,
+              () => sql`DELETE FROM kabiro.browser_session WHERE project_id=${projectID}`,
+              () => sql`DELETE FROM kabiro.agent_turn WHERE project_id=${projectID}`,
+              () => sql`SET LOCAL session_replication_role = replica`,
+              () => sql`DELETE FROM kabiro.runtime_attempt WHERE project_id=${projectID}`,
+              () =>
+                sql`DELETE FROM kabiro.development_workspace WHERE id=${workspaceID} AND project_id=${projectID}`,
+              () => sql`DELETE FROM kabiro.change WHERE id=${changeID} AND project_id=${projectID}`,
+              () =>
+                sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL WHERE id=${ticketID} AND approved_requirement_revision_id=${revisionID} AND requirement_approved_by=${userID}`,
+              () =>
+                sql`DELETE FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND created_by=${userID}`,
+              () =>
+                sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`,
+              () => sql`DELETE FROM kabiro.ticket_conversation WHERE project_id=${projectID}`,
+            ])
+              await step();
             await sql`SET LOCAL session_replication_role = origin`;
-            await sql`DELETE FROM kabiro.browser_session WHERE project_id = ${projectID}`;
-            await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
-            await sql`SET LOCAL session_replication_role = replica`;
-            // Recovery may create another immutable attempt in this exact owned
-            // Project. The guard above rejects every actually created runtime.
-            await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-            await sql`DELETE FROM kabiro.development_workspace WHERE id = ${workspaceID} AND project_id = ${projectID}`;
-            await sql`DELETE FROM kabiro.change WHERE id = ${changeID} AND project_id = ${projectID}`;
-            await sql`UPDATE kabiro.ticket
-            SET approved_requirement_revision_id = NULL,
-                approved_technical_design_revision_id = NULL,
-                requirement_approved_by = NULL,
-                requirement_approved_at = NULL
-            WHERE id = ${ticketID} AND approved_requirement_revision_id = ${revisionID} AND requirement_approved_by = ${userID}`;
-            await sql`DELETE FROM kabiro.ticket_revision WHERE ticket_id = ${ticketID} AND created_by = ${userID}`;
-            await sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN
-            (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
-            await sql`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;
-            await sql`SET LOCAL session_replication_role = origin`;
-            await sql`DELETE FROM kabiro.ticket WHERE id = ${ticketID} AND project_id = ${projectID}`;
-            await sql`DELETE FROM kabiro.project WHERE id = ${projectID} AND created_by = ${userID}`;
-            // Published installation guidance retains its author until the owned database
-            // is disposed. Do not rewrite provenance or delete shared guidance to remove a user.
-            await sql`DELETE FROM auth."user" WHERE id = ${userID} AND email = ${`build-turn-${suffix}@kabiro.local`}
-            AND NOT EXISTS(
-              SELECT 1 FROM kabiro.library_item l
-              WHERE l.owner_id=${userID}
-                 OR (l.kind='skill' AND l.current_created_by=${userID})
-            )`;
+            await sql`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.project WHERE id=${projectID} AND created_by=${userID}`;
+            await sql`DELETE FROM auth."user" WHERE id=${userID} AND email=${`build-turn-${suffix}@kabiro.local`} AND NOT EXISTS(SELECT 1 FROM kabiro.library_item l WHERE l.owner_id=${userID} OR (l.kind='skill' AND l.current_created_by=${userID}))`;
           });
         }
         if (stopFailure) throw stopFailure;

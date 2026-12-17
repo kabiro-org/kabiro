@@ -5,31 +5,23 @@ import { normalizeMCPTools } from "../../apps/kabiro/src/integrations/mcp/contro
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import type { MonitoringRateLimiter } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
-import imagePins from "../../deploy/helm/kabiro/image-pins.json";
-import { dockerRun, seedProjectGraph, withMockHttpServer } from "./integration-helpers";
-import { eventually, kabiroProcess } from "./kabiro-process";
+import { seedProjectGraph, uid } from "./integration-helpers";
+import { kabiroProcess } from "./kabiro-process";
 
 export async function monitoringFixture(
   options: { readIssue?: (id: string) => string; rateLimiter?: MonitoringRateLimiter } = {},
 ) {
   const host = await kabiroProcess();
   const database = host.connect();
-  const userId = crypto.randomUUID();
-  const projectId = crypto.randomUUID();
-  const hookId = crypto.randomUUID();
+  const [userId, projectId, hookId] = [uid(), uid(), uid()];
   let calls = 0;
   const handler = createMcpHandler(() => {
     const server = new McpServer({ name: "Owned monitoring source", version: "1" });
     server.registerTool(
       "read_issue",
       {
-        description:
-          "Read one monitoring incident by its exact issue identifier from the alert reference or context.",
-        inputSchema: z.object({
-          id: z
-            .string()
-            .describe("Exact monitoring issue identifier, not a Project ID or file path."),
-        }),
+        description: "Read one monitoring incident by its exact issue identifier.",
+        inputSchema: z.object({ id: z.string() }),
         annotations: { readOnlyHint: true },
       },
       async ({ id }) => {
@@ -68,9 +60,13 @@ export async function monitoringFixture(
     options.rateLimiter ? { rateLimiter: options.rateLimiter } : undefined,
   );
   const routes = createMonitoringRoutes(controller);
+  const dispose = async () => {
+    await handler.close();
+    await database.client.end();
+    await host.dispose();
+  };
   async function addSource(scope: "personal" | "project") {
-    const id = crypto.randomUUID();
-    const revisionId = crypto.randomUUID();
+    const [id, revisionId] = [uid(), uid()];
     await mcp.library.save(
       {
         libraryId: id,
@@ -89,11 +85,7 @@ export async function monitoringFixture(
       },
       userId,
     );
-    await mcp.connect(id, userId, {
-      commandId: crypto.randomUUID(),
-      revisionId,
-      expectedVersion: 0,
-    });
+    await mcp.connect(id, userId, { commandId: uid(), revisionId, expectedVersion: 0 });
     const full = await database.client.begin((sql) => mcp.library.connectionIn(sql, id));
     const tool = normalizeMCPTools(full.tools)[0];
     if (!tool) throw new Error("Owned source tool missing");
@@ -115,7 +107,7 @@ export async function monitoringFixture(
     const source = await addSource("project");
     const saved = await controller.save(projectId, userId, {
       id: hookId,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 0,
       name: "Owned Autofix",
       connectionIds: [source.id],
@@ -155,183 +147,10 @@ export async function monitoringFixture(
       addSource,
       receive,
       sourceCalls: () => calls,
-      async dispose() {
-        await handler.close();
-        await database.client.end();
-        await host.dispose();
-      },
-    };
-  } catch (cause) {
-    await handler.close();
-    await database.client.end();
-    await host.dispose();
-    throw cause;
-  }
-}
-
-export async function ownedMonitoringForge(_directory: string, id: string, network?: string) {
-  z.uuid().parse(id);
-  const container = `kabiro-owned-monitoring-forge-${id}`;
-  const volumes = [`${container}-data`, `${container}-config`];
-  const image = imagePins.forgejo;
-  const owner = "kabiro-mutation";
-  const docker = (...args: string[]) =>
-    dockerRun(args, { label: "Owned monitoring Forge", suppressStderr: true });
-  async function requireOwnership() {
-    const found = await docker(
-      "inspect",
-      "--format",
-      '{{index .Config.Labels "kabiro.owned-monitoring-forge"}}',
-      container,
-    );
-    if (found !== id) throw new Error("Owned monitoring Forge identity differs");
-  }
-  const createdVolumes: string[] = [];
-  let containerCreated = false;
-  async function dispose() {
-    if (containerCreated) {
-      await requireOwnership();
-      await docker("rm", "--force", container);
-      containerCreated = false;
-    }
-    for (const volume of createdVolumes.splice(0)) {
-      const label = await docker(
-        "volume",
-        "inspect",
-        "--format",
-        '{{index .Labels "kabiro.owned-monitoring-forge"}}',
-        volume,
-      );
-      if (label !== id) throw new Error("Owned monitoring Forge volume cleanup refused");
-      await docker("volume", "rm", volume);
-    }
-  }
-  try {
-    const origin = await withMockHttpServer(
-      () => new Response(),
-      async ({ server }) => `http://127.0.0.1:${server.port}`,
-    );
-    const address = new URL(origin);
-    for (const volume of volumes) {
-      await docker("volume", "create", "--label", `kabiro.owned-monitoring-forge=${id}`, volume);
-      createdVolumes.push(volume);
-      const label = await docker(
-        "volume",
-        "inspect",
-        "--format",
-        '{{index .Labels "kabiro.owned-monitoring-forge"}}',
-        volume,
-      );
-      if (label !== id) throw new Error("Owned monitoring Forge volume identity differs");
-    }
-    await docker(
-      "run",
-      "--rm",
-      "--network",
-      "none",
-      "--user",
-      "0",
-      "--entrypoint",
-      "sh",
-      "--mount",
-      `type=volume,src=${volumes[0]},dst=/var/lib/gitea`,
-      "--mount",
-      `type=volume,src=${volumes[1]},dst=/etc/gitea`,
-      image,
-      "-c",
-      "chown -R 1000:1000 /var/lib/gitea /etc/gitea",
-    );
-    await docker(
-      "run",
-      "--detach",
-      "--name",
-      container,
-      ...(network ? ["--network", network, "--network-alias", "forge"] : []),
-      "--label",
-      `kabiro.owned-monitoring-forge=${id}`,
-      "--mount",
-      `type=volume,src=${volumes[0]},dst=/var/lib/gitea`,
-      "--mount",
-      `type=volume,src=${volumes[1]},dst=/etc/gitea`,
-      "--env",
-      "FORGEJO__security__INSTALL_LOCK=true",
-      "--env",
-      "FORGEJO__database__DB_TYPE=sqlite3",
-      "--env",
-      "FORGEJO__service__DISABLE_REGISTRATION=true",
-      "--env",
-      "FORGEJO__actions__ENABLED=true",
-      "--publish",
-      `127.0.0.1:${address.port}:3000`,
-      image,
-    );
-    containerCreated = true;
-    const port = (await docker("port", container, "3000/tcp")).split(":").at(-1);
-    if (!port || !/^\d+$/.test(port)) throw new Error("Owned monitoring Forge port is missing");
-    const waitHealthy = (label: string) =>
-      eventually(
-        () =>
-          fetch(`${origin}/api/healthz`, { signal: AbortSignal.timeout(1000) }).catch(() => null),
-        (response) => response?.ok === true,
-        label,
-        30_000,
-      );
-    await waitHealthy("Owned monitoring Forge did not become healthy");
-    await docker(
-      "exec",
-      container,
-      "forgejo",
-      "admin",
-      "user",
-      "create",
-      "--username",
-      owner,
-      "--random-password",
-      "--email",
-      `${id}@monitoring.test`,
-      "--must-change-password=false",
-      "--admin=true",
-    );
-    const token = await docker(
-      "exec",
-      container,
-      "forgejo",
-      "admin",
-      "user",
-      "generate-access-token",
-      "--username",
-      owner,
-      "--token-name",
-      `monitoring-${id}`,
-      "--scopes",
-      "all",
-      "--raw",
-    );
-    return {
-      container,
-      origin,
-      owner,
-      token,
-      async reload() {
-        await requireOwnership();
-        await docker("restart", container);
-        await waitHealthy("Owned monitoring Forge did not restart");
-      },
-      async api(path: string, method = "GET", body?: unknown) {
-        const response = await fetch(`${origin}/api/v1/${path}`, {
-          method,
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!response.ok)
-          throw new Error(`Owned monitoring Forge API ${method} ${path}: ${response.status}`);
-        return response.status === 204 ? null : response.json();
-      },
       dispose,
     };
   } catch (cause) {
-    await dispose().catch(() => {});
+    await dispose();
     throw cause;
   }
 }

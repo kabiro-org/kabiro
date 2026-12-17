@@ -8,8 +8,15 @@ import {
   executionReviewMS,
   preemptIdleAttemptForCapacity,
 } from "../../apps/kabiro/src/coding/runtime/idle";
+import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { seedUser, type TestDb, uid, withTestDb } from "../fixtures/integration-helpers";
+import {
+  seedUser,
+  type TestDb,
+  uid,
+  withOwnedResource,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 
 type Db = TestDb;
 type Owned = Awaited<ReturnType<typeof fixture>>;
@@ -413,5 +420,74 @@ test.each([
         SELECT state, failure FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
       expect(row).toEqual({ state: "ready", failure: null });
     }),
+  30_000,
+);
+
+test(
+  "submitted Change idle sweep enforces review/verification warmth, failed-pause retry, and active-work guards",
+  () =>
+    withOwnedResource(
+      () => candidateReviewFixture(),
+      async (f) => {
+        const paused: string[] = [];
+        let [releases, rejectPause, activeUse] = [0, false, false];
+        const makeIdle = (reviewMS = 0) =>
+          createIdleCompute(
+            f.database,
+            { claimIdle: () => !activeUse, releaseIdle: () => void releases++ },
+            {
+              async pause(id) {
+                paused.push(id);
+                if (rejectPause) throw new Error("Owned Pause unavailable");
+              },
+            },
+            1,
+            1,
+            reviewMS,
+          );
+        const warm = makeIdle(30 * 60_000);
+        const cold = makeIdle(0);
+        try {
+          // Stays warm during review window and active Verification
+          await warm.sweep();
+          expect(paused).toEqual([]);
+          await f.database
+            .client`UPDATE kabiro.change SET meta=meta||jsonb_build_object('committedAt',(now()-interval '31 minutes')::text), session_updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
+          await f.database
+            .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state)
+            SELECT ${uid()},${f.changeID},${"a".repeat(40)},1,created_by,'pending' FROM kabiro.change WHERE id=${f.changeID}`;
+          await warm.sweep();
+          expect(paused).toEqual([]);
+          await f.database
+            .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now(),updated_at=now()-interval '31 minutes' WHERE change_id=${f.changeID}`;
+
+          // Failed Pause releases idle claim; retry succeeds under singleflight
+          rejectPause = true;
+          await expect(cold.sweep()).rejects.toThrow("Owned Pause unavailable");
+          expect(releases).toBe(1);
+          rejectPause = false;
+          paused.length = 0;
+          await Promise.all([cold.sweep(), cold.sweep()]);
+          expect(paused).toEqual([f.attemptID]);
+
+          // Active use or newly admitted pending work blocks idle pause
+          paused.length = 0;
+          activeUse = true;
+          await cold.sweep();
+          expect(paused).toEqual([]);
+          activeUse = false;
+          await createChangeAdmission(f.database, buildModelID).admit(f.changeID, f.userID, {
+            kind: "change-prompt",
+            commandId: uid(),
+            text: "New commission",
+          });
+          await cold.sweep();
+          expect(paused).toEqual([]);
+        } finally {
+          await warm.close();
+          await cold.close();
+        }
+      },
+    ),
   30_000,
 );

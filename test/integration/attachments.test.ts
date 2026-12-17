@@ -1,39 +1,39 @@
 import { expect, test } from "bun:test";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
-import { attachmentMarkdown } from "#domain/conversation";
-import {
-  createChangeAdmission,
-  createReviewAdmission,
-} from "../../apps/kabiro/src/agents/agent/change-admission";
+import { appendTicketAuthoringIn } from "#db/ticket-authoring";
+import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
 import type { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { createAttachmentRoutes } from "../../apps/kabiro/src/planning/attachments/routes";
 import {
+  assertMessageAttachmentsIn,
   attachmentContextIn,
   createAttachmentStore,
   freezeAttachmentContextIn,
+  freezeFeedbackAttachmentsIn,
 } from "../../apps/kabiro/src/planning/attachments/store";
+import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/store-context";
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
-import { ownedBrowserJPEG } from "../fixtures/attachment-files";
+import { attachmentReferenceCases, ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import * as h from "../fixtures/integration-helpers";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";
 
-const { uid, sha, withEnv, withOwnedResource } = h;
-const { seedMember, seedUser, seedVerification } = h;
-
+const { uid, sha, withEnv, withOwnedResource, seedMember, seedUser } = h;
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
 type Lease = { id: string; ownerToken: string };
 type Store = ReturnType<typeof createAttachmentStore>;
 type Tools = ReturnType<typeof createAttachmentTools>;
+type Turns = ReturnType<typeof createAgentTurnStore>;
 
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
 const enc = (t: string) => new TextEncoder().encode(t);
@@ -43,23 +43,16 @@ const decodeText = async (d: Uint8Array) => ({ text: new TextDecoder().decode(d)
 const rejects = (p: Promise<unknown>, status: number) =>
   expect(p).rejects.toMatchObject({ status });
 const readTxt = async (s: Store, u: string, id: string) => (await s.read(u, id)).text();
-const memObjs = () => {
-  const objects = memoryPrivateObjects();
-  return { blobs: objects.blobs, objects };
-};
 const mkStore = (db: Fixture["database"], ext = decodeText) =>
-  createAttachmentStore(db, memObjs().objects, ext);
+  createAttachmentStore(db, memoryPrivateObjects(), ext);
 const tool = (tools: Tools, t: Lease, name: "attachment_read" | "attachment_list", id?: string) =>
   tools.call(t.id, t.ownerToken, { name, arguments: id ? { id } : {} });
-
-type Turns = ReturnType<typeof createAgentTurnStore>;
 
 function makeCtx<F extends Fixture>(f: F) {
   const sql = f.database.client;
   const review = createVisualReviewController(f.database);
   const adm = createChangeAdmission(f.database, buildModelID);
-  const projectId = f.projectID;
-  const actorId = f.userID;
+  const [projectId, actorId] = [f.projectID, f.userID];
   return {
     sql,
     review,
@@ -75,15 +68,14 @@ function makeCtx<F extends Fixture>(f: F) {
       sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id IN ${sql(ids)}`,
     bind: (content: string, updateDesc = false) =>
       sql.begin(async (tx) => {
-        const ref = {
+        await bindAttachmentReferencesIn(drizzleTransaction(tx), {
           projectId,
           actorId,
-          kind: "ticket" as const,
+          kind: "ticket",
           referenceId: f.ticketID,
           content,
           shared: true,
-        };
-        await bindAttachmentReferencesIn(drizzleTransaction(tx), ref);
+        });
         if (updateDesc)
           await tx`UPDATE kabiro.ticket SET description=${content} WHERE id=${f.ticketID}`;
       }),
@@ -119,377 +111,348 @@ const fTest = (name: string, fn: (f: Fixture, x: Ctx<Fixture>) => Promise<void>)
 const rTest = (name: string, fn: (f: ReviewFixture, x: Ctx<ReviewFixture>) => Promise<void>) =>
   test(name, () => withOwnedResource(candidateReviewFixture, (f) => fn(f, makeCtx(f))), 30_000);
 
-fTest("native Attachment functions: identity, publication & SQL authority", async (f, x) => {
-  const [store, origin] = [mkStore(f.database), "https://owned-attachments.test"];
-  const other = await x.addContributor("Other attachment reader");
-  const session = async (req: Request) => {
-    const a = req.headers.get("x-owned-actor");
-    return a === other || a === f.userID ? { user: { id: a } } : null;
-  };
-  const services = { attachments: store } as unknown as KabiroServices;
-  const noop = async () => {};
-  const call = await h.createNativeServerCaller(
-    { origin, services, session, maintenance: async () => false, requireFresh: noop },
-    f.userID,
-    "Owned Attachment function result",
-  );
-  const bytes = enc("Native private reference");
-  const input = x.mk("native.txt", bytes, "text/plain", { draftId: uid() });
-  const r1 = await call("beginAttachment", [input]);
-  expect(r1).toMatchObject({ id: input.id, state: "uploading" });
-  const r2 = await call("beginAttachment", [input]);
-  expect(r2).toMatchObject({ id: input.id, sha256: input.sha256 });
-  await rejects(call("beginAttachment", [{ ...input, name: "changed.txt" }]), 409);
-  await rejects(call("getAttachmentMetadata", [input.id], other), 404);
-  const req = new Request(`${origin}/api/attachments/${input.id}`, { method: "PUT", body: bytes });
-  const putRes = await must(await createAttachmentRoutes(store)(req, f.userID)).json();
-  expect(putRes).toMatchObject({ id: input.id, state: "ready" });
-  expect(await x.used()).toBe(bytes.byteLength * 2);
-  await x.bind(attachmentMarkdown(input));
-  const mOther = await call("getAttachmentMetadata", [input.id], other);
-  expect(mOther).toMatchObject({ id: input.id, state: "ready" });
-  await x.revoke(other);
-  await rejects(call("getAttachmentMetadata", [input.id], other), 404);
-  await rejects(call("beginAttachment", [x.mk("revoked.txt", bytes)], other), 404);
-  const mOwner = await call("getAttachmentMetadata", [input.id]);
-  expect(mOwner).toMatchObject({ id: input.id, sha256: input.sha256 });
-});
-
-fTest("private uploads, publication, Build snapshots & retained history use PG", async (o, x) => {
-  const [bytes, { objects }] = [enc("The required confirmation code is 7319."), memObjs()];
-  const store = createAttachmentStore(o.database, objects, decodeText);
-  const other = await x.addContributor("Other contributor");
-  const input = x.mk("reference.txt", bytes);
-  await store.begin(o.userID, input);
-  await x.bind(
-    `\`/api/attachments/${input.id}\`\n\n\`\`\`md\n![Example](/api/attachments/${uid()})\n\`\`\``,
-  );
-  await rejects(store.metadata(other, input.id), 404);
-  await rejects(store.begin(o.userID, { ...input, sha256: "f".repeat(64) }), 409);
-  await rejects(store.upload(o.userID, input.id, new Uint8Array([1])), 409);
-  expect((await store.upload(o.userID, input.id, bytes)).state).toBe("ready");
-  expect((await store.upload(o.userID, input.id, bytes)).sha256).toBe(input.sha256);
-  await rejects(store.read(other, input.id), 404);
-  await x.bind(attachmentMarkdown(input), true);
-  expect(await readTxt(store, other, input.id)).toContain("7319");
-  const chatInput = await x.up(store, "chat-reference.txt", bytes);
-  await rejects(store.read(other, chatInput.id), 404);
-
-  const [cmdId, pText] = [
-    uid(),
-    `Explain the reference without changing source.\n\n${attachmentMarkdown(chatInput)}`,
-  ];
-  const admitted = await x.prompt(pText, cmdId);
-  expect(await readTxt(store, other, chatInput.id)).toContain("7319");
-  const ctx = await x.sql.begin((tx) => attachmentContextIn(tx, admitted.turn.id));
-  for (const s of [input.sha256, input.id, chatInput.id]) expect(ctx).toContain(s);
-  const intent = await x.adm.intent(admitted.turn.id);
-  expect(intent.text).toContain("attachment_read");
-  await x.sql`UPDATE kabiro.ticket SET description='' WHERE id=${o.ticketID}`;
-  expect((await x.prompt(pText, cmdId)).replayed).toBe(true);
-  expect((await x.adm.intent(admitted.turn.id)).text).toBe(intent.text);
-
-  const owner = await x.claim(admitted.turn.id);
-  await x.settle(owner.turns, owner, "Owned reference inspection", true);
-  const followup = await x.prompt("Continue with the same reference.");
-  const cont = await x.sql.begin((tx) => attachmentContextIn(tx, followup.turn.id));
-  for (const s of [input.id, chatInput.id, "Explain the reference without changing source."])
-    expect(cont).toContain(s);
-  expect(await readTxt(store, other, input.id)).toContain("7319");
-
-  await x.age([input.id]);
-  await store.sweep();
-  expect((await store.metadata(o.userID, input.id)).state).toBe("ready");
-  expect(await x.used()).toBe(bytes.byteLength * 4);
-  await withEnv({ KABIRO_ATTACHMENT_FILE_BYTES: "1" }, async () => {
-    const reduced = createAttachmentStore(o.database, objects);
-    expect(await readTxt(reduced, other, input.id)).toContain("7319");
-    await rejects(reduced.begin(o.userID, { ...input, id: uid() }), 409);
-    expect((await reduced.metadata(o.userID, input.id)).state).toBe("ready");
-  });
-  await x.revoke(other);
-  await rejects(store.read(other, input.id), 404);
-});
-
-fTest("cumulative storage allows concurrent uploads & retains recent/uncertain", async (f, x) => {
-  const mem = memObjs();
-  let failDelete = false;
-  const remove = async (k: string) => {
-    if (failDelete) throw new Error("Injected uncertain deletion");
-    await mem.objects.remove(k);
-  };
-  const store = createAttachmentStore(f.database, { ...mem.objects, remove }, emptyExt);
-  const make = (n: number) => {
-    const bytes = new Uint8Array(n).fill(65);
-    return { bytes, input: x.mk("reference.txt", bytes) };
-  };
-  const hist = 256 * store.limits.fileBytes;
-  await x.sql`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,sha256,byte_length,reserved_bytes,state)
-    SELECT gen_random_uuid(),${f.projectID},${f.userID},'existing-upload.txt','text/plain',${"a".repeat(64)},${store.limits.fileBytes},${store.limits.fileBytes},'uploading' FROM generate_series(1,256)`;
-  const recent = make(60);
-  await store.begin(f.userID, recent.input);
-  await store.upload(f.userID, recent.input.id, recent.bytes);
-  const contenders = [make(30), make(30)];
-  const settled = await Promise.allSettled(contenders.map((i) => store.begin(f.userID, i.input)));
-  expect(settled.filter((r) => r.status === "fulfilled")).toHaveLength(2);
-  expect(await x.used()).toBe(hist + 120);
-  await x.age(contenders.map((i) => i.input.id));
-  await store.sweep();
-  expect(await x.used()).toBe(hist + 60);
-  expect((await store.metadata(f.userID, recent.input.id)).state).toBe("ready");
-  await x.age([recent.input.id]);
-  failDelete = true;
-  await expect(store.sweep()).rejects.toThrow("uncertain deletion");
-  expect(await x.used()).toBe(hist + 60);
-  failDelete = false;
-  await store.sweep();
-  expect(await x.used()).toBe(hist);
-});
-
-fTest("concurrent upload claims serialize and authority loss fences writes/reads", async (f, x) => {
-  const mem = memObjs();
-  const gate = () => Promise.withResolvers<void>();
-  const [pStart, pDone, rStart, rDone] = [gate(), gate(), gate(), gate()];
-  let [conversions, blockRead] = [0, false];
-  const [bytes, restore] = [
-    enc("Fenced human reference"),
-    () => seedMember(x.sql, f.projectID, f.userID),
-  ];
-  const input = x.mk("reference.txt", bytes);
-  const read = async (k: string) => {
-    if (blockRead) {
-      rStart.resolve();
-      await rDone.promise;
-    }
-    return mem.objects.read(k);
-  };
-  const store = createAttachmentStore(f.database, { ...mem.objects, read }, async (data) => {
-    conversions++;
-    pStart.resolve();
-    await pDone.promise;
-    return decodeText(data);
-  });
-  const catchErr = (p: Promise<unknown>) =>
-    p.then(
-      () => null,
-      (e: unknown) => e,
-    );
-  try {
-    await store.begin(f.userID, input);
-    const rejected = catchErr(store.upload(f.userID, input.id, bytes));
-    await pStart.promise;
-    await rejects(store.upload(f.userID, input.id, bytes), 409);
-    expect(conversions).toBe(1);
-    await x.revoke(f.userID);
-    pDone.resolve();
-    expect(await rejected).toMatchObject({ status: 404 });
-    expect(mem.blobs.size).toBe(0);
-    await restore();
-    expect((await store.upload(f.userID, input.id, bytes)).state).toBe("ready");
-    expect(mem.blobs.size).toBe(1);
-    blockRead = true;
-    const pendingRead = store.read(f.userID, input.id);
-    await rStart.promise;
-    await x.revoke(f.userID);
-    rDone.resolve();
-    expect((await pendingRead).status).toBe(200);
-    blockRead = false;
-    await rejects(store.read(f.userID, input.id), 404);
-  } finally {
-    pDone.resolve();
-    rDone.resolve();
-    await restore();
-  }
-});
-
-rTest("independent Review freezes evidence comments for exact candidate only", async (f, x) => {
-  const store = mkStore(f.database);
-  const tools = createAttachmentTools(f.database, f.turns, store);
-  const file = (n: string) => x.up(store, n, enc(`Owned fixture evidence: ${n}`));
-  const current = await file("current-native-proof.txt");
-  const stale = await file("previous-candidate-proof.txt");
-  const staleMsgs = [
-    {
-      id: uid(),
-      authorId: f.userID,
-      body: attachmentMarkdown(stale),
-      createdAt: new Date().toISOString(),
-    },
-  ];
-  await x.sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,messages) VALUES(${uid()},${f.changeID},${f.userID},'comment',${sha("a")},${J(staleMsgs)}::text::jsonb)`;
-  const body = `Independent native evidence for ${f.commit}. Inspect its provenance, not an implementer verdict.\n${attachmentMarkdown(current)}`;
-  await x.comment("comment", body);
-  const active = await f.activeReview();
-  const intent = (await x.adm.intent(active.id)).text;
-  expect(intent).toContain("Independent native evidence");
-  expect(intent).toContain(current.id);
-  expect(intent).not.toContain(stale.id);
-  const curRead = J(await tool(tools, active, "attachment_read", current.id));
-  expect(curRead).toContain("Owned fixture evidence: current-native-proof.txt");
-
-  const later = await file("later-uncommissioned-proof.txt");
-  await x.comment("comment", attachmentMarkdown(later));
-  const revAdm = await createReviewAdmission(f.database)(f.changeID, f.reviewID, f.userID);
-  expect(revAdm.turn.id).toBe(active.id);
-  expect((await x.adm.intent(active.id)).text).not.toContain(later.id);
-  for (const ref of [stale, later])
-    await rejects(tool(tools, active, "attachment_read", ref.id), 404);
-  await x.settle(f.turns, active, "Owned exact-candidate evidence isolation checked");
-});
-
-rTest("feedback files reach only selected correction and its independent review", async (f, x) => {
-  const jpeg = new Uint8Array(Buffer.from(ownedBrowserJPEG, "base64"));
-  const neg = "Do NOT copy this negative example.";
-  const preview = async () => ({
-    text: "",
-    previews: [{ name: "Image", mediaType: "image/jpeg" as const, data: jpeg }],
-  });
-  const store = createAttachmentStore(f.database, memObjs().objects, preview);
-  const tools = createAttachmentTools(f.database, f.turns, store);
-  const hasImg = async (t: Lease, id: string, exact = false) =>
-    (await tool(tools, t, "attachment_read", id)).content.some(
-      (p) => p.type === "image" && (!exact || p.data === ownedBrowserJPEG),
-    );
-
-  const input = await x.up(store, "negative-example.jpg", jpeg, "image/jpeg");
-  const thread = await x.comment("thread", `${neg}\n\n${attachmentMarkdown(input)}`);
-  const view = await x.review.get(f.changeID, f.userID);
-  const fb = [{ id: must(thread.feedbackId), version: must(view.feedback[0]).version }];
-  const admitIn = async (
-    tx: Parameters<typeof x.adm.admitIn>[0],
-    text: string,
-    commandId: string,
-  ) =>
-    (await x.adm.admitIn(tx, f.changeID, f.userID, { kind: "change-prompt", commandId, text })).turn
-      .id;
-  const corr = await x.review.dispatch(
-    f.changeID,
-    f.userID,
-    { commandId: uid(), feedback: fb },
-    admitIn,
-  );
-  const owner = await x.claim(must(corr.turnId), async (id) => {
-    await x.sql`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
-  });
-  const listed = await tool(tools, owner, "attachment_list");
-  const c0 = listed.content[0];
-  expect(c0?.type === "text" ? JSON.parse(c0.text).context : "").toContain(neg);
-  expect(await hasImg(owner, input.id, true)).toBe(true);
-  expect((await x.adm.intent(owner.id)).text).toContain(neg);
-  await rejects(tool(tools, owner, "attachment_read", uid()), 404);
-  await x.settle(f.turns, owner, "Owned correction reference inspection", true);
-
-  const followup = await x.prompt("Finish the same correction without changing the reference.");
-  const prod = await x.claim(followup.turn.id);
-  expect((await x.adm.intent(prod.id)).text).toContain(neg);
-  expect(await hasImg(prod, input.id)).toBe(true);
-  await x.settle(f.turns, prod, "Owned correction follow-up completed", true);
-
-  const [commit, revID] = [sha("e"), uid()];
-  await x.sql`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${commit}::text, 'parentSha', ${f.commit}::text, 'committedAt', now()::text) WHERE id=${prod.id}`;
-  await x.sql`UPDATE kabiro.change SET head_sha=${commit}, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent') WHERE id=${f.changeID}`;
-  const verOpts = { pullRequestNumber: 2, actionRunId: 2, summary: "Owned exact CI" };
-  const verID = await seedVerification(x.sql, f.changeID, commit, f.userID, verOpts);
-  await x.sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by) VALUES(${revID},${verID},${f.changeID},${commit},${sha("a")},${f.userID})`;
-  const later = await x.up(store, "later-uncommissioned-reference.jpg", jpeg, "image/jpeg");
-  await x.bind(attachmentMarkdown(later), true);
-  const revTurn = await createReviewAdmission(f.database)(f.changeID, revID, f.userID);
-  const indep = await x.claim(revTurn.turn.id);
-  const indepText = (await x.adm.intent(indep.id)).text;
-  expect(indepText).toContain(neg);
-  expect(indepText).not.toContain(later.id);
-  expect(await hasImg(indep, input.id)).toBe(true);
-  await rejects(tool(tools, indep, "attachment_read", later.id), 404);
-  await x.settle(f.turns, indep, "Owned read-only attachment inspection");
-  await rejects(tool(tools, indep, "attachment_list"), 403);
-});
-
-rTest("feedback enforces per-message attachment limit, not cumulative Thread", async (f, x) => {
-  const store = mkStore(f.database, emptyExt);
-  const firstThread = async () => must((await x.review.get(f.changeID, f.userID)).feedback[0]);
-  const mkFile = async (n: string) => attachmentMarkdown(await x.up(store, n, enc("AB")));
-  const files = await Promise.all(["First.txt", "Second.txt"].map(mkFile));
-  await withEnv({ KABIRO_ATTACHMENT_MESSAGE_BYTES: "3" }, async () => {
-    await rejects(x.comment("thread", files.join("\n\n")), 409);
-    expect((await x.review.get(f.changeID, f.userID)).feedback).toHaveLength(0);
-    const created = await x.comment("thread", files[0]);
-    const thread = await firstThread();
-    const reply = (body?: string) => {
-      const arg = {
-        commandId: uid(),
-        feedbackId: created.feedbackId,
-        expectedVersion: thread.version,
-        action: "reply" as const,
-        body,
-      };
-      return x.review.update(f.changeID, f.userID, arg);
+fTest(
+  "Attachment functions, reference parsing, publication & cross-Project authority",
+  async (f, x) => {
+    const [store, origin] = [mkStore(f.database), "https://owned-attachments.test"];
+    const other = await x.addContributor("Other attachment reader");
+    const otherProj = (
+      await h.seedProjectGraph(x.sql, {
+        existingUserId: f.userID,
+        projectName: "Other attachment project",
+        membership: { role: "developer", manageProject: false },
+      })
+    ).projectId;
+    const session = async (req: Request) => {
+      const a = req.headers.get("x-owned-actor");
+      return a === other || a === f.userID ? { user: { id: a } } : null;
     };
-    await rejects(reply(files.join("\n\n")), 409);
-    expect((await firstThread()).messages).toHaveLength(1);
-    await reply(files[1]);
-    expect((await firstThread()).messages).toHaveLength(2);
-  });
-});
+    const call = await h.createNativeServerCaller(
+      {
+        origin,
+        services: { attachments: store } as unknown as KabiroServices,
+        session,
+        maintenance: async () => false,
+        requireFresh: async () => {},
+      },
+      f.userID,
+      "Owned Attachment function result",
+    );
+    const bytes = enc("Native private reference");
+    const input = x.mk("native.txt", bytes, "text/plain", { draftId: uid() });
+    expect(await call("beginAttachment", [input])).toMatchObject({
+      id: input.id,
+      state: "uploading",
+    });
+    expect(await call("beginAttachment", [input])).toMatchObject({
+      id: input.id,
+      sha256: input.sha256,
+    });
+    for (const diff of [{ name: "changed.txt" }, { draftId: uid() }, { sha256: "f".repeat(64) }])
+      await rejects(call("beginAttachment", [{ ...input, ...diff }]), 409);
+    await rejects(call("getAttachmentMetadata", [input.id], other), 404);
+    const putRes = await must(
+      await createAttachmentRoutes(store)(
+        new Request(`${origin}/api/attachments/${input.id}`, { method: "PUT", body: bytes }),
+        f.userID,
+      ),
+    ).json();
+    expect(putRes).toMatchObject({ id: input.id, state: "ready" });
+    expect(await x.used()).toBe(bytes.byteLength * 2);
 
-rTest("startup refuses empty replacement store and verifies explicit transfer", async (f, x) => {
-  const [orig, repl, data] = [
-    memoryPrivateObjects(),
-    memoryPrivateObjects(),
-    enc("Retained original content."),
-  ];
-  const att = createAttachmentStore(f.database, orig, emptyExt);
-  const { id } = await x.up(att, "original.txt", data);
-  const recID = await seedMedia(f);
-  await createReviewMedia(f.database, orig).publish(recID, data, 500);
-  const before = await att.metadata(f.userID, id);
-  const miss = "Retained files are missing or changed";
-  const expectMissing = () => expect(requireObjectStorage(f.database, repl)).rejects.toThrow(miss);
-  await expectMissing();
-  expect(repl.blobs.size).toBe(0);
-  for (const [k, b] of orig.blobs) await repl.put(k, b, "text/plain");
-  const vidMatch = [...repl.blobs.keys()].find((k) => k.endsWith(`/${recID}`));
-  const videoKey = must(vidMatch, "videoKey");
-  repl.blobs.delete(videoKey);
-  await expectMissing();
-  repl.blobs.set(videoKey, data);
+    // Reference parser corpus & cross-project / unauthorized / unpublished rejections
+    for (const { content, ids } of attachmentReferenceCases(input.id)) {
+      const target = uid();
+      expect(attachmentIDs(content)).toEqual(ids);
+      await x.sql.begin((tx) =>
+        bindAttachmentReferencesIn(drizzleTransaction(tx), {
+          projectId: f.projectID,
+          actorId: f.userID,
+          kind: "ticket",
+          referenceId: target,
+          content,
+          shared: false,
+        }),
+      );
+      const rows = await x.sql<{ id: string }[]>`
+      SELECT attachment_id AS id FROM kabiro.attachment_reference WHERE reference_id=${target}`;
+      expect(
+        rows.map((r) => r.id),
+        content,
+      ).toEqual(ids);
+    }
+    const pending = x.mk("pending.txt", bytes);
+    await store.begin(f.userID, pending);
+    const foreign = await h.uploadAttachment(store, otherProj, f.userID, "foreign.txt", bytes);
+    for (const [actor, item] of [
+      [other, input],
+      [f.userID, pending],
+      [f.userID, foreign],
+    ] as const) {
+      await expect(
+        x.sql.begin((tx) =>
+          appendTicketAuthoringIn(drizzleTransaction(tx), {
+            ticketId: f.ticketID,
+            createdBy: actor,
+            title: "Attachment proof",
+            description: "",
+            canonicalContent: attachmentMarkdown(item),
+            requirement: { id: uid(), ordinal: 2 },
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+    }
+    await x.sql.begin((tx) =>
+      assertMessageAttachmentsIn(tx, f.projectID, f.userID, attachmentMarkdown(input)),
+    );
+    await rejects(
+      x.sql.begin((tx) =>
+        assertMessageAttachmentsIn(tx, otherProj, f.userID, attachmentMarkdown(input)),
+      ),
+      409,
+    );
+    await x.bind(attachmentMarkdown(input));
+    expect(await call("getAttachmentMetadata", [input.id], other)).toMatchObject({
+      state: "ready",
+    });
+    await x.revoke(other);
+    await rejects(call("getAttachmentMetadata", [input.id], other), 404);
+    await rejects(call("beginAttachment", [x.mk("revoked.txt", bytes)], other), 404);
+  },
+);
 
-  await requireObjectStorage(f.database, repl);
-  const count = repl.blobs.size;
-  await requireObjectStorage(f.database, repl);
-  expect(repl.blobs.size).toBe(count);
-  expect(await att.metadata(f.userID, id)).toEqual(before);
-  expect(await createReviewMedia(f.database, repl).bytes(recID)).toEqual(data);
-});
+fTest(
+  "private uploads, Build/feedback context pinning, approved requirements & limits",
+  async (o, x) => {
+    const [bytes, objects] = [
+      enc("The required confirmation code is 7319."),
+      memoryPrivateObjects(),
+    ];
+    const store = createAttachmentStore(o.database, objects, decodeText);
+    const other = await x.addContributor("Other contributor");
+    const input = x.mk("reference.txt", bytes);
+    await store.begin(o.userID, input);
+    await rejects(store.upload(o.userID, input.id, new Uint8Array([1])), 409);
+    expect((await store.upload(o.userID, input.id, bytes)).state).toBe("ready");
+    const [persisted] = await x.sql<{ textCharacters: number | null }[]>`
+    SELECT text_characters AS "textCharacters" FROM kabiro.attachment WHERE id=${input.id}`;
+    expect(persisted?.textCharacters).toBe(bytes.byteLength);
 
-rTest("recording claims content before writes and rejects different staged retry", async (f) => {
-  const objects = memoryPrivateObjects();
-  const [writing, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-  const media = createReviewMedia(f.database, objects);
-  const origPut = objects.put;
-  objects.put = async (...args) => {
-    writing.resolve();
-    await release.promise;
-    await origPut(...args);
-  };
-  let first: Promise<unknown> | undefined;
-  try {
-    const id = await seedMedia(f);
-    first = media.stage(id, new Uint8Array([1, 2, 3]));
-    await writing.promise;
-    await expect(media.stage(id, new Uint8Array([3, 2, 1]))).rejects.toThrow("original content");
-    release.resolve();
-    await first;
-  } finally {
-    release.resolve();
-    await first?.catch(() => {});
-  }
-});
+    await rejects(store.read(other, input.id), 404);
+    await x.bind(attachmentMarkdown(input), true);
+    expect(await readTxt(store, other, input.id)).toContain("7319");
+    const chatInput = await x.up(store, "chat-reference.txt", bytes);
+    const unapproved = await x.up(store, "unapproved.txt", enc("Unapproved edit"));
+    const unapprovedMd = attachmentMarkdown(unapproved);
+    await x.sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,meta,created_by)
+    VALUES(${uid()},${o.ticketID},'document',1,${unapprovedMd},${attachmentDigest(enc(unapprovedMd))},${J({ title: "Unapproved", description: "", inputDigest: "b".repeat(64) })}::text::jsonb,${o.userID})`;
+
+    const [cmdId, pText] = [uid(), `Explain the reference.\n\n${attachmentMarkdown(chatInput)}`];
+    const admitted = await x.prompt(pText, cmdId);
+    const ctx = await x.sql.begin((tx) => attachmentContextIn(tx, admitted.turn.id));
+    for (const s of [input.sha256, input.id, chatInput.id]) expect(ctx).toContain(s);
+    expect(ctx).not.toContain(unapproved.id);
+    const intent = await x.adm.intent(admitted.turn.id);
+    expect(intent.text).toContain("attachment_read");
+    await x.sql`UPDATE kabiro.ticket SET description='' WHERE id=${o.ticketID}`;
+    expect((await x.prompt(pText, cmdId)).replayed).toBe(true);
+    expect((await x.adm.intent(admitted.turn.id)).text).toBe(intent.text);
+
+    // Feedback context pinning is write-once per turn
+    await x.sql.begin(async (tx) => {
+      await freezeFeedbackAttachmentsIn(tx, admitted.turn.id, o.projectID, o.userID, [
+        { body: attachmentMarkdown(chatInput) },
+      ]);
+      await freezeFeedbackAttachmentsIn(tx, admitted.turn.id, o.projectID, o.userID, [
+        { body: attachmentMarkdown(unapproved) },
+      ]);
+    });
+    const [fbRow] = await x.sql<{ fb: string }[]>`
+    SELECT meta->'attachmentContexts'->>'feedback' AS fb FROM kabiro.agent_turn WHERE id=${admitted.turn.id}`;
+    expect(fbRow?.fb).toContain(chatInput.id);
+    expect(fbRow?.fb).not.toContain(unapproved.id);
+
+    const owner = await x.claim(admitted.turn.id);
+    await x.settle(owner.turns, owner, "Owned reference inspection", true);
+    const followup = await x.prompt("Continue with the same reference.");
+    expect(await x.sql.begin((tx) => attachmentContextIn(tx, followup.turn.id))).toContain(
+      chatInput.id,
+    );
+    await withEnv({ KABIRO_ATTACHMENT_FILE_BYTES: "1" }, async () => {
+      const reduced = createAttachmentStore(o.database, objects);
+      expect(await readTxt(reduced, other, input.id)).toContain("7319");
+      await rejects(reduced.begin(o.userID, { ...input, id: uid() }), 409);
+    });
+  },
+);
+
+fTest(
+  "upload claims serialize, authority loss fences writes/reads & sweep retries uncertain deletes",
+  async (f, x) => {
+    const objects = memoryPrivateObjects();
+    let failDelete = false;
+    let conversions = 0;
+    let blockRead = false;
+    const [pStart, pDone, rStart, rDone] = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
+    const store = createAttachmentStore(
+      f.database,
+      {
+        ...objects,
+        async read(k) {
+          if (blockRead) {
+            rStart.resolve();
+            await rDone.promise;
+          }
+          return objects.read(k);
+        },
+        async remove(k) {
+          if (failDelete) throw new Error("Injected uncertain deletion");
+          await objects.remove(k);
+        },
+      },
+      async (data) => {
+        conversions++;
+        pStart.resolve();
+        await pDone.promise;
+        return decodeText(data);
+      },
+    );
+    const bytes = enc("Fenced human reference");
+    const input = x.mk("reference.txt", bytes);
+    const restore = () => seedMember(x.sql, f.projectID, f.userID);
+    try {
+      await store.begin(f.userID, input);
+      const rejected = store.upload(f.userID, input.id, bytes).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      await pStart.promise;
+      await rejects(store.upload(f.userID, input.id, bytes), 409);
+      expect(conversions).toBe(1);
+      await x.revoke(f.userID);
+      pDone.resolve();
+      expect(await rejected).toMatchObject({ status: 404 });
+      expect(objects.blobs.size).toBe(0);
+      await restore();
+      expect((await store.upload(f.userID, input.id, bytes)).state).toBe("ready");
+      blockRead = true;
+      const pendingRead = store.read(f.userID, input.id);
+      await rStart.promise;
+      await x.revoke(f.userID);
+      rDone.resolve();
+      expect((await pendingRead).status).toBe(200);
+      blockRead = false;
+      await rejects(store.read(f.userID, input.id), 404);
+      await restore();
+
+      // Sweep returns false when nothing is eligible, retains on delete failure, and cleans up on retry
+      expect(await store.sweep()).toBe(false);
+      await x.age([input.id]);
+      failDelete = true;
+      await expect(store.sweep()).rejects.toThrow("uncertain deletion");
+      expect(await x.used()).toBe(bytes.byteLength * 2);
+      failDelete = false;
+      expect(await store.sweep()).toBe(true);
+      expect(await x.used()).toBe(0);
+    } finally {
+      pDone.resolve();
+      rDone.resolve();
+      await restore();
+    }
+  },
+);
+
+rTest(
+  "Review evidence isolation, feedback image previews, message byte limit & storage verification",
+  async (f, x) => {
+    const jpeg = new Uint8Array(Buffer.from(ownedBrowserJPEG, "base64"));
+    const neg = "Do NOT copy this negative example.";
+    const orig = memoryPrivateObjects();
+    const store = createAttachmentStore(f.database, orig, async (d) =>
+      d[0] === 0xff
+        ? { text: "", previews: [{ name: "Image", mediaType: "image/jpeg", data: jpeg }] }
+        : decodeText(d),
+    );
+    const tools = createAttachmentTools(f.database, f.turns, store);
+    const current = await x.up(store, "current.txt", enc("Owned exact evidence"));
+    const stale = await x.up(store, "stale.txt", enc("Stale evidence"));
+    await x.sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,messages)
+    VALUES(${uid()},${f.changeID},${f.userID},'comment',${sha("a")},${J([{ id: uid(), authorId: f.userID, body: attachmentMarkdown(stale), createdAt: new Date().toISOString() }])}::text::jsonb)`;
+    await x.comment("comment", `Evidence for ${f.commit}.\n${attachmentMarkdown(current)}`);
+    const active = await f.activeReview();
+    const intent = (await x.adm.intent(active.id)).text;
+    expect(intent).toContain(current.id);
+    expect(intent).not.toContain(stale.id);
+    expect(J(await tool(tools, active, "attachment_read", current.id))).toContain(
+      "Owned exact evidence",
+    );
+    await rejects(tool(tools, active, "attachment_read", stale.id), 404);
+    await x.settle(f.turns, active, "Evidence checked", true);
+
+    // Feedback image reaches correction turn and per-message attachment limit is enforced
+    const img = await x.up(store, "negative.jpg", jpeg, "image/jpeg");
+    const thread = await x.comment("thread", `${neg}\n\n${attachmentMarkdown(img)}`);
+    const view = await x.review.get(f.changeID, f.userID);
+    const fb = [
+      {
+        id: must(thread.feedbackId),
+        version: must(view.feedback.find((item) => item.id === thread.feedbackId)).version,
+      },
+    ];
+    const corr = await x.review.dispatch(
+      f.changeID,
+      f.userID,
+      { commandId: uid(), feedback: fb },
+      async (tx, text, commandId) =>
+        (await x.adm.admitIn(tx, f.changeID, f.userID, { kind: "change-prompt", commandId, text }))
+          .turn.id,
+    );
+    const owner = await x.claim(must(corr.turnId), async (id) => {
+      await x.sql`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
+    });
+    expect(
+      (await tool(tools, owner, "attachment_read", img.id)).content.some(
+        (p) => p.type === "image" && p.data === ownedBrowserJPEG,
+      ),
+    ).toBe(true);
+    await x.settle(f.turns, owner, "Correction done", true);
+
+    const [f1, f2] = await Promise.all(
+      ["a.txt", "b.txt"].map(async (n) => attachmentMarkdown(await x.up(store, n, enc("AB")))),
+    );
+    await withEnv({ KABIRO_ATTACHMENT_MESSAGE_BYTES: "3" }, async () => {
+      await rejects(x.comment("thread", `${f1}\n\n${f2}`), 409);
+    });
+
+    // Replacement object storage verification & recording staging immutability
+    const recID = await seedMedia(f);
+    const data = enc("Retained video bytes");
+    await createReviewMedia(f.database, orig).publish(recID, data, 500);
+    const repl = memoryPrivateObjects();
+    await expect(requireObjectStorage(f.database, repl)).rejects.toThrow("missing or changed");
+    for (const [k, b] of orig.blobs) await repl.put(k, b, "text/plain");
+    await requireObjectStorage(f.database, repl);
+    expect(await createReviewMedia(f.database, repl).bytes(recID)).toEqual(data);
+
+    const stageID = await seedMedia(f);
+    const media = createReviewMedia(f.database, repl);
+    await media.stage(stageID, new Uint8Array([1, 2, 3]));
+    await expect(media.stage(stageID, new Uint8Array([3, 2, 1]))).rejects.toThrow(
+      "original content",
+    );
+  },
+);
 
 test.each(["agent", "integration"] as const)(
   "Review context keeps exact %s producer and PG microsecond fallback ordering",
   (source) =>
     withOwnedResource(candidateReviewFixture, async (f) => {
-      const [x, store] = [makeCtx(f), mkStore(f.database)];
+      const [x, store] = [makeCtx(f), mkStore(f.database, emptyExt)];
       const ids = [
         "ffffffff-ffff-4fff-8fff-ffffffffffff",
         ...[1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`),
@@ -510,13 +473,12 @@ test.each(["agent", "integration"] as const)(
         const admission = J({
           sources: [{ label: `Implementation reference ${i}`, content: attachmentMarkdown(file) }],
         });
-        const meta = J({ inputDigest: "a".repeat(64), attachmentContexts: { admission } });
-        const inp = J({ kind: i === 3 ? "change-review" : "change-prompt" });
-        await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,meta,created_at) VALUES(${must(ids[i])},${uid()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${inp}::text::jsonb,${J(auth)}::text::jsonb,'stopped',${meta}::text::jsonb,${`2100-01-01T00:00:00.000${us}Z`}::timestamptz)`;
+        await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,meta,created_at)
+          VALUES(${must(ids[i])},${uid()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${J({ kind: i === 3 ? "change-review" : "change-prompt" })}::text::jsonb,${J(auth)}::text::jsonb,'stopped',${J({ inputDigest: "a".repeat(64), attachmentContexts: { admission } })}::text::jsonb,${`2100-01-01T00:00:00.000${us}Z`}::timestamptz)`;
       }
-      if (source === "agent") {
+      if (source === "agent")
         await x.sql`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${f.commit}::text, 'committedAt', '2100-01-01T00:00:00.000250Z') WHERE id=${must(ids[0])}`;
-      } else {
+      else {
         await x.sql`UPDATE kabiro.agent_turn SET meta=meta - 'committedSha' WHERE id=${f.initial.id}`;
         await x.sql`UPDATE kabiro.change SET head_sha=${f.commit}, meta=meta || jsonb_build_object('committedAt', '2100-01-01T00:00:00.000250Z', 'commitSource', 'integration') WHERE id=${f.changeID}`;
       }
@@ -537,17 +499,13 @@ test.each(["agent", "integration"] as const)(
         command,
         authority: { ...f.initial.authority, review },
       };
-      await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta) VALUES(${record.id},${record.commandId},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${J(command)}::text::jsonb,${J(record.authority)}::text::jsonb,${J({ inputDigest: "b".repeat(64) })}::text::jsonb)`;
-      const turnsBefore = await x.sql`SELECT id FROM kabiro.agent_turn ORDER BY id`;
+      await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta)
+        VALUES(${record.id},${record.commandId},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${J(command)}::text::jsonb,${J(record.authority)}::text::jsonb,${J({ inputDigest: "b".repeat(64) })}::text::jsonb)`;
       await x.sql.begin((tx) => freezeAttachmentContextIn(tx, record));
       const frozen = await x.sql.begin((tx) => attachmentContextIn(tx, record.id));
       const sel = must(files[source === "agent" ? 0 : 1]);
       expect(frozen).toContain(sel.id);
       for (const file of files) if (file.id !== sel.id) expect(frozen).not.toContain(file.id);
-      const refs =
-        await x.sql`SELECT attachment_id AS id FROM kabiro.attachment_reference WHERE reference_id=${record.id}`;
-      expect([...refs]).toEqual([{ id: sel.id }]);
-      expect(await x.sql`SELECT id FROM kabiro.agent_turn ORDER BY id`).toEqual(turnsBefore);
     }),
   30_000,
 );

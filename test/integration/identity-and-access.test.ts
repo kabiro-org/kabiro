@@ -1,21 +1,33 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { hashPassword } from "better-auth/crypto";
 import { z } from "zod";
+import { reconcileDirectoryAccess } from "#auth/adapter-bridge";
+import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
+import { createKabiroAuth } from "#auth/server";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { identityConfiguration } from "#domain/identity";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
+import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge";
 import { createIdentityConfiguration } from "../../apps/kabiro/src/platform/access/identity-configuration";
+import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/runtime";
-import { createMembershipCommands } from "../../apps/kabiro/src/platform/access/service";
+import {
+  createAccessService,
+  createMembershipCommands,
+} from "../../apps/kabiro/src/platform/access/service";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
 import {
   seedDeveloper,
   seedProjectGraph,
   seedUser,
+  uid,
+  withEnv,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
@@ -655,3 +667,272 @@ describe("createIdentityConfiguration currentPolicy and onSessionsInvalidated", 
     expect(invalidations - before).toBe(expectedDelta);
   });
 });
+
+test(
+  "self-service password rotation, managed account creation, and administrator password bootstrap",
+  () =>
+    withProcessDb(async (proc, database) => {
+      const initial = "initial-password-for-owned-test";
+      const rotated = "rotated-password-for-owned-test";
+      await withEnv({ KABIRO_BASE_URL: proc.base }, async () => {
+        const identity = createKabiroAuth(database);
+        const login = async (email: string, password: string, auth = identity) => {
+          const response = await auth.auth.handler(
+            new Request(`${proc.base}/api/auth/sign-in/email`, {
+              method: "POST",
+              headers: { origin: proc.base, "content-type": "application/json" },
+              body: JSON.stringify({ email, password }),
+            }),
+          );
+          return { status: response.status, cookie: extractCookies(response) };
+        };
+        await identity.bootstrap();
+        const person = await identity.createManagedUser({
+          name: "Owned rotation",
+          email: "rotation@password.test",
+          password: initial,
+        });
+        if (!person) throw new Error("Account missing");
+        await expect(
+          identity.createManagedUser({ name: "Dup", email: person.email, password: initial }),
+        ).rejects.toMatchObject({ code: "23505" });
+
+        const [here, other] = [
+          await login(person.email, initial),
+          await login(person.email, initial),
+        ];
+        expect([here.status, other.status]).toEqual([200, 200]);
+        const current = (
+          await identity.auth.api.getSession({ headers: new Headers({ cookie: here.cookie }) })
+        )?.session.id;
+        if (!current) throw new Error("Session missing");
+
+        for (const [args, kind] of [
+          [
+            { currentPassword: "wrong", newPassword: rotated, confirmPassword: rotated },
+            "wrong-password",
+          ],
+          [{ currentPassword: initial, newPassword: "short", confirmPassword: "short" }, "refused"],
+          [
+            { currentPassword: initial, newPassword: rotated, confirmPassword: "mismatch-123456" },
+            "refused",
+          ],
+          [{ currentPassword: initial, newPassword: initial, confirmPassword: initial }, "refused"],
+        ] as const) {
+          const err = await identity.changePassword(person.id, current, args).catch((e) => e);
+          expect(err).toBeInstanceOf(PasswordChangeError);
+          expect((err as PasswordChangeError).kind).toBe(kind);
+        }
+
+        // Stale session & SSO sessions are refused
+        await database.client`UPDATE auth.session SET authenticated_at=now()-interval '10 minutes' WHERE id=${current}`;
+        await expect(
+          identity.changePassword(person.id, current, {
+            currentPassword: initial,
+            newPassword: rotated,
+            confirmPassword: rotated,
+          }),
+        ).rejects.toMatchObject({ kind: "unavailable" });
+        await database.client`UPDATE auth.session SET authenticated_at=now() WHERE id=${current}`;
+        const ssoSession = uid();
+        await database.client`INSERT INTO auth.session(id,expires_at,token,user_id,login_method)
+          VALUES(${ssoSession},now()+interval '1 day',${uid()},${person.id},'sso')`;
+        await expect(
+          identity.changePassword(person.id, ssoSession, {
+            currentPassword: initial,
+            newPassword: rotated,
+            confirmPassword: rotated,
+          }),
+        ).rejects.toMatchObject({ kind: "refused" });
+
+        // Valid rotation keeps current session, ends other sessions, and retires legacy endpoints
+        await identity.changePassword(person.id, current, {
+          currentPassword: initial,
+          newPassword: rotated,
+          confirmPassword: rotated,
+        });
+        expect(
+          await identity.auth.api.getSession({ headers: new Headers({ cookie: other.cookie }) }),
+        ).toBeNull();
+        expect((await login(person.email, initial)).status).toBe(401);
+        expect((await login(person.email, rotated)).status).toBe(200);
+        for (const path of ["change-password", "set-password"])
+          expect(
+            (
+              await identity.auth.handler(
+                new Request(`${proc.base}/api/auth/${path}`, {
+                  method: "POST",
+                  headers: {
+                    origin: proc.base,
+                    "content-type": "application/json",
+                    cookie: here.cookie,
+                  },
+                  body: JSON.stringify({ newPassword: "x".repeat(20), currentPassword: rotated }),
+                }),
+              )
+            ).status,
+          ).toBe(404);
+
+        // Session reads recheck administrator & disablement flags
+        const req = new Request(proc.base, { headers: { cookie: here.cookie } });
+        await database.client`UPDATE auth."user" SET administrator_since=now() WHERE id=${person.id}`;
+        expect(await identity.session(req)).toMatchObject({ systemManager: true });
+        await database.client`UPDATE auth."user" SET disabled_at=now() WHERE id=${person.id}`;
+        expect(await identity.session(req)).toBeNull();
+
+        // Configured administrator password replaces retained development password
+        const [admin] = await database.client<{ email: string }[]>`
+          SELECT email FROM auth."user" WHERE id=${emergencyAdministratorID}`;
+        const adminEmail = admin?.email ?? "";
+        const chosen = "a-chosen-administrator-password";
+        await database.client`UPDATE auth.account SET password=${await hashPassword("kabiro-local-password")}
+          WHERE provider_id='credential' AND user_id=${emergencyAdministratorID}`;
+        await withEnv(
+          { KABIRO_ADMIN_EMAIL: adminEmail, KABIRO_ADMIN_PASSWORD: chosen },
+          async () => {
+            const configured = createKabiroAuth(database);
+            await configured.bootstrap();
+            expect((await login(adminEmail, chosen, configured)).status).toBe(200);
+            expect((await login(adminEmail, "kabiro-local-password", configured)).status).not.toBe(
+              200,
+            );
+          },
+        );
+      });
+    }),
+  60_000,
+);
+
+test(
+  "Forge connection confirmation, directory/account revocation, and System Manager reconciliation",
+  () =>
+    withProcessDb(async (_proc, db) => {
+      const adminID = await seedUser(db.client, { name: "Owned admin", admin: true });
+      const otherAdminID = await seedUser(db.client, { name: "Other admin", admin: true });
+      const discoveryURL = "https://kabiro.test/api/auth/.well-known/openid-configuration";
+      const redirectURI = "https://forge.test/user/oauth2/Kabiro/callback";
+      let [fresh, loseReply, clientCalls, reconcileCalls] = [false, true, 0, 0];
+      const postJson = (path: string, body: unknown) =>
+        new Request(`https://kabiro.test${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const route = createForgeIdentityRoutes({
+        database: db,
+        identity: {
+          requireFresh: async () => {
+            if (!fresh) throw new Error("Owned authentication is not fresh");
+          },
+          ensureForgeClient: async () => {
+            clientCalls++;
+            if (loseReply) {
+              loseReply = false;
+              throw new Error("Owned lost client reply");
+            }
+            return "kabiro-forgejo";
+          },
+        },
+        forgeOrigin: "https://forge.test",
+        discoveryURL,
+        reconcile: async () => {
+          reconcileCalls++;
+          throw new Error("Non-blocking reconcile failure");
+        },
+      });
+      await expect(
+        route(postJson("/api/admin/forge/client", { discoveryURL, redirectURI }), adminID),
+      ).rejects.toThrow("not fresh");
+      fresh = true;
+      expect(
+        (
+          await route(
+            postJson("/api/admin/forge/client", {
+              discoveryURL: "https://other.test/discovery",
+              redirectURI,
+            }),
+            adminID,
+          )
+        )?.status,
+      ).toBe(400);
+      await expect(
+        route(postJson("/api/admin/forge/client", { discoveryURL, redirectURI }), adminID),
+      ).rejects.toThrow("lost client reply");
+      expect([
+        (await route(postJson("/api/admin/forge/client", { discoveryURL, redirectURI }), adminID))
+          ?.status,
+        clientCalls,
+      ]).toEqual([200, 2]);
+      expect(
+        (await route(postJson("/api/admin/forge/connection", { sourceID: 7 }), adminID))?.status,
+      ).toBe(204);
+      expect(
+        (await route(postJson("/api/admin/forge/connection", { sourceID: 8 }), adminID))?.status,
+      ).toBe(409);
+      expect(reconcileCalls).toBe(1);
+
+      // Directory & account disablement trigger direct revocation + new Projects reconcile managers
+      let observer: ReturnType<typeof createAccessRevocation> | undefined;
+      const unused = async () => {
+        throw new Error("Unused");
+      };
+      const accessService = createAccessService({
+        database: db,
+        identity: {
+          policy: { sessionDays: 7, companySignIn: false, emergencyOnly: false },
+          createManagedUser: async () => undefined,
+          changePassword: async () => {},
+          view: unused,
+          save: unused,
+        },
+        revokeMember: async () => {},
+        revokeAccount: async () => {},
+        onRevocationEnqueued: (id) => (id ? void observer?.drainUser(id) : undefined),
+        forgeOrigin: undefined,
+      });
+      try {
+        const userID = await seedUser(db.client, { name: "Revoked member" });
+        await db.client`INSERT INTO auth.session(id,user_id,token,expires_at) VALUES(${uid()},${userID},${uid()},now()+interval '7 days')`;
+        await reconcileDirectoryAccess(db.db, userID, false);
+        expect(await db.client`SELECT id FROM auth.session WHERE user_id=${userID}`).toHaveLength(
+          0,
+        );
+        const calls: Array<{ id: string; disabled: boolean }> = [];
+        observer = createAccessRevocation(db, async (id, disabled) => {
+          calls.push({ id, disabled });
+          if (id === userID && disabled) await reconcileDirectoryAccess(db.db, id, true);
+        });
+        expect([await observer.drainUser(userID), await observer.drainUser(userID)]).toEqual([
+          true,
+          true,
+        ]);
+        await accessService.setAccountAccess(adminID, userID, true);
+        await eventually(
+          async () => calls.findLast((c) => c.id === userID)?.disabled,
+          Boolean,
+          "Account disablement did not trigger direct revocation",
+        );
+
+        const slug = `owned-${uid().slice(0, 8)}`;
+        await createProjectService({
+          database: db,
+          localRepositoryOrigin: "https://forge.test",
+          forgeOwner: "kabiro",
+          readDefaultBranch: async () => "main",
+          onRegistered: async () => {},
+        }).register(adminID, {
+          slug,
+          name: "Reconciled Project",
+          repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
+          defaultBranch: "main",
+          actorTemplatePath: ".kabiro/actor-template.json",
+        });
+        await observer.drainUser(adminID);
+        await observer.drainUser(otherAdminID);
+        expect(calls.map((c) => c.id)).toEqual(expect.arrayContaining([adminID, otherAdminID]));
+      } finally {
+        await observer?.close();
+      }
+    }),
+  60_000,
+);

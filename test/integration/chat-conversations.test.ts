@@ -2,8 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
 import {
+  activateCodingContextIn,
   appendConversationEntry,
+  archiveContextIn,
+  contextCommandIn,
+  contextIn,
+  contextsIn,
+  contextTranscriptIn,
   ensureConversationIn,
+  findConversation,
+  insertContextIn,
+  lockConversation,
+  readConversation,
+  readConversationEntries,
 } from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
@@ -13,7 +24,7 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authorit
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { seedMember, seedUser, withOwnedResource } from "../fixtures/integration-helpers";
+import { seedMember, seedUser, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { createCompiledCaller } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
@@ -437,4 +448,127 @@ describe("chat skill invocations", () => {
       });
     });
   }, 30_000);
+});
+
+describe("conversation persistence", () => {
+  test(
+    "PostgreSQL retains contexts, JSON-null archives, savepoints, serialized ordinals, and 10-archive cap",
+    () =>
+      withOwned(async (owned) => {
+        const db = owned.database;
+        const sql = db.client;
+        const conv = await sql.begin((tx) =>
+          ensureConversationIn(tx, owned.projectID, owned.ticketID, owned.userID),
+        );
+        expect(conv.mode).toBe("build");
+        expect(
+          await findConversation(db, owned.projectID, owned.ticketID, owned.userID),
+        ).toMatchObject({
+          id: conv.id,
+        });
+
+        // Context insertion, replay receipt, JSON-null archive, and savepoint rollback
+        const [ctxA, cmdA, ctxB] = [uid(), uid(), uid()];
+        await sql.begin(async (tx) => {
+          await lockConversation(tx, conv.id);
+          await insertContextIn(tx, {
+            id: ctxA,
+            conversationID: conv.id,
+            commandID: cmdA,
+            createdBy: owned.userID,
+            kind: "research",
+            mode: "plan",
+            title: "First research",
+          });
+          await activateCodingContextIn(tx, conv.id, ctxA);
+          await archiveContextIn(tx, conv.id, ctxA, { session: null, transcript: null });
+          await expect(
+            tx.savepoint(async (sp) => {
+              await insertContextIn(sp, {
+                id: ctxB,
+                conversationID: conv.id,
+                commandID: uid(),
+                createdBy: owned.userID,
+                kind: "research",
+                mode: "plan",
+                title: "Rolled back",
+              });
+              throw new Error("savepoint-rollback");
+            }),
+          ).rejects.toThrow("savepoint-rollback");
+        });
+        const listed = await sql.begin((tx) => contextsIn(tx, conv.id));
+        expect(listed.map((c) => c.id)).toEqual([ctxA]);
+        expect(
+          await sql.begin((tx) =>
+            contextCommandIn(tx, {
+              conversationID: conv.id,
+              commandID: cmdA,
+              createdBy: owned.userID,
+              kind: "research",
+            }),
+          ),
+        ).toBe(ctxA);
+        expect(await sql.begin((tx) => contextIn(tx, conv.id, ctxA))).toMatchObject({ id: ctxA });
+        expect(
+          (await sql.begin((tx) => contextTranscriptIn(tx, conv.id, ctxA)))?.transcript,
+        ).toBeNull();
+
+        // Concurrent entry writers serialize on Conversation lock with unique sequential ordinals
+        await Promise.all(
+          Array.from({ length: 6 }, (_, i) =>
+            sql.begin((tx) =>
+              appendConversationEntry(
+                tx,
+                conv.id,
+                userEntry(`Concurrent ${i}`, owned.userID, "plan", { contextId: ctxA }),
+              ),
+            ),
+          ),
+        );
+        const entries = await readConversationEntries(db, conv.id, ctxA);
+        expect(entries.map((e) => e.ordinal)).toEqual([1, 2, 3, 4, 5, 6]);
+        expect(await readConversation(db, conv.id, ctxA)).toMatchObject({ id: conv.id });
+
+        // Archive cap retains at most 10 archived coding contexts while preserving unarchived research & active
+        const ctxResearch = uid();
+        const codingIds = Array.from({ length: 12 }, () => uid());
+        await sql.begin(async (tx) => {
+          await lockConversation(tx, conv.id);
+          await insertContextIn(tx, {
+            id: ctxResearch,
+            conversationID: conv.id,
+            commandID: uid(),
+            createdBy: owned.userID,
+            kind: "research",
+            mode: "plan",
+            title: "Retained research",
+          });
+          for (const [i, id] of codingIds.entries()) {
+            await insertContextIn(tx, {
+              id,
+              conversationID: conv.id,
+              commandID: uid(),
+              createdBy: owned.userID,
+              kind: "coding",
+              mode: "build",
+              changeID: owned.changeID,
+              nativeSessionID: `ses_${i}`,
+              title: `Coding ${i}`,
+            });
+            await activateCodingContextIn(tx, conv.id, id);
+            if (i < 11)
+              await archiveContextIn(tx, conv.id, id, {
+                session: { id: `ses_${i}` },
+                transcript: [{ summary: `Archived ${i}` }],
+              });
+          }
+        });
+        const after = await sql.begin((tx) => contextsIn(tx, conv.id));
+        expect(after.some((c) => c.id === ctxResearch)).toBe(true);
+        expect(after.some((c) => c.id === codingIds[11])).toBe(true);
+        expect(after.filter((c) => c.kind === "coding").length).toBeLessThanOrEqual(11);
+      }),
+    30_000,
+  );
 });

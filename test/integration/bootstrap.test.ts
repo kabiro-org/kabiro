@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
+import { withOwnedResource, withTempDir } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
   callKabiroFunction,
@@ -123,4 +124,9 @@ describe("Bootstrap and native Bun host", () => {
       }),
     60_000,
   );
+
+  test("requirePublishedRuntimeArtifacts rejects an uninitialized state directory", () =>
+    withTempDir("kabiro-artifacts-", async (dir) => {
+      await expect(requirePublishedRuntimeArtifacts(dir)).rejects.toThrow("runtime-artifacts.json");
+    }));
 });

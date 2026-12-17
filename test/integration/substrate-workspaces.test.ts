@@ -1,20 +1,33 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { runtimeProjectParentBootstrapToken } from "#domain/runtime";
+import {
+  hashConnectorToken,
+  runtimeConnectorTokens,
+  runtimeProjectParentBootstrapToken,
+} from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
+import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import { baseTagName } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import { substrateBootstrapCA } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { initGitRepo, uid, withOwnedResource, withTempDir } from "../fixtures/integration-helpers";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
+import {
+  initGitRepo,
+  seedDeveloper,
+  uid,
+  withOwnedResource,
+  withTempDir,
+} from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
 import {
   createMockSubstrateStore,
   substrateInstallConfig as installConfig,
+  makeRuntimeSocket,
   makeSubstrateRuntime as makeRuntime,
   markHubReady,
   type SubstrateFixtureHandle as SubFixture,
@@ -303,5 +316,106 @@ test.each(["staging-never-tags", "personal-seeds-base-tag", "fallback-NotFound"]
         expect(injected).toBe(true);
       },
     ),
+  60_000,
+);
+
+test(
+  "Substrate adapter enforces personal Source RBAC, connector auth, lost-Create/Delete recovery, and async Suspend/Resume",
+  () =>
+    withOwnedResource(substrateFixture, async (f) => {
+      const sql = f.database.client;
+      let loseNext = "CreateActor";
+      const store = createMockSubstrateStore(f.config.runtime, {
+        onCreateActor: () => f.createdActor(),
+        shouldLose: (m) => {
+          if (loseNext !== m) return undefined;
+          loseNext = "";
+          return "lost Create reply";
+        },
+      });
+      store.bucket(f.atespace).set("Atespace", structuredClone(f.space));
+      store.bucket(f.atespace).set("ActorTemplate:runtime", structuredClone(f.template));
+      let loseDelete = true;
+      const c = await f.controller(async (method, req) => {
+        if (method === "DeleteActor" && loseDelete) {
+          loseDelete = false;
+          await store.call(method, req);
+          throw new SubstrateRPCError("Unavailable", "lost Delete reply");
+        }
+        return store.call(method, req);
+      });
+
+      // Lost Create reply recovers idempotently without allocating a second Actor
+      await expect(c.start(f.projectID, f.userID)).rejects.toThrow("lost Create reply");
+      const started = await c.start(f.projectID, f.userID);
+      expect(runtimeAttemptSchema.parse(JSON.parse(JSON.stringify(started))).native).toMatchObject({
+        engine: "substrate",
+        state: "ACTOR_STATE_RUNNING",
+      });
+      expect(store.creates.get("Actor")).toBe(1);
+
+      // Connector auth verifies exact Actor UID & personal Source forwarding enforces owner RBAC
+      const tokens = runtimeConnectorTokens(secret, f.attemptID, 1);
+      const headers = {
+        authorization: `Bearer ${tokens.parent}`,
+        "x-kabiro-runtime-attempt": f.attemptID,
+        "x-kabiro-runtime-generation": "1",
+        "x-kabiro-connector-role": "parent",
+        "x-kabiro-runtime-actor-uid": started?.native?.actorUID ?? "",
+      };
+      const connReq = () =>
+        new Request("https://kabiro.test/internal/runtime-connect", { headers });
+      expect(f.hub.authorize(connReq(), hashConnectorToken)).not.toBeNull();
+      expect(await c.authorizeConnector(connReq())).toBe(true);
+      headers["x-kabiro-runtime-actor-uid"] = uid();
+      expect(await c.authorizeConnector(connReq())).toBe(false);
+      headers["x-kabiro-runtime-actor-uid"] = started?.native?.actorUID ?? "";
+
+      const forwarded: Array<{ attemptID: string; path: string }> = [];
+      f.hub.sourceConnected = () => true;
+      f.hub.request = async (attemptID, channel, _req, path) => {
+        expect(channel).toBe("source");
+        forwarded.push({ attemptID, path });
+        return Response.json({ confirmed: true });
+      };
+      const source = createWorkspaceSourceController(f.database, f.hub);
+      try {
+        for (const role of ["parent", "child"] as const) {
+          const sock = makeRuntimeSocket({
+            kind: "connector",
+            role,
+            attemptID: f.attemptID,
+            generation: 1,
+          });
+          f.hub.open(sock);
+          f.hub.message(sock, JSON.stringify({ type: "hello", role, channels: [] }));
+        }
+        await c.status(f.attemptID, "ready");
+        const writeReq = () =>
+          new Request("https://kabiro.test/source/write", {
+            method: "POST",
+            body: JSON.stringify({ path: "private.txt", content: "b3duZWQ=" }),
+          });
+        expect((await source.forward(f.workspaceID, f.userID, "write", writeReq())).status).toBe(
+          200,
+        );
+        const other = await seedDeveloper(sql, f.projectID, f.userID, { name: "Other owner" });
+        await expect(source.forward(f.workspaceID, other, "write", writeReq())).rejects.toThrow(
+          "Workspace not found",
+        );
+        expect(forwarded).toHaveLength(1);
+      } finally {
+        await source.close();
+      }
+
+      // Pause & resume checkpoint cleanly, then Stop recovers idempotently from lost Delete reply
+      expect((await c.pause(f.attemptID))?.state).toBe("paused");
+      expect((await c.resumeForApp(f.attemptID, f.userID))?.native?.state).toBe(
+        "ACTOR_STATE_RUNNING",
+      );
+      await expect(c.stop(f.attemptID)).rejects.toThrow("lost Delete reply");
+      expect((await c.stop(f.attemptID))?.state).toBe("stopped");
+      expect(await c.authorizeConnector(connReq())).toBe(false);
+    }),
   60_000,
 );
