@@ -24,7 +24,7 @@ type ParentSourceStreams struct {
 }
 
 func NewParentSourceStreams(handler http.Handler) *ParentSourceStreams {
-	return &ParentSourceStreams{handler: handler}
+	return &ParentSourceStreams{handler: handler, streams: make(map[string]context.CancelFunc)}
 }
 
 func ParentChannels(assignment protocol.Assignment) []protocol.Channel {
@@ -36,8 +36,9 @@ func ParentChannels(assignment protocol.Assignment) []protocol.Channel {
 
 func (streams *ParentSourceStreams) Close(id string) {
 	streams.mu.Lock()
-	defer streams.mu.Unlock()
-	if cancel := streams.streams[id]; cancel != nil {
+	cancel := streams.streams[id]
+	streams.mu.Unlock()
+	if cancel != nil {
 		cancel()
 	}
 }
@@ -64,8 +65,7 @@ func (streams *ParentSourceStreams) Start(ctx context.Context, control *Connecti
 	if streams.streams == nil {
 		streams.streams = make(map[string]context.CancelFunc)
 	}
-	_, duplicate := streams.streams[message.StreamID]
-	if duplicate || len(streams.streams) >= maxParentSourceStreams {
+	if _, duplicate := streams.streams[message.StreamID]; duplicate || len(streams.streams) >= maxParentSourceStreams {
 		streams.mu.Unlock()
 		cancel()
 		fail()
@@ -73,6 +73,7 @@ func (streams *ParentSourceStreams) Start(ctx context.Context, control *Connecti
 	}
 	streams.streams[message.StreamID] = cancel
 	streams.mu.Unlock()
+
 	go func() {
 		defer func() {
 			cancel()
@@ -88,9 +89,7 @@ func (streams *ParentSourceStreams) Start(ctx context.Context, control *Connecti
 		// No browser cookies, Authorization or arbitrary headers cross this boundary.
 		writer := &sourceControlWriter{control: control, streamID: message.StreamID, header: make(http.Header), ctx: ctx}
 		streams.handler.ServeHTTP(writer, request)
-		if !writer.started {
-			writer.WriteHeader(http.StatusOK)
-		}
+		writer.WriteHeader(http.StatusOK)
 		if !writer.failed {
 			_ = control.Write(protocol.Message{Type: "stream-end", StreamID: message.StreamID})
 		}
@@ -107,6 +106,7 @@ type sourceControlWriter struct {
 }
 
 func (writer *sourceControlWriter) Header() http.Header { return writer.header }
+func (writer *sourceControlWriter) Flush()              { writer.WriteHeader(http.StatusOK) }
 func (writer *sourceControlWriter) WriteHeader(status int) {
 	if writer.started {
 		return
@@ -114,13 +114,8 @@ func (writer *sourceControlWriter) WriteHeader(status int) {
 	writer.started = true
 	writer.failed = writer.control.Write(protocol.Message{Type: "http-response", StreamID: writer.streamID, Status: status, Headers: protocol.FlattenHeaders(writer.header)}) != nil
 }
-func (writer *sourceControlWriter) Flush() {
-	if !writer.started {
-		writer.WriteHeader(http.StatusOK)
-	}
-}
 func (writer *sourceControlWriter) Write(data []byte) (int, error) {
-	writer.Flush()
+	writer.WriteHeader(http.StatusOK)
 	return protocol.WriteChunks(data, 32<<10, func(chunk []byte) error {
 		if writer.failed || writer.ctx.Err() != nil {
 			return errors.New("Source stream closed")

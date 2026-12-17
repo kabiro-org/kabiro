@@ -18,10 +18,6 @@ type wsNetConn struct {
 	reader  io.Reader
 }
 
-func newWSNetConn(ws *websocket.Conn) *wsNetConn {
-	return &wsNetConn{ws: ws}
-}
-
 func (c *wsNetConn) Read(p []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
@@ -57,9 +53,12 @@ func (c *wsNetConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (c *wsNetConn) Close() error                       { return c.ws.Close() }
-func (c *wsNetConn) LocalAddr() net.Addr                { return c.ws.LocalAddr() }
-func (c *wsNetConn) RemoteAddr() net.Addr               { return c.ws.RemoteAddr() }
-func (c *wsNetConn) SetDeadline(t time.Time) error      { _ = c.ws.SetReadDeadline(t); return c.ws.SetWriteDeadline(t) }
+func (c *wsNetConn) Close() error         { return c.ws.Close() }
+func (c *wsNetConn) LocalAddr() net.Addr  { return c.ws.LocalAddr() }
+func (c *wsNetConn) RemoteAddr() net.Addr { return c.ws.RemoteAddr() }
+func (c *wsNetConn) SetDeadline(t time.Time) error {
+	_ = c.ws.SetReadDeadline(t)
+	return c.ws.SetWriteDeadline(t)
+}
 func (c *wsNetConn) SetReadDeadline(t time.Time) error  { return c.ws.SetReadDeadline(t) }
 func (c *wsNetConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWriteDeadline(t) }

@@ -11,15 +11,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-type directTCPIPRequest struct {
-	DestHost string
-	DestPort uint32
-	OrigHost string
-	OrigPort uint32
-}
-
 func handleDirectTCPIP(ctx context.Context, newChannel ssh.NewChannel) {
-	var req directTCPIPRequest
+	var req struct {
+		DestHost string
+		DestPort uint32
+		OrigHost string
+		OrigPort uint32
+	}
 	if err := ssh.Unmarshal(newChannel.ExtraData(), &req); err != nil {
 		_ = newChannel.Reject(ssh.Prohibited, "invalid direct-tcpip payload")
 		return
@@ -28,8 +26,7 @@ func handleDirectTCPIP(ctx context.Context, newChannel ssh.NewChannel) {
 		_ = newChannel.Reject(ssh.Prohibited, "port forwarding is restricted to loopback addresses")
 		return
 	}
-	dialer := net.Dialer{Timeout: sshDialTimeout}
-	target, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(req.DestHost, strconv.Itoa(int(req.DestPort))))
+	target, err := (&net.Dialer{Timeout: sshDialTimeout}).DialContext(ctx, "tcp", net.JoinHostPort(req.DestHost, strconv.Itoa(int(req.DestPort))))
 	if err != nil {
 		_ = newChannel.Reject(ssh.ConnectionFailed, "loopback connection failed")
 		return
@@ -39,40 +36,25 @@ func handleDirectTCPIP(ctx context.Context, newChannel ssh.NewChannel) {
 		_ = target.Close()
 		return
 	}
-	go func() {
-		for req := range requests {
-			if req.WantReply {
-				_ = req.Reply(false, nil)
-			}
-		}
-	}()
-
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = target.Close()
-			_ = channel.Close()
-		case <-done:
-		}
-	}()
+	go ssh.DiscardRequests(requests)
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = target.Close()
+		_ = channel.Close()
+	})
+	defer stopCancel()
 
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_, _ = io.Copy(target, channel)
 		if tcpConn, ok := target.(*net.TCPConn); ok {
 			_ = tcpConn.CloseWrite()
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		_, _ = io.Copy(channel, target)
 		_ = channel.CloseWrite()
-	}()
+	})
 	wg.Wait()
-	close(done)
 	_ = target.Close()
 	_ = channel.Close()
 }

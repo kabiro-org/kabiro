@@ -10,16 +10,24 @@ import (
 
 func proxyGlobalRequests(requests <-chan *ssh.Request, backend *ssh.Client) {
 	for req := range requests {
-		switch req.Type {
-		case "keepalive@openssh.com", "no-more-sessions@openssh.com":
-			ok, payload, err := backend.SendRequest(req.Type, req.WantReply, req.Payload)
-			if req.WantReply {
-				_ = req.Reply(err == nil && ok, payload)
-			}
-		default:
-			if req.WantReply {
-				_ = req.Reply(false, nil)
-			}
+		var ok bool
+		var payload []byte
+		if req.Type == "keepalive@openssh.com" || req.Type == "no-more-sessions@openssh.com" {
+			var err error
+			ok, payload, err = backend.SendRequest(req.Type, req.WantReply, req.Payload)
+			ok = err == nil && ok
+		}
+		if req.WantReply {
+			_ = req.Reply(ok, payload)
+		}
+	}
+}
+
+func forwardChannelRequests(requests <-chan *ssh.Request, dst ssh.Channel) {
+	for req := range requests {
+		ok, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
+		if req.WantReply {
+			_ = req.Reply(err == nil && ok, nil)
 		}
 	}
 }
@@ -41,55 +49,29 @@ func proxyChannel(clientNewChannel ssh.NewChannel, backend *ssh.Client) {
 		return
 	}
 
-	var backendWG sync.WaitGroup
-	var allWG sync.WaitGroup
-	backendWG.Add(3)
-	allWG.Add(5)
+	var backendWG, allWG sync.WaitGroup
+	runBackend := func(fn func()) {
+		backendWG.Add(1)
+		allWG.Go(func() {
+			defer backendWG.Done()
+			fn()
+		})
+	}
 
-	// Forward client -> backend channel requests (pty-req, window-change, env, shell, exec, subsystem, signal).
-	go func() {
-		defer allWG.Done()
-		for req := range clientReqs {
-			ok, reqErr := backendChan.SendRequest(req.Type, req.WantReply, req.Payload)
-			if req.WantReply {
-				_ = req.Reply(reqErr == nil && ok, nil)
-			}
-		}
+	// Client -> backend channel requests & stdin.
+	allWG.Go(func() {
+		forwardChannelRequests(clientReqs, backendChan)
 		_ = backendChan.Close()
-	}()
-
-	// Forward backend -> client channel requests (exit-status, exit-signal).
-	go func() {
-		defer backendWG.Done()
-		defer allWG.Done()
-		for req := range backendReqs {
-			ok, reqErr := clientChan.SendRequest(req.Type, req.WantReply, req.Payload)
-			if req.WantReply {
-				_ = req.Reply(reqErr == nil && ok, nil)
-			}
-		}
-	}()
-
-	// Client stdin -> backend stdin.
-	go func() {
-		defer allWG.Done()
+	})
+	allWG.Go(func() {
 		_, _ = io.Copy(backendChan, clientChan)
 		_ = backendChan.CloseWrite()
-	}()
+	})
 
-	// Backend stdout -> client stdout.
-	go func() {
-		defer backendWG.Done()
-		defer allWG.Done()
-		_, _ = io.Copy(clientChan, backendChan)
-	}()
-
-	// Backend stderr -> client stderr.
-	go func() {
-		defer backendWG.Done()
-		defer allWG.Done()
-		_, _ = io.Copy(clientChan.Stderr(), backendChan.Stderr())
-	}()
+	// Backend -> client channel requests, stdout & stderr.
+	runBackend(func() { forwardChannelRequests(backendReqs, clientChan) })
+	runBackend(func() { _, _ = io.Copy(clientChan, backendChan) })
+	runBackend(func() { _, _ = io.Copy(clientChan.Stderr(), backendChan.Stderr()) })
 
 	backendWG.Wait()
 	_ = clientChan.CloseWrite()

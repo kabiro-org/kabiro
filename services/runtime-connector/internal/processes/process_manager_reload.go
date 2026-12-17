@@ -7,6 +7,8 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
+const maximumAppRestarts = 5
+
 func (manager *Manager) applyAssignmentLocked(assignment protocol.Assignment) {
 	manager.workspace = assignment.WorkspaceFolder
 	manager.environment = assignment.RuntimeEnvironment
@@ -60,8 +62,6 @@ func (manager *Manager) shouldRestart(name string) bool {
 	return manager.supervising && isAppProcess(name)
 }
 
-const maximumAppRestarts = 5
-
 func (manager *Manager) restartAfterFailure(name string, generation uint64, ranFor time.Duration) {
 	manager.mutex.Lock()
 	process := manager.processes[name]
@@ -80,7 +80,7 @@ func (manager *Manager) restartAfterFailure(name string, generation uint64, ranF
 		return
 	}
 	delay := min(time.Duration(1<<attempt)*time.Second, 30*time.Second)
-	manager.WriteOutput(name, []byte(fmt.Sprintf("The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts)))
+	manager.WriteOutput(name, fmt.Appendf(nil, "The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts))
 	select {
 	case <-manager.ctx.Done():
 		return

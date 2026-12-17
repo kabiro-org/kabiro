@@ -2,11 +2,12 @@ package processes
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ const (
 	processOutputFlushInterval = 30 * time.Millisecond
 	processOutputFlushBytes    = 16 << 10
 	processOutputMaxChunk      = 24 << 10
+	processRecentLimitBytes    = 32 << 10
 )
 
 type managedProcess struct {
@@ -72,15 +74,19 @@ func NewManager(ctx context.Context, assignment protocol.Assignment) *Manager {
 	return manager
 }
 
+func (manager *Manager) process(name string) *managedProcess {
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	return manager.processes[name]
+}
+
 func (manager *Manager) Development() bool {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
 	return manager.development
 }
 
-func (manager *Manager) Fatal() <-chan error {
-	return manager.fatal
-}
+func (manager *Manager) Fatal() <-chan error { return manager.fatal }
 
 func (manager *Manager) State(name string) (state string, exitCode *int, done <-chan struct{}) {
 	manager.mutex.Lock()
@@ -111,10 +117,8 @@ func (manager *Manager) StartAll() error {
 	}
 	manager.mutex.Unlock()
 	for _, name := range names {
-		if err := manager.Start(name); err != nil {
-			if manager.failureIsFatal(name) {
-				return err
-			}
+		if err := manager.Start(name); err != nil && manager.failureIsFatal(name) {
+			return err
 		}
 	}
 	return nil
@@ -123,11 +127,10 @@ func (manager *Manager) StartAll() error {
 // EnsureRunning starts a configured process if it is not already starting or
 // running. Concurrent calls are idempotent and thread-safe.
 func (manager *Manager) EnsureRunning(name string) error {
-	err := manager.startProcess(name, explicitProcessStart, 0)
-	if errors.Is(err, errProcessAlreadyActive) {
-		return nil
+	if err := manager.startProcess(name, explicitProcessStart, 0); !errors.Is(err, errProcessAlreadyActive) {
+		return err
 	}
-	return err
+	return nil
 }
 
 func (manager *Manager) StartupFailure(assignment protocol.Assignment) error {
@@ -138,14 +141,13 @@ func (manager *Manager) StartupFailure(assignment protocol.Assignment) error {
 			manager.mutex.Unlock()
 			continue
 		}
-		summary := fmt.Sprintf("channel %q process %q failed before readiness", channel.Name, process.spec.Name)
+		reason := "failed"
 		if process.startError != "" {
-			summary = fmt.Sprintf("channel %q process %q could not start (%s) before readiness",
-				channel.Name, process.spec.Name, process.startError)
+			reason = fmt.Sprintf("could not start (%s)", process.startError)
 		} else if process.exitCode != nil {
-			summary = fmt.Sprintf("channel %q process %q exited with code %d before readiness",
-				channel.Name, process.spec.Name, *process.exitCode)
+			reason = fmt.Sprintf("exited with code %d", *process.exitCode)
 		}
+		summary := fmt.Sprintf("channel %q process %q %s before readiness", channel.Name, process.spec.Name, reason)
 		manager.mutex.Unlock()
 		if detail := manager.StartupDiagnostic(channel.Name, assignment); detail != "" {
 			summary += ": " + detail
@@ -157,21 +159,15 @@ func (manager *Manager) StartupFailure(assignment protocol.Assignment) error {
 
 func (manager *Manager) StartupDiagnostic(name string, assignment protocol.Assignment) string {
 	manager.mutex.Lock()
-	retained := manager.recent[name]
 	// The rolling process tail may begin inside a line or credential.
 	// Reuse the complete-line rule before making a retained diagnostic.
-	output := (&processOutputTail{
-		data: retained, truncated: len(retained) >= 32<<10,
-	}).String()
+	output := completeTailLines(manager.recent[name])
 	manager.mutex.Unlock()
 	if detail := ProcessFailureDiagnostic(output, assignment); detail != "" {
 		return detail
 	}
-	// A nonzero process or failed health probe is already authoritative.
-	// CLI badges, version explanations and structured App logs do not need an
-	// English "error" keyword to be useful. Label plain output as context.
-	// Mask the complete captured output before choosing lines or trimming.
-	// Either operation could otherwise remove part of a multiline credential.
+	// Mask the complete captured output before choosing lines or trimming so a
+	// multiline credential is never split before redaction.
 	lines := strings.Split(strings.TrimSpace(maskRuntimeDiagnostic(output, assignment)), "\n")
 	if len(lines) > 4 {
 		lines = lines[len(lines)-4:]
@@ -182,7 +178,7 @@ func (manager *Manager) StartupDiagnostic(name string, assignment protocol.Assig
 	return ""
 }
 
-func (manager *Manager) Action(name string, action string) error {
+func (manager *Manager) Action(name, action string) error {
 	if !isAppProcess(name) {
 		return errors.New("only declared App processes can be controlled")
 	}
@@ -215,9 +211,7 @@ func (manager *Manager) Start(name string) error {
 }
 
 func (manager *Manager) startProcess(name string, kind processStartKind, failedGeneration uint64) error {
-	manager.mutex.Lock()
-	process := manager.processes[name]
-	manager.mutex.Unlock()
+	process := manager.process(name)
 	if process == nil {
 		return errors.New("declared process does not exist")
 	}
@@ -248,9 +242,7 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 	process.state, process.startedAt, process.exitCode, process.startError = "starting", time.Time{}, nil, ""
 	process.intentionalStop = false
 	process.done = make(chan struct{})
-	spec := process.spec
-	workspace := manager.workspace
-	environment := manager.environment
+	spec, workspace, environment := process.spec, manager.workspace, manager.environment
 	manager.mutex.Unlock()
 	manager.emitState(name)
 
@@ -263,14 +255,12 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 	}
 	command.WaitDelay = 3 * time.Second
 	output := managedProcessWriter{name: name, manager: manager}
-	command.Stdout = output
-	command.Stderr = output
+	command.Stdout, command.Stderr = output, output
 	if err := command.Start(); err != nil {
 		manager.mutex.Lock()
 		if process.generation == generation {
-			process.state = "failed"
 			code := -1
-			process.exitCode = &code
+			process.state, process.exitCode = "failed", &code
 			process.startError = err.Error()
 			if len(process.startError) > 200 {
 				process.startError = process.startError[:200]
@@ -283,9 +273,7 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 	}
 
 	manager.mutex.Lock()
-	process.command = command
-	process.state = "running"
-	process.startedAt = time.Now().UTC()
+	process.command, process.state, process.startedAt = command, "running", time.Now().UTC()
 	manager.mutex.Unlock()
 	manager.emitState(name)
 	go manager.wait(name, generation, command)
@@ -304,8 +292,7 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	}
 	intentional := process.intentionalStop
 	ranFor := time.Since(process.startedAt)
-	process.command = nil
-	process.exitCode = &exitCode
+	process.command, process.exitCode = nil, &exitCode
 	if intentional || manager.ctx.Err() != nil {
 		process.state = "stopped"
 	} else {
@@ -314,10 +301,14 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	close(process.done)
 	manager.mutex.Unlock()
 	manager.emitState(name)
-	if !intentional && manager.ctx.Err() == nil && manager.shouldRestart(name) {
+
+	if intentional || manager.ctx.Err() != nil {
+		return
+	}
+	if manager.shouldRestart(name) {
 		go manager.restartAfterFailure(name, generation, ranFor)
 	}
-	if !intentional && manager.ctx.Err() == nil && manager.failureIsFatal(name) {
+	if manager.failureIsFatal(name) {
 		if err == nil {
 			err = fmt.Errorf("process %q exited with code %d", name, exitCode)
 		} else {
@@ -330,10 +321,16 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	}
 }
 
+func (manager *Manager) retireFailedRestartLocked(process *managedProcess) {
+	// No waiter owns a failed generation now. Retire only its pending restart,
+	// without erasing the crash or invalidating an active waiter.
+	if process.state == "failed" && manager.supervising && isAppProcess(process.spec.Name) {
+		process.generation++
+	}
+}
+
 func (manager *Manager) Stop(name string) error {
-	manager.mutex.Lock()
-	process := manager.processes[name]
-	manager.mutex.Unlock()
+	process := manager.process(name)
 	if process == nil {
 		return errors.New("declared process does not exist")
 	}
@@ -343,21 +340,17 @@ func (manager *Manager) Stop(name string) error {
 	manager.mutex.Lock()
 	command, done, state := process.command, process.done, process.state
 	if command == nil {
-		// No waiter owns a failed generation now. Retire only its pending restart,
-		// without erasing the crash or invalidating an active waiter.
-		if state == "failed" && manager.supervising && isAppProcess(name) {
-			process.generation++
-		}
+		manager.retireFailedRestartLocked(process)
 		manager.mutex.Unlock()
 		if state == "stopped" || state == "failed" {
 			return nil
 		}
 		return errors.New("process is not running")
 	}
-	process.intentionalStop = true
-	process.state = "stopping"
+	process.intentionalStop, process.state = true, "stopping"
 	manager.mutex.Unlock()
 	manager.emitState(name)
+
 	procutil.TerminateAssignedProcess(command)
 	select {
 	case <-done:
@@ -380,10 +373,7 @@ func (manager *Manager) Stop(name string) error {
 
 func (manager *Manager) StopAll() {
 	manager.mutex.Lock()
-	procs := make([]*managedProcess, 0, len(manager.processes))
-	for _, process := range manager.processes {
-		procs = append(procs, process)
-	}
+	procs := slices.Collect(maps.Values(manager.processes))
 	manager.mutex.Unlock()
 
 	commands := make([]*exec.Cmd, 0, len(procs))
@@ -397,8 +387,8 @@ func (manager *Manager) StopAll() {
 			if process.done != nil {
 				waitChans = append(waitChans, process.done)
 			}
-		} else if process.state == "failed" && manager.supervising && isAppProcess(process.spec.Name) {
-			process.generation++
+		} else {
+			manager.retireFailedRestartLocked(process)
 		}
 		manager.mutex.Unlock()
 		process.opMu.Unlock()
@@ -406,15 +396,16 @@ func (manager *Manager) StopAll() {
 	for _, command := range commands {
 		procutil.StopAssignedProcess(command)
 	}
-	if len(waitChans) > 0 {
-		deadline := time.NewTimer(5 * time.Second)
-		defer deadline.Stop()
-		for _, done := range waitChans {
-			select {
-			case <-done:
-			case <-deadline.C:
-				return
-			}
+	if len(waitChans) == 0 {
+		return
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for _, done := range waitChans {
+		select {
+		case <-done:
+		case <-deadline.C:
+			return
 		}
 	}
 }
@@ -426,7 +417,7 @@ func (manager *Manager) Connect(conn *control.Connection) {
 		manager.mutex.Unlock()
 		return
 	}
-	names := append([]string(nil), manager.order...)
+	names := slices.Clone(manager.order)
 	manager.mutex.Unlock()
 	for _, name := range names {
 		manager.emitState(name)
@@ -434,35 +425,18 @@ func (manager *Manager) Connect(conn *control.Connection) {
 	}
 }
 
-func (manager *Manager) connectOutput(name string, conn *control.Connection) {
-	manager.mutex.Lock()
-	process := manager.processes[name]
-	manager.mutex.Unlock()
-	if process != nil {
-		process.emitMu.Lock()
-		defer process.emitMu.Unlock()
+func deliverMessage(message protocol.Message, conn *control.Connection, onMessage func(protocol.Message)) {
+	if onMessage != nil {
+		onMessage(message)
 	}
-	manager.mutex.Lock()
-	var pending []byte
-	if process != nil {
-		pending = process.drainPendingLocked()
-	}
-	output := append([]byte(nil), manager.recent[name]...)
-	onMessage := manager.onMessage
-	manager.mutex.Unlock()
-	if len(pending) > 0 && onMessage != nil {
-		emitProcessOutput(name, pending, nil, onMessage)
-	}
-	if len(output) > 0 {
-		_ = conn.Write(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(output)})
+	if conn != nil {
+		_ = conn.Write(message)
 	}
 }
 
 func (manager *Manager) emitState(name string) {
 	manager.mutex.Lock()
-	process := manager.processes[name]
-	conn := manager.control
-	onMessage := manager.onMessage
+	process, conn, onMessage := manager.processes[name], manager.control, manager.onMessage
 	if process == nil {
 		manager.mutex.Unlock()
 		return
@@ -476,12 +450,7 @@ func (manager *Manager) emitState(name string) {
 		message.ExitCode = &code
 	}
 	manager.mutex.Unlock()
-	if onMessage != nil {
-		onMessage(message)
-	}
-	if conn != nil {
-		_ = conn.Write(message)
-	}
+	deliverMessage(message, conn, onMessage)
 }
 
 func isAppProcess(name string) bool {

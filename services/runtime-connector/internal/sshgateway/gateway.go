@@ -2,6 +2,7 @@ package sshgateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -9,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,9 +63,9 @@ type Gateway struct {
 	hostSigner   ssh.Signer
 	httpClient   *http.Client
 	listener     net.Listener
+	stopCancel   func() bool
 	mu           sync.Mutex
 	closed       bool
-	closedCh     chan struct{}
 	conns        map[net.Conn]struct{}
 	maxActive    int
 	handshakeSem chan struct{}
@@ -74,19 +77,18 @@ func HostSignerFromSeed(seed []byte) (ssh.Signer, error) {
 		return nil, errors.New("SSH host key seed must not be empty")
 	}
 	sum := sha256.Sum256(seed)
-	privateKey := ed25519.NewKeyFromSeed(sum[:])
-	return ssh.NewSignerFromKey(privateKey)
+	return ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(sum[:]))
 }
 
 func New(cfg Config) (*Gateway, error) {
-	if strings.TrimSpace(cfg.ListenAddr) == "" {
-		return nil, errors.New("listen address is required")
-	}
-	if strings.TrimSpace(cfg.AuthorizeURL) == "" {
-		return nil, errors.New("authorize URL is required")
-	}
-	if strings.TrimSpace(cfg.Secret) == "" {
-		return nil, errors.New("gateway secret is required")
+	for _, req := range []struct{ val, msg string }{
+		{cfg.ListenAddr, "listen address is required"},
+		{cfg.AuthorizeURL, "authorize URL is required"},
+		{cfg.Secret, "gateway secret is required"},
+	} {
+		if strings.TrimSpace(req.val) == "" {
+			return nil, errors.New(req.msg)
+		}
 	}
 	if _, err := url.Parse(cfg.AuthorizeURL); err != nil {
 		return nil, fmt.Errorf("invalid authorize URL: %w", err)
@@ -94,8 +96,7 @@ func New(cfg Config) (*Gateway, error) {
 	signer := cfg.HostSigner
 	if signer == nil {
 		var err error
-		signer, err = HostSignerFromSeed(cfg.HostKeySeed)
-		if err != nil {
+		if signer, err = HostSignerFromSeed(cfg.HostKeySeed); err != nil {
 			return nil, err
 		}
 	}
@@ -115,7 +116,6 @@ func New(cfg Config) (*Gateway, error) {
 		cfg:          cfg,
 		hostSigner:   signer,
 		httpClient:   httpClient,
-		closedCh:     make(chan struct{}),
 		conns:        make(map[net.Conn]struct{}),
 		maxActive:    activeLimit,
 		handshakeSem: make(chan struct{}, handshakeLimit),
@@ -128,23 +128,16 @@ func (g *Gateway) Start(ctx context.Context) (net.Addr, error) {
 		return nil, err
 	}
 	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		_ = ln.Close()
+		return nil, net.ErrClosed
+	}
 	g.listener = ln
+	g.stopCancel = context.AfterFunc(ctx, func() { _ = g.Close() })
 	g.mu.Unlock()
 
-	g.wg.Add(1)
-	go func() {
-		defer g.wg.Done()
-		g.acceptLoop(ctx, ln)
-	}()
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = g.Close()
-		case <-g.closedCh:
-		}
-	}()
-
+	g.wg.Go(func() { g.acceptLoop(ctx, ln) })
 	return ln.Addr(), nil
 }
 
@@ -159,14 +152,13 @@ func (g *Gateway) Close() error {
 		return nil
 	}
 	g.closed = true
-	close(g.closedCh)
-	ln := g.listener
-	conns := make([]net.Conn, 0, len(g.conns))
-	for c := range g.conns {
-		conns = append(conns, c)
-	}
+	ln, stopCancel := g.listener, g.stopCancel
+	conns := slices.Collect(maps.Keys(g.conns))
 	g.mu.Unlock()
 
+	if stopCancel != nil {
+		stopCancel()
+	}
 	var err error
 	if ln != nil {
 		err = ln.Close()
@@ -190,40 +182,32 @@ func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 			_ = conn.Close()
 			return
 		}
-		if len(g.conns) >= g.maxActive {
-			g.mu.Unlock()
-			_ = conn.Close()
-			continue
-		}
-		select {
-		case g.handshakeSem <- struct{}{}:
-		default:
-			g.mu.Unlock()
-			_ = conn.Close()
-			continue
-		}
-		g.conns[conn] = struct{}{}
-		g.mu.Unlock()
-
-		g.wg.Add(1)
-		go func(raw net.Conn) {
-			defer g.wg.Done()
-			handshakeReleased := false
-			releaseHandshake := func() {
-				if !handshakeReleased {
-					handshakeReleased = true
-					<-g.handshakeSem
-				}
+		admitted := len(g.conns) < g.maxActive
+		if admitted {
+			select {
+			case g.handshakeSem <- struct{}{}:
+				g.conns[conn] = struct{}{}
+			default:
+				admitted = false
 			}
+		}
+		g.mu.Unlock()
+		if !admitted {
+			_ = conn.Close()
+			continue
+		}
+
+		g.wg.Go(func() {
+			releaseHandshake := sync.OnceFunc(func() { <-g.handshakeSem })
 			defer releaseHandshake()
 			defer func() {
 				g.mu.Lock()
-				delete(g.conns, raw)
+				delete(g.conns, conn)
 				g.mu.Unlock()
-				_ = raw.Close()
+				_ = conn.Close()
 			}()
-			g.handleConn(ctx, raw, releaseHandshake)
-		}(conn)
+			g.handleConn(ctx, conn, releaseHandshake)
+		})
 	}
 }
 
@@ -249,7 +233,7 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthBodyBytes))
 	if err != nil {
 		return nil, err
@@ -277,7 +261,7 @@ func (g *Gateway) dialBackendSSH(ctx context.Context, streamURL, streamToken str
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, chans, reqs, err := ssh.NewClientConn(newWSNetConn(ws), streamURL, &ssh.ClientConfig{
+	conn, chans, reqs, err := ssh.NewClientConn(&wsNetConn{ws: ws}, streamURL, &ssh.ClientConfig{
 		User:            "kabiro",
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         streamDialTimeout,
@@ -299,14 +283,10 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 			if err != nil {
 				return nil, err
 			}
-			streamURL := auth.StreamURL
-			if streamURL == "" {
-				streamURL = g.cfg.StreamURL
-			}
 			return &ssh.Permissions{
 				Extensions: map[string]string{
 					"stream-token": auth.StreamToken,
-					"stream-url":   streamURL,
+					"stream-url":   cmp.Or(auth.StreamURL, g.cfg.StreamURL),
 				},
 			}, nil
 		},
@@ -334,41 +314,26 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	if err != nil {
 		return
 	}
-	defer func() { _ = ws.Close() }()
+	defer ws.Close()
 	defer func() { _ = backendClient.Close() }()
 
-	done := make(chan struct{})
-	var closeOnce sync.Once
-	teardown := func() {
-		closeOnce.Do(func() {
-			close(done)
-			_ = clientSSH.Close()
-			_ = backendClient.Close()
-		})
-	}
+	teardown := sync.OnceFunc(func() {
+		_ = clientSSH.Close()
+		_ = backendClient.Close()
+	})
 	defer teardown()
+	stopCancel := context.AfterFunc(ctx, teardown)
+	defer stopCancel()
 
-	go func() {
-		select {
-		case <-ctx.Done():
-			teardown()
-		case <-done:
-		}
-	}()
 	go func() {
 		_ = backendClient.Wait()
 		teardown()
 	}()
-
 	go proxyGlobalRequests(clientGlobalReqs, backendClient)
 
 	var chanWG sync.WaitGroup
 	for newChan := range clientChannels {
-		chanWG.Add(1)
-		go func(nc ssh.NewChannel) {
-			defer chanWG.Done()
-			proxyChannel(nc, backendClient)
-		}(newChan)
+		chanWG.Go(func() { proxyChannel(newChan, backendClient) })
 	}
 	chanWG.Wait()
 }
@@ -383,11 +348,7 @@ func Run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
 		Secret       string `json:"secret"`
 		HostKeySeed  string `json:"hostKeySeed"`
 	}
-	data, err := io.ReadAll(io.LimitReader(stdin, 64<<10))
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := json.NewDecoder(io.LimitReader(stdin, 64<<10)).Decode(&raw); err != nil {
 		return fmt.Errorf("decode ssh-gateway config: %w", err)
 	}
 	gw, err := New(Config{
@@ -404,14 +365,13 @@ func Run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ready, _ := json.Marshal(struct {
+	_ = json.NewEncoder(stdout).Encode(struct {
 		ListenAddr         string `json:"listenAddr"`
 		HostKeyFingerprint string `json:"hostKeyFingerprint"`
 	}{
 		ListenAddr:         addr.String(),
 		HostKeyFingerprint: gw.HostKeyFingerprint(),
 	})
-	_, _ = stdout.Write(append(ready, '\n'))
 	<-ctx.Done()
 	return gw.Close()
 }

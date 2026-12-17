@@ -21,6 +21,14 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
+func drainWS(c *websocket.Conn) {
+	for {
+		if _, _, err := c.ReadMessage(); err != nil {
+			return
+		}
+	}
+}
+
 func dialWSFixture(t *testing.T, a protocol.Assignment, peerFn func(*websocket.Conn)) (context.Context, *Connection) {
 	t.Helper()
 	srv := testutil.StartWSServer(t, true, func(c *websocket.Conn, _ *http.Request) { peerFn(c) })
@@ -56,13 +64,7 @@ func (c *delayedControlCloseConnection) Write(data []byte) (int, error) {
 }
 
 func TestControlRefusesWritesAfterCloseWasAnnouncedBeforeTCPCloseFinishes(t *testing.T) {
-	srv := testutil.StartWSServer(t, false, func(c *websocket.Conn, _ *http.Request) {
-		for {
-			if _, _, err := c.ReadMessage(); err != nil {
-				return
-			}
-		}
-	})
+	srv := testutil.StartWSServer(t, false, func(c *websocket.Conn, _ *http.Request) { drainWS(c) })
 	started, release := make(chan struct{}), make(chan struct{})
 	var pause atomic.Bool
 	var writes atomic.Int32
@@ -94,11 +96,14 @@ func TestControlRefusesWritesAfterCloseWasAnnouncedBeforeTCPCloseFinishes(t *tes
 }
 
 func TestControlReceiveQueueIsBoundedOrderedAndJoinedOnClose(t *testing.T) {
-	for _, closeWhileFull := range []bool{false, true} {
-		t.Run(map[bool]string{false: "drain in order", true: "close while full"}[closeWhileFull], func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		closeWhileFull bool
+	}{{"drain in order", false}, {"close while full", true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			const total = procutil.ControlReadQueueLimit + 24
 			sent := make(chan struct{})
-			ctx, conn := dialWSFixture(t, testutil.ValidAssignment(), func(c *websocket.Conn) {
+			_, conn := dialWSFixture(t, testutil.ValidAssignment(), func(c *websocket.Conn) {
 				var hello protocol.Message
 				if c.ReadJSON(&hello) != nil {
 					return
@@ -109,23 +114,15 @@ func TestControlReceiveQueueIsBoundedOrderedAndJoinedOnClose(t *testing.T) {
 					}
 				}
 				close(sent)
-				for {
-					if _, _, err := c.ReadMessage(); err != nil {
-						return
-					}
-				}
+				drainWS(c)
 			})
 			testutil.Must(t, conn.Write(protocol.Message{Type: "hello", Role: "parent"}))
-			select {
-			case <-sent:
-			case <-ctx.Done():
-				t.Fatal("fixture did not send its bounded burst")
-			}
+			testutil.AwaitSig(t, sent, 5*time.Second, "fixture did not send its bounded burst")
 			testutil.WaitUntil(t, time.Second, time.Millisecond, func() bool {
 				return len(conn.incoming) == procutil.ControlReadQueueLimit
 			}, "transport queue did not apply its fixed bound")
 			testutil.Check(t, cap(conn.incoming) == procutil.ControlReadQueueLimit, "unexpected queue cap")
-			if !closeWhileFull {
+			if !tc.closeWhileFull {
 				for i := range total {
 					var msg protocol.Message
 					err := conn.Read(&msg)
@@ -133,17 +130,13 @@ func TestControlReceiveQueueIsBoundedOrderedAndJoinedOnClose(t *testing.T) {
 				}
 			}
 			conn.Close()
-			select {
-			case <-conn.readerDone:
-			case <-ctx.Done():
-				t.Fatal("closing the transport did not join its blocked reader")
-			}
+			testutil.AwaitSig(t, conn.readerDone, 5*time.Second, "closing the transport did not join its blocked reader")
 		})
 	}
 }
 
 func TestControlPreservesCompleteFramesBeforeEOFButRefusesNewWrites(t *testing.T) {
-	ctx, conn := dialWSFixture(t, testutil.ValidAssignment(), func(c *websocket.Conn) {
+	_, conn := dialWSFixture(t, testutil.ValidAssignment(), func(c *websocket.Conn) {
 		var hello protocol.Message
 		if c.ReadJSON(&hello) != nil {
 			return
@@ -155,11 +148,7 @@ func TestControlPreservesCompleteFramesBeforeEOFButRefusesNewWrites(t *testing.T
 		}
 	})
 	testutil.Must(t, conn.Write(protocol.Message{Type: "hello", Role: "parent"}))
-	select {
-	case <-conn.readerDone:
-	case <-ctx.Done():
-		t.Fatal("peer EOF did not finish its reader")
-	}
+	testutil.AwaitSig(t, conn.readerDone, 5*time.Second, "peer EOF did not finish its reader")
 	for _, kind := range []string{"fixture-message", "stop"} {
 		var msg protocol.Message
 		err := conn.Read(&msg)
@@ -183,13 +172,7 @@ func TestControlReadDeadlinePingsAndBackoff(t *testing.T) {
 
 	t.Run("pings-keep-idle-socket-alive", func(t *testing.T) {
 		_, ctrl := dialWSFixture(t, testutil.ValidAssignment(), func(conn *websocket.Conn) {
-			go func() {
-				for {
-					if _, _, err := conn.ReadMessage(); err != nil {
-						return
-					}
-				}
-			}()
+			go drainWS(conn)
 			for range 8 {
 				time.Sleep(100 * time.Millisecond)
 				if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)) != nil {
@@ -261,12 +244,7 @@ func TestControlKeepaliveHasHeadroomInsideTheNativeProxyIdleWindow(t *testing.T)
 	testutil.Must(t, conn.Write(protocol.Message{Type: "hello", Role: "parent"}))
 	time.Sleep(idle / 4)
 	go conn.KeepAlive(ctx, procutil.ControlPingInterval/scale)
-	select {
-	case err := <-result:
-		testutil.Must(t, err)
-	case <-ctx.Done():
-		t.Fatal("proxy-window fixture did not finish")
-	}
+	testutil.AwaitErr(t, result, 5*time.Second, "proxy-window fixture did not finish")
 	var msg protocol.Message
 	err := conn.Read(&msg)
 	testutil.Checkf(t, err == nil && msg.Type == "fixture-complete" && procutil.ControlReadTimeout == 90*time.Second, "idle preparation lost its original transport or deadline: %+v %v", msg, err)
@@ -291,43 +269,35 @@ func TestControlBinaryFrameRoundTrip(t *testing.T) {
 			}
 			peerRx <- wireFrame{msgType: mt, raw: raw}
 		}
-		// Send binary stream-data, binary websocket-message (text + binary + empty), and legacy JSON back.
-		frames := []struct {
-			mt  int
-			raw []byte
-		}{
-			{websocket.BinaryMessage, append([]byte{protocol.BinaryOpStreamData, 3, 's', '-', '1'}, []byte("raw-http-chunk")...)},
-			{websocket.BinaryMessage, append([]byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, 4, 'w', 's', '-', '1'}, []byte("hello-text")...)},
-			{websocket.BinaryMessage, append([]byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, 4, 'w', 's', '-', '2'}, []byte{0x00, 0xff, 0x02}...)},
-			{websocket.BinaryMessage, []byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, 4, 'w', 's', '-', '3'}},
-		}
-		for _, f := range frames {
-			if c.WriteMessage(f.mt, f.raw) != nil {
+		for _, raw := range [][]byte{
+			append([]byte{protocol.BinaryOpStreamData, 3, 's', '-', '1'}, []byte("raw-http-chunk")...),
+			append([]byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, 4, 'w', 's', '-', '1'}, []byte("hello-text")...),
+			append([]byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, 4, 'w', 's', '-', '2'}, []byte{0x00, 0xff, 0x02}...),
+			{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, 4, 'w', 's', '-', '3'},
+		} {
+			if c.WriteMessage(websocket.BinaryMessage, raw) != nil {
 				return
 			}
 		}
 		_ = c.WriteJSON(protocol.Message{Type: "stream-data", StreamID: "legacy-1", Data: "bGVnYWN5"})
 	})
 
-	// Outbound WriteBinary: verify exact wire format and websocket.BinaryMessage frame type.
 	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpStreamData, 0, "http-1", []byte("body-chunk")))
 	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, "ws-t", []byte("hi")))
 	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, "ws-b", []byte{0, 255, 7}))
 	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, "ws-e", nil))
 
-	wantWire := [][]byte{
+	for i, want := range [][]byte{
 		append([]byte{0x01, 6}, append([]byte("http-1"), []byte("body-chunk")...)...),
 		append([]byte{0x02, 0x00, 4}, append([]byte("ws-t"), []byte("hi")...)...),
 		append([]byte{0x02, 0x01, 4}, append([]byte("ws-b"), 0, 255, 7)...),
 		append([]byte{0x02, 0x00, 4}, []byte("ws-e")...),
-	}
-	for i, want := range wantWire {
+	} {
 		got := <-peerRx
 		testutil.Checkf(t, got.msgType == websocket.BinaryMessage && bytes.Equal(got.raw, want), "wire frame %d mismatch: type=%d got=%x want=%x", i, got.msgType, got.raw, want)
 	}
 
-	// Inbound Read: verify binary fast path AND legacy JSON compatibility.
-	wantIn := []struct {
+	for _, want := range []struct {
 		typ, id string
 		mt      int
 		payload []byte
@@ -338,8 +308,7 @@ func TestControlBinaryFrameRoundTrip(t *testing.T) {
 		{"websocket-message", "ws-2", websocket.BinaryMessage, []byte{0x00, 0xff, 0x02}, true},
 		{"websocket-message", "ws-3", websocket.TextMessage, []byte{}, true},
 		{"stream-data", "legacy-1", 0, []byte("legacy"), false},
-	}
-	for _, want := range wantIn {
+	} {
 		var msg protocol.Message
 		testutil.Must(t, conn.Read(&msg))
 		gotPayload, err := msg.PayloadBytes()
@@ -349,7 +318,6 @@ func TestControlBinaryFrameRoundTrip(t *testing.T) {
 		testutil.Checkf(t, (msg.RawData != nil) == want.binary, "expected binary=%v for %s", want.binary, want.id)
 	}
 
-	// Malformed binary frames must be rejected cleanly.
 	for _, bad := range [][]byte{{}, {0x01}, {0x01, 0x00}, {0x01, 0x05, 'a'}, {0x02, 0x00}, {0x02, 0x02, 1, 'a'}, {0x02, 0x00, 0}, {0x02, 0x01, 5, 'a'}, {0x99, 1, 'a'}} {
 		_, err := protocol.DecodeBinaryFrame(bad)
 		testutil.Checkf(t, err != nil, "expected error for malformed binary frame %x", bad)
@@ -358,37 +326,40 @@ func TestControlBinaryFrameRoundTrip(t *testing.T) {
 
 func TestWatchWallClockJumpDistinguishesStallsFromClockLeaps(t *testing.T) {
 	for _, tc := range []struct {
-		name                         string
-		wallDelta, monoDelta         time.Duration
-		skewThreshold, wallThreshold time.Duration
-		want                         bool
+		name                 string
+		wallDelta, monoDelta time.Duration
+		want                 bool
 	}{
-		{"normal-tick", 250 * time.Millisecond, 250 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
-		{"300ms-cpu-stall", 550 * time.Millisecond, 550 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
-		{"1500ms-cfs-gc-stall", 1750 * time.Millisecond, 1750 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
-		{"vm-restore-wall-ahead-of-mono", 1250 * time.Millisecond, 250 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, true},
-		{"vm-restore-both-clocks-leap", 5 * time.Second, 5 * time.Second, wallClockSkewJumpThreshold, wallClockJumpThreshold, true},
-		{"backward-ntp-step", -3 * time.Second, 250 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
+		{"normal-tick", 250 * time.Millisecond, 250 * time.Millisecond, false},
+		{"300ms-cpu-stall", 550 * time.Millisecond, 550 * time.Millisecond, false},
+		{"1500ms-cfs-gc-stall", 1750 * time.Millisecond, 1750 * time.Millisecond, false},
+		{"vm-restore-wall-ahead-of-mono", 1250 * time.Millisecond, 250 * time.Millisecond, true},
+		{"vm-restore-both-clocks-leap", 5 * time.Second, 5 * time.Second, true},
+		{"backward-ntp-step", -3 * time.Second, 250 * time.Millisecond, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := wallClockJumped(tc.wallDelta, tc.monoDelta, tc.skewThreshold, tc.wallThreshold)
+			got := wallClockJumped(tc.wallDelta, tc.monoDelta, wallClockSkewJumpThreshold, wallClockJumpThreshold)
 			testutil.Checkf(t, got == tc.want, "wallClockJumped(%v, %v) = %v, want %v", tc.wallDelta, tc.monoDelta, got, tc.want)
 		})
 	}
 
-	t.Run("scheduling-stall-does-not-trigger-onJump", func(t *testing.T) {
-		base := time.Now()
-		var ticks atomic.Int32
+	startWatch := func(t *testing.T, nowFn func() time.Time) <-chan struct{} {
+		t.Helper()
 		jumped := make(chan struct{}, 1)
-		stop := watchWallClockJumpClock(t.Context(), nil, 10*time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, func() time.Time {
-			return base.Add(time.Duration(ticks.Add(1)) * 600 * time.Millisecond)
-		}, func() {
+		stop := watchWallClockJumpClock(t.Context(), nil, 10*time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, nowFn, func() {
 			select {
 			case jumped <- struct{}{}:
 			default:
 			}
 		})
-		defer stop()
+		t.Cleanup(stop)
+		return jumped
+	}
+
+	t.Run("scheduling-stall-does-not-trigger-onJump", func(t *testing.T) {
+		base := time.Now()
+		var ticks atomic.Int32
+		jumped := startWatch(t, func() time.Time { return base.Add(time.Duration(ticks.Add(1)) * 600 * time.Millisecond) })
 		time.Sleep(50 * time.Millisecond)
 		select {
 		case <-jumped:
@@ -400,19 +371,12 @@ func TestWatchWallClockJumpDistinguishesStallsFromClockLeaps(t *testing.T) {
 	t.Run("wall-leap-triggers-onJump", func(t *testing.T) {
 		base := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 		var calls atomic.Int32
-		jumped := make(chan struct{}, 1)
-		stop := watchWallClockJumpClock(t.Context(), nil, 10*time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, func() time.Time {
+		jumped := startWatch(t, func() time.Time {
 			if calls.Add(1) == 1 {
 				return base
 			}
 			return base.Add(5 * time.Second)
-		}, func() {
-			select {
-			case jumped <- struct{}{}:
-			default:
-			}
 		})
-		defer stop()
 		testutil.AwaitSig(t, jumped, time.Second, "wall-clock leap did not trigger onJump")
 	})
 }
@@ -425,7 +389,7 @@ func TestControlProxySubprocess(t *testing.T) {
 	a.ControlURL = os.Getenv("KABIRO_PROXY_CONTROL_URL")
 	dialBoth := func(wantOK bool, label string) {
 		for _, role := range []string{"parent", "child"} {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			c, err := Dial(ctx, a, role, "scoped-connector-capability")
 			cancel()
 			if c != nil {
@@ -434,17 +398,21 @@ func TestControlProxySubprocess(t *testing.T) {
 			testutil.Checkf(t, (err == nil) == wantOK, "%s (%s): %v", role, label, err)
 		}
 	}
-	dialBoth(os.Getenv("KABIRO_PROXY_EXPECT") == "success", "initial")
-	if src := os.Getenv("KABIRO_PROXY_ROTATE_FROM"); src != "" {
+	copyEnvFile := func(srcEnv, dstEnv string) bool {
+		src := os.Getenv(srcEnv)
+		if src == "" {
+			return false
+		}
 		b, err := os.ReadFile(src)
 		testutil.Must(t, err)
-		testutil.Must(t, os.WriteFile(os.Getenv("KABIRO_CONNECTOR_CA_FILE"), b, 0600))
+		testutil.Must(t, os.WriteFile(os.Getenv(dstEnv), b, 0600))
+		return true
+	}
+	dialBoth(os.Getenv("KABIRO_PROXY_EXPECT") == "success", "initial")
+	if copyEnvFile("KABIRO_PROXY_ROTATE_FROM", "KABIRO_CONNECTOR_CA_FILE") {
 		dialBoth(true, "after CA rotation")
 	}
-	if src := os.Getenv("KABIRO_PROXY_REMOVE_TRUST"); src != "" {
-		b, err := os.ReadFile(src)
-		testutil.Must(t, err)
-		testutil.Must(t, os.WriteFile(os.Getenv("SSL_CERT_FILE"), b, 0600))
+	if copyEnvFile("KABIRO_PROXY_REMOVE_TRUST", "SSL_CERT_FILE") {
 		dialBoth(false, "after CA removal")
 	}
 }
@@ -468,11 +436,7 @@ func TestControlProxyTLSAndRotation(t *testing.T) {
 		}
 		defer c.Close()
 		registrations.Add(1)
-		for {
-			if _, _, err := c.ReadMessage(); err != nil {
-				return
-			}
-		}
+		drainWS(c)
 	}))
 	defer target.Close()
 	proxy := testutil.StartCONNECTProxy(t, target.Listener.Addr().String(), func(http.ResponseWriter, *http.Request) bool {

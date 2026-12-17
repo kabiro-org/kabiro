@@ -50,26 +50,45 @@ func starts(marker string) int {
 	return strings.Count(string(data), "start")
 }
 
+func collectProcessOutput(mgr *Manager, name string, delay time.Duration) func() string {
+	var mu sync.Mutex
+	var out strings.Builder
+	mgr.onMessage = func(msg protocol.Message) {
+		if msg.Type == "process-output" && msg.Process == name {
+			if raw, err := base64.StdEncoding.DecodeString(msg.Data); err == nil {
+				if delay > 0 {
+					time.Sleep(delay)
+				}
+				mu.Lock()
+				out.Write(raw)
+				mu.Unlock()
+			}
+		}
+	}
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.String()
+	}
+}
+
 func TestProcessStopConcurrentFailedStarts(t *testing.T) {
 	a := validAssignment()
 	a.Processes = []protocol.Process{{Name: "app", Command: []string{"kabiro-missing-process-race-command"}}}
-	mgr := NewManager(context.Background(), a)
+	mgr := NewManager(t.Context(), a)
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for range 1000 {
 			if mgr.Start("app") == nil {
 				t.Error("missing command unexpectedly started")
 			}
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		for range 10000 {
 			_ = mgr.Stop("app")
 		}
-	}()
+	})
 	wg.Wait()
 }
 
@@ -86,7 +105,7 @@ func TestProcessStopIdleLifecycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := validAssignment()
 			a.Processes = []protocol.Process{{Name: tc.process}}
-			mgr := NewManager(context.Background(), a)
+			mgr := NewManager(t.Context(), a)
 			mgr.supervising = tc.supervising
 			p := mgr.processes[tc.process]
 			done := make(chan struct{})
@@ -105,7 +124,7 @@ func TestProcessStopIdleLifecycle(t *testing.T) {
 
 func TestProcessWaitKeepsFailurePolicy(t *testing.T) {
 	for _, tc := range []struct {
-		name, process                            string
+		name, process                             string
 		development, intentional, shutdown, fatal bool
 	}{
 		{"App crash", "app", false, false, false, false},
@@ -118,7 +137,7 @@ func TestProcessWaitKeepsFailurePolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := validAssignment()
 			a.Processes = []protocol.Process{{Name: tc.process}}
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			mgr := NewManager(ctx, a)
 			mgr.development = tc.development
@@ -149,7 +168,7 @@ func TestProcessWaitKeepsFailurePolicy(t *testing.T) {
 func TestProcessWaitIgnoresStaleGeneration(t *testing.T) {
 	a := validAssignment()
 	a.Processes = []protocol.Process{{Name: "ide"}}
-	mgr := NewManager(context.Background(), a)
+	mgr := NewManager(t.Context(), a)
 	oldCmd := exec.Command("sh", "-c", "exit 1")
 	must(t, oldCmd.Start())
 	p := mgr.processes["ide"]
@@ -169,9 +188,7 @@ func TestProcessWaitIgnoresStaleGeneration(t *testing.T) {
 func TestAppSupervisionRestartPolicy(t *testing.T) {
 	t.Run("staging-restarts-after-ready", func(t *testing.T) {
 		a, marker := supervisedAssignment(t, "app")
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		mgr := NewManager(ctx, a)
+		mgr := NewManager(t.Context(), a)
 		mgr.Supervise()
 		must(t, mgr.Start("app"))
 		testutil.WaitUntil(t, 8*time.Second, 100*time.Millisecond, func() bool { return starts(marker) >= 2 }, "crashed Staging App was not restarted")
@@ -180,7 +197,7 @@ func TestAppSupervisionRestartPolicy(t *testing.T) {
 	for name, kinds := range map[string][]string{"before-readiness": {"app"}, "development": {"app", "ide"}} {
 		t.Run("not-restarted-"+name, func(t *testing.T) {
 			a, marker := supervisedAssignment(t, kinds...)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			mgr := NewManager(ctx, a)
 			if name != "before-readiness" {
 				mgr.Supervise()
@@ -197,7 +214,7 @@ func TestMissingCommandIsNamedInTheStartupFailure(t *testing.T) {
 	a := validAssignment()
 	a.Channels = []protocol.Channel{{Name: "app", Kind: "app"}}
 	a.Processes = []protocol.Process{{Name: "app", Command: []string{"kabiro-missing-command", "run"}}}
-	mgr := NewManager(context.Background(), a)
+	mgr := NewManager(t.Context(), a)
 	_ = mgr.Start("app")
 	err := mgr.StartupFailure(a)
 	checkf(t, err != nil && strings.Contains(err.Error(), "could not start") && strings.Contains(err.Error(), "kabiro-missing-command") && !strings.Contains(err.Error(), "code -1"), "missing command lost cause: %v", err)
@@ -206,16 +223,14 @@ func TestMissingCommandIsNamedInTheStartupFailure(t *testing.T) {
 func TestProcessRestartCancellationAndGenerationGuards(t *testing.T) {
 	t.Run("stop-cancels-pending-restart", func(t *testing.T) {
 		a, marker := supervisedAssignment(t, "app")
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		scheduled, release := make(chan struct{}), make(chan struct{})
-		var sOnce, rOnce sync.Once
-		releaseRestart := func() { rOnce.Do(func() { close(release) }) }
+		closeScheduled := sync.OnceFunc(func() { close(scheduled); <-release })
+		releaseRestart := sync.OnceFunc(func() { close(release) })
 		defer releaseRestart()
-		mgr := NewManager(ctx, a)
+		mgr := NewManager(t.Context(), a)
 		mgr.onMessage = func(msg protocol.Message) {
 			if msg.Type == "process-output" && msg.Process == "app" {
-				sOnce.Do(func() { close(scheduled); <-release })
+				closeScheduled()
 			}
 		}
 		mgr.Supervise()
@@ -236,9 +251,7 @@ func TestProcessRestartCancellationAndGenerationGuards(t *testing.T) {
 
 	t.Run("stop-cancels-before-scheduling", func(t *testing.T) {
 		a, marker := supervisedAssignment(t, "app")
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		mgr := NewManager(ctx, a)
+		mgr := NewManager(t.Context(), a)
 		mgr.Supervise()
 		p := mgr.processes["app"]
 		p.state, p.generation = "failed", 1
@@ -250,9 +263,7 @@ func TestProcessRestartCancellationAndGenerationGuards(t *testing.T) {
 	t.Run("rejects-retired-generation", func(t *testing.T) {
 		a, _ := supervisedAssignment(t, "app")
 		a.Processes[0].Command = []string{"sh", "-c", "sleep 30"}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		mgr := NewManager(ctx, a)
+		mgr := NewManager(t.Context(), a)
 		defer mgr.StopAll()
 		mgr.Supervise()
 		p, done := mgr.processes["app"], make(chan struct{})
@@ -269,7 +280,7 @@ func TestProcessRestartCancellationAndGenerationGuards(t *testing.T) {
 	t.Run("shutdown-stops-supervised-app", func(t *testing.T) {
 		a, _ := supervisedAssignment(t, "app")
 		a.Processes[0].Command = []string{"sh", "-c", "sleep 30"}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		mgr := NewManager(ctx, a)
 		defer mgr.StopAll()
@@ -301,7 +312,7 @@ func TestProcessRestartBoundAndStableRunReset(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, marker := supervisedAssignment(t, "app")
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			mgr := NewManager(ctx, a)
 			mgr.onMessage = func(protocol.Message) { cancel() }
@@ -340,7 +351,7 @@ func TestStartupFailureExplanationsAndRedaction(t *testing.T) {
 			a := validAssignment()
 			a.RuntimeEnvironment = tc.env
 			a.Processes = []protocol.Process{{Name: "app", Env: tc.procEnv}}
-			mgr := NewManager(context.Background(), a)
+			mgr := NewManager(t.Context(), a)
 			mgr.processes["app"].state, mgr.processes["app"].exitCode = "failed", tc.exitCode
 			mgr.recent["app"] = tc.recent
 			err := mgr.StartupFailure(a)
@@ -373,9 +384,7 @@ func TestAutoStartFalseSkippedOnStartAllAndEnsureRunningIsIdempotent(t *testing.
 		{Name: "app", Command: []string{"sh", "-c", "sleep 30"}},
 		{Name: "app-lazy", Command: []string{"sh", "-c", "echo start >> " + lazyMarker + "; sleep 30"}, AutoStart: &falseVal},
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	mgr := NewManager(ctx, a)
+	mgr := NewManager(t.Context(), a)
 	defer mgr.StopAll()
 
 	must(t, mgr.StartAll())
@@ -386,8 +395,7 @@ func TestAutoStartFalseSkippedOnStartAllAndEnsureRunningIsIdempotent(t *testing.
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for range 8 {
-		wg.Add(1)
-		go func() { defer wg.Done(); errs <- mgr.EnsureRunning("app-lazy") }()
+		wg.Go(func() { errs <- mgr.EnsureRunning("app-lazy") })
 	}
 	wg.Wait()
 	close(errs)
@@ -404,20 +412,8 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 	t.Run("connect-forwards-pending-to-onMessage", func(t *testing.T) {
 		a := validAssignment()
 		a.Processes = []protocol.Process{{Name: "app"}}
-		mgr := NewManager(context.Background(), a)
-
-		var mu sync.Mutex
-		var subscriberOut strings.Builder
-		mgr.onMessage = func(msg protocol.Message) {
-			if msg.Type == "process-output" && msg.Process == "app" {
-				raw, err := base64.StdEncoding.DecodeString(msg.Data)
-				if err == nil {
-					mu.Lock()
-					subscriberOut.Write(raw)
-					mu.Unlock()
-				}
-			}
-		}
+		mgr := NewManager(t.Context(), a)
+		gotSub := collectProcessOutput(mgr, "app", 0)
 
 		// Buffer small output that stays in pendingOutput (not yet flushed by timer or threshold).
 		mgr.bufferOutput("app", []byte("buffered-before-connect\n"))
@@ -442,11 +438,7 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 		defer ctrl.Close()
 
 		mgr.Connect(ctrl)
-
-		mu.Lock()
-		gotSub := subscriberOut.String()
-		mu.Unlock()
-		checkf(t, gotSub == "buffered-before-connect\n", "Connect dropped pendingOutput for onMessage subscriber: got %q", gotSub)
+		checkf(t, gotSub() == "buffered-before-connect\n", "Connect dropped pendingOutput for onMessage subscriber: got %q", gotSub())
 
 		select {
 		case gotConn := <-connOut:
@@ -459,31 +451,14 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 	t.Run("concurrent-flushers-do-not-reorder-or-race", func(t *testing.T) {
 		a := validAssignment()
 		a.Processes = []protocol.Process{{Name: "app"}}
-		mgr := NewManager(context.Background(), a)
+		mgr := NewManager(t.Context(), a)
+		gotOut := collectProcessOutput(mgr, "app", time.Microsecond)
 
-		var mu sync.Mutex
-		var received strings.Builder
-		mgr.onMessage = func(msg protocol.Message) {
-			if msg.Type == "process-output" && msg.Process == "app" {
-				raw, err := base64.StdEncoding.DecodeString(msg.Data)
-				if err == nil {
-					// Simulate brief transport work while emitting to expose races/reordering if unserialized.
-					time.Sleep(time.Microsecond)
-					mu.Lock()
-					received.Write(raw)
-					mu.Unlock()
-				}
-			}
-		}
-
-		// Produce numbered lines sequentially while concurrent flushOutput calls race with timer/threshold flushes.
 		const totalLines = 200
 		var want strings.Builder
 		stopFlusher := make(chan struct{})
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-stopFlusher:
@@ -492,7 +467,7 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 					mgr.flushOutput("app")
 				}
 			}
-		}()
+		})
 		for i := range totalLines {
 			line := fmt.Sprintf("line-%04d:%s\n", i, strings.Repeat("x", 200))
 			want.WriteString(line)
@@ -506,9 +481,7 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 		wg.Wait()
 		mgr.flushOutput("app")
 
-		mu.Lock()
-		got := received.String()
-		mu.Unlock()
+		got := gotOut()
 		checkf(t, got == want.String(), "concurrent flushers reordered or dropped output: got len=%d want len=%d", len(got), want.Len())
 	})
 }

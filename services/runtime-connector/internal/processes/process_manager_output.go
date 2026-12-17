@@ -2,6 +2,7 @@ package processes
 
 import (
 	"encoding/base64"
+	"slices"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/control"
@@ -12,16 +13,10 @@ func emitProcessOutput(name string, data []byte, conn *control.Connection, onMes
 	if len(data) == 0 || (conn == nil && onMessage == nil) {
 		return
 	}
-	for start := 0; start < len(data); start += processOutputMaxChunk {
-		end := min(start+processOutputMaxChunk, len(data))
-		message := protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(data[start:end])}
-		if onMessage != nil {
-			onMessage(message)
-		}
-		if conn != nil {
-			_ = conn.Write(message)
-		}
-	}
+	_, _ = protocol.WriteChunks(data, processOutputMaxChunk, func(chunk []byte) error {
+		deliverMessage(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(chunk)}, conn, onMessage)
+		return nil
+	})
 }
 
 func (process *managedProcess) drainPendingLocked() []byte {
@@ -36,26 +31,53 @@ func (process *managedProcess) drainPendingLocked() []byte {
 }
 
 func (manager *Manager) appendRecentLocked(name string, data []byte) {
-	manager.recent[name] = append(manager.recent[name], data...)
-	if len(manager.recent[name]) > 32<<10 {
-		manager.recent[name] = append([]byte(nil), manager.recent[name][len(manager.recent[name])-(32<<10):]...)
+	recent := append(manager.recent[name], data...)
+	if len(recent) > processRecentLimitBytes {
+		recent = append([]byte(nil), recent[len(recent)-processRecentLimitBytes:]...)
+	}
+	manager.recent[name] = recent
+}
+
+func (manager *Manager) withProcessOutput(name string, fn func(*managedProcess) []byte) {
+	process := manager.process(name)
+	if process != nil {
+		process.emitMu.Lock()
+		defer process.emitMu.Unlock()
+	}
+	manager.mutex.Lock()
+	chunk := fn(process)
+	conn, onMessage := manager.control, manager.onMessage
+	manager.mutex.Unlock()
+	emitProcessOutput(name, chunk, conn, onMessage)
+}
+
+func (manager *Manager) connectOutput(name string, conn *control.Connection) {
+	process := manager.process(name)
+	if process != nil {
+		process.emitMu.Lock()
+		defer process.emitMu.Unlock()
+	}
+	manager.mutex.Lock()
+	var pending []byte
+	if process != nil {
+		pending = process.drainPendingLocked()
+	}
+	output := slices.Clone(manager.recent[name])
+	onMessage := manager.onMessage
+	manager.mutex.Unlock()
+	emitProcessOutput(name, pending, nil, onMessage)
+	if len(output) > 0 {
+		_ = conn.Write(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(output)})
 	}
 }
 
 func (manager *Manager) flushOutput(name string) {
-	manager.mutex.Lock()
-	process := manager.processes[name]
-	manager.mutex.Unlock()
-	if process == nil {
-		return
-	}
-	process.emitMu.Lock()
-	defer process.emitMu.Unlock()
-	manager.mutex.Lock()
-	chunk := process.drainPendingLocked()
-	conn, onMessage := manager.control, manager.onMessage
-	manager.mutex.Unlock()
-	emitProcessOutput(name, chunk, conn, onMessage)
+	manager.withProcessOutput(name, func(process *managedProcess) []byte {
+		if process == nil {
+			return nil
+		}
+		return process.drainPendingLocked()
+	})
 }
 
 func (manager *Manager) flushOutputSeq(process *managedProcess, name string, seq uint64) {
@@ -66,9 +88,7 @@ func (manager *Manager) flushOutputSeq(process *managedProcess, name string, seq
 		manager.mutex.Unlock()
 		return
 	}
-	process.pendingTimer = nil
-	chunk := process.pendingOutput
-	process.pendingOutput = nil
+	chunk := process.drainPendingLocked()
 	conn, onMessage := manager.control, manager.onMessage
 	manager.mutex.Unlock()
 	emitProcessOutput(name, chunk, conn, onMessage)
@@ -78,53 +98,35 @@ func (manager *Manager) bufferOutput(name string, data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	manager.mutex.Lock()
-	process := manager.processes[name]
-	manager.mutex.Unlock()
-	if process != nil {
-		process.emitMu.Lock()
-		defer process.emitMu.Unlock()
-	}
-	manager.mutex.Lock()
-	manager.appendRecentLocked(name, data)
-	var chunk []byte
-	if process == nil {
-		chunk = data
-	} else {
+	manager.withProcessOutput(name, func(process *managedProcess) []byte {
+		manager.appendRecentLocked(name, data)
+		if process == nil {
+			return data
+		}
 		process.pendingOutput = append(process.pendingOutput, data...)
 		if len(process.pendingOutput) >= processOutputFlushBytes {
-			chunk = process.drainPendingLocked()
-		} else if process.pendingTimer == nil {
+			return process.drainPendingLocked()
+		}
+		if process.pendingTimer == nil {
 			process.pendingSeq++
 			seq := process.pendingSeq
 			process.pendingTimer = time.AfterFunc(processOutputFlushInterval, func() {
 				manager.flushOutputSeq(process, name, seq)
 			})
 		}
-	}
-	conn, onMessage := manager.control, manager.onMessage
-	manager.mutex.Unlock()
-	emitProcessOutput(name, chunk, conn, onMessage)
+		return nil
+	})
 }
 
 func (manager *Manager) WriteOutput(name string, data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	manager.mutex.Lock()
-	process := manager.processes[name]
-	manager.mutex.Unlock()
-	if process != nil {
-		process.emitMu.Lock()
-		defer process.emitMu.Unlock()
-	}
-	manager.mutex.Lock()
-	manager.appendRecentLocked(name, data)
-	chunk := data
-	if process != nil && len(process.pendingOutput) > 0 {
-		chunk = append(process.drainPendingLocked(), data...)
-	}
-	conn, onMessage := manager.control, manager.onMessage
-	manager.mutex.Unlock()
-	emitProcessOutput(name, chunk, conn, onMessage)
+	manager.withProcessOutput(name, func(process *managedProcess) []byte {
+		manager.appendRecentLocked(name, data)
+		if process != nil && len(process.pendingOutput) > 0 {
+			return append(process.drainPendingLocked(), data...)
+		}
+		return data
+	})
 }

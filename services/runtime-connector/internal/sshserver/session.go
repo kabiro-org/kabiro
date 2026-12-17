@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,35 +17,6 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
-
-type ptyRequest struct {
-	Term   string
-	Cols   uint32
-	Rows   uint32
-	Width  uint32
-	Height uint32
-	Modes  string
-}
-
-type windowChangeRequest struct {
-	Cols   uint32
-	Rows   uint32
-	Width  uint32
-	Height uint32
-}
-
-type execRequest struct {
-	Command string
-}
-
-type envRequest struct {
-	Name  string
-	Value string
-}
-
-type subsystemRequest struct {
-	Name string
-}
 
 type sessionState struct {
 	hasPTY   bool
@@ -54,14 +27,6 @@ type sessionState struct {
 	ptyLock  sync.Mutex
 	started  bool
 	cmdDone  chan struct{}
-}
-
-func newSessionState() *sessionState {
-	return &sessionState{
-		termName: "xterm-256color",
-		ptySize:  pty.Winsize{Rows: 30, Cols: 100},
-		envVars:  make(map[string]string),
-	}
 }
 
 func (state *sessionState) setPtyFile(file *os.File) {
@@ -83,12 +48,6 @@ func (state *sessionState) closePtyFile() {
 	state.ptyLock.Unlock()
 }
 
-func (state *sessionState) reply(request *ssh.Request, ok bool) {
-	if request.WantReply {
-		_ = request.Reply(ok, nil)
-	}
-}
-
 func (state *sessionState) updatePtySize(cols, rows uint32, applyLive bool) {
 	if cols == 0 || cols > 1000 || rows == 0 || rows > 500 {
 		return
@@ -101,58 +60,27 @@ func (state *sessionState) updatePtySize(cols, rows uint32, applyLive bool) {
 	state.ptyLock.Unlock()
 }
 
-func (state *sessionState) applyPtyRequest(request *ssh.Request) {
-	var req ptyRequest
-	if err := ssh.Unmarshal(request.Payload, &req); err != nil {
-		state.reply(request, false)
-		return
-	}
-	state.hasPTY = true
-	if req.Term != "" && len(req.Term) <= 64 {
-		state.termName = req.Term
-	}
-	state.updatePtySize(req.Cols, req.Rows, false)
-	state.reply(request, true)
-}
-
-func (state *sessionState) applyWindowChange(request *ssh.Request) {
-	var req windowChangeRequest
-	if ssh.Unmarshal(request.Payload, &req) == nil {
-		state.updatePtySize(req.Cols, req.Rows, true)
-	}
-	state.reply(request, true)
-}
-
-func (state *sessionState) applyEnvRequest(request *ssh.Request) {
-	var req envRequest
-	if !state.started && ssh.Unmarshal(request.Payload, &req) == nil && allowedClientEnv(req.Name, req.Value) {
-		state.envVars[req.Name] = req.Value
-		state.reply(request, true)
-		return
-	}
-	state.reply(request, false)
-}
-
 func (manager *Manager) handleSessionChannel(ctx context.Context, channel ssh.Channel, requests <-chan *ssh.Request) {
 	defer func() { _ = channel.Close() }()
-
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	state := newSessionState()
+
+	state := &sessionState{
+		termName: "xterm-256color",
+		ptySize:  pty.Winsize{Rows: 30, Cols: 100},
+		envVars:  make(map[string]string),
+	}
 
 	startCommand := func(cmd *exec.Cmd, usePTY bool, request *ssh.Request) {
 		state.started = true
 		state.cmdDone = make(chan struct{})
-		envCopy := make(map[string]string, len(state.envVars))
-		for k, v := range state.envVars {
-			envCopy[k] = v
-		}
+		envCopy := maps.Clone(state.envVars)
 		state.ptyLock.Lock()
 		initialSize := state.ptySize
 		state.ptyLock.Unlock()
 		go func() {
 			defer close(state.cmdDone)
-			_ = manager.runSessionCommand(sessionCtx, channel, cmd, usePTY, state.termName, initialSize, envCopy, state, request)
+			manager.runSessionCommand(sessionCtx, channel, cmd, usePTY, state.termName, initialSize, envCopy, state, request)
 		}()
 	}
 
@@ -167,12 +95,12 @@ func (manager *Manager) handleSessionChannel(ctx context.Context, channel ssh.Ch
 				}
 				return
 			}
-			manager.dispatchSessionRequest(sessionCtx, state, request, startCommand)
+			dispatchSessionRequest(sessionCtx, state, request, startCommand)
 		}
 	}
 }
 
-func (manager *Manager) dispatchSessionRequest(
+func dispatchSessionRequest(
 	sessionCtx context.Context,
 	state *sessionState,
 	request *ssh.Request,
@@ -180,37 +108,57 @@ func (manager *Manager) dispatchSessionRequest(
 ) {
 	switch request.Type {
 	case "pty-req":
-		state.applyPtyRequest(request)
+		var req struct {
+			Term                      string
+			Cols, Rows, Width, Height uint32
+			Modes                     string
+		}
+		if ssh.Unmarshal(request.Payload, &req) != nil {
+			replyRequest(request, false)
+			return
+		}
+		state.hasPTY = true
+		if req.Term != "" && len(req.Term) <= 64 {
+			state.termName = req.Term
+		}
+		state.updatePtySize(req.Cols, req.Rows, false)
+		replyRequest(request, true)
 	case "window-change":
-		state.applyWindowChange(request)
+		var req struct{ Cols, Rows, Width, Height uint32 }
+		if ssh.Unmarshal(request.Payload, &req) == nil {
+			state.updatePtySize(req.Cols, req.Rows, true)
+		}
+		replyRequest(request, true)
 	case "env":
-		state.applyEnvRequest(request)
+		var req struct{ Name, Value string }
+		ok := !state.started && ssh.Unmarshal(request.Payload, &req) == nil && allowedClientEnv(req.Name, req.Value)
+		if ok {
+			state.envVars[req.Name] = req.Value
+		}
+		replyRequest(request, ok)
 	case "shell":
 		if state.started {
-			state.reply(request, false)
+			replyRequest(request, false)
 			return
 		}
-		cmd := exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-l")
-		startCommand(cmd, state.hasPTY, request)
+		startCommand(exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-l"), state.hasPTY, request)
 	case "exec":
-		var req execRequest
+		var req struct{ Command string }
 		if state.started || ssh.Unmarshal(request.Payload, &req) != nil || strings.TrimSpace(req.Command) == "" {
-			state.reply(request, false)
+			replyRequest(request, false)
 			return
 		}
-		cmd := exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-c", req.Command)
-		startCommand(cmd, state.hasPTY, request)
+		startCommand(exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-c", req.Command), state.hasPTY, request)
 	case "subsystem":
-		var req subsystemRequest
+		var req struct{ Name string }
 		sftpPath := findSFTPServer()
 		if state.started || ssh.Unmarshal(request.Payload, &req) != nil || req.Name != "sftp" || sftpPath == "" {
-			state.reply(request, false)
+			replyRequest(request, false)
 			return
 		}
-		cmd := exec.CommandContext(sessionCtx, sftpPath)
-		startCommand(cmd, false, request)
+		startCommand(exec.CommandContext(sessionCtx, sftpPath), false, request)
 	default:
-		state.reply(request, false)
+		replyRequest(request, false)
 	}
 }
 
@@ -224,7 +172,7 @@ func (manager *Manager) runSessionCommand(
 	extraEnv map[string]string,
 	state *sessionState,
 	request *ssh.Request,
-) error {
+) {
 	if manager.assignment.WorkspaceFolder != "" {
 		cmd.Dir = manager.assignment.WorkspaceFolder
 	}
@@ -236,146 +184,85 @@ func (manager *Manager) runSessionCommand(
 		env = append(env, name+"="+value)
 	}
 	cmd.Env = env
+
+	var waitErr error
+	var started bool
 	if usePTY {
-		return manager.runPTYCommand(ctx, channel, cmd, size, state, request)
+		waitErr, started = runPTYCommand(ctx, channel, cmd, size, state, request)
+	} else {
+		waitErr, started = runPipeCommand(ctx, channel, cmd, request)
 	}
-	return manager.runPipeCommand(ctx, channel, cmd, state, request)
+	if started {
+		_, _ = channel.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, exitCodeFromError(waitErr)))
+	}
 }
 
-func (manager *Manager) runPTYCommand(
-	ctx context.Context,
-	channel ssh.Channel,
-	cmd *exec.Cmd,
-	size pty.Winsize,
-	state *sessionState,
-	request *ssh.Request,
-) error {
+func runPTYCommand(ctx context.Context, channel ssh.Channel, cmd *exec.Cmd, size pty.Winsize, state *sessionState, request *ssh.Request) (error, bool) {
 	file, err := pty.StartWithSize(cmd, &size)
 	if err != nil {
-		state.reply(request, false)
-		return err
+		replyRequest(request, false)
+		return err, false
 	}
 	state.setPtyFile(file)
 	defer state.closePtyFile()
-	state.reply(request, true)
+	replyRequest(request, true)
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			state.closePtyFile()
-		case <-done:
-		}
-	}()
+	stopCancel := context.AfterFunc(ctx, state.closePtyFile)
+	defer stopCancel()
 
 	var copyWG sync.WaitGroup
-	copyWG.Add(1)
-	go func() {
-		defer copyWG.Done()
-		_, _ = io.Copy(channel, file)
-	}()
-	go func() {
-		_, _ = io.Copy(file, channel)
-	}()
+	copyWG.Go(func() { _, _ = io.Copy(channel, file) })
+	go func() { _, _ = io.Copy(file, channel) }()
 
 	waitErr := cmd.Wait()
-	close(done)
 	state.closePtyFile()
 	copyWG.Wait()
-	sendExitStatus(channel, exitCodeFromError(waitErr))
-	return nil
+	return waitErr, true
 }
 
-func (manager *Manager) runPipeCommand(
-	ctx context.Context,
-	channel ssh.Channel,
-	cmd *exec.Cmd,
-	state *sessionState,
-	request *ssh.Request,
-) error {
+func runPipeCommand(ctx context.Context, channel ssh.Channel, cmd *exec.Cmd, request *ssh.Request) (error, bool) {
 	procutil.PrepareAssignedProcess(cmd)
+	cmd.Stdout = channel
+	cmd.Stderr = channel.Stderr()
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
-		state.reply(request, false)
-		return err
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		state.reply(request, false)
-		return err
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		state.reply(request, false)
-		return err
+		replyRequest(request, false)
+		return err, false
 	}
 	if err = cmd.Start(); err != nil {
 		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		state.reply(request, false)
-		return err
+		replyRequest(request, false)
+		return err, false
 	}
-	state.reply(request, true)
+	replyRequest(request, true)
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			procutil.StopAssignedProcess(cmd)
-		case <-done:
-		}
-	}()
+	stopCancel := context.AfterFunc(ctx, func() { procutil.StopAssignedProcess(cmd) })
+	defer stopCancel()
 
-	var outputWG sync.WaitGroup
-	outputWG.Add(2)
-	go func() {
-		defer outputWG.Done()
-		_, _ = io.Copy(channel, stdoutPipe)
-	}()
-	go func() {
-		defer outputWG.Done()
-		_, _ = io.Copy(channel.Stderr(), stderrPipe)
-	}()
 	go func() {
 		_, _ = io.Copy(stdinPipe, channel)
 		_ = stdinPipe.Close()
 	}()
-
-	outputWG.Wait()
-	waitErr := cmd.Wait()
-	close(done)
-	sendExitStatus(channel, exitCodeFromError(waitErr))
-	return nil
+	return cmd.Wait(), true
 }
+
+var (
+	blockedEnvPrefixes = []string{"LD_", "DYLD_", "KABIRO_", "OPENCODE_"}
+	blockedEnvNames    = []string{"PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV"}
+)
 
 func allowedClientEnv(name, value string) bool {
 	if len(name) == 0 || len(name) > 64 || len(value) > 4096 {
 		return false
 	}
-	upper := strings.ToUpper(name)
 	for _, r := range name {
 		if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
 			return false
 		}
 	}
-	if strings.HasPrefix(upper, "LD_") ||
-		strings.HasPrefix(upper, "DYLD_") ||
-		strings.HasPrefix(upper, "KABIRO_") ||
-		strings.HasPrefix(upper, "OPENCODE_") ||
-		upper == "PATH" ||
-		upper == "HOME" ||
-		upper == "SHELL" ||
-		upper == "USER" ||
-		upper == "IFS" ||
-		upper == "ENV" ||
-		upper == "BASH_ENV" {
-		return false
-	}
-	return true
+	upper := strings.ToUpper(name)
+	return !slices.Contains(blockedEnvNames, upper) &&
+		!slices.ContainsFunc(blockedEnvPrefixes, func(prefix string) bool { return strings.HasPrefix(upper, prefix) })
 }
 
 func findSFTPServer() string {
@@ -392,12 +279,6 @@ func findSFTPServer() string {
 		return path
 	}
 	return ""
-}
-
-func sendExitStatus(channel ssh.Channel, code uint32) {
-	payload := make([]byte, 4)
-	binary.BigEndian.PutUint32(payload, code)
-	_, _ = channel.SendRequest("exit-status", false, payload)
 }
 
 func exitCodeFromError(err error) uint32 {

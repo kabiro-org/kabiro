@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,16 +37,6 @@ type Manager struct {
 	sessions map[string]*sshSession
 }
 
-func (manager *Manager) sendBinaryChunk(streamID string, chunk []byte) error {
-	if manager.ctx.Err() != nil {
-		return manager.ctx.Err()
-	}
-	if manager.sendBinary == nil {
-		return errors.New("binary sender is unavailable")
-	}
-	return manager.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, chunk)
-}
-
 type sshSession struct {
 	streamID  string
 	conn      *streamConn
@@ -61,10 +53,7 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	if err != nil {
 		return nil, err
 	}
-	cfg := &ssh.ServerConfig{
-		NoClientAuth:  true,
-		ServerVersion: "SSH-2.0-KabiroInternal",
-	}
+	cfg := &ssh.ServerConfig{NoClientAuth: true, ServerVersion: "SSH-2.0-KabiroInternal"}
 	cfg.AddHostKey(signer)
 	return &Manager{
 		ctx:          ctx,
@@ -76,38 +65,54 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	}, nil
 }
 
+func (manager *Manager) sendBinaryChunk(streamID string, chunk []byte) error {
+	if manager.ctx.Err() != nil {
+		return manager.ctx.Err()
+	}
+	if manager.sendBinary == nil {
+		return errors.New("binary sender is unavailable")
+	}
+	return manager.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, chunk)
+}
+
+func (manager *Manager) closeSession(session *sshSession) {
+	session.cancel()
+	_ = session.conn.Close()
+	session.closeOnce.Do(func() {
+		_ = manager.send(protocol.Message{Type: "stream-close", StreamID: session.streamID})
+	})
+}
+
 func (manager *Manager) Attach(message protocol.Message) {
 	if message.StreamID == "" {
 		return
 	}
 	manager.mutex.Lock()
-	if manager.ctx.Err() != nil {
-		manager.mutex.Unlock()
-		_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "SSH server is stopping"})
-		return
+	var attachErr string
+	var sessionCtx context.Context
+	var session *sshSession
+	switch {
+	case manager.ctx.Err() != nil:
+		attachErr = "SSH server is stopping"
+	case manager.sessions[message.StreamID] != nil:
+		attachErr = "SSH stream already exists"
+	case len(manager.sessions) >= maxSSHSessions:
+		attachErr = "SSH session limit reached"
+	default:
+		var cancel context.CancelFunc
+		sessionCtx, cancel = context.WithCancel(manager.ctx)
+		conn := newStreamConn(message.StreamID, func(chunk []byte) error {
+			return manager.sendBinaryChunk(message.StreamID, chunk)
+		})
+		session = &sshSession{streamID: message.StreamID, conn: conn, cancel: cancel}
+		manager.sessions[message.StreamID] = session
 	}
-	if _, exists := manager.sessions[message.StreamID]; exists {
-		manager.mutex.Unlock()
-		_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "SSH stream already exists"})
-		return
-	}
-	if len(manager.sessions) >= maxSSHSessions {
-		manager.mutex.Unlock()
-		_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "SSH session limit reached"})
-		return
-	}
-	sessionCtx, cancel := context.WithCancel(manager.ctx)
-	conn := newStreamConn(message.StreamID, func(chunk []byte) error {
-		return manager.sendBinaryChunk(message.StreamID, chunk)
-	})
-	session := &sshSession{
-		streamID: message.StreamID,
-		conn:     conn,
-		cancel:   cancel,
-	}
-	manager.sessions[message.StreamID] = session
 	manager.mutex.Unlock()
 
+	if attachErr != "" {
+		_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: attachErr})
+		return
+	}
 	if err := manager.send(protocol.Message{Type: "websocket-ready", StreamID: message.StreamID}); err != nil {
 		manager.Detach(message.StreamID)
 		return
@@ -139,52 +144,29 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 func (manager *Manager) Detach(streamID string) bool {
 	manager.mutex.Lock()
 	session := manager.sessions[streamID]
-	if session != nil {
-		delete(manager.sessions, streamID)
-	}
+	delete(manager.sessions, streamID)
 	manager.mutex.Unlock()
 	if session == nil {
 		return false
 	}
-	session.cancel()
-	_ = session.conn.Close()
-	session.closeOnce.Do(func() {
-		_ = manager.send(protocol.Message{Type: "stream-close", StreamID: streamID})
-	})
+	manager.closeSession(session)
 	return true
 }
 
 func (manager *Manager) CloseAll() {
 	manager.mutex.Lock()
-	sessions := make([]*sshSession, 0, len(manager.sessions))
-	for id, session := range manager.sessions {
-		sessions = append(sessions, session)
-		delete(manager.sessions, id)
-	}
+	sessions := slices.Collect(maps.Values(manager.sessions))
+	clear(manager.sessions)
 	manager.mutex.Unlock()
 	for _, session := range sessions {
-		session.cancel()
-		_ = session.conn.Close()
-		session.closeOnce.Do(func() {
-			_ = manager.send(protocol.Message{Type: "stream-close", StreamID: session.streamID})
-		})
+		manager.closeSession(session)
 	}
 }
 
 func (manager *Manager) serve(ctx context.Context, session *sshSession) {
-	defer func() {
-		manager.Detach(session.streamID)
-	}()
-
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = session.conn.Close()
-		case <-done:
-		}
-	}()
+	defer manager.Detach(session.streamID)
+	stopCancel := context.AfterFunc(ctx, func() { _ = session.conn.Close() })
+	defer stopCancel()
 
 	serverConn, channels, requests, err := ssh.NewServerConn(session.conn, manager.serverConfig)
 	if err != nil {
@@ -202,17 +184,9 @@ func (manager *Manager) serve(ctx context.Context, session *sshSession) {
 			if err != nil {
 				continue
 			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				manager.handleSessionChannel(ctx, channel, channelRequests)
-			}()
+			wg.Go(func() { manager.handleSessionChannel(ctx, channel, channelRequests) })
 		case "direct-tcpip":
-			wg.Add(1)
-			go func(ch ssh.NewChannel) {
-				defer wg.Done()
-				handleDirectTCPIP(ctx, ch)
-			}(newChannel)
+			wg.Go(func() { handleDirectTCPIP(ctx, newChannel) })
 		default:
 			_ = newChannel.Reject(ssh.UnknownChannelType, "unsupported channel type")
 		}
@@ -220,17 +194,14 @@ func (manager *Manager) serve(ctx context.Context, session *sshSession) {
 	wg.Wait()
 }
 
+func replyRequest(request *ssh.Request, ok bool) {
+	if request.WantReply {
+		_ = request.Reply(ok, nil)
+	}
+}
+
 func handleGlobalRequests(requests <-chan *ssh.Request) {
 	for request := range requests {
-		switch request.Type {
-		case "keepalive@openssh.com", "no-more-sessions@openssh.com":
-			if request.WantReply {
-				_ = request.Reply(true, nil)
-			}
-		default:
-			if request.WantReply {
-				_ = request.Reply(false, nil)
-			}
-		}
+		replyRequest(request, request.Type == "keepalive@openssh.com" || request.Type == "no-more-sessions@openssh.com")
 	}
 }

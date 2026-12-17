@@ -1,7 +1,6 @@
 package control
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -73,9 +72,7 @@ func sourceReply(t *testing.T, msgs <-chan protocol.Message) (int, []byte) {
 			case "http-response":
 				status = m.Status
 			case "stream-data":
-				if m.RawData == nil {
-					t.Fatal("Source stream-data did not use binary framing")
-				}
+				testutil.Check(t, m.RawData != nil, "Source stream-data did not use binary framing")
 				part, err := m.PayloadBytes()
 				testutil.Must(t, err)
 				body = append(body, part...)
@@ -92,18 +89,14 @@ func TestParentSourceControlUsesCanonicalTreeFencesCASAndPathBoundaries(t *testi
 	streams, conn, msgs, root := parentSourceFixture(t, "workspace-a")
 	call := func(ws, op string, body any, want int) []byte {
 		t.Helper()
-		streams.Start(context.Background(), conn, sourceMessage(t, ws, op, body))
+		streams.Start(t.Context(), conn, sourceMessage(t, ws, op, body))
 		status, res := sourceReply(t, msgs)
-		if status != want {
-			t.Fatalf("%s: status %d, expected %d", op, status, want)
-		}
+		testutil.Checkf(t, status == want, "%s: status %d, expected %d", op, status, want)
 		return res
 	}
 	create := map[string]any{"path": "private.txt", "content": []byte("owned-private")}
 	first := call("workspace-a", "write", create, 200)
-	if string(call("workspace-a", "write", create, 200)) != string(first) {
-		t.Fatal("lost save reply created a different result")
-	}
+	testutil.Check(t, string(call("workspace-a", "write", create, 200)) == string(first), "lost save reply created a different result")
 	call("workspace-a", "write", map[string]any{"path": "private.txt", "content": []byte("blind")}, 409)
 	outside := filepath.Join(t.TempDir(), "outside")
 	testutil.Must(t, os.WriteFile(outside, []byte("outside-private"), 0600))
@@ -112,22 +105,15 @@ func TestParentSourceControlUsesCanonicalTreeFencesCASAndPathBoundaries(t *testi
 	for _, p := range []string{"../outside", ".git/config", "symlink", "hardlink", "/etc/passwd"} {
 		call("workspace-a", "read", map[string]string{"path": p}, 403)
 	}
-	if strings.Contains(string(call("workspace-b", "read", map[string]string{"path": "private.txt"}, 404)), "owned-private") {
-		t.Fatal("cross-Workspace denial leaked Source")
-	}
-	if cur, err := os.ReadFile(filepath.Join(root, "private.txt")); err != nil || string(cur) != "owned-private" {
-		t.Fatal("canonical tree was not preserved")
-	}
-	if !strings.Contains(string(call("workspace-a", "search", map[string]any{"search": map[string]any{"query": "owned-private"}}, 200)), "private.txt") {
-		t.Fatal("search did not inspect canonical Source")
-	}
+	testutil.Check(t, !strings.Contains(string(call("workspace-b", "read", map[string]string{"path": "private.txt"}, 404)), "owned-private"), "cross-Workspace denial leaked Source")
+	cur, err := os.ReadFile(filepath.Join(root, "private.txt"))
+	testutil.Check(t, err == nil && string(cur) == "owned-private", "canonical tree was not preserved")
+	testutil.Check(t, strings.Contains(string(call("workspace-a", "search", map[string]any{"search": map[string]any{"query": "owned-private"}}, 200)), "private.txt"), "search did not inspect canonical Source")
 }
 
 func TestParentSourceWatchAndCancellationStayOnTheirOriginalConnection(t *testing.T) {
 	streams, conn, msgs, root := parentSourceFixture(t, "workspace-a")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	streams.Start(ctx, conn, protocol.Message{Type: "http-request", StreamID: "watch", Channel: "source", Method: "GET", Path: "/v1/workspaces/workspace-a/events"})
+	streams.Start(t.Context(), conn, protocol.Message{Type: "http-request", StreamID: "watch", Channel: "source", Method: "GET", Path: "/v1/workspaces/workspace-a/events"})
 	first := testutil.WaitForMessage(t, msgs, func(protocol.Message) bool { return true })
 	testutil.Check(t, first.Type == "http-response" && first.Status == 200, "watch did not return authenticated headers")
 	testutil.Must(t, os.WriteFile(filepath.Join(root, "atomic.tmp"), []byte("watch"), 0600))
@@ -151,12 +137,9 @@ func TestParentSourceRejectsProxyTargetsAndUndeclaredChannels(t *testing.T) {
 	} {
 		msg := sourceMessage(t, "workspace-a", "read", map[string]string{"path": "private.txt"})
 		mutate(&msg)
-		streams.Start(context.Background(), conn, msg)
-		if status, _ := sourceReply(t, msgs); status != 0 {
-			t.Fatal("unsupported Parent proxy target reached Source")
-		}
+		streams.Start(t.Context(), conn, msg)
+		status, _ := sourceReply(t, msgs)
+		testutil.Check(t, status == 0, "unsupported Parent proxy target reached Source")
 	}
-	if fmt.Sprint(ParentChannels(protocol.Assignment{})) != "[]" {
-		t.Fatal("Project assignment advertised native Source")
-	}
+	testutil.Check(t, fmt.Sprint(ParentChannels(protocol.Assignment{})) == "[]", "Project assignment advertised native Source")
 }

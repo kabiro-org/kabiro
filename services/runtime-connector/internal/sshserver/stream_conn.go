@@ -5,19 +5,19 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // streamConn adapts runtime-connector's message-framed WebSocket stream to net.Conn.
 type streamConn struct {
-	streamID string
-	send     func([]byte) error
-
-	incoming chan []byte
-	done     chan struct{}
-	closeMu  sync.Mutex
-	closed   bool
-	readMu   sync.Mutex
-	pending  []byte
+	streamID  string
+	send      func([]byte) error
+	incoming  chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	readMu    sync.Mutex
+	pending   []byte
 }
 
 func newStreamConn(streamID string, send func([]byte) error) *streamConn {
@@ -71,28 +71,11 @@ func (conn *streamConn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	written := 0
-	for len(p) > 0 {
-		chunk := p
-		if len(chunk) > sshWriteChunkBytes {
-			chunk = p[:sshWriteChunkBytes]
-		}
-		if err := conn.send(chunk); err != nil {
-			return written, err
-		}
-		written += len(chunk)
-		p = p[len(chunk):]
-	}
-	return written, nil
+	return protocol.WriteChunks(p, sshWriteChunkBytes, conn.send)
 }
 
 func (conn *streamConn) Close() error {
-	conn.closeMu.Lock()
-	if !conn.closed {
-		conn.closed = true
-		close(conn.done)
-	}
-	conn.closeMu.Unlock()
+	conn.closeOnce.Do(func() { close(conn.done) })
 	return nil
 }
 
