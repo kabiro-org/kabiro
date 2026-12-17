@@ -32,7 +32,7 @@ import {
 } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { repositorySkillImportInput, skillImportInput } from "./commands";
+import { skillImportInput } from "./commands";
 import { starterSkills } from "./starters";
 
 const starterSkillIds = starterSkills.map((s) => s.id);
@@ -290,21 +290,9 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
     return viewSkillLibraryIn(db, userId, projectId, access);
   };
   return {
-    async checkSource(revisionId: string, userId: string, projectId?: string) {
-      const revision = await database.db.transaction((tx) =>
-        inspectSkillRevisionIn(tx, revisionId, userId, projectId),
-      );
-      if (!revision.content.origin)
-        throw new CommandError("conflict", "This skill has no repository source");
-      return checkSkillSourceUpdate({
-        repository: revision.content.origin.repository,
-        commit: revision.content.origin.commit,
-        path: revision.content.origin.path,
-      });
-    },
-    async preview(value: unknown, userId: string, repository = false) {
+    async preview(value: unknown, userId: string) {
       await requireActiveAccountIn(database.db, userId);
-      return repository ? previewRepositorySkill(value) : previewSkillImport(value);
+      return previewSkillImport(value);
     },
     viewIn,
     view: (userId: string, projectId?: string) =>
@@ -387,118 +375,5 @@ export function previewSkillImport(value: unknown) {
           ]
         : []),
     ],
-  };
-}
-
-function parseGitHubSource(value: unknown) {
-  const input = repositorySkillImportInput.parse(value);
-  return {
-    input,
-    repository: input.repository.replace(/\/$/, "").slice("https://github.com/".length),
-    directory: input.path.slice(0, -"/SKILL.md".length),
-  };
-}
-
-async function fetchPinnedBytes(url: string) {
-  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) });
-  if (!response.ok) throw new Error(`The pinned source could not be read (${response.status})`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length > 2_000_000) throw new Error("Source response exceeds the package limit");
-  return bytes;
-}
-
-async function previewRepositorySkill(value: unknown) {
-  const { input, repository, directory } = parseGitHubSource(value);
-  const tree = z
-    .object({
-      truncated: z.boolean(),
-      tree: z.array(
-        z.object({
-          path: z.string(),
-          type: z.string(),
-          mode: z.string(),
-          size: z.number().optional(),
-        }),
-      ),
-    })
-    .parse(
-      JSON.parse(
-        new TextDecoder().decode(
-          await fetchPinnedBytes(
-            `https://api.github.com/repos/${repository}/git/trees/${input.commit}?recursive=1`,
-          ),
-        ),
-      ),
-    );
-  if (tree.truncated)
-    throw new Error("Repository tree is truncated; use a complete file package import");
-  const selected = tree.tree.filter((f) => f.path.startsWith(`${directory}/`) && f.type === "blob");
-  const licenceFile =
-    selected.find((f) => /^LICENSE(?:\.txt|\.md)?$/i.test(f.path.slice(directory.length + 1))) ??
-    tree.tree.find((f) => /^LICENSE(?:\.txt|\.md)?$/i.test(f.path));
-  if (licenceFile && !selected.includes(licenceFile)) selected.push(licenceFile);
-  if (
-    selected.length > 65 ||
-    selected.some((f) => !["100644", "100755"].includes(f.mode)) ||
-    selected.reduce((sum, f) => sum + (f.size ?? 2_000_001), 0) > 1_400_000
-  )
-    throw new Error(
-      "Import needs a bounded package of regular files; symlinks and oversized packages are unsupported",
-    );
-  const files = [];
-  let licenceText = "";
-  for (const file of selected) {
-    const bytes = await fetchPinnedBytes(
-      `https://raw.githubusercontent.com/${repository}/${input.commit}/${file.path.split("/").map(encodeURIComponent).join("/")}`,
-    );
-    let text: string | undefined;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      /* Preserve binary assets exactly. */
-    }
-    if (file === licenceFile) licenceText = text ?? "";
-    files.push({
-      path: file.path.startsWith(`${directory}/`)
-        ? file.path.slice(directory.length + 1)
-        : "LICENSE.txt",
-      body: text ?? Buffer.from(bytes).toString("base64"),
-      encoding: text === undefined ? ("base64" as const) : ("utf8" as const),
-      ...(file.mode === "100755" ? { executable: true } : {}),
-    });
-  }
-  const preview = previewSkillImport({
-    files,
-    origin: {
-      ...input,
-      licence: licenceText.includes("Apache License")
-        ? "Apache-2.0"
-        : licenceText.includes("MIT License")
-          ? "MIT"
-          : "See source",
-      licenceText: licenceText || "No licence text supplied by this source.",
-    },
-  });
-  if (!licenceText)
-    preview.warnings.push(
-      "No source licence was found. Confirm usage and sharing rights before installation.",
-    );
-  return preview;
-}
-
-async function checkSkillSourceUpdate(value: unknown) {
-  const { input, repository, directory } = parseGitHubSource(value);
-  const response = await fetch(
-    `https://api.github.com/repos/${repository}/commits?path=${encodeURIComponent(directory)}&per_page=1`,
-    { redirect: "error", signal: AbortSignal.timeout(15_000) },
-  );
-  if (!response.ok) throw new Error("The source update could not be checked");
-  const [latest] = z
-    .array(z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }))
-    .parse(await response.json());
-  if (!latest || latest.sha === input.commit) return { current: true as const };
-  return {
-    current: false as const,
-    ...(await previewRepositorySkill({ ...input, commit: latest.sha })),
   };
 }

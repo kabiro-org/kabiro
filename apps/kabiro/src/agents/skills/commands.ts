@@ -19,13 +19,3 @@ export const skillImportInput = z
     origin: skillContentInput.shape.origin.optional(),
   })
   .strict();
-export const repositorySkillImportInput = z
-  .object({
-    repository: z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?$/),
-    commit: z.string().regex(/^[a-f0-9]{40}$/),
-    path: z
-      .string()
-      .regex(/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)*\/SKILL\.md$/)
-      .refine((path) => !path.split("/").some((part) => part === "." || part === "..")),
-  })
-  .strict();

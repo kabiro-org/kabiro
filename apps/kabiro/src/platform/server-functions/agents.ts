@@ -33,7 +33,7 @@ import {
   conversationReadInput,
   conversationStopInput,
 } from "../../agents/orchestrator/commands";
-import { repositorySkillImportInput, skillImportInput } from "../../agents/skills/commands";
+import { skillImportInput } from "../../agents/skills/commands";
 import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
 
 // --- Coding Agent ---
@@ -235,13 +235,6 @@ export const previewSkillImport = createServerFn({ method: "POST" })
     kabiro.skills.previewImport(kabiro.actorID, input),
   );
 
-export const previewRepositorySkill = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(repositorySkillImportInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.skills.previewRepository(kabiro.actorID, input),
-  );
-
 export const saveSkill = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillLibrarySaveInput))
@@ -257,16 +250,6 @@ export const saveSkillCover = createServerFn({ method: "POST" })
   .validator(zodArgs(libraryCoverInput))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.skills.saveCover(kabiro.actorID, input),
-  );
-
-const skillSourceUpdateArgs = z.tuple([z.uuid(), z.uuid().optional()]);
-
-export const checkSkillSourceUpdate = createServerFn({ method: "POST" })
-  .validator((args: [id: string, projectID?: string | undefined]) =>
-    skillSourceUpdateArgs.parse(args),
-  )
-  .handler(({ data: [id, projectID], context: { kabiro } }) =>
-    kabiro.skills.sourceUpdate(kabiro.actorID, id, projectID),
   );
 
 // --- Project Agents Studio ---

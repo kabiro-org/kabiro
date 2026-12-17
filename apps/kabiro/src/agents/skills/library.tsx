@@ -10,7 +10,6 @@ import type {
 } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
-import { Input } from "../../app/ui/input";
 import {
   createLibraryFilters,
   LIBRARY_SCREEN_CLASS,
@@ -31,9 +30,7 @@ import { LibraryCoverPicker } from "../../app/ui/library-cover-picker";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import {
-  checkSkillSourceUpdate,
   getSkillLibrary,
-  previewRepositorySkill,
   previewSkillImport,
   saveSkillChoice,
   saveSkillCover,
@@ -92,7 +89,6 @@ function SkillDetail(props: {
   onClose: () => void;
   onEdit: (entry: SkillLibraryEntry) => void;
   onSaveCover: (entry: SkillLibraryEntry, key: LibraryCoverKey) => Promise<boolean>;
-  onCheckSource: (entry: SkillLibraryEntry) => void;
   onHeading: (el: HTMLHeadingElement) => void;
 }) {
   const [sourceOpen, setSourceOpen] = createSignal(false);
@@ -291,16 +287,6 @@ function SkillDetail(props: {
                       licence: origin().licence,
                     })}
                   </p>
-                  <Show when={props.entry.editable}>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={props.busy || props.hasDraft}
-                      onClick={() => props.onCheckSource(props.entry)}
-                    >
-                      {t("settingsOps.skillsCheckSourceUpdatesBtn")}
-                    </button>
-                  </Show>
                   <h4>{t("settingsOps.skillsLicenceHeading")}</h4>
                   <pre>{origin().licenceText}</pre>
                 </section>
@@ -438,27 +424,6 @@ export function SkillLibrary(props: {
         ? "Choice saved for your new work in this Project"
         : `Default saved for new ${target === "system" ? "Kabiro" : "Project"} work`,
     );
-
-  function checkSource(entry: SkillLibraryEntry) {
-    if (draft()) return;
-    void mutate(async () => {
-      const rev = entry.current;
-      const result = await checkSkillSourceUpdate({
-        data: props.projectId ? [rev.id, props.projectId] : [rev.id],
-      });
-      if (result.current) return "The pinned source is current";
-      setDraft({
-        entry,
-        content: { ...result.content, key: rev.content.key, name: rev.content.name },
-        warnings: [
-          ...result.warnings,
-          "A newer pinned source is available. Compare it with the saved version under Files, source & options. Kabiro adaptations and your edits are not merged automatically.",
-        ],
-      });
-      setPanel("editor");
-      focusWorkflow(".skill-editor h3");
-    }, "Source check complete");
-  }
 
   function openSkill(id: string) {
     savedScroll = galleryScroll?.scrollTop ?? 0;
@@ -714,7 +679,6 @@ export function SkillLibrary(props: {
                         ),
                       )
                     }
-                    onCheckSource={checkSource}
                     onHeading={(el) => {
                       detailHeading = el;
                     }}
@@ -760,9 +724,6 @@ function SkillImportPanel(props: {
   const importAction = createSettingsAction({
     fallbackError: t("settingsOps.skillsImportPreviewError"),
   });
-  const [repository, setRepository] = createSignal("");
-  const [commit, setCommit] = createSignal("");
-  const [path, setPath] = createSignal("");
 
   const preview = (run: () => Promise<{ content: SkillContent; warnings: string[] }>) =>
     importAction.run(async () => props.onPreview(await run()));
@@ -808,7 +769,6 @@ function SkillImportPanel(props: {
         options={[
           { value: "file", label: t("settingsOps.skillsImportSourceFile") },
           { value: "directory", label: t("settingsOps.skillsImportSourceDirectory") },
-          { value: "repository", label: t("settingsOps.skillsImportSourceRepository") },
         ]}
         onChange={(value) => {
           setSource(value);
@@ -838,55 +798,6 @@ function SkillImportPanel(props: {
             onChange={(event) => void files(event.currentTarget.files)}
           />
         </label>
-      </Show>
-      <Show when={source() === "repository"}>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void preview(() =>
-              previewRepositorySkill({
-                data: [{ repository: repository(), commit: commit(), path: path() }],
-              }),
-            );
-          }}
-        >
-          <p>{t("settingsOps.skillsImportRepoHelp")}</p>
-          <label>
-            {t("settingsOps.skillsImportRepoUrl")}
-            <Input
-              required
-              type="url"
-              placeholder="https://github.com/owner/repository"
-              disabled={importAction.busy()}
-              value={repository()}
-              onValueChange={setRepository}
-            />
-          </label>
-          <label>
-            {t("settingsOps.skillsImportExactCommit")}
-            <Input
-              required
-              pattern="[a-f0-9]{40}"
-              placeholder={t("settingsOps.skillsImportCommitPlaceholder")}
-              disabled={importAction.busy()}
-              value={commit()}
-              onValueChange={setCommit}
-            />
-          </label>
-          <label>
-            {t("settingsOps.skillsImportSkillPath")}
-            <Input
-              required
-              placeholder="skills/my-skill/SKILL.md"
-              disabled={importAction.busy()}
-              value={path()}
-              onValueChange={setPath}
-            />
-          </label>
-          <button class="primary-button" type="submit" disabled={importAction.busy()}>
-            {t("common.previewImport")}
-          </button>
-        </form>
       </Show>
       <Show when={importAction.error()}>
         <p role="alert">{importAction.error()}</p>
