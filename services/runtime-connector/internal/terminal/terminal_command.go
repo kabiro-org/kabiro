@@ -6,9 +6,12 @@ import (
 
 	"github.com/creack/pty"
 
+	"kabiro.dev/services/runtime-connector/internal/commands"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
+
+const terminalPageBytes = 16384
 
 // MCP observes the same retained PTY without taking over its browser attachment.
 func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.CommandView, error) {
@@ -57,7 +60,7 @@ func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.Com
 		created = true
 		break
 	}
-	view := manager.commandSnapshot(session, 0)
+	view := session.commandView(0, terminalPageBytes)
 	manager.mutex.Unlock()
 	if created {
 		go manager.read(session)
@@ -66,12 +69,12 @@ func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.Com
 	return view, nil
 }
 
-func (manager *Manager) commandSnapshot(session *terminalSession, cursor uint64) protocol.CommandView {
-	stdout, from, next, lost := session.output.Read(cursor, 16384)
-	return protocol.CommandView{
-		ID: session.id, Digest: session.digest, State: "running", PID: session.command.Process.Pid,
-		StartedAt: session.startedAt, Stdout: stdout, StdoutFrom: from, StdoutNext: next, OutputLost: lost,
+func (session *terminalSession) commandView(cursor, maxChunk uint64) protocol.CommandView {
+	base := protocol.CommandView{
+		ID: session.id, Digest: session.digest, State: "running",
+		PID: session.command.Process.Pid, StartedAt: session.startedAt,
 	}
+	return commands.SnapshotView(base, &session.output, nil, protocol.CommandRead{Stdout: cursor}, maxChunk)
 }
 
 func (manager *Manager) ReadCommand(input protocol.CommandRead) (protocol.CommandView, error) {
@@ -86,13 +89,12 @@ func (manager *Manager) ReadCommand(input protocol.CommandRead) (protocol.Comman
 	if session == nil || !session.managed {
 		return protocol.CommandView{}, errors.New("terminal outcome is unavailable in this runtime")
 	}
-	return manager.commandSnapshot(session, input.Stdout), nil
+	return session.commandView(input.Stdout, terminalPageBytes), nil
 }
 
 func terminalCompletedPage(view protocol.CommandView, cursor uint64) protocol.CommandView {
 	tail := procutil.TailBuffer{Data: view.Stdout, Total: view.StdoutNext}
-	view.Stdout, view.StdoutFrom, view.StdoutNext, view.OutputLost = tail.Read(cursor, 16384)
-	return view
+	return commands.SnapshotView(view, &tail, nil, protocol.CommandRead{Stdout: cursor}, terminalPageBytes)
 }
 
 func (manager *Manager) InputCommand(input CommandInput, resize bool) (protocol.CommandView, error) {

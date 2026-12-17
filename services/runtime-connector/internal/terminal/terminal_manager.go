@@ -15,6 +15,7 @@ import (
 	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
 
+	"kabiro.dev/services/runtime-connector/internal/commands"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
@@ -157,13 +158,17 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	}
 }
 
-func stopTerminalSession(session *terminalSession) {
-	session.closeWrites()
-	_ = session.file.Close()
+func (session *terminalSession) killProcess() {
 	if session.command.Process != nil {
 		_ = syscall.Kill(-session.command.Process.Pid, syscall.SIGKILL)
 		_ = session.command.Process.Kill()
 	}
+}
+
+func stopTerminalSession(session *terminalSession) {
+	session.closeWrites()
+	_ = session.file.Close()
+	session.killProcess()
 	_ = session.command.Wait()
 }
 
@@ -324,28 +329,17 @@ func (manager *Manager) read(session *terminalSession) {
 	manager.mutex.Lock()
 	var final *protocol.CommandView
 	if session.managed {
-		view := manager.commandSnapshot(session, session.output.Total-uint64(len(session.output.Data)))
-		view.Stdout = append([]byte(nil), session.output.Data...)
-		view.StdoutNext = session.output.Total
-		view.State = "exited"
-		if session.cancelled || manager.ctx.Err() != nil {
-			view.State = "cancelled"
-		}
-		view.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		code := session.command.ProcessState.ExitCode()
-		view.ExitCode = &code
+		view := session.commandView(session.output.Total-uint64(len(session.output.Data)), 0)
+		commands.FinishView(&view, session.command.ProcessState.ExitCode(), session.cancelled || manager.ctx.Err() != nil)
 		manager.completed[session.id] = view
-		manager.closedIDs = append(manager.closedIDs, session.id)
-		if len(manager.closedIDs) > 128 {
-			if old, ok := manager.completed[manager.closedIDs[len(manager.closedIDs)-129]]; ok {
-				old.Stdout = nil
-				old.StdoutFrom = old.StdoutNext
-				manager.completed[old.ID] = old
+		if outID, delID := commands.TrackCompleted(&manager.closedIDs, session.id); outID != "" {
+			if old, ok := manager.completed[outID]; ok {
+				old.Stdout, old.StdoutFrom = nil, old.StdoutNext
+				manager.completed[outID] = old
 			}
-		}
-		if len(manager.closedIDs) > 512 {
-			delete(manager.completed, manager.closedIDs[0])
-			manager.closedIDs = manager.closedIDs[1:]
+			if delID != "" {
+				delete(manager.completed, delID)
+			}
 		}
 		final = &view
 	}
@@ -360,9 +354,7 @@ func (manager *Manager) read(session *terminalSession) {
 	streamID := session.attachment
 	manager.mutex.Unlock()
 	if final != nil {
-		final.Stdout = nil
-		data, _ := json.Marshal(final)
-		_ = manager.send(protocol.Message{Type: "command-state", Data: string(data)})
+		commands.PublishView(manager.send, *final, nil)
 	}
 	if current == session {
 		manager.Publish()
@@ -444,10 +436,7 @@ func (manager *Manager) Close(id string) error {
 	manager.mutex.Unlock()
 	manager.Publish()
 	session.closeWrites()
-	if session.command.Process != nil {
-		_ = syscall.Kill(-session.command.Process.Pid, syscall.SIGKILL)
-		_ = session.command.Process.Kill()
-	}
+	session.killProcess()
 	session.closeFile()
 	if streamID != "" {
 		_ = manager.send(protocol.Message{Type: "stream-close", StreamID: streamID})

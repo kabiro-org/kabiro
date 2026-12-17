@@ -10,11 +10,8 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,21 +22,6 @@ const (
 	maxDirectoryEntries = 10_000
 	savePrefix          = ".kabiro-save-"
 )
-
-type fileStatKey struct {
-	dev, ino             uint64
-	size                 int64
-	mtimeNano, ctimeNano int64
-}
-
-func statKeyFromUnix(st unix.Stat_t) fileStatKey {
-	return fileStatKey{
-		dev: uint64(st.Dev), ino: uint64(st.Ino), size: st.Size,
-		mtimeNano: st.Mtim.Nano(), ctimeNano: st.Ctim.Nano(),
-	}
-}
-
-var openat2Unsupported atomic.Bool
 
 var (
 	ErrPath     = errors.New("source path is not accessible")
@@ -63,7 +45,6 @@ type File struct {
 
 type Source struct {
 	root     *os.Root
-	rootDir  *os.File
 	rootDev  uint64
 	life     sync.RWMutex
 	writes   sync.Mutex
@@ -89,12 +70,13 @@ func Open(checkout string) (*Source, error) {
 		return nil, err
 	}
 	var st unix.Stat_t
-	if err := unix.Fstat(int(rootDir.Fd()), &st); err != nil {
-		_ = rootDir.Close()
+	err = unix.Fstat(int(rootDir.Fd()), &st)
+	_ = rootDir.Close()
+	if err != nil {
 		_ = root.Close()
 		return nil, err
 	}
-	return &Source{root: root, rootDir: rootDir, rootDev: uint64(st.Dev), closed: make(chan struct{})}, nil
+	return &Source{root: root, rootDev: uint64(st.Dev), closed: make(chan struct{})}, nil
 }
 
 func (source *Source) Close() error {
@@ -106,10 +88,6 @@ func (source *Source) Close() error {
 	}
 	close(source.closed)
 	err := source.root.Close()
-	if source.rootDir != nil {
-		_ = source.rootDir.Close()
-		source.rootDir = nil
-	}
 	source.root = nil
 	source.life.Unlock()
 	source.watchers.Wait()
@@ -145,77 +123,11 @@ func (source *Source) checkStat(stat unix.Stat_t) error {
 	return nil
 }
 
-// rejectSymlinkAncestors denies symlinks inside the root (e.g. metadata -> .git)
-// in addition to os.Root's confinement against escaping the root.
-func (source *Source) rejectSymlinkAncestors(rel string) error {
-	for i := 0; i < len(rel); i++ {
-		if rel[i] != '/' {
-			continue
-		}
-		info, err := source.root.Lstat(rel[:i])
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return ErrPath
-		}
-	}
-	return nil
-}
-
 func mapRootErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || strings.Contains(err.Error(), "escapes from parent") {
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || (err != nil && strings.Contains(err.Error(), "escapes from parent")) {
 		return ErrPath
 	}
 	return err
-}
-
-func (source *Source) openBounded(rel string) (*os.File, error) {
-	if !openat2Unsupported.Load() && source.rootDir != nil {
-		how := &unix.OpenHow{
-			Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK,
-			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
-		}
-		var (
-			fd  int
-			err error
-		)
-		for {
-			fd, err = unix.Openat2(int(source.rootDir.Fd()), rel, how)
-			if !errors.Is(err, unix.EINTR) {
-				break
-			}
-		}
-		runtime.KeepAlive(source.rootDir)
-		if err == nil {
-			fullName := source.root.Name()
-			if rel != "." {
-				fullName = filepath.Join(fullName, rel)
-			}
-			return os.NewFile(uintptr(fd), fullName), nil
-		}
-		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) {
-			openat2Unsupported.Store(true)
-		} else {
-			return nil, mapRootErr(err)
-		}
-	}
-	if err := source.rejectSymlinkAncestors(rel); err != nil {
-		return nil, mapRootErr(err)
-	}
-	if info, err := source.root.Lstat(rel); err != nil {
-		return nil, mapRootErr(err)
-	} else if info.Mode()&os.ModeSymlink != 0 {
-		return nil, ErrPath
-	}
-	file, err := source.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, mapRootErr(err)
-	}
-	return file, nil
 }
 
 func (source *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
@@ -229,9 +141,23 @@ func (source *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if rel == "" {
 		rel = "."
 	}
-	file, err := source.openBounded(rel)
+	// Reject in-root symlink ancestors (e.g. metadata -> .git); os.Root already
+	// enforces root confinement and O_NOFOLLOW below rejects a symlink leaf.
+	for i := range len(rel) {
+		if rel[i] != '/' {
+			continue
+		}
+		info, err := source.root.Lstat(rel[:i])
+		if err != nil {
+			return nil, unix.Stat_t{}, mapRootErr(err)
+		}
+		if !info.IsDir() {
+			return nil, unix.Stat_t{}, ErrPath
+		}
+	}
+	file, err := source.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, unix.Stat_t{}, err
+		return nil, unix.Stat_t{}, mapRootErr(err)
 	}
 	var stat unix.Stat_t
 	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
@@ -245,6 +171,15 @@ func (source *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	return file, stat, nil
 }
 
+func (source *Source) statPath(name string) (unix.Stat_t, error) {
+	file, stat, err := source.descriptor(name)
+	if err != nil {
+		return unix.Stat_t{}, err
+	}
+	file.Close()
+	return stat, nil
+}
+
 func metadata(stat unix.Stat_t) Metadata {
 	kind := "file"
 	if stat.Mode&unix.S_IFMT == unix.S_IFDIR {
@@ -256,11 +191,10 @@ func metadata(stat unix.Stat_t) Metadata {
 func (source *Source) Stat(name string) (Metadata, error) {
 	source.life.RLock()
 	defer source.life.RUnlock()
-	file, stat, err := source.descriptor(name)
+	stat, err := source.statPath(name)
 	if err != nil {
 		return Metadata{}, err
 	}
-	defer file.Close()
 	return metadata(stat), nil
 }
 
@@ -286,22 +220,14 @@ func (source *Source) statEntryAt(directory *os.File, entryName string) (unix.St
 	return stat, nil
 }
 
-func sameStat(a, b unix.Stat_t) bool {
-	return statKeyFromUnix(a) == statKeyFromUnix(b) && a.Nlink == b.Nlink
-}
-
 func (source *Source) Read(name string) (File, error) {
 	source.life.RLock()
 	defer source.life.RUnlock()
-	return source.read(name)
-}
-
-func (source *Source) read(name string) (File, error) {
-	file, _, err := source.readWithStat(name)
+	file, _, err := source.read(name)
 	return file, err
 }
 
-func (source *Source) readRegular(name string, verifyStable bool) ([]byte, unix.Stat_t, error) {
+func (source *Source) readBytes(name string) ([]byte, unix.Stat_t, error) {
 	file, stat, err := source.descriptor(name)
 	if err != nil {
 		return nil, unix.Stat_t{}, err
@@ -322,21 +248,11 @@ func (source *Source) readRegular(name string, verifyStable bool) ([]byte, unix.
 	if len(content) > MaxFileBytes {
 		return nil, unix.Stat_t{}, ErrTooLarge
 	}
-	if !verifyStable {
-		return content, stat, nil
-	}
-	before := stat
-	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
-		return nil, unix.Stat_t{}, err
-	}
-	if !sameStat(before, stat) || stat.Size != int64(len(content)) {
-		return nil, unix.Stat_t{}, ErrConflict
-	}
 	return content, stat, nil
 }
 
-func (source *Source) readWithStat(name string) (File, unix.Stat_t, error) {
-	content, stat, err := source.readRegular(name, true)
+func (source *Source) read(name string) (File, unix.Stat_t, error) {
+	content, stat, err := source.readBytes(name)
 	if err != nil {
 		return File{}, unix.Stat_t{}, err
 	}
@@ -344,10 +260,10 @@ func (source *Source) readWithStat(name string) (File, unix.Stat_t, error) {
 	return File{Metadata: metadata(stat), Content: content, Version: hex.EncodeToString(digest[:])}, stat, nil
 }
 
-func (source *Source) readRaw(name string) ([]byte, error) {
+func (source *Source) readFileBytes(name string) ([]byte, error) {
 	source.life.RLock()
 	defer source.life.RUnlock()
-	content, _, err := source.readRegular(name, false)
+	content, _, err := source.readBytes(name)
 	return content, err
 }
 
@@ -408,17 +324,14 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 		return File{}, ErrPath
 	}
 	parent := parentPath(name)
-	directory, _, err := source.descriptor(parent)
-	if err != nil {
+	if _, err := source.statPath(parent); err != nil {
 		return File{}, err
 	}
-	defer directory.Close()
 	requestedDigest := sha256.Sum256(content)
 	requestedVersion := hex.EncodeToString(requestedDigest[:])
 	mode := os.FileMode(0644)
-	var initialStat unix.Stat_t
 	if observed != "" {
-		current, existingStat, err := source.readWithStat(name)
+		current, existingStat, err := source.read(name)
 		if err == nil {
 			if current.Version == requestedVersion {
 				return current, nil // An identical save can recover a lost acknowledgement without another write.
@@ -427,7 +340,6 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 				return File{}, ErrConflict
 			}
 			mode = os.FileMode(existingStat.Mode & 0777)
-			initialStat = existingStat
 		} else if errors.Is(err, unix.ENOENT) {
 			return File{}, ErrConflict
 		} else {
@@ -441,7 +353,7 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 	tempPath := path.Join(parent, savePrefix+hex.EncodeToString(random[:]))
 	output, err := source.root.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
 	if err != nil {
-		return File{}, err
+		return File{}, mapRootErr(err)
 	}
 	keepTemp := false
 	defer func() {
@@ -456,26 +368,15 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 	if err := output.Chmod(mode); err != nil {
 		return File{}, err
 	}
-	base := path.Base(name)
 	if observed != "" {
-		latestStat, err := source.statEntryAt(directory, base)
-		if err != nil {
-			return File{}, ErrConflict
-		}
-		if !sameStat(initialStat, latestStat) {
-			latest, readErr := source.read(name)
-			if readErr != nil || latest.Version != observed {
-				return File{}, ErrConflict
-			}
-		}
 		if err := source.root.Rename(tempPath, name); err != nil {
-			return File{}, err
+			return File{}, mapRootErr(err)
 		}
 		keepTemp = true
 	} else {
 		if err := source.root.Link(tempPath, name); err != nil {
 			if errors.Is(err, os.ErrExist) {
-				current, _, readErr := source.readWithStat(name)
+				current, _, readErr := source.read(name)
 				if readErr == nil {
 					if current.Version == requestedVersion {
 						return current, nil // An identical create can recover a lost acknowledgement without another write.
@@ -484,7 +385,7 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 				}
 				return File{}, readErr
 			}
-			return File{}, err
+			return File{}, mapRootErr(err)
 		}
 		_ = source.root.Remove(tempPath)
 		keepTemp = true

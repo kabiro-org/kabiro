@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -13,7 +12,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
@@ -226,37 +224,43 @@ func TestLanguageInputQueueIsOrderedBoundedAndFencedAfterClose(t *testing.T) {
 	}
 }
 
-func nativeLanguageFixture(t *testing.T, glibc, musl string) (string, string, protocol.Assignment, string) {
+func nativeLanguageFixture(t *testing.T, bunModes map[string]os.FileMode) (string, string, protocol.Assignment) {
 	t.Helper()
-	root, log := t.TempDir(), filepath.Join(t.TempDir(), "probes")
+	root := t.TempDir()
 	toolsRoot := filepath.Join(root, "language-tools")
 	bunRoot := filepath.Join(root, "opencode")
-	t.Setenv("NATIVE_LANGUAGE_PROBE_LOG", log)
-	for p, content := range map[string]string{
-		filepath.Join(bunRoot, "glibc/bun"):                                     glibc,
-		filepath.Join(bunRoot, "musl/bun"):                                      musl,
-		filepath.Join(toolsRoot, "node_modules/typescript-language-server/lib/cli.mjs"): "packaged server fixture",
-		filepath.Join(toolsRoot, "node_modules/pyright/langserver.index.js"):            "packaged server fixture",
+	for _, rel := range []string{
+		"node_modules/typescript-language-server/lib/cli.mjs",
+		"node_modules/pyright/langserver.index.js",
 	} {
+		p := filepath.Join(toolsRoot, rel)
 		must(t, os.MkdirAll(filepath.Dir(p), 0700))
-		must(t, os.WriteFile(p, []byte(content), 0700))
+		must(t, os.WriteFile(p, []byte("packaged server fixture"), 0600))
+	}
+	for libc, mode := range bunModes {
+		p := filepath.Join(bunRoot, libc, "bun")
+		must(t, os.MkdirAll(filepath.Dir(p), 0700))
+		must(t, os.WriteFile(p, []byte("packaged bun fixture"), mode))
 	}
 	a := validAssignment()
 	a.WorkspaceFolder = t.TempDir()
 	a.RuntimeEnvironment = map[string]string{"VIRTUAL_ENV": "/project/.venv", "PYTHONPATH": "/project/deps"}
-	return toolsRoot, bunRoot, a, log
+	return toolsRoot, bunRoot, a
 }
 
 func TestNativeLanguageCommandUsesMountedLibcVariantsAndProjectEnvironment(t *testing.T) {
+	order := nativeLibcOrder()
 	for _, lang := range []string{"typescript", "python"} {
-		for _, libc := range []string{"glibc", "musl"} {
-			t.Run(lang+"/"+libc, func(t *testing.T) {
-				ok := "#!/bin/sh\nprintf '%s\\n' \"$0\" >> \"$NATIVE_LANGUAGE_PROBE_LOG\"\nexit 0\n"
-				glibc := ok
-				if libc == "musl" {
-					glibc = strings.Replace(ok, "exit 0", "exit 1", 1)
-				}
-				toolsRoot, bunRoot, a, log := nativeLanguageFixture(t, glibc, ok)
+		for _, tc := range []struct {
+			name     string
+			bunModes map[string]os.FileMode
+			wantLibc string
+		}{
+			{name: "preferred", bunModes: map[string]os.FileMode{"glibc": 0700, "musl": 0700}, wantLibc: order[0]},
+			{name: "fallback", bunModes: map[string]os.FileMode{order[1]: 0700}, wantLibc: order[1]},
+		} {
+			t.Run(lang+"/"+tc.name, func(t *testing.T) {
+				toolsRoot, bunRoot, a := nativeLanguageFixture(t, tc.bunModes)
 				for k, v := range map[string]string{
 					"PATH":                     "/project/bin",
 					"NODE_OPTIONS":             "--require=/project/hook.js",
@@ -276,7 +280,7 @@ func TestNativeLanguageCommandUsesMountedLibcVariantsAndProjectEnvironment(t *te
 					script = "pyright/langserver.index.js"
 				}
 				wantArgs := []string{cmd.Path, "--config=/dev/null", "--no-env-file", "--no-install", filepath.Join(toolsRoot, "node_modules", script), "--stdio"}
-				if cmd.Path != filepath.Join(bunRoot, libc, "bun") || cmd.Dir != a.WorkspaceFolder || !reflect.DeepEqual(cmd.Args, wantArgs) {
+				if cmd.Path != filepath.Join(bunRoot, tc.wantLibc, "bun") || cmd.Dir != a.WorkspaceFolder || !reflect.DeepEqual(cmd.Args, wantArgs) {
 					t.Fatalf("wrong native execution: %#v", cmd)
 				}
 				if cmd.Stderr == nil || cmd.Stderr == io.Discard {
@@ -293,23 +297,6 @@ func TestNativeLanguageCommandUsesMountedLibcVariantsAndProjectEnvironment(t *te
 						t.Fatalf("Project loader option %s reached packaged Bun", forbidden)
 					}
 				}
-				// Re-attaching in the same container must reuse the cached Bun path without re-probing.
-				otherLang := "python"
-				if lang == "python" {
-					otherLang = "typescript"
-				}
-				second, err := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, otherLang)
-				must(t, err)
-				if second.Path != cmd.Path {
-					t.Fatalf("cached bun mismatch: %s != %s", second.Path, cmd.Path)
-				}
-				wantProbes := filepath.Join(bunRoot, "glibc/bun") + "\n"
-				if libc == "musl" {
-					wantProbes += filepath.Join(bunRoot, "musl/bun") + "\n"
-				}
-				if probes, err := os.ReadFile(log); err != nil || string(probes) != wantProbes {
-					t.Fatalf("wrong libc probes (expected cached single probe): %q %v", probes, err)
-				}
 				var capped bytes.Buffer
 				cw := procutil.NewCappedWriter(&capped, 5)
 				n, wErr := cw.Write([]byte("abcdefg"))
@@ -322,7 +309,7 @@ func TestNativeLanguageCommandUsesMountedLibcVariantsAndProjectEnvironment(t *te
 }
 
 func TestNativeLanguageCommandRejectsMissingToolsAndUnrunnableLibc(t *testing.T) {
-	toolsRoot, bunRoot, a, _ := nativeLanguageFixture(t, "#!/bin/sh\nexit 1\n", "#!/bin/sh\nexit 1\n")
+	toolsRoot, bunRoot, a := nativeLanguageFixture(t, map[string]os.FileMode{"glibc": 0600, "musl": 0600})
 	for _, lang := range []string{"shell", "typescript", "python"} {
 		if cmd, err := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, lang); err == nil || cmd != nil {
 			t.Fatalf("accepted unavailable %s tools: %v", lang, cmd)
@@ -334,15 +321,5 @@ func TestNativeLanguageCommandRejectsMissingToolsAndUnrunnableLibc(t *testing.T)
 	}
 	if cmd, err := nativeLanguageCommand(t.Context(), a, t.TempDir(), t.TempDir(), "typescript"); err == nil || cmd != nil {
 		t.Fatal("missing image volume fell back to an injected runtime or Project Bun")
-	}
-}
-
-func TestNativeLanguageRuntimeProbesRespectCancellation(t *testing.T) {
-	toolsRoot, bunRoot, a, _ := nativeLanguageFixture(t, "#!/bin/sh\nprintf started >> \"$NATIVE_LANGUAGE_PROBE_LOG\"\nexec /bin/sleep 30\n", "#!/bin/sh\nexit 0\n")
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	if _, err := nativeLanguageCommand(ctx, a, toolsRoot, bunRoot, "python"); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
-		t.Fatalf("runtime probe cancellation failed: err=%v elapsed=%v", err, time.Since(start))
 	}
 }

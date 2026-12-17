@@ -16,8 +16,61 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-const commandOutputBytes = 32 << 10
-const maxConcurrentCommands = 8
+const (
+	commandOutputBytes    = 32 << 10
+	maxConcurrentCommands = 8
+)
+
+// SnapshotView reads bounded output windows from optional tail buffers into view.
+func SnapshotView(view protocol.CommandView, stdout, stderr *procutil.TailBuffer, cursor protocol.CommandRead, maxChunk uint64) protocol.CommandView {
+	var lostOut, lostErr bool
+	if stdout != nil {
+		view.Stdout, view.StdoutFrom, view.StdoutNext, lostOut = stdout.Read(cursor.Stdout, maxChunk)
+	}
+	if stderr != nil {
+		view.Stderr, view.StderrFrom, view.StderrNext, lostErr = stderr.Read(cursor.Stderr, maxChunk)
+	}
+	view.OutputLost = lostOut || lostErr
+	if view.ExitCode != nil {
+		code := *view.ExitCode
+		view.ExitCode = &code
+	}
+	return view
+}
+
+// FinishView records exit metadata on view.
+func FinishView(view *protocol.CommandView, exitCode int, cancelled bool) {
+	view.ExitCode = &exitCode
+	view.State = "exited"
+	if cancelled {
+		view.State = "cancelled"
+	}
+	view.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+// PublishView emits a compact command-state message without buffered output payloads.
+func PublishView(send func(protocol.Message) error, view protocol.CommandView, activeCount *int) {
+	if send == nil {
+		return
+	}
+	view.Stdout, view.Stderr = nil, nil
+	if data, err := json.Marshal(view); err == nil {
+		_ = send(protocol.Message{Type: "command-state", Data: string(data), CommandCount: activeCount})
+	}
+}
+
+// TrackCompleted appends id and returns IDs whose output (>128) or entry (>512) should be evicted.
+func TrackCompleted(order *[]string, id string) (evictOutput, evictEntry string) {
+	*order = append(*order, id)
+	if len(*order) > 128 {
+		evictOutput = (*order)[len(*order)-129]
+	}
+	if len(*order) > 512 {
+		evictEntry = (*order)[0]
+		*order = (*order)[1:]
+	}
+	return evictOutput, evictEntry
+}
 
 type workspaceCommand struct {
 	view       protocol.CommandView
@@ -76,13 +129,7 @@ func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandVi
 		manager.mutex.Unlock()
 		return view, nil
 	}
-	active := 0
-	for _, command := range manager.commands {
-		if command.view.State == "starting" || command.view.State == "running" {
-			active++
-		}
-	}
-	if active >= maxConcurrentCommands || manager.ctx.Err() != nil {
+	if manager.activeCountLocked() >= maxConcurrentCommands || manager.ctx.Err() != nil {
 		manager.mutex.Unlock()
 		return protocol.CommandView{}, errors.New("command execution is unavailable")
 	}
@@ -145,16 +192,7 @@ func (writer commandOutputWriter) Write(data []byte) (int, error) {
 }
 
 func (manager *Manager) snapshot(command *workspaceCommand, cursor protocol.CommandRead) protocol.CommandView {
-	view := command.view
-	var lostOut, lostErr bool
-	view.Stdout, view.StdoutFrom, view.StdoutNext, lostOut = command.stdout.Read(cursor.Stdout, 0)
-	view.Stderr, view.StderrFrom, view.StderrNext, lostErr = command.stderr.Read(cursor.Stderr, 0)
-	view.OutputLost = lostOut || lostErr
-	if view.ExitCode != nil {
-		code := *view.ExitCode
-		view.ExitCode = &code
-	}
-	return view
+	return SnapshotView(command.view, &command.stdout, &command.stderr, cursor, 0)
 }
 
 func (manager *Manager) Read(input protocol.CommandRead) (protocol.CommandView, error) {
@@ -170,29 +208,29 @@ func (manager *Manager) Read(input protocol.CommandRead) (protocol.CommandView, 
 func (manager *Manager) wait(command *workspaceCommand, process *exec.Cmd) {
 	_ = process.Wait()
 	manager.mutex.Lock()
-	code := process.ProcessState.ExitCode()
-	command.view.ExitCode = &code
-	command.view.State = "exited"
-	if command.cancelled || manager.ctx.Err() != nil {
-		command.view.State = "cancelled"
-	}
-	command.view.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	FinishView(&command.view, process.ProcessState.ExitCode(), command.cancelled || manager.ctx.Err() != nil)
 	command.process = nil
-	manager.completed = append(manager.completed, command.view.ID)
-	if len(manager.completed) > 128 {
-		oldest := manager.commands[manager.completed[len(manager.completed)-129]]
-		if oldest != nil {
+	if outID, delID := TrackCompleted(&manager.completed, command.view.ID); outID != "" {
+		if oldest := manager.commands[outID]; oldest != nil {
 			oldest.stdout.Data, oldest.stderr.Data = nil, nil
 		}
-	}
-	if len(manager.completed) > 512 {
-		delete(manager.commands, manager.completed[0])
-		manager.completed = manager.completed[1:]
+		if delID != "" {
+			delete(manager.commands, delID)
+		}
 	}
 	view := manager.snapshot(command, protocol.CommandRead{})
 	close(command.done)
 	manager.mutex.Unlock()
 	manager.publish(view)
+}
+
+func cancelLocked(command *workspaceCommand) {
+	if command.view.State == "running" {
+		command.cancelled = true
+		procutil.StopAssignedProcess(command.process)
+	} else if command.view.State == "starting" {
+		command.cancelled = true
+	}
 }
 
 func (manager *Manager) Cancel(id string) (protocol.CommandView, error) {
@@ -202,12 +240,7 @@ func (manager *Manager) Cancel(id string) (protocol.CommandView, error) {
 		manager.mutex.Unlock()
 		return protocol.CommandView{}, errors.New("command outcome is unavailable in this runtime")
 	}
-	if command.view.State == "running" {
-		command.cancelled = true
-		procutil.StopAssignedProcess(command.process)
-	} else if command.view.State == "starting" {
-		command.cancelled = true
-	}
+	cancelLocked(command)
 	view := manager.snapshot(command, protocol.CommandRead{})
 	manager.mutex.Unlock()
 	return view, nil
@@ -215,17 +248,11 @@ func (manager *Manager) Cancel(id string) (protocol.CommandView, error) {
 
 func (manager *Manager) publish(view protocol.CommandView) {
 	// Transport loss never cancels an admitted command. Reconnect republishes compact state.
-	view.Stdout, view.Stderr = nil, nil
-	data, err := json.Marshal(view)
-	if err == nil && manager.send != nil {
-		count := manager.ActiveCount()
-		_ = manager.send(protocol.Message{Type: "command-state", Data: string(data), CommandCount: &count})
-	}
+	count := manager.ActiveCount()
+	PublishView(manager.send, view, &count)
 }
 
-func (manager *Manager) ActiveCount() int {
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
+func (manager *Manager) activeCountLocked() int {
 	count := 0
 	for _, command := range manager.commands {
 		if command.view.State == "starting" || command.view.State == "running" {
@@ -233,6 +260,12 @@ func (manager *Manager) ActiveCount() int {
 		}
 	}
 	return count
+}
+
+func (manager *Manager) ActiveCount() int {
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	return manager.activeCountLocked()
 }
 
 func (manager *Manager) Reconnect() {
@@ -251,12 +284,7 @@ func (manager *Manager) Close() {
 	manager.mutex.Lock()
 	commands := make([]*workspaceCommand, 0, len(manager.commands))
 	for _, command := range manager.commands {
-		if command.view.State == "running" {
-			command.cancelled = true
-			procutil.StopAssignedProcess(command.process)
-		} else if command.view.State == "starting" {
-			command.cancelled = true
-		}
+		cancelLocked(command)
 		commands = append(commands, command)
 	}
 	manager.mutex.Unlock()
