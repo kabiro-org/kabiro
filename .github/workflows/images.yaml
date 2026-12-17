@@ -141,7 +141,7 @@ jobs:
             if [[ "$ROLE" == kabiro ]]; then
               docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
                 --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro \
-                --env KABIRO_SMOKE_ARTIFACTS=optional --entrypoint bun \
+                --entrypoint bun \
                 --volume "$PWD/scripts/kabiro/image-smoke.ts:/smoke/image-smoke.ts:ro" \
                 "$image_id" /smoke/image-smoke.ts
             elif [[ "$ROLE" == runtime-host ]]; then

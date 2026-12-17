@@ -104,10 +104,6 @@ RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts
   && rm packages/db/src/generate.ts \
   && rm -r packages/db/native \
   && chmod -R u=rwX,go=rX apps packages scripts templates deploy package.json upstream.json LICENSE
-# Every installed image embeds the exact runtime role references.
-ARG KABIRO_RUNTIME_ARTIFACTS=null
-RUN KABIRO_RUNTIME_ARTIFACTS="$KABIRO_RUNTIME_ARTIFACTS" bun -e 'await Bun.write("runtime-artifacts.json", process.env.KABIRO_RUNTIME_ARTIFACTS)' \
-  && chmod 0444 runtime-artifacts.json
 ENV NODE_ENV=production
 USER 1000:1000
 STOPSIGNAL SIGTERM

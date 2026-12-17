@@ -4,7 +4,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
 const root = process.cwd();
-const { runtimeArtifactsSchema } = await import(resolve(root, "scripts/kabiro/artifacts.ts"));
+await import(resolve(root, "scripts/kabiro/artifacts.ts"));
 await import(resolve(root, "scripts/kabiro/native-installation.ts"));
 await import(resolve(root, "scripts/kubernetes/preflight.ts"));
 await import(resolve(root, "apps/kabiro/src/platform/server/application.ts"));
@@ -41,9 +41,6 @@ for (const path of [
 ]) {
   statSync(resolve(root, path));
 }
-const bundle = await Bun.file(resolve(root, "runtime-artifacts.json")).json();
-if (!(bundle === null && process.env["KABIRO_SMOKE_ARTIFACTS"] === "optional"))
-  runtimeArtifactsSchema.parse(bundle);
 const kubectl = Bun.spawnSync(["kubectl", "version", "--client"], { stderr: "inherit" });
 if (kubectl.exitCode !== 0) throw new Error("kubectl does not start in Kabiro image");
 console.log(JSON.stringify({ kabiroImageSmoke: "ok" }));

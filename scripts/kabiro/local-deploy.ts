@@ -41,18 +41,6 @@ if (!imageBase) {
 }
 const imageTag = `${imageBase}:local-dev`;
 
-let runtimeArtifacts = process.env["KABIRO_RUNTIME_ARTIFACTS"];
-if (!runtimeArtifacts) {
-  const pod = await kubectlJsonpath(
-    ["pod", "-l", "app.kubernetes.io/component=kabiro"],
-    "{.items[0].metadata.name}",
-  );
-  if (!pod) throw new Error(`No running kabiro pod found in namespace ${namespace}`);
-  runtimeArtifacts = (
-    await kubectl(["exec", pod, "--", "cat", "/opt/kabiro/runtime-artifacts.json"])
-  ).stdout;
-}
-
 const buildStart = performance.now();
 const helmUpgrade = process.argv.includes("--upgrade");
 const pullFlag = process.env["KABIRO_BUILD_PULL"] === "1" ? ["--pull"] : ["--pull=false"];
@@ -71,8 +59,6 @@ await runStreaming([
   "deploy/kabiro/Dockerfile",
   "--build-arg",
   `KABIRO_SKIP_PRECOMPRESS=${skipPrecompress}`,
-  "--build-arg",
-  `KABIRO_RUNTIME_ARTIFACTS=${runtimeArtifacts}`,
   "-t",
   imageTag,
   ".",
@@ -100,8 +86,10 @@ if (!cleanDigest.startsWith("sha256:")) {
 }
 const clusterImage = `${imageBase}@${cleanDigest}`;
 
-const parsedArtifacts = JSON.parse(runtimeArtifacts) as Record<string, string>;
-const developerIdeImage = parsedArtifacts["developer-ide"];
+const parsedArtifacts = process.env["KABIRO_RUNTIME_ARTIFACTS"]
+  ? (JSON.parse(process.env["KABIRO_RUNTIME_ARTIFACTS"]) as Record<string, string>)
+  : undefined;
+const developerIdeImage = parsedArtifacts?.["developer-ide"];
 
 const rolloutStart = performance.now();
 if (helmUpgrade) {

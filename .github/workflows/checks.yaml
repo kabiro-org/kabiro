@@ -95,6 +95,5 @@ jobs:
         run: |
           docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
             --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
-            --env KABIRO_SMOKE_ARTIFACTS=optional \
             --volume "$PWD/scripts/kabiro/image-smoke.ts:/smoke/image-smoke.ts:ro" \
             kabiro-image-check /smoke/image-smoke.ts
