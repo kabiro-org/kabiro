@@ -319,19 +319,30 @@ CREATE TABLE "kabiro"."library_item" (
 	CONSTRAINT "library_item_scope_check" CHECK ((("scope" = 'personal'::text) AND ("owner_id" IS NOT NULL) AND ("project_id" IS NULL)) OR (("scope" = 'project'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NOT NULL)) OR (("scope" = 'system'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NULL)))
 );
 
-CREATE TABLE "kabiro"."model_settings" (
+CREATE TABLE "kabiro"."model_connection" (
+	"id" uuid,
+	"version" bigint,
+	"provider" text NOT NULL,
+	"endpoint" text NOT NULL,
+	"secret_key" text NOT NULL CONSTRAINT "model_connection_secret_key_key" UNIQUE,
+	"updated_by" uuid,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "model_connection_pkey" PRIMARY KEY("id","version")
+);
+
+CREATE TABLE "kabiro"."model_preference" (
 	"scope_type" text,
 	"scope_key" text,
 	"project_id" uuid,
 	"user_id" uuid,
 	"version" bigint DEFAULT 1 NOT NULL,
-	"settings" jsonb DEFAULT '{}' NOT NULL,
 	"connection_id" uuid,
 	"connection_version" bigint,
+	"settings" jsonb DEFAULT '{}' NOT NULL,
 	"updated_by" uuid,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "model_settings_pkey" PRIMARY KEY("scope_type","scope_key"),
-	CONSTRAINT "model_settings_connection_pair_check" CHECK (("connection_id" IS NULL) = ("connection_version" IS NULL))
+	CONSTRAINT "model_preference_pkey" PRIMARY KEY("scope_type","scope_key"),
+	CONSTRAINT "model_preference_connection_pair_check" CHECK (("connection_id" IS NULL) = ("connection_version" IS NULL))
 );
 
 CREATE TABLE "kabiro"."monitoring_hook" (
@@ -853,8 +864,6 @@ CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (
 CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" ("kind","project_id");
 CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" ("kind","owner_id");
 CREATE INDEX "library_item_current_revision_idx" ON "kabiro"."library_item" ("current_revision_id");
-CREATE UNIQUE INDEX "model_settings_connection_version_idx" ON "kabiro"."model_settings" ("connection_id","connection_version") WHERE "scope_type" = 'connection'::text;
-CREATE UNIQUE INDEX "model_settings_connection_secret_key_idx" ON "kabiro"."model_settings" (("settings"->>'secretKey')) WHERE "scope_type" = 'connection'::text;
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" ("project_id");
 CREATE INDEX "monitoring_incident_project_seen_idx" ON "kabiro"."monitoring_incident" ("project_id","last_seen_at");
 CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" ("project_id","received_at","id") WHERE "state" = ANY (ARRAY['queued'::text, 'diagnosing'::text]);
@@ -970,9 +979,11 @@ ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_user_i
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_current_created_by_user_id_fkey" FOREIGN KEY ("current_created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_authorized_by_user_id_fkey" FOREIGN KEY ("authorized_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."model_connection" ADD CONSTRAINT "model_connection_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_connection_fkey" FOREIGN KEY ("connection_id","connection_version") REFERENCES "kabiro"."model_connection"("id","version");
 ALTER TABLE "kabiro"."monitoring_hook" ADD CONSTRAINT "monitoring_hook_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."monitoring_hook" ADD CONSTRAINT "monitoring_hook_delegated_by_user_id_fkey" FOREIGN KEY ("delegated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."monitoring_incident" ADD CONSTRAINT "monitoring_incident_hook_id_monitoring_hook_id_fkey" FOREIGN KEY ("hook_id") REFERENCES "kabiro"."monitoring_hook"("id") ON DELETE CASCADE;
@@ -1045,5 +1056,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'cf7d9ca769fd214788dfddd4b0d1c7be54225096e16d42bc47bbf5370589c443');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'221c489b2d4514a0ee474d19beae707a9a008dbff079d90ad7897236c040d688');
 COMMIT;

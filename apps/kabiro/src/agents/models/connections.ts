@@ -3,7 +3,7 @@ import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { modelSettings, usageOperation } from "#db/schema";
+import { modelConnection, modelPreference, usageOperation } from "#db/schema";
 import {
   type CodingReasoning,
   type ModelConnectionReference,
@@ -34,8 +34,8 @@ type ModelsDatabase = ReturnType<typeof createDatabase>;
 type RoleSelectionInput = z.output<typeof modelRoleConnectionInput>;
 
 const DEFAULT_SETTINGS_WHERE = and(
-  eq(modelSettings.scopeType, "default"),
-  eq(modelSettings.scopeKey, "default"),
+  eq(modelPreference.scopeType, "default"),
+  eq(modelPreference.scopeKey, "default"),
 );
 
 function deploymentModelConnections(signingKey: string) {
@@ -78,22 +78,21 @@ function deploymentModelConnections(signingKey: string) {
 async function readConnection(db: DbExecutor, id: string, version?: number) {
   const [row] = await db
     .select({
-      version: modelSettings.connectionVersion,
-      provider: expression<ModelProvider>`${modelSettings.settings}->>'provider'`,
-      endpoint: expression<string>`${modelSettings.settings}->>'endpoint'`,
-      secretKey: expression<string>`${modelSettings.settings}->>'secretKey'`,
+      version: modelConnection.version,
+      provider: modelConnection.provider,
+      endpoint: modelConnection.endpoint,
+      secretKey: modelConnection.secretKey,
     })
-    .from(modelSettings)
+    .from(modelConnection)
     .where(
       and(
-        eq(modelSettings.scopeType, "connection"),
-        eq(modelSettings.connectionId, id),
-        ...(version !== undefined ? [eq(modelSettings.connectionVersion, version)] : []),
+        eq(modelConnection.id, id),
+        ...(version !== undefined ? [eq(modelConnection.version, version)] : []),
       ),
     )
-    .orderBy(desc(modelSettings.connectionVersion))
+    .orderBy(desc(modelConnection.version))
     .limit(1);
-  return row && row.version !== null ? { ...row, version: row.version } : undefined;
+  return row;
 }
 
 export async function readRoleConnectionReference(
@@ -102,11 +101,13 @@ export async function readRoleConnectionReference(
 ): Promise<ModelConnectionReference | undefined> {
   const [row] = await db
     .select({
-      connectionID: modelSettings.connectionId,
-      version: modelSettings.connectionVersion,
+      connectionID: modelPreference.connectionId,
+      version: modelPreference.connectionVersion,
     })
-    .from(modelSettings)
-    .where(and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, role)))
+    .from(modelPreference)
+    .where(
+      and(eq(modelPreference.scopeType, "role_connection"), eq(modelPreference.scopeKey, role)),
+    )
     .limit(1);
   return row?.connectionID && row.version !== null
     ? { connectionID: row.connectionID, version: row.version }
@@ -127,10 +128,10 @@ export async function resolveRoleModelConnection(
       .select({
         modelId:
           role === "planning"
-            ? expression<string | null>`${modelSettings.settings}->>'planningModelId'`
-            : expression<string | null>`${modelSettings.settings}->>'buildModelId'`,
+            ? expression<string | null>`${modelPreference.settings}->>'planningModelId'`
+            : expression<string | null>`${modelPreference.settings}->>'buildModelId'`,
       })
-      .from(modelSettings)
+      .from(modelPreference)
       .where(DEFAULT_SETTINGS_WHERE)
       .limit(1),
   ]);
@@ -165,7 +166,7 @@ async function persistRoleSelectionIn(
   if (result.status !== "ready") return;
   await requireSystemManagerIn(db, userID);
   await db
-    .insert(modelSettings)
+    .insert(modelPreference)
     .values({
       scopeType: "default",
       scopeKey: "default",
@@ -173,13 +174,13 @@ async function persistRoleSelectionIn(
       settings: {},
       updatedBy: userID,
     })
-    .onConflictDoNothing({ target: [modelSettings.scopeType, modelSettings.scopeKey] });
+    .onConflictDoNothing({ target: [modelPreference.scopeType, modelPreference.scopeKey] });
   const roleSettings = {
     modelId: input.modelId,
     check: { commandID: input.commandID, state: "finished" as const, result },
   };
   await db
-    .insert(modelSettings)
+    .insert(modelPreference)
     .values({
       scopeType: "role_connection",
       scopeKey: input.role,
@@ -190,12 +191,12 @@ async function persistRoleSelectionIn(
       updatedBy: userID,
     })
     .onConflictDoUpdate({
-      target: [modelSettings.scopeType, modelSettings.scopeKey],
+      target: [modelPreference.scopeType, modelPreference.scopeKey],
       set: {
         connectionId: input.connectionID,
         connectionVersion,
         settings: roleSettings,
-        version: expression`${modelSettings.version} + 1`,
+        version: expression`${modelPreference.version} + 1`,
         updatedBy: userID,
         updatedAt: expression`now()`,
       },
@@ -214,10 +215,10 @@ async function persistRoleSelectionIn(
     roleRules: rules,
   });
   await db
-    .update(modelSettings)
+    .update(modelPreference)
     .set({
-      settings: expression`CASE WHEN ${modelSettings.settings} ? 'planningModelId' OR ${modelSettings.settings} ? 'buildModelId' THEN ${modelSettings.settings} || ${patch}::jsonb ELSE ${fallbackIds}::jsonb || ${patch}::jsonb END`,
-      version: expression`${modelSettings.version} + 1`,
+      settings: expression`CASE WHEN ${modelPreference.settings} ? 'planningModelId' OR ${modelPreference.settings} ? 'buildModelId' THEN ${modelPreference.settings} || ${patch}::jsonb ELSE ${fallbackIds}::jsonb || ${patch}::jsonb END`,
+      version: expression`${modelPreference.version} + 1`,
       updatedBy: userID,
       updatedAt: expression`now()`,
     })
@@ -290,14 +291,14 @@ export function createModelConnections(
         await requireSystemManagerIn(tx, userID);
         const rows = await tx
           .select({
-            role: modelSettings.scopeKey,
-            connectionID: modelSettings.connectionId,
-            version: modelSettings.connectionVersion,
-            modelId: expression<string>`${modelSettings.settings}->>'modelId'`,
-            settings: modelSettings.settings,
+            role: modelPreference.scopeKey,
+            connectionID: modelPreference.connectionId,
+            version: modelPreference.connectionVersion,
+            modelId: expression<string>`${modelPreference.settings}->>'modelId'`,
+            settings: modelPreference.settings,
           })
-          .from(modelSettings)
-          .where(eq(modelSettings.scopeType, "role_connection"));
+          .from(modelPreference)
+          .where(eq(modelPreference.scopeType, "role_connection"));
         const byRole = new Map(rows.map((row) => [row.role, row]));
         return (["planning", "build"] as const).map((role): ModelRoleConnectionView => {
           const activeRow = byRole.get(role);
@@ -334,8 +335,8 @@ export function createModelConnections(
             "Reasoning selection is available for OpenAI models only.",
           );
         const [defaults] = await tx
-          .select({ version: modelSettings.version })
-          .from(modelSettings)
+          .select({ version: modelPreference.version })
+          .from(modelPreference)
           .where(DEFAULT_SETTINGS_WHERE)
           .limit(1);
         if ((defaults?.version ?? 0) !== input.settingsVersion)
@@ -385,20 +386,15 @@ export function createModelConnections(
       database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
         const rows = await tx
-          .selectDistinctOn([modelSettings.connectionId], {
-            connectionId: modelSettings.connectionId,
-            version: modelSettings.connectionVersion,
-            provider: expression<ModelProvider>`${modelSettings.settings}->>'provider'`,
-            endpoint: expression<string | null>`${modelSettings.settings}->>'endpoint'`,
+          .selectDistinctOn([modelConnection.id], {
+            connectionId: modelConnection.id,
+            version: modelConnection.version,
+            provider: modelConnection.provider,
+            endpoint: modelConnection.endpoint,
           })
-          .from(modelSettings)
-          .where(eq(modelSettings.scopeType, "connection"))
-          .orderBy(asc(modelSettings.connectionId), desc(modelSettings.connectionVersion));
-        return rows.flatMap((row) =>
-          row.connectionId && row.version !== null
-            ? [toConnectionView(row.connectionId, { ...row, version: row.version })]
-            : [],
-        );
+          .from(modelConnection)
+          .orderBy(asc(modelConnection.id), desc(modelConnection.version));
+        return rows.map((row) => toConnectionView(row.connectionId, row));
       }),
     async save(userID: string, value: ModelConnectionWrite): Promise<ModelConnectionView> {
       await requireSystemManagerIn(database.db, userID);
@@ -435,13 +431,12 @@ export function createModelConnections(
             "Model connection settings changed concurrently. Reload and try again.",
           );
         try {
-          await tx.insert(modelSettings).values({
-            scopeType: "connection",
-            scopeKey: `${input.connectionID}:${nextVersion}`,
-            connectionId: input.connectionID,
-            connectionVersion: nextVersion,
+          await tx.insert(modelConnection).values({
+            id: input.connectionID,
             version: nextVersion,
-            settings: { provider: input.provider, endpoint, secretKey },
+            provider: input.provider,
+            endpoint,
+            secretKey,
             updatedBy: userID,
           });
         } catch (cause) {

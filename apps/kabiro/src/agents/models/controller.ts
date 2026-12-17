@@ -1,8 +1,7 @@
 import { and, sql as drizzleSQL, eq } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { modelSettings } from "#db/schema";
+import { modelConnection, modelPreference } from "#db/schema";
 import {
   approvedModelCatalogue,
   codingReasoningInput,
@@ -35,11 +34,14 @@ export async function codingReasoningIn(db: DbExecutor) {
     .select({
       reasoning: drizzleSQL<
         string | null
-      >`${modelSettings.settings}->'roleRules'->'build'->>'reasoningEffort'`,
+      >`${modelPreference.settings}->'roleRules'->'build'->>'reasoningEffort'`,
     })
-    .from(modelSettings)
+    .from(modelPreference)
     .where(
-      and(eq(modelSettings.scopeType, "default"), eq(modelSettings.scopeKey, DEFAULT_SCOPE_KEY)),
+      and(
+        eq(modelPreference.scopeType, "default"),
+        eq(modelPreference.scopeKey, DEFAULT_SCOPE_KEY),
+      ),
     );
   return codingReasoningInput.parse(stored?.reasoning ?? "medium");
 }
@@ -76,7 +78,7 @@ async function upsertVersionedModelSettingsIn(
   const [changed] =
     params.version === 0
       ? await db
-          .insert(modelSettings)
+          .insert(modelPreference)
           .values({
             scopeType: params.scopeType,
             scopeKey: params.scopeKey,
@@ -87,23 +89,23 @@ async function upsertVersionedModelSettingsIn(
             ...(params.updatedBy ? { updatedBy: params.updatedBy } : {}),
           })
           .onConflictDoNothing()
-          .returning({ version: modelSettings.version })
+          .returning({ version: modelPreference.version })
       : await db
-          .update(modelSettings)
+          .update(modelPreference)
           .set({
-            version: drizzleSQL`${modelSettings.version} + 1`,
+            version: drizzleSQL`${modelPreference.version} + 1`,
             settings: params.settings,
             ...(params.updatedBy ? { updatedBy: params.updatedBy } : {}),
             updatedAt: drizzleSQL`now()`,
           })
           .where(
             and(
-              eq(modelSettings.scopeType, params.scopeType),
-              eq(modelSettings.scopeKey, params.scopeKey),
-              eq(modelSettings.version, params.version),
+              eq(modelPreference.scopeType, params.scopeType),
+              eq(modelPreference.scopeKey, params.scopeKey),
+              eq(modelPreference.version, params.version),
             ),
           )
-          .returning({ version: modelSettings.version });
+          .returning({ version: modelPreference.version });
   if (!changed)
     throw new CommandError("conflict", "Model settings changed elsewhere. Reload before saving.");
 }
@@ -125,31 +127,31 @@ export function createModelSettingsController(
   ) =>
     (
       await db
-        .select({ version: modelSettings.version, settings: modelSettings.settings })
-        .from(modelSettings)
-        .where(and(eq(modelSettings.scopeType, scopeType), eq(modelSettings.scopeKey, scopeKey)))
+        .select({ version: modelPreference.version, settings: modelPreference.settings })
+        .from(modelPreference)
+        .where(
+          and(eq(modelPreference.scopeType, scopeType), eq(modelPreference.scopeKey, scopeKey)),
+        )
     )[0];
 
   async function get(db: DbExecutor = database.db): Promise<ModelSettingsView> {
-    const connectionSettings = alias(modelSettings, "connection_settings");
     const [connections, catalogue, storedRow] = await Promise.all([
       db
         .select({
-          role: modelSettings.scopeKey,
-          provider: drizzleSQL<string>`${connectionSettings.settings}->>'provider'`,
-          modelId: drizzleSQL<string>`${modelSettings.settings}->>'modelId'`,
-          endpoint: drizzleSQL<string>`${connectionSettings.settings}->>'endpoint'`,
+          role: modelPreference.scopeKey,
+          provider: modelConnection.provider,
+          modelId: drizzleSQL<string>`${modelPreference.settings}->>'modelId'`,
+          endpoint: modelConnection.endpoint,
         })
-        .from(modelSettings)
+        .from(modelPreference)
         .innerJoin(
-          connectionSettings,
+          modelConnection,
           and(
-            eq(connectionSettings.scopeType, "connection"),
-            eq(connectionSettings.connectionId, modelSettings.connectionId),
-            eq(connectionSettings.connectionVersion, modelSettings.connectionVersion),
+            eq(modelConnection.id, modelPreference.connectionId),
+            eq(modelConnection.version, modelPreference.connectionVersion),
           ),
         )
-        .where(eq(modelSettings.scopeType, "role_connection")),
+        .where(eq(modelPreference.scopeType, "role_connection")),
       providerCatalogue(),
       readScopeRow(db, "default", DEFAULT_SCOPE_KEY),
     ]);

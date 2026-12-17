@@ -8,7 +8,7 @@ import {
   candidateReview,
   change,
   knowledgePage,
-  modelSettings,
+  modelConnection as modelConnectionTable,
   reviewFeedback,
   runtimeAttempt,
   ticket,
@@ -24,7 +24,7 @@ import {
   changeAgentRepairInput,
   changeAgentStartInput,
 } from "#domain/agent-execution";
-import type { CodingReasoning, ModelConnectionReference, ModelProvider } from "#domain/models";
+import type { CodingReasoning, ModelConnectionReference } from "#domain/models";
 import {
   candidateReviewInstructions,
   candidateReviewResultInput,
@@ -213,13 +213,12 @@ export function createChangeAdmission(
         : await codingReasoningIn(db);
     const [connRow] = modelConnection
       ? await db
-          .select({ provider: query<ModelProvider | null>`${modelSettings.settings}->>'provider'` })
-          .from(modelSettings)
+          .select({ provider: modelConnectionTable.provider })
+          .from(modelConnectionTable)
           .where(
             and(
-              eq(modelSettings.scopeType, "connection"),
-              eq(modelSettings.connectionId, modelConnection.connectionID),
-              eq(modelSettings.connectionVersion, modelConnection.version),
+              eq(modelConnectionTable.id, modelConnection.connectionID),
+              eq(modelConnectionTable.version, modelConnection.version),
             ),
           )
       : [];

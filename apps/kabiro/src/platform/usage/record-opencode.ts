@@ -1,7 +1,6 @@
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, modelSettings, usageOperation } from "#db/schema";
-import type { ModelProvider } from "#domain/models";
+import { agentTurn, modelConnection, usageOperation } from "#db/schema";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { runBounded } from "../../shared/run-bounded";
 import { createUsageJournal, drainOpenCodeUsage, listOpenCodeSessionTree } from "./journal";
@@ -61,17 +60,14 @@ export function createRecordedOpenCodeUsage(database: Database) {
         .select({
           projectID: agentTurn.projectId,
           createdBy: agentTurn.createdBy,
-          provider: sql<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
+          provider: modelConnection.provider,
           model: sql<string>`${agentTurn.authority}->>'modelId'`,
         })
         .from(agentTurn)
         .leftJoin(
-          modelSettings,
-          and(
-            eq(modelSettings.scopeType, "connection"),
-            sql`${modelSettings.connectionId}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid
-              AND ${modelSettings.connectionVersion}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
-          ),
+          modelConnection,
+          sql`${modelConnection.id}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid
+            AND ${modelConnection.version}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
         )
         .where(eq(agentTurn.id, turnID));
       if (!turn) throw new Error("Usage needs an admitted Build turn");
@@ -102,13 +98,12 @@ export function createRecordedOpenCodeUsage(database: Database) {
     }) {
       const [connRow] = input.modelConnection
         ? await database.db
-            .select({ provider: sql<ModelProvider | null>`${modelSettings.settings}->>'provider'` })
-            .from(modelSettings)
+            .select({ provider: modelConnection.provider })
+            .from(modelConnection)
             .where(
               and(
-                eq(modelSettings.scopeType, "connection"),
-                eq(modelSettings.connectionId, input.modelConnection.connectionID),
-                eq(modelSettings.connectionVersion, input.modelConnection.version),
+                eq(modelConnection.id, input.modelConnection.connectionID),
+                eq(modelConnection.version, input.modelConnection.version),
               ),
             )
         : [];

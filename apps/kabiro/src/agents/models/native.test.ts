@@ -704,8 +704,8 @@ test("model connection resolve() isolates cache by version, rejects version mism
   const query = async (condition: SQL) => {
     dbReads += 1;
     const { params } = dialect.sqlToQuery(condition);
-    const id = String(params[1] ?? "");
-    const ver = typeof params[2] === "number" ? params[2] : undefined;
+    const id = String(params[0] ?? "");
+    const ver = typeof params[1] === "number" ? params[1] : undefined;
     if (mismatch) {
       const hit = rows.find((r) => r.connectionId === id);
       return hit ? [{ ...hit, version: hit.version + 100 }] : [];
@@ -716,9 +716,11 @@ test("model connection resolve() isolates cache by version, rejects version mism
       .slice(0, 1);
   };
   type Ins = {
-    connectionId: string;
-    connectionVersion: number;
-    settings: Omit<(typeof rows)[number], "connectionId" | "version">;
+    id: string;
+    version: number;
+    provider: "openai";
+    endpoint: string;
+    secretKey: string;
   };
   const fakeDb = {
     select: () => ({
@@ -727,8 +729,8 @@ test("model connection resolve() isolates cache by version, rejects version mism
       }),
     }),
     insert: () => ({
-      values: async ({ connectionId, connectionVersion: version, settings }: Ins) =>
-        void rows.push({ connectionId, version, ...settings }),
+      values: async ({ id, version, provider, endpoint, secretKey }: Ins) =>
+        void rows.push({ connectionId: id, version, provider, endpoint, secretKey }),
     }),
     transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
   };

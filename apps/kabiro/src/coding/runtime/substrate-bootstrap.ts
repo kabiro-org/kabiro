@@ -198,11 +198,10 @@ async function workspaceAgentConfigIn(
         modelID: string | null;
         provider: ModelProvider | null;
         reasoningEffort: "medium" | "high" | "xhigh" | "max" | null;
-      }>(expression`SELECT t.authority->>'modelId' AS "modelID", m.settings->>'provider' AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
+      }>(expression`SELECT t.authority->>'modelId' AS "modelID", m.provider AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
         FROM kabiro.agent_turn t
-        LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
-          AND m.connection_id::text=t.authority->'modelConnection'->>'connectionID'
-          AND m.connection_version::text=t.authority->'modelConnection'->>'version'
+        LEFT JOIN kabiro.model_connection m ON m.id::text=t.authority->'modelConnection'->>'connectionID'
+          AND m.version::text=t.authority->'modelConnection'->>'version'
         WHERE t.change_id=${row.changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`)
     : [];
   const personal = row.changeID
