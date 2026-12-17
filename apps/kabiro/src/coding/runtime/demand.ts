@@ -124,8 +124,8 @@ export async function ensureAttemptReady(options: {
       if (verdict === "wake" && !woke && options.wake) {
         woke = true;
         await options.wake();
-        lastObservedAt = Number.NEGATIVE_INFINITY;
-        return "continue";
+        lastObservedAt = now();
+        return "wait";
       }
       lastObservedAt = now();
       return "wait";

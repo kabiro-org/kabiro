@@ -373,7 +373,9 @@ function collectSpanTelemetry(
 function extractServiceTelemetry(
   byTrace: ReadonlyMap<string, readonly ParsedSpan[]>,
 ): OtelServiceTopologyDelta {
-  const nowIso = new Date().toISOString();
+  // Quantize lastSeenAt to 1-minute buckets so steady-state OTLP batches with
+  // identical service/edge stats don't churn kabiro.project and broadcast SSE storms.
+  const nowIso = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
   const svcAgg = new Map<string, SvcAgg>();
   const edgeAgg = new Map<string, EdgeAgg>();
 

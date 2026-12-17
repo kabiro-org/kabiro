@@ -484,7 +484,8 @@ export function createDeveloperIDEEdge(
           (isEditorApplicationFile(parsed.suffix) ||
             parsed.suffix === "/__kabiro/context" ||
             sourceContextRoute.test(parsed.suffix))) ||
-        sourceActionRoute.test(parsed.suffix);
+        sourceActionRoute.test(parsed.suffix) ||
+        parsed.suffix.startsWith("/__kabiro/workspaces/");
       const authorized = await authorizeAccess(request, parsed.userID, !isFastPath);
       if (!authorized) return json({ error: "Editor access required" }, 401);
       if (

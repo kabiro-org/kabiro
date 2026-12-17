@@ -56,7 +56,11 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   );
   const query = createLiveQuery<EnvironmentSettingsView, EnvironmentScope>({
     scope: queryScope,
-    readSource: () => null,
+    readSource: ({ projectID }) => ({
+      projectId: projectID,
+      scope: "lifecycle",
+      resourceId: projectID,
+    }),
     staleCacheKey: ({ projectID, environment }) => `env:${projectID}:${environment}`,
     fetch: ({ projectID, environment }, signal) =>
       getEnvironment({ data: [projectID, environment], ...(signal ? { signal } : {}) }),

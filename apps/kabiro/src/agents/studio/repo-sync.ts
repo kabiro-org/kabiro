@@ -114,6 +114,9 @@ export function createProjectAgentRepoSync(dependencies: {
     activeSuggestionBranches.set(cacheKey, branch);
   }
 
+  const forgeCache = new Map<string, { paths: string[]; files: Map<string, string> }>();
+  const MAX_FORGE_CACHE = 24;
+
   async function loadForgeFiles(
     projectID: string,
     fresh = false,
@@ -127,6 +130,13 @@ export function createProjectAgentRepoSync(dependencies: {
       const defaultBranch = fresh
         ? await forge.getDefaultBranch(repository)
         : await forge.getDefaultBranchCached(repository);
+      const cacheKey = `${projectID}\0${defaultBranch.headSha}`;
+      const cached = forgeCache.get(cacheKey);
+      if (cached) {
+        forgeCache.delete(cacheKey);
+        forgeCache.set(cacheKey, cached);
+        return { paths: cached.paths.slice(), files: new Map(cached.files) };
+      }
       const entries = await forge.listFiles(repository, defaultBranch.headSha);
       const entryMap = new Map(entries.map((e) => [e.path, e]));
       const candidateEntries = entries
@@ -159,7 +169,13 @@ export function createProjectAgentRepoSync(dependencies: {
         }
       }
 
-      return { paths: entries.map((entry) => entry.path), files };
+      const paths = entries.map((entry) => entry.path);
+      if (forgeCache.size >= MAX_FORGE_CACHE) {
+        const oldest = forgeCache.keys().next().value;
+        if (oldest !== undefined) forgeCache.delete(oldest);
+      }
+      forgeCache.set(cacheKey, { paths, files: new Map(files) });
+      return { paths: paths.slice(), files };
     } catch {
       /* Repository may be initializing or unreachable; never block Studio. */
       return empty;

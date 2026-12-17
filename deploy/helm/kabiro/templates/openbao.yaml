@@ -1,4 +1,3 @@
-{{- $localStatus := "bao status -address=https://127.0.0.1:8200 -ca-cert=/bao/tls/ca.crt >/dev/null; result=$?; test \"$result\" -eq 0 -o \"$result\" -eq 2" -}}
 {{- $openbaoImage := include "kabiro.serviceImage" (dict "root" . "name" "openbao") -}}
 {{- $openbaoConfig := printf `{
   "storage": {"raft": {"path": "/bao/data", "node_id": "kabiro"}},
@@ -66,21 +65,24 @@ spec:
           securityContext:
             runAsNonRoot: true
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
-          # Only an initialized and unsealed OpenBao (exit 0) is Ready. The Service sets
+          # Only an initialized and unsealed OpenBao (HTTP 200) is Ready. The Service sets
           # publishNotReadyAddresses: true so Kabiro bootstrap and seal recovery can still
-          # reach OpenBao while it is sealed (exit 2).
+          # reach OpenBao while it is sealed. Native HTTPS probes avoid forking `bao status`
+          # 43,200 times/day on a 25m CPU container.
           readinessProbe:
-            exec:
-              command:
-                - sh
-                - -c
-                - 'bao status -address=https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200 -ca-cert=/bao/tls/ca.crt >/dev/null'
+            httpGet:
+              path: /v1/sys/health
+              port: 8200
+              scheme: HTTPS
             periodSeconds: 2
             timeoutSeconds: 5
-          # A sealed OpenBao (exit 2) is alive; only an unreachable listener (exit 1) restarts it.
+          # A sealed or uninitialized OpenBao is alive during boot; only an unreachable
+          # listener fails startup.
           startupProbe:
-            exec:
-              command: [sh, -c, {{ $localStatus | quote }}]
+            httpGet:
+              path: /v1/sys/health?sealedcode=200&uninitcode=200
+              port: 8200
+              scheme: HTTPS
             periodSeconds: 1
             timeoutSeconds: 5
             failureThreshold: 300

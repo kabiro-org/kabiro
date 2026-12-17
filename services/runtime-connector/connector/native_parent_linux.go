@@ -51,6 +51,7 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err := procutil.ProtectProcess(); err != nil {
 		return err
 	}
+	procutil.StartPID1ZombieReaper(ctx)
 	cfg, err := decodeSubstrateBootstrap(text)
 	if err != nil {
 		return err

@@ -214,19 +214,31 @@ export function createSetupInspection(input: {
     },
   ): Promise<{ mode: "main" | "pr"; inspection?: ReturnType<typeof toView>; prUrl?: string }> {
     const { row, repository, branch } = await loadProjectRepo(projectID, userID);
-    const proposal = await proposeFromRepo(repository, branch.headSha);
-    const candidateFiles =
-      options.files && options.files.length > 0
-        ? options.files
-        : proposal.files.filter((f) => f.action === "create");
+    const provided = options.files ?? [];
+    const providedPaths = new Set(provided.map((f) => f.path));
+    const hasAllRequired = requiredConfiguration.every((p) => providedPaths.has(p));
+    let candidateFiles: readonly { path: string; content: string }[];
+    let stackLabel = "Project";
+    let validationFiles: Array<{ path: string; content: string }>;
+    if (hasAllRequired) {
+      candidateFiles = provided;
+      validationFiles = [...provided];
+    } else {
+      const proposal = await proposeFromRepo(repository, branch.headSha);
+      stackLabel = proposal.stackLabel;
+      candidateFiles =
+        provided.length > 0 ? provided : proposal.files.filter((f) => f.action === "create");
+      const mergedForValidation = new Map(proposal.files.map((f) => [f.path, f.content]));
+      for (const f of candidateFiles) mergedForValidation.set(f.path, f.content);
+      validationFiles = [...mergedForValidation.entries()].map(([path, content]) => ({
+        path,
+        content,
+      }));
+    }
     if (candidateFiles.length === 0) {
       return { mode: options.mode, inspection: await start(projectID, userID) };
     }
-    const mergedForValidation = new Map(proposal.files.map((f) => [f.path, f.content]));
-    for (const f of candidateFiles) mergedForValidation.set(f.path, f.content);
-    const checked = validateAdoptionFiles(
-      [...mergedForValidation.entries()].map(([path, content]) => ({ path, content })),
-    );
+    const checked = validateAdoptionFiles(validationFiles);
     if (!checked.valid) {
       throw new CommandError(
         "invalid",
@@ -261,7 +273,7 @@ export function createSetupInspection(input: {
       expectedHeadSha: commitSha,
       title: "Configure Kabiro project setup",
       body: [
-        `Auto-generated Kabiro setup for **${proposal.stackLabel}**.`,
+        `Auto-generated Kabiro setup for **${stackLabel}**.`,
         "",
         "Files:",
         ...candidateFiles.map((f) => `- \`${f.path}\``),

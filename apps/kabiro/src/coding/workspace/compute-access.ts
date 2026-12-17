@@ -145,7 +145,7 @@ export function createWorkspaceComputeAccess(
           throw new CommandError("conflict", "Workspace compute changed during preparation");
         if (isAttemptReadyForAccess(hub, attemptID, current.state, sourceOnly)) return "done";
         const now = Date.now();
-        if (!WAITABLE_ATTEMPT_STATES.has(current.state) || now - lastObserveAt >= 1_500) {
+        if (!WAITABLE_ATTEMPT_STATES.has(current.state) || now - lastObserveAt >= 5_000) {
           lastObserveAt = now;
           const observedState = await verifyObservedAttempt(runtime, attemptID, signal);
           if (isAttemptReadyForAccess(hub, attemptID, observedState, sourceOnly)) return "done";

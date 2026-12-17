@@ -2,8 +2,10 @@ import { createSignal, For, Show } from "solid-js";
 import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
+import { SetupEnvironmentEditor } from "../../coding/environments/setup-env-editor";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
+import { getEnvironment, saveEnvironment } from "../server-functions/coding";
 import {
   commitProjectSetup,
   getSetupInspection,
@@ -42,7 +44,65 @@ export function SetupConfigurationStatus(props: {
     projectID: "",
     url: "",
   });
+  const [envDrafts, setEnvDrafts] = createSignal<Record<string, string>>({});
   const prUrl = () => (prState().projectID === props.projectID ? prState().url : "");
+
+  const envValueFor = (name: string, fallback: string) =>
+    Object.hasOwn(envDrafts(), name) ? (envDrafts()[name] ?? "") : fallback;
+
+  const setEnvValue = (name: string, value: string) =>
+    setEnvDrafts((prev) => ({ ...prev, [name]: value }));
+
+  const mergeEnvEntries = (entries: readonly { name: string; value: string }[]) =>
+    setEnvDrafts((prev) => {
+      const next = { ...prev };
+      for (const entry of entries) next[entry.name] = entry.value;
+      return next;
+    });
+
+  async function saveEnteredEnvVars(projectID: string, current: SetupProposal) {
+    const combined = new Map<string, string>();
+    for (const hint of current.envVars) {
+      const val = envValueFor(hint.name, hint.defaultValue).trim();
+      if (val.length > 0) combined.set(hint.name, val);
+    }
+    for (const [name, raw] of Object.entries(envDrafts())) {
+      const val = raw.trim();
+      if (val.length > 0) combined.set(name, val);
+    }
+    const entries = [...combined.entries()].map(([name, value]) => ({ name, value }));
+    if (entries.length === 0) return;
+    for (const targetEnv of ["development", "main-preview"] as const) {
+      const existing = await getEnvironment({ data: [projectID, targetEnv] }).catch(() => null);
+      if (!existing) continue;
+      const existingNames = new Set(existing.variables.map((v) => v.name));
+      const additions = entries.filter((e) => !existingNames.has(e.name));
+      if (additions.length === 0) continue;
+      await saveEnvironment({
+        data: [
+          projectID,
+          targetEnv,
+          {
+            commandID: crypto.randomUUID(),
+            version: existing.version,
+            variables: [
+              ...existing.variables.map((v) => ({
+                name: v.name,
+                runtime: v.runtime,
+                verification: v.verification,
+              })),
+              ...additions.map((a) => ({
+                name: a.name,
+                value: a.value,
+                runtime: true,
+                verification: true,
+              })),
+            ],
+          },
+        ],
+      }).catch(() => {});
+    }
+  }
 
   const inspection = createLiveQuery<SetupInspectionView | null>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
@@ -81,6 +141,7 @@ export function SetupConfigurationStatus(props: {
     if (!current) return;
     setPrState({ projectID, url: "" });
     await commitAction.run(async () => {
+      await saveEnteredEnvVars(projectID, current);
       const files = current.files
         .filter((f) => f.action === "create")
         .map(({ path, content }) => ({ path, content }));
@@ -125,13 +186,14 @@ export function SetupConfigurationStatus(props: {
                       .join(", ")}
                   </dd>
                 </Show>
-                <Show when={p().envHints.length > 0}>
-                  <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalEnvHints")}</dt>
-                  <dd class="m-0 font-mono text-ink-muted break-all">
-                    {p().envHints.slice(0, 12).join(", ")}
-                  </dd>
-                </Show>
               </dl>
+              <SetupEnvironmentEditor
+                hints={p().envVars}
+                values={envDrafts()}
+                disabled={commitAction.busy() || check.busy()}
+                onChange={setEnvValue}
+                onMergeEntries={mergeEnvEntries}
+              />
               <div class="grid gap-1">
                 <For each={p().files} keyed={(f) => f.path}>
                   {(file) => (

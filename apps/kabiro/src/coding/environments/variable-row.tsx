@@ -124,6 +124,75 @@ function EnvironmentVariableRow(props: {
   );
 }
 
+export function EnvironmentQuickAddBar(props: {
+  disabled: boolean;
+  onQuickAdd(name: string, value: string): void;
+  onPasteEnv(text: string): boolean;
+}) {
+  const [quickName, setQuickName] = createSignal("");
+  const [quickValue, setQuickValue] = createSignal("");
+
+  function submitQuickAdd() {
+    const trimmed = quickName().trim();
+    if (!trimmed || props.disabled) return;
+    props.onQuickAdd(trimmed, quickValue());
+    setQuickName("");
+    setQuickValue("");
+  }
+
+  const submitOnEnter = (event: KeyboardEvent) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    submitQuickAdd();
+  };
+
+  return (
+    <div class="environment-quick-add grid gap-1.5 px-4 py-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]">
+      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center gap-2 max-[640px]:grid-cols-[minmax(0,1fr)]">
+        <Input
+          type="text"
+          autocomplete="off"
+          spellcheck={false}
+          disabled={props.disabled}
+          aria-label={t("common.name")}
+          placeholder={t("settingsCore.envQuickAddKeyPlaceholder")}
+          value={quickName()}
+          onValueChange={setQuickName}
+          onPaste={(event) => {
+            const pasted = event.clipboardData?.getData("text") ?? "";
+            if ((pasted.includes("\n") || pasted.includes("=")) && props.onPasteEnv(pasted)) {
+              event.preventDefault();
+              setQuickName("");
+              setQuickValue("");
+            }
+          }}
+          onKeyDown={submitOnEnter}
+        />
+        <Input
+          type="password"
+          autocomplete="new-password"
+          spellcheck={false}
+          disabled={props.disabled}
+          aria-label={t("settingsCore.envValueLabel")}
+          placeholder={t("settingsCore.envValueLabel")}
+          value={quickValue()}
+          onValueChange={setQuickValue}
+          onKeyDown={submitOnEnter}
+        />
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={props.disabled || !quickName().trim()}
+          onClick={submitQuickAdd}
+        >
+          {t("common.add")}
+        </button>
+      </div>
+      <small class="text-xs text-ink-muted">{t("settingsCore.envQuickAddHint")}</small>
+    </div>
+  );
+}
+
 export function EnvironmentVariableList(props: {
   environment: ProjectEnvironment;
   current: EnvironmentSettingsView;
@@ -141,25 +210,9 @@ export function EnvironmentVariableList(props: {
   onDoneEditing(): void;
   onClearFilters(): void;
 }) {
-  const [quickName, setQuickName] = createSignal("");
-  const [quickValue, setQuickValue] = createSignal("");
   const editingIndex = () => (props.editor.kind === "editing" ? props.editor.index : undefined);
   const isSavedVariable = (variable: EnvironmentVariable) =>
     props.current.variables.some((item) => item.name === variable.name);
-
-  function submitQuickAdd() {
-    const trimmed = quickName().trim();
-    if (!trimmed || !props.canEditDraft) return;
-    props.onQuickAdd(trimmed, quickValue());
-    setQuickName("");
-    setQuickValue("");
-  }
-
-  const submitOnEnter = (event: KeyboardEvent) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    submitQuickAdd();
-  };
 
   return (
     <fieldset
@@ -167,49 +220,11 @@ export function EnvironmentVariableList(props: {
       aria-label={t("settingsCore.envVariablesListAria")}
     >
       <Show when={props.current.canManage}>
-        <div class="environment-quick-add grid gap-1.5 px-4 py-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]">
-          <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center gap-2 max-[640px]:grid-cols-[minmax(0,1fr)]">
-            <Input
-              type="text"
-              autocomplete="off"
-              spellcheck={false}
-              disabled={!props.canEditDraft}
-              aria-label={t("common.name")}
-              placeholder={t("settingsCore.envQuickAddKeyPlaceholder")}
-              value={quickName()}
-              onValueChange={setQuickName}
-              onPaste={(event) => {
-                const pasted = event.clipboardData?.getData("text") ?? "";
-                if ((pasted.includes("\n") || pasted.includes("=")) && props.onPasteEnv(pasted)) {
-                  event.preventDefault();
-                  setQuickName("");
-                  setQuickValue("");
-                }
-              }}
-              onKeyDown={submitOnEnter}
-            />
-            <Input
-              type="password"
-              autocomplete="new-password"
-              spellcheck={false}
-              disabled={!props.canEditDraft}
-              aria-label={t("settingsCore.envValueLabel")}
-              placeholder={t("settingsCore.envValueLabel")}
-              value={quickValue()}
-              onValueChange={setQuickValue}
-              onKeyDown={submitOnEnter}
-            />
-            <button
-              type="button"
-              class="quiet-button"
-              disabled={!props.canEditDraft || !quickName().trim()}
-              onClick={submitQuickAdd}
-            >
-              {t("common.add")}
-            </button>
-          </div>
-          <small class="text-xs text-ink-muted">{t("settingsCore.envQuickAddHint")}</small>
-        </div>
+        <EnvironmentQuickAddBar
+          disabled={!props.canEditDraft}
+          onQuickAdd={props.onQuickAdd}
+          onPasteEnv={props.onPasteEnv}
+        />
       </Show>
 
       <For each={props.visibleVariables} keyed={(entry) => entry.index}>

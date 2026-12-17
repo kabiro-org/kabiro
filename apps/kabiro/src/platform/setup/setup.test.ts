@@ -452,4 +452,27 @@ describe("starter template catalog", () => {
       }
     },
   );
+
+  test("proposeRepositorySetup parses .env.example defaults, derives local DB URLs, and flags secret-like keys", () => {
+    const proposal = proposeRepositorySetup({
+      filePaths: ["package.json", "docker-compose.yml", ".env.example"],
+      existingFiles: {
+        "package.json": JSON.stringify({ name: "app", scripts: { dev: "node index.js" } }),
+        "docker-compose.yml":
+          "services:\n  db:\n    image: postgres:17\n    environment:\n      POSTGRES_DB: forms\n      POSTGRES_USER: dev\n      POSTGRES_PASSWORD: pw\n  cache:\n    image: valkey:8\n",
+        ".env.example":
+          'DATABASE_URL=\nREDIS_URL=\nPUBLIC_SITE="https://example.test"\nOPENAI_API_KEY=\nPATH=/bad\n',
+      },
+    });
+    expect(proposal.envVars).toEqual([
+      {
+        name: "DATABASE_URL",
+        defaultValue: "postgres://dev:pw@127.0.0.1:5432/forms",
+        secretLike: false,
+      },
+      { name: "REDIS_URL", defaultValue: "redis://127.0.0.1:6379", secretLike: false },
+      { name: "PUBLIC_SITE", defaultValue: "https://example.test", secretLike: false },
+      { name: "OPENAI_API_KEY", defaultValue: "", secretLike: true },
+    ]);
+  });
 });

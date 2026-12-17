@@ -120,11 +120,7 @@ export function createKabiroStudioState(dependencies: {
       const projectID = selectedProjectID();
       if (!projectID || !canDevelopProject()) return undefined;
       const view = windowState.workspaceVisible() ? windowState.workspaceView() : undefined;
-      const active =
-        view === "system" ||
-        view === "agents" ||
-        view === "ide" ||
-        (windowState.agentOpen() && chatTarget().kind === "coding");
+      const active = view === "ide" || (windowState.agentOpen() && chatTarget().kind === "coding");
       return active ? ([projectID, wakeNonce()] as const) : undefined;
     },
     (target) => {

@@ -160,7 +160,10 @@ export function createSubstrateExecution(
     connectorPort: Number(endpoint.port || 443),
     egressHosts: config.egressHosts,
     openRegistryEgress: config.openRegistryEgress,
-    isolated: Boolean((isolated && isolated.isolatedKind !== "learning") || verificationID),
+    // Only release publication actors (which hold release publish credentials)
+    // strip default package-registry egress; personal, learning, staging, and
+    // verification actors can install lockfile dependencies out of the box.
+    isolated: isolated?.isolatedKind === "publication",
   });
 
   const locked = <T>(action: (sql: Database["client"]) => Promise<T>) =>

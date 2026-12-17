@@ -325,6 +325,7 @@ func RunSubstrateProject(ctx context.Context) error {
 		reportPreChildFailure(ctx, resp.Assignment, resp.ChildToken, err)
 		return err
 	}
+	procutil.StartPID1ZombieReaper(ctx)
 	finalizeWork := func(workCtx context.Context, resp runtimeEnvironmentByActorResponse, values map[string]string, uid string) (protocol.Assignment, string, error) {
 		if err := applyDefaultPackageCacheEnvironment(values, defaultPackageCacheDir); err != nil {
 			return protocol.Assignment{}, "", err

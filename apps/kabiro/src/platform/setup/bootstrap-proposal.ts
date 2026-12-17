@@ -11,12 +11,19 @@ type SetupProposalFile = {
   action: "create" | "keep";
 };
 
+type SetupEnvHint = {
+  name: string;
+  defaultValue: string;
+  secretLike: boolean;
+};
+
 export type SetupProposal = {
   stack: DetectedStack;
   stackLabel: string;
   workImage: string;
   services: Array<{ name: string; image: string; port: number }>;
   envHints: string[];
+  envVars: SetupEnvHint[];
   apps: Array<{ id: string; label: string; port: number }>;
   files: SetupProposalFile[];
   missingFiles: string[];
@@ -202,14 +209,16 @@ function resolveComposeLiteral(raw: string | undefined, fallback: string): strin
   return raw;
 }
 
-function detectComposeServices(composeText: string | undefined) {
-  const services: Array<{
-    name: string;
-    image: string;
-    port: number;
-    container: Record<string, unknown>;
-    volume?: Record<string, unknown>;
-  }> = [];
+type DetectedComposeService = {
+  name: string;
+  image: string;
+  port: number;
+  container: Record<string, unknown>;
+  volume?: Record<string, unknown>;
+};
+
+function detectComposeServices(composeText: string | undefined): DetectedComposeService[] {
+  const services: DetectedComposeService[] = [];
   if (!composeText) return services;
   try {
     const parsed = parseYAML(composeText, { maxAliasCount: 20 }) as {
@@ -276,16 +285,85 @@ function detectComposeServices(composeText: string | undefined) {
   return services;
 }
 
-function parseEnvHints(envExample: string | undefined): string[] {
+const SECRET_ENV_NAME_PATTERN =
+  /(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE)(?:_|$)/i;
+const RESERVED_SETUP_ENV_PATTERN =
+  /^(?:KABIRO_|KUBERNETES_|BAO_|PATH|HOME|USER|LOGNAME|SHELL|TERM|PWD|TMPDIR|LD_PRELOAD|LD_LIBRARY_PATH|BASH_ENV|ENV|IFS|CDPATH|ENV_SUPATH)$/;
+
+function stripEnvQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function readContainerEnv(service: DetectedComposeService | undefined, key: string): string {
+  const list = service?.container["env"];
+  if (!Array.isArray(list)) return "";
+  for (const item of list) {
+    if (
+      item &&
+      typeof item === "object" &&
+      (item as { name?: unknown }).name === key &&
+      typeof (item as { value?: unknown }).value === "string"
+    ) {
+      return (item as { value: string }).value;
+    }
+  }
+  return "";
+}
+
+function localServiceUrls(services: readonly DetectedComposeService[]): {
+  postgresUrl: string;
+  cacheUrl: string;
+} {
+  const pg = services.find((s) => s.name === "postgres");
+  const pgUser = readContainerEnv(pg, "POSTGRES_USER") || "postgres";
+  const pgPass = readContainerEnv(pg, "POSTGRES_PASSWORD") || "postgres";
+  const pgDb = readContainerEnv(pg, "POSTGRES_DB") || "app";
+  const postgresUrl = pg
+    ? `postgres://${encodeURIComponent(pgUser)}:${encodeURIComponent(pgPass)}@127.0.0.1:${pg.port}/${encodeURIComponent(pgDb)}`
+    : "";
+  const cache = services.find((s) => s.name === "valkey" || s.name === "redis");
+  const cacheUrl = cache ? `redis://127.0.0.1:${cache.port}` : "";
+  return { postgresUrl, cacheUrl };
+}
+
+function defaultEnvForService(
+  name: string,
+  urls: { postgresUrl: string; cacheUrl: string },
+): string {
+  if (urls.postgresUrl && /(?:^|_)DATABASE_URL$|^POSTGRES_URL$/.test(name)) return urls.postgresUrl;
+  if (urls.cacheUrl && /^(?:REDIS|VALKEY)_URL$/.test(name)) return urls.cacheUrl;
+  return "";
+}
+
+function parseEnvVars(
+  envExample: string | undefined,
+  services: readonly DetectedComposeService[],
+): SetupEnvHint[] {
   if (!envExample) return [];
-  const keys = new Set<string>();
+  const byName = new Map<string, SetupEnvHint>();
+  const urls = localServiceUrls(services);
   for (const line of envExample.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
-    const match = trimmed.match(/^([A-Z][A-Z0-9_]{1,79})\s*=/);
-    if (match?.[1]) keys.add(match[1]);
+    const match = trimmed.match(/^([A-Z][A-Z0-9_]{1,79})\s*=(.*)$/);
+    const name = match?.[1];
+    if (!name || RESERVED_SETUP_ENV_PATTERN.test(name) || byName.has(name)) continue;
+    const defaultValue = stripEnvQuotes(match[2] ?? "") || defaultEnvForService(name, urls);
+    byName.set(name, {
+      name,
+      defaultValue,
+      secretLike: SECRET_ENV_NAME_PATTERN.test(name),
+    });
+    if (byName.size >= 40) break;
   }
-  return [...keys].slice(0, 40);
+  return [...byName.values()];
 }
 
 function hasDependency(pkg: PackageManifest | null, name: string): boolean {
@@ -561,6 +639,7 @@ export function proposeRepositorySetup(input: {
     );
   }
 
+  const envVars = parseEnvVars(input.existingFiles[".env.example"], detectedServices);
   return {
     stack: detected.stack,
     stackLabel: detected.label,
@@ -570,7 +649,8 @@ export function proposeRepositorySetup(input: {
       image: input.imageOverrides?.[name] ?? image,
       port,
     })),
-    envHints: parseEnvHints(input.existingFiles[".env.example"]),
+    envHints: envVars.map((v) => v.name),
+    envVars,
     apps: systemObj.apps.map(({ id, label, port }) => ({ id, label, port })),
     files,
     missingFiles: files.filter((f) => f.action === "create").map((f) => f.path),
