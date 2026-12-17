@@ -314,7 +314,6 @@ type AskRuntime = {
   connection: ResolvedModelConnection;
   modelId: string;
   providerOptions: ReturnType<typeof modelProviderOptions>;
-  rateLimit: support.RateLimitState;
   requests?: { remaining: number } | undefined;
   usageSink?: WikiGenerationInput["usageSink"];
   signal: AbortSignal;
@@ -396,14 +395,7 @@ async function askWithRepair<T extends z.ZodType>(
   const rounds = TOOL_ROUNDS[id] ?? 2;
   const baseTokens = id === "writer" ? TOKENS.writer : TOKENS.default;
   const stage = {
-    model: support.retryRateLimited(await createAiSdkModel(rt.connection, rt.modelId), {
-      signal: rt.signal,
-      state: rt.rateLimit,
-      requests: rt.requests,
-      onWait: (ms) => {
-        rt.stats.pausedMs += ms;
-      },
-    }),
+    model: await createAiSdkModel(rt.connection, rt.modelId),
     tools,
     system: `${support.WIKI_INSTRUCTIONS}\n${task}\nYou have at most ${rounds} rounds of tool calls.`,
   };
@@ -494,7 +486,6 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
     connection,
     modelId: input.modelId,
     providerOptions: modelProviderOptions(connection, input.modelId),
-    rateLimit: { until: 0 },
     requests: input.providerRequests,
     usageSink: input.usageSink,
     signal,

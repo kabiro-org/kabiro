@@ -1,7 +1,6 @@
 import { Marked } from "marked";
 import { isStructuredOutputFailure } from "#domain/conversation";
 import type { KnowledgeIcon } from "#domain/knowledge";
-import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
 import { modelProbeFailure } from "../../agents/models/probe-result";
 
 export type WikiErrorCode = "conflict" | "structured" | "plan" | "quality" | "evidence";
@@ -64,105 +63,6 @@ export function wikiGenerationFailureMessage(cause: unknown, fallback: string) {
       return PROBE_MESSAGES[modelProbeFailure(rec) ?? ""];
     }) ?? fallback
   );
-}
-
-export type RateLimitState = { until: number };
-export type RetryOptions = {
-  signal: AbortSignal;
-  state: RateLimitState;
-  requests?: { remaining: number } | undefined;
-  retries?: number;
-  maximumWaitMs?: number;
-  now?: () => number;
-  onWait?: (milliseconds: number) => void;
-};
-
-function retryAfterMs(cause: unknown, now: number) {
-  const headers = findCause(cause, (r) =>
-    (r["statusCode"] ?? r["status"]) === 429
-      ? ((r["responseHeaders"] ?? r["headers"]) as Record<string, unknown> | undefined)
-      : undefined,
-  );
-  if (!headers || typeof headers !== "object") return undefined;
-  const hdr = (name: string) =>
-    Object.entries(headers)
-      .find(([k]) => k.toLowerCase() === name)?.[1]
-      ?.toString()
-      .trim();
-  const [ms, after] = [hdr("retry-after-ms"), hdr("retry-after")];
-  if (ms && /^\d+(?:\.\d+)?$/.test(ms)) return Math.ceil(Number(ms));
-  if (!after) return undefined;
-  if (/^\d+(?:\.\d+)?$/.test(after)) return Math.ceil(Number(after) * 1000);
-  const date = Date.parse(after);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - now);
-}
-
-const abortableSleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-
-export function retryRateLimited<T>(model: T, opts: RetryOptions): T {
-  if (!model || typeof model !== "object") return model;
-  const src = model as Record<string, unknown>;
-  const methods = ["doStream", "doGenerate"].filter((n) => typeof src[n] === "function");
-  if (!methods.length) return model;
-  const clock = opts.now ?? Date.now;
-  const waitReady = async () => {
-    for (let w = opts.state.until - clock(); w > 0; w = opts.state.until - clock()) {
-      const began = clock();
-      try {
-        await abortableSleep(w, opts.signal);
-      } finally {
-        opts.onWait?.(Math.max(0, clock() - began));
-      }
-    }
-  };
-  const nextWait = (cause: unknown, attempt: number) => {
-    const wait = retryAfterMs(cause, clock());
-    return attempt >= (opts.retries ?? 4) ||
-      wait === undefined ||
-      wait > (opts.maximumWaitMs ?? 60_000) ||
-      (opts.requests && opts.requests.remaining <= 0)
-      ? undefined
-      : wait;
-  };
-  const wrapped = Object.create(model as object) as T;
-  for (const name of methods) {
-    const orig = src[name] as (call: unknown) => Promise<unknown>;
-    Object.defineProperty(wrapped, name, {
-      configurable: true,
-      writable: true,
-      value: async (call: unknown) => {
-        for (let attempt = 0; ; attempt++) {
-          await waitReady();
-          opts.signal.throwIfAborted();
-          try {
-            return await orig.call(model, call);
-          } catch (cause) {
-            const wait = nextWait(cause, attempt);
-            if (wait === undefined) throw cause;
-            opts.state.until = Math.max(opts.state.until, clock() + wait);
-            await waitReady();
-            if (opts.requests) {
-              if (opts.requests.remaining <= 0) throw new ModelExecutionBoundError("requests");
-              opts.requests.remaining--;
-            }
-          }
-        }
-      },
-    });
-  }
-  return wrapped;
 }
 
 const SKIPPED_TOKENS = new Set(["code", "codespan", "html", "image"]);
