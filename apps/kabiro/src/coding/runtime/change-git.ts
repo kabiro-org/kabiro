@@ -52,55 +52,40 @@ export async function prepareAndPushChangeCommit(
       | undefined;
   },
 ): Promise<string> {
-  const prepareOp: Record<string, string> & {
-    operationId: string;
-    action: "git-prepare-commit" | "git-prepare-integration";
-    expectedSha: string;
-  } = {
+  const common = {
     operationId: input.operationId,
-    action: input.prepareAction,
-    expectedSha: input.expectedPrepareSha,
     commitMessage: input.commitMessage,
     authorName: input.authorName,
     authorEmail: input.authorEmail,
     ...(input.mergeParentSha !== undefined ? { mergeParentSha: input.mergeParentSha } : {}),
-    ...(input.prepareAction === "git-prepare-integration"
-      ? {
-          commitSha: "",
-          repositoryURL: input.repositoryURL,
-          branch: input.branch,
-          username: input.username,
-          password: input.password,
-        }
-      : {}),
   };
-  const prepared = await transport(input.attemptID, prepareOp);
-  if (!prepared.commitSHA) {
-    throw new Error(input.missingCommitError ?? "Runtime returned no commit identity");
-  }
-  const commitSHA = commitShaSchema.parse(prepared.commitSHA);
-  if (input.beforePush && (await input.beforePush(commitSHA)) === "already-pushed") {
-    return commitSHA;
-  }
-  const pushed = await transport(input.attemptID, {
-    operationId: input.operationId,
-    action: "git-push",
-    branch: input.branch,
-    expectedSha: input.expectedPushSha ?? input.expectedPrepareSha,
-    commitSha: commitSHA,
+  const remote = {
     repositoryURL: input.repositoryURL,
+    branch: input.branch,
     username: input.username,
     password: input.password,
-    commitMessage: input.commitMessage,
-    authorName: input.authorName,
-    authorEmail: input.authorEmail,
-    ...(input.mergeParentSha !== undefined ? { mergeParentSha: input.mergeParentSha } : {}),
+  };
+  const prepared = await transport(input.attemptID, {
+    ...common,
+    action: input.prepareAction,
+    expectedSha: input.expectedPrepareSha,
+    ...(input.prepareAction === "git-prepare-integration" ? { commitSha: "", ...remote } : {}),
+  });
+  if (!prepared.commitSHA)
+    throw new Error(input.missingCommitError ?? "Runtime returned no commit identity");
+  const commitSHA = commitShaSchema.parse(prepared.commitSHA);
+  if (input.beforePush && (await input.beforePush(commitSHA)) === "already-pushed")
+    return commitSHA;
+  const pushed = await transport(input.attemptID, {
+    ...common,
+    ...remote,
+    action: "git-push",
+    expectedSha: input.expectedPushSha ?? input.expectedPrepareSha,
+    commitSha: commitSHA,
   });
   const confirmed = input.confirmRemote
     ? await input.confirmRemote(commitSHA, pushed.remoteSHA)
     : pushed.remoteSHA === commitSHA;
-  if (!confirmed) {
-    throw new Error(input.unconfirmedPushError ?? "Remote commit was not confirmed");
-  }
+  if (!confirmed) throw new Error(input.unconfirmedPushError ?? "Remote commit was not confirmed");
   return commitSHA;
 }

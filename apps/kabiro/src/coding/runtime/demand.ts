@@ -1,18 +1,15 @@
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 
-export function runtimeDocumentRequest(request: Request) {
-  return request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate";
-}
-
-const FALLBACK_OBSERVE_INTERVAL_MS = 2_500;
+export const runtimeDocumentRequest = (request: Request) =>
+  request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate";
 
 export type RuntimeUpdateWaiter = {
   waitForUpdate?: (attemptID: string, timeoutMS: number, signal?: AbortSignal) => Promise<void>;
 };
-
 export type RuntimeConditionVerdict = "done" | "stop" | "wait" | "continue";
+export type EnsureAttemptVerdict = "done" | "wait" | "stop" | "wake";
 
-function sleepWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (!signal) return Bun.sleep(ms);
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -27,7 +24,7 @@ function sleepWithSignal(ms: number, signal: AbortSignal | undefined): Promise<v
   });
 }
 
-function waitOnce(
+const waitStep = (
   options: {
     attemptID: string;
     hub?: RuntimeUpdateWaiter | undefined;
@@ -35,12 +32,12 @@ function waitOnce(
     sleep?: ((ms: number) => Promise<unknown>) | undefined;
   },
   waitMS: number,
-): Promise<unknown> {
-  if (options.sleep) return options.sleep(waitMS);
-  if (options.hub?.waitForUpdate)
-    return options.hub.waitForUpdate(options.attemptID, waitMS, options.signal);
-  return sleepWithSignal(waitMS, options.signal);
-}
+) =>
+  options.sleep
+    ? options.sleep(waitMS)
+    : options.hub?.waitForUpdate
+      ? options.hub.waitForUpdate(options.attemptID, waitMS, options.signal)
+      : sleepWithSignal(waitMS, options.signal);
 
 /** Shared wait-for-ready loop driven by `hub.waitForUpdate` with signal-aware backoff. */
 export async function waitForRuntimeCondition(options: {
@@ -72,15 +69,13 @@ export async function waitForRuntimeCondition(options: {
       delayMS !== undefined
         ? Math.min(delayMS, Math.max(options.minWaitMS ?? 0, remaining))
         : remaining;
-    await waitOnce(options, waitMS);
+    await waitStep(options, waitMS);
     if (delayMS !== undefined) {
       const next = options.nextDelayMS ? options.nextDelayMS(delayMS) : delayMS;
       delayMS = options.maxDelayMS !== undefined ? Math.min(next, options.maxDelayMS) : next;
     }
   }
 }
-
-export type EnsureAttemptVerdict = "done" | "wait" | "stop" | "wake";
 
 /** Unified wake-and-wait primitive shared by runtime demand, workspace compute access, and source wake. */
 export async function ensureAttemptReady(options: {
@@ -101,9 +96,9 @@ export async function ensureAttemptReady(options: {
 }): Promise<boolean> {
   if (options.fastReady()) return true;
   const now = options.now ?? Date.now;
+  const interval = options.observeIntervalMS ?? 0;
   let woke = false;
   let lastObservedAt = Number.NEGATIVE_INFINITY;
-  const interval = options.observeIntervalMS ?? 0;
   return waitForRuntimeCondition({
     attemptID: options.attemptID,
     hub: options.hub,
@@ -124,8 +119,6 @@ export async function ensureAttemptReady(options: {
       if (verdict === "wake" && !woke && options.wake) {
         woke = true;
         await options.wake();
-        lastObservedAt = now();
-        return "wait";
       }
       lastObservedAt = now();
       return "wait";
@@ -148,18 +141,16 @@ export function createRuntimeDemand(
   sleep?: (ms: number) => Promise<unknown>,
   now = () => performance.now(),
 ) {
-  const tryUse = (attemptID: string) => Boolean(hub.ready?.(attemptID) && hub.use(attemptID));
-  const canWaitOnHub = Boolean(!sleep && hub.ready && hub.waitForUpdate);
-  const inflightGets = new Map<string, Promise<{ state: string; failure: string | null } | null>>();
-  const getAttempt = (attemptID: string) => {
-    let pending = inflightGets.get(attemptID);
-    if (!pending) {
-      pending = runtime.get(attemptID).finally(() => {
-        if (inflightGets.get(attemptID) === pending) inflightGets.delete(attemptID);
+  const inflight = new Map<string, Promise<{ state: string; failure: string | null } | null>>();
+  const getAttempt = (id: string) => {
+    let p = inflight.get(id);
+    if (!p) {
+      p = runtime.get(id).finally(() => {
+        if (inflight.get(id) === p) inflight.delete(id);
       });
-      inflightGets.set(attemptID, pending);
+      inflight.set(id, p);
     }
-    return pending;
+    return p;
   };
   return (attemptID: string, userID: string) =>
     ensureAttemptReady({
@@ -168,10 +159,10 @@ export function createRuntimeDemand(
       initialDelayMS: 250,
       maxDelayMS: 1_000,
       nextDelayMS: (delay) => delay + 250,
-      observeIntervalMS: canWaitOnHub ? FALLBACK_OBSERVE_INTERVAL_MS : 0,
+      observeIntervalMS: !sleep && hub.ready && hub.waitForUpdate ? 2_500 : 0,
       sleep,
       now,
-      fastReady: () => tryUse(attemptID),
+      fastReady: () => Boolean(hub.ready?.(attemptID) && hub.use(attemptID)),
       wake: async () => {
         await runtime.resumeForApp(attemptID, userID);
       },

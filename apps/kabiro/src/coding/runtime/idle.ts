@@ -47,11 +47,11 @@ const timestampMS = (v: Date | string | number) => {
   return Number.isFinite(n) ? n : 0;
 };
 
-export function rankIdlePreemptionCandidates<T extends IdlePreemptionCandidate>(
+export const rankIdlePreemptionCandidates = <T extends IdlePreemptionCandidate>(
   candidates: readonly T[],
   excludeAttemptID: string,
-): T[] {
-  return candidates
+): T[] =>
+  candidates
     .filter((c) => c.id !== excludeAttemptID)
     .sort(
       (a, b) =>
@@ -59,12 +59,11 @@ export function rankIdlePreemptionCandidates<T extends IdlePreemptionCandidate>(
         timestampMS(a.lastActivityAt) - timestampMS(b.lastActivityAt) ||
         a.id.localeCompare(b.id),
     );
-}
 
 /** Unified SQL idle predicate shared by periodic idle sweeps and capacity preemption. */
 function idleAttemptSQL(
   sql: Database["client"] | DatabaseTransaction,
-  opts: { mode: "preemption" | "periodic"; reviewMS?: number },
+  opts: { mode: "preemption" | "periodic"; reviewMS?: number | undefined },
 ) {
   const reviewSec = (opts.reviewMS ?? 0) / 1000;
   const capacityBlockedVerification = sql`EXISTS(
@@ -110,44 +109,60 @@ async function claimAndPauseAttempt(
   input: {
     attemptID: string;
     ownerID: string | null;
-    singleflight: "blocking" | "try";
+    mode: "preemption" | "periodic";
+    idleMS: number;
+    quietMS: number;
+    reviewMS?: number;
     hub?: IdleHub | undefined;
-    precheck?: () => boolean;
-    claimInTx: (tx: DatabaseTransaction) => Promise<boolean>;
-    claimHub: () => { allowed: boolean; claimed: boolean };
-    executePause: () => Promise<unknown>;
+    pause: (attemptID: string) => Promise<unknown>;
   },
 ): Promise<boolean> {
-  const { attemptID, hub } = input;
-  if (input.precheck && !input.precheck()) return false;
+  const { attemptID, ownerID, mode, idleMS, quietMS, reviewMS, hub } = input;
+  const preemption = mode === "preemption";
+  if (
+    hub &&
+    ((preemption && hub.connected?.(attemptID) === false) ||
+      (hub.isIdleCandidate && !hub.isIdleCandidate(attemptID, idleMS, quietMS)))
+  )
+    return false;
+
   let claimed = false;
   const runClaim = async () => {
     try {
       return await database.client.begin(async (tx) => {
-        if (!(await input.claimInTx(tx))) return false;
-        const hubClaim = input.claimHub();
-        if (!hubClaim.allowed) return false;
-        claimed = hubClaim.claimed;
-        return true;
+        const [idle] = preemption
+          ? await tx<{ id: string }[]>`
+              SELECT a.id FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+              WHERE a.id=${attemptID} AND a.state='ready' AND a.deleted_at IS NULL
+                AND ${idleAttemptSQL(tx, { mode: "preemption" })}`
+          : await tx<{ id: string }[]>`
+              SELECT a.id FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+              WHERE a.id=${attemptID} AND a.state='ready' AND ${idleAttemptSQL(tx, { mode: "periodic", reviewMS })}`;
+        if (!idle) return false;
+        if (!hub) return true;
+        if (preemption && hub.connected?.(attemptID) === false) return false;
+        claimed = hub.claimIdle(attemptID, idleMS, quietMS);
+        return claimed;
       });
     } catch (cause) {
       if (claimed) hub?.releaseIdle(attemptID);
       throw cause;
     }
   };
-  const admitted = !input.ownerID
+
+  const admitted = !ownerID
     ? await runClaim()
-    : input.singleflight === "blocking"
-      ? await withRuntimeSingleflight(`runtime:${input.ownerID}`, runClaim)
-      : await withTryRuntimeSingleflight(`runtime:${input.ownerID}`, runClaim).then((p) =>
+    : preemption
+      ? await withTryRuntimeSingleflight(`runtime:${ownerID}`, runClaim).then((p) =>
           p.acquired ? p.value : false,
-        );
+        )
+      : await withRuntimeSingleflight(`runtime:${ownerID}`, runClaim);
   if (!admitted) {
     if (claimed) hub?.releaseIdle(attemptID);
     return false;
   }
   try {
-    await input.executePause();
+    await input.pause(attemptID);
     return true;
   } catch (cause) {
     if (claimed) hub?.releaseIdle(attemptID);
@@ -158,16 +173,15 @@ async function claimAndPauseAttempt(
 export const isResourceExhaustedError = (cause: unknown): cause is SubstrateRPCError =>
   cause instanceof SubstrateRPCError && cause.code === "ResourceExhausted";
 
-export async function resumeWithIdlePreemption(
-  call: () => Promise<unknown>,
+export async function resumeWithIdlePreemption<T>(
+  call: () => Promise<T>,
   attemptID: string,
   canPreempt: boolean,
   preemptIdle?: IdlePreemptHandler,
-): Promise<void> {
+): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      await call();
-      return;
+      return await call();
     } catch (cause) {
       if (
         attempt >= 2 ||
@@ -181,9 +195,7 @@ export async function resumeWithIdlePreemption(
   }
 }
 
-export type CapacityPreemptionController = {
-  pause(attemptID: string): Promise<unknown>;
-};
+export type CapacityPreemptionController = { pause(attemptID: string): Promise<unknown> };
 export type CapacityPreemptionOptions = {
   hub?: IdleHub | undefined;
   personalIdleMS?: number | undefined;
@@ -241,34 +253,18 @@ export async function preemptIdleAttemptForCapacity(
   for (const candidate of candidates) {
     try {
       const [idleMS, quietMS] = windows[candidate.kind];
-      const paused = await claimAndPauseAttempt(database, {
-        attemptID: candidate.id,
-        ownerID: candidate.workspaceID ?? candidate.isolatedOwnerID ?? null,
-        singleflight: "try",
-        hub: options?.hub,
-        precheck: () => {
-          const hub = options?.hub;
-          if (!hub) return true;
-          if (hub.connected?.(candidate.id) === false) return false;
-          return !hub.isIdleCandidate || hub.isIdleCandidate(candidate.id, idleMS, quietMS);
-        },
-        claimInTx: async (tx) => {
-          const [stillIdle] = await tx<{ id: string }[]>`
-            SELECT a.id FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-            WHERE a.id=${candidate.id} AND a.state='ready' AND a.deleted_at IS NULL
-              AND ${idleAttemptSQL(tx, { mode: "preemption" })}`;
-          return Boolean(stillIdle);
-        },
-        claimHub: () => {
-          const hub = options?.hub;
-          if (!hub) return { allowed: true, claimed: false };
-          if (hub.connected?.(candidate.id) === false) return { allowed: false, claimed: false };
-          const claimed = hub.claimIdle(candidate.id, idleMS, quietMS);
-          return { allowed: claimed, claimed };
-        },
-        executePause: () => controller.pause(candidate.id),
-      });
-      if (paused) return true;
+      if (
+        await claimAndPauseAttempt(database, {
+          attemptID: candidate.id,
+          ownerID: candidate.workspaceID ?? candidate.isolatedOwnerID ?? null,
+          mode: "preemption",
+          idleMS,
+          quietMS,
+          hub: options?.hub,
+          pause: (id) => controller.pause(id),
+        })
+      )
+        return true;
     } catch (cause) {
       reportFailure("Idle capacity preemption failed")(cause);
     }
@@ -290,27 +286,6 @@ export function createIdleCompute(
   let closed = false;
   let after: string | null = null;
 
-  const pauseIdleCandidate = (attempt: { id: string; workspaceID: string }) =>
-    claimAndPauseAttempt(database, {
-      attemptID: attempt.id,
-      ownerID: attempt.workspaceID,
-      singleflight: "blocking",
-      hub,
-      precheck: () => !hub.isIdleCandidate || hub.isIdleCandidate(attempt.id, idleMS, quietMS),
-      claimInTx: async (tx) => {
-        const [idle] = await tx<{ id: string }[]>`
-          SELECT a.id FROM kabiro.runtime_attempt a
-          JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-          WHERE a.id=${attempt.id} AND a.state='ready' AND ${idleAttemptSQL(tx, { mode: "periodic", reviewMS })}`;
-        return Boolean(idle);
-      },
-      claimHub: () => {
-        const claimed = hub.claimIdle(attempt.id, idleMS, quietMS);
-        return { allowed: claimed, claimed };
-      },
-      executePause: () => runtimes.pause(attempt.id),
-    });
-
   async function reconcile(): Promise<boolean> {
     if (!idleMS || closed) return false;
     const candidates = await database.client<{ id: string; workspaceID: string }[]>`
@@ -323,10 +298,7 @@ export function createIdleCompute(
     let hasError = false;
     const recordError = (label: string, cause: unknown) => {
       reportFailure(label)(cause);
-      if (!hasError) {
-        hasError = true;
-        firstError = cause;
-      }
+      if (!hasError) [hasError, firstError] = [true, cause];
     };
     let pausedAny = false;
     await runBounded(
@@ -334,7 +306,19 @@ export function createIdleCompute(
       8,
       async (attempt) => {
         try {
-          if (await pauseIdleCandidate(attempt)) pausedAny = true;
+          if (
+            await claimAndPauseAttempt(database, {
+              attemptID: attempt.id,
+              ownerID: attempt.workspaceID,
+              mode: "periodic",
+              idleMS,
+              quietMS,
+              reviewMS,
+              hub,
+              pause: (id) => runtimes.pause(id),
+            })
+          )
+            pausedAny = true;
         } catch (cause) {
           recordError("Idle compute candidate failed", cause);
         }

@@ -39,11 +39,6 @@ import { withRuntimeSingleflight } from "../../platform/installation/maintenance
 import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { readComputeSize, substrateResources } from "./substrate-resources";
-export {
-  absentBoundNativeResource,
-  createOrGetNativeResource,
-  deleteNativeResource,
-} from "./substrate-resources";
 import {
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
@@ -56,6 +51,11 @@ import {
   substrateTemplateSHA256,
 } from "./substrate-template";
 
+export {
+  absentBoundNativeResource,
+  createOrGetNativeResource,
+  deleteNativeResource,
+} from "./substrate-resources";
 export type { FrozenProjectTemplate, ProjectConfigurationReader };
 export type SubstrateDatabase = ReturnType<typeof createDatabase>;
 type Tx = DatabaseTransaction;
@@ -75,7 +75,6 @@ const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): ComputeSi
     ? { cpuMilli: Math.max(base.cpuMilli, prior.cpuMilli), memoryMiB: prior.memoryMiB }
     : base;
 export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
-
 export const substrateDigestImageSchema = z
   .string()
   .regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/);
@@ -96,10 +95,7 @@ const installationConfiguration = z.strictObject({
       u.protocol === "wss:" &&
       u.hostname !== "localhost" &&
       !u.hostname.endsWith(".localhost") &&
-      !u.username &&
-      !u.password &&
-      !u.search &&
-      !u.hash &&
+      !(u.username || u.password || u.search || u.hash) &&
       u.pathname === "/internal/runtime-connect"
     );
   }, "Native Connector requires an exact WSS Kabiro endpoint"),
@@ -162,28 +158,29 @@ export function retainedSubstrateConfiguration(
   desired: SubstrateWorkspaceConfiguration,
   value: unknown,
 ): SubstrateWorkspaceConfiguration {
-  const retained = value as SubstrateWorkspaceConfiguration;
-  if (!retained || retained.projectID !== desired.projectID)
+  const r = value as SubstrateWorkspaceConfiguration;
+  if (!r || r.projectID !== desired.projectID)
     throw new Error("Native provisioning configuration differs from Project");
-  const selected: SubstrateWorkspaceConfiguration = {
-    ...desired,
-    connectorURL: retained.connectorURL,
-    workloadImage: retained.workloadImage,
-    profile: retained.profile,
-    runtime: retained.runtime,
-    workerSelector: retained.workerSelector,
-    egressHosts: retained.egressHosts,
+  const {
+    openRegistryEgress: _o,
+    resources: _r,
+    browserResources: _b,
+    publicOrigin: _p,
+    ...base
+  } = desired;
+  return {
+    ...base,
+    connectorURL: r.connectorURL,
+    workloadImage: r.workloadImage,
+    profile: r.profile,
+    runtime: r.runtime,
+    workerSelector: r.workerSelector,
+    egressHosts: r.egressHosts,
+    ...(r.openRegistryEgress !== undefined ? { openRegistryEgress: r.openRegistryEgress } : {}),
+    ...(r.resources !== undefined ? { resources: r.resources } : {}),
+    ...(r.browserResources !== undefined ? { browserResources: r.browserResources } : {}),
+    ...(r.publicOrigin !== undefined ? { publicOrigin: r.publicOrigin } : {}),
   };
-  for (const key of [
-    "openRegistryEgress",
-    "resources",
-    "browserResources",
-    "publicOrigin",
-  ] as const) {
-    if (retained[key] !== undefined) (selected as Record<string, unknown>)[key] = retained[key];
-    else delete selected[key];
-  }
-  return selected;
 }
 
 export function applyProjectExecutionPolicy(
@@ -199,18 +196,18 @@ export function applyProjectExecutionPolicy(
   let resources = base.resources;
   if (options.applyTier) {
     const tierBase = computeTierResources(policy.computeTier, options.kind ?? "workspace");
-    resources = tierBase;
-    if (options.oomStepFrom) {
-      const tc = tierOomCeiling(policy.computeTier);
-      resources = applyOomStepUp(
-        tierBase,
-        nextOomStepUp(options.oomStepFrom, {
-          cpuMilli: policy.cpuMilli !== null ? Math.min(tc.cpuMilli, policy.cpuMilli) : tc.cpuMilli,
-          memoryMiB:
-            policy.memoryMiB !== null ? Math.min(tc.memoryMiB, policy.memoryMiB) : tc.memoryMiB,
-        }),
-      );
-    }
+    const tc = tierOomCeiling(policy.computeTier);
+    resources = options.oomStepFrom
+      ? applyOomStepUp(
+          tierBase,
+          nextOomStepUp(options.oomStepFrom, {
+            cpuMilli:
+              policy.cpuMilli !== null ? Math.min(tc.cpuMilli, policy.cpuMilli) : tc.cpuMilli,
+            memoryMiB:
+              policy.memoryMiB !== null ? Math.min(tc.memoryMiB, policy.memoryMiB) : tc.memoryMiB,
+          }),
+        )
+      : tierBase;
   }
   return { ...base, egressHosts, ...(resources ? { resources } : {}) };
 }
@@ -226,8 +223,7 @@ export async function previousCrashedOomResources(
       observation: { state?: string; crashMessage?: string } | null;
       resources: ComputeSize | null;
     }[]
-  >`
-    SELECT failure, observation, provision_intent->'configuration'->'resources' AS resources
+  >`SELECT failure, observation, provision_intent->'configuration'->'resources' AS resources
     FROM kabiro.runtime_attempt
     WHERE provision_intent IS NOT NULL AND ${
       kind === "workspace"
@@ -238,12 +234,12 @@ export async function previousCrashedOomResources(
     }
     ORDER BY generation DESC LIMIT 1`;
   const size = readComputeSize(row?.resources);
-  if (!size) return null;
-  const isOom =
-    OOM_CRASH_PATTERN.test(row?.failure ?? "") ||
-    row?.observation?.state === "ACTOR_STATE_CRASHED" ||
-    OOM_CRASH_PATTERN.test(row?.observation?.crashMessage ?? "");
-  return isOom ? size : null;
+  return size &&
+    (OOM_CRASH_PATTERN.test(row?.failure ?? "") ||
+      row?.observation?.state === "ACTOR_STATE_CRASHED" ||
+      OOM_CRASH_PATTERN.test(row?.observation?.crashMessage ?? ""))
+    ? size
+    : null;
 }
 
 export async function resolveBrowserComputeSize(
@@ -283,9 +279,11 @@ export function applyActorEdgeConfiguration(
   raw: Record<string, unknown>,
   env: Record<string, string | undefined> = process.env,
 ): Record<string, unknown> {
-  const conn = env["KABIRO_ACTOR_CONNECTOR_URL"];
-  const forge = env["KABIRO_FORGEJO_ACTOR_URL"];
-  const ca = env["KABIRO_ACTOR_CA_FILE"];
+  const [conn, forge, ca] = [
+    env["KABIRO_ACTOR_CONNECTOR_URL"],
+    env["KABIRO_FORGEJO_ACTOR_URL"],
+    env["KABIRO_ACTOR_CA_FILE"],
+  ];
   if (!conn && !forge && !ca) return raw;
   const existing = Array.isArray(raw["egressHosts"])
     ? raw["egressHosts"].filter((e): e is string => typeof e === "string")
@@ -322,18 +320,17 @@ export function configuredSubstrateInstallation() {
     : undefined;
 }
 
-export function baseTagName(templateName: string, envVersion: number): string | null {
-  if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName) || !Number.isInteger(envVersion) || envVersion < 0)
-    return null;
-  return `base-${createHash("sha256").update(`development:${templateName}:${envVersion}`).digest("hex").slice(0, 12)}`;
-}
+export const baseTagName = (templateName: string, envVersion: number): string | null =>
+  !/^tpl-[a-f0-9]{8,58}$/.test(templateName) || !Number.isInteger(envVersion) || envVersion < 0
+    ? null
+    : `base-${createHash("sha256").update(`development:${templateName}:${envVersion}`).digest("hex").slice(0, 12)}`;
 
-function baseTagTarget(
+const baseTagTarget = (
   control: SubstrateCall | SubstrateControl,
   atespace: string,
   templateName: string,
   envVersion: number,
-) {
+) => {
   const name = atespace.startsWith("proj-") ? baseTagName(templateName, envVersion) : null;
   return name
     ? {
@@ -341,7 +338,7 @@ function baseTagTarget(
         tagRef: { atespace, name } as NativeTagRef,
       }
     : null;
-}
+};
 
 export async function ensureProjectBaseTag(
   control: SubstrateCall | SubstrateControl,
@@ -376,11 +373,10 @@ export async function resolveProjectBaseTag(
   if (!target) return undefined;
   try {
     const tag = await target.client.getTag(target.tagRef);
-    if (tag.status?.snapshot?.durableSnapshot?.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
-      return undefined;
-    return expectedTemplateUid && tag.status.actorTemplateUid !== expectedTemplateUid
-      ? undefined
-      : target.tagRef;
+    return tag.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED" &&
+      (!expectedTemplateUid || tag.status.actorTemplateUid === expectedTemplateUid)
+      ? target.tagRef
+      : undefined;
   } catch {
     return undefined;
   }
@@ -395,15 +391,7 @@ async function createIdempotent(call: SubstrateCall, method: string, request: un
   }
 }
 
-const ensuredAtespaces = new Set<string>();
-const ensuredTemplates = new Set<string>();
-const rememberEnsured = (cache: Set<string>, key: string) => {
-  if (cache.size >= 512) {
-    const oldest = cache.values().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-  cache.add(key);
-};
+const ensuredResources = new Set<string>();
 
 export async function ensureSubstrateResources(input: {
   atespace: string;
@@ -416,9 +404,22 @@ export async function ensureSubstrateResources(input: {
   const { atespace, editorPrincipal, template } = input;
   const cacheable =
     persistentControlCache.size > 0 && [...persistentControlCache.values()].includes(input.editor);
-  const atespaceKey = `${atespace}\0${editorPrincipal}`;
-  if (!cacheable || !ensuredAtespaces.has(atespaceKey)) {
-    await withRuntimeSingleflight(`project-atespace:${input.projectID ?? atespace}`, async () => {
+  const ensureCached = async (key: string, lockKey: string, work: () => Promise<void>) => {
+    if (cacheable && ensuredResources.has(key)) return;
+    await withRuntimeSingleflight(lockKey, async () => {
+      await work();
+      if (!cacheable) return;
+      if (ensuredResources.size >= 1024) {
+        const oldest = ensuredResources.values().next().value;
+        if (oldest !== undefined) ensuredResources.delete(oldest);
+      }
+      ensuredResources.add(key);
+    });
+  };
+  await ensureCached(
+    `as:${atespace}\0${editorPrincipal}`,
+    `project-atespace:${input.projectID ?? atespace}`,
+    async () => {
       await createIdempotent(input.owner, "CreateAtespace", {
         atespace: { metadata: { name: atespace } },
       });
@@ -429,31 +430,24 @@ export async function ensureSubstrateResources(input: {
           bindings: [{ role: "editor", members: [editorPrincipal] }],
         },
       });
-      if (cacheable) rememberEnsured(ensuredAtespaces, atespaceKey);
-    });
-  }
-  const templateKey = `${atespace}\0${template.metadata.name}`;
-  if (!cacheable || !ensuredTemplates.has(templateKey)) {
-    await withRuntimeSingleflight(
-      `project-template:${atespace}:${template.metadata.name}`,
-      async () => {
-        await createIdempotent(input.editor, "CreateActorTemplate", { actorTemplate: template });
-        if (cacheable) rememberEnsured(ensuredTemplates, templateKey);
-      },
-    );
-  }
+    },
+  );
+  await ensureCached(
+    `tpl:${atespace}\0${template.metadata.name}`,
+    `project-template:${atespace}:${template.metadata.name}`,
+    () => createIdempotent(input.editor, "CreateActorTemplate", { actorTemplate: template }),
+  );
 }
 
-export async function ensureActorEgressPolicy(
+export const ensureActorEgressPolicy = (
   call: SubstrateCall,
   ref: { atespace: string; name: string },
   rules: Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }>,
-): Promise<void> {
-  await createIdempotent(call, "CreateActorEgressPolicy", {
+): Promise<void> =>
+  createIdempotent(call, "CreateActorEgressPolicy", {
     actor: ref,
     egressPolicy: { metadata: { atespace: ref.atespace, name: "default" }, rules },
   });
-}
 
 export type SubstrateActorObservation = {
   engine: "substrate";
@@ -484,12 +478,12 @@ export async function readProjectEnvironmentIn(
   return env ? { version: Number(env.version), secretKey: env.secretKey ?? null } : undefined;
 }
 
-export function renderBoundSubstrateTemplate(options: {
+export const renderBoundSubstrateTemplate = (options: {
   config: SubstrateWorkspaceConfiguration;
   secret: string;
   nativeProject: SubstrateProjectTemplate;
-}) {
-  return renderSubstrateTemplate(
+}) =>
+  renderSubstrateTemplate(
     projectAtespaceName(options.config.projectID),
     options.config,
     {
@@ -507,7 +501,6 @@ export function renderBoundSubstrateTemplate(options: {
     },
     options.nativeProject,
   );
-}
 
 export async function renderOwnedProjectTemplate(opts: {
   sql: SubstrateDatabase["client"];
@@ -550,7 +543,6 @@ const recordedPauseSnapshot = nativeSnapshot.extend({
     state: z.enum(["SNAPSHOT_STORAGE_STATE_PENDING", "SNAPSHOT_STORAGE_STATE_COMPLETED"]),
   }),
 });
-
 const currentGenerationSnapshot = (actor: NativeActor) =>
   actor.status.lastAssignedGeneration === undefined
     ? undefined
@@ -577,9 +569,9 @@ export function extractPauseSnapshot(
 
 export function extractPauseCheckpoint(actor: NativeActor): Record<string, unknown> {
   const raw = currentGenerationSnapshot(actor);
-  if (raw && typeof raw === "object")
-    return { actorUID: actor.metadata.uid, ...(raw as Record<string, unknown>) };
-  return { actorUID: actor.metadata.uid, generation: actor.status.lastAssignedGeneration ?? 0 };
+  return raw && typeof raw === "object"
+    ? { actorUID: actor.metadata.uid, ...(raw as Record<string, unknown>) }
+    : { actorUID: actor.metadata.uid, generation: actor.status.lastAssignedGeneration ?? 0 };
 }
 
 export function toRuntimeActorObservation(actor: NativeActor): RuntimeActorObservation {
@@ -605,10 +597,8 @@ const requireRow = <T>(rows: T[], code: "forbidden" | "conflict" | "not-found", 
   if (!rows[0]) throw new CommandError(code, msg);
   return rows[0];
 };
-const latestAttempt = (sql: Tx, by: "workspace" | "owner") =>
-  by === "workspace"
-    ? sql`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation)`
-    : sql`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.generation>a.generation AND ((a.workspace_id IS NOT NULL AND n.workspace_id=a.workspace_id) OR (a.isolated_owner_id IS NOT NULL AND n.isolated_owner_id=a.isolated_owner_id)))`;
+const latestWorkspaceAttempt = (sql: Tx) =>
+  sql`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation)`;
 const NULL_RUNNER = (sql: Tx) =>
   sql`NULL::text AS "runnerUUID", NULL::text AS "runnerToken", NULL::text AS "jobHandle", NULL::text AS version`;
 
@@ -621,24 +611,24 @@ async function queryProjectScope<T extends Record<string, unknown>>(
   conflict: string,
 ): Promise<T & { projectID: string; changeID: null }> {
   await (devOnly ? projectDevelopmentAuthorityIn : projectAuthorityIn)(sql, userID, projectID);
-  const rows = await sql<
-    T[]
-  >`SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", ${body}`;
+  const rows = await sql<T[]>`
+    SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", ${body}`;
   return { ...requireRow(rows, "conflict", conflict), projectID, changeID: null };
 }
 
 export async function runtimePrincipalIn(sql: Tx, attemptID: string, retained = false) {
-  const [row] = await sql<{ userID: string | null }[]>`
+  const rows = await sql<{ userID: string | null }[]>`
     SELECT COALESCE(CASE WHEN w.kind='personal' THEN w.owner_user_id END,
       (SELECT turn.created_by FROM kabiro.agent_turn turn WHERE turn.change_id=c.id AND turn.state IN ${sql(LIVE_TURN_STATES)} ORDER BY turn.created_at DESC LIMIT 1),
       a.created_by, c.created_by) AS "userID"
     FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
     LEFT JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
     WHERE a.id=${attemptID} AND (a.state IN ('starting','ready') OR (${retained} AND a.state='failed' AND w.kind='personal' AND a.actor_uid IS NOT NULL))
-      AND ${latestAttempt(sql, "workspace")}`;
-  if (!row?.userID)
+      AND ${latestWorkspaceAttempt(sql)}`;
+  const userID = rows[0]?.userID;
+  if (!userID)
     throw new CommandError("forbidden", "Current native execution principal is unavailable");
-  return row.userID;
+  return userID;
 }
 
 export async function retainedSourceIn(sql: Tx, workspaceID: string, attemptID: string) {
@@ -648,7 +638,7 @@ export async function retainedSourceIn(sql: Tx, workspaceID: string, attemptID: 
     LEFT JOIN kabiro.change c ON c.id=w.change_id LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL
     WHERE w.id=${workspaceID} AND a.id=${attemptID} AND a.ready_at IS NOT NULL AND a.actor_uid IS NOT NULL AND a.deleted_at IS NULL
       AND a.state IN ('paused','starting','ready') AND (w.kind='personal' OR (t.id IS NOT NULL AND (c.cancel_requested_at IS NULL OR c.state='delivered')))
-      AND ${latestAttempt(sql, "workspace")}`;
+      AND ${latestWorkspaceAttempt(sql)}`;
   return source ?? null;
 }
 
@@ -657,11 +647,13 @@ export async function isolatedPrincipalIn(
   id: string,
   kinds: readonly ("verification" | "staging" | "publication" | "learning")[],
 ) {
-  const rows = await sql<{ userID: string }[]>`
-    SELECT created_by AS "userID" FROM kabiro.runtime_attempt
-    WHERE id=${id} AND isolated_kind IN ${sql(kinds)} AND workspace_id IS NULL AND state IN ('starting','ready')`;
-  return requireRow(rows, "forbidden", "Current native isolated execution principal is unavailable")
-    .userID;
+  return requireRow(
+    await sql<{ userID: string }[]>`
+      SELECT created_by AS "userID" FROM kabiro.runtime_attempt
+      WHERE id=${id} AND isolated_kind IN ${sql(kinds)} AND workspace_id IS NULL AND state IN ('starting','ready')`,
+    "forbidden",
+    "Current native isolated execution principal is unavailable",
+  ).userID;
 }
 
 export async function substrateWorkspaceGrantIn(
@@ -711,10 +703,13 @@ export async function substrateWorkspaceGrantIn(
 }
 
 export async function substrateWorkspaceRevisionIn(sql: SubstrateSQL, workspaceID: string) {
-  const rows = await sql<{ revision: string }[]>`
-    SELECT COALESCE(c.head_sha, c.base_sha, w.source_revision) AS revision
-    FROM kabiro.development_workspace w LEFT JOIN kabiro.change c ON c.id=w.change_id WHERE w.id=${workspaceID}`;
-  return requireRow(rows, "not-found", "Native Workspace not found").revision;
+  return requireRow(
+    await sql<{ revision: string }[]>`
+      SELECT COALESCE(c.head_sha, c.base_sha, w.source_revision) AS revision
+      FROM kabiro.development_workspace w LEFT JOIN kabiro.change c ON c.id=w.change_id WHERE w.id=${workspaceID}`,
+    "not-found",
+    "Native Workspace not found",
+  ).revision;
 }
 
 type ScopeBase = { revision: string; repository: string; actorTemplatePath: string };
@@ -807,13 +802,16 @@ export async function authorizeRuntimeSourceIn(
   sql: Tx,
   attemptID: string,
 ): Promise<string> {
-  const rows = await sql<{ repository: string }[]>`
-    SELECT p.repository_url AS repository FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
-    LEFT JOIN kabiro.change c ON c.id=a.change_id LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id
-    WHERE a.id=${attemptID} AND a.provision_intent IS NOT NULL AND a.actor_uid IS NOT NULL AND a.state IN ('starting','ready') AND a.deleted_at IS NULL AND a.ready_at IS NULL
-      AND (a.change_id IS NULL OR (c.id IS NOT NULL AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.generation>a.generation AND ((a.workspace_id IS NOT NULL AND n.workspace_id=a.workspace_id) OR (a.isolated_owner_id IS NOT NULL AND n.isolated_owner_id=a.isolated_owner_id)))`;
-  return requireRow(rows, "forbidden", "Current native Source grant required").repository;
+  return requireRow(
+    await sql<{ repository: string }[]>`
+      SELECT p.repository_url AS repository FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
+      LEFT JOIN kabiro.change c ON c.id=a.change_id LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id
+      WHERE a.id=${attemptID} AND a.provision_intent IS NOT NULL AND a.actor_uid IS NOT NULL AND a.state IN ('starting','ready') AND a.deleted_at IS NULL AND a.ready_at IS NULL
+        AND (a.change_id IS NULL OR (c.id IS NOT NULL AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL))
+        AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.generation>a.generation AND ((a.workspace_id IS NOT NULL AND n.workspace_id=a.workspace_id) OR (a.isolated_owner_id IS NOT NULL AND n.isolated_owner_id=a.isolated_owner_id)))`,
+    "forbidden",
+    "Current native Source grant required",
+  ).repository;
 }
 
 export async function bindStagingPromotionAttemptIn(

@@ -26,21 +26,21 @@ export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean
   );
 };
 
-function canonicalSubstrateJSON(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalSubstrateJSON);
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => [k, canonicalSubstrateJSON(v)]),
-    );
-  return value;
-}
+const canonicalJSON = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(canonicalJSON)
+    : value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.entries(value)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => [k, canonicalJSON(v)]),
+        )
+      : value;
 
 export function substrateTemplateSHA256(value: unknown) {
   const { metadata: _m, status: _s, ...spec } = z.record(z.string(), z.unknown()).parse(value);
   return createHash("sha256")
-    .update(JSON.stringify(canonicalSubstrateJSON(spec)))
+    .update(JSON.stringify(canonicalJSON(spec)))
     .digest("hex");
 }
 
@@ -73,19 +73,15 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
     return pem;
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
-  const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
-  if (
-    !registryCAFile ||
-    registryCAFile === "/etc/ssl/certs/ca-certificates.crt" ||
-    registryCAFile === kabiroCAFile
-  )
+  const regFile = process.env["KABIRO_REGISTRY_CA_FILE"];
+  if (!regFile || regFile === "/etc/ssl/certs/ca-certificates.crt" || regFile === kabiroCAFile)
     return kabiroCA;
-  const registryCA = publicCA(registryCAFile).trim();
+  const regCA = publicCA(regFile).trim();
   return !kabiroCA
-    ? `${registryCA}\n`
-    : kabiroCA.includes(registryCA)
+    ? `${regCA}\n`
+    : kabiroCA.includes(regCA)
       ? kabiroCA
-      : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
+      : `${kabiroCA.trimEnd()}\n${regCA}\n`;
 }
 
 const RESERVED_VOLUMES = new Set([
@@ -96,6 +92,24 @@ const RESERVED_VOLUMES = new Set([
   "kabiro-trust",
   "kabiro-identity",
 ]);
+const [TOOLS_PATH, PUBLIC_TRUST_PATH, SKILLS_PATH] = [
+  "/opt/kabiro-tools",
+  "/run/kabiro-public",
+  "/run/kabiro-skills",
+];
+const NATIVE_MOUNTS = [
+  { name: "kabiro-public", mountPath: PUBLIC_TRUST_PATH },
+  { name: "kabiro-trust", mountPath: "/run/ate/egress-trust-bundle" },
+  { name: "kabiro-identity", mountPath: "/run/ate/identity" },
+];
+const TRANSPORT_ENV = [
+  ...["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"].map((name) => ({
+    name,
+    value: `${PUBLIC_TRUST_PATH}/trust.pem`,
+  })),
+  { name: "NODE_USE_ENV_PROXY", value: "1" },
+];
+const RESERVED_ENV = new Set(["KABIRO_NATIVE_PROJECT", ...TRANSPORT_ENV.map((e) => e.name)]);
 
 export function renderSubstrateTemplate(
   atespace: string,
@@ -115,24 +129,6 @@ export function renderSubstrateTemplate(
   const sourceVolume = project.volumes.find((v) => v.name === "source");
   if (!sourceVolume || !("durableDir" in sourceVolume))
     throw new Error("Project source volume must be a durable directory");
-  const [toolsPath, publicTrustPath, skillsPath] = [
-    "/opt/kabiro-tools",
-    "/run/kabiro-public",
-    "/run/kabiro-skills",
-  ];
-  const projectTransportEnv = [
-    ...["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"].map((name) => ({
-      name,
-      value: `${publicTrustPath}/trust.pem`,
-    })),
-    { name: "NODE_USE_ENV_PROXY", value: "1" },
-  ];
-  const reservedEnv = new Set(["KABIRO_NATIVE_PROJECT", ...projectTransportEnv.map((e) => e.name)]);
-  const nativeMounts = [
-    { name: "kabiro-public", mountPath: publicTrustPath },
-    { name: "kabiro-trust", mountPath: "/run/ate/egress-trust-bundle" },
-    { name: "kabiro-identity", mountPath: "/run/ate/identity" },
-  ];
   const projectCheckout = `${substrateProjectSource(project)}/project`;
   const containers = project.containers.map(
     ({ command, args, env, volumeMounts, ...container }) => {
@@ -140,7 +136,7 @@ export function renderSubstrateTemplate(
       if (!entryToken) throw new Error(`Native Project entry token is missing: ${container.name}`);
       if (
         volumeMounts?.some(({ mountPath }) =>
-          [toolsPath, publicTrustPath, skillsPath].some(
+          [TOOLS_PATH, PUBLIC_TRUST_PATH, SKILLS_PATH].some(
             (p) =>
               mountPath === p || mountPath.startsWith(`${p}/`) || p.startsWith(`${mountPath}/`),
           ),
@@ -165,16 +161,15 @@ export function renderSubstrateTemplate(
       };
       return {
         ...container,
-        command: [`${toolsPath}/usr/local/bin/kabiro-runtime-connector`, "native-project"],
+        command: [`${TOOLS_PATH}/usr/local/bin/kabiro-runtime-connector`, "native-project"],
         env: [
-          ...(env ?? []).filter(({ name }) => !reservedEnv.has(name)),
+          ...(env ?? []).filter(({ name }) => !RESERVED_ENV.has(name)),
           { name: "KABIRO_NATIVE_PROJECT", value: JSON.stringify(nativeProject) },
-          ...structuredClone(projectTransportEnv),
+          ...structuredClone(TRANSPORT_ENV),
         ],
         // Allow SETUID/SETGID (plus CHOWN on non-work data services like postgres)
         // solely so native-project PID1 can chown durable data mounts and perform a
-        // one-way drop to non-root UID 1000 (or service user) on unmodified upstream
-        // OCI images before clearing all capabilities and setting PR_SET_NO_NEW_PRIVS.
+        // one-way drop to non-root UID 1000 (or service user) before clearing caps.
         securityContext: {
           capabilities: {
             drop: ["ALL"],
@@ -183,9 +178,9 @@ export function renderSubstrateTemplate(
         },
         volumeMounts: [
           ...(volumeMounts ?? []),
-          { name: "kabiro-tools", mountPath: toolsPath },
-          ...(work ? [{ name: "kabiro-skills", mountPath: skillsPath }] : []),
-          ...structuredClone(nativeMounts),
+          { name: "kabiro-tools", mountPath: TOOLS_PATH },
+          ...(work ? [{ name: "kabiro-skills", mountPath: SKILLS_PATH }] : []),
+          ...structuredClone(NATIVE_MOUNTS),
         ],
       };
     },
@@ -220,7 +215,7 @@ export function renderSubstrateTemplate(
           { name: "source", mountPath: "/var/lib/kabiro/source" },
           { name: "kabiro-state", mountPath: "/var/lib/kabiro/control" },
           { name: "kabiro-skills", mountPath: "/var/lib/kabiro/skills" },
-          ...structuredClone(nativeMounts),
+          ...structuredClone(NATIVE_MOUNTS),
         ],
         wakeupProbe: { httpGet: { path: "/readyz", port: 18081 }, timeoutSeconds: 300 },
       },
@@ -299,8 +294,7 @@ const browserInput = z.strictObject({
 
 export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInput>) {
   const value = browserInput.parse(input);
-  const names = new Set<string>();
-  const targets = new Set<string>();
+  const [names, targets] = [new Set<string>(), new Set<string>()];
   for (const app of value.apps) {
     const target = new URL(app.target);
     if (

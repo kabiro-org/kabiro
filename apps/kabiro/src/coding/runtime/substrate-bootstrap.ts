@@ -90,14 +90,14 @@ export function parseActorAuthHeaders(
     (requireContainer && !containerNameSchema.safeParse(container).success)
   )
     return null;
-  let expected: string;
   try {
-    expected = expectedToken(projectID, requireContainer ? container : undefined);
+    const expected = expectedToken(projectID, requireContainer ? container : undefined);
+    return expected && timingSafeEqualString(token, expected)
+      ? { projectID, actorUID, container }
+      : null;
   } catch {
     return null;
   }
-  if (!expected || !timingSafeEqualString(token, expected)) return null;
-  return { projectID, actorUID, container };
 }
 
 const cleanProcesses = (processes: readonly SubstrateAssignmentProcess[]) =>
@@ -176,12 +176,7 @@ const buildAssignment = (
 
 function parseFrozenTemplate(raw: unknown) {
   const t = raw as Partial<FrozenProjectTemplate> | null;
-  if (
-    !t ||
-    typeof t.path !== "string" ||
-    typeof t.content !== "string" ||
-    typeof t.sha256 !== "string"
-  )
+  if (typeof t?.path !== "string" || typeof t.content !== "string" || typeof t.sha256 !== "string")
     return null;
   try {
     const frozen = { path: t.path, content: t.content, sha256: t.sha256 };
@@ -204,8 +199,7 @@ async function workspaceAgentConfigIn(
           provider: ModelProvider | null;
           reasoningEffort: "medium" | "high" | "xhigh" | "max" | null;
         }[]
-      >`
-        SELECT t.authority->>'modelId' AS "modelID", m.settings->>'provider' AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
+      >`SELECT t.authority->>'modelId' AS "modelID", m.settings->>'provider' AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
         FROM kabiro.agent_turn t
         LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
           AND m.connection_id::text=t.authority->'modelConnection'->>'connectionID'
@@ -242,62 +236,53 @@ async function buildRunnerWorkloadIn(
   base: Omit<WorkloadResult, "channels" | "processes" | "sourceWorkspaceID" | "branch">,
 ): Promise<WorkloadResult> {
   const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, base.config)).origin;
-  if (row.isolatedKind === "verification" && row.verificationID) {
-    const [v] = await sql<{ runnerUUID: string; runnerToken: string; jobHandle: string }[]>`
-      SELECT meta->>'runnerUuid' AS "runnerUUID", meta->>'runnerToken' AS "runnerToken", meta->>'runnerJobHandle' AS "jobHandle"
-      FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`;
-    if (!v?.runnerUUID || !v.runnerToken || !v.jobHandle)
-      throw new CommandError("forbidden", "Verification runner credentials are unavailable");
-    return {
-      ...base,
-      channels: VERIFICATION_CHANNEL,
-      processes: [
-        runtimeVerificationProcess({
-          forgeURL,
-          runnerUUID: v.runnerUUID,
-          runnerToken: v.runnerToken,
-          runnerLabel: "kabiro-verification",
-          handle: v.jobHandle,
-        }),
-      ],
-      sourceWorkspaceID: row.id,
-      branch: undefined,
-    };
-  }
-  if (row.isolatedKind === "publication" && row.isolatedOwnerID) {
-    const [r] = await sql<
-      { runnerUUID: string; runnerToken: string; jobHandle: string; version: string }[]
-    >`SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
-      FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`;
-    if (!r?.runnerUUID || !r.runnerToken || !r.jobHandle)
-      throw new CommandError("forbidden", "Native publication runner credentials are unavailable");
-    return {
-      ...base,
-      channels: VERIFICATION_CHANNEL,
-      processes: [
-        runtimeVerificationProcess({
-          forgeURL,
-          runnerUUID: r.runnerUUID,
-          runnerToken: r.runnerToken,
-          runnerLabel: "kabiro-publication",
-          handle: r.jobHandle,
-          publication: {
-            id: row.isolatedOwnerID,
-            version: r.version,
-            credentialURL: substrateKabiroURL(
-              `/internal/releases/${row.isolatedOwnerID}/credentials`,
-              base.config,
-            ),
-            credentialToken: runtimePublicationToken(secret, row.isolatedOwnerID),
-            registryURL: forgeURL,
-          },
-        }),
-      ],
-      sourceWorkspaceID: row.id,
-      branch: undefined,
-    };
-  }
-  throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
+  const isVerification = row.isolatedKind === "verification" && row.verificationID;
+  const isPublication = row.isolatedKind === "publication" && row.isolatedOwnerID;
+  if (!isVerification && !isPublication)
+    throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
+  const [creds] = isVerification
+    ? await sql<{ runnerUUID: string; runnerToken: string; jobHandle: string; version?: string }[]>`
+        SELECT meta->>'runnerUuid' AS "runnerUUID", meta->>'runnerToken' AS "runnerToken", meta->>'runnerJobHandle' AS "jobHandle"
+        FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`
+    : await sql<{ runnerUUID: string; runnerToken: string; jobHandle: string; version: string }[]>`
+        SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
+        FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`;
+  if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
+    throw new CommandError(
+      "forbidden",
+      isVerification
+        ? "Verification runner credentials are unavailable"
+        : "Native publication runner credentials are unavailable",
+    );
+  return {
+    ...base,
+    channels: VERIFICATION_CHANNEL,
+    processes: [
+      runtimeVerificationProcess({
+        forgeURL,
+        runnerUUID: creds.runnerUUID,
+        runnerToken: creds.runnerToken,
+        runnerLabel: isVerification ? "kabiro-verification" : "kabiro-publication",
+        handle: creds.jobHandle,
+        ...(isPublication && row.isolatedOwnerID && creds.version
+          ? {
+              publication: {
+                id: row.isolatedOwnerID,
+                version: creds.version,
+                credentialURL: substrateKabiroURL(
+                  `/internal/releases/${row.isolatedOwnerID}/credentials`,
+                  base.config,
+                ),
+                credentialToken: runtimePublicationToken(secret, row.isolatedOwnerID),
+                registryURL: forgeURL,
+              },
+            }
+          : {}),
+      }),
+    ],
+    sourceWorkspaceID: row.id,
+    branch: undefined,
+  };
 }
 
 async function buildWorkloadIn(
@@ -339,8 +324,7 @@ async function buildWorkloadIn(
       ],
       processes: [
         ...(appAssignment?.processes ?? []),
-        // Start OpenCode lazily on the first agent request so opening IDE,
-        // Source, Terminal, or Preview never spends RAM/CPU on an idle agent.
+        // Start OpenCode lazily on first agent request so opening IDE/Source/Preview never spends idle RAM/CPU.
         { ...(await workspaceAgentConfigIn(sql, row, secret, config)), autoStart: false },
       ],
       sourceWorkspaceID: row.workspaceID,

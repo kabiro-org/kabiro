@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 
-const isNotFoundRPC = (e: unknown) => e instanceof SubstrateRPCError && e.code === "NotFound";
+const isRPC = (e: unknown, code: string) => e instanceof SubstrateRPCError && e.code === code;
 
 export async function absentBoundNativeResource(
   call: SubstrateCall,
@@ -11,7 +11,7 @@ export async function absentBoundNativeResource(
   try {
     return await call(method, request);
   } catch (error) {
-    if (isNotFoundRPC(error)) return null;
+    if (isRPC(error, "NotFound")) return null;
     throw error;
   }
 }
@@ -25,7 +25,7 @@ export async function createOrGetNativeResource(
   try {
     return await call(`Create${kind}`, createReq);
   } catch (error) {
-    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
+    if (isRPC(error, "AlreadyExists")) {
       const existing = await absentBoundNativeResource(
         call,
         `Get${kind}`,
@@ -43,33 +43,40 @@ export async function deleteNativeResource(
   ref: { atespace: string; name: string },
   expectedUid?: string,
   expectedVersion?: string,
+  options?: { onObserved?: (existing: unknown) => Promise<void>; throwOnError?: boolean },
 ): Promise<boolean> {
   const isActor = kind === "actor";
   const req = isActor ? { actor: ref } : { actorTemplate: ref };
-  const delMethod = isActor ? "DeleteActor" : "DeleteActorTemplate";
-  const getMethod = isActor ? "GetActor" : "GetActorTemplate";
+  const suffix = isActor ? "Actor" : "ActorTemplate";
   const tryDelete = (uid: string, version: string) =>
-    call(delMethod, { ...req, options: { uid, version } });
-  try {
-    if (expectedUid && expectedVersion) {
-      try {
-        await tryDelete(expectedUid, expectedVersion);
-        return true;
-      } catch (cause) {
-        if (isNotFoundRPC(cause)) return true;
-        if (!(cause instanceof SubstrateRPCError && cause.code === "FailedPrecondition"))
-          return false;
-      }
+    call(`Delete${suffix}`, { ...req, options: { uid, version } });
+  const tryKnownDelete = async (): Promise<"deleted" | "retry" | "failed"> => {
+    if (!expectedUid || !expectedVersion) return "retry";
+    try {
+      await tryDelete(expectedUid, expectedVersion);
+      return "deleted";
+    } catch (cause) {
+      if (isRPC(cause, "NotFound")) return "deleted";
+      if (isRPC(cause, "FailedPrecondition")) return "retry";
+      if (options?.throwOnError) throw cause;
+      return "failed";
     }
-    const existing = await absentBoundNativeResource(call, getMethod, req);
+  };
+  try {
+    const known = await tryKnownDelete();
+    if (known !== "retry") return known === "deleted";
+    const existing = await absentBoundNativeResource(call, `Get${suffix}`, req);
     if (!existing) return true;
+    await options?.onObserved?.(existing);
     const meta = (existing as { metadata?: { uid?: unknown; version?: unknown } }).metadata;
     if (typeof meta?.uid !== "string" || typeof meta?.version !== "string") return false;
-    if (expectedUid && meta.uid !== expectedUid) return true;
+    if (expectedUid && !options?.onObserved && meta.uid !== expectedUid) return true;
     await tryDelete(meta.uid, meta.version);
     return true;
   } catch (cause) {
-    return isNotFoundRPC(cause);
+    if (isRPC(cause, "NotFound")) return true;
+    if (options?.throwOnError) throw cause;
+    return false;
   }
 }
 
@@ -102,7 +109,9 @@ export async function ensureNativeResourceUid(
     options.kind,
     options.ref,
     options.createReq,
-  )) as { metadata?: { uid?: string } };
+  )) as {
+    metadata?: { uid?: string };
+  };
   const uid = res.metadata?.uid ?? "";
   if (!uid) throw new Error(`${options.label} ${options.kind} UID is missing`);
   await options.onCreated?.(uid);
@@ -137,20 +146,16 @@ export async function deleteNativeActorAndTemplate(
   };
 }
 
-// Installation-selected, finite Actor limits. Old provisioning facts without
-// this field retain the exact limits rendered by their original template.
 export const substrateResources = z.strictObject({
   cpuMilli: z.number().int().positive().max(1_000_000),
   memoryMiB: z.number().int().positive().max(10_000_000),
 });
-
-export function substrateResourceReservation(config: {
+export const substrateResourceReservation = (config: {
   resources?: z.infer<typeof substrateResources> | undefined;
-}) {
-  return config.resources
+}) =>
+  config.resources
     ? substrateResources.parse(config.resources)
     : { cpuMilli: 1500, memoryMiB: 1024 };
-}
 
 export type ComputeSize = { cpuMilli: number; memoryMiB: number };
 
@@ -164,13 +169,11 @@ export const readComputeSize = (v: unknown): ComputeSize | null => {
     ? { cpuMilli, memoryMiB }
     : null;
 };
-
 export const maxComputeSize = (sizes: readonly (ComputeSize | null)[]): ComputeSize | null =>
   sizes.reduce<ComputeSize | null>(
     (m, s) => (s && (!m || s.memoryMiB > m.memoryMiB) ? s : m),
     null,
   );
-
 export const lastOomSizeOf = (record: Record<string, unknown> | null): ComputeSize | null =>
   record
     ? maxComputeSize([

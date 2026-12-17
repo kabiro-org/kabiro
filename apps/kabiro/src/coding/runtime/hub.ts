@@ -254,8 +254,12 @@ export class RuntimeHub {
   }
 
   allow(id: string, generation: number, parentHash: string, childHash: string, actorUID?: string) {
-    const r = this.#attempt(id);
-    r.authority = { parentHash, childHash, generation, ...(actorUID ? { actorUID } : {}) };
+    this.#attempt(id).authority = {
+      parentHash,
+      childHash,
+      generation,
+      ...(actorUID ? { actorUID } : {}),
+    };
     this.#streams.checkBrowserApps(id);
   }
 
@@ -408,15 +412,15 @@ export class RuntimeHub {
     this.#emitReadyIfReady(socket, id);
   }
 
-  #handleProcessState(id: string, role: Role, name: string, msg: ConnectorMessage) {
-    const proc = this.#process(id, name);
+  #handleProcessState(id: string, role: Role, procName: string, msg: ConnectorMessage) {
+    const proc = this.#process(id, procName);
     if (!proc) return;
     const next = msg.processState as RuntimeProcessSnapshot["state"];
     const wasRunning = proc.state === "running";
     proc.state = next;
     if (role === "child" && next === "running" && !wasRunning)
-      for (const l of this.#appRunning) l(id, name);
-    if (name === "setup") proc.label = "Project setup";
+      for (const l of this.#appRunning) l(id, procName);
+    if (procName === "setup") proc.label = "Project setup";
     else if (msg.processLabel?.trim() && msg.processLabel.length <= 64)
       proc.label = msg.processLabel;
     if (msg.startedAt && !Number.isNaN(Date.parse(msg.startedAt))) proc.startedAt = msg.startedAt;
@@ -427,7 +431,32 @@ export class RuntimeHub {
     this.processEvents.changed(id);
   }
 
-  #handleChildMsg(socket: WS, id: string, msg: ConnectorMessage): boolean {
+  #handleProcessMsg(id: string, role: Role, msg: ConnectorMessage): boolean {
+    const procName = (role === "parent" ? msg.process === "setup" : isAppProcessName(msg.process))
+      ? msg.process
+      : undefined;
+    if (!procName) return false;
+    if (msg.type === "process-state" && msg.processState && VALID_STATES.has(msg.processState)) {
+      this.#handleProcessState(id, role, procName, msg);
+      return true;
+    }
+    if (msg.type === "process-output" && msg.data && msg.data.length <= 48 << 10) {
+      const proc = this.#process(id, procName);
+      if (proc) {
+        const combined = `${proc.output}${Buffer.from(msg.data, "base64").toString("utf8")}`;
+        const tail = combined.slice(-(32 << 10));
+        proc.output =
+          procName === "setup" && combined.length > tail.length
+            ? tail.replace(/^[^\n]*\n?/, "")
+            : tail;
+        this.processEvents.changed(id);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  #handleChildLifecycle(socket: WS, id: string, msg: ConnectorMessage): boolean {
     if (msg.type === "hello" && msg.role === "child") {
       this.#handleChildHello(socket, id, msg);
       return true;
@@ -443,20 +472,28 @@ export class RuntimeHub {
         for (const l of this.#cmdListeners) l(id, msg.data);
       return true;
     }
-    if (msg.type === "status" && msg.phase) {
-      this.#observeStatus(socket, msg.phase, msg.error);
-      return true;
-    }
     return false;
   }
 
-  #handleParentMsg(socket: WS, id: string, msg: ConnectorMessage): boolean {
+  #handleLifecycle(socket: WS, msg: ConnectorMessage): boolean {
+    if (socket.data.kind !== "connector") return false;
+    const { attemptID: id, role } = socket.data;
     if (msg.type === "status" && msg.phase) {
-      this.#clearDisconnect(id, "parent");
+      if (msg.phase === "stopped" || msg.phase === "failed") {
+        const r = this.#attempts.get(id);
+        this.#terminal.add(socket);
+        this.#streams.checkBrowserApps(id);
+        if (role === "parent" && msg.phase === "failed" && r?.parent === socket && r.sourceParent)
+          this.#failedSource.add(socket);
+        else this.#failedSource.delete(socket);
+      }
+      if (role === "parent") this.#clearDisconnect(id, "parent");
       this.#observeStatus(socket, msg.phase, msg.error);
       return true;
     }
-    if (msg.type !== "hello" || msg.role !== "parent") return false;
+    if (role === "child" && this.#handleChildLifecycle(socket, id, msg)) return true;
+    if (this.#handleProcessMsg(id, role, msg)) return true;
+    if (role !== "parent" || msg.type !== "hello" || msg.role !== "parent") return false;
     const r = this.#attempt(id);
     r.sourceParent = Boolean(msg.channels?.some((c) => c.name === "source" && c.kind === "source"));
     this.#clearDisconnect(id, "parent");
@@ -466,46 +503,6 @@ export class RuntimeHub {
     }
     this.#notifyWaiters(id);
     return true;
-  }
-
-  #handleLifecycle(socket: WS, msg: ConnectorMessage): boolean {
-    if (socket.data.kind !== "connector") return false;
-    const { attemptID: id, role } = socket.data;
-    if (msg.type === "status" && (msg.phase === "stopped" || msg.phase === "failed")) {
-      const r = this.#attempts.get(id);
-      this.#terminal.add(socket);
-      this.#streams.checkBrowserApps(id);
-      if (role === "parent" && msg.phase === "failed" && r?.parent === socket && r.sourceParent)
-        this.#failedSource.add(socket);
-      else this.#failedSource.delete(socket);
-    }
-    if (role === "child" && this.#handleChildMsg(socket, id, msg)) return true;
-    const procName = (role === "parent" ? msg.process === "setup" : isAppProcessName(msg.process))
-      ? msg.process
-      : undefined;
-    if (
-      procName &&
-      msg.type === "process-state" &&
-      msg.processState &&
-      VALID_STATES.has(msg.processState)
-    ) {
-      this.#handleProcessState(id, role, procName, msg);
-      return true;
-    }
-    if (procName && msg.type === "process-output" && msg.data && msg.data.length <= 48 << 10) {
-      const proc = this.#process(id, procName);
-      if (proc) {
-        const combined = `${proc.output}${Buffer.from(msg.data, "base64").toString("utf8")}`;
-        const tail = combined.slice(-(32 << 10));
-        proc.output =
-          procName === "setup" && combined.length > tail.length
-            ? tail.replace(/^[^\n]*\n?/, "")
-            : tail;
-        this.processEvents.changed(id);
-      }
-      return true;
-    }
-    return role === "parent" && this.#handleParentMsg(socket, id, msg);
   }
 
   #handleOpResponse(socket: WS, msg: ConnectorMessage): boolean {
@@ -715,7 +712,10 @@ export class RuntimeHub {
       this.#now() - a.lastUse < (this.attended(id) ? idleMS : Math.min(quietMS, idleMS)) ||
       !this.connected(id) ||
       r.idleClaimed ||
-      this.#hasActiveWork(id)
+      this.#streams.hasAwakeHTTP(id) ||
+      [this.#pendingParent, this.#pendingChild].some((m) =>
+        [...m.values()].some((op) => op.meta.attemptID === id),
+      )
     );
   }
 
@@ -772,15 +772,6 @@ export class RuntimeHub {
       procs.set(name, proc);
     }
     return proc;
-  }
-
-  #hasActiveWork(id: string) {
-    return (
-      this.#streams.hasAwakeHTTP(id) ||
-      [this.#pendingParent, this.#pendingChild].some((m) =>
-        [...m.values()].some((op) => op.meta.attemptID === id),
-      )
-    );
   }
 
   #failAttempt(attemptID: string, message: string, connector?: WS) {
