@@ -13,7 +13,6 @@ import { startPersonalWorkspace } from "../../platform/server-functions/coding";
 import { getPlanningTrash } from "../../platform/server-functions/planning";
 import { getModelAvailability } from "../../platform/server-functions/platform";
 import { createProjectSetupInteraction } from "../../platform/setup/panel";
-import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
@@ -62,6 +61,19 @@ export interface StudioQueuedPromptState {
   focus?: StudioFocus | undefined;
 }
 
+const sleepAbortable = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+
 export function createKabiroStudioState(dependencies: {
   selectedProjectID: Accessor<string | undefined>;
   canDevelopProject: () => boolean;
@@ -72,95 +84,73 @@ export function createKabiroStudioState(dependencies: {
   >;
 }) {
   const { selectedProjectID, canDevelopProject, chatTarget, windowState } = dependencies;
-  const projectScoped = <T,>() =>
-    createSignal<T | undefined>(() => {
-      selectedProjectID();
-      return undefined;
-    });
-  const [activeStudioFocus, setActiveStudioFocus] = projectScoped<StudioFocus>();
-  const [studioWorkspaceID, setStudioWorkspaceID] = projectScoped<string>();
+  const [activeStudioFocus, setActiveStudioFocus] = createSignal<StudioFocus | undefined>(() => {
+    selectedProjectID();
+    return undefined;
+  });
   const [hasPendingPrompt, setHasPendingPrompt] = createSignal(() => {
     selectedProjectID();
     return false;
   });
-  const [wakeNonce, setWakeNonce] = createSignal(0);
   let promptHandler: ((prompt: StudioQueuedPromptState) => boolean) | undefined;
   let pendingPrompt: { projectID: string; prompt: StudioQueuedPromptState } | undefined;
 
-  function enqueuePrompt(prompt: StudioQueuedPromptState) {
-    const projectID = untrack(selectedProjectID);
-    if (!projectID) return;
-    if (promptHandler?.(prompt)) {
-      pendingPrompt = undefined;
-      setHasPendingPrompt(false);
-      return;
-    }
-    pendingPrompt = { projectID, prompt };
-    setHasPendingPrompt(true);
-  }
-
-  function registerPromptHandler(handler: (prompt: StudioQueuedPromptState) => boolean) {
-    promptHandler = handler;
-    if (
-      pendingPrompt &&
-      pendingPrompt.projectID === untrack(selectedProjectID) &&
-      handler(pendingPrompt.prompt)
-    ) {
-      pendingPrompt = undefined;
-      setHasPendingPrompt(false);
-    }
-    return () => {
-      if (promptHandler === handler) promptHandler = undefined;
-    };
-  }
-
-  createChangeEffect(
-    () => {
+  const workspaceQuery = createLiveQuery<string | undefined, string>({
+    scope: () => {
       const projectID = selectedProjectID();
       if (!projectID || !canDevelopProject()) return undefined;
       const view = windowState.workspaceVisible() ? windowState.workspaceView() : undefined;
-      const active = view === "ide" || (windowState.agentOpen() && chatTarget().kind === "coding");
-      return active ? ([projectID, wakeNonce()] as const) : undefined;
+      return view === "ide" || (windowState.agentOpen() && chatTarget().kind === "coding")
+        ? projectID
+        : undefined;
     },
-    (target) => {
-      const projectID = target?.[0];
-      if (!projectID) return;
-      const controller = new AbortController();
-      let retryTimer: ReturnType<typeof setTimeout> | undefined;
-      let attempts = 0;
-      const wake = () => {
-        if (controller.signal.aborted || untrack(selectedProjectID) !== projectID) return;
-        attempts += 1;
-        void startPersonalWorkspace({ data: [projectID] })
-          .then((res) => {
-            if (
-              res.workspaceId &&
-              !controller.signal.aborted &&
-              untrack(selectedProjectID) === projectID
-            )
-              setStudioWorkspaceID(res.workspaceId);
-          })
-          .catch(() => {
-            if (controller.signal.aborted || attempts >= 5) return;
-            retryTimer = setTimeout(wake, 3_000);
-          });
-      };
-      wake();
-      return () => {
-        controller.abort();
-        if (retryTimer !== undefined) clearTimeout(retryTimer);
-      };
+    readSource: () => null,
+    staleCacheKey: () => undefined,
+    fallbackError: "",
+    fetch: async (projectID, signal) => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (signal?.aborted) return undefined;
+        try {
+          return (await startPersonalWorkspace({ data: [projectID] })).workspaceId ?? undefined;
+        } catch (cause) {
+          if (attempt === 4 || signal?.aborted) throw cause;
+          await sleepAbortable(3_000, signal);
+        }
+      }
+      return undefined;
     },
-  );
+  });
 
   return {
     activeStudioFocus,
     setActiveStudioFocus,
-    studioWorkspaceID,
+    studioWorkspaceID: workspaceQuery.data,
     hasPendingPrompt,
-    enqueuePrompt,
-    registerPromptHandler,
-    wakePersonalWorkspace: () => setWakeNonce((n) => n + 1),
+    enqueuePrompt(prompt: StudioQueuedPromptState) {
+      const projectID = untrack(selectedProjectID);
+      if (!projectID) return;
+      if (promptHandler?.(prompt)) {
+        pendingPrompt = undefined;
+        return void setHasPendingPrompt(false);
+      }
+      pendingPrompt = { projectID, prompt };
+      setHasPendingPrompt(true);
+    },
+    registerPromptHandler(handler: (prompt: StudioQueuedPromptState) => boolean) {
+      promptHandler = handler;
+      if (
+        pendingPrompt &&
+        pendingPrompt.projectID === untrack(selectedProjectID) &&
+        handler(pendingPrompt.prompt)
+      ) {
+        pendingPrompt = undefined;
+        setHasPendingPrompt(false);
+      }
+      return () => {
+        if (promptHandler === handler) promptHandler = undefined;
+      };
+    },
+    wakePersonalWorkspace: () => void workspaceQuery.reload(),
   };
 }
 
@@ -176,28 +166,24 @@ function createDesktopDerived(input: {
   const { conversationCommands, spaceActions, composerRequests } = input.commands;
 
   const allNeedsYouItems = createMemo<InboxItem[]>(() =>
-    (inboxState.inbox.view()?.items ?? []).filter(
-      (item) => item.needsAction && item.target !== "inputs",
-    ),
+    (inboxState.inbox.view()?.items ?? []).filter((i) => i.needsAction && i.target !== "inputs"),
   );
   const needsYouItems = createMemo<InboxItem[]>(() => {
-    const projectID = signals.selectedProjectID();
-    return allNeedsYouItems().filter((item) => !projectID || item.projectId === projectID);
+    const pid = signals.selectedProjectID();
+    return allNeedsYouItems().filter((i) => !pid || i.projectId === pid);
   });
   const otherProjectsNeedsYouItems = createMemo<InboxItem[]>(() => {
-    const projectID = signals.selectedProjectID();
-    return projectID ? allNeedsYouItems().filter((item) => item.projectId !== projectID) : [];
+    const pid = signals.selectedProjectID();
+    return pid ? allNeedsYouItems().filter((i) => i.projectId !== pid) : [];
   });
   const runningBuildCount = createMemo(() => {
-    const projectID = signals.selectedProjectID();
-    return projectID
-      ? signals.changes().filter((change) => isRunningProjectChange(change, projectID)).length
-      : 0;
+    const pid = signals.selectedProjectID();
+    return pid ? signals.changes().filter((c) => isRunningProjectChange(c, pid)).length : 0;
   });
   const settingsAlertCount = createMemo(
     () =>
       (inboxState.inbox.view()?.items ?? []).filter(
-        (item) => item.target === "inputs" && (item.needsAction || (item.unread && !item.archived)),
+        (i) => i.target === "inputs" && (i.needsAction || (i.unread && !i.archived)),
       ).length,
   );
   const activeSlots = createMemo<SplitPaneSlot[]>(() => {
@@ -216,7 +202,7 @@ function createDesktopDerived(input: {
     if (!signals.selectedProjectID() || !permissions.canDevelopProject()) return undefined;
     const ideTab = workspaces
       .tabs()
-      .find((tab) => tab.view === "ide" && !tab.changeID && Boolean(tab.workspaceID));
+      .find((c) => c.view === "ide" && !c.changeID && Boolean(c.workspaceID));
     return ideTab?.workspaceID ?? studio.studioWorkspaceID();
   });
 
@@ -234,13 +220,12 @@ function createDesktopDerived(input: {
     companion?: SplitPaneSlot | null,
     leftSlot?: SplitPaneSlot,
   ) => {
-    const projectID = signals.selectedProjectID();
-    if (projectID) {
+    const pid = signals.selectedProjectID();
+    if (pid)
       windowState.openDocumentPane(
-        () => workspaceActions.openWorkspaceTab({ id: `${view}:${projectID}`, view, label }),
+        () => workspaceActions.openWorkspaceTab({ id: `${view}:${pid}`, view, label }),
         { beside, space: view, companion, leftSlot },
       );
-    }
   };
   const openTicketBeside = (
     ticketID: string,
@@ -258,18 +243,17 @@ function createDesktopDerived(input: {
     leftSlot?: SplitPaneSlot,
   ) => {
     const draftTab = workspaces.tabs().find((c) => c.view === "ticket-draft" && c.id === tabID);
-    if (draftTab) {
+    if (draftTab)
       windowState.openDocumentPane(() => workspaceActions.activateWorkspaceTab(draftTab), {
         beside: true,
         companion,
         leftSlot,
       });
-    }
   };
   async function openInboxEntry(item: InboxItem, items: readonly InboxItem[], beside: boolean) {
     await inboxState.startInboxItem(
       item,
-      items.map((entry) => entry.id),
+      items.map((e) => e.id),
     );
     if (beside && item.ticketId) windowState.openBeside("chat", "document");
   }
@@ -317,12 +301,12 @@ function createDesktopDerived(input: {
     openTicketPill(ticketID: string, beside = false) {
       const draftTab = workspaces
         .tabs()
-        .find((tab) => tab.view === "ticket-draft" && tab.id === ticketID);
-      if (draftTab) {
+        .find((c) => c.view === "ticket-draft" && c.id === ticketID);
+      if (draftTab)
         windowState.openDocumentPane(() => workspaceActions.activateWorkspaceTab(draftTab), {
           beside,
         });
-      } else if (beside) openTicketBeside(ticketID);
+      else if (beside) openTicketBeside(ticketID);
       else workspaceActions.selectTicket(ticketID, false, true, true);
     },
     closeTicketPill(ticketID: string) {
@@ -350,23 +334,19 @@ function createDesktopDerived(input: {
           { kind: "coding", space: req.focus.studio === "agents" ? "agents" : "system" },
           { openDock: !req.background },
         );
-        if (req.autoSend && trimmed) {
-          studio.enqueuePrompt({
+        if (req.autoSend && trimmed)
+          return studio.enqueuePrompt({
             text: trimmed,
             mode: req.mode ?? "build",
             focus: req.focus,
           });
-          return;
+      } else {
+        await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
+        flush();
+        if (req.autoSend && trimmed && input.modelRelayConfigured()) {
+          await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, req.focus);
+          return void studio.setActiveStudioFocus(undefined);
         }
-        composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
-        return;
-      }
-      await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
-      flush();
-      if (req.autoSend && trimmed && input.modelRelayConfigured()) {
-        await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, req.focus);
-        studio.setActiveStudioFocus(undefined);
-        return;
       }
       composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
     },
@@ -380,19 +360,18 @@ function createDesktopDerived(input: {
       openInboxEntry(item, needsYouItems(), beside),
     async openCrossProjectInboxItem(item: InboxItem, beside = false) {
       const currentProjectID = signals.selectedProjectID();
-      if (currentProjectID && item.projectId !== currentProjectID) {
+      if (currentProjectID && item.projectId !== currentProjectID)
         signals.setCrossProjectReturn({
           projectID: currentProjectID,
           projectName: board.selectedProject()?.name ?? t("common.project"),
           target: signals.chatTarget(),
         });
-      }
       await openInboxEntry(item, allNeedsYouItems(), beside);
     },
-    collapseChat() {
-      if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-      else windowState.closeChat();
-    },
+    collapseChat: () =>
+      windowState.narrowViewport()
+        ? windowState.setNarrowSplitPane("primary")
+        : windowState.closeChat(),
   };
 }
 
@@ -422,39 +401,33 @@ function buildDesktopContext(
   let hydratedProjectID: string | undefined;
   let hydratingDesktopState = false;
   const persistDesktopState = () => {
-    const projectID = untrack(signals.selectedProjectID);
-    if (
-      lifecycle.disposed ||
-      hydratingDesktopState ||
-      !projectID ||
-      hydratedProjectID !== projectID
-    )
-      return;
+    const pid = untrack(signals.selectedProjectID);
+    if (lifecycle.disposed || hydratingDesktopState || !pid || hydratedProjectID !== pid) return;
     const target = untrack(signals.chatTarget);
-    writeStoredDesktopState(userID, projectID, {
+    writeStoredDesktopState(userID, pid, {
       chatOpen: untrack(windowState.agentOpen),
       activeThreadTicketId: target.kind === "ticket" ? target.ticketID : null,
     });
   };
-  const hydrateProjectDesktopState = (projectID: string | undefined) => {
+  const hydrateProjectDesktopState = (pid: string | undefined) => {
     if (lifecycle.disposed) return;
-    if (!projectID) {
+    if (!pid) {
       hydratedProjectID = undefined;
       return void signals.setChatTarget({ kind: "orchestrator" });
     }
-    if (hydratedProjectID === projectID) return;
+    if (hydratedProjectID === pid) return;
     hydratingDesktopState = true;
     try {
-      const saved = readStoredDesktopState(userID, projectID);
+      const saved = readStoredDesktopState(userID, pid);
       const nextThread = saved.activeThreadTicketId ?? undefined;
       signals.setChatTarget(
         nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
       );
       if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
         windowState.dockChat();
-        void controllers.reads.refreshConversation(projectID, nextThread).catch(() => undefined);
+        void controllers.reads.refreshConversation(pid, nextThread).catch(() => undefined);
       } else if (!saved.chatOpen) windowState.closeChat();
-      hydratedProjectID = projectID;
+      hydratedProjectID = pid;
     } finally {
       hydratingDesktopState = false;
     }
@@ -474,18 +447,16 @@ function buildDesktopContext(
     `${signals.selectedProjectID() ?? "none"}:${signals.selectedTicketID() ?? "none"}`;
   const { error, setError, pendingContexts, mutate } = createDesktopCommandState(
     contextKey,
-    (cleaned, onDismiss) => {
-      if (!cleaned) notify.dismiss("kabiro:desktop-error");
-      else {
-        notify.error(cleaned, {
-          id: "kabiro:desktop-error",
-          duration: 7_500,
-          dismissible: true,
-          onDismiss,
-          meta: { role: "alert", className: "error-toast" },
-        });
-      }
-    },
+    (cleaned, onDismiss) =>
+      !cleaned
+        ? notify.dismiss("kabiro:desktop-error")
+        : notify.error(cleaned, {
+            id: "kabiro:desktop-error",
+            duration: 7_500,
+            dismissible: true,
+            onDismiss,
+            meta: { role: "alert", className: "error-toast" },
+          }),
   );
   const permissions = createKabiroProjectPermissions(
     () => props.session.systemManager,
@@ -499,7 +470,7 @@ function buildDesktopContext(
     currentWorkspaceState: workspaces.current,
     selectedProjectID: signals.selectedProjectID,
     selectedProject: () =>
-      planning.projects.data()?.find((project) => project.id === signals.selectedProjectID()),
+      planning.projects.data()?.find((p) => p.id === signals.selectedProjectID()),
     canManageProject: permissions.canManageProject,
     saveDesktopBackground: (projectId, desktopBackgroundKey) =>
       optimisticSetProjectBackground(planning.projectsQuery, { projectId, desktopBackgroundKey }),
@@ -568,7 +539,7 @@ function buildDesktopContext(
     onEntry(entry) {
       const parsed = epicProposalInput.safeParse(entry.payload["epicProposal"]);
       if (parsed.success && !signals.epicProposals()[entry.id])
-        signals.setEpicProposals((current) => ({ ...current, [entry.id]: parsed.data }));
+        signals.setEpicProposals((cur) => ({ ...cur, [entry.id]: parsed.data }));
     },
     onReady: () => queueMicrotask(() => commands.composerRequests.flush()),
   });
@@ -609,26 +580,25 @@ function buildDesktopContext(
   });
   const presentation = createAssistantPresentation({ core, agentState });
   const controllers = createKabiroWorkspaceControllers(core, agentState, presentation, {
-    onPending: (isPending) => {
-      if (isPending) {
-        notify.loading(t("desktop.openingLinkedView"), {
-          id: "kabiro:nav-pending",
-          duration: Infinity,
-          dismissible: false,
-          meta: { role: "status", className: "sync-notice", transient: true },
-        });
-      } else notify.dismiss("kabiro:nav-pending");
-    },
-    onFailure: (message, onAction) => {
-      if (!message) return notify.dismiss("kabiro:nav-failure");
-      notify.error(message === unavailableLink ? t("desktop.unavailableLink") : message, {
-        id: "kabiro:nav-failure",
-        duration: Infinity,
-        dismissible: true,
-        action: { label: t("desktop.retryLink"), onAction },
-        meta: { role: "alert", className: "sync-notice" },
-      });
-    },
+    onPending: (isPending) =>
+      isPending
+        ? notify.loading(t("desktop.openingLinkedView"), {
+            id: "kabiro:nav-pending",
+            duration: Infinity,
+            dismissible: false,
+            meta: { role: "status", className: "sync-notice", transient: true },
+          })
+        : notify.dismiss("kabiro:nav-pending"),
+    onFailure: (message, onAction) =>
+      !message
+        ? notify.dismiss("kabiro:nav-failure")
+        : notify.error(message === unavailableLink ? t("desktop.unavailableLink") : message, {
+            id: "kabiro:nav-failure",
+            duration: Infinity,
+            dismissible: true,
+            action: { label: t("desktop.retryLink"), onAction },
+            meta: { role: "alert", className: "sync-notice" },
+          }),
   });
   const commands = createKabiroWorkspaceCommands({
     core,
@@ -686,9 +656,8 @@ export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
 function KabiroWorkspace(
   props: KabiroDesktopProps & { attachmentLimits?: BootstrapAttachmentLimits | undefined },
 ) {
-  const desktop = buildDesktopContext(props);
   return (
-    <DesktopWorkspaceContext value={desktop}>
+    <DesktopWorkspaceContext value={buildDesktopContext(props)}>
       <KabiroDesktopShell attachmentLimits={props.attachmentLimits} />
     </DesktopWorkspaceContext>
   );

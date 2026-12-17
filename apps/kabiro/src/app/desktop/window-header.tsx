@@ -5,7 +5,6 @@ import type {
   PersonalCodingSpace,
 } from "../../coding/workspace/contracts";
 import { t } from "../i18n/client";
-import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
@@ -38,7 +37,7 @@ export function WindowHeader(props: WindowHeaderProps) {
   return (
     <WindowChromeBar
       draggable={Boolean(props.split) && props.draggable !== false}
-      onDragStart={(event) => writeDockDragPayload(event, { kind: "pane", slot: props.slot })}
+      onDragStart={(e) => writeDockDragPayload(e, { kind: "pane", slot: props.slot })}
       onContextMenu={props.onContextMenu}
       start={
         <>
@@ -54,7 +53,7 @@ export function WindowHeader(props: WindowHeaderProps) {
           </Show>
           <div class="desktop-pane-title-group flex min-w-0 items-baseline gap-2">
             <strong
-              class="desktop-pane-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-semibold text-ink"
+              class="desktop-pane-title min-w-0 truncate text-sm font-semibold text-ink"
               title={props.title}
             >
               {props.title}
@@ -62,7 +61,7 @@ export function WindowHeader(props: WindowHeaderProps) {
             <Show when={props.subtitle}>
               {(subtitle) => (
                 <span
-                  class="desktop-pane-subtitle min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs text-ink-muted"
+                  class="desktop-pane-subtitle min-w-0 truncate text-xs text-ink-muted"
                   title={subtitle()}
                 >
                   {subtitle()}
@@ -105,12 +104,12 @@ export interface TiledDesktopSplitProps {
 }
 
 const NARROW_TAB_CLASS =
-  "tiled-split-narrow-tab min-h-9 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
+  "tiled-split-narrow-tab min-h-9 cursor-pointer truncate rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
 
 export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
   let container: HTMLDivElement | undefined;
-  const [ratios, setRatios] = createSignal<Record<string, number>>({});
   let pendingResize: { pointerId: number; downX: number } | undefined;
+  const [ratios, setRatios] = createSignal<Record<string, number>>({});
   const key = () => props.ratioKey ?? "default";
   const desktopSplit = createMemo(() => Boolean(props.split && !props.narrow));
   const [dragging, setDragging] = createSignal(() => {
@@ -129,14 +128,13 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
       ),
     }));
 
-  const onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0 || !desktopSplit()) return;
-    event.preventDefault();
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    pendingResize = { pointerId: event.pointerId, downX: event.clientX };
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 || !desktopSplit()) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    pendingResize = { pointerId: e.pointerId, downX: e.clientX };
   };
-
-  const onPointerMove = (event: PointerEvent) => {
+  const onPointerMove = (e: PointerEvent) => {
     if (!desktopSplit()) {
       pendingResize = undefined;
       return;
@@ -144,44 +142,37 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
     if (!dragging()) {
       if (
         !pendingResize ||
-        pendingResize.pointerId !== event.pointerId ||
-        Math.abs(event.clientX - pendingResize.downX) < 4
+        pendingResize.pointerId !== e.pointerId ||
+        Math.abs(e.clientX - pendingResize.downX) < 4
       )
         return;
       setDragging(true);
     }
     if (!container) return;
-    const bounds = container.getBoundingClientRect();
+    const { left, width } = container.getBoundingClientRect();
     setRatio(
-      ((event.clientX - bounds.left - SPLIT_DIVIDER_PX / 2) /
-        Math.max(1, bounds.width - SPLIT_DIVIDER_PX)) *
-        100,
+      ((e.clientX - left - SPLIT_DIVIDER_PX / 2) / Math.max(1, width - SPLIT_DIVIDER_PX)) * 100,
     );
   };
-
-  const onPointerUp = (event: PointerEvent) => {
-    if (pendingResize?.pointerId === event.pointerId) pendingResize = undefined;
+  const onPointerUp = (e: PointerEvent) => {
+    if (pendingResize?.pointerId === e.pointerId) pendingResize = undefined;
     if (dragging()) setDragging(false);
-    const el = event.currentTarget as HTMLElement;
-    if (el.hasPointerCapture(event.pointerId)) el.releasePointerCapture(event.pointerId);
+    const el = e.currentTarget as HTMLElement;
+    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
   };
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    const step = event.shiftKey ? 10 : 5;
-    const next =
-      event.key === "ArrowLeft"
-        ? currentRatio() - step
-        : event.key === "ArrowRight"
-          ? currentRatio() + step
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? 100
-              : event.key === "Enter" || event.key === " "
-                ? props.defaultRatio
-                : undefined;
+  const onKeyDown = (e: KeyboardEvent) => {
+    const step = e.shiftKey ? 10 : 5;
+    const map: Record<string, number> = {
+      ArrowLeft: currentRatio() - step,
+      ArrowRight: currentRatio() + step,
+      Home: 0,
+      End: 100,
+      Enter: props.defaultRatio,
+      " ": props.defaultRatio,
+    };
+    const next = map[e.key];
     if (next === undefined) return;
-    event.preventDefault();
+    e.preventDefault();
     setRatio(next);
   };
 
@@ -247,16 +238,14 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
 
 export const spaceLabelFor = (space: PersonalCodingSpace): string =>
   t(space === "system" ? "common.system" : space === "agents" ? "desktop.agents" : "desktop.ide");
-
 export const spaceIconFor = (space: PersonalCodingSpace): "system" | "agents" | "ide" => space;
 
 export type CodingComposerMode = "build" | "plan";
 export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
   mode === "build" ? "plan" : "build";
 export const isCodingModeShortcut = (
-  event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
-): boolean =>
-  event.key === "Tab" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+  e: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
+): boolean => e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
 
 export interface CodingSwitcherSessions {
   readonly sessionsFor: (space: PersonalCodingSpace) => readonly PersonalCodingSessionSummary[];
@@ -290,54 +279,51 @@ export interface FlatCodingThreadsInput {
   readonly query: string;
 }
 
-export function matchesSwitcherText(
+export const matchesSwitcherText = (
   query: string,
   ...fields: readonly (string | undefined)[]
-): boolean {
+): boolean => {
   const needle = query.trim().toLowerCase();
-  return !needle || fields.some((field) => field?.toLowerCase().includes(needle));
-}
+  return !needle || fields.some((f) => f?.toLowerCase().includes(needle));
+};
 
 export function resolveFlatCodingThreads(input: FlatCodingThreadsInput): FlatCodingThreadEntry[] {
   const needle = input.query.trim().toLowerCase();
   const entries: FlatCodingThreadEntry[] = [];
   for (const s of input.spaces) {
-    const isSpaceActive = input.activeSpace === s.space;
+    const activeSpace = input.activeSpace === s.space;
     if (s.sessions.length > 0) {
-      s.sessions.forEach((session, i) => {
-        if (!matchesSwitcherText(needle, session.title, s.label, s.keywords)) return;
+      s.sessions.forEach((sess, i) => {
+        if (!matchesSwitcherText(needle, sess.title, s.label, s.keywords)) return;
         entries.push({
-          id: `${s.space}:${session.id}`,
+          id: `${s.space}:${sess.id}`,
           space: s.space,
-          sessionId: session.id,
-          title: session.title,
+          sessionId: sess.id,
+          title: sess.title,
           spaceLabel: s.label,
-          state: session.state,
+          state: sess.state,
           active:
-            isSpaceActive &&
-            (input.activeSessionId ? session.id === input.activeSessionId : i === 0),
-          updatedAt: session.updatedAt,
+            activeSpace && (input.activeSessionId ? sess.id === input.activeSessionId : i === 0),
+          updatedAt: sess.updatedAt,
         });
       });
-    } else if (
-      isSpaceActive ||
-      (needle.length > 0 && matchesSwitcherText(needle, s.label, s.keywords))
-    ) {
+    } else if (activeSpace || (needle && matchesSwitcherText(needle, s.label, s.keywords))) {
       entries.push({
         id: `${s.space}:default`,
         space: s.space,
         title: s.label,
         spaceLabel: s.label,
         state: "idle",
-        active: isSpaceActive,
+        active: activeSpace,
         updatedAt: "",
       });
     }
   }
-  return entries.sort((a, b) => {
-    const workingDiff = (a.state === "working" ? 0 : 1) - (b.state === "working" ? 0 : 1);
-    return workingDiff !== 0 ? workingDiff : b.updatedAt.localeCompare(a.updatedAt);
-  });
+  return entries.sort(
+    (a, b) =>
+      (a.state === "working" ? 0 : 1) - (b.state === "working" ? 0 : 1) ||
+      b.updatedAt.localeCompare(a.updatedAt),
+  );
 }
 
 export interface ChatHeaderIdentityInput {
@@ -349,7 +335,6 @@ export interface ChatHeaderIdentityInput {
   readonly ticketTitle?: string | undefined;
   readonly ticketImplementationSelected?: boolean | undefined;
 }
-
 export interface ChatHeaderIdentity {
   readonly icon: IconName;
   readonly ref?: string | undefined;
@@ -358,86 +343,40 @@ export interface ChatHeaderIdentity {
   readonly subtitleMono?: boolean | undefined;
 }
 
+function resolveCodingHeaderIdentity(
+  space: PersonalCodingSpace,
+  input: ChatHeaderIdentityInput,
+): ChatHeaderIdentity {
+  const spaceLabel = spaceLabelFor(space);
+  const raw = input.sessionTitle?.trim();
+  const title = raw && raw.toLowerCase() !== spaceLabel.toLowerCase() ? raw : undefined;
+  const branch = input.branch?.trim() || undefined;
+  if (title) {
+    return {
+      icon: "agent",
+      title,
+      subtitle: input.companionVisible ? branch : branch ? `${spaceLabel} · ${branch}` : spaceLabel,
+      subtitleMono: input.companionVisible ? Boolean(branch) : false,
+    };
+  }
+  return {
+    icon: "agent",
+    title: input.companionVisible
+      ? t("desktop.workspaceNewSession")
+      : t("desktop.spaceChatTitle", { space: spaceLabel }),
+    subtitle: input.companionVisible ? branch : (branch ?? t("desktop.liveWorkspace")),
+    subtitleMono: Boolean(branch),
+  };
+}
+
 export function resolveChatHeaderIdentity(input: ChatHeaderIdentityInput): ChatHeaderIdentity {
-  if (input.target.kind === "orchestrator") {
+  if (input.target.kind === "orchestrator")
     return { icon: "agent", title: t("desktop.orchestrator") };
-  }
-  if (input.target.kind === "coding") {
-    const spaceLabel = spaceLabelFor(input.target.space);
-    const raw = input.sessionTitle?.trim();
-    const title = raw && raw.toLowerCase() !== spaceLabel.toLowerCase() ? raw : undefined;
-    const branch = input.branch?.trim() || undefined;
-    if (title) {
-      return input.companionVisible
-        ? { icon: "agent", title, subtitle: branch, subtitleMono: Boolean(branch) }
-        : { icon: "agent", title, subtitle: branch ? `${spaceLabel} · ${branch}` : spaceLabel };
-    }
-    return input.companionVisible
-      ? {
-          icon: "agent",
-          title: t("desktop.workspaceNewSession"),
-          subtitle: branch,
-          subtitleMono: Boolean(branch),
-        }
-      : {
-          icon: "agent",
-          title: t("desktop.spaceChatTitle", { space: spaceLabel }),
-          subtitle: branch ?? t("desktop.liveWorkspace"),
-          subtitleMono: Boolean(branch),
-        };
-  }
-  const roleTitle = input.ticketImplementationSelected
-    ? t("desktop.codingAgent")
-    : t("desktop.ticketChat");
+  if (input.target.kind === "coding") return resolveCodingHeaderIdentity(input.target.space, input);
+  const roleTitle = t(
+    input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
+  );
   return input.companionVisible
     ? { icon: "agent", title: roleTitle }
     : { icon: "agent", ref: input.ticketRef, title: input.ticketTitle?.trim() || roleTitle };
-}
-
-export const THREAD_ROW_CLASS =
-  "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 rounded-menu-item text-ink text-left cursor-pointer hover:bg-accent data-[active=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[active=true]:text-river-deep";
-
-export const THREAD_META_CLASS =
-  "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:last-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal [&>small]:normal-case [&>small]:tracking-normal";
-
-export function SpaceRowButton(props: {
-  icon: IconName;
-  iconClass: string;
-  rowClass?: string;
-  active: boolean;
-  showCheck?: boolean | undefined;
-  title: string;
-  subtitle?: string | undefined;
-  trailing?: JSX.Element;
-  onClick: () => void;
-}) {
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      class={props.rowClass ? `${THREAD_ROW_CLASS} ${props.rowClass}` : THREAD_ROW_CLASS}
-      data-active={props.active ? "true" : "false"}
-      onClick={props.onClick}
-    >
-      <span
-        class={`chat-thread-icon inline-grid size-4 place-items-center flex-none ${props.iconClass} [&_svg]:size-[14px]`}
-        aria-hidden="true"
-      >
-        <Icon name={props.icon} />
-      </span>
-      <span class={THREAD_META_CLASS}>
-        <strong>{props.title}</strong>
-        <Show when={props.subtitle}>{(sub) => <small>{sub()}</small>}</Show>
-      </span>
-      <Show when={props.trailing}>{props.trailing}</Show>
-      <Show when={props.showCheck ?? props.active}>
-        <span
-          class="chat-thread-check ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
-          aria-hidden="true"
-        >
-          <Icon name="check" />
-        </span>
-      </Show>
-    </Button>
-  );
 }

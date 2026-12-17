@@ -7,6 +7,7 @@ import { Icon } from "./icon";
 import { Input } from "./input";
 import { ChoiceSelect } from "./select";
 import {
+  GALLERY_GRID_CLASS,
   LibraryFilterPopover,
   SettingsAuthorityBadge,
   SettingsGallerySkeleton,
@@ -16,14 +17,13 @@ import {
 } from "./settings-controls";
 import { WorkspaceActionBar } from "./workspace-actions";
 
-export const LIBRARY_SCREEN_CLASS =
-  "skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
-export const LIBRARY_SCROLL_CLASS =
-  "skill-gallery-scroll min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
+const PANE_SCROLL_BASE =
+  "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
+export const LIBRARY_SCREEN_CLASS = `skill-editor-screen ${PANE_SCROLL_BASE}`;
+export const LIBRARY_SCROLL_CLASS = `skill-gallery-scroll ${PANE_SCROLL_BASE}`;
 export const LIBRARY_GALLERY_CLASS = {
-  skills:
-    "skill-gallery grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4",
-  mcp: "skill-gallery mcp-gallery grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4 @max-[360px]/skill-library:grid-cols-1",
+  skills: `skill-gallery ${GALLERY_GRID_CLASS.skills}`,
+  mcp: `skill-gallery mcp-gallery ${GALLERY_GRID_CLASS.mcp}`,
 } as const;
 
 export type LibraryFilterState = {
@@ -32,7 +32,6 @@ export type LibraryFilterState = {
   role: "all" | SkillRole;
   availability: "all" | "enabled" | "disabled" | "required";
 };
-
 const emptyFilters = (): LibraryFilterState => ({
   query: "",
   owner: "all",
@@ -42,28 +41,33 @@ const emptyFilters = (): LibraryFilterState => ({
 
 export function createLibraryFilters() {
   const [state, setState] = createStore<LibraryFilterState>(emptyFilters());
+  const patch = (partial: Partial<LibraryFilterState>) =>
+    setState((d) => void Object.assign(d, partial));
   return {
     state,
     activeCount: () =>
       [state.owner, state.role, state.availability].filter((v) => v !== "all").length,
-    patch: (partial: Partial<LibraryFilterState>) =>
-      setState((draft) => void Object.assign(draft, partial)),
-    reset: () => setState((draft) => void Object.assign(draft, emptyFilters())),
+    patch,
+    reset: () => patch(emptyFilters()),
   };
 }
 
 export const localizedLibraryRole = (role: SkillRole) =>
-  role === "planning" ? t("common.planning") : t("common.build");
+  t(role === "planning" ? "common.planning" : "common.build");
 
 export const localizedLibraryScope = (
   scope: SkillScope,
   personalStyle: "onlyMe" | "personal" = "onlyMe",
 ) =>
-  scope === "personal"
-    ? t(personalStyle === "personal" ? "common.personal" : "settingsOps.scopeOnlyMe")
-    : scope === "project"
-      ? t("common.project")
-      : t("common.brandName");
+  t(
+    scope === "personal"
+      ? personalStyle === "personal"
+        ? "common.personal"
+        : "settingsOps.scopeOnlyMe"
+      : scope === "project"
+        ? "common.project"
+        : "common.brandName",
+  );
 
 export const libraryAvailabilityHeading = (scope: SkillScope, projectName?: string) =>
   scope === "personal"
@@ -101,48 +105,45 @@ export const libraryScopeOptions = (opts: {
     : []),
 ];
 
-function LibraryCoverImg(props: {
+const LibraryCoverImg = (props: {
   variant: "skill" | "mcp";
   src: string;
   lazy?: boolean;
   detail?: boolean;
-}) {
-  const isMcp = () => props.variant === "mcp";
-  return (
-    <img
-      class={
-        isMcp()
-          ? `mcp-cover block aspect-[3/2] h-auto w-full rounded-sm object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]${props.detail ? " @max-[540px]/skill-library:w-[min(100%,240px)]" : ""}`
-          : "skill-cover block aspect-[3/4] h-auto w-full rounded-xs object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
-      }
-      src={props.src}
-      width={isMcp() ? "768" : "384"}
-      height="512"
-      alt=""
-      loading={props.lazy ? "lazy" : undefined}
-      decoding="async"
-    />
-  );
-}
+}) => (
+  <img
+    class={`${props.variant === "mcp" ? `mcp-cover aspect-[3/2] rounded-sm${props.detail ? " @max-[540px]/skill-library:w-[min(100%,240px)]" : ""}` : "skill-cover aspect-[3/4] rounded-xs"} block h-auto w-full object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]`}
+    src={props.src}
+    width={props.variant === "mcp" ? "768" : "384"}
+    height="512"
+    alt=""
+    loading={props.lazy ? "lazy" : undefined}
+    decoding="async"
+  />
+);
 
 export function LibraryFilterSelect(props: {
   label: string;
+  ariaLabel?: string | undefined;
   value: string;
   disabled?: boolean | undefined;
   options: Array<{ value: string; label: string; disabled?: boolean }>;
   onChange: (value: string) => void;
+  class?: string | undefined;
+  below?: JSX.Element | undefined;
 }) {
   return (
-    <div class="grid gap-1">
+    <div class={props.class ? `grid gap-1 ${props.class}` : "grid gap-1"}>
       <span class="text-sm font-medium">{props.label}</span>
       <ChoiceSelect
         class="w-full"
-        aria-label={props.label}
+        aria-label={props.ariaLabel ?? props.label}
         value={props.value}
         disabled={props.disabled}
         options={props.options}
         onChange={props.onChange}
       />
+      {props.below}
     </div>
   );
 }
@@ -280,6 +281,27 @@ export function LibraryHeader(props: {
   );
 }
 
+const AUTHORITY_META = (scope: SkillScope, projectName?: string) =>
+  scope === "system"
+    ? {
+        label: t("settingsOps.authorityKabiroLabel"),
+        tone: "system" as const,
+        detail: t("settingsOps.authorityKabiroDetail"),
+      }
+    : scope === "project"
+      ? {
+          label: t("settingsOps.authorityProjectLabel"),
+          tone: "project" as const,
+          detail: t("settingsOps.authorityProjectDetail", {
+            project: projectName ?? t("common.thisProjectLower"),
+          }),
+        }
+      : {
+          label: t("settingsOps.authorityPersonalLabel"),
+          tone: "personal" as const,
+          detail: t("settingsOps.authorityPersonalDetail"),
+        };
+
 export function LibraryScopeHeader(props: {
   visible: boolean;
   skeleton?: boolean | undefined;
@@ -289,26 +311,7 @@ export function LibraryScopeHeader(props: {
   projectName?: string | undefined;
   onChange: (next: SkillScope) => void;
 }) {
-  const authority = () =>
-    props.value === "system"
-      ? {
-          label: t("settingsOps.authorityKabiroLabel"),
-          tone: "system" as const,
-          detail: t("settingsOps.authorityKabiroDetail"),
-        }
-      : props.value === "project"
-        ? {
-            label: t("settingsOps.authorityProjectLabel"),
-            tone: "project" as const,
-            detail: t("settingsOps.authorityProjectDetail", {
-              project: props.projectName ?? t("common.thisProjectLower"),
-            }),
-          }
-        : {
-            label: t("settingsOps.authorityPersonalLabel"),
-            tone: "personal" as const,
-            detail: t("settingsOps.authorityPersonalDetail"),
-          };
+  const authority = () => AUTHORITY_META(props.value, props.projectName);
   return (
     <Show
       when={props.visible}
@@ -351,11 +354,7 @@ export function LibraryCoverCard(props: {
 }) {
   return (
     <article
-      class={
-        props.variant === "mcp"
-          ? "skill-gallery-card mcp-gallery-card min-w-0"
-          : "skill-gallery-card min-w-0"
-      }
+      class={`skill-gallery-card min-w-0${props.variant === "mcp" ? " mcp-gallery-card" : ""}`}
       aria-label={props.title}
     >
       <button
@@ -401,15 +400,7 @@ export function LibraryGalleryGrid(props: {
 }) {
   return (
     <>
-      <Show
-        when={props.loaded}
-        fallback={
-          <SettingsGallerySkeleton
-            variant={props.variant}
-            count={props.variant === "skills" ? 8 : 6}
-          />
-        }
-      >
+      <Show when={props.loaded} fallback={<SettingsGallerySkeleton variant={props.variant} />}>
         <section class={LIBRARY_GALLERY_CLASS[props.variant]} aria-label={props.ariaLabel}>
           {props.children}
         </section>
@@ -450,10 +441,10 @@ export function LibraryDetailShell(props: {
     <section
       class="skill-gallery-detail min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [overflow-wrap:anywhere] [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] animate-[window-in_var(--duration-normal)_var(--ease-enter)] motion-reduce:animate-none"
       aria-label={props.ariaLabel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && !(event.target instanceof HTMLSelectElement)) {
-          event.preventDefault();
-          event.stopPropagation();
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !(e.target instanceof HTMLSelectElement)) {
+          e.preventDefault();
+          e.stopPropagation();
           props.onClose();
         }
       }}
@@ -515,18 +506,16 @@ export function LibraryAvailabilitySelect(props: {
 }) {
   return (
     <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @max-[440px]/skill-library:grid-cols-1 @max-[440px]/skill-library:justify-items-start [&>label]:col-span-full @max-[440px]/skill-library:[&>label]:w-full [&_select]:w-full [&>small]:text-xs [&>small]:text-ink-muted">
-      <div class="col-span-full grid gap-1">
-        <span class="text-sm font-medium">{props.label}</span>
-        <ChoiceSelect
-          class="w-full"
-          aria-label={props.ariaLabel}
-          value={props.value}
-          disabled={props.disabled}
-          options={props.options}
-          onChange={props.onChange}
-        />
-        {props.below}
-      </div>
+      <LibraryFilterSelect
+        class="col-span-full"
+        label={props.label}
+        ariaLabel={props.ariaLabel}
+        value={props.value}
+        disabled={props.disabled}
+        options={props.options}
+        onChange={props.onChange}
+        below={props.below}
+      />
       {props.trailing}
     </div>
   );

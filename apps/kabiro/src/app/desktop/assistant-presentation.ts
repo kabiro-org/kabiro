@@ -17,32 +17,22 @@ import { t } from "../i18n/client";
 import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
 
-export interface AssistantPresentationDependencies {
-  core: {
-    signals: Pick<
-      DesktopCore["signals"],
-      | "selectedProjectID"
-      | "selectedTicketID"
-      | "assistantTicketID"
-      | "detail"
-      | "implementationPreparation"
-      | "correctionTarget"
-      | "pendingInterviewAnswer"
-    >;
-    board: Pick<DesktopCore["board"], "changeFor">;
-    permissions: Pick<DesktopCore["permissions"], "canDevelopProject">;
-    windowState: Pick<DesktopCore["windowState"], "agentOpen">;
-    conversationSelection: Pick<DesktopCore["conversationSelection"], "key">;
-    conversationState: Pick<DesktopCore["conversationState"], "current">;
-    assistantPending: DesktopCore["assistantPending"];
-  };
+export function createAssistantPresentation(dependencies: {
+  core: Pick<
+    DesktopCore,
+    | "signals"
+    | "board"
+    | "permissions"
+    | "windowState"
+    | "conversationSelection"
+    | "conversationState"
+    | "assistantPending"
+  >;
   agentState: Pick<
     ReturnType<typeof createKabiroAgentState>,
     "agent" | "observedAgentChangeID" | "agentCommandScope" | "readMessageDraft"
   >;
-}
-
-export function createAssistantPresentation(dependencies: AssistantPresentationDependencies) {
+}) {
   const {
     signals,
     board,
@@ -56,104 +46,36 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
   const conversation = conversationState.current;
   const assistantKey = conversationSelection.key;
 
-  function selectedChange() {
-    const ticketID = signals.selectedTicketID();
-    return ticketID ? board.changeFor(ticketID) : undefined;
-  }
-
+  const selectedChange = () => {
+    const id = signals.selectedTicketID();
+    return id ? board.changeFor(id) : undefined;
+  };
   const threadChange = () => {
-    const ticketID = signals.assistantTicketID();
-    return ticketID ? board.changeFor(ticketID) : undefined;
+    const id = signals.assistantTicketID();
+    return id ? board.changeFor(id) : undefined;
   };
-
-  const agentViewLoaded = () => {
-    const changeID = threadChange()?.id ?? selectedChange()?.id;
-    return Boolean(changeID && agentState.observedAgentChangeID() === changeID);
-  };
-
-  const preparingImplementation = () => {
-    const prepared = signals.implementationPreparation();
-    return prepared &&
-      prepared.projectID === signals.selectedProjectID() &&
-      prepared.ticketID === signals.selectedTicketID() &&
-      prepared.ticketID === signals.assistantTicketID() &&
-      prepared.revisionID === signals.detail()?.revisions[0]?.id &&
-      signals.detail()?.ticket.state === "ready" &&
-      !signals.detail()?.ticket.trashedAt &&
-      !signals.detail()?.ticket.convertedToEpicId &&
-      permissions.canDevelopProject() &&
-      !selectedChange()
-      ? prepared
-      : undefined;
-  };
-
   const conversationMode = (): ConversationMode => {
-    const ticketID = signals.assistantTicketID();
-    if (!ticketID) {
-      // Main Orchestrator (Router) stays in conversational planning mode
-      // regardless of which Ticket, IDE, or Preview is open on the right.
-      return "plan";
-    }
-    return conversation()?.contexts.find((context) => context.id === conversation()?.contextId)
-      ?.kind === "research"
-      ? (conversation()?.mode ?? "plan")
-      : conversation()?.mode === "build" ||
-          (signals.correctionTarget() && signals.correctionTarget() === threadChange()?.id)
-        ? "build"
-        : assistantContext({
-            ticketChangeId: threadChange()?.id,
-          });
+    if (!signals.assistantTicketID()) return "plan";
+    const conv = conversation();
+    if (conv?.contexts.find((c) => c.id === conv.contextId)?.kind === "research")
+      return conv.mode ?? "plan";
+    return conv?.mode === "build" ||
+      (signals.correctionTarget() && signals.correctionTarget() === threadChange()?.id)
+      ? "build"
+      : assistantContext({ ticketChangeId: threadChange()?.id });
   };
-
   const interviewAnswers = createMemo(() => {
     const answers = new Map<string, string>();
-    for (const entry of conversation()?.entries ?? [])
-      if (entry.kind === "answer" && entry.inReplyToEntryId && !answers.has(entry.inReplyToEntryId))
-        answers.set(entry.inReplyToEntryId, entry.body);
+    for (const e of conversation()?.entries ?? [])
+      if (e.kind === "answer" && e.inReplyToEntryId && !answers.has(e.inReplyToEntryId))
+        answers.set(e.inReplyToEntryId, e.body);
     return answers;
   });
-
-  const answeredQuestionIDs = () => interviewAnswers();
-
   const currentInterviewQuestion = createMemo(() =>
     unansweredClarification(conversation()?.entries ?? []),
   );
-
-  const pendingInterview = () =>
-    signals.pendingInterviewAnswer()?.key !== assistantKey() &&
-    conversationMode() === "plan" &&
-    !!currentInterviewQuestion();
-
-  const ticketClarificationAction = () => ({
-    ...clarificationAction({
-      question: !!currentInterviewQuestion(),
-      working: assistantPending(),
-      open: windowState.agentOpen(),
-      started: Boolean(
-        conversation()?.entries.some(
-          (entry) => entry.kind === "question" || entry.kind === "requirement",
-        ),
-      ),
-    }),
-    question: !!currentInterviewQuestion() && !assistantPending(),
-    working: assistantPending(),
-  });
-
-  const conversationPlaceholder = () =>
-    signals.assistantTicketID()
-      ? t("desktop.placeholderClarifyTicket")
-      : t("desktop.placeholderPlanProject");
-
-  const answerSummary = (questionID: string) => {
-    const pendingAnswer = signals.pendingInterviewAnswer();
-    return (
-      interviewAnswers().get(questionID) ??
-      (pendingAnswer?.key === assistantKey() && pendingAnswer.questionID === questionID
-        ? pendingAnswer.text
-        : undefined)
-    );
-  };
-
+  const historicalCoding = () =>
+    conversation()?.mode === "build" && !conversation()?.isActiveCoding;
   const agentCanRun = () => {
     const change = threadChange();
     if (!change) return false;
@@ -169,81 +91,108 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
         ["failed", "stopped"].includes(agentState.agent().state))
     );
   };
-
-  const canPromptBuild = () => {
-    const current = conversation();
-    const separateCodingContext =
-      current?.contexts.some(
-        (context) =>
-          context.id === current.contextId && context.kind === "coding" && !context.original,
-      ) ?? false;
-    // The original Build already has an approved initial request. Its context
-    // does not replace Start/Retry when native startup failed before a session.
-    return (
-      conversationMode() === "build" &&
-      agentCanRun() &&
-      !historicalCoding() &&
-      (separateCodingContext ||
-        signals.correctionTarget() === threadChange()?.id ||
-        !buildAgentNeedsStart(agentState.agent()))
-    );
-  };
-
-  const historicalCoding = () =>
-    conversation()?.mode === "build" && !conversation()?.isActiveCoding;
-
-  const retainedCodingDraft = () =>
-    historicalCoding()
-      ? agentState.readMessageDraft(
-          agentState.agentCommandScope("change-prompt", threadChange()?.id),
-        )
-      : "";
-
-  const agentTurnBusy = () =>
-    ["starting", "working"].includes(agentState.agent().state) ||
-    isActiveTurnState(agentState.agent().turn?.state);
-
   const latestRevision = () => signals.detail()?.revisions[0];
-
-  const latestRequirement = () =>
-    requirementContent(signals.detail()?.documentRevisions[0] ?? latestRevision());
-
-  const visibleConversation = createMemo(() =>
-    groupConversationActivities(
-      conversationTimeline(
-        conversation()?.entries ?? [],
-        signals.assistantTicketID() && threadChange() && conversationMode() === "build"
-          ? historicalCoding()
-            ? [
-                ...(conversation()?.codingHistory?.messages ?? []),
-                ...(conversation()?.codingHistory?.admittedMessages ?? []),
-              ]
-            : [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
-          : [],
-      ),
-    ),
-  );
 
   return {
     selectedChange,
     threadChange,
     latestRevision,
-    preparingImplementation,
+    preparingImplementation: () => {
+      const p = signals.implementationPreparation();
+      const d = signals.detail();
+      return p &&
+        p.projectID === signals.selectedProjectID() &&
+        p.ticketID === signals.selectedTicketID() &&
+        p.ticketID === signals.assistantTicketID() &&
+        p.revisionID === d?.revisions[0]?.id &&
+        d.ticket.state === "ready" &&
+        !d.ticket.trashedAt &&
+        !d.ticket.convertedToEpicId &&
+        permissions.canDevelopProject() &&
+        !selectedChange()
+        ? p
+        : undefined;
+    },
     conversationMode,
     historicalCoding,
-    canPromptBuild,
-    pendingInterview,
-    ticketClarificationAction,
-    latestRequirement,
-    agentTurnBusy,
-    agentViewLoaded,
+    canPromptBuild: () => {
+      const cur = conversation();
+      const separate =
+        cur?.contexts.some((c) => c.id === cur.contextId && c.kind === "coding" && !c.original) ??
+        false;
+      return (
+        conversationMode() === "build" &&
+        agentCanRun() &&
+        !historicalCoding() &&
+        (separate ||
+          signals.correctionTarget() === threadChange()?.id ||
+          !buildAgentNeedsStart(agentState.agent()))
+      );
+    },
+    pendingInterview: () =>
+      signals.pendingInterviewAnswer()?.key !== assistantKey() &&
+      conversationMode() === "plan" &&
+      Boolean(currentInterviewQuestion()),
+    ticketClarificationAction: () => ({
+      ...clarificationAction({
+        question: Boolean(currentInterviewQuestion()),
+        working: assistantPending(),
+        open: windowState.agentOpen(),
+        started: Boolean(
+          conversation()?.entries.some((e) => e.kind === "question" || e.kind === "requirement"),
+        ),
+      }),
+      question: Boolean(currentInterviewQuestion()) && !assistantPending(),
+      working: assistantPending(),
+    }),
+    latestRequirement: () =>
+      requirementContent(signals.detail()?.documentRevisions[0] ?? latestRevision()),
+    agentTurnBusy: () =>
+      ["starting", "working"].includes(agentState.agent().state) ||
+      isActiveTurnState(agentState.agent().turn?.state),
+    agentViewLoaded: () => {
+      const id = threadChange()?.id ?? selectedChange()?.id;
+      return Boolean(id && agentState.observedAgentChangeID() === id);
+    },
     agentCanRun,
-    visibleConversation,
-    answeredQuestionIDs,
-    answerSummary,
+    visibleConversation: createMemo(() =>
+      groupConversationActivities(
+        conversationTimeline(
+          conversation()?.entries ?? [],
+          signals.assistantTicketID() && threadChange() && conversationMode() === "build"
+            ? historicalCoding()
+              ? [
+                  ...(conversation()?.codingHistory?.messages ?? []),
+                  ...(conversation()?.codingHistory?.admittedMessages ?? []),
+                ]
+              : [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
+            : [],
+        ),
+      ),
+    ),
+    answeredQuestionIDs: () => interviewAnswers(),
+    answerSummary: (questionID: string) => {
+      const pending = signals.pendingInterviewAnswer();
+      return (
+        interviewAnswers().get(questionID) ??
+        (pending?.key === assistantKey() && pending.questionID === questionID
+          ? pending.text
+          : undefined)
+      );
+    },
     currentInterviewQuestion,
-    retainedCodingDraft,
-    conversationPlaceholder,
+    retainedCodingDraft: () =>
+      historicalCoding()
+        ? agentState.readMessageDraft(
+            agentState.agentCommandScope("change-prompt", threadChange()?.id),
+          )
+        : "",
+    conversationPlaceholder: () =>
+      t(
+        signals.assistantTicketID()
+          ? "desktop.placeholderClarifyTicket"
+          : "desktop.placeholderPlanProject",
+      ),
   };
 }
 
@@ -272,8 +221,7 @@ export function resolveWorkerBroadcastState(
     | "desktop.statusAnswered";
   ctaKey?: "common.ctaReview" | "common.ctaCheckBuild" | "common.ctaReply";
 } {
-  const ticketInbox = needsYouItems.filter((item) => item.ticketId === payload.ticketId);
-  if (payload.gate === "delivered" || ticketState === "done") {
+  if (payload.gate === "delivered" || ticketState === "done")
     return {
       resolved: true,
       showCta: false,
@@ -281,9 +229,9 @@ export function resolveWorkerBroadcastState(
       dot: "is-ready",
       tagKey: "common.published",
     };
-  }
+  const ticketInbox = needsYouItems.filter((i) => i.ticketId === payload.ticketId);
   if (payload.gate === "ready-for-review") {
-    const active = ticketInbox.some((item) => item.target === "review");
+    const active = ticketInbox.some((i) => i.target === "review");
     return {
       resolved: !active,
       showCta: active,
@@ -293,29 +241,32 @@ export function resolveWorkerBroadcastState(
       ...(active ? { ctaKey: "common.ctaReview" as const } : {}),
     };
   }
-  if (payload.gate === "blocked") {
-    const active = ticketInbox.some(
-      (item) => item.id.startsWith("turn:") || item.target === "coding",
-    );
-    return {
-      resolved: !active,
-      showCta: active,
-      tone: active ? "is-attention" : "is-done",
-      dot: active ? "is-amber" : "is-ready",
-      tagKey: active ? "common.actionNeeded" : "common.resolved",
-      ...(active ? { ctaKey: "common.ctaCheckBuild" as const } : {}),
-    };
-  }
-  const stillWaiting = ticketInbox.some(
-    (item) => item.id.startsWith("question:") || item.target === "coding",
+  const active = ticketInbox.some((i) =>
+    payload.gate === "blocked"
+      ? i.id.startsWith("turn:") || i.target === "coding"
+      : i.id.startsWith("question:") || i.target === "coding",
   );
   return {
-    resolved: !stillWaiting,
-    showCta: stillWaiting,
-    tone: stillWaiting ? "is-attention" : "is-done",
-    dot: stillWaiting ? "is-amber" : "is-ready",
-    tagKey: stillWaiting ? "desktop.statusNeedsYourReply" : "desktop.statusAnswered",
-    ...(stillWaiting ? { ctaKey: "common.ctaReply" as const } : {}),
+    resolved: !active,
+    showCta: active,
+    tone: active ? "is-attention" : "is-done",
+    dot: active ? "is-amber" : "is-ready",
+    tagKey:
+      payload.gate === "blocked"
+        ? active
+          ? "common.actionNeeded"
+          : "common.resolved"
+        : active
+          ? "desktop.statusNeedsYourReply"
+          : "desktop.statusAnswered",
+    ...(active
+      ? {
+          ctaKey:
+            payload.gate === "blocked"
+              ? ("common.ctaCheckBuild" as const)
+              : ("common.ctaReply" as const),
+        }
+      : {}),
   };
 }
 

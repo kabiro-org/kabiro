@@ -25,16 +25,15 @@ const TICKET_ACTION_KEYS: Readonly<Record<string, TranslationKey>> = {
 export function localizeTicketActionLabel(label: string): string {
   const key = TICKET_ACTION_KEYS[label];
   if (key) return t(key);
-  const revision = /^(Requesting revision…|Request revision) · (\d+) Threads?$/.exec(label);
-  if (revision) {
-    const count = Number(revision[2]);
-    const requesting = revision[1] === "Requesting revision…";
-    const revisionKey: TranslationKey = requesting
-      ? "common.requestingChangesCount"
-      : "common.requestChangesCount";
-    return t(revisionKey, { count });
-  }
-  return label;
+  const rev = /^(Requesting revision…|Request revision) · (\d+) Threads?$/.exec(label);
+  return rev
+    ? t(
+        rev[1] === "Requesting revision…"
+          ? "common.requestingChangesCount"
+          : "common.requestChangesCount",
+        { count: Number(rev[2]) },
+      )
+    : label;
 }
 
 export type TicketHeaderAction = {
@@ -49,7 +48,6 @@ export type TicketHeaderAction = {
   run(): void;
 };
 
-/** Frequent actions remain visible; secondary actions stay in the trailing menu. */
 export function TicketActionBar(props: {
   actions: readonly TicketHeaderAction[];
   menu?: JSX.Element;
@@ -61,17 +59,12 @@ export function TicketActionBar(props: {
   const [impact, setImpact] = createSignal<{ id: string; tone: "success" | "accent" | "danger" }>();
   let impactTimer: ReturnType<typeof setTimeout> | undefined;
   onSettled(() => () => clearTimeout(impactTimer));
-  function triggerImpact(action: TicketHeaderAction) {
-    clearTimeout(impactTimer);
-    const tone = action.danger ? "danger" : action.id === primary() ? "success" : "accent";
-    setImpact({ id: action.id, tone });
-    impactTimer = setTimeout(() => setImpact(undefined), 300);
-  }
-  const primary = () => props.actions.find((action) => action.primary)?.id;
+  const primary = () => props.actions.find((a) => a.primary)?.id;
   const ordered = () => [
-    ...props.actions.filter((action) => action.id === primary()),
-    ...props.actions.filter((action) => action.id !== primary()),
+    ...props.actions.filter((a) => a.id === primary()),
+    ...props.actions.filter((a) => a.id !== primary()),
   ];
+
   return (
     <WorkspaceActionBar
       class="ticket-header-actions [&>.ticket-attention-controls]:min-w-[calc(6ch+var(--space-4)+var(--space-2))] max-[760px]:data-[has-primary=true]:data-[collapsible=true]:[&>.ticket-header-action:not([data-primary='true'],[data-persistent='true'])]:hidden"
@@ -79,7 +72,7 @@ export function TicketActionBar(props: {
       hasPrimary={Boolean(primary())}
       collapsible={props.collapsible ?? Boolean(menu())}
     >
-      <For each={ordered()} keyed={(action) => action.id}>
+      <For each={ordered()} keyed={(a) => a.id}>
         {(action) => (
           <button
             type="button"
@@ -93,8 +86,14 @@ export function TicketActionBar(props: {
             title={uploading() ? t("tickets.waitFilePreparation") : action().title}
             aria-describedby={action().describedBy}
             onClick={() => {
-              triggerImpact(action());
-              action().run();
+              clearTimeout(impactTimer);
+              const a = action();
+              setImpact({
+                id: a.id,
+                tone: a.danger ? "danger" : a.id === primary() ? "success" : "accent",
+              });
+              impactTimer = setTimeout(() => setImpact(undefined), 300);
+              a.run();
             }}
           >
             {localizeTicketActionLabel(action().label)}

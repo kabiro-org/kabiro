@@ -82,12 +82,14 @@ export function createDesktopLifecycleGuard(): DesktopLifecycleGuard {
   return guard;
 }
 
-export function resolveBesideCompanion(layout: DesktopLayoutState): SplitPaneSlot {
-  if (layout.primary === "chat") return "chat";
-  if (layout.primary === "ide" || layout.secondary === "ide") return "ide";
-  if (layout.primary === "preview" || layout.secondary === "preview") return "preview";
-  return "board";
-}
+export const resolveBesideCompanion = (layout: DesktopLayoutState): SplitPaneSlot =>
+  layout.primary === "chat"
+    ? "chat"
+    : layout.primary === "ide" || layout.secondary === "ide"
+      ? "ide"
+      : layout.primary === "preview" || layout.secondary === "preview"
+        ? "preview"
+        : "board";
 
 export function createDesktopCommandState(
   contextKey: () => string,
@@ -138,6 +140,10 @@ const LOCALIZED_TAB_TITLES: Partial<Record<WorkspaceView, TranslationKey>> = {
   system: "common.system",
   trash: "common.trash",
 };
+const FOCUS_SELECTORS: Partial<Record<WorkspaceView, string>> = {
+  "ticket-draft": '.ticket-inline-title, [aria-label="Ticket title"]',
+  ticket: "article.ticket-document:not([hidden])",
+};
 
 type OpenDocumentPaneOptions = {
   beside?: boolean | undefined;
@@ -171,47 +177,65 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     desktopElement: undefined,
   };
   let workspaceOpener: HTMLElement | undefined;
+  let focusFrame = 0;
+  const cancelFocus = () => {
+    if (focusFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(focusFrame);
+    focusFrame = 0;
+  };
+  onCleanup(cancelFocus);
 
   const workspaceVisible = () => layoutState().workspaceVisible;
   const agentOpen = () => layoutState().primary === "chat";
-  const chatExpanded = () => layoutState().primary === "chat" && layoutState().secondary === null;
-  const narrowSplitPane = () => layoutState().narrowPane;
-  const projectMenuOpen = () => activeMenu() === "project-menu";
   const activeWorkspaceTab = () =>
     workspaceVisible() ? selectedWorkspaceTab(dependencies.currentWorkspaceState()) : undefined;
-  const workspaceView = () => activeWorkspaceTab()?.view;
   const desktopSpace = createMemo(() =>
     resolveDesktopSpace(workspaceVisible(), activeWorkspaceTab()),
   );
   const layout = createMemo(() => resolvePaneLayout(layoutState(), desktopSpace()));
-  const hasPane = (slot: SplitPaneSlot) => layout().primary === slot || layout().secondary === slot;
   const currentStageSlot = (): StagePaneSlot => defaultStageSlot(untrack(desktopSpace));
 
+  function setWorkspaceFocusTarget(id: string | undefined) {
+    cancelFocus();
+    if (!id || typeof document === "undefined" || typeof requestAnimationFrame !== "function")
+      return;
+    focusFrame = requestAnimationFrame(() => {
+      focusFrame = 0;
+      const tab = untrack(activeWorkspaceTab);
+      const panel =
+        untrack(workspaceVisible) && tab?.id === id
+          ? document.getElementById("workspace-view-panel")
+          : null;
+      if (!panel || !tab) return;
+      const active = document.activeElement;
+      const external =
+        active instanceof HTMLElement && active !== document.body && active !== workspaceOpener;
+      if (panel.contains(active) || untrack(activeMenu) !== "none" || external) return;
+      const sel = FOCUS_SELECTORS[tab.view];
+      const target = sel ? panel.querySelector<HTMLElement>(sel) : panel;
+      if (target && !target.closest("[inert]")) target.focus({ preventScroll: true });
+    });
+  }
+
   function updateLayout(updater: (cur: DesktopLayoutState) => DesktopLayoutState) {
-    let restore = false;
-    let closedWorkspace = false;
-    let chatOpenChanged = false;
+    let [restore, closed, chatChanged] = [false, false, false];
     let committed = untrack(layoutState);
     setLayoutState((prev) => {
       const next = updater(prev);
       committed = next;
       if (next === prev) return prev;
-      if ((prev.primary === "chat") !== (next.primary === "chat")) chatOpenChanged = true;
-      if (!next.workspaceVisible) closedWorkspace = true;
-      if (
+      chatChanged = (prev.primary === "chat") !== (next.primary === "chat");
+      closed = !next.workspaceVisible;
+      restore =
         !next.workspaceVisible &&
         prev.workspaceVisible &&
         typeof document !== "undefined" &&
-        (refs.workspaceElement?.contains(document.activeElement) ||
-          document.activeElement === document.body)
-      ) {
-        restore = true;
-      }
+        (Boolean(refs.workspaceElement?.contains(document.activeElement)) ||
+          document.activeElement === document.body);
       return next;
     });
-    if (closedWorkspace) setWorkspaceFocusTarget(undefined);
+    if (closed) setWorkspaceFocusTarget(undefined);
     if (restore) restoreOpenerFocus(workspaceOpener, workspaceVisible);
-    if (chatOpenChanged) dependencies.onChatOpenChange?.(committed.primary === "chat");
+    if (chatChanged) dependencies.onChatOpenChange?.(committed.primary === "chat");
     return committed;
   }
 
@@ -242,8 +266,11 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   ) => {
     if (companion === "chat") openBeside("chat", ownSlot);
     else if (!companion || companion === ownSlot) openSolo(ownSlot);
-    else if (leftSlot === companion) openBeside(companion, ownSlot);
-    else openBeside(ownSlot, companion);
+    else
+      openBeside(
+        leftSlot === companion ? companion : ownSlot,
+        leftSlot === companion ? ownSlot : companion,
+      );
   };
 
   function openDocumentPane(openTab: () => void, options?: OpenDocumentPaneOptions): void;
@@ -272,10 +299,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     applySplitCompanion(nextCompanion, "document", options?.leftSlot);
   }
 
-  const closeMenus = () => {
-    if (untrack(activeMenu) !== "none") setActiveMenu("none");
-  };
-
   onSettled(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(max-width: 760px)");
@@ -287,36 +310,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   });
-
-  const FOCUS_SELECTORS: Partial<Record<WorkspaceView, string>> = {
-    "ticket-draft": '.ticket-inline-title, [aria-label="Ticket title"]',
-    ticket: "article.ticket-document:not([hidden])",
-  };
-  let focusFrame = 0;
-  const cancelFocus = () => {
-    if (focusFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(focusFrame);
-    focusFrame = 0;
-  };
-  onCleanup(cancelFocus);
-  function setWorkspaceFocusTarget(id: string | undefined) {
-    cancelFocus();
-    if (!id || typeof document === "undefined" || typeof requestAnimationFrame !== "function")
-      return;
-    focusFrame = requestAnimationFrame(() => {
-      focusFrame = 0;
-      const tab = untrack(activeWorkspaceTab);
-      if (!untrack(workspaceVisible) || tab?.id !== id) return;
-      const panel = document.getElementById("workspace-view-panel");
-      if (!panel) return;
-      const active = document.activeElement;
-      const external =
-        active instanceof HTMLElement && active !== document.body && active !== workspaceOpener;
-      if (panel.contains(active) || untrack(activeMenu) !== "none" || external) return;
-      const selector = FOCUS_SELECTORS[tab.view];
-      const target = selector ? panel.querySelector<HTMLElement>(selector) : panel;
-      if (target && !target.closest("[inert]")) target.focus({ preventScroll: true });
-    });
-  }
 
   const desktopBackgroundKey = () =>
     dependencies.selectedProject()?.desktopBackgroundKey ??
@@ -351,23 +344,37 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     },
   );
 
+  const closeMenus = () => {
+    if (untrack(activeMenu) !== "none") setActiveMenu("none");
+  };
+  const projectMenuOpen = () => activeMenu() === "project-menu";
+
   return {
     layoutState,
     layout,
-    hasPane,
+    hasPane: (slot: SplitPaneSlot) => layout().primary === slot || layout().secondary === slot,
     workspaceVisible,
     setWorkspaceVisible: (value: boolean) =>
-      void updateLayout((cur) => {
-        if (!value) return openLayoutStageSpace(cur, "board", false);
-        const tab = selectedWorkspaceTab(dependencies.currentWorkspaceState());
-        return openLayoutStageSpace(cur, defaultStageSlot(resolveDesktopSpace(true, tab)), true);
-      }),
+      void updateLayout((cur) =>
+        openLayoutStageSpace(
+          cur,
+          value
+            ? defaultStageSlot(
+                resolveDesktopSpace(
+                  true,
+                  selectedWorkspaceTab(dependencies.currentWorkspaceState()),
+                ),
+              )
+            : "board",
+          value,
+        ),
+      ),
     setWorkspaceFocusTarget,
     activeWorkspaceTab,
-    workspaceView,
+    workspaceView: () => activeWorkspaceTab()?.view,
     desktopSpace,
     agentOpen,
-    chatExpanded,
+    chatExpanded: () => layoutState().primary === "chat" && layoutState().secondary === null,
     setAgentOpen(value: boolean | ((prev: boolean) => boolean)) {
       const next = typeof value === "function" ? value(untrack(agentOpen)) : value;
       if (next) dockChat({ openOnlyIfClosed: true });
@@ -391,7 +398,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     clearStageSplit,
     applySplitCompanion,
     openDocumentPane,
-    narrowSplitPane,
+    narrowSplitPane: () => layoutState().narrowPane,
     setNarrowSplitPane: (pane: "primary" | "secondary") =>
       setLayoutState((cur) => (cur.narrowPane === pane ? cur : { ...cur, narrowPane: pane })),
     narrowViewport,
@@ -476,8 +483,8 @@ export function createKabiroWorkspaceActions(dependencies: {
 }) {
   const { workspaces, windowState, signals, board, conversationState, projectSetup, setupVisible } =
     dependencies.core;
-  const setSyncFailure = (fallback: () => string) => (cause: unknown) =>
-    signals.setSyncError(cause instanceof Error ? plainErrorMessage(cause.message) : fallback());
+  const setSyncFailure = (key: TranslationKey) => (cause: unknown) =>
+    signals.setSyncError(cause instanceof Error ? plainErrorMessage(cause.message) : t(key));
   const clearSelectedTicket = (ticketID: string) => {
     if (signals.selectedTicketID() !== ticketID) return;
     signals.setSelectedTicketID(undefined);
@@ -496,42 +503,11 @@ export function createKabiroWorkspaceActions(dependencies: {
     ensureProposalLoaded(tab.proposalID);
     if (publish) dependencies.publishWorkspaceLocation(tab);
   };
-  const upsertBackgroundTab = (tab: WorkspaceTab) => {
-    const previous = selectedWorkspaceTab(workspaces.current());
-    workspaces.open(tab);
-    if (previous && previous.id !== tab.id) workspaces.activate(previous);
-  };
   const openBoard = () => {
     windowState.closeMenus();
     windowState.openStageBoard();
     const projectID = signals.selectedProjectID();
     dependencies.publishLocation(projectID ? { view: "project", projectID } : { view: "home" });
-  };
-  const openSettings = (selection?: {
-    scope: "personal" | "project" | "system";
-    category: "people" | "security" | "monitoring" | "environment" | "limits";
-  }) => {
-    windowState.closeMenus();
-    const setupProject = projectSetup?.created();
-    const project = setupVisible()
-      ? setupProject
-        ? { id: setupProject.projectID, name: setupProject.name }
-        : undefined
-      : board.selectedProject();
-    const tab = workspaces
-      .tabs()
-      .find((c) => c.view === "settings" && c.settingsProject?.id === project?.id);
-    openWorkspaceTab(
-      tab
-        ? { ...tab, ...(selection ? { settingsSelection: selection } : {}) }
-        : {
-            id: `settings:${project?.id ?? "kabiro"}`,
-            view: "settings",
-            label: t("common.settings"),
-            ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
-            ...(selection ? { settingsSelection: selection } : {}),
-          },
-    );
   };
   const loadTicketContext = (ticketID: string, read = true) => {
     const projectID = signals.selectedProjectID();
@@ -545,100 +521,123 @@ export function createKabiroWorkspaceActions(dependencies: {
       if (sameTicket)
         void dependencies
           .refreshTicketDetail(ticketID)
-          .catch(setSyncFailure(() => t("desktop.errTicketCouldNotLoad")));
+          .catch(setSyncFailure("desktop.errTicketCouldNotLoad"));
       if (signals.assistantTicketID() === ticketID)
         void dependencies
           .refreshConversation(projectID, ticketID)
-          .catch(setSyncFailure(() => t("desktop.errConversationCouldNotLoad")));
+          .catch(setSyncFailure("desktop.errConversationCouldNotLoad"));
     });
-  };
-  const activateWorkspaceTab = (tab: WorkspaceTab, publish = true) => {
-    const reopening = !windowState.workspaceVisible();
-    if (reopening) windowState.captureReopenOpener();
-    dependencies.clearInboxNavigation(true);
-    workspaces.activate(tab);
-    windowState.openStageTab(tab.view);
-    if (reopening) windowState.setWorkspaceFocusTarget(tab.id);
-    if (tab.ticketID && tab.ticketID !== signals.selectedTicketID())
-      loadTicketContext(tab.ticketID);
-    ensureProposalLoaded(tab.proposalID);
-    if (publish) dependencies.publishWorkspaceLocation(tab);
-  };
-  const discardUnavailableTicket = (ticketID: string) => {
-    const projectID = signals.selectedProjectID();
-    if (projectID) deleteLiveQueryCache(`ticket-detail:${projectID}:${ticketID}`);
-    const wasActive = Boolean(
-      windowState.workspaceVisible() &&
-        windowState.activeWorkspaceTab()?.id === `ticket:${ticketID}`,
-    );
-    const result = workspaces.close(`ticket:${ticketID}`);
-    clearSelectedTicket(ticketID);
-    if (result?.closed && (wasActive || !result.state.tabs.length)) windowState.openStageBoard();
-  };
-  const closeWorkspaceTab = (tabID: string) => {
-    const closingTab = workspaces.tabs().find((tab) => tab.id === tabID);
-    const wasActive = Boolean(
-      windowState.workspaceVisible() && windowState.activeWorkspaceTab()?.id === tabID,
-    );
-    const result = workspaces.close(tabID);
-    if (!result?.closed) return;
-    if (closingTab?.view === "ticket" && closingTab.ticketID)
-      clearSelectedTicket(closingTab.ticketID);
-    if (wasActive) openBoard();
-  };
-  const selectTicket = (ticketID: string, fromInbox = false, read = true, publish = true) => {
-    dependencies.clearInboxNavigation(!fromInbox);
-    dependencies.setInboxFeedbackID(undefined);
-    const ticket = board.ticketList().find((c) => c.id === ticketID);
-    const retained = workspaces
-      .tabs()
-      .find((tab) => tab.view === "ticket" && tab.ticketID === ticketID);
-    if (retained && retained.id !== `ticket:${ticketID}`) workspaces.close(retained.id);
-    loadTicketContext(ticketID, read);
-    openWorkspaceTab(
-      {
-        id: `ticket:${ticketID}`,
-        view: "ticket",
-        label: ticket?.title ?? ticketReference(ticketID),
-        ticketID,
-      },
-      publish,
-    );
-  };
-  const selectProject = (projectID: string, fromInbox = false, publish = true) => {
-    dependencies.clearInboxNavigation(!fromInbox);
-    if (!fromInbox) signals.setCrossProjectReturn(undefined);
-    if (publish || fromInbox) projectSetup?.show(false);
-    dependencies.agentState.resetAgentView();
-    const switchingProject = signals.selectedProjectID() !== projectID;
-    signals.setChatHistory([]);
-    if (switchingProject) signals.setSelectedProjectID(projectID);
-    else signals.setChatTarget({ kind: "orchestrator" });
-    signals.setSelectedTicketID(undefined);
-    windowState.openStageBoard();
-    dependencies.resetKnowledge();
-    conversationState.replace(undefined);
-    onSettled(() => {
-      if (signals.selectedProjectID() !== projectID || !windowState.agentOpen()) return;
-      void dependencies
-        .refreshConversation(projectID, signals.assistantTicketID())
-        .catch(setSyncFailure(() => t("desktop.errConversationCouldNotLoad")));
-    });
-    windowState.closeMenus();
-    if (publish) dependencies.publishLocation({ view: "project", projectID });
   };
 
   return {
     openWorkspaceTab,
-    upsertBackgroundTab,
+    upsertBackgroundTab(tab: WorkspaceTab) {
+      const prev = selectedWorkspaceTab(workspaces.current());
+      workspaces.open(tab);
+      if (prev && prev.id !== tab.id) workspaces.activate(prev);
+    },
     openBoard,
-    openSettings,
+    openSettings(selection?: {
+      scope: "personal" | "project" | "system";
+      category: "people" | "security" | "monitoring" | "environment" | "limits";
+    }) {
+      windowState.closeMenus();
+      const created = projectSetup?.created();
+      const project = setupVisible()
+        ? created
+          ? { id: created.projectID, name: created.name }
+          : undefined
+        : board.selectedProject();
+      const tab = workspaces
+        .tabs()
+        .find((c) => c.view === "settings" && c.settingsProject?.id === project?.id);
+      openWorkspaceTab(
+        tab
+          ? { ...tab, ...(selection ? { settingsSelection: selection } : {}) }
+          : {
+              id: `settings:${project?.id ?? "kabiro"}`,
+              view: "settings",
+              label: t("common.settings"),
+              ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
+              ...(selection ? { settingsSelection: selection } : {}),
+            },
+      );
+    },
     loadTicketContext,
-    activateWorkspaceTab,
-    discardUnavailableTicket,
-    closeWorkspaceTab,
-    selectTicket,
-    selectProject,
+    activateWorkspaceTab(tab: WorkspaceTab, publish = true) {
+      const reopening = !windowState.workspaceVisible();
+      if (reopening) windowState.captureReopenOpener();
+      dependencies.clearInboxNavigation(true);
+      workspaces.activate(tab);
+      windowState.openStageTab(tab.view);
+      if (reopening) windowState.setWorkspaceFocusTarget(tab.id);
+      if (tab.ticketID && tab.ticketID !== signals.selectedTicketID())
+        loadTicketContext(tab.ticketID);
+      ensureProposalLoaded(tab.proposalID);
+      if (publish) dependencies.publishWorkspaceLocation(tab);
+    },
+    discardUnavailableTicket(ticketID: string) {
+      const projectID = signals.selectedProjectID();
+      if (projectID) deleteLiveQueryCache(`ticket-detail:${projectID}:${ticketID}`);
+      const wasActive = Boolean(
+        windowState.workspaceVisible() &&
+          windowState.activeWorkspaceTab()?.id === `ticket:${ticketID}`,
+      );
+      const result = workspaces.close(`ticket:${ticketID}`);
+      clearSelectedTicket(ticketID);
+      if (result?.closed && (wasActive || !result.state.tabs.length)) windowState.openStageBoard();
+    },
+    closeWorkspaceTab(tabID: string) {
+      const closingTab = workspaces.tabs().find((tab) => tab.id === tabID);
+      const wasActive = Boolean(
+        windowState.workspaceVisible() && windowState.activeWorkspaceTab()?.id === tabID,
+      );
+      if (!workspaces.close(tabID)?.closed) return;
+      if (closingTab?.view === "ticket" && closingTab.ticketID)
+        clearSelectedTicket(closingTab.ticketID);
+      if (wasActive) openBoard();
+    },
+    selectTicket(ticketID: string, fromInbox = false, read = true, publish = true) {
+      dependencies.clearInboxNavigation(!fromInbox);
+      dependencies.setInboxFeedbackID(undefined);
+      const ticket = board.ticketList().find((c) => c.id === ticketID);
+      const retained = workspaces
+        .tabs()
+        .find((tab) => tab.view === "ticket" && tab.ticketID === ticketID);
+      if (retained && retained.id !== `ticket:${ticketID}`) workspaces.close(retained.id);
+      loadTicketContext(ticketID, read);
+      openWorkspaceTab(
+        {
+          id: `ticket:${ticketID}`,
+          view: "ticket",
+          label: ticket?.title ?? ticketReference(ticketID),
+          ticketID,
+        },
+        publish,
+      );
+    },
+    selectProject(projectID: string, fromInbox = false, publish = true) {
+      dependencies.clearInboxNavigation(!fromInbox);
+      if (!fromInbox) signals.setCrossProjectReturn(undefined);
+      if (publish || fromInbox) projectSetup?.show(false);
+      dependencies.agentState.resetAgentView();
+      const switching = signals.selectedProjectID() !== projectID;
+      signals.setChatHistory([]);
+      if (switching) signals.setSelectedProjectID(projectID);
+      else signals.setChatTarget({ kind: "orchestrator" });
+      signals.setSelectedTicketID(undefined);
+      windowState.openStageBoard();
+      dependencies.resetKnowledge();
+      conversationState.replace(undefined);
+      onSettled(() => {
+        if (signals.selectedProjectID() !== projectID || !windowState.agentOpen()) return;
+        void dependencies
+          .refreshConversation(projectID, signals.assistantTicketID())
+          .catch(setSyncFailure("desktop.errConversationCouldNotLoad"));
+      });
+      windowState.closeMenus();
+      if (publish) dependencies.publishLocation({ view: "project", projectID });
+    },
   };
 }
 

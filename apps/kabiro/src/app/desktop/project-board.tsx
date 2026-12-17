@@ -82,7 +82,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
           signals.boardHistoryOpen() ? "desktop.paletteShowActiveWork" : "desktop.showHistory",
         ),
         icon: "history",
-        onSelect: () => signals.setBoardHistoryOpen((open) => !open),
+        onSelect: () => signals.setBoardHistoryOpen((o) => !o),
       },
       {
         kind: "action",
@@ -227,8 +227,8 @@ export function ProjectBoard(props: { visible?: boolean }) {
           needsYouItems={derived.needsYouItems()}
           onOpenInboxItem={(item, beside) => void derived.openInboxFromHome(item, beside)}
           onCardContextMenu={openCardContextMenu}
-          onCardDragStart={(event, ticket) =>
-            writeDockDragPayload(event, { kind: "ticket", ticketID: ticket.id })
+          onCardDragStart={(e, ticket) =>
+            writeDockDragPayload(e, { kind: "ticket", ticketID: ticket.id })
           }
           epicID={planning.selectedEpicID()}
           onEpic={planning.setSelectedEpicID}
@@ -242,8 +242,8 @@ export function ProjectBoard(props: { visible?: boolean }) {
           }
           loadingMore={planning.tickets.loading() || planning.history.loading()}
           onLoadMore={() => {
-            planning.setTicketLimit((limit) => limit + 200);
-            planning.setHistoryLimit((limit) => limit + 50);
+            planning.setTicketLimit((l) => l + 200);
+            planning.setHistoryLimit((l) => l + 50);
           }}
           exitingTicketIDs={exitingTicketIDs()}
         />
@@ -256,12 +256,10 @@ export function ProjectBoard(props: { visible?: boolean }) {
               busy={pending()}
               tickets={board.scopedTickets()}
               changes={signals.changes()}
-              onOpenTicket={(ticketID, beside) =>
-                beside
-                  ? derived.openTicketBeside(ticketID)
-                  : workspaceActions.selectTicket(ticketID)
+              onOpenTicket={(id, beside) =>
+                beside ? derived.openTicketBeside(id) : workspaceActions.selectTicket(id)
               }
-              onOpenThread={(ticketID) => void spaceActions.openTicketThread(ticketID)}
+              onOpenThread={(id) => void spaceActions.openTicketThread(id)}
               onAskOrchestrator={derived.askFromHome}
             />
           </div>
@@ -289,6 +287,14 @@ export function ProjectBoard(props: { visible?: boolean }) {
   );
 }
 
+const rankTicket = (ticket: Ticket, needle: string): number => {
+  const ref = ticketReference(ticket.id).toLowerCase();
+  if (ref === needle) return 0;
+  if (ref.includes(needle)) return 1;
+  const title = ticket.title.toLowerCase();
+  return title.startsWith(needle) ? 2 : title.includes(needle) ? 3 : -1;
+};
+
 function HomeBrainDump(props: {
   projectID: string | undefined;
   projectName: string | undefined;
@@ -303,31 +309,29 @@ function HomeBrainDump(props: {
   const [submitting, setSubmitting] = createSignal(false);
   const [multiline, setMultiline] = createSignal(false);
   const [listening, setListening] = createSignal(false);
-  const [interimTranscript, setInterimTranscript] = createSignal("");
+  const [interim, setInterim] = createSignal("");
   let textareaRef: HTMLTextAreaElement | undefined;
-  let textareaResizeObserver: ResizeObserver | undefined;
+  let resizeObserver: ResizeObserver | undefined;
 
-  function syncHeight(el = textareaRef) {
+  const syncHeight = (el = textareaRef) => {
     if (!el) return;
     if (!el.value) {
       el.style.height = "36px";
       el.style.overflowY = "hidden";
-      setMultiline(false);
-      return;
+      return void setMultiline(false);
     }
     resizeComposer(el);
     const measured = el.scrollHeight;
-    const nextHeight = Math.min(200, Math.max(36, measured));
-    el.style.height = `${nextHeight}px`;
+    const h = Math.min(200, Math.max(36, measured));
+    el.style.height = `${h}px`;
     el.style.overflowY = measured > 200 ? "auto" : "hidden";
-    setMultiline(nextHeight > 44 || el.value.includes("\n"));
-  }
+    setMultiline(h > 44 || el.value.includes("\n"));
+  };
+  onSettled(() => () => resizeObserver?.disconnect());
 
-  onSettled(() => () => textareaResizeObserver?.disconnect());
-
-  function resetInput() {
+  const resetInput = () => {
     setText("");
-    setInterimTranscript("");
+    setInterim("");
     setMultiline(false);
     if (!textareaRef) return;
     textareaRef.value = "";
@@ -335,40 +339,17 @@ function HomeBrainDump(props: {
     textareaRef.form?.reset();
     textareaRef.style.height = "36px";
     textareaRef.style.overflowY = "hidden";
-  }
-
-  async function submitToOrchestrator(event?: SubmitEvent) {
-    event?.preventDefault();
-    const message = (textareaRef?.value ?? text()).trim();
-    if (!message || submitting() || props.busy || !props.projectID) return;
-    setSubmitting(true);
-    try {
-      resetInput();
-      await props.onAskOrchestrator(message);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  const isBusy = () => submitting() || props.busy || !props.projectID;
-
-  const rankTicket = (ticket: Ticket, needle: string): number => {
-    const ref = ticketReference(ticket.id).toLowerCase();
-    if (ref === needle) return 0;
-    if (ref.includes(needle)) return 1;
-    const title = ticket.title.toLowerCase();
-    if (title.startsWith(needle)) return 2;
-    return title.includes(needle) ? 3 : -1;
   };
 
+  const isBusy = () => submitting() || props.busy || !props.projectID;
   const spotlightMatches = createMemo(() => {
     const raw = text();
-    const query = raw.trim();
-    if (raw.includes("\n") || query.length < 2 || query.length > 80) return [];
-    const needle = query.toLowerCase();
+    const q = raw.trim();
+    if (raw.includes("\n") || q.length < 2 || q.length > 80) return [];
+    const needle = q.toLowerCase();
     return props.tickets
       .map((ticket) => ({ ticket, score: rankTicket(ticket, needle) }))
-      .filter((entry) => entry.score >= 0)
+      .filter((e) => e.score >= 0)
       .sort((a, b) => a.score - b.score)
       .slice(0, 4)
       .map((e) => e.ticket);
@@ -385,7 +366,7 @@ function HomeBrainDump(props: {
             {t("desktop.jumpTo")}
           </span>
           <div class="home-dump-spotlight-list inline-flex min-w-0 items-center gap-1.5">
-            <For each={spotlightMatches()} keyed={(ticket) => ticket.id}>
+            <For each={spotlightMatches()} keyed={(tk) => tk.id}>
               {(ticket) => (
                 <button
                   type="button"
@@ -394,9 +375,9 @@ function HomeBrainDump(props: {
                     ref: ticketReference(ticket().id),
                     title: ticket().title,
                   })}
-                  onClick={(event) => {
+                  onClick={(e) => {
                     resetInput();
-                    props.onOpenTicket(ticket().id, event.altKey);
+                    props.onOpenTicket(ticket().id, e.altKey);
                   }}
                 >
                   <span class="home-dump-spotlight-ref flex-none font-mono font-semibold text-river-deep">
@@ -410,7 +391,7 @@ function HomeBrainDump(props: {
         </section>
       </Show>
 
-      <Show when={interimTranscript()}>
+      <Show when={interim()}>
         {(live) => (
           <div
             class="home-dump-interim-pill glass-chrome max-w-full rounded-pill px-3 py-1 text-xs text-ink-muted"
@@ -426,7 +407,18 @@ function HomeBrainDump(props: {
         data-listening={listening() ? "true" : "false"}
         data-multiline={multiline() ? "true" : "false"}
         aria-label={t("desktop.askOrchestratorAria")}
-        onSubmit={(event) => void submitToOrchestrator(event)}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const message = (textareaRef?.value ?? text()).trim();
+          if (!message || isBusy()) return;
+          setSubmitting(true);
+          try {
+            resetInput();
+            await props.onAskOrchestrator(message);
+          } finally {
+            setSubmitting(false);
+          }
+        }}
       >
         <div class="home-brain-dump-main flex w-full min-w-0 items-center gap-1.5 group-data-[multiline=true]/dump:items-end group-has-[.attachment-file]/dump:items-end [&>.attachment-composer]:block [&>.attachment-composer]:min-w-0 [&>.attachment-composer]:flex-1">
           <TextareaAttachments
@@ -436,10 +428,10 @@ function HomeBrainDump(props: {
             <Textarea
               ref={(el) => {
                 textareaRef = el;
-                textareaResizeObserver?.disconnect();
+                resizeObserver?.disconnect();
                 if (typeof ResizeObserver !== "undefined") {
-                  textareaResizeObserver = new ResizeObserver(() => syncHeight(el));
-                  textareaResizeObserver.observe(el);
+                  resizeObserver = new ResizeObserver(() => syncHeight(el));
+                  resizeObserver.observe(el);
                 }
               }}
               rows={1}
@@ -470,9 +462,9 @@ function HomeBrainDump(props: {
                   ? t("voice.contextHintProject", { project: props.projectName })
                   : t("voice.contextHintDefault")
               }
-              onTranscript={(transcript) => {
-                setInterimTranscript("");
-                dictateIntoTextarea(textareaRef, transcript, {
+              onTranscript={(tr) => {
+                setInterim("");
+                dictateIntoTextarea(textareaRef, tr, {
                   fallback: text(),
                   onValue: (next) => {
                     setText(next);
@@ -480,7 +472,7 @@ function HomeBrainDump(props: {
                   },
                 });
               }}
-              onInterim={setInterimTranscript}
+              onInterim={setInterim}
               onStateChange={(active) => {
                 setListening(active);
                 if (typeof requestAnimationFrame === "function")
@@ -488,7 +480,6 @@ function HomeBrainDump(props: {
                 else syncHeight();
               }}
             />
-
             <button
               type="submit"
               class="home-dump-send inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4"
@@ -507,7 +498,7 @@ function HomeBrainDump(props: {
           changes={props.changes ?? []}
           tickets={props.tickets}
           variant="home"
-          onOpenThread={(ticketID) => (props.onOpenThread ?? props.onOpenTicket)(ticketID)}
+          onOpenThread={(id) => (props.onOpenThread ?? props.onOpenTicket)(id)}
         />
       </Show>
     </div>

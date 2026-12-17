@@ -58,10 +58,7 @@ export function SettingsWorkspace(props: {
   onModelsChanged?: (() => Promise<void>) | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
   initialSelection?:
-    | {
-        scope: Scope;
-        category: "people" | "security" | "monitoring" | "environment" | "limits";
-      }
+    | { scope: Scope; category: "people" | "security" | "monitoring" | "environment" | "limits" }
     | undefined;
 }) {
   let root: HTMLElement | undefined;
@@ -77,11 +74,11 @@ export function SettingsWorkspace(props: {
     if (
       props.systemManager ||
       (Boolean(props.project) && (props.developer || props.projectManager))
-    ) {
+    )
       return { scope: props.systemManager ? "system" : "project", category: "models" };
-    }
-    if (props.project && props.projectManager) return { scope: "project", category: "people" };
-    return { scope: "personal", category: "security" };
+    return props.project && props.projectManager
+      ? { scope: "project", category: "people" }
+      : { scope: "personal", category: "security" };
   });
   const incomingSelection = createMemo(() => props.initialSelection, {
     equals: (a, b) => a?.scope === b?.scope && a?.category === b?.category,
@@ -107,37 +104,24 @@ export function SettingsWorkspace(props: {
     connectionId: string;
   }>();
   const beforeCompanySignIn = () => {
-    const current = selection();
-    if (current.category !== "people" && current.category !== "security") return;
-    rememberSettingsReturn({
-      userID: props.userID,
-      project: props.project,
-      ...current,
-      category: current.category,
-    });
+    const cur = selection();
+    if (cur.category === "people" || cur.category === "security")
+      rememberSettingsReturn({
+        userID: props.userID,
+        project: props.project,
+        ...cur,
+        category: cur.category,
+      });
   };
   const canManage = () => props.projectManager || props.systemManager;
   const canSeeModels = () =>
     props.systemManager || (Boolean(props.project) && (props.developer || props.projectManager));
-  const navigationSelection = () => {
+  const navSelection = () => {
     const active = latest(selection);
     return active.category === "mcp" && monitoringSetup()
       ? { scope: "project" as const, category: "monitoring" as const }
       : active;
   };
-
-  const navigationTitle = () => (
-    <h2
-      class="settings-navigation-title m-0 hidden text-xl font-semibold tracking-[var(--tracking-tight)] text-ink max-[760px]:block"
-      aria-label={label(navigationSelection().category, navigationSelection().scope)}
-    >
-      <WorkspaceNavigationToggle
-        navigation={navigation}
-        label={t("settingsCore.chooseSettingsPage")}
-        title={label(navigationSelection().category, navigationSelection().scope)}
-      />
-    </h2>
-  );
 
   const registry: ReadonlyArray<{
     readonly id: Category;
@@ -244,10 +228,8 @@ export function SettingsWorkspace(props: {
     },
     {
       id: "security",
-      label: (scope) =>
-        scope === "system"
-          ? t("settingsCore.navCompanySignIn")
-          : t("settingsCore.navProfileSecurity"),
+      label: (s) =>
+        t(s === "system" ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity"),
       available: () => true,
       render: () => (
         <PANELS.security
@@ -261,7 +243,7 @@ export function SettingsWorkspace(props: {
     {
       id: "usage",
       label: () => t("settingsCore.navSelfLearning"),
-      available: () => canSeeModels(),
+      available: canSeeModels,
       render: () => (
         <PANELS.usage
           project={props.project}
@@ -273,7 +255,7 @@ export function SettingsWorkspace(props: {
     {
       id: "limits",
       supportsActive: true,
-      label: () => (canManage() ? t("settingsCore.navUsageLimits") : t("settingsCore.navMyUsage")),
+      label: () => t(canManage() ? "settingsCore.navUsageLimits" : "settingsCore.navMyUsage"),
       available: () => Boolean(props.project || props.systemManager),
       render: () => (
         <PANELS.limits
@@ -307,8 +289,7 @@ export function SettingsWorkspace(props: {
     },
     {
       id: "people",
-      label: (scope) =>
-        scope === "system" ? t("settingsCore.navAccounts") : t("settingsCore.navMembers"),
+      label: (s) => t(s === "system" ? "settingsCore.navAccounts" : "settingsCore.navMembers"),
       available: canManage,
       render: () => (
         <PANELS.people
@@ -320,11 +301,23 @@ export function SettingsWorkspace(props: {
       ),
     },
   ];
-  const byId = Object.fromEntries(registry.map((entry) => [entry.id, entry])) as Record<
+  const byId = Object.fromEntries(registry.map((e) => [e.id, e])) as Record<
     Category,
     (typeof registry)[number]
   >;
   const label = (value: Category, scope: Scope = selection().scope) => byId[value].label(scope);
+  const navigationTitle = () => (
+    <h2
+      class="settings-navigation-title m-0 hidden text-xl font-semibold tracking-[var(--tracking-tight)] text-ink max-[760px]:block"
+      aria-label={label(navSelection().category, navSelection().scope)}
+    >
+      <WorkspaceNavigationToggle
+        navigation={navigation}
+        label={t("settingsCore.chooseSettingsPage")}
+        title={label(navSelection().category, navSelection().scope)}
+      />
+    </h2>
+  );
 
   const groups = () => [
     ...(props.project
@@ -371,19 +364,21 @@ export function SettingsWorkspace(props: {
   ];
 
   const isCurrentItem = (groupScope: Scope, value: Category) => {
-    const active = navigationSelection();
-    if (active.category !== value) return false;
-    return value === "people" || value === "security" ? active.scope === groupScope : true;
+    const active = navSelection();
+    return (
+      active.category === value &&
+      (value === "people" || value === "security" ? active.scope === groupScope : true)
+    );
   };
-
   const scopeCaption = () => {
-    const current = selection();
-    if (["skills", "mcp", "models", "usage", "limits"].includes(current.category)) return "";
-    if (current.scope === "system") return t("settingsCore.navGroupAdministration");
-    if (current.scope === "personal") return t("settingsCore.scopePersonalAccount");
-    return props.project?.name ?? "";
+    const cur = selection();
+    if (["skills", "mcp", "models", "usage", "limits"].includes(cur.category)) return "";
+    return cur.scope === "system"
+      ? t("settingsCore.navGroupAdministration")
+      : cur.scope === "personal"
+        ? t("settingsCore.scopePersonalAccount")
+        : (props.project?.name ?? "");
   };
-
   const panelLoading = () => (
     <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 max-[760px]:px-4">
       <SettingsCardSkeleton rows={3} hasFooter label={t("settingsCore.openingSettings")} />
@@ -406,7 +401,7 @@ export function SettingsWorkspace(props: {
         >
           <h2 class="sr-only max-[760px]:hidden">{t("common.settings")}</h2>
           <div class="settings-navigation-groups">
-            <For each={groups()} keyed={(group) => group.id}>
+            <For each={groups()} keyed={(g) => g.id}>
               {(group) => (
                 <section
                   class={
@@ -463,7 +458,7 @@ export function SettingsWorkspace(props: {
               </Show>
             </header>
           </Show>
-          <For each={registry} keyed={(entry) => entry.id}>
+          <For each={registry} keyed={(e) => e.id}>
             {(entry) => (
               <Show
                 when={

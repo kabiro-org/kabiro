@@ -1,6 +1,4 @@
-/* Loaded once by style.css, including in isolated feature fixtures.
-   Native controls keep their semantics in @layer base/@layer components so
-   Tailwind utilities always compose cleanly on top without !important. */
+/* Loaded once by style.css, including in isolated feature fixtures. */
 @layer base {
   button,
   input,
@@ -98,12 +96,26 @@
       margin-block-start: var(--space-0-5);
     }
   }
-  .control-actions {
+  .control-actions,
+  .settings-section-actions,
+  .settings-row-control {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .control-actions {
     gap: var(--space-1);
+  }
+  .settings-section-actions {
+    flex: 0 0 auto;
+  }
+  .settings-row-control {
+    @media (max-width: 600px) {
+      justify-content: flex-start;
+    }
   }
   .workspace-action {
     display: inline-flex;
@@ -135,9 +147,7 @@
       translate: none;
     }
   }
-  .quiet-button,
-  .primary-button,
-  .danger-button {
+  :is(.quiet-button, .primary-button, .danger-button) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -146,12 +156,13 @@
     border: 1px solid var(--glass-border, var(--line-default));
     color: var(--color-ink);
   }
-  .quiet-button {
-    border-color: var(--glass-border, var(--line-default));
-    background-color: var(--material-chrome);
+  :is(.quiet-button, .danger-button) {
     background-image: var(--glass-sheen);
     box-shadow: var(--shadow-control);
     backdrop-filter: var(--backdrop-control);
+  }
+  .quiet-button {
+    background-color: var(--material-chrome);
     &:hover:not(:disabled) {
       background-color: var(--material-chrome-hover);
       border-color: var(--glass-border-strong, var(--line-strong));
@@ -172,9 +183,6 @@
     border-color: var(--line-danger);
     color: var(--color-danger);
     background-color: var(--material-danger);
-    background-image: var(--glass-sheen);
-    box-shadow: var(--shadow-control);
-    backdrop-filter: var(--backdrop-control);
     &:hover:not(:disabled) {
       background-color: color-mix(in srgb, var(--color-danger) 18%, var(--material-chrome));
       border-color: var(--color-danger);
@@ -198,13 +206,10 @@
     }
   }
   @media (pointer: coarse) {
-    button,
-    .workspace-action,
-    .control-check {
+    :is(button, .workspace-action, .control-check) {
       min-height: var(--touch-target);
     }
-    .workspace-action[data-icon-only="true"],
-    .workspace-menu-trigger {
+    :is(.workspace-action[data-icon-only="true"], .workspace-menu-trigger) {
       min-width: var(--touch-target);
     }
     input:where(
@@ -216,7 +221,6 @@
     }
   }
 
-  /* Shared workspace heading, menu trigger, navigation container, and feedback marks */
   .workspace-action-bar {
     width: 100%;
   }
@@ -311,29 +315,33 @@
     transform: rotate(45deg);
     animation: feedback-confirm var(--duration-fast) var(--ease-enter);
   }
-  [data-feedback="error"] > .feedback-mark::before {
-    inset: 0;
-    border: 1.5px solid currentColor;
-    border-radius: var(--radius-pill);
+  [data-feedback="error"] > .feedback-mark {
+    &::before {
+      inset: 0;
+      border: 1.5px solid currentColor;
+      border-radius: var(--radius-pill);
+    }
+    &::after {
+      inset: 0.22em 0.45em;
+      border-block-start: 0.35em solid currentColor;
+      border-block-end: 0.1em solid currentColor;
+    }
   }
-  [data-feedback="error"] > .feedback-mark::after {
-    inset: 0.22em 0.45em;
-    border-block-start: 0.35em solid currentColor;
-    border-block-end: 0.1em solid currentColor;
-  }
-  .copy-feedback[data-feedback="idle"] > .feedback-mark::before,
-  .copy-feedback[data-feedback="idle"] > .feedback-mark::after {
-    inline-size: 0.65em;
-    block-size: 0.65em;
-    border: 1px solid currentColor;
-    border-radius: 2px;
-  }
-  .copy-feedback[data-feedback="idle"] > .feedback-mark::before {
-    inset: 0.05em auto auto 0.05em;
-  }
-  .copy-feedback[data-feedback="idle"] > .feedback-mark::after {
-    inset: auto 0.05em 0.05em auto;
-    background: var(--material-popover);
+  .copy-feedback[data-feedback="idle"] > .feedback-mark {
+    &::before,
+    &::after {
+      inline-size: 0.65em;
+      block-size: 0.65em;
+      border: 1px solid currentColor;
+      border-radius: 2px;
+    }
+    &::before {
+      inset: 0.05em auto auto 0.05em;
+    }
+    &::after {
+      inset: auto 0.05em 0.05em auto;
+      background: var(--material-popover);
+    }
   }
   .copy-feedback-label {
     display: inline-grid;
@@ -434,14 +442,6 @@
       line-height: var(--leading-body);
     }
   }
-  .settings-section-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--space-2);
-    flex: 0 0 auto;
-  }
   .settings-rows {
     display: grid;
     min-width: 0;
@@ -482,17 +482,6 @@
       overflow-wrap: anywhere;
     }
   }
-  .settings-row-control {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--space-2);
-    min-width: 0;
-    @media (max-width: 600px) {
-      justify-content: flex-start;
-    }
-  }
   .settings-scope-bar {
     display: flex;
     flex-wrap: wrap;
@@ -521,7 +510,6 @@
   }
 }
 
-/* Forced colors drop box-shadow, so every focus indicator needs a real outline. */
 @media (forced-colors: active) {
   :focus-visible {
     /* biome-ignore lint/complexity/noImportantStyles: component outline resets must not hide focus here */

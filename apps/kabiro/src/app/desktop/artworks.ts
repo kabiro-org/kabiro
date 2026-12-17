@@ -9,77 +9,79 @@ export type DesktopBackground = {
   image: string;
 };
 
-export const desktopBackgrounds: readonly DesktopBackground[] = [
-  {
-    key: "seaport-at-sunrise",
-    title: "A Seaport at Sunrise",
-    artist: "Claude Lorrain",
-    date: "1674",
-    museum: "Alte Pinakothek, Munich",
-    image: "/art/seaport-at-sunrise.jpg",
-  },
-  {
-    key: "the-harvesters",
-    title: "The Harvesters",
-    artist: "Pieter Bruegel the Elder",
-    date: "1565",
-    museum: "The Metropolitan Museum of Art",
-    image: "/art/the-harvesters.jpg",
-  },
-  {
-    key: "vesuvius-from-portici",
-    title: "Eruption of Vesuvius",
-    artist: "Joseph Wright of Derby",
-    date: "c. 1774–1776",
-    museum: "The Huntington Library",
-    image: "/art/vesuvius-from-portici.jpg",
-  },
-  {
-    key: "gulf-of-marseille",
-    title: "The Gulf of Marseille",
-    artist: "Paul Cézanne",
-    date: "c. 1885",
-    museum: "The Metropolitan Museum of Art",
-    image: "/art/gulf-of-marseille.jpg",
-  },
-  {
-    key: "grand-canal-venice",
-    title: "The Grand Canal, Venice",
-    artist: "Canaletto",
-    date: "1730s",
-    museum: "The Metropolitan Museum of Art",
-    image: "/art/grand-canal-venice.jpg",
-  },
-  {
-    key: "keelmen-by-moonlight",
-    title: "Keelmen Heaving in Coals by Moonlight",
-    artist: "J. M. W. Turner",
-    date: "1835",
-    museum: "National Gallery of Art",
-    image: "/art/keelmen-by-moonlight.jpg",
-  },
-] as const;
+const BG_ROWS: readonly [DesktopBackgroundKey, string, string, string, string][] = [
+  [
+    "seaport-at-sunrise",
+    "A Seaport at Sunrise",
+    "Claude Lorrain",
+    "1674",
+    "Alte Pinakothek, Munich",
+  ],
+  [
+    "the-harvesters",
+    "The Harvesters",
+    "Pieter Bruegel the Elder",
+    "1565",
+    "The Metropolitan Museum of Art",
+  ],
+  [
+    "vesuvius-from-portici",
+    "Eruption of Vesuvius",
+    "Joseph Wright of Derby",
+    "c. 1774–1776",
+    "The Huntington Library",
+  ],
+  [
+    "gulf-of-marseille",
+    "The Gulf of Marseille",
+    "Paul Cézanne",
+    "c. 1885",
+    "The Metropolitan Museum of Art",
+  ],
+  [
+    "grand-canal-venice",
+    "The Grand Canal, Venice",
+    "Canaletto",
+    "1730s",
+    "The Metropolitan Museum of Art",
+  ],
+  [
+    "keelmen-by-moonlight",
+    "Keelmen Heaving in Coals by Moonlight",
+    "J. M. W. Turner",
+    "1835",
+    "National Gallery of Art",
+  ],
+];
 
-const LAST_BACKGROUND_KEY = "kabiro:bg:last";
-const PROJECT_BACKGROUND_PREFIX = "kabiro:bg:project:";
+export const desktopBackgrounds: readonly DesktopBackground[] = BG_ROWS.map(
+  ([key, title, artist, date, museum]) => ({
+    key,
+    title,
+    artist,
+    date,
+    museum,
+    image: `/art/${key}.jpg`,
+  }),
+);
 
-export function projectIDFromPathname(pathname: string): string | undefined {
+const LAST_BG_KEY = "kabiro:bg:last";
+const PROJECT_BG_PREFIX = "kabiro:bg:project:";
+
+export const projectIDFromPathname = (pathname: string): string | undefined => {
   const match = /^\/projects\/([^/]+)/.exec(pathname);
   return match?.[1] ? decodeURIComponent(match[1]) : undefined;
-}
+};
 
 export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
   if (typeof window === "undefined") return undefined;
   try {
-    for (const key of [
-      projectID ? `${PROJECT_BACKGROUND_PREFIX}${projectID}` : undefined,
-      LAST_BACKGROUND_KEY,
-    ]) {
+    for (const key of [projectID ? `${PROJECT_BG_PREFIX}${projectID}` : undefined, LAST_BG_KEY]) {
       const candidate = key ? window.localStorage.getItem(key) : null;
       if (candidate && isDesktopBackgroundKey(candidate)) return candidate;
     }
   } catch {
-    /* Private browsing / storage unavailable: fall back gracefully. */
+    /* Storage unavailable. */
   }
   return undefined;
 }
@@ -87,8 +89,8 @@ export function readCachedDesktopBackground(projectID?: string): DesktopBackgrou
 export function writeCachedDesktopBackground(key: DesktopBackgroundKey, projectID?: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(LAST_BACKGROUND_KEY, key);
-    if (projectID) window.localStorage.setItem(`${PROJECT_BACKGROUND_PREFIX}${projectID}`, key);
+    window.localStorage.setItem(LAST_BG_KEY, key);
+    if (projectID) window.localStorage.setItem(`${PROJECT_BG_PREFIX}${projectID}`, key);
   } catch {
     /* Ignore storage quota errors. */
   }

@@ -1,6 +1,5 @@
 import { ClientOnly, useLoaderData, useLocation, useRouter } from "@tanstack/solid-router";
 import {
-  createEffect,
   createMemo,
   createSignal,
   Errored,
@@ -16,21 +15,16 @@ import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorFor } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { Button } from "../ui/button";
+import { definePanel } from "../ui/feedback";
 import { resolvedTheme } from "../ui/theme";
 import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
-
 const loadAuthenticatedKabiro = () => import("./kabiro");
-
-const AuthenticatedKabiro = lazy(async () => ({
-  default: (await loadAuthenticatedKabiro()).AuthenticatedKabiro,
-}));
-
-const SignIn = lazy(async () => ({
-  default: (await import("../../platform/access/sign-in")).SignIn,
-}));
-
+const AuthenticatedKabiro = definePanel(
+  async () => (await loadAuthenticatedKabiro()).AuthenticatedKabiro,
+);
+const SignIn = definePanel(async () => (await import("../../platform/access/sign-in")).SignIn);
 const MCPAuthorization = lazy(async () => {
   const { MCPAuthorization: Component, mcpAuthorizationQuery } = await import(
     "../../integrations/mcp/authorization"
@@ -43,33 +37,51 @@ const MCPAuthorization = lazy(async () => {
   };
 });
 
-function isMCPAuthorizationURL(url: string): boolean {
+const isMCPAuthorizationURL = (url: string): boolean => {
   const parsed = new URL(url, "https://kabiro.invalid");
   return (
     Boolean(parsed.searchParams.get("client_id")?.startsWith("kabiro-mcp-")) &&
     parsed.searchParams.has("sig")
   );
-}
+};
 
 const CHUNK_RELOAD_PATTERN =
   /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i;
 
 function tryChunkReload(err: unknown): boolean {
   if (typeof window === "undefined") return false;
-  const text = err instanceof Error ? err.message : String(err ?? "");
-  if (!CHUNK_RELOAD_PATTERN.test(text)) return false;
+  if (!CHUNK_RELOAD_PATTERN.test(err instanceof Error ? err.message : String(err ?? "")))
+    return false;
   try {
     const key = "kabiro:chunk-reload";
-    const last = Number(window.sessionStorage.getItem(key) ?? "0");
-    if (Date.now() - last > 15_000) {
+    if (Date.now() - Number(window.sessionStorage.getItem(key) ?? "0") > 15_000) {
       window.sessionStorage.setItem(key, String(Date.now()));
       window.location.reload();
       return true;
     }
   } catch {
-    // Fall back to timed retry if sessionStorage is unavailable.
+    /* Fall back to timed retry if sessionStorage is unavailable. */
   }
   return false;
+}
+
+function BootRetryScheduler(props: {
+  err: unknown;
+  retry: () => void;
+  nextDelay: () => number | undefined;
+  onAutoRetrying: (active: boolean) => void;
+}) {
+  onSettled(() => {
+    if (typeof window === "undefined") return;
+    console.error("[kabiro] Unhandled UI error:", props.err);
+    if (tryChunkReload(props.err)) return;
+    const delay = props.nextDelay();
+    if (delay === undefined) return void props.onAutoRetrying(false);
+    props.onAutoRetrying(true);
+    const timer = setTimeout(props.retry, delay);
+    return () => clearTimeout(timer);
+  });
+  return null;
 }
 
 export function OpeningFallback(props: {
@@ -80,67 +92,61 @@ export function OpeningFallback(props: {
   const [showSlowNotice, setShowSlowNotice] = createSignal(false);
   const [autoRetrying, setAutoRetrying] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
-  if (!props.cause) {
-    onSettled(() => {
-      if (typeof window === "undefined") return;
-      const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
-      return () => clearTimeout(slowTimer);
-    });
-  }
-  const message = props.cause
-    ? () => {
-        const err = props.cause?.();
-        return err instanceof Error ? plainErrorFor(err) : t("common.kabiroOpenError");
-      }
-    : undefined;
-  if (props.cause && props.retry) {
-    const cause = props.cause;
-    const retry = props.retry;
-    let localAttempts = 0;
-    const nextFallbackDelay = (): number | undefined => {
-      if (props.nextDelayMS) return props.nextDelayMS();
-      if (localAttempts >= MAX_BOOT_AUTO_RETRIES) return undefined;
-      localAttempts += 1;
-      return 1_500;
-    };
-    createEffect(cause, (err) => {
-      if (typeof window === "undefined") return;
-      console.error("[kabiro] Unhandled UI error:", err);
-      if (tryChunkReload(err)) return;
-      const delay = nextFallbackDelay();
-      if (delay === undefined) {
-        setAutoRetrying(false);
-        return;
-      }
-      setAutoRetrying(true);
-      const timer = setTimeout(retry, delay);
-      return () => clearTimeout(timer);
-    });
-  }
+  const [cachedBackground, setCachedBackground] = createSignal(defaultDesktopBackgroundKey);
+  let localAttempts = 0;
+
+  onSettled(() => {
+    if (typeof window === "undefined") return;
+    const stored = readCachedDesktopBackground(projectIDFromPathname(window.location.pathname));
+    if (stored) setCachedBackground(stored);
+    if (props.cause) return;
+    const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
+    return () => clearTimeout(slowTimer);
+  });
+
+  const nextFallbackDelay = (): number | undefined => {
+    if (props.nextDelayMS) return props.nextDelayMS();
+    if (localAttempts >= MAX_BOOT_AUTO_RETRIES) return undefined;
+    localAttempts += 1;
+    return 1_500;
+  };
+  const message = () => {
+    const err = props.cause?.();
+    return err instanceof Error ? plainErrorFor(err) : t("common.kabiroOpenError");
+  };
+
   async function handleSignOut() {
     if (typeof window === "undefined" || signingOut()) return;
     setSigningOut(true);
     try {
       await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
     } catch {
-      // Reload even if sign-out fails so the user is not trapped on the error screen.
+      /* Reload even if sign-out fails. */
     }
     window.location.reload();
   }
-  const [cachedBackground, setCachedBackground] = createSignal(defaultDesktopBackgroundKey);
-  onSettled(() => {
-    if (typeof window === "undefined") return;
-    const stored = readCachedDesktopBackground(projectIDFromPathname(window.location.pathname));
-    if (stored) setCachedBackground(stored);
-  });
+
   return (
     <main
       class="loading relative isolate grid min-h-screen place-items-center overflow-hidden font-mono text-sm font-medium tracking-[var(--tracking-label)] uppercase"
       data-background={cachedBackground()}
     >
+      <Show
+        when={props.cause && props.retry ? { err: props.cause(), retry: props.retry } : undefined}
+        keyed
+      >
+        {(item) => (
+          <BootRetryScheduler
+            err={item.err}
+            retry={item.retry}
+            nextDelay={nextFallbackDelay}
+            onAutoRetrying={setAutoRetrying}
+          />
+        )}
+      </Show>
       <h1 class="sr-only">{t("common.brandName")}</h1>
       <Show
-        when={message}
+        when={Boolean(props.cause)}
         fallback={
           <>
             <span class="sr-only" role="status">
@@ -155,7 +161,7 @@ export function OpeningFallback(props: {
         }
       >
         <div class="loading-error glass-chrome relative z-10 grid max-w-[min(28rem,calc(100vw-var(--space-8)))] justify-items-center gap-3 rounded-lg p-5 text-center font-sans text-md leading-[1.6] font-normal tracking-normal text-ink normal-case [&>p]:m-0">
-          <p role="alert">{message?.()}</p>
+          <p role="alert">{message()}</p>
           <Show when={autoRetrying()}>
             <p role="status">{t("common.reconnectingAutomatically")}</p>
           </Show>
@@ -163,9 +169,7 @@ export function OpeningFallback(props: {
             <Button
               variant="primary"
               size="md"
-              onClick={() => {
-                if (typeof window !== "undefined") window.location.reload();
-              }}
+              onClick={() => typeof window !== "undefined" && window.location.reload()}
             >
               {t("common.reloadPage")}
             </Button>
@@ -192,33 +196,23 @@ export function Kabiro() {
     const href = location().href;
     return isMCPAuthorizationURL(href) ? href : undefined;
   });
-
-  onSettled(() => {
-    if (typeof window === "undefined") return;
-    resolvedTheme();
-  });
-
   const [error, setError] = createSignal("");
   let bootRetryAttempts = 0;
   let bootBackoffMS = 1_500;
-  const nextBootDelay = (): number | undefined => {
-    if (bootRetryAttempts >= MAX_BOOT_AUTO_RETRIES) return undefined;
-    bootRetryAttempts += 1;
-    const delay = bootBackoffMS;
-    bootBackoffMS = Math.min(bootBackoffMS * 2, 10_000);
-    return delay;
-  };
   let preloadedDesktop = false;
   const authenticated = createMemo(() => {
     const value = bootstrap();
     return value?.session ? { ...value, session: value.session } : undefined;
   });
+
   onSettled(() => {
+    if (typeof window !== "undefined") resolvedTheme();
     if (authenticated() && !preloadedDesktop && !authorizationHref()) {
       preloadedDesktop = true;
       void loadAuthenticatedKabiro();
     }
   });
+
   return (
     <Errored
       fallback={(cause, retry) => (
@@ -228,7 +222,13 @@ export function Kabiro() {
             retry();
             void router.invalidate();
           }}
-          nextDelayMS={nextBootDelay}
+          nextDelayMS={() => {
+            if (bootRetryAttempts >= MAX_BOOT_AUTO_RETRIES) return undefined;
+            bootRetryAttempts += 1;
+            const delay = bootBackoffMS;
+            bootBackoffMS = Math.min(bootBackoffMS * 2, 10_000);
+            return delay;
+          }}
         />
       )}
     >

@@ -1,5 +1,5 @@
 import { formatShortcut, useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, For, Loading, lazy, onSettled, Show, untrack } from "solid-js";
+import { createSignal, For, Loading, onSettled, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
 import {
   closeLocalConnect,
@@ -14,6 +14,7 @@ import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { PlanningSyncStatus } from "../realtime/sync-status";
 import { selectNewInboxNotifications } from "../ui/client";
+import { definePanel } from "../ui/feedback";
 import { KabiroToastHost, notify } from "../ui/toast";
 import { SmartTooltipHost } from "../ui/tooltip";
 import {
@@ -24,18 +25,16 @@ import {
 import { DesktopStage } from "./desktop-stage";
 import { TopDock } from "./top-dock";
 
-const LocalIDEDialog = lazy(async () => ({
-  default: (await import("../../coding/workspace/local-ide-dialog")).LocalIDEDialog,
-}));
-const ProjectSetupPanel = lazy(async () => ({
-  default: (await import("../../platform/setup/panel")).ProjectSetupPanel,
-}));
-const SettingsDialog = lazy(async () => ({
-  default: (await import("../ui/settings-dialog")).SettingsDialog,
-}));
-const CommandPalette = lazy(async () => ({
-  default: (await import("./command-palette")).CommandPalette,
-}));
+const LocalIDEDialog = definePanel(
+  async () => (await import("../../coding/workspace/local-ide-dialog")).LocalIDEDialog,
+);
+const ProjectSetupPanel = definePanel(
+  async () => (await import("../../platform/setup/panel")).ProjectSetupPanel,
+);
+const SettingsDialog = definePanel(
+  async () => (await import("../ui/settings-dialog")).SettingsDialog,
+);
+const CommandPalette = definePanel(async () => (await import("./command-palette")).CommandPalette);
 
 function focusBoard(root: ParentNode = document) {
   const board = root.querySelector<HTMLElement>(".kanban-desktop");
@@ -147,7 +146,7 @@ function registerDesktopWebMCP(handlers: {
       ctx.registerTool(tool);
       registered.push(tool.name);
     } catch {
-      /* Host browser declined registration. */
+      /* Host declined registration. */
     }
   }
   return () => {
@@ -155,7 +154,7 @@ function registerDesktopWebMCP(handlers: {
       try {
         ctx.unregisterTool?.(name);
       } catch {
-        /* Host browser detached modelContext. */
+        /* Host detached modelContext. */
       }
     }
   };
@@ -169,7 +168,7 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
         [t("desktop.shortcutQuickJump"), [formatShortcut("mod+k")]],
         [t("desktop.shortcutToggleOrchestrator"), [formatShortcut("mod+j")]],
         ...DESKTOP_SPACES.map(
-          (space) => [t(space.shortcutLabel), ["G", space.chordKey.toUpperCase()]] as const,
+          (s) => [t(s.shortcutLabel), ["G", s.chordKey.toUpperCase()]] as const,
         ),
         [t("desktop.shortcutOpenSettings"), [formatShortcut("mod+,")]],
       ] as const,
@@ -265,13 +264,13 @@ export function KabiroDesktopShell(props: {
 
   const syncQueries = () => {
     const activeView = windowState.hasPane("document") ? windowState.workspaceView() : undefined;
-    const knowledgeActive = activeView === "knowledge";
+    const wikiActive = activeView === "knowledge";
     return [
       planning.projects,
       ...(signals.selectedProjectID() ? [planning.tickets] : []),
-      ...(knowledgeActive ? [knowledge.pages] : []),
+      ...(wikiActive ? [knowledge.pages] : []),
       ...(activeView === "trash" ? [trashTickets] : []),
-      ...(knowledge.selectedPageID() && knowledgeActive ? [knowledge.page] : []),
+      ...(knowledge.selectedPageID() && wikiActive ? [knowledge.page] : []),
     ];
   };
 
@@ -279,22 +278,22 @@ export function KabiroDesktopShell(props: {
   const seenInboxKeys = new Set<string>();
   onSettled(() =>
     desktop.controllers.inboxState.inbox.onLoaded((inboxView) => {
-      const items = inboxView.items.filter((item) => item.needsAction && item.target !== "inputs");
+      const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
       if (!baselinePrimed) {
-        for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
+        for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
         baselinePrimed = true;
         return;
       }
-      const projectID = untrack(signals.selectedProjectID);
+      const pid = untrack(signals.selectedProjectID);
       const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
         chatOpen: untrack(windowState.agentOpen),
         assistantTicketID: untrack(signals.assistantTicketID),
-        selectedProjectID: projectID,
+        selectedProjectID: pid,
         chatTargetKind: untrack(() => signals.chatTarget().kind),
       });
-      for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
-      for (const item of fresh.slice(0, 3))
-        showInboxToast(item, projectID, (next) => derived.openCrossProjectInboxItem(next));
+      for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
+      for (const i of fresh.slice(0, 3))
+        showInboxToast(i, pid, (next) => derived.openCrossProjectInboxItem(next));
     }),
   );
 
@@ -324,61 +323,48 @@ export function KabiroDesktopShell(props: {
   let chordTimer: ReturnType<typeof setTimeout> | undefined;
   const clearChord = () => {
     setGChordActive(false);
-    if (chordTimer) clearTimeout(chordTimer);
+    clearTimeout(chordTimer);
     chordTimer = undefined;
   };
   onSettled(() => {
-    const canOperateStudio = () =>
-      permissions.canDevelopProject() || permissions.canManageProject();
+    const canStudio = () => permissions.canDevelopProject() || permissions.canManageProject();
+    const nav = (view: string, run: () => unknown) => {
+      run();
+      return { navigated: view };
+    };
     const routes: Record<
       Exclude<WebMCPView, "home" | "settings">,
       () => { navigated?: string; error?: string }
     > = {
-      wiki: () => {
-        void openWikiSpace(false);
-        return { navigated: "wiki" };
-      },
-      preview: () => {
-        if (!spaceActions.mainPreviewTarget()) return { error: "No live preview is available" };
-        void spaceActions.openLiveApp(false);
-        return { navigated: "preview" };
-      },
-      ide: () => {
-        if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
-        void spaceActions.openPersonalIDE(false);
-        return { navigated: "ide" };
-      },
-      agents: () => {
-        if (!canOperateStudio())
-          return { error: "Developer or Project Manager access is required" };
-        derived.openAgentsSpace(false);
-        return { navigated: "agents" };
-      },
-      system: () => {
-        if (!canOperateStudio())
-          return { error: "Developer or Project Manager access is required" };
-        derived.openSystemSpace(false);
-        return { navigated: "system" };
-      },
+      wiki: () => nav("wiki", () => openWikiSpace(false)),
+      preview: () =>
+        spaceActions.mainPreviewTarget()
+          ? nav("preview", () => spaceActions.openLiveApp(false))
+          : { error: "No live preview is available" },
+      ide: () =>
+        permissions.canDevelopProject()
+          ? nav("ide", () => spaceActions.openPersonalIDE(false))
+          : { error: "Developer access is required" },
+      agents: () =>
+        canStudio()
+          ? nav("agents", () => derived.openAgentsSpace(false))
+          : { error: "Developer or Project Manager access is required" },
+      system: () =>
+        canStudio()
+          ? nav("system", () => derived.openSystemSpace(false))
+          : { error: "Developer or Project Manager access is required" },
     };
     const unregister = registerDesktopWebMCP({
       getContext: resolveLocalContext,
       navigate(view) {
-        if (view === "settings") {
-          workspaceActions.openSettings();
-          return { navigated: "settings" };
-        }
-        if (view === "home") {
-          spaceActions.openHome();
-          return { navigated: "home" };
-        }
+        if (view === "settings") return nav("settings", () => workspaceActions.openSettings());
+        if (view === "home") return nav("home", () => spaceActions.openHome());
         return board.selectedProject() ? routes[view]() : { error: "Select a Project first" };
       },
-      openLocalConnect() {
-        if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
-        handleOpenLocalConnect();
-        return { navigated: "connect" };
-      },
+      openLocalConnect: () =>
+        permissions.canDevelopProject()
+          ? nav("connect", handleOpenLocalConnect)
+          : { error: "Developer access is required" },
     });
     return () => {
       clearChord();
@@ -392,31 +378,21 @@ export function KabiroDesktopShell(props: {
     windowState.activeMenu() === "none" &&
     !document.querySelector('dialog[open], [role="dialog"]');
 
-  useShortcut(
-    "mod+k ctrl+k",
-    () => {
-      clearChord();
-      setShortcutsOpen(false);
-      setCommandPaletteOpen((o) => !o);
-    },
-    { allowInInput: true },
-  );
-  useShortcut(
-    "mod+j ctrl+j",
-    () => {
-      clearChord();
-      void spaceActions.openOrchestrator(true, { toggle: true });
-    },
-    { allowInInput: true },
-  );
-  useShortcut(
-    "mod+, ctrl+,",
-    () => {
-      clearChord();
-      workspaceActions.openSettings();
-    },
-    { allowInInput: true },
-  );
+  const bindGlobal = (keys: string, run: () => void) =>
+    useShortcut(
+      keys,
+      () => {
+        clearChord();
+        run();
+      },
+      { allowInInput: true },
+    );
+  bindGlobal("mod+k ctrl+k", () => {
+    setShortcutsOpen(false);
+    setCommandPaletteOpen((o) => !o);
+  });
+  bindGlobal("mod+j ctrl+j", () => void spaceActions.openOrchestrator(true, { toggle: true }));
+  bindGlobal("mod+, ctrl+,", () => workspaceActions.openSettings());
   useShortcut(
     "?",
     () => {

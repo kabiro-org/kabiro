@@ -31,6 +31,7 @@ import {
 } from "./desktop-space-state";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
 import {
+  changeStatusLabel,
   resolveOrchestratorTicketStage,
   STAGE_DOT_CLASS,
   TICKET_REF_CLASS,
@@ -64,8 +65,10 @@ const PROGRESS_LABELS = {
   validating: "desktop.progressValidating",
 } as const;
 
+type Entry = ConversationView["entries"][number];
+
 function extractReferencedTickets(
-  entry: ConversationView["entries"][number],
+  entry: Entry,
   tickets: readonly Ticket[],
   excludeTicketID?: string,
   index?: TicketIndex,
@@ -75,10 +78,10 @@ function extractReferencedTickets(
   if (resolved.byID.size === 0) return [];
   const found: Ticket[] = [];
   const seen = new Set<string>();
-  const push = (ticket: Ticket | undefined) => {
-    if (!ticket || ticket.trashedAt || seen.has(ticket.id) || ticket.id === excludeTicketID) return;
-    seen.add(ticket.id);
-    found.push(ticket);
+  const push = (tk: Ticket | undefined) => {
+    if (!tk || tk.trashedAt || seen.has(tk.id) || tk.id === excludeTicketID) return;
+    seen.add(tk.id);
+    found.push(tk);
   };
   for (const c of entry.citations) if (c.source === "ticket") push(resolved.byID.get(c.id));
   for (const match of entry.body.matchAll(TICKET_REF_PATTERN)) {
@@ -94,7 +97,7 @@ function extractReferencedTickets(
   return found;
 }
 
-function autoTransitionMilestoneLabel(entry: ConversationView["entries"][number]) {
+function autoTransitionMilestoneLabel(entry: Entry) {
   if (entry.kind !== "user-message" || entry.actor !== "user") return undefined;
   const text = entry.body.trim();
   if (text.startsWith("Plan this Ticket:")) return t("desktop.milestonePlanningStarted");
@@ -103,20 +106,16 @@ function autoTransitionMilestoneLabel(entry: ConversationView["entries"][number]
     text.startsWith("Prepare the technical design for the confirmed product specification")
   )
     return t("desktop.milestoneTechnicalDesignStarted");
-  if (text === "Start a requirements interview for this Ticket.")
-    return t("desktop.milestoneClarificationStarted");
-  return undefined;
+  return text === "Start a requirements interview for this Ticket."
+    ? t("desktop.milestoneClarificationStarted")
+    : undefined;
 }
 
 function buildProposalDraftMarkdown(
   ticketDescription: string,
-  requirement: {
-    summary: string;
-    acceptanceCriteria: readonly string[];
-    nonGoals: readonly string[];
-  },
+  req: { summary: string; acceptanceCriteria: readonly string[]; nonGoals: readonly string[] },
 ): string {
-  const summaryParts = [ticketDescription.trim(), requirement.summary.trim()].filter(
+  const summaryParts = [ticketDescription.trim(), req.summary.trim()].filter(
     (v, i, all) => v.length > 0 && all.indexOf(v) === i,
   );
   const bullets = (prefix: string, items: readonly string[]) =>
@@ -133,25 +132,22 @@ function buildProposalDraftMarkdown(
       .join("\n");
   return [
     ...summaryParts,
-    `## Acceptance criteria\n\n${bullets("- [ ] ", requirement.acceptanceCriteria)}`,
-    ...(requirement.nonGoals.length
-      ? [`## Out of scope\n\n${bullets("- ", requirement.nonGoals)}`]
-      : []),
+    `## Acceptance criteria\n\n${bullets("- [ ] ", req.acceptanceCriteria)}`,
+    ...(req.nonGoals.length ? [`## Out of scope\n\n${bullets("- ", req.nonGoals)}`] : []),
   ]
     .filter(Boolean)
     .join("\n\n");
 }
 
-function resolveProposalCreatedTicketID(
-  entry: Pick<ConversationView["entries"][number], "id" | "payload">,
+const resolveProposalCreatedTicketID = (
+  entry: Pick<Entry, "id" | "payload">,
   ticketMap: ReadonlyMap<string, { id: string }>,
-): string | undefined {
-  const payloadTicketId = entry.payload["ticketId"];
-  if (typeof payloadTicketId === "string" && payloadTicketId.trim()) return payloadTicketId;
-  return ticketMap.get(entry.id)?.id;
-}
+): string | undefined => {
+  const id = entry.payload["ticketId"];
+  return typeof id === "string" && id.trim() ? id : ticketMap.get(entry.id)?.id;
+};
 
-function reviewRequirements(desktop: DesktopContext, entry: ConversationView["entries"][number]) {
+function reviewRequirements(desktop: DesktopContext, entry: Entry) {
   const { signals, board, windowState, setError } = desktop.core;
   const { workspaceActions } = desktop.controllers;
   const epic = signals.epicProposals()[entry.id];
@@ -164,8 +160,7 @@ function reviewRequirements(desktop: DesktopContext, entry: ConversationView["en
       proposalID: entry.id,
       ...(ticketID ? { ticketID } : {}),
     });
-    windowState.setAgentOpen(false);
-    return;
+    return void windowState.setAgentOpen(false);
   }
   const existingID =
     signals.assistantTicketID() ?? resolveProposalCreatedTicketID(entry, board.ticketIndex().byID);
@@ -222,9 +217,7 @@ interface WorkerBroadcastPayload {
   summary: string;
 }
 
-function parseWorkerBroadcast(
-  entry: ConversationView["entries"][number],
-): WorkerBroadcastPayload | undefined {
+function parseWorkerBroadcast(entry: Entry): WorkerBroadcastPayload | undefined {
   const raw = entry.payload?.["workerBroadcast"] as
     | { ticketId?: unknown; gate?: unknown; summary?: unknown }
     | undefined;
@@ -236,10 +229,7 @@ function parseWorkerBroadcast(
   };
 }
 
-function WorkerBroadcastBubble(props: {
-  entry: ConversationView["entries"][number];
-  payload: WorkerBroadcastPayload;
-}) {
+function WorkerBroadcastBubble(props: { entry: Entry; payload: WorkerBroadcastPayload }) {
   const desktop = useDesktopWorkspace();
   const clock = () => formatChatClock(props.entry.createdAt);
   const status = createMemo(() => {
@@ -250,11 +240,9 @@ function WorkerBroadcastBubble(props: {
       (i) => i.ticketId === props.payload.ticketId && i.target === "review",
     );
     return {
-      tone: state.tone,
-      dot: state.dot,
+      ...state,
       tag: t(state.tagKey),
       cta: state.showCta && state.ctaKey ? t(state.ctaKey) : undefined,
-      resolved: state.resolved,
       onClick: () => {
         if (props.payload.gate === "ready-for-review" && reviewInbox)
           void desktop.derived.openInboxFromHome(reviewInbox, false);
@@ -406,14 +394,14 @@ export function AssistantThread(props: {
         continue;
       const parsed = requirementContentInput.safeParse(item.entry.payload["requirement"]);
       if (!parsed.success) continue;
-      const ticketParsed = ticketProposalSchema.safeParse(item.entry.payload["ticket"]);
-      const snapshot: SpecProposalSnapshot = {
-        title: ticketParsed.success ? ticketParsed.data.title : undefined,
+      const tk = ticketProposalSchema.safeParse(item.entry.payload["ticket"]);
+      const snap: SpecProposalSnapshot = {
+        title: tk.success ? tk.data.title : undefined,
         summary: parsed.data.summary,
         acceptanceCriteria: parsed.data.acceptanceCriteria,
       };
       if (prior) map.set(item.entry.id, prior);
-      prior = snapshot;
+      prior = snap;
     }
     return map;
   });
@@ -433,14 +421,8 @@ export function AssistantThread(props: {
         ? t("desktop.progressWithLookups", { label, count: progress.completedLookups })
         : label;
     }
-    const state = presentation.threadChange()?.state;
-    return t(
-      state === "verifying"
-        ? "desktop.verifyingBranch"
-        : state === "delivering"
-          ? "desktop.deliveringChanges"
-          : "desktop.codingAgentWorking",
-    );
+    const change = presentation.threadChange();
+    return change ? changeStatusLabel(change, false) : t("desktop.codingAgentWorking");
   };
   const emptyMessage = () => {
     if (core.assistantContextLoading()) return t("desktop.loadingConversation");
@@ -461,7 +443,7 @@ export function AssistantThread(props: {
       ariaLive="polite"
       class="scroll-auto"
     >
-      <For each={chapteredItems()} keyed={(entry) => entry.item.id}>
+      <For each={chapteredItems()} keyed={(e) => e.item.id}>
         {(entryItem) => {
           const item = () => entryItem().item;
           const convEntry = () => {
@@ -575,31 +557,23 @@ export function AssistantThread(props: {
                                 presentation.currentInterviewQuestion()?.id === entry().id
                               }
                               onResume={() => windowState.setAgentOpen(true)}
-                              onAnswer={(event, question) =>
-                                void conversationCommands.answerInterview(
-                                  event,
-                                  entry().id,
-                                  question,
-                                )
+                              onAnswer={(e, q) =>
+                                void conversationCommands.answerInterview(e, entry().id, q)
                               }
-                              onQuickAnswer={(question, answer) =>
-                                void conversationCommands.submitInterviewAnswer(
-                                  entry().id,
-                                  question,
-                                  answer,
-                                )
+                              onQuickAnswer={(q, a) =>
+                                void conversationCommands.submitInterviewAnswer(entry().id, q, a)
                               }
                               onRequestCustomReply={
                                 props.onRequestCustomReply
                                   ? (question, selectedOptionIds) => {
-                                      const ticketID = signals.assistantTicketID();
+                                      const id = signals.assistantTicketID();
                                       props.onRequestCustomReply?.({
                                         entryID: entry().id,
                                         question,
                                         selectedOptionIds,
-                                        label: ticketID
+                                        label: id
                                           ? t("desktop.replyingToTicketQuestion", {
-                                              ref: ticketReference(ticketID),
+                                              ref: ticketReference(id),
                                             })
                                           : t("desktop.replyingToQuestion"),
                                       });
@@ -608,14 +582,14 @@ export function AssistantThread(props: {
                               }
                               createdTicketId={createdTicketId()}
                               onReviewRequirements={() => reviewRequirements(desktop, entry())}
-                              onCitation={(citation) => openCitation(desktop, citation)}
+                              onCitation={(c) => openCitation(desktop, c)}
                             />
                             <Show when={referencedTickets().length > 0}>
                               <section
                                 class="orchestrator-ticket-row flex flex-wrap items-center gap-1 w-full max-w-[92%] self-start mt-1"
                                 aria-label={t("desktop.referencedTicketsAria")}
                               >
-                                <For each={referencedTickets()} keyed={(ticket) => ticket.id}>
+                                <For each={referencedTickets()} keyed={(tk) => tk.id}>
                                   {(ticket) => {
                                     const stage = () =>
                                       resolveOrchestratorTicketStage(ticket(), reviewTicketID());
@@ -679,7 +653,7 @@ export function AssistantThread(props: {
           );
         }}
       </For>
-      <For each={provisionalUsers()} keyed={(msg) => msg.commandId}>
+      <For each={provisionalUsers()} keyed={(m) => m.commandId}>
         {(msg) => (
           <ChatMessageBubble
             sender="user"

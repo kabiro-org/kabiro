@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Show } from "solid-js";
 import { AgentBlockers } from "../../agents/agent/configuration";
 import { conversationQuestion } from "../../agents/conversations/conversation-components";
@@ -37,10 +38,6 @@ import { PersonalCodingComposerBody, type PersonalCodingController } from "./per
 
 const AGENT_INPUT_SHELL_EXTRA_CLASS =
   "gap-0 has-[.agent-composer[data-drop-target=true]]:border-river-deep has-[.agent-composer[data-drop-target=true]]:bg-[color-mix(in_srgb,var(--material-accent)_46%,var(--material-popover))] has-[.agent-composer[data-drop-target=true]]:[box-shadow:var(--shadow-focus),0_6px_24px_color-mix(in_srgb,var(--color-river-deep)_14%,transparent)] [&:not(:has(>.assistant-context-row>*,>:not(.assistant-context-row)))]:hidden";
-const CONTEXT_STRIP_CLASS =
-  "chat-composer-context-strip flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle text-xs";
-const CONTEXT_SWITCH_CLASS =
-  "chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline";
 
 const CHANGE_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
   starting: "common.stateStarting",
@@ -61,6 +58,16 @@ const outboxStorage = createPersistedQueueStorage<StoredQueuedItem>(
 const buildQueueStorage = createPersistedQueueStorage<StoredQueuedItem>(
   "session",
   "kabiro:build-queue:v1",
+);
+
+const ContextStrip = (props: { class: string; children: JSX.Element; trailing?: JSX.Element }) => (
+  <div
+    class={`chat-composer-context-strip flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle text-xs ${props.class}`}
+    role="status"
+  >
+    <span class="chat-composer-context-label min-w-0 truncate">{props.children}</span>
+    {props.trailing}
+  </div>
 );
 
 function resolveStageContext(desktop: DesktopContext) {
@@ -232,15 +239,6 @@ function resolveComposerPlaceholder(
     : presentation.conversationPlaceholder();
 }
 
-function resolveBuildStatusLine(desktop: DesktopContext, isBuild: boolean): string | undefined {
-  const { agentState, presentation } = desktop;
-  if (!isBuild || !presentation.threadChange()) return undefined;
-  const agent = agentState.agent();
-  if (!presentation.agentViewLoaded()) return t("desktop.loadingImplementation");
-  if (agent.state === "idle" && !presentation.agentCanRun()) return t("desktop.buildUnavailable");
-  return buildAgentStatus(agent);
-}
-
 function dispatchBuildForm(input: {
   event: SubmitEvent;
   form: HTMLFormElement;
@@ -280,7 +278,6 @@ async function dispatchConversationForm(input: {
 }) {
   const { event, form, desktop, reply, onClearReply, enqueue } = input;
   const { studio, assistantPending } = desktop.core;
-  const { conversationCommands } = desktop.commands;
   const field = form.querySelector<HTMLTextAreaElement>('textarea[name="message"]');
   const text = field ? readAttachmentContent(field).trim() : "";
   if (reply) {
@@ -288,11 +285,15 @@ async function dispatchConversationForm(input: {
     if (!text && !reply.selectedOptionIds.length) return;
     onClearReply?.();
     form.reset();
-    await conversationCommands.submitInterviewAnswer(reply.entryID, reply.question, {
-      selectedOptionIds:
-        reply.question.type === "single-select" && text ? [] : reply.selectedOptionIds,
-      customText: text,
-    });
+    await desktop.commands.conversationCommands.submitInterviewAnswer(
+      reply.entryID,
+      reply.question,
+      {
+        selectedOptionIds:
+          reply.question.type === "single-select" && text ? [] : reply.selectedOptionIds,
+        customText: text,
+      },
+    );
     return;
   }
   if (!browserOnline() || assistantPending()) {
@@ -304,35 +305,12 @@ async function dispatchConversationForm(input: {
     setTextareaValue(field ?? undefined, "", { dispatchInput: true, resize: false });
     return;
   }
-  await conversationCommands.sendConversationMessage(event);
-}
-
-function AttachedFileChip(props: { path: string; onDismiss: (path: string) => void }) {
-  const fileName = () => props.path.split("/").pop() ?? props.path;
-  return (
-    <div class="col-span-full flex items-center gap-1.5 mb-1">
-      <span
-        class="inline-flex items-center gap-1 h-6 px-2 border border-line-subtle rounded-pill bg-glass-subtle text-ink-muted text-[11px] font-mono"
-        title={props.path}
-      >
-        <span>@{fileName()}</span>
-        <button
-          type="button"
-          class="inline-grid place-items-center size-4 border-0 bg-transparent text-ink-faint hover:text-ink cursor-pointer"
-          aria-label={t("desktop.removeFileContextAria", { file: fileName() })}
-          onClick={() => props.onDismiss(props.path)}
-        >
-          ×
-        </button>
-      </span>
-    </div>
-  );
+  await desktop.commands.conversationCommands.sendConversationMessage(event);
 }
 
 function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean }) {
   const { signals, windowState, conversationState } = props.desktop.core;
   const { agentState, presentation } = props.desktop;
-  const { workspaceActions } = props.desktop.controllers;
   const agent = () => agentState.agent();
   const activeTurn = () =>
     presentation.preparingImplementation()
@@ -346,7 +324,6 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
       props.isBuild ? "change-prompt" : "project-message",
       props.isBuild ? presentation.threadChange()?.id : signals.assistantTicketID(),
     );
-  const showBuildErr = () => props.isBuild && Boolean(agent().lastError);
   const changeState = () => presentation.threadChange()?.state;
   return (
     <>
@@ -355,7 +332,7 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
           projectID={signals.selectedProjectID()}
           mode={presentation.conversationMode()}
           settingsOpen={windowState.workspaceView() === "settings"}
-          onSettings={() => workspaceActions.openSettings()}
+          onSettings={() => props.desktop.controllers.workspaceActions.openSettings()}
           turn={activeTurn()}
         />
       </div>
@@ -368,7 +345,7 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
           {t("desktop.previousSendUnconfirmed")}
         </p>
       </Show>
-      <Show when={showBuildErr()}>
+      <Show when={props.isBuild && Boolean(agent().lastError)}>
         <p class="inline-error" role="alert">
           {agent().lastError}
         </p>
@@ -501,8 +478,13 @@ function OrchestratorComposerBody(props: {
     const next = inboxState.nextInboxItem();
     return next?.target === "review" && next.ticketId ? next.ticketId : undefined;
   };
-
-  const buildStatusLine = createMemo(() => resolveBuildStatusLine(props.desktop, isBuild()));
+  const buildStatusLine = createMemo(() => {
+    if (!isBuild() || !presentation.threadChange()) return undefined;
+    if (!presentation.agentViewLoaded()) return t("desktop.loadingImplementation");
+    if (agent().state === "idle" && !presentation.agentCanRun())
+      return t("desktop.buildUnavailable");
+    return buildAgentStatus(agent());
+  });
   const stopConfig = (): ComposerStopConfig =>
     isBuild()
       ? {
@@ -510,9 +492,7 @@ function OrchestratorComposerBody(props: {
           disabled: pending(),
           ariaLabel: t("desktop.stopCoding"),
           srLabel: t("common.stop"),
-          onStop: () => {
-            if (Date.now() - stopShownAt() >= 350) void codingCommands.stopAgent();
-          },
+          onStop: () => Date.now() - stopShownAt() >= 350 && void codingCommands.stopAgent(),
         }
       : {
           show: assistantPending(),
@@ -530,8 +510,6 @@ function OrchestratorComposerBody(props: {
           tip: t(assistantPending() ? "desktop.queueNextMessageTip" : "desktop.sendMessage"),
           tipKbd: "Enter",
         };
-  const placeholder = () =>
-    resolveComposerPlaceholder(props.desktop, isBuild(), activeReplyTarget());
 
   return (
     <Show
@@ -544,63 +522,62 @@ function OrchestratorComposerBody(props: {
     >
       <Show when={props.replyTarget}>
         {(target) => (
-          <div
-            class={`${CONTEXT_STRIP_CLASS} is-reply rounded-xs border border-line-accent/55 bg-river-soft/45 text-river-deep`}
-            role="status"
+          <ContextStrip
+            class="is-reply rounded-xs border border-line-accent/55 bg-river-soft/45 text-river-deep"
+            trailing={
+              <Show when={props.onClearReplyTarget}>
+                <button
+                  type="button"
+                  class="chat-composer-context-action inline-grid place-items-center size-5 min-w-5 min-h-5 p-0 border-0 rounded-full bg-transparent text-inherit cursor-pointer [&_svg]:size-3"
+                  aria-label={t("desktop.cancelCustomAnswerAria")}
+                  onClick={() => props.onClearReplyTarget?.()}
+                >
+                  <Icon name="close" />
+                </button>
+              </Show>
+            }
           >
-            <span class="chat-composer-context-label min-w-0 truncate">{target().label}</span>
-            <Show when={props.onClearReplyTarget}>
-              <button
-                type="button"
-                class="chat-composer-context-action inline-grid place-items-center size-5 min-w-5 min-h-5 p-0 border-0 rounded-full bg-transparent text-inherit cursor-pointer [&_svg]:size-3"
-                aria-label={t("desktop.cancelCustomAnswerAria")}
-                onClick={() => props.onClearReplyTarget?.()}
-              >
-                <Icon name="close" />
-              </button>
-            </Show>
-          </div>
+            {target().label}
+          </ContextStrip>
         )}
       </Show>
       <Show when={!props.replyTarget ? visibleStageContext() : undefined}>
         {(row) => (
-          <div
-            class={`${CONTEXT_STRIP_CLASS} is-viewing bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-ink-muted`}
-            role="status"
+          <ContextStrip
+            class="is-viewing bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-ink-muted"
+            trailing={
+              <span class="inline-flex flex-none items-center gap-1.5">
+                <button
+                  type="button"
+                  class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
+                  onClick={() => row().onAction()}
+                >
+                  {row().actionLabel}
+                </button>
+                <button
+                  type="button"
+                  class="inline-grid size-4 place-items-center border-0 rounded-pill bg-transparent p-0 text-ink-faint cursor-pointer hover:text-ink [&_svg]:size-2.5"
+                  aria-label={t("desktop.dismissContextAria")}
+                  onClick={() => setDismissedContextKey(row().key)}
+                >
+                  <Icon name="close" />
+                </button>
+              </span>
+            }
           >
-            <span class="chat-composer-context-label min-w-0 truncate">
-              {t("desktop.viewingPrefix")}{" "}
-              <strong class="font-medium text-ink">{row().emphasis}</strong>
-              <Show when={row().subtitle}>
-                {(sub) => (
-                  <span class="chat-composer-context-title text-ink-faint"> · {sub()}</span>
-                )}
-              </Show>
-            </span>
-            <span class="inline-flex flex-none items-center gap-1.5">
-              <button type="button" class={CONTEXT_SWITCH_CLASS} onClick={() => row().onAction()}>
-                {row().actionLabel}
-              </button>
-              <button
-                type="button"
-                class="inline-grid size-4 place-items-center border-0 rounded-pill bg-transparent p-0 text-ink-faint cursor-pointer hover:text-ink [&_svg]:size-2.5"
-                aria-label={t("desktop.dismissContextAria")}
-                onClick={() => setDismissedContextKey(row().key)}
-              >
-                <Icon name="close" />
-              </button>
-            </span>
-          </div>
+            {t("desktop.viewingPrefix")}{" "}
+            <strong class="font-medium text-ink">{row().emphasis}</strong>
+            <Show when={row().subtitle}>
+              {(sub) => <span class="chat-composer-context-title text-ink-faint"> · {sub()}</span>}
+            </Show>
+          </ContextStrip>
         )}
       </Show>
       <Show when={!activeReplyTarget() && !visibleStageContext() && buildStatusLine()}>
         {(status) => (
-          <div
-            class={`${CONTEXT_STRIP_CLASS} is-build bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-ink-muted`}
-            role="status"
-          >
-            <span class="chat-composer-context-label min-w-0 truncate">{status()}</span>
-          </div>
+          <ContextStrip class="is-build bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-ink-muted">
+            {status()}
+          </ContextStrip>
         )}
       </Show>
       <OrchestratorNotices desktop={props.desktop} isBuild={isBuild()} />
@@ -647,10 +624,31 @@ function OrchestratorComposerBody(props: {
           }}
           beforeTextarea={
             <Show when={attachedIDEFile()}>
-              {(file) => <AttachedFileChip path={file().path} onDismiss={setDismissedFile} />}
+              {(file) => {
+                const name = () => file().path.split("/").pop() ?? file().path;
+                return (
+                  <div class="col-span-full flex items-center gap-1.5 mb-1">
+                    <span
+                      class="inline-flex items-center gap-1 h-6 px-2 border border-line-subtle rounded-pill bg-glass-subtle text-ink-muted text-[11px] font-mono"
+                      title={file().path}
+                    >
+                      <span>@{name()}</span>
+                      <button
+                        type="button"
+                        class="inline-grid place-items-center size-4 border-0 bg-transparent text-ink-faint hover:text-ink cursor-pointer"
+                        aria-label={t("desktop.removeFileContextAria", { file: name() })}
+                        onClick={() => setDismissedFile(file().path)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  </div>
+                );
+              }}
             </Show>
           }
           showTextarea={!isBuild() || presentation.canPromptBuild()}
+          textareaKey={scope()}
           attachments={{
             scopeKey: scope(),
             privacy: isBuild() || signals.assistantTicketID() ? "send" : "personal",
@@ -665,7 +663,7 @@ function OrchestratorComposerBody(props: {
               ? "common.chatCustomAnswerAria"
               : "desktop.messageConversationAria",
           )}
-          placeholder={placeholder()}
+          placeholder={resolveComposerPlaceholder(props.desktop, isBuild(), activeReplyTarget())}
           disabled={inputDisabled()}
           toolbarStart={
             <Show when={!isBuild() || presentation.canPromptBuild()}>

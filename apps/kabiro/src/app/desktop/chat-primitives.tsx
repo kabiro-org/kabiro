@@ -13,6 +13,7 @@ import {
   COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
+  joinClass,
 } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, type IconName } from "../ui/icon";
@@ -51,7 +52,10 @@ const STAGE_RANK: Record<OrchestratorTicketStage, number> = {
 
 export const ComposerShell = (props: { class?: string | undefined; children: JSX.Element }) => (
   <div
-    class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} overflow-hidden mt-0 mx-2.5 mb-2.5${props.class ? ` ${props.class}` : ""}`}
+    class={joinClass(
+      `${COMPOSER_INPUT_SHELL_BASE_CLASS} overflow-hidden mt-0 mx-2.5 mb-2.5`,
+      props.class,
+    )}
   >
     {props.children}
   </div>
@@ -118,56 +122,45 @@ export function ChatScrollViewport(props: {
   class?: string | undefined;
   children: JSX.Element;
 }) {
-  const resetKey = createMemo(() => props.resetKey);
   const [atBottom, setAtBottom] = createSignal(() => {
-    resetKey();
+    void props.resetKey;
     return true;
   });
-  const [unread, setUnread] = createSignal(() => {
-    resetKey();
-    return 0;
+  const [readCount, setReadCount] = createSignal(() => {
+    void props.resetKey;
+    return untrack(() => props.itemCount);
   });
   let scroller: ReturnType<typeof followConversation> | undefined;
-  let lastKey = untrack(resetKey);
-  let lastCount = untrack(() => props.itemCount);
-
   onSettled(() => () => {
     scroller?.dispose();
     scroller = undefined;
   });
-
-  createChangeEffect(
-    () => [resetKey(), props.itemCount] as const,
-    ([key, count]) => {
-      if (key !== lastKey) {
-        lastKey = key;
-        lastCount = count;
-        scroller?.reset();
-        return;
-      }
-      if (untrack(atBottom)) setUnread(0);
-      else if (count > lastCount) setUnread((n) => n + (count - lastCount));
-      lastCount = count;
-    },
-  );
+  const unread = () => (atBottom() ? 0 : Math.max(0, props.itemCount - readCount()));
 
   return (
     <div class="relative flex min-h-0 flex-1 flex-col">
-      <div
-        class={`agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-2.5 px-2.5 pb-3.5 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]${props.class ? ` ${props.class}` : ""}`}
-        aria-live={props.ariaLive}
-        ref={(el) => {
-          scroller?.dispose();
-          scroller = followConversation(el, {
-            onAtBottomChange: (next) => {
-              setAtBottom(next);
-              if (next) setUnread(0);
-            },
-          });
-        }}
-      >
-        {props.children}
-      </div>
+      <Show when={props.resetKey || "default"} keyed>
+        {(_key) => (
+          <div
+            class={joinClass(
+              "agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-2.5 px-2.5 pb-3.5 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]",
+              props.class,
+            )}
+            aria-live={props.ariaLive}
+            ref={(el) => {
+              scroller?.dispose();
+              scroller = followConversation(el, {
+                onAtBottomChange: (next) => {
+                  setAtBottom(next);
+                  setReadCount(untrack(() => props.itemCount));
+                },
+              });
+            }}
+          >
+            {props.children}
+          </div>
+        )}
+      </Show>
       <Show when={!atBottom()}>
         <button
           type="button"
@@ -254,10 +247,8 @@ export function createKeyedPromptQueue<T extends { readonly id: string }>(option
   );
   const [draining, setDraining] = createSignal(false);
   const update = (fn: (prev: Record<string, readonly T[]>) => Record<string, readonly T[]>) => {
-    const next = setByKey(fn);
-    options.storage?.write(next);
+    options.storage?.write(setByKey(fn));
   };
-
   const items = () => byKey()[options.key()] ?? [];
   const enqueue = (item: T, prepend = false, key = options.key()) =>
     update((prev) => {
@@ -268,17 +259,12 @@ export function createKeyedPromptQueue<T extends { readonly id: string }>(option
     });
   const remove = (id: string, key = options.key()) =>
     update((prev) => ({ ...prev, [key]: (prev[key] ?? []).filter((item) => item.id !== id) }));
-  const take = (count: number, key = options.key()): readonly T[] => {
-    const batch = (untrack(byKey)[key] ?? []).slice(0, count);
-    if (batch.length) update((prev) => ({ ...prev, [key]: (prev[key] ?? []).slice(batch.length) }));
-    return batch;
-  };
   const restore = (key: string, batch: readonly T[]) => {
     if (!batch.length) return;
     update((prev) => {
       const cur = prev[key] ?? [];
-      const ids = new Set(cur.map((item) => item.id));
-      const missing = batch.filter((item) => !ids.has(item.id));
+      const ids = new Set(cur.map((i) => i.id));
+      const missing = batch.filter((i) => !ids.has(i.id));
       return missing.length ? { ...prev, [key]: [...missing, ...cur] } : prev;
     });
   };
@@ -293,21 +279,18 @@ export function createKeyedPromptQueue<T extends { readonly id: string }>(option
     (trigger) => {
       if (!trigger) return;
       const [key, count] = trigger;
-      const taken = take(options.mode === "one" ? 1 : count, key);
+      const taken = (untrack(byKey)[key] ?? []).slice(0, options.mode === "one" ? 1 : count);
       if (!taken.length) return;
+      update((prev) => ({ ...prev, [key]: (prev[key] ?? []).slice(taken.length) }));
       setDraining(true);
+      const onFail = () => {
+        options.onSendFailure?.();
+        restore(key, taken);
+      };
       void options
         .send(taken, key)
-        .then((sent) => {
-          if (!sent) {
-            options.onSendFailure?.();
-            restore(key, taken);
-          }
-        })
-        .catch(() => {
-          options.onSendFailure?.();
-          restore(key, taken);
-        })
+        .then((sent) => !sent && onFail())
+        .catch(onFail)
         .finally(() => setDraining(false));
     },
   );
@@ -457,12 +440,11 @@ export function bindComposerRequestSync(options: {
     const disabled = untrack(() => options.disabled?.() ?? false);
     if (req.text) {
       if (options.onApplyText) options.onApplyText(req.text, req, textarea);
-      else if ((req.replace || !textarea.value.trim()) && (!disabled || !req.replace)) {
+      else if ((req.replace || !textarea.value.trim()) && (!disabled || !req.replace))
         setTextareaValue(textarea, req.text, {
           dispatchInput: true,
           moveCaretToEnd: Boolean(req.replace),
         });
-      }
     }
     if (req.focus && !disabled && !textarea.disabled) textarea.focus({ preventScroll: true });
     return true;
@@ -477,8 +459,9 @@ function insertTicketIntoComposer(
 ) {
   if (textarea.disabled) return;
   const focused = document.activeElement === textarea;
-  const start = focused ? textarea.selectionStart : textarea.value.length;
-  const end = focused ? textarea.selectionEnd : textarea.value.length;
+  const [start, end] = focused
+    ? [textarea.selectionStart, textarea.selectionEnd]
+    : [textarea.value.length, textarea.value.length];
   const before = textarea.value.slice(0, start);
   const after = textarea.value.slice(end);
   const inserted = `${before.length > 0 && !/\s$/.test(before) ? " " : ""}\`${ticketReference(ticket.id)}\` (${ticket.title})${after.length === 0 || !/^\s/.test(after) ? " " : ""}`;
@@ -521,6 +504,7 @@ export function UnifiedChatComposer(props: {
   beforeTextarea?: JSX.Element | undefined;
   afterTextarea?: JSX.Element | undefined;
   showTextarea?: boolean | undefined;
+  textareaKey?: string | undefined;
   textareaClass?: string | undefined;
   textareaRef?: ((el: HTMLTextAreaElement) => void) | undefined;
   value?: string | undefined;
@@ -567,24 +551,28 @@ export function UnifiedChatComposer(props: {
   };
 
   const renderTextarea = () => (
-    <Textarea
-      rows={1}
-      name="message"
-      class={`${COMPOSER_TEXTAREA_CLASS}${props.textareaClass ? ` ${props.textareaClass}` : ""}`}
-      aria-label={props.ariaLabel}
-      placeholder={props.placeholder}
-      disabled={props.disabled}
-      {...(props.value !== undefined ? { value: props.value } : {})}
-      onKeyDown={(e) => (props.onKeyDown ? props.onKeyDown(e) : composerKeyDown(e))}
-      onValueChange={(value) => {
-        props.onValueChange?.(value);
-        if (textareaEl) resizeComposer(textareaEl);
-      }}
-      ref={(el) => {
-        textareaEl = el;
-        props.textareaRef?.(el);
-      }}
-    />
+    <Show when={props.textareaKey ?? "default"} keyed>
+      {(_key) => (
+        <Textarea
+          rows={1}
+          name="message"
+          class={joinClass(COMPOSER_TEXTAREA_CLASS, props.textareaClass)}
+          aria-label={props.ariaLabel}
+          placeholder={props.placeholder}
+          disabled={props.disabled}
+          {...(props.value !== undefined ? { value: props.value } : {})}
+          onKeyDown={(e) => (props.onKeyDown ? props.onKeyDown(e) : composerKeyDown(e))}
+          onValueChange={(value) => {
+            props.onValueChange?.(value);
+            if (textareaEl) resizeComposer(textareaEl);
+          }}
+          ref={(el) => {
+            textareaEl = el;
+            props.textareaRef?.(el);
+          }}
+        />
+      )}
+    </Show>
   );
 
   const textareaSlot = () => (
@@ -615,7 +603,7 @@ export function UnifiedChatComposer(props: {
         <VoiceInputButton
           compact
           disabled={props.voiceDisabled ?? props.disabled}
-          onTranscript={(transcript) => props.onTranscript?.(transcript)}
+          onTranscript={(tr) => props.onTranscript?.(tr)}
         />
       </Show>
       <Show when={props.stop?.show ? props.stop : undefined}>
@@ -661,7 +649,7 @@ export function UnifiedChatComposer(props: {
     <form
       class={
         stacked()
-          ? `flex flex-col${props.formClass ? ` ${props.formClass}` : ""}`
+          ? joinClass("flex flex-col", props.formClass)
           : `agent-composer ${props.formClass ?? ""} ${COMPOSER_FORM_CLASS}`
       }
       data-drop-target={props.desktop && dropTarget() ? "true" : undefined}
@@ -713,6 +701,23 @@ export function UnifiedChatComposer(props: {
   );
 }
 
+function scoreTicketMatch(
+  ticket: Ticket,
+  q: string,
+  reviewTicketID: string | undefined,
+): number | undefined {
+  const ref = ticketReference(ticket.id).toLocaleLowerCase();
+  const title = ticket.title.toLocaleLowerCase();
+  const stage = resolveOrchestratorTicketStage(ticket, reviewTicketID);
+  const base = STAGE_RANK[stage.stage];
+  if (!q) return base;
+  if (ref.startsWith(q) || ref.slice(4).startsWith(q)) return base - 20;
+  if (title.startsWith(q)) return base - 10;
+  if (ref.includes(q) || title.includes(q) || stage.label.toLocaleLowerCase().includes(q))
+    return base;
+  return undefined;
+}
+
 export function ChatObjectPicker(props: {
   tickets: readonly Ticket[];
   reviewTicketID?: string | undefined;
@@ -730,20 +735,8 @@ export function ChatObjectPicker(props: {
     const scored: Array<{ ticket: Ticket; score: number }> = [];
     for (const ticket of props.tickets) {
       if (ticket.trashedAt) continue;
-      const refCode = ticketReference(ticket.id).toLocaleLowerCase();
-      const title = ticket.title.toLocaleLowerCase();
-      const stage = resolveOrchestratorTicketStage(ticket, props.reviewTicketID);
-      const base = STAGE_RANK[stage.stage];
-      if (!q) scored.push({ ticket, score: base });
-      else if (refCode.startsWith(q) || refCode.slice(4).startsWith(q))
-        scored.push({ ticket, score: base - 20 });
-      else if (title.startsWith(q)) scored.push({ ticket, score: base - 10 });
-      else if (
-        refCode.includes(q) ||
-        title.includes(q) ||
-        stage.label.toLocaleLowerCase().includes(q)
-      )
-        scored.push({ ticket, score: base });
+      const score = scoreTicketMatch(ticket, q, props.reviewTicketID);
+      if (score !== undefined) scored.push({ ticket, score });
     }
     return scored
       .sort((a, b) => a.score - b.score)

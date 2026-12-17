@@ -9,8 +9,9 @@ import {
   ToastTitle,
   type ToastType,
 } from "@ui-sdk/solid/toast";
-import { Match, onSettled, Show, Switch } from "solid-js";
+import { onSettled, Show } from "solid-js";
 import { t } from "../i18n/client";
+import { joinClass } from "./client";
 import { Icon, type IconName } from "./icon";
 
 export interface KabiroToastMeta {
@@ -21,7 +22,6 @@ export interface KabiroToastMeta {
   readonly transient?: boolean | undefined;
   readonly badge?: string | undefined;
 }
-
 export interface KabiroToastOptions {
   readonly id?: string | undefined;
   readonly description?: string | undefined;
@@ -39,27 +39,24 @@ export interface KabiroToastOptions {
 }
 
 const kabiroToaster = createToaster({ duration: 5_000 });
-
-function pushToast(type: ToastType, title: string, options?: KabiroToastOptions): string {
-  const action = options?.action
-    ? {
-        label: options.action.label,
-        ...(options.action.onAction ? { onAction: () => options.action?.onAction?.() } : {}),
-        ...(options.action.dismiss !== undefined ? { dismiss: options.action.dismiss } : {}),
-      }
-    : undefined;
-  return kabiroToaster({
+const pushToast = (type: ToastType, title: string, options?: KabiroToastOptions): string =>
+  kabiroToaster({
     ...(options?.id ? { id: options.id } : {}),
     type,
     title,
     description: options?.description ?? undefined,
     ...(options?.duration !== undefined ? { duration: options.duration } : {}),
     ...(options?.dismissible !== undefined ? { dismissible: options.dismissible } : {}),
-    action,
+    action: options?.action
+      ? {
+          label: options.action.label,
+          ...(options.action.onAction ? { onAction: () => options.action?.onAction?.() } : {}),
+          ...(options.action.dismiss !== undefined ? { dismiss: options.action.dismiss } : {}),
+        }
+      : undefined,
     ...(options?.onDismiss ? { onDismiss: () => options.onDismiss?.() } : {}),
     data: options?.meta,
   });
-}
 
 export const notify = {
   info: (title: string, options?: KabiroToastOptions) => pushToast("info", title, options),
@@ -70,55 +67,24 @@ export const notify = {
   dismiss: (id?: string) => kabiroToaster.dismiss(id),
 };
 
-function readMeta(toastItem: ToastData<unknown>): KabiroToastMeta | undefined {
-  const data = toastItem.data;
-  if (!data || typeof data !== "object") return undefined;
-  return data as KabiroToastMeta;
-}
+const iconForToast = (type: ToastType, icon?: IconName): IconName =>
+  icon ??
+  (type === "error" || type === "warning" ? "alert-circle" : type === "success" ? "check" : "info");
 
-function ToastStatusIcon(props: { type: ToastType; icon?: IconName | undefined }) {
-  return (
-    <span class="kabiro-toast-icon" data-type={props.type} aria-hidden="true">
-      <Switch fallback={<Icon name={props.icon ?? "info"} />}>
-        <Match when={props.type === "loading"}>
-          <span class="kabiro-toast-spinner" />
-        </Match>
-        <Match when={props.icon}>{(name) => <Icon name={name()} />}</Match>
-        <Match when={props.type === "error"}>
-          <Icon name="alert-circle" />
-        </Match>
-        <Match when={props.type === "warning"}>
-          <Icon name="alert-circle" />
-        </Match>
-        <Match when={props.type === "success"}>
-          <Icon name="check" />
-        </Match>
-      </Switch>
-    </span>
-  );
-}
-
-function ToastBodyContent(props: { toastItem: ToastData<unknown>; badge?: string | undefined }) {
-  return (
-    <>
-      <div class="kabiro-toast-heading">
-        <Show when={props.badge}>
-          {(badge) => <span class="kabiro-toast-badge">{badge()}</span>}
-        </Show>
-        <ToastTitle class="kabiro-toast-title" />
-      </div>
-      <Show when={props.toastItem.description}>
-        <ToastDescription class="kabiro-toast-description" />
-      </Show>
-    </>
-  );
-}
+const ToastBodyContent = (props: { toastItem: ToastData<unknown>; badge?: string | undefined }) => (
+  <>
+    <div class="kabiro-toast-heading">
+      <Show when={props.badge}>{(b) => <span class="kabiro-toast-badge">{b()}</span>}</Show>
+      <ToastTitle class="kabiro-toast-title" />
+    </div>
+    <Show when={props.toastItem.description}>
+      <ToastDescription class="kabiro-toast-description" />
+    </Show>
+  </>
+);
 
 export function KabiroToastHost() {
-  onSettled(() => () => {
-    kabiroToaster.dismiss();
-  });
-
+  onSettled(() => () => kabiroToaster.dismiss());
   return (
     <ToastRegion
       toaster={kabiroToaster}
@@ -129,14 +95,23 @@ export function KabiroToastHost() {
       class="desktop-notices kabiro-toast-region"
     >
       {(toastItem) => {
-        const meta = () => readMeta(toastItem);
-        const extraClass = () => meta()?.className;
+        const meta = () =>
+          toastItem.data && typeof toastItem.data === "object"
+            ? (toastItem.data as KabiroToastMeta)
+            : undefined;
         return (
           <Toast
-            class={`kabiro-toast${extraClass() ? ` ${extraClass()}` : ""}`}
+            class={joinClass("kabiro-toast", meta()?.className)}
             data-transient={meta()?.transient ? "true" : undefined}
           >
-            <ToastStatusIcon type={toastItem.type} icon={meta()?.icon} />
+            <span class="kabiro-toast-icon" data-type={toastItem.type} aria-hidden="true">
+              <Show
+                when={toastItem.type === "loading"}
+                fallback={<Icon name={iconForToast(toastItem.type, meta()?.icon)} />}
+              >
+                <span class="kabiro-toast-spinner" />
+              </Show>
+            </span>
             <Show
               when={meta()?.role === "status"}
               fallback={

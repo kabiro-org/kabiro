@@ -2,12 +2,9 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Button } from "./button";
+import { joinClass } from "./client";
 import { Icon } from "./icon";
 
-/**
- * Window chrome callbacks forwarded from the desktop stage into Studio workspaces
- * so Studios own a single unified 42px WindowChromeBar in both solo and split mode.
- */
 export interface StudioWindowChrome {
   readonly draggable?: boolean | undefined;
   readonly onDragStart?: ((event: DragEvent) => void) | undefined;
@@ -19,14 +16,9 @@ export interface StudioWindowChrome {
 
 export const WINDOW_HEADER_TAB_CLASS =
   "relative -mb-px inline-flex h-[42px] flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink [&_svg]:size-3.5";
-
 export const WINDOW_HEADER_TAB_INDICATOR_CLASS =
   "pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink";
 
-/**
- * Canonical right-side window control cluster (Swap / extra / Close), separated
- * from view-specific actions by a crisp 1px vertical hairline when actions exist.
- */
 export function WindowControlCluster(props: {
   hasActions?: boolean | undefined;
   onSwap?: (() => void) | undefined;
@@ -35,9 +27,8 @@ export function WindowControlCluster(props: {
   closeLabel?: string | undefined;
   closeTipKbd?: string | undefined;
 }) {
-  const hasControls = () => Boolean(props.onSwap || props.extra || props.onClose);
   return (
-    <Show when={hasControls()}>
+    <Show when={props.onSwap || props.extra || props.onClose}>
       <Show when={props.hasActions}>
         <span class="mx-0.5 h-3.5 w-px flex-none bg-line-subtle" aria-hidden="true" />
       </Show>
@@ -81,10 +72,6 @@ export function WindowControlCluster(props: {
   );
 }
 
-/**
- * Single canonical 42px frosted-glass window titlebar surface shared across every
- * desktop pane (Board, Ticket, Wiki, IDE, Preview, Chat, Agents Studio, System Studio, Settings, Trash).
- */
 export function WindowChromeBar(props: {
   class?: string | undefined;
   draggable?: boolean | undefined;
@@ -99,21 +86,22 @@ export function WindowChromeBar(props: {
   return (
     /* biome-ignore lint/a11y/noStaticElementInteractions: Window titlebar acts as a drag handle and context menu target; Swap and Close buttons provide keyboard parity. */
     <header
-      class={`desktop-pane-header flex h-[42px] min-h-[42px] flex-none items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 data-[draggable-header=true]:cursor-grab data-[draggable-header=true]:active:cursor-grabbing pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5${props.class ? ` ${props.class}` : ""}`}
+      class={joinClass(
+        "desktop-pane-header flex h-[42px] min-h-[42px] flex-none items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 data-[draggable-header=true]:cursor-grab data-[draggable-header=true]:active:cursor-grabbing pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
+        props.class,
+      )}
       data-draggable-header={canDrag() ? "true" : "false"}
       draggable={canDrag() ? "true" : "false"}
-      onDragStart={(event) => {
+      onDragStart={(e) => {
         if (!canDrag()) return;
         if (
-          event.target instanceof HTMLElement &&
-          event.target.closest("button, a, select, input, textarea")
-        ) {
-          event.preventDefault();
-          return;
-        }
-        props.onDragStart?.(event);
+          e.target instanceof HTMLElement &&
+          e.target.closest("button, a, select, input, textarea")
+        )
+          return e.preventDefault();
+        props.onDragStart?.(e);
       }}
-      onContextMenu={(event) => props.onContextMenu?.(event)}
+      onContextMenu={(e) => props.onContextMenu?.(e)}
     >
       <div class="desktop-pane-header-start flex min-w-0 items-center gap-1.5">{props.start}</div>
       <Show when={props.center}>{props.center}</Show>
@@ -125,11 +113,6 @@ export function WindowChromeBar(props: {
   );
 }
 
-/**
- * Lazily mounts children on first `active === true`, then preserves their DOM & Solid state
- * hidden/inert when inactive for instant 0-ms tab returns. Automatically resets when `resetKey`
- * changes (e.g., switching projects).
- */
 export function KeepMounted(props: {
   active: boolean;
   resetKey?: string | undefined;
@@ -140,12 +123,11 @@ export function KeepMounted(props: {
     const key = props.resetKey ?? "__default__";
     return props.active ? key : prev === key ? prev : undefined;
   });
-
   return (
     <Show when={mountedKey()} keyed>
       {(_key) => (
         <div
-          class={props.class ? `${props.class} [&[hidden]]:hidden` : "[&[hidden]]:hidden"}
+          class={joinClass("[&[hidden]]:hidden", props.class)}
           hidden={!props.active}
           inert={!props.active}
         >
@@ -156,18 +138,16 @@ export function KeepMounted(props: {
   );
 }
 
-export function DesktopEmpty(props: { onChoose(): void }) {
-  return (
-    <div class="desktop-empty grid h-full place-items-center content-center gap-3 text-center text-ink-muted">
-      <p class="m-0 rounded-control bg-chrome px-4 py-2 text-ink [backdrop-filter:var(--backdrop-chrome)]">
-        {t("common.desktopEmptyMessage")}
-      </p>
-      <button type="button" class="quiet-button" onClick={props.onChoose}>
-        {t("common.desktopEmptyChooseProject")}
-      </button>
-    </div>
-  );
-}
+export const DesktopEmpty = (props: { onChoose(): void }) => (
+  <div class="desktop-empty grid h-full place-items-center content-center gap-3 text-center text-ink-muted">
+    <p class="m-0 rounded-control bg-chrome px-4 py-2 text-ink [backdrop-filter:var(--backdrop-chrome)]">
+      {t("common.desktopEmptyMessage")}
+    </p>
+    <button type="button" class="quiet-button" onClick={props.onChoose}>
+      {t("common.desktopEmptyChooseProject")}
+    </button>
+  </div>
+);
 
 export function WindowHeading(props: {
   eyebrow: string;

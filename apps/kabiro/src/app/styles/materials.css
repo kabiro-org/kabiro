@@ -1,7 +1,4 @@
-/* Central Apple Liquid Glass Material & Interactive Motion System.
-   Provides Tailwind v4 @utility optical surfaces plus the unified pointer-responsive
-   lift/specular motion layer. All reduced-transparency & fallback behavior is driven by tokens.css. */
-
+/* Central Apple Liquid Glass Material & Interactive Motion System. */
 :root[data-theme-switching="true"],
 :root[data-theme-switching="true"] [data-background] {
   --duration-hitstop: 0s;
@@ -78,7 +75,6 @@
   }
 }
 
-/* Reusable Tailwind v4 Optical Surface Utilities */
 @utility glass-chrome {
   border: 1px solid var(--glass-border);
   background-color: var(--material-chrome);
@@ -134,9 +130,7 @@
 }
 
 @layer components {
-  .editor-source-status,
-  .runtime-app-notice,
-  .editor-recovery {
+  :is(.editor-source-status, .runtime-app-notice, .editor-recovery) {
     @apply glass-document-popover;
   }
   .tiled-split-pane:not(.is-solo-board) {
@@ -146,7 +140,6 @@
   }
 }
 
-/* Pure-CSS Liquid Glass Interactive Motion (HIG Lift + Specular Sheen) */
 :is(
   [data-glass-interactive="lift"],
   .dock-icon-pill,
@@ -226,7 +219,6 @@
   }
 }
 
-/* Unified Liquid Glass Notification & Toast Stack (Zero Layout Shift) */
 [data-slot="toast-region"].kabiro-toast-region {
   z-index: var(--layer-toast);
   width: min(376px, calc(100vw - 24px));
@@ -304,8 +296,7 @@
   }
 }
 
-.kabiro-toast-icon,
-.kabiro-toast-close {
+:is(.kabiro-toast-icon, .kabiro-toast-close) {
   display: inline-grid;
   place-items: center;
   width: 24px;
@@ -391,6 +382,10 @@
 :is(.kabiro-toast-action, .kabiro-toast-close) {
   border-radius: var(--radius-pill);
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
   &:focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
@@ -407,9 +402,6 @@
   color: var(--color-ink);
   font: var(--weight-medium) var(--text-xs) / 1 var(--font-interface);
   white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) var(--ease-standard),
-    border-color var(--duration-fast) var(--ease-standard);
   &:hover:not(:disabled) {
     border-color: var(--line-strong);
     background: var(--material-chrome-hover);
@@ -420,9 +412,6 @@
   border: 0;
   background: transparent;
   color: var(--color-ink-faint);
-  transition:
-    background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
   svg {
     width: 13px;
     height: 13px;
@@ -434,16 +423,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-impact],
-  .kabiro-toast-spinner {
+  :is([data-impact], .kabiro-toast-spinner) {
     animation: none;
+  }
+  :is([data-exiting="true"], .runtime-frame-state) {
+    transition-duration: 1ms;
   }
   [data-exiting="true"] {
     scale: 1;
-    transition-duration: 1ms;
-  }
-  .runtime-frame-state {
-    transition-duration: 1ms;
   }
   [data-slot="toast"].kabiro-toast {
     transition: opacity var(--duration-reduced) linear;

@@ -112,6 +112,7 @@ export function createPersonalCodingController(
     scopePair();
     return initialScopeUi();
   }, initialScopeUi());
+  const patchUi = (partial: Partial<ScopeUiState>) => setUi((s) => void Object.assign(s, partial));
   const [mode, setMode] = createSignal<CodingComposerMode>("build");
   const [draftsByScope, setDraftsByScope] = createSignal<Record<string, string>>({});
   const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
@@ -124,8 +125,7 @@ export function createPersonalCodingController(
     setDraftsByScope((prev) => ({ ...prev, [draftScopeKey()]: value }));
 
   const currentScopeKey = createMemo(() => {
-    const ws = wsID();
-    const s = activeSpace();
+    const [ws, s] = [wsID(), activeSpace()];
     return ws && s ? `${ws}:${s}` : null;
   });
   const isConfirmed = createMemo(
@@ -141,8 +141,7 @@ export function createPersonalCodingController(
     { workspaceID: string; space: PersonalCodingSpace }
   >({
     scope: () => {
-      const workspaceID = wsID();
-      const s = activeSpace();
+      const [workspaceID, s] = [wsID(), activeSpace()];
       return workspaceID && s && permissions.canDevelopProject()
         ? { workspaceID, space: s }
         : undefined;
@@ -167,9 +166,7 @@ export function createPersonalCodingController(
       if (next.sessionId && !untrack(() => sessionsBySpace()[scope.space]))
         setSessionForSpace(scope.space, next.sessionId);
       setFreshScopeKey(`${scope.workspaceID}:${scope.space}`);
-      setUi((s) => {
-        s.actionError = next.lastError ?? "";
-      });
+      patchUi({ actionError: next.lastError ?? "" });
       const pid = untrack(projectID);
       if (pid !== lastWakeProject) {
         lastWakeProject = pid;
@@ -182,9 +179,7 @@ export function createPersonalCodingController(
           autoWakeCount += 1;
           studio.wakePersonalWorkspace();
         }
-      } else {
-        lastWokenWs = undefined;
-      }
+      } else lastWokenWs = undefined;
     },
   });
 
@@ -199,53 +194,30 @@ export function createPersonalCodingController(
     if (next.sessionId) setSessionForSpace(s, next.sessionId);
     setFreshScopeKey(`${ws}:${s}`);
   };
-  async function runMutating(
-    action: Exclude<BusyAction, "idle">,
+  async function runTask(
     task: (ws: string) => Promise<void>,
-    onFailure?: () => void,
+    opts?: { busy?: Exclude<BusyAction, "idle">; clearError?: boolean; onFailure?: () => void },
   ): Promise<boolean> {
     const ws = wsID();
-    if (!ws || busyAction() !== "idle") return false;
-    setBusyAction(action);
-    setUi((s) => {
-      s.actionError = "";
-    });
+    if (!ws || (opts?.busy && busyAction() !== "idle")) return false;
+    if (opts?.busy) setBusyAction(opts.busy);
+    if (opts?.busy || opts?.clearError) patchUi({ actionError: "" });
     try {
       await task(ws);
       return true;
     } catch (cause) {
-      setUi((s) => {
-        s.actionError = errorText(cause);
-      });
-      onFailure?.();
+      patchUi({ actionError: errorText(cause) });
+      opts?.onFailure?.();
       return false;
     } finally {
-      setBusyAction("idle");
+      if (opts?.busy) setBusyAction("idle");
     }
   }
-  const runAction = async (task: (ws: string) => Promise<void>, clearError = false) => {
-    const ws = wsID();
-    if (!ws) return;
-    if (clearError)
-      setUi((s) => {
-        s.actionError = "";
-      });
-    try {
-      await task(ws);
-    } catch (cause) {
-      setUi((s) => {
-        s.actionError = errorText(cause);
-      });
-    }
-  };
 
   const sendPromptNow = (item: StudioQueuedPrompt, onFailure?: () => void) =>
-    runMutating(
-      "sending",
+    runTask(
       async (ws) => {
-        setUi((s) => {
-          s.shippedResult = null;
-        });
+        patchUi({ shippedResult: null });
         const s = space();
         applyFreshView(
           ws,
@@ -264,7 +236,7 @@ export function createPersonalCodingController(
           }),
         );
       },
-      onFailure,
+      { busy: "sending", ...(onFailure ? { onFailure } : {}) },
     );
 
   const isWorking = () => view()?.state === "working" || busyAction() === "sending";
@@ -313,16 +285,11 @@ export function createPersonalCodingController(
       setMode(next.mode);
       return sendPromptNow(next);
     },
-    onSendFailure: () =>
-      setUi((s) => {
-        s.queueDrainPaused = true;
-      }),
+    onSendFailure: () => patchUi({ queueDrainPaused: true }),
   });
 
   const requeueFailed = (item: StudioQueuedPrompt) => {
-    setUi((s) => {
-      s.queueDrainPaused = true;
-    });
+    patchUi({ queueDrainPaused: true });
     promptQueue.enqueue({ ...item, id: crypto.randomUUID() }, true);
   };
   const dispatchOrQueue = (
@@ -330,9 +297,7 @@ export function createPersonalCodingController(
     restoreToDraft = false,
     forceQueue = false,
   ) => {
-    setUi((s) => {
-      s.queueDrainPaused = false;
-    });
+    patchUi({ queueDrainPaused: false });
     if (!forceQueue && canDispatchLive() && !promptQueue.items().length) {
       return sendPromptNow(item, () => {
         if (restoreToDraft && !untrack(draft).trim()) {
@@ -362,7 +327,7 @@ export function createPersonalCodingController(
     space,
     view,
     ui,
-    setUi,
+    patchUi,
     activeToolLabel,
     lastError: error,
     composerError: () => (view()?.state === "failed" ? "" : error()),
@@ -380,85 +345,79 @@ export function createPersonalCodingController(
     setTextareaElement,
     selectSession(targetSpace: PersonalCodingSpace, sessionId: string) {
       setSessionForSpace(targetSpace, sessionId);
-      setUi((s) => {
-        s.actionError = "";
-        s.queueDrainPaused = false;
-      });
+      patchUi({ actionError: "", queueDrainPaused: false });
       const ws = wsID();
       if (ws && activeSpace() === targetSpace)
         void viewQuery.reload({ workspaceID: ws, space: targetSpace });
     },
     newSession: (targetSpace: PersonalCodingSpace = space()) =>
-      runAction(async (ws) => {
-        setUi((s) => {
-          s.shippedResult = null;
-          s.queueDrainPaused = false;
-        });
-        const next = await resetPersonalCoding({ data: [ws, { space: targetSpace }] });
-        setSessionForSpace(targetSpace, next.sessionId ?? undefined);
-        if (activeSpace() === targetSpace) {
-          viewQuery.mutate(next);
-          setFreshScopeKey(`${ws}:${targetSpace}`);
-        }
-      }, true),
+      runTask(
+        async (ws) => {
+          patchUi({ shippedResult: null, queueDrainPaused: false });
+          const next = await resetPersonalCoding({ data: [ws, { space: targetSpace }] });
+          setSessionForSpace(targetSpace, next.sessionId ?? undefined);
+          if (activeSpace() === targetSpace) {
+            viewQuery.mutate(next);
+            setFreshScopeKey(`${ws}:${targetSpace}`);
+          }
+        },
+        { clearError: true },
+      ),
     stop: () =>
-      runAction(async (ws) =>
+      runTask(async (ws) =>
         viewQuery.mutate(await stopPersonalCoding({ data: [ws, sessionOpts()] })),
       ),
     undoLast: () =>
-      runMutating("undoing", async (ws) => {
-        viewQuery.mutate(await undoPersonalCoding({ data: [ws, sessionOpts()] }));
-        setUi((s) => {
-          s.activeDiff = null;
-        });
-      }),
+      runTask(
+        async (ws) => {
+          viewQuery.mutate(await undoPersonalCoding({ data: [ws, sessionOpts()] }));
+          patchUi({ activeDiff: null });
+        },
+        { busy: "undoing" },
+      ),
     discard: (path?: string) =>
-      runMutating("discarding", async (ws) => {
-        const next = await discardPersonalCoding({ data: [ws, path ?? null, sessionOpts()] });
-        viewQuery.mutate(next);
-        setUi((s) => {
-          if (!path || s.activeDiff?.path === path) s.activeDiff = null;
-          if (!next.dirtyFiles?.length) s.diffOpen = false;
-        });
-      }),
-    async openFileDiff(path: string) {
-      if (ui.activeDiff?.path === path)
-        return setUi((s) => {
-          s.activeDiff = null;
-        });
-      setUi((s) => {
-        s.diffLoading = true;
-      });
-      try {
-        await runAction(async (ws) => {
-          const next = await diffPersonalCodingFile({ data: [ws, path] });
-          setUi((s) => {
-            s.activeDiff = next;
+      runTask(
+        async (ws) => {
+          const next = await discardPersonalCoding({ data: [ws, path ?? null, sessionOpts()] });
+          viewQuery.mutate(next);
+          patchUi({
+            ...(!path || ui.activeDiff?.path === path ? { activeDiff: null } : {}),
+            ...(!next.dirtyFiles?.length ? { diffOpen: false } : {}),
           });
-        });
+        },
+        { busy: "discarding" },
+      ),
+    async openFileDiff(path: string) {
+      if (ui.activeDiff?.path === path) return patchUi({ activeDiff: null });
+      patchUi({ diffLoading: true });
+      try {
+        await runTask(async (ws) =>
+          patchUi({ activeDiff: await diffPersonalCodingFile({ data: [ws, path] }) }),
+        );
       } finally {
-        setUi((s) => {
-          s.diffLoading = false;
-        });
+        patchUi({ diffLoading: false });
       }
     },
     shipToReview: () =>
       !(view()?.dirtyFiles.length ?? 0)
         ? Promise.resolve(false)
-        : runMutating("shipping", async (ws) => {
-            const title = view()?.sessionTitle;
-            const res = await shipPersonalCoding({
-              data: [ws, { space: space(), ...(title ? { title } : {}) }],
-            });
-            setUi((s) => {
-              s.shippedResult = { ticketId: res.ticketId, branch: res.branch };
-              s.diffOpen = false;
-              s.activeDiff = null;
-            });
-            await viewQuery.reload();
-          }),
+        : runTask(
+            async (ws) => {
+              const title = view()?.sessionTitle;
+              const res = await shipPersonalCoding({
+                data: [ws, { space: space(), ...(title ? { title } : {}) }],
+              });
+              patchUi({
+                shippedResult: { ticketId: res.ticketId, branch: res.branch },
+                diffOpen: false,
+                activeDiff: null,
+              });
+              await viewQuery.reload();
+            },
+            { busy: "shipping" },
+          ),
     submitForm: (run: (ws: string) => Promise<PersonalCodingView>) =>
-      runMutating("replying", async (ws) => applyFreshView(ws, space(), await run(ws))),
+      runTask(async (ws) => applyFreshView(ws, space(), await run(ws)), { busy: "replying" }),
     async submit(event?: Event, forceQueue = false) {
       event?.preventDefault();
       const text = draft().trim();
@@ -541,25 +500,22 @@ export function PersonalCodingThread(props: { controller: PersonalCodingControll
                 </div>
               }
             >
-              {(entry) => {
-                const msg = () => entry().message;
-                return (
-                  <ChatMessageBubble
-                    sender={msg().role}
-                    text={msg().text}
-                    copyScope={msg().id}
-                    streaming={
-                      c.isWorking() &&
-                      msg().role === "assistant" &&
-                      displayItems().at(-1)?.id === entry().id
-                    }
-                    grouped={entry().grouped}
-                    groupedAssistantMargin="mt-1"
-                    timestamp={msg().createdAt}
-                    focus={msg().studioFocus}
-                  />
-                );
-              }}
+              {(entry) => (
+                <ChatMessageBubble
+                  sender={entry().message.role}
+                  text={entry().message.text}
+                  copyScope={entry().message.id}
+                  streaming={
+                    c.isWorking() &&
+                    entry().message.role === "assistant" &&
+                    displayItems().at(-1)?.id === entry().id
+                  }
+                  grouped={entry().grouped}
+                  groupedAssistantMargin="mt-1"
+                  timestamp={entry().message.createdAt}
+                  focus={entry().message.studioFocus}
+                />
+              )}
             </Show>
           )}
         </For>
@@ -610,11 +566,9 @@ export function PersonalCodingComposerBody(props: {
   c: PersonalCodingController;
 }) {
   const { board, studio } = props.desktop.core;
-  const { composerRequests } = props.desktop.commands;
   const c = props.c;
-
   const notifyComposerReady = bindComposerRequestSync({
-    controller: composerRequests,
+    controller: props.desktop.commands.composerRequests,
     textarea: c.textareaElement,
     onApplyText: (nextText, request, textarea) => {
       if (request.replace || !untrack(c.draft).trim()) {
@@ -626,8 +580,8 @@ export function PersonalCodingComposerBody(props: {
       }
     },
   });
-
   const dirtyFiles = () => c.view()?.dirtyFiles ?? [];
+
   return (
     <>
       <Show when={c.composerError()}>
@@ -647,11 +601,7 @@ export function PersonalCodingComposerBody(props: {
           diffLoading={c.ui.diffLoading}
           actionBusy={c.busyAction() !== "idle"}
           shipping={c.busyAction() === "shipping"}
-          onToggleDiff={() =>
-            c.setUi((s) => {
-              s.diffOpen = !s.diffOpen;
-            })
-          }
+          onToggleDiff={() => c.patchUi({ diffOpen: !c.ui.diffOpen })}
           onUndoLast={() => void c.undoLast()}
           onDiscard={(path) => void c.discard(path)}
           onOpenFileDiff={(path) => void c.openFileDiff(path)}
@@ -665,15 +615,9 @@ export function PersonalCodingComposerBody(props: {
         ariaLabel={t("desktop.formQueuedCount", { count: c.promptQueue.items().length })}
         statusNote={!c.isAvailable() ? t("desktop.workspaceWaking") : undefined}
         paused={c.ui.queueDrainPaused}
-        onRetry={() =>
-          c.setUi((s) => {
-            s.queueDrainPaused = false;
-          })
-        }
+        onRetry={() => c.patchUi({ queueDrainPaused: false })}
         onRemove={(id) => {
-          c.setUi((s) => {
-            s.queueDrainPaused = false;
-          });
+          c.patchUi({ queueDrainPaused: false });
           c.promptQueue.remove(id);
         }}
       />

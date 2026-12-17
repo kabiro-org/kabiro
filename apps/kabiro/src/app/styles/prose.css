@@ -1,5 +1,4 @@
-/* Arbitrary user-HTML prose, TipTap/ProseMirror content, and highlight.js syntax tokens.
-   Wrapped in @layer components so Tailwind utilities compose cleanly on top. */
+/* Arbitrary user-HTML prose, TipTap/ProseMirror content, and highlight.js syntax tokens. */
 @layer components {
   .markdown-body {
     font-size: 0.9375rem;
@@ -30,8 +29,14 @@
       font: 600 0.9375rem / 1.4 var(--font-interface);
       letter-spacing: -0.006em;
     }
-    :is(h1, h2, h3, h4):first-child {
+    :is(h1, h2, h3, h4):first-child,
+    :is(blockquote, .document-callout-body, details.document-toggle .document-toggle-body)
+      > :first-child {
       margin-top: 0;
+    }
+    :is(blockquote, .document-callout-body, details.document-toggle .document-toggle-body)
+      > :last-child {
+      margin-bottom: 0;
     }
     p {
       margin: 0.55em 0;
@@ -49,12 +54,12 @@
     }
     ul {
       list-style-type: disc;
-    }
-    ul ul {
-      list-style-type: circle;
-    }
-    ul ul ul {
-      list-style-type: square;
+      ul {
+        list-style-type: circle;
+        ul {
+          list-style-type: square;
+        }
+      }
     }
     ol {
       list-style-type: decimal;
@@ -87,12 +92,6 @@
       padding: var(--space-1) 0 var(--space-1) var(--space-3-5);
       border-inline-start: 2.5px solid var(--line-strong);
       color: var(--color-ink-muted);
-      > :first-child {
-        margin-top: 0;
-      }
-      > :last-child {
-        margin-bottom: 0;
-      }
     }
     hr {
       margin: var(--space-5) 0;
@@ -133,21 +132,14 @@
     }
     table {
       display: block;
-      width: 100%;
       max-width: 100%;
       margin: var(--space-3) 0;
       overflow-x: auto;
-      border-collapse: separate;
-      border-spacing: 0;
       border: 1px solid var(--line-subtle);
       border-radius: var(--radius-sm);
       font-size: var(--text-sm);
     }
     :is(th, td) {
-      padding: var(--space-2) var(--space-3);
-      border-right: 1px solid var(--line-subtle);
-      border-bottom: 1px solid var(--line-subtle);
-      text-align: left;
       vertical-align: top;
     }
     th {
@@ -158,22 +150,11 @@
     tbody tr:hover > td {
       background: var(--material-card-hover);
     }
-    input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      flex: none;
-      margin: 0;
-      padding: 0;
-      border-radius: 4px;
-      accent-color: var(--color-river-deep);
-      cursor: pointer;
-    }
     a {
       color: var(--color-river-deep);
       text-underline-offset: var(--space-1);
     }
 
-    /* Callout blocks (> [!NOTE], > [!TIP], > [!WARNING]) */
     .document-callout {
       --callout-tone: var(--color-river-deep);
       --callout-bg-tone: var(--color-river);
@@ -213,14 +194,7 @@
         background: color-mix(in srgb, var(--color-ink) 7%, transparent);
       }
     }
-    :is(.document-callout-body, details.document-toggle .document-toggle-body) > :first-child {
-      margin-top: 0;
-    }
-    :is(.document-callout-body, details.document-toggle .document-toggle-body) > :last-child {
-      margin-bottom: 0;
-    }
 
-    /* Toggle / Collapsible blocks (<details><summary>) */
     .document-toggle-trigger {
       display: inline-grid;
       place-items: center;
@@ -289,13 +263,20 @@
       }
     }
 
-    /* Global attachment & mention styling (Tickets + Wiki) */
-    .document-attachment {
-      margin: var(--space-3) 0;
-      display: grid;
+    :is(.document-attachment, .kabiro-attachment-preview) {
       gap: var(--space-1-5);
       width: fit-content;
       max-width: 100%;
+    }
+    .document-attachment {
+      display: grid;
+      margin: var(--space-3) 0;
+    }
+    .kabiro-attachment-preview {
+      display: inline-grid;
+      margin: var(--space-2) 0;
+      color: var(--color-river-deep);
+      text-decoration: none;
     }
     :is(.document-attachment-image, .kabiro-attachment-image) {
       display: block;
@@ -306,15 +287,6 @@
       border: 1px solid var(--line-subtle);
       border-radius: var(--radius-sm);
       object-fit: contain;
-    }
-    .kabiro-attachment-preview {
-      margin: var(--space-2) 0;
-      display: inline-grid;
-      gap: var(--space-1-5);
-      width: fit-content;
-      max-width: 100%;
-      color: var(--color-river-deep);
-      text-decoration: none;
     }
     .attachment-image-action {
       display: inline-flex;
@@ -359,6 +331,39 @@
     }
   }
 
+  :is(.markdown-body, .tiptap) {
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+    }
+    :is(th, td) {
+      padding: var(--space-2) var(--space-3);
+      border-right: 1px solid var(--line-subtle);
+      border-bottom: 1px solid var(--line-subtle);
+      text-align: left;
+    }
+    tr > :is(td, th):last-child {
+      border-right: 0;
+    }
+    tr:last-child > :is(td, th) {
+      border-bottom: 0;
+    }
+    input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      flex: none;
+      margin: 0;
+      padding: 0;
+      border-radius: 4px;
+      accent-color: var(--color-river-deep);
+      cursor: pointer;
+    }
+  }
+  .markdown-body tbody tr:last-child > td {
+    border-bottom: 0;
+  }
+
   .reader-code-controls {
     position: absolute;
     inset-block-start: 0;
@@ -387,43 +392,42 @@
     }
   }
 
-  :is(.markdown-body, .code-viewer) :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
-    color: var(--color-river-deep);
-    font-weight: 500;
+  :is(.markdown-body, .code-viewer) {
+    :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
+      color: var(--color-river-deep);
+      font-weight: 500;
+    }
+    :is(.hljs-string, .hljs-attr) {
+      color: var(--color-success);
+    }
+    :is(.hljs-number, .hljs-built_in) {
+      color: var(--color-warning);
+    }
+    .hljs-comment {
+      color: var(--color-ink-muted);
+      font-style: italic;
+    }
   }
-  .markdown-body .hljs-title,
-  :is(.markdown-body, .code-viewer) :is(.hljs-string, .hljs-attr) {
+  .markdown-body .hljs-title {
     color: var(--color-success);
   }
   .code-viewer :is(.hljs-title, .hljs-property) {
     color: var(--color-ink);
     font-weight: 600;
   }
-  .code-viewer .hljs-type,
-  :is(.markdown-body, .code-viewer) :is(.hljs-number, .hljs-built_in) {
+  .code-viewer .hljs-type {
     color: var(--color-warning);
-  }
-  :is(.markdown-body, .code-viewer) .hljs-comment {
-    color: var(--color-ink-muted);
-    font-style: italic;
   }
 
   .tiptap {
     table {
-      width: 100%;
       margin: 0;
-      border-collapse: separate;
-      border-spacing: 0;
       border: 0;
       border-radius: 0;
     }
     :is(td, th) {
       position: relative;
       min-width: var(--space-12);
-      padding: var(--space-2) var(--space-3);
-      border-right: 1px solid var(--line-subtle);
-      border-bottom: 1px solid var(--line-subtle);
-      text-align: left;
       overflow-wrap: break-word;
     }
     .selectedCell::after {
@@ -455,50 +459,35 @@
         opacity: 0.7;
       }
     }
+    .tiptap-task-list,
     ul[data-type="taskList"] {
       list-style: none;
       padding-inline-start: 0;
-      > li {
-        display: flex;
-        align-items: flex-start;
-        gap: 0.55rem;
-        margin: 0.3em 0;
-        > label {
-          flex: none;
-          display: inline-flex;
-          align-items: center;
-          margin-top: 0.28em;
-          user-select: none;
-        }
-        > div {
-          min-width: 0;
-          flex: 1;
-          > p {
-            margin: 0;
-          }
-        }
-        &[data-checked="true"] > div {
-          color: var(--color-ink-faint);
-          text-decoration: line-through;
+    }
+    ul[data-type="taskList"] > li {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.55rem;
+      margin: 0.3em 0;
+      > label {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        margin-top: 0.28em;
+        user-select: none;
+      }
+      > div {
+        min-width: 0;
+        flex: 1;
+        > p {
+          margin: 0;
         }
       }
-      input[type="checkbox"] {
-        width: 15px;
-        height: 15px;
-        margin: 0;
-        padding: 0;
-        accent-color: var(--color-river-deep);
-        cursor: pointer;
+      &[data-checked="true"] > div {
+        color: var(--color-ink-faint);
+        text-decoration: line-through;
       }
     }
-  }
-
-  :is(.markdown-body, .tiptap) tr > :is(td, th):last-child {
-    border-right: 0;
-  }
-  .markdown-body tbody tr:last-child > td,
-  :is(.markdown-body, .tiptap) tr:last-child > :is(td, th) {
-    border-bottom: 0;
   }
 
   .rich-editor-host {
@@ -540,18 +529,13 @@
     }
   }
 
-  /* Shared Selection Toolbar controls */
-  @media (pointer: coarse) {
-    .selection-toolbar {
+  .selection-toolbar {
+    @media (pointer: coarse) {
       --control-height: 44px;
       --editor-format-control-height: 44px;
     }
-  }
-  .selection-toolbar {
     &.is-voice-active {
-      > :not(.selection-toolbar-voice) {
-        display: none;
-      }
+      > :not(.selection-toolbar-voice),
       .selection-toolbar-voice::before {
         display: none;
       }
@@ -614,13 +598,13 @@
     transition:
       background-color var(--duration-fast) var(--ease-standard),
       box-shadow var(--duration-fast) var(--ease-standard);
-    &:hover:not(:focus) {
-      background: var(--material-card-hover);
-    }
     &:focus {
       outline: none;
       background: transparent;
       box-shadow: none;
+    }
+    &:hover:not(:focus) {
+      background: var(--material-card-hover);
     }
   }
   .tiptap.inline-editor-surface[data-empty="true"]::before,

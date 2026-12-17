@@ -4,7 +4,6 @@ import { t } from "../i18n/client";
 import type { createRuntimeNavigation } from "./desktop-runtime-panes";
 import {
   type ChatTarget,
-  type DesktopSpaceKind,
   defaultStageSlot,
   popChatHistory,
   pushChatHistory,
@@ -26,7 +25,7 @@ export function createDesktopSpaceActions(
     const projectID = signals.selectedProjectID();
     if (!projectID || !permissions.canDevelopProject()) return undefined;
     return (
-      agentState.ideTargets().find((target) => !target.changeId) ?? {
+      agentState.ideTargets().find((c) => !c.changeId) ?? {
         id: `personal:${projectID}`,
         label: t("desktop.myWorkspaceMain"),
         detail: t("desktop.startsOrResumesCompute"),
@@ -38,7 +37,7 @@ export function createDesktopSpaceActions(
     const projectID = signals.selectedProjectID();
     if (!projectID) return undefined;
     return (
-      agentState.previewTargets().find((target) => target.id.startsWith(`staging:${projectID}`)) ??
+      agentState.previewTargets().find((c) => c.id.startsWith(`staging:${projectID}`)) ??
       agentState.previewTargets()[0] ?? {
         id: `staging:${projectID}`,
         label: t("desktop.liveAppMain"),
@@ -61,56 +60,44 @@ export function createDesktopSpaceActions(
         prev[`${projectID}:${ticketID ?? "none"}`] ?? "original",
     }));
 
-  async function refreshConversationAndFocus(
-    projectID: string,
-    ticketCheck: { mode: "exact"; ticketID: string | undefined } | { mode: "current" },
-  ) {
+  async function refreshConversationAndFocus(projectID: string, exactTicket?: string | null) {
     flush();
     if (signals.selectedProjectID() !== projectID) return;
-    const expectedTicket =
-      ticketCheck.mode === "exact" ? ticketCheck.ticketID : signals.assistantTicketID();
-    if (ticketCheck.mode === "exact" && signals.assistantTicketID() !== expectedTicket) return;
-    const current = conversationState.current();
-    if (
-      !current ||
-      current.projectId !== projectID ||
-      (current.ticketId ?? undefined) !== expectedTicket
-    )
-      await reads.refreshConversation(projectID, expectedTicket);
+    const expected = exactTicket === null ? signals.assistantTicketID() : exactTicket;
+    if (exactTicket !== null && signals.assistantTicketID() !== expected) return;
+    const cur = conversationState.current();
+    if (!cur || cur.projectId !== projectID || (cur.ticketId ?? undefined) !== expected)
+      await reads.refreshConversation(projectID, expected);
     focusChatComposer();
   }
 
-  async function openRuntimeSpace(options: {
-    kind: "ide" | "preview";
-    ownSpace: "my-ide" | "live-app";
-    beside: boolean;
-    companion: SplitPaneSlot | null | undefined;
-    leftSlot?: SplitPaneSlot | undefined;
-    openActive: () => Promise<void>;
-    openBackground: () => Promise<void>;
-  }) {
-    const pair = (a: SplitPaneSlot, b: SplitPaneSlot) =>
-      options.leftSlot === a ? ([a, b] as const) : ([b, a] as const);
-    if (
-      !options.beside ||
-      (options.companion === undefined && windowState.desktopSpace() === options.ownSpace)
-    ) {
+  async function openRuntimeSpace(
+    kind: "ide" | "preview",
+    beside: boolean,
+    companion: SplitPaneSlot | null | undefined,
+    leftSlot: SplitPaneSlot | undefined,
+    openActive: () => Promise<void>,
+    openBackground: () => Promise<void>,
+  ) {
+    const ownSpace = kind === "ide" ? "my-ide" : "live-app";
+    const pair = (a: SplitPaneSlot, b: SplitPaneSlot): readonly [SplitPaneSlot, SplitPaneSlot] =>
+      leftSlot === a ? [a, b] : [b, a];
+    if (!beside || (companion === undefined && windowState.desktopSpace() === ownSpace)) {
       windowState.clearStageSplit();
-      return options.openActive();
+      return openActive();
     }
-    if (options.companion === undefined) {
-      await options.openBackground();
-      return windowState.openBeside(defaultStageSlot(windowState.desktopSpace()), options.kind);
+    if (companion === undefined) {
+      await openBackground();
+      return windowState.openBeside(defaultStageSlot(windowState.desktopSpace()), kind);
     }
-    if (options.companion === "document") {
-      await options.openBackground();
-      return windowState.openBeside(...pair(options.kind, "document"));
+    if (companion === "document") {
+      await openBackground();
+      return windowState.openBeside(...pair(kind, "document"));
     }
-    await options.openActive();
-    if (options.companion === (options.kind === "ide" ? "preview" : "ide")) {
+    await openActive();
+    if (companion === (kind === "ide" ? "preview" : "ide"))
       return windowState.openBeside(...pair("preview", "ide"));
-    }
-    windowState.applySplitCompanion(options.companion, options.kind, options.leftSlot);
+    windowState.applySplitCompanion(companion, kind, leftSlot);
   }
 
   async function openTicketRuntimePane(
@@ -135,9 +122,8 @@ export function createDesktopSpaceActions(
     if (next.kind === "orchestrator") {
       signals.setChatHistory([]);
       studio.setActiveStudioFocus(undefined);
-    } else if (options?.recordHistory !== false) {
-      signals.setChatHistory((history) => pushChatHistory(history, from, next));
-    }
+    } else if (options?.recordHistory !== false)
+      signals.setChatHistory((h) => pushChatHistory(h, from, next));
     signals.setChatTarget(next);
     if (options?.openDock) windowState.dockChat({ openOnlyIfClosed: true });
     if (!projectID) return;
@@ -145,9 +131,7 @@ export function createDesktopSpaceActions(
       return focusChatComposer();
     const ticketID = next.kind === "ticket" ? next.ticketID : undefined;
     if (next.kind !== "coding") ensureThreadSelection(projectID, ticketID);
-    await refreshConversationAndFocus(projectID, { mode: "exact", ticketID }).catch(
-      () => undefined,
-    );
+    await refreshConversationAndFocus(projectID, ticketID).catch(() => undefined);
   }
 
   async function openWithCompanion(companion: SplitPaneSlot | null) {
@@ -155,15 +139,17 @@ export function createDesktopSpaceActions(
     else if (companion === "board") {
       workspaceActions.openBoard();
       windowState.openBeside("chat", "board", { workspaceVisible: false });
-    } else if (companion === "ide") {
-      const target = personalIDETarget();
-      if (target) await runtimeNavigation.openIDETarget(target);
-      windowState.openBeside("chat", "ide");
-    } else if (companion === "preview") {
-      const target = mainPreviewTarget();
-      if (target) await runtimeNavigation.openPreviewTarget(target);
-      windowState.openBeside("chat", "preview");
-    } else windowState.openBeside("chat", "document");
+    } else {
+      const target =
+        companion === "ide"
+          ? personalIDETarget()
+          : companion === "preview"
+            ? mainPreviewTarget()
+            : undefined;
+      if (target && companion === "ide") await runtimeNavigation.openIDETarget(target);
+      else if (target && companion === "preview") await runtimeNavigation.openPreviewTarget(target);
+      windowState.openBeside("chat", companion);
+    }
     focusChatComposer();
   }
 
@@ -182,42 +168,38 @@ export function createDesktopSpaceActions(
         windowState.desktopSpace() === "ticket" && changeID
           ? (agentState.ideTargets().find((c) => c.changeId === changeID) ?? target)
           : target;
-      await openRuntimeSpace({
-        kind: "ide",
-        ownSpace: "my-ide",
+      await openRuntimeSpace(
+        "ide",
         beside,
         companion,
         leftSlot,
-        openActive: () => runtimeNavigation.openIDETarget(target),
-        openBackground: () => runtimeNavigation.openIDETarget(ticketTarget, { activate: false }),
-      });
+        () => runtimeNavigation.openIDETarget(target),
+        () => runtimeNavigation.openIDETarget(ticketTarget, { activate: false }),
+      );
     },
     async openLiveApp(beside = false, companion?: SplitPaneSlot | null, leftSlot?: SplitPaneSlot) {
       const target = mainPreviewTarget();
       if (!target) return;
-      const currentSpace: DesktopSpaceKind = windowState.desktopSpace();
-      const resolvedTicketTarget =
-        currentSpace === "ticket"
+      const space = windowState.desktopSpace();
+      const ticketTarget =
+        space === "ticket"
           ? (runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id) ?? target)
           : target;
       if (windowState.hasPane("ide") && !beside && companion !== null) {
         windowState.openBeside("ide", "preview");
-        await runtimeNavigation.openPreviewTarget(
-          resolvedTicketTarget,
-          currentSpace === "ticket" || currentSpace === "my-ide" ? { activate: false } : undefined,
+        return runtimeNavigation.openPreviewTarget(
+          ticketTarget,
+          space === "ticket" || space === "my-ide" ? { activate: false } : undefined,
         );
-        return;
       }
-      await openRuntimeSpace({
-        kind: "preview",
-        ownSpace: "live-app",
+      await openRuntimeSpace(
+        "preview",
         beside,
         companion,
         leftSlot,
-        openActive: () => runtimeNavigation.openPreviewTarget(target),
-        openBackground: () =>
-          runtimeNavigation.openPreviewTarget(resolvedTicketTarget, { activate: false }),
-      });
+        () => runtimeNavigation.openPreviewTarget(target),
+        () => runtimeNavigation.openPreviewTarget(ticketTarget, { activate: false }),
+      );
     },
     async openTicketPreview(beside = false, options?: { solo?: boolean }) {
       const change = presentation.selectedChange();
@@ -235,14 +217,14 @@ export function createDesktopSpaceActions(
         };
       }
       if (!target) return;
-      const openBackground = () => runtimeNavigation.openPreviewTarget(target, { activate: false });
+      const openBg = () => runtimeNavigation.openPreviewTarget(target, { activate: false });
       if (windowState.hasPane("ide") && !beside && !options?.solo) {
         windowState.openBeside("ide", "preview", {
           narrowPane: windowState.narrowViewport() ? "secondary" : undefined,
         });
-        return openBackground();
+        return openBg();
       }
-      await openTicketRuntimePane("preview", beside, openBackground);
+      await openTicketRuntimePane("preview", beside, openBg);
     },
     async openTicketIDE(beside = false, explicitChangeID?: string) {
       const changeID = explicitChangeID ?? presentation.selectedChange()?.id;
@@ -264,12 +246,12 @@ export function createDesktopSpaceActions(
         signals.setChatHistory(rest);
         return selectChatTarget(target, { recordHistory: false });
       }
-      const crossReturn = untrack(signals.crossProjectReturn);
-      if (crossReturn) {
+      const cross = untrack(signals.crossProjectReturn);
+      if (cross) {
         signals.setCrossProjectReturn(undefined);
-        workspaceActions.selectProject(crossReturn.projectID);
+        workspaceActions.selectProject(cross.projectID);
         flush();
-        return selectChatTarget(crossReturn.target, { recordHistory: false, openDock: true });
+        return selectChatTarget(cross.target, { recordHistory: false, openDock: true });
       }
       await selectChatTarget({ kind: "orchestrator" }, { recordHistory: false });
     },
@@ -286,7 +268,7 @@ export function createDesktopSpaceActions(
       ensureThreadSelection(projectID, signals.assistantTicketID());
       if (options?.full) {
         windowState.openSolo("chat");
-        return refreshConversationAndFocus(projectID, { mode: "current" });
+        return refreshConversationAndFocus(projectID, null);
       }
       if (options?.companion !== undefined) return openWithCompanion(options.companion);
       if (options?.toggle && windowState.agentOpen()) return windowState.closeChat();
@@ -296,7 +278,7 @@ export function createDesktopSpaceActions(
       }
       if (beside === false) return;
       windowState.dockChat();
-      await refreshConversationAndFocus(projectID, { mode: "current" });
+      await refreshConversationAndFocus(projectID, null);
     },
   };
 }

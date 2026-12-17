@@ -50,12 +50,12 @@ function observeVisibleStream(connect: (signal: AbortSignal) => (() => void) | u
   };
 }
 
-function createSyncedQuery<T, Scope = string>(
+const createSyncedQuery = <T, Scope = string>(
   setSyncError: (message: string) => void,
   errorKey: TranslationKey,
   options: Omit<LiveQueryOptions<T, Scope>, "fallbackError" | "onError">,
-): LiveQuery<T, Scope> {
-  return createLiveQuery<T, Scope>({
+): LiveQuery<T, Scope> =>
+  createLiveQuery<T, Scope>({
     ...options,
     fallbackError: t(errorKey),
     fetch: async (scope, signal) => {
@@ -66,7 +66,6 @@ function createSyncedQuery<T, Scope = string>(
     onError: (cause) =>
       setSyncError(cause instanceof Error ? plainErrorMessage(cause.message) : t(errorKey)),
   });
-}
 
 export function createPrimaryDesktopQueries(input: {
   selectedProjectID: () => string | undefined;
@@ -92,69 +91,49 @@ export function createPrimaryDesktopQueries(input: {
         );
         input.workspaces.followStaging(projectId, staging?.id);
         const cur = ticketDetailQuery.data();
-        if (cur?.ticket.trashedAt && cur.ticket.id === input.selectedTicketID()) {
+        if (cur?.ticket.trashedAt && cur.ticket.id === input.selectedTicketID())
           void ticketDetailQuery.reload();
-        }
       },
     },
   );
 
   const ticketDetailQuery: LiveQuery<TicketDetail, { projectId: string; ticketId: string }> =
-    createSyncedQuery<TicketDetail, { projectId: string; ticketId: string }>(
-      input.setSyncError,
-      "desktop.errTicketUpdatesUnavailable",
-      {
-        scope: () => {
-          const projectId = input.selectedProjectID();
-          const ticketId = input.selectedTicketID();
-          return projectId && ticketId ? { projectId, ticketId } : undefined;
-        },
-        staleCacheKey: ({ projectId, ticketId }) => `ticket-detail:${projectId}:${ticketId}`,
-        readSource: ({ projectId, ticketId }) => ({
-          projectId,
-          scope: "ticket",
-          resourceId: ticketId,
-        }),
-        fetch: async ({ projectId, ticketId }, signal) => {
-          const body = await getTicketDetail(withSignal(signal, [ticketId]));
-          if (body.ticket.id !== ticketId || body.ticket.projectId !== projectId)
-            throw new Error(unavailableLink);
-          const existing = ticketDetailQuery.data();
-          return existing?.ticket.id === ticketId && body.ticket.version < existing.ticket.version
-            ? existing
-            : body;
-        },
-        onSuccess: (body, { projectId, ticketId }) => {
-          for (const tab of input.workspaces.tabs()) {
-            if (
-              tab.view === "ticket" &&
-              tab.ticketID === ticketId &&
-              tab.label !== body.ticket.title
-            ) {
-              input.workspaces.update({ ...tab, label: body.ticket.title }, projectId);
-            }
-          }
-        },
+    createSyncedQuery(input.setSyncError, "desktop.errTicketUpdatesUnavailable", {
+      scope: () => {
+        const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
+        return projectId && ticketId ? { projectId, ticketId } : undefined;
       },
-    );
-
-  const selectedChangeId = () => {
-    const ticketId = input.selectedTicketID();
-    const changes = lifecycleQuery.data()?.changes;
-    if (!ticketId || !changes) return undefined;
-    for (let i = changes.length - 1; i >= 0; i--) {
-      if (changes[i]?.ticketId === ticketId) return changes[i]?.id;
-    }
-    return undefined;
-  };
+      staleCacheKey: ({ projectId, ticketId }) => `ticket-detail:${projectId}:${ticketId}`,
+      readSource: ({ projectId, ticketId }) => ({
+        projectId,
+        scope: "ticket",
+        resourceId: ticketId,
+      }),
+      fetch: async ({ projectId, ticketId }, signal) => {
+        const body = await getTicketDetail(withSignal(signal, [ticketId]));
+        if (body.ticket.id !== ticketId || body.ticket.projectId !== projectId)
+          throw new Error(unavailableLink);
+        const existing = ticketDetailQuery.data();
+        return existing?.ticket.id === ticketId && body.ticket.version < existing.ticket.version
+          ? existing
+          : body;
+      },
+      onSuccess: (body, { projectId, ticketId }) => {
+        for (const tab of input.workspaces.tabs())
+          if (tab.view === "ticket" && tab.ticketID === ticketId && tab.label !== body.ticket.title)
+            input.workspaces.update({ ...tab, label: body.ticket.title }, projectId);
+      },
+    });
 
   const deliveryQuery = createSyncedQuery<
     DeliveryView | undefined,
     { projectId: string; changeId: string }
   >(input.setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
     scope: () => {
-      const projectId = input.selectedProjectID();
-      const changeId = selectedChangeId();
+      const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
+      const changeId = ticketId
+        ? lifecycleQuery.data()?.changes.findLast((c) => c.ticketId === ticketId)?.id
+        : undefined;
       return projectId && changeId ? { projectId, changeId } : undefined;
     },
     staleCacheKey: ({ projectId, changeId }) => `delivery:${projectId}:${changeId}`,
@@ -172,10 +151,7 @@ type ConversationScope = {
   selection: string | undefined;
 };
 
-const sameConversationScope = (
-  a: ConversationScope | undefined,
-  b: ConversationScope | undefined,
-) =>
+const sameScope = (a: ConversationScope | undefined, b: ConversationScope | undefined) =>
   Boolean(
     a &&
       b &&
@@ -204,7 +180,6 @@ export function createDesktopReads(dependencies: {
     setError,
   } = dependencies.core;
   const { agentState, presentation } = dependencies;
-
   const liveQuery = <T, Scope = string>(
     errorKey: TranslationKey,
     options: Omit<LiveQueryOptions<T, Scope>, "fallbackError" | "onError">,
@@ -213,21 +188,13 @@ export function createDesktopReads(dependencies: {
   const activeAgentChangeID = () =>
     (signals.assistantTicketID() ? presentation.threadChange()?.id : undefined) ??
     presentation.selectedChange()?.id;
-  const observedLifecycleChangeID = () =>
-    (windowState.agentOpen() ? activeAgentChangeID() : undefined) ??
-    presentation.selectedChange()?.id;
-  const conversationSpace = (ticketID: string | undefined): NonTicketConversationSpace =>
-    ticketID ? "project" : signals.assistantSpace();
-  const ownedByPersonalCodingPanel = (
-    ticketID: string | undefined,
-    space: NonTicketConversationSpace,
-  ) => !ticketID && space !== "project" && permissions.canDevelopProject();
   const conversationScope = (
     projectId = signals.selectedProjectID(),
     ticketId = signals.assistantTicketID(),
   ): ConversationScope | undefined => {
-    const space = conversationSpace(ticketId);
-    if (!projectId || ownedByPersonalCodingPanel(ticketId, space)) return undefined;
+    const space: NonTicketConversationSpace = ticketId ? "project" : signals.assistantSpace();
+    if (!projectId || (!ticketId && space !== "project" && permissions.canDevelopProject()))
+      return undefined;
     return { projectId, ticketId, space, selection: conversationSelection.selected() };
   };
 
@@ -235,13 +202,12 @@ export function createDesktopReads(dependencies: {
     try {
       if (value) agentState.acknowledgeConversation(value);
     } catch (cause) {
-      if (!ignoreAckError) {
+      if (!ignoreAckError)
         setError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("desktop.errBrowserRecoveryUnavailable"),
         );
-      }
     }
     conversationState.publish(value);
   }
@@ -268,7 +234,7 @@ export function createDesktopReads(dependencies: {
   >("desktop.errSharedUpdatesCouldNotLoad", {
     scope: () => {
       const projectId = signals.selectedProjectID();
-      const agentId = !windowState.agentOpen() ? observedLifecycleChangeID() : undefined;
+      const agentId = !windowState.agentOpen() ? presentation.selectedChange()?.id : undefined;
       return projectId && agentId ? { projectId, agentId } : undefined;
     },
     staleCacheKey: () => undefined,
@@ -304,9 +270,7 @@ export function createDesktopReads(dependencies: {
         resourceId: ticketId || projectId,
       }),
       fetch: loadConversation,
-      onSuccess: (value) => {
-        if (!value || value !== untrack(conversationState.current)) publishConversation(value);
-      },
+      onSuccess: (v) => (!v || v !== untrack(conversationState.current)) && publishConversation(v),
     },
   );
 
@@ -315,9 +279,8 @@ export function createDesktopReads(dependencies: {
     ticketID = signals.assistantTicketID(),
   ) {
     if (!projectID) return conversationState.replace(undefined);
-    const scope = conversationScope(projectID, ticketID);
-    const active = conversationScope();
-    if (!scope || !active || !sameConversationScope(active, scope)) return;
+    const [scope, active] = [conversationScope(projectID, ticketID), conversationScope()];
+    if (!scope || !active || !sameScope(active, scope)) return;
     if (windowState.agentOpen()) {
       await conversationQuery.reload(active);
       const err = conversationQuery.error();
@@ -325,23 +288,20 @@ export function createDesktopReads(dependencies: {
       return;
     }
     const value = await loadConversation(scope);
-    if (!lifecycle.disposed && sameConversationScope(conversationScope(), scope)) {
+    if (!lifecycle.disposed && sameScope(conversationScope(), scope))
       if (!value || value !== untrack(conversationState.current)) publishConversation(value);
-    }
   }
 
   liveQuery("desktop.errWikiUpdatesUnavailable", {
     scope: () => {
-      const projectId = signals.selectedProjectID();
-      return projectId &&
-        windowState.workspaceView() === "knowledge" &&
-        windowState.hasPane("document")
-        ? projectId
+      const pid = signals.selectedProjectID();
+      return pid && windowState.workspaceView() === "knowledge" && windowState.hasPane("document")
+        ? pid
         : undefined;
     },
     staleCacheKey: () => undefined,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
-    fetch: (_projectId, signal) => dependencies.refreshKnowledge(signal),
+    fetch: (_pid, signal) => dependencies.refreshKnowledge(signal),
   });
 
   createChangeEffect(
@@ -359,14 +319,14 @@ export function createDesktopReads(dependencies: {
         return observeAgentStream(
           {
             signal,
-            snapshot: (view) => {
-              if (activeAgentChangeID() === changeID && windowState.agentOpen())
-                agentState.publishAgentView(changeID, view, read);
-            },
-            disconnected: () => {
-              if (activeAgentChangeID() === changeID && agentState.agentReadFence.current(read))
-                agentState.setAgent((view) => ({ ...view, messagesAvailable: false }));
-            },
+            snapshot: (view) =>
+              activeAgentChangeID() === changeID &&
+              windowState.agentOpen() &&
+              agentState.publishAgentView(changeID, view, read),
+            disconnected: () =>
+              activeAgentChangeID() === changeID &&
+              agentState.agentReadFence.current(read) &&
+              agentState.setAgent((v) => ({ ...v, messagesAvailable: false })),
           },
           (s) => getAgentActivity(withSignal(s, [changeID])),
         );
@@ -406,10 +366,8 @@ export function createDesktopReads(dependencies: {
         return observeConversationStream(
           {
             signal,
-            onProgress: (id, progress) =>
-              scopeKey &&
-              !signal.aborted &&
-              conversationState.publishProgress(scopeKey, id, progress),
+            onProgress: (id, p) =>
+              scopeKey && !signal.aborted && conversationState.publishProgress(scopeKey, id, p),
             onAnswer: (id, text) =>
               scopeKey &&
               !signal.aborted &&
@@ -448,15 +406,18 @@ export function createDesktopReads(dependencies: {
     if (err) throw new Error(err);
   }
 
-  async function refreshServerState() {
-    const results = await Promise.allSettled([
-      refreshLifecycleState(),
-      refreshTicketDetail(),
-      refreshConversation(),
-    ]);
-    const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-    if (failed) throw failed.reason;
-  }
-
-  return { refreshConversation, refreshTicketDetail, refreshServerState, refreshLifecycleState };
+  return {
+    refreshConversation,
+    refreshTicketDetail,
+    refreshLifecycleState,
+    async refreshServerState() {
+      const results = await Promise.allSettled([
+        refreshLifecycleState(),
+        refreshTicketDetail(),
+        refreshConversation(),
+      ]);
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed) throw failed.reason;
+    },
+  };
 }

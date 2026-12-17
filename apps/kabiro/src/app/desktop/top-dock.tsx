@@ -7,9 +7,9 @@ import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { formatPlural, t } from "../i18n/client";
 import { Button } from "../ui/button";
-import { createClipboardFeedback } from "../ui/client";
+import { createClipboardFeedback, joinClass } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
-import { Icon } from "../ui/icon";
+import { Icon, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/tabs";
@@ -61,6 +61,8 @@ export function readDockDragPayload(event: DragEvent): DockDragPayload | undefin
 const PROJECT_OPTION_SELECTOR = "button[data-popover-option]:not(:disabled)";
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
+const ACCOUNT_KBD_CLASS =
+  "dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted";
 
 function userInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -81,32 +83,53 @@ function userAvatarUrl(user: KabiroDesktopProps["session"]["user"]): string | un
   return raw?.trim() || undefined;
 }
 
-function DockControlledPopover(props: {
+const DockControlledPopover = (props: {
   desktop: DesktopContext;
   menu: "project-menu" | "profile-menu";
   children: JSX.Element;
-}) {
-  const { windowState } = props.desktop.core;
-  return (
-    <Popover
-      open={windowState.activeMenu() === props.menu}
-      onOpenChange={(next) => {
-        if (next) {
-          if (windowState.activeMenu() !== props.menu) windowState.toggleMenu(props.menu);
-        } else if (windowState.activeMenu() === props.menu) windowState.closeMenus();
-      }}
+}) => (
+  <Popover
+    open={props.desktop.core.windowState.activeMenu() === props.menu}
+    onOpenChange={(next) => {
+      const ws = props.desktop.core.windowState;
+      if (next) {
+        if (ws.activeMenu() !== props.menu) ws.toggleMenu(props.menu);
+      } else if (ws.activeMenu() === props.menu) ws.closeMenus();
+    }}
+  >
+    {props.children}
+  </Popover>
+);
+
+const DockAccountLink = (props: {
+  icon: IconName;
+  label: string;
+  kbd?: string;
+  badge?: number;
+  onClick: () => void;
+}) => (
+  <button type="button" class={ACCOUNT_ITEM_CLASS} onClick={props.onClick}>
+    <Icon name={props.icon} />
+    <span class="dock-account-label flex-1">{props.label}</span>
+    <Show
+      when={(props.badge ?? 0) > 0}
+      fallback={
+        <Show when={props.kbd}>{(kbd) => <kbd class={ACCOUNT_KBD_CLASS}>{kbd()}</kbd>}</Show>
+      }
     >
-      {props.children}
-    </Popover>
-  );
-}
+      <span class="dock-attention-badge inline-grid h-[18px] min-w-[18px] place-items-center rounded-pill bg-river-deep px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
+        {props.badge}
+      </span>
+    </Show>
+  </button>
+);
 
 function DockProjectMenu(props: { desktop: DesktopContext }) {
   let projectSearchInput: HTMLInputElement | undefined;
   const { bootstrap, derived } = props.desktop;
   const { windowState, signals, board, planning, projectSetup, setError } = props.desktop.core;
   const { workspaceActions } = props.desktop.controllers;
-  const otherProjectsWaiting = () => derived.otherProjectsNeedsYouItems().length;
+  const otherWaiting = () => derived.otherProjectsNeedsYouItems().length;
   const waitingFor = (id: string) =>
     derived.allNeedsYouItems().filter((i) => i.projectId === id).length;
 
@@ -120,15 +143,15 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
           })}
           data-active={windowState.activeMenu() === "project-menu" ? "true" : "false"}
           data-tip={
-            otherProjectsWaiting() > 0
-              ? `${t("desktop.switchProject")} · ${t("desktop.unreadAttentionCount", { count: otherProjectsWaiting() })}`
+            otherWaiting() > 0
+              ? `${t("desktop.switchProject")} · ${t("desktop.unreadAttentionCount", { count: otherWaiting() })}`
               : t("desktop.switchProject")
           }
         >
-          <span class="dock-project-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+          <span class="dock-project-name min-w-0 truncate">
             {board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject")}
           </span>
-          <NotificationBadge count={otherProjectsWaiting()} />
+          <NotificationBadge count={otherWaiting()} />
           <Icon name="chevron" />
         </PopoverTrigger>
         <PopoverContent
@@ -176,7 +199,7 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
                   aria-label={t("desktop.searchProjects")}
                   placeholder={t("desktop.findProjectPlaceholder")}
                   value={signals.projectSearchQuery()}
-                  onValueChange={(value) => signals.setProjectSearchQuery(value)}
+                  onValueChange={signals.setProjectSearchQuery}
                 />
               </div>
             </Show>
@@ -191,7 +214,7 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
                     : t("desktop.noProjectsYet")}
                 </p>
               </Show>
-              <For each={board.filteredProjects()} keyed={(project) => project.id}>
+              <For each={board.filteredProjects()} keyed={(p) => p.id}>
                 {(project) => (
                   <article
                     class={
@@ -215,7 +238,7 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
                     >
                       <span class="grid min-w-0 gap-0.5">
                         <strong class="text-sm font-medium text-ink">{project().name}</strong>
-                        <small class="overflow-hidden text-ellipsis whitespace-nowrap text-xs font-normal text-ink-faint normal-case">
+                        <small class="truncate text-xs font-normal text-ink-faint normal-case">
                           {project().slug}
                         </small>
                       </span>
@@ -244,29 +267,27 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
 
 function DockWallpaperSection(props: { desktop: DesktopContext }) {
   const { windowState, signals, board, permissions } = props.desktop.core;
-  const [hoveredBackground, setHoveredBackground] = createSignal<DesktopBackgroundKey>();
-  const activeBackground = () => {
-    const key =
-      hoveredBackground() ?? windowState.desktopBackgroundKey() ?? desktopBackgrounds[0]?.key;
+  const [hovered, setHovered] = createSignal<DesktopBackgroundKey>();
+  const activeBg = () => {
+    const key = hovered() ?? windowState.desktopBackgroundKey() ?? desktopBackgrounds[0]?.key;
     return desktopBackgrounds.find((item) => item.key === key) ?? desktopBackgrounds[0];
   };
-  const savingBackground = () =>
-    Boolean(windowState.backgroundSaves()[signals.selectedProjectID() ?? ""]);
+  const saving = () => Boolean(windowState.backgroundSaves()[signals.selectedProjectID() ?? ""]);
 
   return (
     <Show when={board.selectedProject()}>
       <fieldset
         class="dock-wallpaper-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 py-2.5"
         aria-label={t("desktop.projectBackground")}
-        aria-busy={savingBackground() ? "true" : "false"}
-        onPointerLeave={() => setHoveredBackground(undefined)}
+        aria-busy={saving() ? "true" : "false"}
+        onPointerLeave={() => setHovered(undefined)}
       >
         <div class="dock-wallpaper-header flex items-center justify-between gap-2">
           <legend class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
             {t("desktop.wallpaper")}
           </legend>
           <Show
-            when={savingBackground()}
+            when={saving()}
             fallback={
               <Show when={!permissions.canManageProject()}>
                 <small class="dock-wallpaper-lock text-[11px] text-ink-muted">
@@ -282,32 +303,32 @@ function DockWallpaperSection(props: { desktop: DesktopContext }) {
         </div>
         <div class="dock-wallpaper-grid grid grid-cols-3 gap-1.5">
           <For each={desktopBackgrounds}>
-            {(background) => {
-              const selected = () => windowState.desktopBackgroundKey() === background.key;
+            {(bg) => {
+              const selected = () => windowState.desktopBackgroundKey() === bg.key;
               return (
                 <button
                   type="button"
                   class="dock-wallpaper-swatch relative block aspect-[16/10] min-h-0 w-full cursor-pointer overflow-hidden rounded-xs border-[1.5px] border-line-subtle bg-code p-0 shadow-none transition-[transform,border-color,box-shadow] duration-150 ease-standard hover:not-disabled:-translate-y-px hover:not-disabled:border-line-strong hover:not-disabled:shadow-control data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)]"
                   aria-label={t("desktop.wallpaperByArtist", {
-                    title: background.title,
-                    artist: background.artist,
+                    title: bg.title,
+                    artist: bg.artist,
                   })}
                   aria-pressed={selected() ? "true" : "false"}
                   data-selected={selected() ? "true" : "false"}
                   title={t("desktop.wallpaperTitleWithDate", {
-                    title: background.title,
-                    artist: background.artist,
-                    date: background.date,
+                    title: bg.title,
+                    artist: bg.artist,
+                    date: bg.date,
                   })}
                   disabled={!permissions.canManageProject()}
-                  aria-disabled={savingBackground() ? "true" : undefined}
-                  onPointerEnter={() => setHoveredBackground(background.key)}
-                  onFocus={() => setHoveredBackground(background.key)}
-                  onBlur={() => setHoveredBackground(undefined)}
-                  onClick={() => void windowState.chooseDesktopBackground(background.key)}
+                  aria-disabled={saving() ? "true" : undefined}
+                  onPointerEnter={() => setHovered(bg.key)}
+                  onFocus={() => setHovered(bg.key)}
+                  onBlur={() => setHovered(undefined)}
+                  onClick={() => void windowState.chooseDesktopBackground(bg.key)}
                 >
                   <img
-                    src={`/art/${background.key}-thumb.jpg`}
+                    src={`/art/${bg.key}-thumb.jpg`}
                     alt=""
                     loading="lazy"
                     class="pointer-events-none block size-full object-cover"
@@ -325,9 +346,9 @@ function DockWallpaperSection(props: { desktop: DesktopContext }) {
             }}
           </For>
         </div>
-        <Show when={activeBackground()}>
+        <Show when={activeBg()}>
           {(bg) => (
-            <p class="dock-wallpaper-caption m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] text-ink-muted">
+            <p class="dock-wallpaper-caption m-0 truncate text-[11px] text-ink-muted">
               <strong class="font-medium text-ink">{bg().title}</strong> · {bg().artist}
             </p>
           )}
@@ -360,9 +381,9 @@ function DockProfileMenu(props: {
     if (signingOut()) return;
     setSigningOut(true);
     try {
-      const destination = await getSignOutDestination({ data: [] });
+      const dest = await getSignOutDestination({ data: [] });
       await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
-      if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
+      if (dest.forgeLogoutURL) location.assign(dest.forgeLogoutURL);
       else location.reload();
     } catch (cause) {
       setError(
@@ -422,7 +443,7 @@ function DockProfileMenu(props: {
           sideOffset={8}
           aria-label={t("common.account")}
         >
-          <div class="settings-identity grid gap-1 px-1.5 pt-0.5 pb-0.5">
+          <div class="settings-identity grid gap-1 px-1.5 py-0.5">
             <small class="font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
               {t("desktop.signedInAs")}
             </small>
@@ -443,14 +464,16 @@ function DockProfileMenu(props: {
                 class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-card px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-card-hover"
                 onClick={() => void mcpCopy.copy(mcpURL())}
               >
-                {mcpCopy.state() === "success" ? t("common.copied") : t("common.copyUrl")}
+                {t(mcpCopy.state() === "success" ? "common.copied" : "common.copyUrl")}
               </Button>
             </div>
           </div>
           <div class="dock-account-links grid gap-0.5 border-t border-line-subtle pt-2">
-            <button
-              type="button"
-              class={ACCOUNT_ITEM_CLASS}
+            <DockAccountLink
+              icon="settings"
+              label={t("common.settings")}
+              kbd="⌘,"
+              badge={derived.settingsAlertCount()}
               onClick={() => {
                 windowState.closeMenus();
                 workspaceActions.openSettings(
@@ -459,38 +482,18 @@ function DockProfileMenu(props: {
                     : undefined,
                 );
               }}
-            >
-              <Icon name="settings" />
-              <span class="dock-account-label flex-1">{t("common.settings")}</span>
-              <Show
-                when={derived.settingsAlertCount() > 0}
-                fallback={
-                  <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
-                    ⌘,
-                  </kbd>
-                }
-              >
-                <span class="dock-attention-badge inline-grid h-[18px] min-w-[18px] place-items-center rounded-pill bg-river-deep px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
-                  {derived.settingsAlertCount()}
-                </span>
-              </Show>
-            </button>
+            />
             <Show when={props.onOpenShortcuts}>
               {(openShortcuts) => (
-                <button
-                  type="button"
-                  class={ACCOUNT_ITEM_CLASS}
+                <DockAccountLink
+                  icon="search"
+                  label={t("desktop.keyboardShortcuts")}
+                  kbd="?"
                   onClick={() => {
                     windowState.closeMenus();
                     openShortcuts()();
                   }}
-                >
-                  <Icon name="search" />
-                  <span class="dock-account-label flex-1">{t("desktop.keyboardShortcuts")}</span>
-                  <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
-                    ?
-                  </kbd>
-                </button>
+                />
               )}
             </Show>
           </div>
@@ -529,7 +532,7 @@ function DockProfileMenu(props: {
             disabled={signingOut()}
             onClick={() => void signOut()}
           >
-            {signingOut() ? t("desktop.signingOut") : t("common.signOut")}
+            {t(signingOut() ? "desktop.signingOut" : "common.signOut")}
           </button>
         </PopoverContent>
       </DockControlledPopover>
@@ -537,46 +540,42 @@ function DockProfileMenu(props: {
   );
 }
 
-function ClosePillButton(props: { pill: OpenTicketPill; class?: string; onClose: () => void }) {
-  return (
-    <Button
-      variant="icon"
-      size="xs"
-      class={`size-5 min-h-0 min-w-0 rounded-full text-ink-faint [&_svg]:size-[11px]${props.class ? ` ${props.class}` : ""}`}
-      aria-label={t("desktop.closeTicketPill", {
-        ref: props.pill.kind === "draft" ? props.pill.title : props.pill.ref,
-      })}
-      onClick={(e) => {
-        e.stopPropagation();
-        props.onClose();
-      }}
-    >
-      <Icon name="close" />
-    </Button>
-  );
-}
+const ClosePillButton = (props: { pill: OpenTicketPill; class?: string; onClose: () => void }) => (
+  <Button
+    variant="icon"
+    size="xs"
+    class={joinClass(
+      "size-5 min-h-0 min-w-0 rounded-full text-ink-faint [&_svg]:size-[11px]",
+      props.class,
+    )}
+    aria-label={t("desktop.closeTicketPill", {
+      ref: props.pill.kind === "draft" ? props.pill.title : props.pill.ref,
+    })}
+    onClick={(e) => {
+      e.stopPropagation();
+      props.onClose();
+    }}
+  >
+    <Icon name="close" />
+  </Button>
+);
 
 function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () => void }) {
-  const [ticketOverflowOpen, setTicketOverflowOpen] = createSignal(false);
-  const visibleTicketPills = () => {
+  const [overflowOpen, setOverflowOpen] = createSignal(false);
+  const visible = () => {
     const all = props.desktop.derived.openTicketPills();
     if (all.length <= 2) return all;
-    const active = all.find((p) => p.active);
-    const firstDraft = all.find((p) => p.kind === "draft" && p.id !== active?.id);
-    if (!active) {
-      if (!firstDraft) return all.slice(0, 2);
-      const other = all.find((p) => p.id !== firstDraft.id);
-      return other ? [firstDraft, other] : [firstDraft];
-    }
-    if (firstDraft) return [active, firstDraft];
-    const next = all.find((p) => p.id !== active.id);
-    return next ? [active, next] : [active];
+    const primary = all.find((p) => p.active) ?? all.find((p) => p.kind === "draft") ?? all[0];
+    const secondary =
+      all.find((p) => p.kind === "draft" && p.id !== primary?.id) ??
+      all.find((p) => p.id !== primary?.id);
+    return [primary, secondary].filter((p): p is OpenTicketPill => Boolean(p));
   };
-  const overflowTicketPills = () => {
-    const shown = new Set(visibleTicketPills().map((p) => p.id));
+  const overflow = () => {
+    const shown = new Set(visible().map((p) => p.id));
     return props.desktop.derived.openTicketPills().filter((p) => !shown.has(p.id));
   };
-  const pillDisplayLabel = (pill: OpenTicketPill) => {
+  const pillLabel = (pill: OpenTicketPill) => {
     if (pill.kind !== "draft") return pill.ref || ticketReference(pill.ticketID);
     const trimmed = pill.title.trim();
     return trimmed && trimmed !== t("common.newTicket") ? trimmed : pill.ref;
@@ -593,7 +592,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
         class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1"
         onPointerEnter={props.onPointerEnter}
       >
-        <For each={visibleTicketPills()} keyed={(pill) => pill.id}>
+        <For each={visible()} keyed={(p) => p.id}>
           {(pill) => {
             const isDraft = () => pill().kind === "draft";
             return (
@@ -623,9 +622,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                   >
                     <span class="size-1.5 flex-none rounded-full bg-warning" aria-hidden="true" />
                   </Show>
-                  <span class="dock-ticket-ref max-w-[116px] truncate">
-                    {pillDisplayLabel(pill())}
-                  </span>
+                  <span class="dock-ticket-ref max-w-[116px] truncate">{pillLabel(pill())}</span>
                 </Button>
                 <ClosePillButton
                   pill={pill()}
@@ -636,27 +633,27 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
             );
           }}
         </For>
-        <Show when={overflowTicketPills().length > 0}>
-          <Popover open={ticketOverflowOpen()} onOpenChange={setTicketOverflowOpen}>
+        <Show when={overflow().length > 0}>
+          <Popover open={overflowOpen()} onOpenChange={setOverflowOpen}>
             <PopoverTrigger
               class="dock-ticket-overflow inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 font-mono text-xs font-medium text-ink-muted hover:bg-accent hover:text-river-deep max-[640px]:h-7"
-              aria-label={t("desktop.moreOpenTicketsAria", { count: overflowTicketPills().length })}
+              aria-label={t("desktop.moreOpenTicketsAria", { count: overflow().length })}
             >
-              {t("desktop.moreOpenTickets", { count: overflowTicketPills().length })}
+              {t("desktop.moreOpenTickets", { count: overflow().length })}
             </PopoverTrigger>
             <PopoverContent
               class="floating-menu grid max-h-[calc(100dvh-72px)] w-[min(18rem,calc(100vw-24px))] gap-1"
               align="end"
               sideOffset={8}
-              aria-label={t("desktop.moreOpenTicketsAria", { count: overflowTicketPills().length })}
+              aria-label={t("desktop.moreOpenTicketsAria", { count: overflow().length })}
             >
-              <For each={overflowTicketPills()} keyed={(pill) => pill.id}>
+              <For each={overflow()} keyed={(p) => p.id}>
                 {(pill) => (
                   <div class="flex items-center justify-between gap-1 rounded-popover-item px-2 py-1.5 hover:bg-accent">
                     <Button
                       class="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ink shadow-none"
                       onClick={(e) => {
-                        setTicketOverflowOpen(false);
+                        setOverflowOpen(false);
                         props.desktop.derived.openTicketPill(pill().ticketID, e.altKey);
                       }}
                     >
@@ -697,10 +694,10 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
     lensTimer = undefined;
   };
   onCleanup(clearLensTimer);
-  const moveHoverLens = (button: HTMLButtonElement) => {
+  const moveHoverLens = (btn: HTMLButtonElement) => {
     clearLensTimer();
-    if (button.disabled) setHoverLens((p) => (p.visible ? { ...p, visible: false } : p));
-    else setHoverLens({ left: button.offsetLeft, width: button.offsetWidth, visible: true });
+    if (btn.disabled) setHoverLens((p) => (p.visible ? { ...p, visible: false } : p));
+    else setHoverLens({ left: btn.offsetLeft, width: btn.offsetWidth, visible: true });
   };
   const hideHoverLens = () => {
     clearLensTimer();
@@ -795,12 +792,10 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
                   data-tip={t(app.tooltip)}
                   data-tip-kbd={app.kbd}
                   draggable={app.drag && !disabled() ? "true" : "false"}
-                  onPointerEnter={(e) => {
-                    if (e.pointerType !== "touch") moveHoverLens(e.currentTarget);
-                  }}
-                  onDragStart={(e) => {
-                    if (app.drag) writeDockDragPayload(e, app.drag);
-                  }}
+                  onPointerEnter={(e) =>
+                    e.pointerType !== "touch" && moveHoverLens(e.currentTarget)
+                  }
+                  onDragStart={(e) => app.drag && writeDockDragPayload(e, app.drag)}
                   onClick={(e) => app.open(desktop, e.altKey)}
                 >
                   <Icon name={app.icon} weight={active() ? "duotone" : "regular"} />

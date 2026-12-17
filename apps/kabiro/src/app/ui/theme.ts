@@ -7,16 +7,13 @@ export const THEME_STORAGE_KEY = "kabiro:theme";
 const LIGHT_THEME_COLOR = "#f7f5ef";
 const DARK_THEME_COLOR = "#131715";
 
-export function isThemePreference(value: unknown): value is ThemePreference {
-  return value === "system" || value === "light" || value === "dark";
-}
+export const isThemePreference = (value: unknown): value is ThemePreference =>
+  value === "system" || value === "light" || value === "dark";
 
-export function resolveThemePreference(
+export const resolveThemePreference = (
   preference: ThemePreference,
   systemPrefersDark: boolean,
-): ResolvedTheme {
-  return preference === "system" ? (systemPrefersDark ? "dark" : "light") : preference;
-}
+): ResolvedTheme => (preference === "system" ? (systemPrefersDark ? "dark" : "light") : preference);
 
 export function readStoredThemePreference(
   storage: Pick<Storage, "getItem"> | undefined = typeof window !== "undefined"
@@ -87,13 +84,11 @@ const [themePreferenceSignal, setThemePreferenceSignal] = createSignal<ThemePref
   readStoredThemePreference(),
 );
 const [systemDarkSignal, setSystemDarkSignal] = createSignal<boolean>(readSystemPrefersDark());
-
 let mediaQueryBound = false;
 
 function ensureSystemThemeListener() {
-  if (mediaQueryBound || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (mediaQueryBound || typeof window === "undefined" || typeof window.matchMedia !== "function")
     return;
-  }
   mediaQueryBound = true;
   const query = window.matchMedia("(prefers-color-scheme: dark)");
   setSystemDarkSignal(query.matches);
@@ -101,9 +96,9 @@ function ensureSystemThemeListener() {
     const pref = untrack(themePreferenceSignal);
     applyThemeToDocument(resolveThemePreference(pref, matches), pref);
   };
-  query.addEventListener("change", (event) => {
-    setSystemDarkSignal(event.matches);
-    sync(event.matches);
+  query.addEventListener("change", (e) => {
+    setSystemDarkSignal(e.matches);
+    sync(e.matches);
   });
   sync(query.matches);
 }
@@ -125,8 +120,4 @@ export function setThemePreference(preference: ThemePreference): void {
   applyThemeToDocument(resolveThemePreference(preference, systemDarkSignal()), preference);
 }
 
-/**
- * Inline pre-paint snippet for the SSR shell `<head>` so reloads paint the exact
- * resolved light/dark theme from frame 0 without flashing light chrome in dark mode.
- */
 export const PREPAINT_THEME_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(p!=="light"&&p!=="dark")p="system";var d=p==="dark"||(p==="system"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);var r=d?"dark":"light";document.documentElement.dataset.theme=r;document.documentElement.dataset.themePreference=p;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?${JSON.stringify(DARK_THEME_COLOR)}:${JSON.stringify(LIGHT_THEME_COLOR)};}catch(e){}})();`;

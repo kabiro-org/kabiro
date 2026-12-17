@@ -70,7 +70,7 @@ const ignoreStorageError = (action: () => void) => {
   try {
     action();
   } catch {
-    /* Browser storage is best-effort; memory and server state remain authoritative. */
+    /* Best-effort browser storage. */
   }
 };
 
@@ -130,14 +130,13 @@ function createProjectAndTicketCommands(
   const deliveryFor = (changeID: string) =>
     presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
 
-  async function focusImplementedTicket(
+  async function finalizeImplementedTicket(
     projectID: string,
     ticketID: string,
     prepared: ReturnType<typeof presentation.preparingImplementation>,
   ) {
-    if (signals.selectedProjectID() === projectID && signals.selectedTicketID() === ticketID) {
+    if (signals.selectedProjectID() === projectID && signals.selectedTicketID() === ticketID)
       await openTicketThread(ticketID);
-    }
     if (
       prepared &&
       signals.implementationPreparation() === prepared &&
@@ -151,12 +150,10 @@ function createProjectAndTicketCommands(
     }
   }
 
-  const primaryDraftTabID = (projectID: string) => `ticket-draft:${projectID}`;
-  const storageKeyForDraftTab = (tabID: string) =>
-    tabID.replace(/^ticket-draft:/, `ticket-draft:${userID}:`);
-  const readDraftForTab = (projectID: string, tabID: string): PersonalTicketDraft | undefined =>
+  const primaryDraftTabID = (pid: string) => `ticket-draft:${pid}`;
+  const readDraftForTab = (pid: string, tabID: string): PersonalTicketDraft | undefined =>
     personalDrafts.get(tabID) ??
-    (tabID === primaryDraftTabID(projectID) ? personalDrafts.get(projectID) : undefined);
+    (tabID === primaryDraftTabID(pid) ? personalDrafts.get(pid) : undefined);
 
   const projectCommands = {
     async saveEpic(input: EpicEdit, current?: Epic) {
@@ -278,7 +275,11 @@ function createProjectAndTicketCommands(
             workspaces.current()?.activeTabID === draftTabID;
           personalDrafts.delete(draftTabID);
           if (draftTabID === primaryDraftTabID(projectID)) personalDrafts.delete(projectID);
-          ignoreStorageError(() => localStorage.removeItem(storageKeyForDraftTab(draftTabID)));
+          ignoreStorageError(() =>
+            localStorage.removeItem(
+              draftTabID.replace(/^ticket-draft:/, `ticket-draft:${userID}:`),
+            ),
+          );
           workspaces.update(
             { id: draftTabID, view: "ticket", ticketID: draft.id, label: draft.title },
             projectID,
@@ -363,9 +364,8 @@ function createProjectAndTicketCommands(
         if (proposal.fullPlanning) {
           windowState.setAgentOpen(true);
           await reads.refreshConversation();
-        } else if (permissions.canDevelopProject() && !(current.technicalDesigns?.length ?? 0)) {
+        } else if (permissions.canDevelopProject() && !(current.technicalDesigns?.length ?? 0))
           void onAutoTechnicalPlanning().catch(() => undefined);
-        }
         return saved;
       });
       return result.ok ? result.value : undefined;
@@ -412,28 +412,27 @@ function createProjectAndTicketCommands(
       const current = signals.detail();
       const revision = presentation.latestRevision();
       if (!current || !revision) return;
-      const projectID = signals.selectedProjectID();
+      const pid = signals.selectedProjectID();
       const stillSelected = () =>
-        signals.selectedProjectID() === projectID &&
-        signals.selectedTicketID() === current.ticket.id;
+        signals.selectedProjectID() === pid && signals.selectedTicketID() === current.ticket.id;
       const input = {
         requirementRevisionId: revision.id,
         expectedDocumentId: current.documentRevisions[0]?.id ?? null,
       };
       await mutate(async () => {
-        const result = await runIdempotent(`follow-up:${current.ticket.id}`, input, (commandId) =>
+        const res = await runIdempotent(`follow-up:${current.ticket.id}`, input, (commandId) =>
           createTicketFollowUp({ data: [current.ticket.id, { commandId, ...input }] }),
         );
         if (!stillSelected()) return;
-        const next = await getTicketDetail({ data: [result.ticketId] });
+        const next = await getTicketDetail({ data: [res.ticketId] });
         if (!stillSelected()) return;
-        signals.setSelectedTicketID(result.ticketId);
+        signals.setSelectedTicketID(res.ticketId);
         signals.setDetail(next);
         workspaceActions.openWorkspaceTab({
-          id: `ticket:${result.ticketId}`,
+          id: `ticket:${res.ticketId}`,
           view: "ticket",
           label: next.ticket.title,
-          ticketID: result.ticketId,
+          ticketID: res.ticketId,
         });
       });
     },
@@ -441,7 +440,7 @@ function createProjectAndTicketCommands(
       const ticket =
         signals.detail()?.ticket.id === ticketID
           ? signals.detail()?.ticket
-          : board.ticketList().find((item) => item.id === ticketID);
+          : board.ticketList().find((i) => i.id === ticketID);
       if (action === "restore" && !ticket) return;
       await mutate(async () => {
         if (action === "restore" && ticket)
@@ -451,8 +450,7 @@ function createProjectAndTicketCommands(
       });
     },
     openCodingOptions(revisionID: string) {
-      const projectID = signals.selectedProjectID();
-      const ticket = signals.detail()?.ticket;
+      const [projectID, ticket] = [signals.selectedProjectID(), signals.detail()?.ticket];
       if (
         !projectID ||
         !ticket ||
@@ -477,8 +475,7 @@ function createProjectAndTicketCommands(
       });
     },
     async implementTicket(revisionID: string, codingReasoning?: CodingReasoning) {
-      const projectID = signals.selectedProjectID();
-      const ticket = signals.detail()?.ticket;
+      const [projectID, ticket] = [signals.selectedProjectID(), signals.detail()?.ticket];
       if (!ticket || !projectID) return;
       const prepared = presentation.preparingImplementation();
       const scope = `implement:${ticket.id}`;
@@ -517,7 +514,7 @@ function createProjectAndTicketCommands(
           reads.refreshLifecycleState(),
           reads.refreshTicketDetail(ticket.id).catch(() => undefined),
         ]);
-        await focusImplementedTicket(projectID, ticket.id, prepared);
+        await finalizeImplementedTicket(projectID, ticket.id, prepared);
       });
     },
     approveDelivery: (changeID: string) =>
@@ -621,7 +618,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
       leftSlot,
     });
 
-  const handleOpenViewHint = (hint: OrchestratorOpenViewHint) => {
+  const onOpenView = (hint: OrchestratorOpenViewHint) => {
     const split = Boolean(hint.split);
     if (hint.target === "board") spaceActions.openHome();
     else if (hint.target === "ticket" && hint.id) {
@@ -650,7 +647,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     reads,
     promptAgent: codingCommands.promptAgent,
     moveTicket: projectCommands.moveTicket,
-    onOpenView: handleOpenViewHint,
+    onOpenView,
   });
 
   return {

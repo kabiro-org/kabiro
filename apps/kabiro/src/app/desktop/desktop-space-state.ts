@@ -48,7 +48,6 @@ export interface RuntimePickerItem {
   readonly triggerBadge?: string | undefined;
   readonly triggerSubLabel?: string | undefined;
 }
-
 export interface RuntimePickerSection {
   readonly key: string;
   readonly label: string;
@@ -56,7 +55,6 @@ export interface RuntimePickerSection {
   readonly detail?: string | undefined;
   readonly items: readonly RuntimePickerItem[];
 }
-
 export interface DesktopLayoutState {
   readonly workspaceVisible: boolean;
   readonly primary: SplitPaneSlot;
@@ -83,9 +81,15 @@ export interface InterviewReplyTarget {
   readonly selectedOptionIds: string[];
   readonly label: string;
 }
+export type LayoutOptions = {
+  workspaceVisible?: boolean | undefined;
+  narrowPane?: "primary" | "secondary" | undefined;
+};
 
 export const DesktopWorkspaceContext = createContext<DesktopContext>();
 export const useDesktopWorkspace = (): DesktopContext => useContext(DesktopWorkspaceContext);
+export const MIN_SPLIT_PANE_PX = 320;
+export const SPLIT_DIVIDER_PX = 10;
 
 const STATIC_SPACE_LABELS = {
   board: "desktop.home",
@@ -100,23 +104,26 @@ const STATIC_SPACE_LABELS = {
   inbox: "common.inbox",
 } as const;
 
-export function desktopSpaceLabel(
+export const desktopSpaceLabel = (
   space: DesktopSpaceKind,
   options?: { ticketRef?: string | undefined; draftTitle?: string | undefined },
-): string {
-  if (space === "ticket") return options?.ticketRef || t("desktop.ticket");
-  if (space === "ticket-draft") return options?.draftTitle?.trim() || t("common.newTicket");
-  return t(STATIC_SPACE_LABELS[space as keyof typeof STATIC_SPACE_LABELS]);
-}
+): string =>
+  space === "ticket"
+    ? options?.ticketRef || t("desktop.ticket")
+    : space === "ticket-draft"
+      ? options?.draftTitle?.trim() || t("common.newTicket")
+      : t(STATIC_SPACE_LABELS[space as keyof typeof STATIC_SPACE_LABELS]);
 
-function paneLabel(slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: string): string {
-  if (slot === "board") return t("desktop.home");
-  if (slot === "document") return desktopSpaceLabel(space, { ticketRef: ticketLabel });
-  const ticket = space === "ticket";
-  if (slot === "chat") return t(ticket ? "desktop.ticketChat" : "common.chatActorAssistant");
-  if (slot === "ide") return t(ticket ? "desktop.branchIde" : "desktop.ide");
-  return t(ticket ? "desktop.branchPreview" : "common.preview");
-}
+const paneLabel = (slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: string): string =>
+  slot === "board"
+    ? t("desktop.home")
+    : slot === "document"
+      ? desktopSpaceLabel(space, { ticketRef: ticketLabel })
+      : slot === "chat"
+        ? t(space === "ticket" ? "desktop.ticketChat" : "common.chatActorAssistant")
+        : slot === "ide"
+          ? t(space === "ticket" ? "desktop.branchIde" : "desktop.ide")
+          : t(space === "ticket" ? "desktop.branchPreview" : "common.preview");
 
 export const isSplitSwappable = (layout: Pick<SplitLayout, "primary" | "secondary">): boolean =>
   layout.secondary !== null && layout.primary !== "chat" && layout.secondary !== "chat";
@@ -156,11 +163,6 @@ export const createInitialDesktopLayout = (): DesktopLayoutState => ({
   secondary: null,
   narrowPane: "primary",
 });
-
-export type LayoutOptions = {
-  workspaceVisible?: boolean | undefined;
-  narrowPane?: "primary" | "secondary" | undefined;
-};
 
 export function openSolo(
   state: DesktopLayoutState,
@@ -216,9 +218,8 @@ export function dockChat(
 ): DesktopLayoutState {
   const narrowPane = options?.narrow ? "primary" : state.narrowPane;
   if (state.primary === "chat") {
-    if (state.secondary !== null || options?.openOnlyIfClosed) {
+    if (state.secondary !== null || options?.openOnlyIfClosed)
       return narrowPane === state.narrowPane ? state : { ...state, narrowPane };
-    }
     return {
       workspaceVisible: state.workspaceVisible,
       primary: "chat",
@@ -238,10 +239,12 @@ export const openStageSpace = (
   state: DesktopLayoutState,
   stageSlot: StagePaneSlot,
   workspaceVisible: boolean,
-): DesktopLayoutState =>
-  state.primary === "chat"
-    ? { workspaceVisible, primary: "chat", secondary: stageSlot, narrowPane: "primary" }
-    : { workspaceVisible, primary: stageSlot, secondary: null, narrowPane: "primary" };
+): DesktopLayoutState => ({
+  workspaceVisible,
+  primary: state.primary === "chat" ? "chat" : stageSlot,
+  secondary: state.primary === "chat" ? stageSlot : null,
+  narrowPane: "primary",
+});
 
 export function closePane(
   state: DesktopLayoutState,
@@ -260,9 +263,8 @@ export function closePane(
   }
   if (state.secondary === null) return createInitialDesktopLayout();
   const remaining = state.primary === slot ? state.secondary : state.primary;
-  if (slot === "document" && remaining === "chat") {
+  if (slot === "document" && remaining === "chat")
     return { workspaceVisible: false, primary: "chat", secondary: "board", narrowPane: "primary" };
-  }
   return {
     workspaceVisible: remaining === "board" ? false : state.workspaceVisible,
     primary: remaining,
@@ -287,8 +289,8 @@ function defaultSplitRatio(
     const ideLeft = space === "ticket" ? 52 : 54;
     return primary === "ide" ? ideLeft : 100 - ideLeft;
   }
-  const primaryBase = pair.has("document") && space === "ticket" ? 58 : 56;
-  return primary === defaultStageSlot(space) ? primaryBase : 100 - primaryBase;
+  const base = pair.has("document") && space === "ticket" ? 58 : 56;
+  return primary === defaultStageSlot(space) ? base : 100 - base;
 }
 
 export function resolvePaneLayout(
@@ -313,12 +315,13 @@ export function resolvePaneLayout(
   };
 }
 
-function sameChatTarget(a: ChatTarget, b: ChatTarget): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "ticket" && b.kind === "ticket") return a.ticketID === b.ticketID;
-  if (a.kind === "coding" && b.kind === "coding") return a.space === b.space;
-  return true;
-}
+const sameChatTarget = (a: ChatTarget, b: ChatTarget): boolean =>
+  a.kind === b.kind &&
+  (a.kind === "ticket"
+    ? a.ticketID === (b as Extract<ChatTarget, { kind: "ticket" }>).ticketID
+    : a.kind === "coding"
+      ? a.space === (b as Extract<ChatTarget, { kind: "coding" }>).space
+      : true);
 
 export function pushChatHistory(
   history: readonly ChatTarget[],
@@ -326,7 +329,7 @@ export function pushChatHistory(
   to: ChatTarget,
 ): ChatTarget[] {
   if (sameChatTarget(from, to)) return [...history];
-  const filtered = history.filter((entry) => !sameChatTarget(entry, to));
+  const filtered = history.filter((e) => !sameChatTarget(e, to));
   const last = filtered.at(-1);
   return last && sameChatTarget(last, from) ? filtered : [...filtered, from].slice(-12);
 }
@@ -345,30 +348,26 @@ export function resolvePersonalDraftOpen(input: {
   readonly stage?: "inbox" | "ready" | undefined;
 }) {
   const primaryTabID = `ticket-draft:${input.projectID}`;
-  const hasDirtyRetained =
+  const hasDirty =
     input.retained.title.trim().length > 0 || input.retained.description.trim().length > 0;
   const keepPrimaryIntact = Boolean(
-    input.proposed && hasDirtyRetained && input.retained.id !== input.proposed.id,
+    input.proposed && hasDirty && input.retained.id !== input.proposed.id,
   );
   const tabID =
     keepPrimaryIntact && input.proposed
       ? `ticket-draft:${input.projectID}:${input.proposed.id}`
       : primaryTabID;
-  const storageKey = keepPrimaryIntact
-    ? tabID.replace(/^ticket-draft:/, `ticket-draft:${input.userID}:`)
-    : input.primaryStorageKey;
   const base = input.proposed ?? input.retained;
   return {
     primaryTabID,
     tabID,
-    storageKey,
+    storageKey: keepPrimaryIntact
+      ? tabID.replace(/^ticket-draft:/, `ticket-draft:${input.userID}:`)
+      : input.primaryStorageKey,
     draft: input.stage ? { ...base, stage: input.stage } : base,
     keepPrimaryIntact,
   };
 }
-
-export const MIN_SPLIT_PANE_PX = 320;
-export const SPLIT_DIVIDER_PX = 10;
 
 const selectKeepSlot = (
   preferred: SplitPaneSlot | null,
@@ -428,16 +427,18 @@ export function clampSplitRatio(
   return Math.max(minPercent, Math.min(100 - minPercent, Math.round(requestedPercent * 10) / 10));
 }
 
-export function resolveTimelineItemChapter(
+export const resolveTimelineItemChapter = (
   item: {
     kind: "conversation" | "change-agent" | "activity-group";
     entry?: { mode: "plan" | "build"; kind: string; payload?: Record<string, unknown> };
   },
   seenImplementation: boolean,
-): TicketNarrativeStage {
-  if (item.kind !== "conversation" || item.entry?.mode === "build") return "Implementation";
-  return item.entry && seenImplementation ? "Review & revisions" : "Planning";
-}
+): TicketNarrativeStage =>
+  item.kind !== "conversation" || item.entry?.mode === "build"
+    ? "Implementation"
+    : item.entry && seenImplementation
+      ? "Review & revisions"
+      : "Planning";
 
 export const [activeIDEFile, setActiveIDEFile] = createSignal<
   { readonly workspaceID: string; readonly path: string } | undefined
@@ -451,13 +452,12 @@ export function resolvePickerSelection(
   let choiceCount = 0;
   let first: RuntimePickerItem | undefined;
   let exact: RuntimePickerItem | undefined;
-  for (const section of sections) {
-    for (const item of section.items) {
+  for (const s of sections)
+    for (const item of s.items) {
       choiceCount++;
       first ??= item;
       if (!exact && item.id === selectedID) exact = item;
     }
-  }
   return { item: exact ?? (hasFallback ? undefined : first), choiceCount };
 }
 
@@ -474,12 +474,10 @@ export async function resolveLocalConnectContext(input: {
   const hasLiveChange = Boolean(
     input.change && input.canDevelop && !TERMINAL_CHANGE_STATES.has(input.change.state),
   );
-  const attemptWorkspaceID = input.change
-    ? input.attempts.find((attempt) => attempt.changeId === input.change?.id)?.workspaceId
-    : undefined;
   const workspaceID =
     hasLiveChange && input.change
-      ? (attemptWorkspaceID ?? (await deriveWorkspaceID("ticket", input.change.id)))
+      ? (input.attempts.find((a) => a.changeId === input.change?.id)?.workspaceId ??
+        (await deriveWorkspaceID("ticket", input.change.id)))
       : input.canDevelop && input.projectID
         ? await deriveWorkspaceID("personal", `${input.projectID}:${input.userID}`)
         : undefined;
@@ -513,9 +511,8 @@ export function selectOpenTicketPills(params: {
     params.desktopSpace === "ticket"
       ? (params.activeTab?.ticketID ?? params.selectedTicketID)
       : undefined;
-  const activeDraftTabID =
-    params.desktopSpace === "ticket-draft" ? params.activeTab?.id : undefined;
-  const allowedIDs = new Set([
+  const activeDraftID = params.desktopSpace === "ticket-draft" ? params.activeTab?.id : undefined;
+  const allowed = new Set([
     ...params.tabs.filter((tab) => tab.view === "ticket-draft").map((tab) => tab.id),
     ...params.tabs
       .filter((tab) => tab.view === "ticket" && Boolean(tab.ticketID))
@@ -523,7 +520,7 @@ export function selectOpenTicketPills(params: {
       .map((tab) => tab.id),
   ]);
   return params.tabs
-    .filter((tab) => allowedIDs.has(tab.id))
+    .filter((tab) => allowed.has(tab.id))
     .map(
       (tab): OpenTicketPill =>
         tab.view === "ticket-draft"
@@ -533,7 +530,7 @@ export function selectOpenTicketPills(params: {
               ticketID: tab.id,
               ref: t("common.draft"),
               title: tab.label || t("common.newTicket"),
-              active: tab.id === activeDraftTabID,
+              active: tab.id === activeDraftID,
             }
           : {
               id: tab.id,
@@ -562,6 +559,8 @@ export type DesktopSpaceDescriptor = {
   readonly open: (d: DesktopContext, beside: boolean) => void;
 };
 
+const hasProject = (d: DesktopContext) => Boolean(d.core.board.selectedProject());
+
 export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
   {
     id: "home",
@@ -589,8 +588,8 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     icon: "agents",
     drag: { kind: "agents" },
     isActive: (d) => d.core.windowState.desktopSpace() === "agents",
-    isAvailable: (d) => Boolean(d.core.board.selectedProject()),
-    open: (d, beside) => d.derived.openAgentsSpace(beside),
+    isAvailable: hasProject,
+    open: (d, b) => d.derived.openAgentsSpace(b),
   },
   {
     id: "system",
@@ -605,9 +604,9 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     drag: { kind: "system" },
     isActive: (d) => d.core.windowState.desktopSpace() === "system",
     isAvailable: (d) =>
-      Boolean(d.core.board.selectedProject()) &&
+      hasProject(d) &&
       (d.core.permissions.canDevelopProject() || d.core.permissions.canManageProject()),
-    open: (d, beside) => d.derived.openSystemSpace(beside),
+    open: (d, b) => d.derived.openSystemSpace(b),
   },
   {
     id: "wiki",
@@ -621,8 +620,8 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     icon: "knowledge",
     drag: { kind: "wiki" },
     isActive: (d) => d.core.windowState.desktopSpace() === "wiki",
-    isAvailable: (d) => Boolean(d.core.board.selectedProject()),
-    open: (d, beside) => void d.commands.openWikiSpace(beside),
+    isAvailable: hasProject,
+    open: (d, b) => void d.commands.openWikiSpace(b),
   },
   {
     id: "ide",
@@ -636,9 +635,8 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     icon: "ide",
     drag: { kind: "ide" },
     isActive: (d) => d.derived.activeSlots().includes("ide"),
-    isAvailable: (d) =>
-      Boolean(d.core.board.selectedProject()) && d.core.permissions.canDevelopProject(),
-    open: (d, beside) => void d.commands.spaceActions.openPersonalIDE(beside),
+    isAvailable: (d) => hasProject(d) && d.core.permissions.canDevelopProject(),
+    open: (d, b) => void d.commands.spaceActions.openPersonalIDE(b),
   },
   {
     id: "preview",
@@ -652,10 +650,8 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     icon: "preview",
     drag: { kind: "preview" },
     isActive: (d) => d.derived.activeSlots().includes("preview"),
-    isAvailable: (d) =>
-      Boolean(d.core.board.selectedProject()) &&
-      Boolean(d.commands.spaceActions.mainPreviewTarget()),
-    open: (d, beside) => void d.commands.spaceActions.openLiveApp(beside),
+    isAvailable: (d) => hasProject(d) && Boolean(d.commands.spaceActions.mainPreviewTarget()),
+    open: (d, b) => void d.commands.spaceActions.openLiveApp(b),
   },
 ];
 
