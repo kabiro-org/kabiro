@@ -1,5 +1,20 @@
 import type { JSX } from "@solidjs/web";
-import { children, Show } from "solid-js";
+import { children, createContext, Show, useContext } from "solid-js";
+
+const AttachmentPendingContext = createContext<() => boolean>(() => false);
+
+export function AttachmentPendingProvider(props: {
+  pending: () => boolean;
+  children: JSX.Element;
+}) {
+  return (
+    <AttachmentPendingContext value={props.pending}>{props.children}</AttachmentPendingContext>
+  );
+}
+
+export function useAttachmentPending() {
+  return useContext(AttachmentPendingContext);
+}
 
 /** Page actions share one quiet row. Form and editor controls stay with their content. */
 export function WorkspaceActionBar(props: {

@@ -9,7 +9,7 @@ import {
   memberInput,
   ownProfileInput,
   passwordChangeInput,
-} from "../access/commands";
+} from "../access/contracts";
 import { idArg, noArgs, twoIdArgs, writeMiddleware, zodArgs } from "./context";
 
 // --- Bootstrap ---

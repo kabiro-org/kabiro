@@ -1,6 +1,6 @@
 import ts from "typescript";
 
-export const MAX_TS_FILE_LINES = 960;
+export const MAX_TS_FILE_LINES = 920;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
 

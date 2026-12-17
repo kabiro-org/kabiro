@@ -30,7 +30,7 @@ import {
   saveProjectMember,
   setAccountAccess,
 } from "../server-functions/platform";
-import { memberInput } from "./commands";
+import { memberInput } from "./contracts";
 
 type Member = Awaited<ReturnType<typeof getProjectMembers>>["members"][number];
 type AccessScope = { readonly projectID: string | undefined; readonly systemManager: boolean };

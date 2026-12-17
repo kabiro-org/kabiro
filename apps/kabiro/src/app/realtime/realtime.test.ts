@@ -5,9 +5,9 @@ import {
   SYSTEM_SCOPE_PROJECT_ID,
   type UserAuthority,
 } from "../../platform/server/invalidation-hub";
-import { createInvalidatedRead } from "./invalidated-read";
 import {
   clearLiveQueryCache,
+  createInvalidatedRead,
   getLiveQueryCache,
   matchesSource,
   nextReconnectDelayMs,

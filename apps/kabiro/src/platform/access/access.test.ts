@@ -9,7 +9,7 @@ import {
   wireMaintenanceInvalidation,
 } from "../installation/maintenance";
 import { createReadInvalidationHub, getReadInvalidationHub } from "../server/invalidation-hub";
-import { ownProfileInput } from "./commands";
+import { ownProfileInput } from "./contracts";
 import { sessionSchema } from "./contracts";
 import { createAccessRevocation, createAccountRevocation } from "./revocation";
 import { createProjectAppPreviews, createRuntimeAccess } from "./runtime";

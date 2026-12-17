@@ -20,7 +20,7 @@ import type {
   memberInput,
   ownProfileInput,
   passwordChangeInput,
-} from "./commands";
+} from "./contracts";
 import { createAccessController } from "./controller";
 
 type Database = ReturnType<typeof createDatabase>;

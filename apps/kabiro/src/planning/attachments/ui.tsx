@@ -12,7 +12,7 @@ import { attachmentIDs, attachmentMarkdown, attachmentURL } from "#domain/conver
 import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
-import { AttachmentPendingProvider } from "../../app/ui/attachment-pending";
+import { AttachmentPendingProvider } from "../../app/ui/workspace-actions";
 import { Feedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
 import {
