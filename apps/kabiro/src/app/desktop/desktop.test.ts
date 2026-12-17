@@ -41,7 +41,6 @@ import {
   createDesktopLifecycleGuard,
   createKabiroWindowState,
   createKabiroWorkspaceActions,
-  deferEffect,
   desktopStateStorageKey,
   readStoredDesktopState,
   resolveBesideCompanion,
@@ -476,7 +475,7 @@ describe("assistant-presentation and view models", () => {
 });
 
 describe("window-state, command-state, board-projection, and localStorage persistence", () => {
-  test("window state menus, deferEffect, and lifecycle guard", () => {
+  test("window state menus and lifecycle guard", () => {
     withRoot(() => {
       const [projectID] = createSignal<string | undefined>("p1");
       const win = makeWindowState(projectID);
@@ -490,18 +489,6 @@ describe("window-state, command-state, board-projection, and localStorage persis
       win.closeMenus();
       expect(untrack(win.activeMenu)).toBe("none");
     });
-
-    const queue: Array<() => void> = [];
-    let ran = false;
-    deferEffect(
-      (cb) => void queue.push(cb),
-      () => {
-        ran = true;
-        return undefined;
-      },
-    )();
-    for (const cb of queue.splice(0)) cb();
-    expect(ran).toBe(false);
 
     const guard = createDesktopLifecycleGuard();
     const r1 = guard.beginModelAvailabilityRead();

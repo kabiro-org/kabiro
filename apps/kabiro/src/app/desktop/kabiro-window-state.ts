@@ -1,5 +1,5 @@
 import type { Accessor, Setter } from "solid-js";
-import { createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { z } from "zod";
 import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -60,22 +60,6 @@ function restoreOpenerFocus(opener: HTMLElement | undefined, workspaceVisible: (
       : undefined;
     (isFocusable(opener) ? opener : replacement)?.focus({ preventScroll: true });
   });
-}
-
-export function deferEffect(
-  schedule: (cb: () => void) => void,
-  setup: (signal: AbortSignal) => (() => void) | undefined,
-): () => void {
-  const controller = new AbortController();
-  let teardown: (() => void) | undefined;
-  schedule(() => {
-    if (!controller.signal.aborted) teardown = setup(controller.signal);
-  });
-  return () => {
-    controller.abort();
-    teardown?.();
-    teardown = undefined;
-  };
 }
 
 export interface DesktopLifecycleGuard {
@@ -176,7 +160,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   const [layoutState, setLayoutState] = createSignal<DesktopLayoutState>(
     createInitialDesktopLayout(),
   );
-  const [workspaceFocusTarget, setWorkspaceFocusTarget] = createSignal<string>();
   const [activeMenu, setActiveMenu] = createSignal<DesktopMenuOverlay>("none");
   const [narrowViewport, setNarrowViewport] = createSignal(false);
   const [backgroundSaves, setBackgroundSaves] = createSignal<Record<string, boolean>>({});
@@ -309,35 +292,31 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     "ticket-draft": '.ticket-inline-title, [aria-label="Ticket title"]',
     ticket: "article.ticket-document:not([hidden])",
   };
-  const focusRequestKey = createMemo(() => {
-    const id = activeWorkspaceTab()?.id;
-    return workspaceVisible() && id && workspaceFocusTarget() === id ? id : "";
-  });
-  createEffect(focusRequestKey, (id) => {
-    if (!id) return;
-    return deferEffect(onSettled, (signal) => {
+  let focusFrame = 0;
+  const cancelFocus = () => {
+    if (focusFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(focusFrame);
+    focusFrame = 0;
+  };
+  onCleanup(cancelFocus);
+  function setWorkspaceFocusTarget(id: string | undefined) {
+    cancelFocus();
+    if (!id || typeof document === "undefined" || typeof requestAnimationFrame !== "function")
+      return;
+    focusFrame = requestAnimationFrame(() => {
+      focusFrame = 0;
+      const tab = untrack(activeWorkspaceTab);
+      if (!untrack(workspaceVisible) || tab?.id !== id) return;
       const panel = document.getElementById("workspace-view-panel");
-      if (!panel) return undefined;
-      const handoff = () => {
-        const tab = activeWorkspaceTab();
-        if (signal.aborted || !workspaceVisible() || tab?.id !== id) return;
-        const active = document.activeElement;
-        const external =
-          active instanceof HTMLElement && active !== document.body && active !== workspaceOpener;
-        if (panel.contains(active) || activeMenu() !== "none" || external)
-          return setWorkspaceFocusTarget(undefined);
-        const selector = FOCUS_SELECTORS[tab.view];
-        const target = selector ? panel.querySelector<HTMLElement>(selector) : panel;
-        if (!target || target.closest("[inert]")) return;
-        target.focus({ preventScroll: true });
-        setWorkspaceFocusTarget(undefined);
-      };
-      const observer = new MutationObserver(handoff);
-      observer.observe(panel, { childList: true, subtree: true });
-      handoff();
-      return () => observer.disconnect();
+      if (!panel) return;
+      const active = document.activeElement;
+      const external =
+        active instanceof HTMLElement && active !== document.body && active !== workspaceOpener;
+      if (panel.contains(active) || untrack(activeMenu) !== "none" || external) return;
+      const selector = FOCUS_SELECTORS[tab.view];
+      const target = selector ? panel.querySelector<HTMLElement>(selector) : panel;
+      if (target && !target.closest("[inert]")) target.focus({ preventScroll: true });
     });
-  });
+  }
 
   const desktopBackgroundKey = () =>
     dependencies.selectedProject()?.desktopBackgroundKey ??
@@ -383,7 +362,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
         const tab = selectedWorkspaceTab(dependencies.currentWorkspaceState());
         return openLayoutStageSpace(cur, defaultStageSlot(resolveDesktopSpace(true, tab)), true);
       }),
-    workspaceFocusTarget,
     setWorkspaceFocusTarget,
     activeWorkspaceTab,
     workspaceView,

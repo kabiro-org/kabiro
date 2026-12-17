@@ -1,6 +1,6 @@
 import { Portal } from "@solidjs/web";
 import { bindLayer } from "@ui-sdk/core";
-import { createEffect, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { getAttentionPeople } from "../../platform/server-functions/planning";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
@@ -64,8 +64,11 @@ export function MentionSupport(props: {
   let people: AttentionPerson[] = [];
   let loadedProjectID: string | undefined;
   let popup: HTMLElement | undefined;
+  let detachLayer: (() => void) | undefined;
   const listID = `mention-options-${createUniqueId()}`;
   function close() {
+    detachLayer?.();
+    detachLayer = undefined;
     if (!open() && !input) return;
     generation++;
     setOpen(false);
@@ -75,6 +78,29 @@ export function MentionSupport(props: {
     input?.removeAttribute("aria-activedescendant");
     input?.removeAttribute("aria-autocomplete");
     input = undefined;
+  }
+  function attachLayer() {
+    if (detachLayer) return;
+    const stopPositioning = observeFloatingPosition({
+      targets: [],
+      scrollTargets: [window],
+      captureScroll: true,
+      place: positionPopup,
+    });
+    let unbind: (() => void) | undefined;
+    let disposed = false;
+    queueMicrotask(() => {
+      if (disposed || !open() || !popup?.isConnected) return;
+      unbind = bindLayer(popup, {
+        contains: (target) => target === input,
+        onDismiss: close,
+      });
+    });
+    detachLayer = () => {
+      disposed = true;
+      stopPositioning();
+      unbind?.();
+    };
   }
   function positionPopup() {
     if (!open() && !input) return;
@@ -128,6 +154,7 @@ export function MentionSupport(props: {
     end = cursor;
     const read = ++generation;
     setOpen(true);
+    attachLayer();
     setSelected(0);
     setError("");
     positionPopup();
@@ -186,35 +213,6 @@ export function MentionSupport(props: {
       document.removeEventListener("keydown", onKey, true);
     };
   });
-  createEffect(
-    () => open(),
-    (isOpen) => {
-      if (!isOpen) return;
-      const stopPositioning = observeFloatingPosition({
-        targets: [],
-        scrollTargets: [window],
-        captureScroll: true,
-        place: positionPopup,
-      });
-      let unbind: (() => void) | undefined;
-      queueMicrotask(() => {
-        if (!open() || !popup?.isConnected) return;
-        unbind = bindLayer(popup, {
-          contains: (target) => target === input,
-          onDismiss: close,
-        });
-      });
-      return () => {
-        stopPositioning();
-        unbind?.();
-        generation++;
-        input?.removeAttribute("aria-controls");
-        input?.removeAttribute("aria-activedescendant");
-        input?.removeAttribute("aria-autocomplete");
-        input = undefined;
-      };
-    },
-  );
   return (
     <Show when={open()}>
       <Portal>

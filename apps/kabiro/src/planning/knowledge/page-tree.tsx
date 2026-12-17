@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { pageSiblings } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
@@ -136,37 +136,36 @@ export function KnowledgeTree(props: {
   const [dropPosition, setDropPosition] = createSignal<DropPosition>("inside");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let shakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
 
-  onSettled(() => () => {
-    clearTimeout(noticeTimer);
-    clearTimeout(shakeTimer);
+  function loadSourceDocuments() {
+    if (!props.canDevelop || !props.projectID || !props.onLoadDocuments) return;
+    setDocumentsLoading(true);
+    setDocumentsError("");
+    void props
+      .onLoadDocuments()
+      .catch((cause: unknown) => {
+        if (!disposed)
+          setDocumentsError(
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("knowledge.wikiCodeDocsLoadFailed"),
+          );
+      })
+      .finally(() => {
+        if (!disposed) setDocumentsLoading(false);
+      });
+  }
+
+  onSettled(() => {
+    disposed = false;
+    if (expanded().has("source")) loadSourceDocuments();
+    return () => {
+      disposed = true;
+      clearTimeout(noticeTimer);
+      clearTimeout(shakeTimer);
+    };
   });
-
-  createEffect(
-    () => props.canDevelop && expanded().has("source") && props.projectID,
-    (projectID) => {
-      if (!projectID || !props.onLoadDocuments) return;
-      let disposed = false;
-      setDocumentsLoading(true);
-      setDocumentsError("");
-      void props
-        .onLoadDocuments()
-        .catch((cause: unknown) => {
-          if (!disposed)
-            setDocumentsError(
-              cause instanceof Error
-                ? plainErrorMessage(cause.message)
-                : t("knowledge.wikiCodeDocsLoadFailed"),
-            );
-        })
-        .finally(() => {
-          if (!disposed) setDocumentsLoading(false);
-        });
-      return () => {
-        disposed = true;
-      };
-    },
-  );
 
   const isExpanded = (key: string) => expanded().has(key);
   function toggle(key: string) {
@@ -177,6 +176,7 @@ export function KnowledgeTree(props: {
       else keys.add(key);
       return { projectID, keys, customized: true, hydratedDefaults: true };
     });
+    if (key === "source" && updated.keys.has("source")) loadSourceDocuments();
     try {
       localStorage.setItem(`wiki-tree:${projectID}`, JSON.stringify([...updated.keys]));
     } catch {
