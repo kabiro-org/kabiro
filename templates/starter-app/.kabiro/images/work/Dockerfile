@@ -7,7 +7,6 @@ RUN apt-get update && apt-get install --yes --no-install-recommends ca-certifica
 USER 1000:1000
 WORKDIR /opt/kabiro-starter-deps
 COPY --chown=1000:1000 package.json package-lock.json ./
-COPY --chown=1000:1000 .kabiro/repair-framework-export.mjs ./.kabiro/repair-framework-export.mjs
 RUN npm ci --no-audit --no-fund \
   && sha256sum package-lock.json | awk '{print $1}' > package-lock.sha256 \
   && rm -rf /home/node/.npm /tmp/*

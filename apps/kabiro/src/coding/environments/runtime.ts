@@ -53,7 +53,6 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMS: number): Promise<T
 
 async function loadSelectedEnvironmentBundle(input: {
   secrets: EnvironmentSecrets;
-  projectID: string;
   verification: boolean;
   secretKey: string | null;
   environment: ProjectEnvironment | null;
@@ -65,11 +64,7 @@ async function loadSelectedEnvironmentBundle(input: {
   if (!input.secretKey) return { version: input.version, selected: select(emptyEnvironment) };
   if (!input.environment) return null;
   const stored = await input.secrets.read(input.secretKey);
-  if (
-    !stored ||
-    input.secretKey !== `projects/${input.projectID}/${input.environment}/${stored.commandID}`
-  )
-    return null;
+  if (!stored) return null;
   return { version: input.version, selected: select(stored.bundle) };
 }
 
@@ -137,7 +132,6 @@ async function resolveEntryEnvironment(
     withTimeout(
       loadSelectedEnvironmentBundle({
         secrets,
-        projectID: entry.projectID,
         verification: entry.verification,
         ...parseEnvironmentPayload(entry.environmentPayload),
       }),

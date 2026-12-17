@@ -4,7 +4,7 @@ import { loopbackURL } from "../kabiro/dev-proxy";
 import { runCommand } from "./command";
 
 const HELP =
-  "Usage: mise exec -- bun run kabiro:connect [--namespace kabiro] [--release kabiro] [--context NAME]\nCtrl+C disconnects without stopping the installation.";
+  "Usage: mise exec -- bun run connect [--namespace kabiro] [--release kabiro] [--context NAME]\nCtrl+C disconnects without stopping the installation.";
 const FLAGS: Record<string, "namespace" | "release" | "context"> = {
   "--namespace": "namespace",
   "-n": "namespace",

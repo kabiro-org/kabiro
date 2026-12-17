@@ -27,7 +27,6 @@
         "better-auth": "1.7.30",
         "diff": "9.0.0",
         "drizzle-orm": "1.0.0-rc.6",
-        "fflate": "0.8.3",
         "mammoth": "1.13.0",
         "marked": "18.2.1",
         "pdfjs-dist": "6.5.438",
@@ -60,6 +59,7 @@
         "@types/node": "26.6.11",
         "@ui-sdk/solid": "0.1.0-beta.25",
         "drizzle-kit": "1.0.0-rc.6",
+        "fflate": "0.8.3",
         "hast-util-to-html": "9.0.7",
         "highlight.js": "11.12.0",
         "knip": "6.53.0",
@@ -73,9 +73,6 @@
       "name": "@kabiro/domain",
       "version": "0.0.0",
     },
-  },
-  "patchedDependencies": {
-    "@tanstack/start-server-core@1.169.45": "patches/tanstack-start-server-core-exports.patch",
   },
   "overrides": {
     "@esbuild-kit/core-utils": {

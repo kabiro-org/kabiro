@@ -11,7 +11,7 @@ type Build = (environment: Environment, signal?: AbortSignal) => Promise<void>;
 const root = resolve(import.meta.dirname, "../..");
 
 async function buildKabiro(environment: Environment, signal?: AbortSignal) {
-  await runProcess(["mise", "exec", "--", "bun", "--no-env-file", "run", "kabiro:build"], {
+  await runProcess(["mise", "exec", "--", "bun", "--no-env-file", "run", "build"], {
     cwd: root,
     env: environment,
     output: "inherit",

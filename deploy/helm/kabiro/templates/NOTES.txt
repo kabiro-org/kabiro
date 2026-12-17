@@ -44,7 +44,7 @@ If signed by a private CA, include its public root as kabiro-ca.pem in {{ .Value
 {{- end }}
 {{- else }}
 
-Built-in edge proxy is disabled. Use `bun run kabiro:connect` for loopback development or supply your own TLS transport.
+Built-in edge proxy is disabled. Use `bun run connect` for loopback development or supply your own TLS transport.
 {{- end }}
 
 Run `helm test {{ .Release.Name | quote }} --namespace {{ .Release.Namespace | quote }}`

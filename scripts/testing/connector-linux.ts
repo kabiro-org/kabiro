@@ -38,7 +38,7 @@ const child = Bun.spawn(
     upstream.go.testImage,
     "sh",
     "-ec",
-    "go test -p 2 -race ./... && CGO_ENABLED=0 go test -p 2 ./cmd/kabiro-runtime-connector -run '^TestNativeSourceServiceRunsAsDevelopmentUser$' -count=1 && go vet -p 2 ./...",
+    "go test -p 2 -race ./... && go vet -p 2 ./...",
   ],
   { stdout: "inherit", stderr: "inherit" },
 );

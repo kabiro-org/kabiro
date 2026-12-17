@@ -7,11 +7,7 @@
 {{- $voiceEnabled := or (not (hasKey $voice "enabled")) (ne (toString (get $voice "enabled")) "false") }}
 {{- $developerIDE := default (dict) .Values.developerIDE }}
 {{- $components := list
-  (dict "name" "kabiro" "enabled" true "replicas" 1)
   (dict "name" "developer-ide" "enabled" (ne (include "kabiro.developerIDEEnabled" .) "") "replicas" (int (default 1 $developerIDE.replicas)))
-  (dict "name" "forgejo" "enabled" true "replicas" 1)
-  (dict "name" "openbao" "enabled" true "replicas" 1)
-  (dict "name" "postgres" "enabled" (ne (include "kabiro.postgresEnabled" .) "") "replicas" 1)
   (dict "name" "edge" "enabled" (ne (include "kabiro.edgeEnabled" .) "") "replicas" $edgeReplicas)
   (dict "name" "voice" "enabled" $voiceEnabled "replicas" (int (default 1 $voice.replicas))) }}
 {{- /* Never create minAvailable: 1 PDBs on single-replica workloads (disruptionsAllowed: 0 blocks node drains). */ -}}

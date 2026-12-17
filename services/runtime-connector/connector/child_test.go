@@ -759,18 +759,16 @@ func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
 		}, msg)
 		return last
 	}
-	const c1, c2, pty1, pty2 = "10000000-0000-4000-8000-000000000011", "10000000-0000-4000-8000-000000000012", "20000000-0000-4000-8000-000000000011", "20000000-0000-4000-8000-000000000012"
+	const c1, c2 = "10000000-0000-4000-8000-000000000011", "10000000-0000-4000-8000-000000000012"
 	p1 := <-peers
 	must(t, p1.conn.Close())
 	p1 = <-peers
-	check(t, forkCalls.Load() == 0 && p1.attempt == "attempt-1" && p1.token == "Bearer token-1" && p1.uid == uid1 && p1.sendOp(t, "c1", "command-start", fmt.Sprintf(`{"id":%q,"command":"sleep 30","cwd":%q}`, c1, fWS)).Error == "" && p1.sendOp(t, "p1", "pty-open", fmt.Sprintf(`{"id":%q}`, pty1)).Error == "", "pre-fork")
+	check(t, forkCalls.Load() == 0 && p1.attempt == "attempt-1" && p1.token == "Bearer token-1" && p1.uid == uid1 && p1.sendOp(t, "c1", "command-start", fmt.Sprintf(`{"id":%q,"command":"sleep 30","cwd":%q}`, c1, fWS)).Error == "", "pre-fork")
 	curUID.Store(uid2)
 	must(t, p1.conn.Close())
 	p2 := <-peers
 	defer p2.conn.Close()
 	appCh, hasApp := (protocol.Assignment{Channels: p2.hello.Channels}).Channel("app")
-	inPayload, _ := json.Marshal(terminal.CommandInput{ID: pty2, Input: []byte("printf 'PTY=%s\\n' \"$KABIRO_FORK_ENV\"\n")})
-	check(t, forkCalls.Load() == 1 && p2.token == "Bearer token-2" && p2.uid == uid2 && p2.hello.AttemptID == "attempt-2" && p2.hello.Generation == 2 && *p2.hello.TerminalCount == 0 && *p2.hello.CommandCount == 0 && hasApp && appCh.Target == appSrv2.URL && p2.sendOp(t, "old", "command-read", fmt.Sprintf(`{"id":%q}`, c1)).Error != "" && p2.sendOp(t, "c2", "command-start", fmt.Sprintf(`{"id":%q,"command":"printf '%%s' \"$KABIRO_FORK_ENV\"","cwd":%q}`, c2, fWS)).Error == "" && string(waitView(p2, "command-read", c2, func(v protocol.CommandView) bool { return v.State == "exited" }, "c2").Stdout) == "forked-actor" && p2.sendOp(t, "p2", "pty-open", fmt.Sprintf(`{"id":%q}`, pty2)).Error == "" && p2.sendOp(t, "pi", "pty-input", string(inPayload)).Error == "", "forked")
-	waitView(p2, "pty-read", pty2, func(v protocol.CommandView) bool { return strings.Contains(string(v.Stdout), "PTY=forked-actor") }, "pty2 env")
+	check(t, forkCalls.Load() == 1 && p2.token == "Bearer token-2" && p2.uid == uid2 && p2.hello.AttemptID == "attempt-2" && p2.hello.Generation == 2 && *p2.hello.TerminalCount == 0 && *p2.hello.CommandCount == 0 && hasApp && appCh.Target == appSrv2.URL && p2.sendOp(t, "old", "command-read", fmt.Sprintf(`{"id":%q}`, c1)).Error != "" && p2.sendOp(t, "c2", "command-start", fmt.Sprintf(`{"id":%q,"command":"printf '%%s' \"$KABIRO_FORK_ENV\"","cwd":%q}`, c2, fWS)).Error == "" && string(waitView(p2, "command-read", c2, func(v protocol.CommandView) bool { return v.State == "exited" }, "c2").Stdout) == "forked-actor", "forked")
 	waitContains(envLog, "forked-actor\n")
 }

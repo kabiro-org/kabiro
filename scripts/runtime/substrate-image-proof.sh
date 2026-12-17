@@ -28,26 +28,6 @@ docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
     test -s /opt/kabiro/opencode/server/server.mjs
     test -r /opt/kabiro/opencode/server/config/AGENTS.md
     test -r /opt/kabiro/opencode/server/config/opencode.json
-    for executable in node npm docker dockerd docker-compose docker-buildx devcontainer \
-      containerd containerd-shim-runc-v2 ctr runc buildkitd buildctl rootlesskit \
-      dockerd-entrypoint.sh kabiro-project-prebuild; do
-      if command -v "$executable" >/dev/null 2>&1; then
-        echo "Obsolete runtime executable is bundled: $executable" >&2
-        exit 1
-      fi
-    done
-    for path in /usr/local/libexec/docker /usr/libexec/docker /usr/local/lib/docker \
-      /usr/lib/docker /usr/local/lib/node_modules/@devcontainers /opt/kabiro-rootless; do
-      test ! -e "$path"
-    done
-    if output="$(kabiro-runtime-connector parent --assignment /tmp/retired-parent-assignment.json 2>&1)"; then
-      echo "Retired parent CLI was accepted" >&2
-      exit 1
-    else
-      status=$?
-    fi
-    test "$status" = 1
-    test "$output" = "mode must be a native entrypoint or ssh-gateway"
     test ! -S /var/run/docker.sock
   '
 printf '{"nativeActorImagePackages":true,"platform":"%s","nativeActorLifecycle":false}\n' "$platform"

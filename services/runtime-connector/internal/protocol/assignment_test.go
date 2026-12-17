@@ -11,30 +11,9 @@ func validAssignment() Assignment {
 		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
 		WorkspaceFolder: "/workspace/outer",
 		RepositoryURL:   "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
-		Revision: "main", ActorTemplatePath: ".devcontainer/devcontainer.json",
+		Revision: "main", ActorTemplatePath: ".kabiro/actor-template.json",
 		ControlURL: "wss://kabiro.example.test/runtime/connect",
 		Channels:   []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
-	}
-}
-
-func TestAssignmentRejectsRetiredPreparationWireFields(t *testing.T) {
-	for _, field := range []string{"preparedImage", "deferRuntimeProcesses", "prebuild", "composeProjectName", "remoteWorkspaceFolder", "preserveWorkspace"} {
-		t.Run(field, func(t *testing.T) {
-			enc, err := json.Marshal(validAssignment())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var doc map[string]any
-			_ = json.Unmarshal(enc, &doc)
-			doc[field] = nil
-			enc, _ = json.Marshal(doc)
-			var decoded Assignment
-			decoder := json.NewDecoder(strings.NewReader(string(enc)))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&decoded); err == nil || !strings.Contains(err.Error(), "unknown field") {
-				t.Fatalf("retired preparation field still belongs to the assignment contract: %v", err)
-			}
-		})
 	}
 }
 

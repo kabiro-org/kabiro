@@ -29,7 +29,6 @@
     "upgrade": "bun scripts/kabiro/local-deploy.ts --upgrade",
     "reset": "bun scripts/kabiro/local-reset.ts",
     "status": "bun scripts/kabiro/local-status.ts",
-    "smoke:live": "bun scripts/kabiro/local-smoke.ts",
     "connect": "bun scripts/kubernetes/connect.ts",
     "check": "bun run check:docs && bun run db:check && bun run format:check && bun run lint && bun run typecheck && bun run test:unit && bun run connector:check && bun run substrate:check",
     "check:integration": "bun run check && bun run test:controllers",
@@ -50,9 +49,7 @@
     "test:controllers": "bun scripts/testing/lanes.ts controllers",
     "test:browser": "mise exec -- bun --no-env-file scripts/testing/browser.ts",
     "test:native": "bun scripts/testing/lanes.ts native",
-    "runtime:conformance": "bun run test:native substrate-adapter.native substrate-workspaces.native",
-    "kabiro:build": "bun run build",
-    "kabiro:connect": "bun scripts/kubernetes/connect.ts"
+    "runtime:conformance": "bun run test:native substrate-adapter.native substrate-workspaces.native"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.107",
@@ -117,9 +114,6 @@
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "vite": "8.4.4"
-  },
-  "patchedDependencies": {
-    "@tanstack/start-server-core@1.169.45": "patches/tanstack-start-server-core-exports.patch"
   },
   "overrides": {
     "@esbuild-kit/core-utils": {

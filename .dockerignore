@@ -6,6 +6,8 @@ core.[0-9]*
 !.env.example
 **/node_modules
 **/dist
+**/.output
+**/.tanstack
 **/coverage
 **/*.log
 **/*.tsbuildinfo

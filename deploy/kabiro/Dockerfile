@@ -27,7 +27,6 @@ FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /opt/kabiro
 COPY package.json bun.lock ./
-COPY patches ./patches
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
 COPY tsconfig.json tsconfig.base.json upstream.json ./
 COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
@@ -35,12 +34,11 @@ COPY packages ./packages
 COPY scripts/kabiro ./scripts/kabiro
 COPY apps/kabiro ./apps/kabiro
 ARG KABIRO_SKIP_PRECOMPRESS=0
-RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun run kabiro:build
+RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun run build
 
 FROM runtime-base AS dependencies
 WORKDIR /opt/kabiro
 COPY package.json bun.lock ./
-COPY patches ./patches
 # Prune CLI/build-only packages, TypeScript source/types, docs, and tests from production node_modules.
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile \
   && rm -rf \

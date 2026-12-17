@@ -85,9 +85,17 @@ func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) 
 		name = "app.txt"
 	}
 	msg.MergeParentSHA = commitChange(t, ws, name, "ticket A\n", "Ticket A")
-	remote := t.TempDir()
-	remoteGit(t, remote, "init", "--bare")
-	remoteGit(t, remote, "fetch", "--no-tags", ws, msg.MergeParentSHA+":refs/heads/main")
+	remote := ownedTempDir(t, "kabiro-integration-remote-")
+	commitGit(t, remote, "init", "--bare")
+	commitGit(t, ws, "push", remote, msg.MergeParentSHA+":refs/heads/main")
+	if os.Geteuid() == 0 {
+		testutil.Must(t, filepath.WalkDir(remote, func(p string, _ os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			return os.Lchown(p, 0, 0)
+		}))
+	}
 	msg.RepositoryURL, msg.Action = "file://"+remote, "git-prepare-integration"
 	commitGit(t, ws, "checkout", msg.Branch)
 	return ws, msg

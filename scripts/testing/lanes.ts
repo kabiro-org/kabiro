@@ -301,7 +301,7 @@ if (import.meta.main) {
         cancellation.signal.throwIfAborted();
         buildDir = await mkdtemp(resolve(parent, "lane-"));
         env["KABIRO_BUILD_DIRECTORY"] = buildDir;
-        const build = await runProcess([process.execPath, "--no-env-file", "run", "kabiro:build"], {
+        const build = await runProcess([process.execPath, "--no-env-file", "run", "build"], {
           env: prereqs.productionBuildEnvironment(env),
           signal: cancellation.signal,
           output: "inherit",

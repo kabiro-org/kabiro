@@ -8,7 +8,6 @@ import {
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { seedDeveloper, uid, withOwnedResource } from "../fixtures/integration-helpers";
-import { eventually } from "../fixtures/kabiro-process";
 import {
   makeRuntimeSocket,
   recordUncreatedWorkspaceAttempt,
@@ -88,7 +87,7 @@ async function setupCommands() {
   const base = await openConnectorWorkspace("Command guest", (action, input) => {
     actions.push(action);
     const id = String(input["id"]);
-    if (action === "command-start" || action === "pty-open")
+    if (action === "command-start")
       native.set(id, {
         id,
         digest: input["digest"] ?? "0".repeat(64),
@@ -103,7 +102,7 @@ async function setupCommands() {
       });
     const result = native.get(id);
     if (!result) throw new Error("unknown command");
-    if (action === "command-cancel" || action === "pty-close") result["state"] = "cancelled";
+    if (action === "command-cancel") result["state"] = "cancelled";
     return result;
   });
   const commands = createWorkspaceCommands(base.database, base.hub, base.runtime);
@@ -115,18 +114,14 @@ async function setupCommands() {
     startCmd: (
       actor: string,
       command: string,
-      opts: { requestID?: string; env?: Record<string, string>; kind?: "shell" | "terminal" } = {},
+      opts: { requestID?: string; env?: Record<string, string> } = {},
     ) =>
-      commands.start(
-        actor,
-        {
-          requestID: opts.requestID ?? uid(),
-          workspaceID: base.workspaceID,
-          command,
-          env: opts.env ?? {},
-        },
-        opts.kind,
-      ),
+      commands.start(actor, {
+        requestID: opts.requestID ?? uid(),
+        workspaceID: base.workspaceID,
+        command,
+        env: opts.env ?? {},
+      }),
     async dispose() {
       await commands.close();
       await base.dispose();
@@ -253,10 +248,6 @@ describe("Workspace commands & terminals", () => {
         expect(
           await f.startCmd(f.owner, "printf hello", { requestID: id, env: { SECRET: "hidden" } }),
         ).toMatchObject({ commandID: id, state: "running", kind: "shell", pid: 123 });
-        const listed = JSON.stringify(await f.commands.list(f.owner, f.workspaceID));
-        expect(listed).toContain(id);
-        expect(listed).not.toContain("hidden");
-        expect(listed).not.toContain("printf hello");
 
         const snap = Object.assign(f.native.get(id) ?? {}, {
           state: "exited",
@@ -267,11 +258,6 @@ describe("Workspace commands & terminals", () => {
         f.hub.message(
           f.child,
           JSON.stringify({ type: "command-state", commandCount: 0, data: JSON.stringify(snap) }),
-        );
-        await eventually(
-          () => f.commands.status(f.owner, id),
-          (res) => res.state === "exited",
-          "Completion event was not observed",
         );
         expect(
           await f.commands.read(f.owner, { commandID: id, stdout: 0, stderr: 0 }),
@@ -286,38 +272,15 @@ describe("Workspace commands & terminals", () => {
   );
 
   test(
-    "terminal PTY open, input, resize, read, and close proxy cleanly",
-    () =>
-      withOwnedResource(setupCommands, async (f) => {
-        const id = uid();
-        await f.startCmd(f.owner, "bash", { requestID: id, kind: "terminal" });
-        await f.commands.terminalOperation(f.owner, {
-          requestID: uid(),
-          terminalID: id,
-          action: "input",
-          input: "ls\n",
-        });
-        await f.commands.terminalOperation(f.owner, {
-          requestID: uid(),
-          terminalID: id,
-          action: "resize",
-          columns: 120,
-          rows: 40,
-        });
-        expect(f.actions).toEqual(["pty-open", "pty-input", "pty-resize"]);
-        expect((await f.commands.cancel(f.owner, id, "terminal")).state).toBe("cancelled");
-      }),
-    30_000,
-  );
-
-  test(
     "personal workspace refuses non-owner commands and stopped compute",
     () =>
       withOwnedResource(setupCommands, async (f) => {
         const id = uid();
         await expect(f.startCmd(f.guest, "whoami")).rejects.toThrow("Workspace not found");
         await f.startCmd(f.owner, "sleep 5", { requestID: id });
-        await expect(f.commands.status(f.guest, id)).rejects.toThrow("Workspace not found");
+        await expect(
+          f.commands.read(f.guest, { commandID: id, stdout: 0, stderr: 0 }),
+        ).rejects.toThrow("Workspace not found");
         await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
         await expect(f.startCmd(f.owner, "echo hi")).rejects.toThrow(
           "Start this Workspace explicitly",

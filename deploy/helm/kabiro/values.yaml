@@ -218,20 +218,3 @@ ssh:
   allowedCIDRs: []
   # Optional explicit NetworkPolicyPeer entries appended to the SSH ingress `from` list.
   networkPolicyFrom: []
-
-# Opt-in open-source scheduled backup CronJob using Kabiro's pinned postgres, openbao, and rclone
-# images. Writes pg_dump (kabiro + forgejo) and OpenBao Raft snapshots to any S3-compatible target
-# (e.g. external Garage/MinIO) or a dedicated backup PVC.
-backup:
-  enabled: false
-  schedule: "0 3 * * *"
-  retentionDays: 14
-  # S3-compatible target (optional; if empty, writes to a chart-managed backup PVC).
-  s3:
-    endpoint: ""
-    bucket: ""
-    prefix: "kabiro-backups"
-    region: "us-east-1"
-    # Secret keys: access-key-id, secret-access-key
-    existingSecret: ""
-  pvcSize: 16Gi

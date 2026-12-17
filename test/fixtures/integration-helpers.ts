@@ -220,7 +220,7 @@ export async function seedChangePullRequest(
   ) WHERE id=${changeId}`;
 }
 
-export async function withDisposable<R extends Disposable, T>(
+async function withDisposable<R extends Disposable, T>(
   resource: R,
   fn: (resource: R) => Promise<T> | T,
 ): Promise<T> {

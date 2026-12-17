@@ -121,10 +121,7 @@
       }
     },
     {
-      "includes": [
-        "apps/kabiro/src/app/ui/**/*.{ts,tsx}",
-        "templates/starter-app/src/**/*.{ts,tsx}"
-      ],
+      "includes": ["apps/kabiro/src/**/*.{ts,tsx}", "templates/starter-app/src/**/*.{ts,tsx}"],
       "linter": {
         "rules": {
           "style": {
@@ -183,41 +180,6 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "solid-js/web": {
-                    "message": "Solid 2.0 removed solid-js/web; import DOM/SSR helpers from @solidjs/web."
-                  },
-                  "solid-js/store": {
-                    "message": "Solid 2.0 folded store APIs into solid-js; import createStore and reconcile from solid-js."
-                  },
-                  "solid-js/h": {
-                    "message": "Solid 2.0 removed solid-js/h; use JSX with @solidjs/web."
-                  },
-                  "solid-js/html": {
-                    "message": "Solid 2.0 removed solid-js/html; use JSX with @solidjs/web."
-                  },
-                  "solid-js/universal": {
-                    "message": "Solid 2.0 removed solid-js/universal; use @solidjs/web."
-                  },
-                  "solid-js": {
-                    "importNames": [
-                      "onMount",
-                      "Suspense",
-                      "ErrorBoundary",
-                      "Index",
-                      "mergeProps",
-                      "splitProps"
-                    ],
-                    "message": "Solid 2.0 removed this export; use onSettled, Loading, Errored, keyed For / Repeat, or direct props access."
-                  },
-                  "@tanstack/solid-router": {
-                    "importNames": [
-                      "createServerFn",
-                      "createMiddleware",
-                      "createStart",
-                      "useServerFn"
-                    ],
-                    "message": "Import server function and start APIs from @tanstack/solid-start, not @tanstack/solid-router."
-                  },
                   "@ui-sdk/solid/button": {
                     "message": "Use Kabiro's wrapped Button from apps/kabiro/src/app/ui/button."
                   },

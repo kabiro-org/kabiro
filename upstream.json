@@ -16,10 +16,6 @@
   "openbao": {
     "version": "2.7.1"
   },
-  "rclone": {
-    "version": "1.74.1",
-    "note": "Mirrors the object store and copies backup sets in the Helm chart's backup CronJob. The shared service index digest (amd64 and arm64) is owned by deploy/helm/kabiro/image-pins.json."
-  },
   "sqlite": {
     "version": "3.54.1",
     "source": "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",

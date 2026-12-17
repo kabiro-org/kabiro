@@ -81,22 +81,6 @@ export async function kubectlJsonpath(
   return res.ok ? res.stdout : "";
 }
 
-export function kubectlConfigMapKey(name: string, key: string, options?: RunOptions) {
-  return kubectlJsonpath(["configmap", name], `{.data.${key}}`, {
-    allowFailure: true,
-    captureStderr: true,
-    ...options,
-  });
-}
-
-export async function kubectlSecretKey(name: string, key: string, options?: RunOptions) {
-  const encoded = await kubectlJsonpath(["secret", name], `{.data.${key}}`, {
-    captureStderr: true,
-    ...options,
-  });
-  return encoded ? Buffer.from(encoded, "base64").toString("utf8") : "";
-}
-
 export async function kubectlPsql(sql: string, options?: RunOptions): Promise<string> {
   const res = await kubectl(
     ["exec", `${release}-postgres-0`, "--", "psql", "-U", "kabiro", "-d", "kabiro", "-tAc", sql],
@@ -120,22 +104,4 @@ export async function kubectlRollout(
     return;
   }
   await kubectl(args, { captureStderr: options.captureStderr ?? false });
-}
-
-export async function pollUntil<T>(
-  check: () => Promise<T | false | null | undefined>,
-  options: {
-    timeoutMs: number;
-    intervalMs?: number;
-    onTimeout: () => string | Promise<string>;
-  },
-): Promise<T> {
-  const deadline = Date.now() + options.timeoutMs;
-  const intervalMs = options.intervalMs ?? 500;
-  while (Date.now() < deadline) {
-    const value = await check();
-    if (value) return value;
-    await Bun.sleep(intervalMs);
-  }
-  throw new Error(await options.onTimeout());
 }

@@ -324,7 +324,7 @@ async function waitForWorkspaceCommand(input: {
     failureReason: "aborted" | "read-error" | "timeout",
     suffix: string,
   ): Promise<WorkspaceCommandOutcome> => {
-    await workspaceCommands.cancel(userID, commandID, "shell").catch(() => undefined);
+    await workspaceCommands.cancel(userID, commandID).catch(() => undefined);
     return {
       stdout: state.stdout,
       stderr: appendBoundedTail(state.stderr, suffix, MAX_CAPTURED_STDERR_BYTES),

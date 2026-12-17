@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/terminal"
 )
 
 func (runtime *childRuntime) handleOperation(message protocol.Message) {
@@ -34,9 +33,6 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 		} else {
 			response.Error = protocol.ErrorText(mgrs.terminals.Close(message.TerminalID))
 		}
-	case strings.HasPrefix(message.Action, "pty-") && dev && mgrs.terminals != nil:
-		view, err := runtime.handlePTYOperation(message)
-		encodeOperationResult(&response, view, err)
 	case strings.HasPrefix(message.Action, "command-") && dev && mgrs.commands != nil:
 		view, err := runtime.handleCommandOperation(message)
 		encodeOperationResult(&response, view, err)
@@ -44,27 +40,6 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 		response.Error = "unsupported child operation"
 	}
 	_ = runtime.send(response)
-}
-
-func (runtime *childRuntime) handlePTYOperation(message protocol.Message) (protocol.CommandView, error) {
-	_, _, mgrs := runtime.snapshot()
-	if mgrs.terminals == nil {
-		return protocol.CommandView{}, errors.New("terminal is unavailable")
-	}
-	switch message.Action {
-	case "pty-open":
-		return runDecodedOperation(message.Data, mgrs.terminals.OpenCommand)
-	case "pty-read":
-		return runDecodedOperation(message.Data, mgrs.terminals.ReadCommand)
-	case "pty-close":
-		return runDecodedOperation(message.Data, mgrs.terminals.CloseCommand)
-	case "pty-input", "pty-resize":
-		return runDecodedOperation(message.Data, func(in terminal.CommandInput) (protocol.CommandView, error) {
-			return mgrs.terminals.InputCommand(in, message.Action == "pty-resize")
-		})
-	default:
-		return protocol.CommandView{}, errors.New("unsupported PTY operation")
-	}
 }
 
 func (runtime *childRuntime) handleCommandOperation(message protocol.Message) (protocol.CommandView, error) {

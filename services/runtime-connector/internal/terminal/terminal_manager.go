@@ -10,12 +10,10 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
 
-	"kabiro.dev/services/runtime-connector/internal/commands"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
@@ -34,13 +32,6 @@ type TerminalControl struct {
 	Rows    uint16 `json:"rows"`
 }
 
-type CommandInput struct {
-	ID      string `json:"id"`
-	Input   []byte `json:"input,omitempty"`
-	Columns uint16 `json:"columns,omitempty"`
-	Rows    uint16 `json:"rows,omitempty"`
-}
-
 type terminalWrite struct {
 	data   []byte
 	resize *pty.Winsize
@@ -54,10 +45,6 @@ type terminalSession struct {
 	output     procutil.TailBuffer
 	executable os.FileInfo
 	cpu        uint64 //nolint:unused // Read on Linux by terminal_activity_linux.go.
-	managed    bool
-	digest     string
-	startedAt  string
-	cancelled  bool
 	writes      chan terminalWrite
 	writeDone   chan struct{}
 	writeExited chan struct{}
@@ -112,8 +99,6 @@ type Manager struct {
 	streams    map[string]string
 	revision   uint64
 	busy       int
-	completed  map[string]protocol.CommandView
-	closedIDs  []string
 }
 
 func (manager *Manager) sendWebSocket(streamID string, payload []byte) error {
@@ -151,10 +136,9 @@ func (manager *Manager) Publish() {
 func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error, sendBinary protocol.BinarySender) *Manager {
 	return &Manager{
 		ctx: ctx, assignment: assignment, send: send, sendBinary: sendBinary,
-		sessions:  make(map[string]*terminalSession),
-		starting:  make(map[string]chan struct{}),
-		streams:   make(map[string]string),
-		completed: make(map[string]protocol.CommandView),
+		sessions: make(map[string]*terminalSession),
+		starting: make(map[string]chan struct{}),
+		streams:  make(map[string]string),
 	}
 }
 
@@ -174,7 +158,7 @@ func stopTerminalSession(session *terminalSession) {
 
 // startSession starts a new terminal outside manager.mutex while holding a
 // per-id reservation slot so capacity, deduplication and CloseAll stay race-free.
-func (manager *Manager) startSession(id string, managed bool, digest string) (*terminalSession, error) {
+func (manager *Manager) startSession(id string) (*terminalSession, error) {
 	done := make(chan struct{})
 	manager.starting[id] = done
 	manager.mutex.Unlock()
@@ -191,8 +175,6 @@ func (manager *Manager) startSession(id string, managed bool, digest string) (*t
 		manager.mutex.Lock()
 		return nil, errors.New("terminal execution is unavailable")
 	}
-	created.managed = managed
-	created.digest = digest
 	manager.sessions[id] = created
 	manager.revision++
 	go manager.writeLoop(created)
@@ -228,7 +210,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 			return
 		}
 		var err error
-		session, err = manager.startSession(id, false, "")
+		session, err = manager.startSession(id)
 		if err != nil {
 			manager.mutex.Unlock()
 			_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "start terminal"})
@@ -272,11 +254,10 @@ func (manager *Manager) start(id string) (*terminalSession, error) {
 	}
 	executable, _ := os.Stat(command.Path)
 	return &terminalSession{
-		id:         id,
-		file:       file,
-		command:    command,
-		executable: executable,
-		startedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		id:          id,
+		file:        file,
+		command:     command,
+		executable:  executable,
 		writes:      make(chan terminalWrite, terminalWriteQueueSize),
 		writeDone:   make(chan struct{}),
 		writeExited: make(chan struct{}),
@@ -327,22 +308,6 @@ func (manager *Manager) read(session *terminalSession) {
 	}
 	_ = session.command.Wait()
 	manager.mutex.Lock()
-	var final *protocol.CommandView
-	if session.managed {
-		view := session.commandView(session.output.Total-uint64(len(session.output.Data)), 0)
-		commands.FinishView(&view, session.command.ProcessState.ExitCode(), session.cancelled || manager.ctx.Err() != nil)
-		manager.completed[session.id] = view
-		if outID, delID := commands.TrackCompleted(&manager.closedIDs, session.id); outID != "" {
-			if old, ok := manager.completed[outID]; ok {
-				old.Stdout, old.StdoutFrom = nil, old.StdoutNext
-				manager.completed[outID] = old
-			}
-			if delID != "" {
-				delete(manager.completed, delID)
-			}
-		}
-		final = &view
-	}
 	current := manager.sessions[session.id]
 	if current == session {
 		delete(manager.sessions, session.id)
@@ -353,9 +318,6 @@ func (manager *Manager) read(session *terminalSession) {
 	}
 	streamID := session.attachment
 	manager.mutex.Unlock()
-	if final != nil {
-		commands.PublishView(manager.send, *final, nil)
-	}
 	if current == session {
 		manager.Publish()
 	}
@@ -426,7 +388,6 @@ func (manager *Manager) Close(id string) error {
 		return nil
 	}
 	delete(manager.sessions, id)
-	session.cancelled = true
 	manager.revision++
 	streamID := session.attachment
 	if streamID != "" {

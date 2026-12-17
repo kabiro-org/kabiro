@@ -6,7 +6,6 @@
     "node": "26.15.0"
   },
   "scripts": {
-    "postinstall": "node .kabiro/repair-framework-export.mjs",
     "dev": "node --watch src/dev.ts",
     "build": "vite build",
     "start": "node .output/server/index.mjs",

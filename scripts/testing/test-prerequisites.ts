@@ -156,8 +156,6 @@ export async function prepareTestPrerequisites(
         signal,
       );
     }
-    if (target.name === "starter")
-      await command(["node", ".kabiro/repair-framework-export.mjs"], directory, env, signal);
     let build = dependencies;
     if (target.name === "theia") {
       const sources: string[] = [];

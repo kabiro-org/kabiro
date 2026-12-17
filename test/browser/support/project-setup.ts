@@ -1,10 +1,7 @@
 import type { Page } from "@playwright/test";
 import { projectSetupView, setupReadiness } from "#domain/project";
 import { test as base, openProjectMenu } from "../../fixtures/browser-test";
-import { withDisposable, withOwnedResource } from "../../fixtures/integration-helpers";
-import { kabiroProcess } from "../../fixtures/kabiro-process";
-import { ownedPostgresServer } from "../../fixtures/postgres-server";
-import { signInAs } from "./browser-seed";
+import { signIn as suiteSignIn } from "../../support/kabiro-fixture";
 
 export type SignIn = (page: Page) => Promise<void>;
 
@@ -14,51 +11,10 @@ export const SETUP_VIEWPORT_DEVICES = [
   { name: "touch", width: 390, height: 844, hasTouch: true },
 ] as const;
 
-export const test = base.extend<
-  { signIn: SignIn },
-  {
-    postgres: Awaited<ReturnType<typeof ownedPostgresServer>>;
-    kabiro: Awaited<ReturnType<typeof kabiroProcess>>;
-  }
->({
-  postgres: [
-    // biome-ignore lint/correctness/noEmptyPattern: Playwright requires a destructured fixture argument.
-    async ({}, use) => {
-      await withOwnedResource(() => ownedPostgresServer(), use);
-    },
-    // A cold owned PostgreSQL container took 64s through initdb before accepting
-    // TCP. This bounds fixture setup, not an application or inference deadline.
-    { scope: "worker", timeout: 120_000 },
-  ],
-  kabiro: [
-    async ({ postgres }, use) => {
-      const previous = process.env["KABIRO_TEST_POSTGRES"];
-      let kabiro: Awaited<ReturnType<typeof kabiroProcess>>;
-      try {
-        process.env["KABIRO_TEST_POSTGRES"] = JSON.stringify(postgres.identity);
-        kabiro = await kabiroProcess();
-      } finally {
-        if (previous === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
-        else process.env["KABIRO_TEST_POSTGRES"] = previous;
-      }
-      await withDisposable(kabiro, async (owned) => {
-        await owned.start();
-        await use(owned);
-      });
-    },
-    // The setup commands are mocked; each test owns a fresh browser context.
-    // Share only this suite's authenticated host, never a retained installation.
-    // Its application readiness already allows 30s.
-    { scope: "worker", timeout: 180_000 },
-  ],
-  signIn: async ({ kabiro }, use) => {
-    await use((page) =>
-      signInAs(page, {
-        baseURL: kabiro.base,
-        email: `owned-${kabiro.id}@kabiro.local`,
-        password: "owned-process-password-not-a-secret",
-      }),
-    );
+export const test = base.extend<{ signIn: SignIn }>({
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright requires a destructured fixture argument.
+  signIn: async ({}, use) => {
+    await use(suiteSignIn);
   },
 });
 
