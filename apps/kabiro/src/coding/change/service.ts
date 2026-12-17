@@ -23,7 +23,6 @@ import {
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
 } from "../../planning/technical-design/api";
-import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
 import type { createAccessController } from "../../platform/access/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -226,8 +225,6 @@ export function createTicketService(options: {
                 sourceCommit: sql<string>`${ticketRevision.meta}->>'sourceCommit'`,
                 canonicalContent: ticketRevision.canonicalContent,
                 citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
-                diagramRenders: sql<unknown>`coalesce(${ticketRevision.meta}->'diagramRenders', '[]'::jsonb)`,
-                rendererVersion: sql<string>`coalesce(${ticketRevision.meta}->>'rendererVersion', '')`,
                 authorKind: ticketRevision.authorKind,
                 createdAt: ticketRevision.createdAt,
                 approved: exists(
@@ -260,10 +257,6 @@ export function createTicketService(options: {
                     sourceCommit: d.sourceCommit,
                     content: JSON.parse(d.canonicalContent) as TechnicalDesignContent,
                     citations: Array.isArray(d.citations) ? (d.citations as SourceCitation[]) : [],
-                    diagramRenders: Array.isArray(d.diagramRenders)
-                      ? (d.diagramRenders as Array<string | null>)
-                      : [],
-                    rendererVersion: d.rendererVersion,
                     authorKind: d.authorKind,
                     createdAt: isoOpt(d.createdAt) ?? "",
                     approved: Boolean(d.approved),
@@ -340,14 +333,12 @@ export function createTicketService(options: {
       const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)
         throw new CommandError("conflict", "The technical design is unavailable.");
-      const renders = await renderArchitectureDiagrams(input.content);
       await database.db.transaction((tx) =>
         saveTechnicalDesignIn(tx, {
           id: input.commandId,
           ticketID,
           userID,
           content: input.content,
-          renders,
           citations: z.array(sourceCitationInput).parse(previous.citations),
           base: {
             requirementRevisionId,

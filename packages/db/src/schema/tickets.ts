@@ -73,8 +73,6 @@ type TicketRevisionMeta = {
   inputDigest?: string;
   sourceCommit?: string;
   citations?: unknown[];
-  diagramRenders?: (string | null)[];
-  rendererVersion?: string;
   [key: string]: unknown;
 };
 

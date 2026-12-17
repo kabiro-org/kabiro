@@ -83,7 +83,7 @@ export function canonicalRequirementContent(input: RequirementContent) {
 const longText = trimmed(12_000);
 const shortItem = trimmed(2_000);
 
-export const architectureDiagramInput = z
+const architectureDiagramInput = z
   .strictObject({ title: trimmed(160), description: shortItem, source: trimmed(16_000) })
   .superRefine(({ source }, context) => {
     if (

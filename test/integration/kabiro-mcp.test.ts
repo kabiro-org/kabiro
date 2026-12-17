@@ -563,7 +563,7 @@ test(
         if (!reqRow) throw new Error("Missing requirement");
         const design = "# Architecture";
         await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,requirement_revision_id,ordinal,canonical_content,content_digest,meta,created_by,author_kind)
-          VALUES(${uid()},${f.ticketID},'technical_design',${reqRow.id},1,${design},${createHash("sha256").update(design).digest("hex")},'{"sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","citations":[],"diagramRenders":[],"rendererVersion":"v1"}'::jsonb,${f.userID},'human')`;
+          VALUES(${uid()},${f.ticketID},'technical_design',${reqRow.id},1,${design},${createHash("sha256").update(design).digest("hex")},'{"sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","citations":[]}'::jsonb,${f.userID},'human')`;
         const pageID = await seedKnowledgePage(
           sql,
           f.projectID,

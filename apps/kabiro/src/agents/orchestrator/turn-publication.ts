@@ -5,7 +5,6 @@ import { conversationEntry, ticket } from "#db/schema";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
-import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
 import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import {
@@ -105,7 +104,6 @@ export async function persistProjectOutput(
   developerOnly = false,
   technical?: {
     base: TechnicalPlanningBase;
-    renders: (string | null)[];
   },
   fullPlanningSource?: string,
 ) {
@@ -157,14 +155,11 @@ export async function persistProjectOutput(
       base: technical.base,
       content: output.design,
       citations: output.citations,
-      renders: technical.renders,
       turnID: turn.id,
     });
     await appendAgentEntry(
       "agent-message",
-      technical.renders.some((r) => r === null)
-        ? `${output.message}\n\nAn optional architecture diagram could not be rendered. Its source is retained in the Technical design.`
-        : output.message,
+      output.message,
       { visibility: "developer", technicalDesignRevisionId: turn.id },
       "plan",
     );
@@ -396,18 +391,9 @@ export async function publishProjectOutput(
     ) {
       throw new ProjectAgentOutputError();
     }
-    step = "architecture diagram rendering";
     const technical =
       output.kind === "technical-design" && technicalPlanning
-        ? await (async () => {
-            const renders = await renderArchitectureDiagrams(output.design, {
-              allowUnrendered: true,
-            });
-            return {
-              base: technicalPlanning,
-              renders,
-            };
-          })()
+        ? { base: technicalPlanning }
         : undefined;
     step = "citation reference validation";
     output.message = stripUnsupportedCitationReferences(output.message, output.citations);

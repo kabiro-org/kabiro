@@ -4,7 +4,6 @@ import {
   createSignal,
   createUniqueId,
   For,
-  onCleanup,
   onSettled,
   Repeat,
   Show,
@@ -85,59 +84,18 @@ function TechnicalProse(props: {
   );
 }
 
-function ArchitectureFigure(props: {
-  diagram: TechnicalDesignContent["diagrams"][number];
-  svg: string | null;
-}) {
-  const url = createMemo(() => {
-    if (!props.svg || typeof window === "undefined") return "";
-    const value = URL.createObjectURL(new Blob([props.svg], { type: "image/svg+xml" }));
-    onCleanup(() => URL.revokeObjectURL(value));
-    return value;
-  });
+function ArchitectureFigure(props: { diagram: TechnicalDesignContent["diagrams"][number] }) {
   return (
     <figure class="ticket-architecture-figure m-0 grid min-w-0 gap-2 [.ticket-architecture-figure+&]:mt-5 [.ticket-architecture-figure+&]:border-t [.ticket-architecture-figure+&]:border-line-subtle [.ticket-architecture-figure+&]:pt-4">
       <figcaption class="grid gap-1">
         <div class="ticket-architecture-heading flex flex-wrap items-baseline justify-between gap-3">
           <h3>{props.diagram.title}</h3>
-          <Show when={url()}>
-            <a
-              class="workspace-action text-xs no-underline"
-              href={url()}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {t("tickets.designOpenDiagram")}
-            </a>
-          </Show>
         </div>
         <p class="m-0 text-sm leading-[var(--leading-body)] text-ink-muted">
           {props.diagram.description}
         </p>
       </figcaption>
-      <Show when={url()}>
-        <a
-          class="block overflow-auto rounded-sm border border-line-subtle bg-document p-3 max-[760px]:p-2"
-          href={url()}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={t("tickets.designOpenNamedDiagramAria", { title: props.diagram.title })}
-        >
-          <img class="block h-auto w-full" src={url()} alt={props.diagram.description} />
-        </a>
-      </Show>
-      <Show when={!props.svg}>
-        <p
-          class="ticket-diagram-status m-0 text-sm leading-[var(--leading-body)] text-ink-muted"
-          role="status"
-        >
-          {t("tickets.designDiagramNotRendered")}
-        </p>
-      </Show>
-      <Collapsible
-        class="ticket-diagram-source mt-1 text-xs text-ink-muted"
-        defaultOpen={!props.svg}
-      >
+      <Collapsible class="ticket-diagram-source mt-1 text-xs text-ink-muted" defaultOpen>
         <CollapsibleTrigger class={COLLAPSIBLE_TRIGGER_CLASS}>
           {t("tickets.designPlantUmlSource")}
         </CollapsibleTrigger>
@@ -608,12 +566,7 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
       <Show when={props.revision.content.diagrams.length}>
         <ChapterSection id="ticket-architecture" title={t("tickets.chapterArchitecture")}>
           <For each={props.revision.content.diagrams}>
-            {(diagram, index) => (
-              <ArchitectureFigure
-                diagram={diagram}
-                svg={props.revision.diagramRenders[index()] ?? null}
-              />
-            )}
+            {(diagram) => <ArchitectureFigure diagram={diagram} />}
           </For>
         </ChapterSection>
       </Show>

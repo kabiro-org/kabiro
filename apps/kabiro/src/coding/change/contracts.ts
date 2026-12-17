@@ -109,8 +109,6 @@ export type TechnicalDesignRevision = {
   sourceCommit: string;
   content: TechnicalDesignContent;
   citations: SourceCitation[];
-  diagramRenders: Array<string | null>;
-  rendererVersion: string;
   authorKind: "human" | "ai";
   createdAt: string;
   approved: boolean;

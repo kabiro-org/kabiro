@@ -15,7 +15,6 @@ import {
 } from "#domain/requirement";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { diagramRendererVersion } from "./diagrams";
 
 export async function readPreviousTechnicalDesign(
   database: ReturnType<typeof createDatabase>,
@@ -94,7 +93,6 @@ export async function saveTechnicalDesignIn(
     base: TechnicalPlanningBase;
     content: TechnicalDesignContent;
     citations: z.infer<typeof sourceCitationInput>[];
-    renders: (string | null)[];
     turnID?: string;
   },
 ) {
@@ -186,9 +184,6 @@ export async function saveTechnicalDesignIn(
       "Map every product acceptance criterion to a concrete validation check.",
     );
   }
-  if (input.renders.length !== content.diagrams.length)
-    throw new CommandError("conflict", "Every architecture diagram needs a rendering outcome.");
-  const diagramRenders = input.renders;
   await db.insert(ticketRevision).values({
     id: input.id,
     ticketId: input.ticketID,
@@ -205,8 +200,6 @@ export async function saveTechnicalDesignIn(
     meta: {
       sourceCommit: input.base.sourceCommit,
       citations: input.citations,
-      diagramRenders,
-      rendererVersion: diagramRendererVersion,
     },
   });
   await notifyInvalidation(

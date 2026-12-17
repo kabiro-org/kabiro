@@ -10,7 +10,6 @@ import { createChangeController } from "../../apps/kabiro/src/coding/change/cont
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
 import { createTicketService } from "../../apps/kabiro/src/coding/change/service";
 import { codeReadInput } from "../../apps/kabiro/src/planning/knowledge/contracts";
-import { renderArchitectureDiagrams } from "../../apps/kabiro/src/planning/technical-design/diagrams";
 import {
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
@@ -108,7 +107,6 @@ describe("technical planning", () => {
               commitSha: base.sourceCommit,
             },
           ],
-          renders: await renderArchitectureDiagrams(planningDesign),
         };
         await db.db.transaction((tx) => saveTechnicalDesignIn(tx, input));
         await db.db.transaction((tx) => saveTechnicalDesignIn(tx, input));
@@ -119,7 +117,6 @@ describe("technical planning", () => {
         const svc = readOnlySvc(db, docs);
         const detail = await svc.detail(o.userID, tid);
         expect(detail.technicalDesigns?.[0]?.content).toEqual(planningDesign);
-        expect(detail.technicalDesigns?.[0]?.diagramRenders[0]).toContain("<svg");
         const editID = uid();
         const edited = { ...planningDesign, diagrams: [] };
         expect(
@@ -308,7 +305,6 @@ describe("technical planning", () => {
           userID: o.userID,
           base: techBase,
           content: { ...planningDesign, diagrams: [] },
-          renders: [],
           citations: [],
         }),
       );
@@ -370,7 +366,6 @@ describe("technical planning", () => {
               },
               content: { ...planningDesign, diagrams: [] },
               citations: [],
-              renders: [],
             }),
           );
           await withEnv(
@@ -560,20 +555,17 @@ describe("technical planning publication", () => {
                   const [saved] = await database.client<
                     {
                       canonical: string;
-                      renders: (string | null)[];
                       commit: string;
                       productID: string;
                     }[]
                   >`
-                    SELECT canonical_content AS canonical,coalesce(meta->'diagramRenders','[]'::jsonb) AS renders,meta->>'sourceCommit' AS commit,requirement_revision_id AS "productID"
+                    SELECT canonical_content AS canonical,meta->>'sourceCommit' AS commit,requirement_revision_id AS "productID"
                     FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='technical_design'`;
                   expect(JSON.parse(saved?.canonical ?? "null")).toEqual(content);
-                  expect([saved?.renders, saved?.commit, saved?.productID]).toEqual([
-                    [null],
+                  expect([saved?.commit, saved?.productID]).toEqual([
                     commitSha,
                     product.requirementRevisionId ?? undefined,
                   ]);
-                  expect(result?.entries.at(-1)?.body).toContain("source is retained");
                   expect(
                     await database.db.transaction((tx) =>
                       technicalPlanningOutstandingIn(tx, ticketID, product.requirementRevisionId),

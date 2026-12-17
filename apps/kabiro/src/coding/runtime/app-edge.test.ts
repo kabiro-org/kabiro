@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import type { ServerWebSocket } from "bun";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
@@ -480,45 +480,12 @@ describe("App request failures, preview attachment failures, and embedding CSP",
       const text = await rc.text();
       expect(text).toContain("<button>Working App</button>");
       expect(text).toContain(`<script defer src="${bridge}"></script>`);
-
-      // Re-compresses transformed HTML when client Accept-Encoding supports gzip/br
-      const recompressed = embed(
-        new Response(enc === "gzip" ? gzipSync(html) : brotliCompressSync(html), {
-          headers: { "content-type": "text/html", "content-encoding": enc },
-        }),
-        "https://kabiro.example",
-        bridge,
-        R("https://app.example/", { headers: { "accept-encoding": enc } }),
-      );
-      expect(recompressed.headers.get("content-encoding")).toBe(enc);
-      expect(recompressed.headers.get("vary")).toContain("Accept-Encoding");
-      const raw = Buffer.from(await recompressed.arrayBuffer());
-      const decoded = (enc === "gzip" ? gunzipSync(raw) : brotliDecompressSync(raw)).toString(
-        "utf8",
-      );
-      expect(decoded).toContain("<button>Working App</button>");
-      expect(decoded).toContain(`<script defer src="${bridge}"></script>`);
     }
 
-    // previewBridgeResponse caches public max-age=86400 and compresses per Accept-Encoding
     const plainBridge = previewBridgeResponse("https://kabiro.example");
     expect(plainBridge.headers.get("cache-control")).toBe("public, max-age=86400");
     expect(plainBridge.headers.get("content-encoding")).toBeNull();
-    const plainText = await plainBridge.text();
-    for (const enc of ["br", "gzip"] as const) {
-      const compBridge = previewBridgeResponse(
-        "https://kabiro.example",
-        R("https://app.example/__kabiro/review-bridge.js", {
-          headers: { "accept-encoding": enc === "br" ? "gzip, br" : "gzip" },
-        }),
-      );
-      expect(compBridge.headers.get("cache-control")).toBe("public, max-age=86400");
-      expect(compBridge.headers.get("vary")).toBe("Accept-Encoding");
-      expect(compBridge.headers.get("content-encoding")).toBe(enc);
-      const raw = Buffer.from(await compBridge.arrayBuffer());
-      const decoded = (enc === "br" ? brotliDecompressSync(raw) : gunzipSync(raw)).toString("utf8");
-      expect(decoded).toBe(plainText);
-    }
+    expect(await plainBridge.text()).toContain("https://kabiro.example");
 
     const r304 = embed(
       new Response(null, { status: 304, headers: { "x-frame-options": "DENY", etag: "original" } }),

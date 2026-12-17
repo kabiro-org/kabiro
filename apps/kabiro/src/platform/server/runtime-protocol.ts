@@ -71,7 +71,7 @@ export function createRuntimeProtocol(services: RuntimeServices) {
     originScoped: boolean,
   ): Promise<Response> {
     if (request.method === "GET" && suffix === "/__kabiro/review-bridge.js")
-      return previewBridgeResponse(kabiroOrigin, request);
+      return previewBridgeResponse(kabiroOrigin);
     if (typeof runtimeAccess.has === "function" && !runtimeAccess.has(accessToken))
       throw new CommandError("forbidden", "Runtime access revoked");
     const response = await runtimeHub.request(
@@ -84,12 +84,7 @@ export function createRuntimeProtocol(services: RuntimeServices) {
     );
     if (response.headers.get("x-kabiro-runtime-unavailable") === "1")
       return previewAttachmentFailure(request, kabiroOrigin, response);
-    return scopeRuntimeEmbedding(
-      response,
-      kabiroOrigin,
-      `${routeBase}/__kabiro/review-bridge.js`,
-      request,
-    );
+    return scopeRuntimeEmbedding(response, kabiroOrigin, `${routeBase}/__kabiro/review-bridge.js`);
   }
 
   async function handleActivity(request: Request, attemptID: string, accessToken: string) {
