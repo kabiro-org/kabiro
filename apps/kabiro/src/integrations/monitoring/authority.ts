@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { libraryItem, monitoringHook, monitoringIncident } from "#db/schema";
+import { mcpServer, monitoringHook, monitoringIncident } from "#db/schema";
 import { defaultInputInstructions } from "#domain/monitoring";
 import { type MCPAssignment, type MCPTool, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -59,9 +59,9 @@ async function resolveSharedAssignmentIn(
   required = true,
 ): Promise<MCPAssignment> {
   const [entry] = await db
-    .select({ scope: libraryItem.scope })
-    .from(libraryItem)
-    .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, connectionId)));
+    .select({ scope: mcpServer.scope })
+    .from(mcpServer)
+    .where(eq(mcpServer.id, connectionId));
   if (!entry || entry.scope === "personal") {
     throw new CommandError(
       "conflict",

@@ -1,32 +1,28 @@
-import { and, asc, eq, sql as expression, isNotNull, ne, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull, ne, or, type SQL } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { authUser, type LibraryChoiceRecord, libraryItem } from "#db/schema";
+import { authUser, libraryChoice, mcpServer, skill } from "#db/schema";
 import {
-  buildLibraryChoiceRecord,
   isLibraryChoiceVisible,
-  libraryChoiceKey,
   NIL_UUID,
   type SkillRole,
   type SkillScope,
 } from "#domain/skills-and-mcp";
 
 export type LibraryKind = "skill" | "mcp";
-export type LibraryItemRow = typeof libraryItem.$inferSelect;
+export type SkillRow = typeof skill.$inferSelect;
+export type MCPServerRow = typeof mcpServer.$inferSelect;
 export type LibraryItemFailure = (
   code: "not-found" | "conflict" | "forbidden",
   message: string,
 ) => never;
 
-export const libraryInvalidationReturning = {
-  scope: libraryItem.scope,
-  projectId: libraryItem.projectId,
-  ownerId: libraryItem.ownerId,
-  projectGrants: libraryItem.projectGrants,
+export const mcpInvalidationReturning = {
+  scope: mcpServer.scope,
+  projectId: mcpServer.projectId,
+  ownerId: mcpServer.ownerId,
+  projectGrants: mcpServer.projectGrants,
 } as const;
-
-export const libraryItemWhere = (kind: LibraryKind, id: string) =>
-  and(eq(libraryItem.kind, kind), eq(libraryItem.id, id));
 
 export async function notifyMCPItemInvalidationIn(
   target: Parameters<typeof notifyInvalidation>[0],
@@ -58,15 +54,15 @@ export async function notifyMCPItemInvalidationIn(
 export async function updateMCPItemIn(
   db: DbExecutor,
   id: string,
-  set: Partial<typeof libraryItem.$inferInsert> | Record<string, unknown>,
+  set: Partial<typeof mcpServer.$inferInsert> | Record<string, unknown>,
   extraWhere?: SQL | undefined,
   extraProjectIds?: readonly string[],
 ) {
   const [updated] = await db
-    .update(libraryItem)
-    .set(set as Partial<typeof libraryItem.$inferInsert>)
-    .where(extraWhere ? and(libraryItemWhere("mcp", id), extraWhere) : libraryItemWhere("mcp", id))
-    .returning(libraryInvalidationReturning);
+    .update(mcpServer)
+    .set(set as Partial<typeof mcpServer.$inferInsert>)
+    .where(extraWhere ? and(eq(mcpServer.id, id), extraWhere) : eq(mcpServer.id, id))
+    .returning(mcpInvalidationReturning);
   await notifyMCPItemInvalidationIn(db, updated, extraProjectIds);
   return updated;
 }
@@ -79,40 +75,50 @@ export async function isAdministratorIn(db: DbExecutor, userId: string) {
   return Boolean(admin);
 }
 
-export const listVisibleLibraryItemsIn = (
-  db: DbExecutor,
-  kind: LibraryKind,
-  userId: string,
-  projectId?: string,
-) =>
+export const listVisibleSkillsIn = (db: DbExecutor, userId: string, projectId?: string) =>
   db
     .select()
-    .from(libraryItem)
+    .from(skill)
     .where(
-      and(
-        eq(libraryItem.kind, kind),
-        or(
-          eq(libraryItem.scope, "system"),
-          eq(libraryItem.ownerId, userId),
-          projectId ? eq(libraryItem.projectId, projectId) : undefined,
-        ),
+      or(
+        eq(skill.scope, "system"),
+        eq(skill.ownerId, userId),
+        projectId ? eq(skill.projectId, projectId) : undefined,
       ),
     )
-    .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
+    .orderBy(asc(skill.scope), asc(skill.id));
 
-export const visibleLibraryChoices = (
-  rows: readonly Pick<LibraryItemRow, "id" | "choices">[],
+export const listVisibleMCPServersIn = (db: DbExecutor, userId: string, projectId?: string) =>
+  db
+    .select()
+    .from(mcpServer)
+    .where(
+      or(
+        eq(mcpServer.scope, "system"),
+        eq(mcpServer.ownerId, userId),
+        projectId ? eq(mcpServer.projectId, projectId) : undefined,
+      ),
+    )
+    .orderBy(asc(mcpServer.scope), asc(mcpServer.id));
+
+export async function listVisibleLibraryChoicesIn(
+  db: DbExecutor,
+  kind: LibraryKind,
+  itemIds: readonly string[],
   userId: string,
   projectId?: string,
-) =>
-  rows.flatMap((row) =>
-    Object.values((row.choices ?? {}) as Record<string, LibraryChoiceRecord>)
-      .filter((choice) => isLibraryChoiceVisible(choice, userId, projectId))
-      .map((choice) => ({ libraryId: row.id, choice })),
-  );
+) {
+  if (!itemIds.length) return [];
+  const rows = await db
+    .select()
+    .from(libraryChoice)
+    .where(and(eq(libraryChoice.itemKind, kind), inArray(libraryChoice.itemId, [...itemIds])));
+  return rows
+    .filter((row) => isLibraryChoiceVisible(row, userId, projectId))
+    .map((row) => ({ libraryId: row.itemId, choice: row }));
+}
 
-type UpsertRevisionParams = {
-  kind: LibraryKind;
+type UpsertRevisionParams<Row> = {
   libraryId: string;
   revisionId: string;
   expectedRevision: number;
@@ -123,58 +129,72 @@ type UpsertRevisionParams = {
   digest: string;
   requireZeroOnCreate?: boolean;
   strictReplay?: boolean;
-  verifyExisting?: (existing: LibraryItemRow) => Promise<void> | void;
-  onInserted?: (inserted: LibraryItemRow) => Promise<void>;
-  onUpdated?: (updated: LibraryItemRow) => Promise<void>;
+  verifyExisting?: (existing: Row) => Promise<void> | void;
+  onInserted?: (inserted: Row) => Promise<void>;
+  onUpdated?: (updated: Row) => Promise<void>;
   fail: LibraryItemFailure;
 };
 
-async function ensureLibraryItemIn(
+export async function upsertSkillCurrentRevisionIn(
   db: DbExecutor,
-  p: UpsertRevisionParams,
-  isSkill: boolean,
-): Promise<LibraryItemRow> {
+  p: UpsertRevisionParams<SkillRow>,
+) {
+  return upsertRevisionIn(db, skill, "skill", p);
+}
+
+export async function upsertMCPCurrentRevisionIn(
+  db: DbExecutor,
+  p: UpsertRevisionParams<MCPServerRow>,
+) {
+  return upsertRevisionIn(db, mcpServer, "mcp", p);
+}
+
+async function ensureLibraryRowIn<Row extends SkillRow>(
+  db: DbExecutor,
+  table: typeof skill | typeof mcpServer,
+  kind: LibraryKind,
+  p: UpsertRevisionParams<Row>,
+): Promise<Row> {
   const load = async () =>
-    (await db.select().from(libraryItem).where(eq(libraryItem.id, p.libraryId)))[0];
+    (await db.select().from(table).where(eq(table.id, p.libraryId)))[0] as Row | undefined;
   let item = await load();
   if (!item) {
     if (p.requireZeroOnCreate && p.expectedRevision !== 0)
       p.fail("conflict", "The previous skill version is unavailable");
-    const [inserted] = await db
-      .insert(libraryItem)
+    const [inserted] = (await db
+      .insert(table)
       .values({
         id: p.libraryId,
-        kind: p.kind,
         scope: p.scope,
         ownerId: p.scope === "personal" ? p.userId : null,
         projectId: p.scope === "project" ? (p.projectId ?? null) : null,
       })
-      .onConflictDoNothing({ target: libraryItem.id })
-      .returning();
+      .onConflictDoNothing({ target: table.id })
+      .returning()) as Row[];
     if (inserted) {
       await p.onInserted?.(inserted);
       item = inserted;
     } else item = await load();
   }
-  if (!item) p.fail("not-found", `${isSkill ? "Skill" : "MCP"} not found`);
-  if (item.kind !== p.kind)
-    p.fail(
-      isSkill ? "not-found" : "conflict",
-      isSkill ? "Skill not found" : "MCP library identity is already in use",
-    );
+  if (!item) p.fail("not-found", `${kind === "skill" ? "Skill" : "MCP"} not found`);
   await p.verifyExisting?.(item);
   return item;
 }
 
-export async function upsertLibraryCurrentRevisionIn(db: DbExecutor, p: UpsertRevisionParams) {
-  const isSkill = p.kind === "skill";
+async function upsertRevisionIn<Row extends SkillRow>(
+  db: DbExecutor,
+  table: typeof skill | typeof mcpServer,
+  kind: LibraryKind,
+  p: UpsertRevisionParams<Row>,
+) {
+  const isSkill = kind === "skill";
   const changedMsg = isSkill
     ? "This skill changed elsewhere. Reload before saving."
     : "The MCP entry changed. Reload before saving";
   const replayMsg = `${isSkill ? "Skill" : "MCP"} save identity was reused with different ${isSkill ? "input" : "content"}`;
-  const item = await ensureLibraryItemIn(db, p, isSkill);
+  const item = await ensureLibraryRowIn(db, table, kind, p);
 
-  const checkReplay = (row: LibraryItemRow) => {
+  const checkReplay = (row: Row) => {
     if (row.currentRevisionId !== p.revisionId) return null;
     const bad =
       row.currentContentDigest !== p.digest ||
@@ -186,15 +206,15 @@ export async function upsertLibraryCurrentRevisionIn(db: DbExecutor, p: UpsertRe
   const replayed = checkReplay(item);
   if (replayed) return replayed;
   const [other] = await db
-    .select({ id: libraryItem.id })
-    .from(libraryItem)
-    .where(and(ne(libraryItem.id, item.id), eq(libraryItem.currentRevisionId, p.revisionId)))
+    .select({ id: table.id })
+    .from(table)
+    .where(and(ne(table.id, item.id), eq(table.currentRevisionId, p.revisionId)))
     .limit(1);
   if (other) p.fail("conflict", replayMsg);
   if (item.latestRevision !== p.expectedRevision) p.fail("conflict", changedMsg);
 
-  const [updated] = await db
-    .update(libraryItem)
+  const [updated] = (await db
+    .update(table)
     .set({
       latestRevision: p.expectedRevision + 1,
       currentRevisionId: p.revisionId,
@@ -203,22 +223,73 @@ export async function upsertLibraryCurrentRevisionIn(db: DbExecutor, p: UpsertRe
       currentCreatedBy: p.userId,
       currentCreatedAt: new Date(),
     })
-    .where(
-      and(libraryItemWhere(p.kind, item.id), eq(libraryItem.latestRevision, p.expectedRevision)),
-    )
-    .returning();
+    .where(and(eq(table.id, item.id), eq(table.latestRevision, p.expectedRevision)))
+    .returning()) as Row[];
   if (!updated) {
-    const [latest] = await db
-      .select()
-      .from(libraryItem)
-      .where(libraryItemWhere(p.kind, item.id))
-      .limit(1);
+    const [latest] = (await db.select().from(table).where(eq(table.id, p.libraryId))) as Row[];
     const concurrentReplay = latest ? checkReplay(latest) : null;
     if (concurrentReplay) return concurrentReplay;
     p.fail("conflict", changedMsg);
   }
   await p.onUpdated?.(updated);
   return { libraryId: item.id, revisionId: p.revisionId, item: updated };
+}
+
+async function writeLibraryChoiceRow(
+  db: DbExecutor,
+  pkWhere: SQL | undefined,
+  current: typeof libraryChoice.$inferSelect | undefined,
+  p: {
+    kind: LibraryKind;
+    libraryId: string;
+    scope: SkillScope;
+    contextId: string;
+    ownerId: string;
+    userId: string;
+    role: SkillRole;
+    state: "inherit" | "enable" | "disable" | "required";
+    revisionId?: string | null;
+    expectedVersion?: number;
+    deleteOnInherit?: boolean;
+    fail: LibraryItemFailure;
+  },
+) {
+  if (p.deleteOnInherit && p.state === "inherit") {
+    await db.delete(libraryChoice).where(pkWhere);
+    return;
+  }
+  const nextVersion = p.expectedVersion !== undefined ? p.expectedVersion + 1 : 0;
+  if (!current) {
+    await db.insert(libraryChoice).values({
+      itemKind: p.kind,
+      itemId: p.libraryId,
+      scope: p.scope,
+      contextId: p.contextId,
+      userId: p.ownerId,
+      role: p.role,
+      state: p.state,
+      revisionId: p.revisionId ?? null,
+      version: nextVersion,
+      createdBy: p.userId,
+    });
+    return;
+  }
+  const where =
+    p.expectedVersion !== undefined
+      ? and(pkWhere, eq(libraryChoice.version, p.expectedVersion))
+      : pkWhere;
+  const [saved] = await db
+    .update(libraryChoice)
+    .set({
+      state: p.state,
+      revisionId: p.revisionId ?? null,
+      version: nextVersion,
+      updatedAt: expression`now()`,
+    })
+    .where(where)
+    .returning({ itemId: libraryChoice.itemId });
+  if (!saved && p.expectedVersion !== undefined)
+    p.fail("conflict", "The MCP choice changed. Reload before saving");
 }
 
 export async function saveLibraryChoiceIn(
@@ -234,56 +305,45 @@ export async function saveLibraryChoiceIn(
     revisionId?: string | null;
     expectedVersion?: number;
     deleteOnInherit?: boolean;
-    beforeWrite?: (locked: LibraryItemRow | undefined) => Promise<void>;
+    beforeWrite?: (locked: SkillRow | MCPServerRow | undefined) => Promise<void>;
     fail: LibraryItemFailure;
     notFoundMessage: string;
   },
 ) {
-  const where = libraryItemWhere(p.kind, p.libraryId);
-  const [locked] = await db.select().from(libraryItem).where(where);
+  const table = p.kind === "skill" ? skill : mcpServer;
+  const [locked] = await db.select().from(table).where(eq(table.id, p.libraryId));
   await p.beforeWrite?.(locked);
   if (!locked) p.fail("not-found", p.notFoundMessage);
 
   const contextId = p.scope === "system" ? NIL_UUID : (p.projectId ?? NIL_UUID);
   const ownerId = p.scope === "personal" ? p.userId : NIL_UUID;
-  const key = libraryChoiceKey(p.scope, contextId, ownerId, p.role);
-  const current = ((locked.choices ?? {}) as Record<string, LibraryChoiceRecord>)[key];
+  const pkWhere = and(
+    eq(libraryChoice.itemKind, p.kind),
+    eq(libraryChoice.itemId, p.libraryId),
+    eq(libraryChoice.scope, p.scope),
+    eq(libraryChoice.contextId, contextId),
+    eq(libraryChoice.userId, ownerId),
+    eq(libraryChoice.role, p.role),
+  );
+  const [current] = await db.select().from(libraryChoice).where(pkWhere);
 
   if (p.expectedVersion !== undefined) {
     if ((current?.version ?? 0) !== p.expectedVersion)
       p.fail("conflict", "The MCP choice changed. Reload before saving");
     if (!current && p.state === "inherit") return { saved: true, updated: undefined };
   }
-  const nextExpr =
-    p.deleteOnInherit && p.state === "inherit"
-      ? expression`${libraryItem.choices} - ${key}::text`
-      : expression`jsonb_set(${libraryItem.choices}, ARRAY[${key}::text], ${JSON.stringify(
-          buildLibraryChoiceRecord({
-            scope: p.scope,
-            contextId,
-            userId: ownerId,
-            role: p.role,
-            state: p.state,
-            revisionId: p.revisionId ?? null,
-            version: p.expectedVersion !== undefined ? p.expectedVersion + 1 : 0,
-            createdBy: current?.createdBy ?? p.userId,
-            createdAt: current?.createdAt,
-          }),
-        )}::text::jsonb, true)`;
-  const updateWhere =
-    p.expectedVersion !== undefined
-      ? and(
-          where,
-          expression`COALESCE((${libraryItem.choices}->${key}->>'version')::int, 0) = ${p.expectedVersion}`,
-        )
-      : where;
-  const [updated] = await db
-    .update(libraryItem)
-    .set({ choices: nextExpr })
-    .where(updateWhere)
-    .returning(libraryInvalidationReturning);
-  if (!updated && p.expectedVersion !== undefined)
-    p.fail("conflict", "The MCP choice changed. Reload before saving");
+
+  await writeLibraryChoiceRow(db, pkWhere, current, { ...p, contextId, ownerId });
+
+  const updated =
+    p.kind === "mcp"
+      ? {
+          scope: locked.scope,
+          projectId: locked.projectId,
+          ownerId: locked.ownerId,
+          projectGrants: (locked as MCPServerRow).projectGrants,
+        }
+      : undefined;
   return { saved: true, updated };
 }
 
@@ -301,21 +361,26 @@ export async function saveLibraryCoverIn(
     }) => Promise<void>;
   },
 ) {
+  const table = p.kind === "skill" ? skill : mcpServer;
   const [item] = await db
     .select({
-      scope: libraryItem.scope,
-      ownerId: libraryItem.ownerId,
-      projectId: libraryItem.projectId,
+      scope: table.scope,
+      ownerId: table.ownerId,
+      projectId: table.projectId,
     })
-    .from(libraryItem)
-    .where(libraryItemWhere(p.kind, p.libraryId));
+    .from(table)
+    .where(eq(table.id, p.libraryId));
   if (!item) p.fail("not-found", p.kind === "skill" ? "Skill not found" : "MCP server not found");
   await p.authorize(item);
-  const [updated] = await db
-    .update(libraryItem)
-    .set({ coverKey: p.key })
-    .where(libraryItemWhere(p.kind, p.libraryId))
-    .returning(libraryInvalidationReturning);
-  if (p.kind === "mcp") await notifyMCPItemInvalidationIn(db, updated);
+  if (p.kind === "mcp") {
+    const [updated] = await db
+      .update(mcpServer)
+      .set({ coverKey: p.key })
+      .where(eq(mcpServer.id, p.libraryId))
+      .returning(mcpInvalidationReturning);
+    await notifyMCPItemInvalidationIn(db, updated);
+  } else {
+    await db.update(skill).set({ coverKey: p.key }).where(eq(skill.id, p.libraryId));
+  }
   return { coverKey: p.key };
 }

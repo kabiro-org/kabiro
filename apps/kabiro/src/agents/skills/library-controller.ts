@@ -5,19 +5,17 @@ import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   type LibraryItemFailure,
-  listVisibleLibraryItemsIn,
+  listVisibleLibraryChoicesIn,
+  listVisibleSkillsIn,
   saveLibraryChoiceIn,
   saveLibraryCoverIn,
-  upsertLibraryCurrentRevisionIn,
-  visibleLibraryChoices,
+  upsertSkillCurrentRevisionIn,
 } from "#db/library-item";
-import { agentTurn, authUser, type LibraryChoiceRecord, libraryItem } from "#db/schema";
+import { agentTurn, authUser, libraryChoice, skill } from "#db/schema";
 import {
-  buildLibraryChoiceRecord,
   canEditLibraryEntry,
   canManageLibraryScope,
   type LibraryCapabilities,
-  libraryChoiceKey,
   libraryCoverInput,
   NIL_UUID,
   parseLibraryCoverKey,
@@ -43,10 +41,10 @@ const fail: LibraryItemFailure = (code, message) => {
 };
 
 export const skillRevisionColumns = {
-  id: libraryItem.currentRevisionId,
-  revision: libraryItem.latestRevision,
-  content: libraryItem.currentContent,
-  digest: libraryItem.currentContentDigest,
+  id: skill.currentRevisionId,
+  revision: skill.latestRevision,
+  content: skill.currentContent,
+  digest: skill.currentContentDigest,
 };
 
 export const hashSkillContent = (content: SkillContent) =>
@@ -93,9 +91,9 @@ async function authorizeSkillScopeIn(
 async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
   if (!starterSkillIds.length) return;
   const existing = await db
-    .select({ id: libraryItem.id })
-    .from(libraryItem)
-    .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, starterSkillIds)));
+    .select({ id: skill.id })
+    .from(skill)
+    .where(inArray(skill.id, starterSkillIds));
   const existingIds = new Set(existing.map((r) => r.id));
   const missing = starterSkills.filter((s) => !existingIds.has(s.id));
   if (!missing.length) return;
@@ -106,36 +104,42 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
     .orderBy(authUser.id)
     .limit(1);
   const authorId = admin?.id ?? userId;
-  const now = new Date().toISOString();
+  const now = new Date();
   for (const starter of missing) {
     const parsedContent = skillContentInput.parse(starter.content);
-    const choices: Record<string, LibraryChoiceRecord> = {};
-    if (starter.enabled)
-      for (const role of parsedContent.roles)
-        choices[libraryChoiceKey("system", NIL_UUID, NIL_UUID, role)] = buildLibraryChoiceRecord({
-          scope: "system",
-          contextId: NIL_UUID,
-          userId: NIL_UUID,
-          role,
-          state: "enable",
-          createdBy: authorId,
-          now,
-        });
-    await db
-      .insert(libraryItem)
+    const [inserted] = await db
+      .insert(skill)
       .values({
         id: starter.id,
-        kind: "skill",
         scope: "system",
         latestRevision: 1,
         currentRevisionId: starter.revisionId,
         currentContent: parsedContent,
         currentContentDigest: hashSkillContent(parsedContent),
         currentCreatedBy: authorId,
-        currentCreatedAt: new Date(now),
-        choices,
+        currentCreatedAt: now,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: skill.id });
+    if (inserted && starter.enabled && parsedContent.roles.length) {
+      await db
+        .insert(libraryChoice)
+        .values(
+          parsedContent.roles.map((role) => ({
+            itemKind: "skill" as const,
+            itemId: starter.id,
+            scope: "system" as const,
+            contextId: NIL_UUID,
+            userId: NIL_UUID,
+            role,
+            state: "enable" as const,
+            revisionId: null,
+            version: 0,
+            createdBy: authorId,
+          })),
+        )
+        .onConflictDoNothing();
+    }
   }
 }
 
@@ -146,10 +150,16 @@ async function viewSkillLibraryIn(
   existingAccess?: LibraryCapabilities,
 ): Promise<SkillLibraryView> {
   const access = existingAccess ?? (await skillCapabilitiesIn(db, userId, projectId));
-  const visible = await listVisibleLibraryItemsIn(db, "skill", userId, projectId);
-  const choices = visibleLibraryChoices(visible, userId, projectId).map(
-    ({ libraryId, choice: { scope, role, state } }) => ({ libraryId, scope, role, state }),
-  );
+  const visible = await listVisibleSkillsIn(db, userId, projectId);
+  const choices = (
+    await listVisibleLibraryChoicesIn(
+      db,
+      "skill",
+      visible.map((s) => s.id),
+      userId,
+      projectId,
+    )
+  ).map(({ libraryId, choice: { scope, role, state } }) => ({ libraryId, scope, role, state }));
   const entries = visible.flatMap((library) =>
     library.currentRevisionId && library.currentContent && library.currentContentDigest
       ? [
@@ -182,15 +192,14 @@ async function inspectSkillRevisionIn(
   await skillCapabilitiesIn(db, userId, projectId);
   const [row] = await db
     .select(skillRevisionColumns)
-    .from(libraryItem)
+    .from(skill)
     .where(
       and(
-        eq(libraryItem.kind, "skill"),
-        eq(libraryItem.currentRevisionId, revisionId),
+        eq(skill.currentRevisionId, revisionId),
         or(
-          eq(libraryItem.scope, "system"),
-          eq(libraryItem.ownerId, userId),
-          eq(libraryItem.projectId, projectId ?? NIL_UUID),
+          eq(skill.scope, "system"),
+          eq(skill.ownerId, userId),
+          eq(skill.projectId, projectId ?? NIL_UUID),
           exists(
             db
               .select({ id: agentTurn.id })
@@ -199,7 +208,7 @@ async function inspectSkillRevisionIn(
                 and(
                   eq(agentTurn.projectId, projectId ?? NIL_UUID),
                   isNotNull(agentTurn.ticketId),
-                  expression`${agentTurn.authority}->'skillRevisionIds' ? (${libraryItem.currentRevisionId}::text)`,
+                  expression`${agentTurn.authority}->'skillRevisionIds' ? (${skill.currentRevisionId}::text)`,
                 ),
               ),
           ),
@@ -214,11 +223,10 @@ async function saveSkillIn(db: DbExecutor, value: unknown, userId: string) {
   const input = skillLibrarySaveInput.parse(value);
   await authorizeSkillScopeIn(db, userId, input.scope, input.projectId);
   const [existing] = await db
-    .select({ latestRevision: libraryItem.latestRevision })
-    .from(libraryItem)
-    .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, input.libraryId)));
-  const saved = await upsertLibraryCurrentRevisionIn(db, {
-    kind: "skill",
+    .select({ latestRevision: skill.latestRevision })
+    .from(skill)
+    .where(eq(skill.id, input.libraryId));
+  const saved = await upsertSkillCurrentRevisionIn(db, {
     ...input,
     expectedRevision: existing?.latestRevision ?? 0,
     userId,

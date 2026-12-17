@@ -9,9 +9,8 @@ import {
   resourceUrlFromServerUrl,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { and, isNotNull } from "drizzle-orm";
-import { libraryItemWhere } from "#db/library-item";
-import { libraryItem } from "#db/schema";
+import { and, eq, isNotNull } from "drizzle-orm";
+import { mcpServer } from "#db/schema";
 import { type MCPTool, mcpEndpoint, mcpTool, publicMCPAddress } from "#domain/skills-and-mcp";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
@@ -382,17 +381,17 @@ export async function createRemoteConnection(
 ) {
   const [row] = await ctx.database.db
     .select({
-      revisionId: libraryItem.connectionRevisionId,
-      state: libraryItem.connectionState,
-      secretKey: libraryItem.secretKey,
-      authorizedBy: libraryItem.authorizedBy,
-      currentRevisionId: libraryItem.currentRevisionId,
-      latestRevision: libraryItem.latestRevision,
-      currentContent: libraryItem.currentContent,
-      currentContentDigest: libraryItem.currentContentDigest,
+      revisionId: mcpServer.connectionRevisionId,
+      state: mcpServer.connectionState,
+      secretKey: mcpServer.secretKey,
+      authorizedBy: mcpServer.authorizedBy,
+      currentRevisionId: mcpServer.currentRevisionId,
+      latestRevision: mcpServer.latestRevision,
+      currentContent: mcpServer.currentContent,
+      currentContentDigest: mcpServer.currentContentDigest,
     })
-    .from(libraryItem)
-    .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)))
+    .from(mcpServer)
+    .where(and(eq(mcpServer.id, id), isNotNull(mcpServer.connectionState)))
     .limit(1);
   if (!row?.state || !row.revisionId || !row.authorizedBy)
     throw new CommandError("not-found", "MCP connection not found");

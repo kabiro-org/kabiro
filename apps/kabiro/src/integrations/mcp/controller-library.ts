@@ -3,12 +3,10 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   isAdministratorIn,
-  type LibraryItemRow,
-  libraryInvalidationReturning,
-  libraryItemWhere,
+  type MCPServerRow,
   notifyMCPItemInvalidationIn,
 } from "#db/library-item";
-import { libraryItem, type MCPProjectGrantRecord } from "#db/schema";
+import { type MCPProjectGrantRecord, mcpServer } from "#db/schema";
 import {
   canEditLibraryEntry,
   canonicalJSON,
@@ -22,7 +20,7 @@ import { CommandError } from "../../shared/command-error";
 export const canonicalMCPJSON = canonicalJSON;
 export const mcpDigest = (value: unknown) =>
   createHash("sha256").update(canonicalJSON(value)).digest("hex");
-export const mcpInvalidationReturning = libraryInvalidationReturning;
+export { mcpInvalidationReturning } from "#db/library-item";
 export const notifyMCPItemInvalidation = notifyMCPItemInvalidationIn;
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
@@ -55,8 +53,8 @@ export async function capabilitiesIn(
   };
 }
 
-async function entryIn(db: DbExecutor, id: string): Promise<LibraryItemRow> {
-  const [entry] = await db.select().from(libraryItem).where(libraryItemWhere("mcp", id));
+async function entryIn(db: DbExecutor, id: string): Promise<MCPServerRow> {
+  const [entry] = await db.select().from(mcpServer).where(eq(mcpServer.id, id));
   if (!entry) throw new CommandError("not-found", "MCP library entry not found");
   return entry;
 }
@@ -77,18 +75,18 @@ export async function authorizeIn(db: DbExecutor, id: string, userId: string) {
 export async function connectionIn(db: DbExecutor, id: string): Promise<MCPConnection> {
   const [conn] = await db
     .select({
-      id: libraryItem.id,
-      revisionId: libraryItem.connectionRevisionId,
-      state: libraryItem.connectionState,
-      version: libraryItem.connectionVersion,
-      secretKey: libraryItem.secretKey,
-      tools: libraryItem.tools,
-      allowedTools: libraryItem.allowedTools,
-      authorizedBy: libraryItem.authorizedBy,
-      projectGrants: libraryItem.projectGrants,
+      id: mcpServer.id,
+      revisionId: mcpServer.connectionRevisionId,
+      state: mcpServer.connectionState,
+      version: mcpServer.connectionVersion,
+      secretKey: mcpServer.secretKey,
+      tools: mcpServer.tools,
+      allowedTools: mcpServer.allowedTools,
+      authorizedBy: mcpServer.authorizedBy,
+      projectGrants: mcpServer.projectGrants,
     })
-    .from(libraryItem)
-    .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)));
+    .from(mcpServer)
+    .where(and(eq(mcpServer.id, id), isNotNull(mcpServer.connectionState)));
   if (!conn?.state || !conn.revisionId || !conn.authorizedBy)
     throw new CommandError("not-found", "MCP connection not found");
   return {
@@ -106,7 +104,7 @@ export async function connectionIn(db: DbExecutor, id: string): Promise<MCPConne
 
 export const parseCurrentMCPRevision = (
   entry: Pick<
-    LibraryItemRow,
+    MCPServerRow,
     "currentRevisionId" | "latestRevision" | "currentContent" | "currentContentDigest"
   >,
 ) =>
@@ -122,14 +120,14 @@ export const parseCurrentMCPRevision = (
 export async function revisionIn(db: DbExecutor, id: string) {
   const [item] = await db
     .select({
-      id: libraryItem.id,
-      currentRevisionId: libraryItem.currentRevisionId,
-      latestRevision: libraryItem.latestRevision,
-      currentContent: libraryItem.currentContent,
-      currentContentDigest: libraryItem.currentContentDigest,
+      id: mcpServer.id,
+      currentRevisionId: mcpServer.currentRevisionId,
+      latestRevision: mcpServer.latestRevision,
+      currentContent: mcpServer.currentContent,
+      currentContentDigest: mcpServer.currentContentDigest,
     })
-    .from(libraryItem)
-    .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.currentRevisionId, id)))
+    .from(mcpServer)
+    .where(eq(mcpServer.currentRevisionId, id))
     .limit(1);
   const match = item ? parseCurrentMCPRevision(item) : null;
   if (!item || !match) throw new CommandError("not-found", "MCP revision not found");

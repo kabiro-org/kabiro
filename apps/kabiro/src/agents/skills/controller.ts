@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { agentTurn, change, libraryItem } from "#db/schema";
+import { agentTurn, change, skill } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import {
   type libraryCoverInput,
@@ -62,8 +62,8 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       if (!ids.length) return [];
       const rows = await (tx ?? database.db)
         .select(skillRevisionColumns)
-        .from(libraryItem)
-        .where(and(eq(libraryItem.kind, "skill"), inArray(skillRevisionColumns.id, ids)));
+        .from(skill)
+        .where(inArray(skillRevisionColumns.id, ids));
       const byId = new Map(rows.map((row) => [row.id, parseSkillRevisionRow(row)] as const));
       return ids.map((id) => {
         const rev = byId.get(id);

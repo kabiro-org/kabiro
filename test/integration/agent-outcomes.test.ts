@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createDatabase } from "#db/client";
-import { agentTurn, libraryItem } from "#db/schema";
+import { agentTurn, skill } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
@@ -598,11 +598,9 @@ describe("Change Agent turns admission, observation & transport", () => {
           endpoint: null,
           apiKey: "private-key",
         });
-        await owned.database.db.insert(libraryItem).values(
+        await owned.database.db.insert(skill).values(
           [skillA, skillB].map((id, i) => ({
             id: uid(),
-            kind: "skill" as const,
-            storageKey: `proj-${i}-${id}`,
             scope: "personal" as const,
             ownerId: owned.userID,
             latestRevision: i + 1,

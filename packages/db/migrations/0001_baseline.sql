@@ -293,9 +293,24 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	CONSTRAINT "knowledge_page_not_own_parent" CHECK ("parent_id" IS DISTINCT FROM "id")
 );
 
-CREATE TABLE "kabiro"."library_item" (
+CREATE TABLE "kabiro"."library_choice" (
+	"item_kind" text,
+	"item_id" uuid,
+	"scope" text,
+	"context_id" uuid,
+	"user_id" uuid,
+	"role" text,
+	"state" text NOT NULL,
+	"revision_id" uuid,
+	"version" bigint DEFAULT 0 NOT NULL,
+	"created_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "library_choice_pkey" PRIMARY KEY("item_kind","item_id","scope","context_id","user_id","role")
+);
+
+CREATE TABLE "kabiro"."mcp_server" (
 	"id" uuid PRIMARY KEY,
-	"kind" text NOT NULL,
 	"scope" text NOT NULL,
 	"owner_id" uuid,
 	"project_id" uuid,
@@ -306,7 +321,6 @@ CREATE TABLE "kabiro"."library_item" (
 	"current_content_digest" text,
 	"current_created_by" uuid,
 	"current_created_at" timestamp with time zone,
-	"choices" jsonb DEFAULT '{}' NOT NULL,
 	"connection_revision_id" uuid,
 	"connection_state" text,
 	"connection_version" bigint DEFAULT 0 NOT NULL,
@@ -316,7 +330,7 @@ CREATE TABLE "kabiro"."library_item" (
 	"project_grants" jsonb DEFAULT '{}' NOT NULL,
 	"authorized_by" uuid,
 	"connection_updated_at" timestamp with time zone,
-	CONSTRAINT "library_item_scope_check" CHECK ((("scope" = 'personal'::text) AND ("owner_id" IS NOT NULL) AND ("project_id" IS NULL)) OR (("scope" = 'project'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NOT NULL)) OR (("scope" = 'system'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NULL)))
+	CONSTRAINT "mcp_server_scope_check" CHECK ((("scope" = 'personal'::text) AND ("owner_id" IS NOT NULL) AND ("project_id" IS NULL)) OR (("scope" = 'project'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NOT NULL)) OR (("scope" = 'system'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NULL)))
 );
 
 CREATE TABLE "kabiro"."model_connection" (
@@ -699,6 +713,21 @@ CREATE TABLE "kabiro"."schema_migration" (
 	"source_digest" text NOT NULL
 );
 
+CREATE TABLE "kabiro"."skill" (
+	"id" uuid PRIMARY KEY,
+	"scope" text NOT NULL,
+	"owner_id" uuid,
+	"project_id" uuid,
+	"cover_key" text,
+	"latest_revision" bigint DEFAULT 0 NOT NULL,
+	"current_revision_id" uuid,
+	"current_content" jsonb,
+	"current_content_digest" text,
+	"current_created_by" uuid,
+	"current_created_at" timestamp with time zone,
+	CONSTRAINT "skill_scope_check" CHECK ((("scope" = 'personal'::text) AND ("owner_id" IS NOT NULL) AND ("project_id" IS NULL)) OR (("scope" = 'project'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NOT NULL)) OR (("scope" = 'system'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NULL)))
+);
+
 CREATE TABLE "kabiro"."ticket" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
@@ -883,9 +912,11 @@ CREATE INDEX "inbox_item_ticket_idx" ON "kabiro"."inbox_item" ("ticket_id");
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
-CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" ("kind","project_id");
-CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" ("kind","owner_id");
-CREATE INDEX "library_item_current_revision_idx" ON "kabiro"."library_item" ("current_revision_id");
+CREATE INDEX "library_choice_item_idx" ON "kabiro"."library_choice" ("item_kind","item_id");
+CREATE INDEX "library_choice_context_idx" ON "kabiro"."library_choice" ("context_id");
+CREATE INDEX "mcp_server_project_idx" ON "kabiro"."mcp_server" ("project_id");
+CREATE INDEX "mcp_server_owner_idx" ON "kabiro"."mcp_server" ("owner_id");
+CREATE INDEX "mcp_server_current_revision_idx" ON "kabiro"."mcp_server" ("current_revision_id");
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" ("project_id");
 CREATE INDEX "monitoring_incident_project_seen_idx" ON "kabiro"."monitoring_incident" ("project_id","last_seen_at");
 CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" ("project_id","received_at","id") WHERE "state" = ANY (ARRAY['queued'::text, 'diagnosing'::text]);
@@ -933,6 +964,9 @@ CREATE INDEX "runtime_attempt_project_created_at_idx" ON "kabiro"."runtime_attem
 CREATE INDEX "runtime_attempt_project_state_created_at_idx" ON "kabiro"."runtime_attempt" ("project_id","state","created_at");
 CREATE INDEX "runtime_attempt_active_alloc_idx" ON "kabiro"."runtime_attempt" ("project_id") WHERE "atespace" IS NOT NULL AND "deleted_at" IS NULL AND "state" <> 'paused'::text;
 CREATE INDEX "runtime_attempt_preview_desktop_open_idx" ON "kabiro"."runtime_attempt" ("project_id") WHERE "preview_desktop" IS NOT NULL AND (("preview_desktop"->>'actorDeletedAt') IS NULL OR ("preview_desktop"->>'templateDeletedAt') IS NULL);
+CREATE INDEX "skill_project_idx" ON "kabiro"."skill" ("project_id");
+CREATE INDEX "skill_owner_idx" ON "kabiro"."skill" ("owner_id");
+CREATE INDEX "skill_current_revision_idx" ON "kabiro"."skill" ("current_revision_id");
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
@@ -999,10 +1033,11 @@ ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_project_id_
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "kabiro"."knowledge_page"("id");
-ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
-ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_current_created_by_user_id_fkey" FOREIGN KEY ("current_created_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_authorized_by_user_id_fkey" FOREIGN KEY ("authorized_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."mcp_server" ADD CONSTRAINT "mcp_server_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."mcp_server" ADD CONSTRAINT "mcp_server_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
+ALTER TABLE "kabiro"."mcp_server" ADD CONSTRAINT "mcp_server_current_created_by_user_id_fkey" FOREIGN KEY ("current_created_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."mcp_server" ADD CONSTRAINT "mcp_server_authorized_by_user_id_fkey" FOREIGN KEY ("authorized_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."model_connection" ADD CONSTRAINT "model_connection_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."model_preference" ADD CONSTRAINT "model_preference_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
@@ -1052,6 +1087,9 @@ ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_created_b
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id");
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id");
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_verification_id_fkey" FOREIGN KEY ("verification_id") REFERENCES "kabiro"."verification"("id");
+ALTER TABLE "kabiro"."skill" ADD CONSTRAINT "skill_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."skill" ADD CONSTRAINT "skill_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
+ALTER TABLE "kabiro"."skill" ADD CONSTRAINT "skill_current_created_by_user_id_fkey" FOREIGN KEY ("current_created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_epic_id_epic_id_fkey" FOREIGN KEY ("epic_id") REFERENCES "kabiro"."epic"("id");
@@ -1085,5 +1123,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'13051eb2ae281ce0e29ddab3d9818c68cdd2ffc01f59c2991893aa1942c5904d');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'581f7a1dea534667f88675c0b781f6beb013919540c6da32af097030fec4fbf9');
 COMMIT;

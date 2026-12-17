@@ -2,21 +2,15 @@ import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   type LibraryItemFailure,
-  libraryItemWhere,
-  listVisibleLibraryItemsIn,
+  listVisibleLibraryChoicesIn,
+  listVisibleMCPServersIn,
   notifyMCPItemInvalidationIn,
   saveLibraryChoiceIn,
   saveLibraryCoverIn,
   updateMCPItemIn,
-  upsertLibraryCurrentRevisionIn,
-  visibleLibraryChoices,
+  upsertMCPCurrentRevisionIn,
 } from "#db/library-item";
-import {
-  agentTurn,
-  type LibraryChoiceRecord,
-  libraryItem,
-  type MCPProjectGrantRecord,
-} from "#db/schema";
+import { agentTurn, type MCPProjectGrantRecord, mcpServer } from "#db/schema";
 import {
   canEditLibraryEntry,
   canManageLibraryScope,
@@ -50,7 +44,7 @@ const fail: LibraryItemFailure = (code, message) => {
   throw new CommandError(code, message);
 };
 const bumpVersion = () => ({
-  connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
+  connectionVersion: expression<number>`${mcpServer.connectionVersion}+1`,
   connectionUpdatedAt: expression<Date>`now()`,
 });
 const filterAllowedTools = (tools: readonly MCPTool[], allowed: readonly { name: string }[]) => {
@@ -64,7 +58,7 @@ async function viewMCPLibraryIn(
   projectId?: string,
 ): Promise<MCPLibraryView> {
   const access = await capabilitiesIn(db, userId, projectId);
-  const entries = await listVisibleLibraryItemsIn(db, "mcp", userId, projectId);
+  const entries = await listVisibleMCPServersIn(db, userId, projectId);
   const mappedEntries = entries.flatMap((entry) => {
     const current = parseCurrentMCPRevision(entry);
     if (!current) return [];
@@ -106,11 +100,16 @@ async function viewMCPLibraryIn(
       },
     ];
   });
-  const choices = visibleLibraryChoices(entries, userId, projectId)
-    .filter(
-      (i): i is { libraryId: string; choice: LibraryChoiceRecord & { revisionId: string } } =>
-        i.choice.revisionId !== null,
+  const choices = (
+    await listVisibleLibraryChoicesIn(
+      db,
+      "mcp",
+      entries.map((e) => e.id),
+      userId,
+      projectId,
     )
+  )
+    .filter((i): i is typeof i & { choice: { revisionId: string } } => i.choice.revisionId !== null)
     .map(({ libraryId, choice: { revisionId, scope, role, state, version } }) => ({
       libraryId,
       revisionId,
@@ -169,8 +168,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         if (!canManageLibraryScope(access, input.scope, input.projectId))
           throw new CommandError("forbidden", "Manager access is required for shared MCP entries");
         const content = mcpDefinition.parse(input.content);
-        await upsertLibraryCurrentRevisionIn(db, {
-          kind: "mcp",
+        await upsertMCPCurrentRevisionIn(db, {
           ...input,
           userId,
           storedContent: content,
@@ -248,8 +246,8 @@ export function createMCPLibrary(database: MCPDatabase) {
           id,
           { connectionState: "ready", allowedTools, ...bumpVersion() },
           and(
-            eq(libraryItem.connectionState, "ready"),
-            eq(libraryItem.connectionVersion, connection.version),
+            eq(mcpServer.connectionState, "ready"),
+            eq(mcpServer.connectionVersion, connection.version),
           ),
         );
         if (!updated)
@@ -267,9 +265,9 @@ export function createMCPLibrary(database: MCPDatabase) {
           );
         await projectAuthorityIn(db, userId, projectId, true);
         const [conn] = await db
-          .select({ state: libraryItem.connectionState })
-          .from(libraryItem)
-          .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)));
+          .select({ state: mcpServer.connectionState })
+          .from(mcpServer)
+          .where(and(eq(mcpServer.id, id), isNotNull(mcpServer.connectionState)));
         if (!conn?.state) throw new CommandError("not-found", "MCP connection not found");
         if (enabled && conn.state !== "ready")
           throw new CommandError(
@@ -285,12 +283,10 @@ export function createMCPLibrary(database: MCPDatabase) {
           id,
           {
             projectGrants: enabled
-              ? expression`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(payload)}::text::jsonb, true)`
-              : expression`${libraryItem.projectGrants} - ${projectId}::text`,
+              ? expression`jsonb_set(${mcpServer.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(payload)}::text::jsonb, true)`
+              : expression`${mcpServer.projectGrants} - ${projectId}::text`,
           },
-          enabled
-            ? eq(libraryItem.connectionState, "ready")
-            : isNotNull(libraryItem.connectionState),
+          enabled ? eq(mcpServer.connectionState, "ready") : isNotNull(mcpServer.connectionState),
           [projectId],
         );
         if (!updated)
@@ -305,7 +301,7 @@ export function createMCPLibrary(database: MCPDatabase) {
           db,
           id,
           { connectionState: "revoked", secretKey: null, allowedTools: [], ...bumpVersion() },
-          isNotNull(libraryItem.connectionState),
+          isNotNull(mcpServer.connectionState),
         );
       });
       return { saved: true };

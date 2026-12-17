@@ -289,12 +289,12 @@ describe("monitoring webhooks", () => {
         createdBy: manager,
         createdAt: new Date().toISOString(),
       };
-      await database.client`INSERT INTO kabiro.library_item(
-          id,kind,scope,project_id,latest_revision,current_revision_id,current_content,
+      await database.client`INSERT INTO kabiro.mcp_server(
+          id,scope,project_id,latest_revision,current_revision_id,current_content,
           current_content_digest,current_created_by,current_created_at,
           connection_revision_id,connection_state,connection_version,
           tools,allowed_tools,authorized_by)
-        VALUES(${connection},'mcp','project',${project},1,${revision},
+        VALUES(${connection},'project',${project},1,${revision},
           ${JSON.stringify(rev.content)}::text::jsonb,${rev.contentDigest},${manager},now(),
           ${revision},'ready',2,${JSON.stringify([tool])}::text::jsonb,
           ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::text::jsonb,${manager})`;
@@ -401,7 +401,7 @@ describe("monitoring webhooks", () => {
         (await controller.view(project, manager)).incidents[0],
         "newest incident",
       );
-      await database.client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE kind='mcp' AND id=${connection}`;
+      await database.client`UPDATE kabiro.mcp_server SET connection_state='revoked' WHERE id=${connection}`;
       await expect(controller.authorize(newest.id)).rejects.toThrow("Reconnect");
       expect(await controller.view(project, contributor)).toMatchObject({
         canManage: true,
@@ -589,7 +589,7 @@ describe("monitoring worker", () => {
       const auth = await f.controller.authorize(inc.id);
       expect(auth.assignments.map((a) => a.connectionId)).toEqual([f.source.id, second.id]);
       await f.database
-        .client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE kind='mcp' AND id=${second.id}`;
+        .client`UPDATE kabiro.mcp_server SET connection_state='revoked' WHERE id=${second.id}`;
       await expect(f.controller.authorize(inc.id)).rejects.toThrow("Reconnect");
       const rotated = await f.controller.change(f.projectId, hookId, f.userId, "rotate", {
         commandId: crypto.randomUUID(),
@@ -745,10 +745,10 @@ describe("monitoring worker", () => {
               });
               if (rev === "source-revoked")
                 await f.database
-                  .client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE kind='mcp' AND id=${f.source.id}`;
+                  .client`UPDATE kabiro.mcp_server SET connection_state='revoked' WHERE id=${f.source.id}`;
               else if (rev === "source-tools-removed")
                 await f.database
-                  .client`UPDATE kabiro.library_item SET allowed_tools='[]'::jsonb WHERE kind='mcp' AND id=${f.source.id}`;
+                  .client`UPDATE kabiro.mcp_server SET allowed_tools='[]'::jsonb WHERE id=${f.source.id}`;
               else if (rev === "hook-delegation")
                 await f.controller.change(f.projectId, f.hookId, f.userId, "disable", {
                   commandId: crypto.randomUUID(),

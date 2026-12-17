@@ -418,7 +418,7 @@ test(
         clear();
         await database.db.transaction(async (tx) => {
           await tx.execute(
-            expression`UPDATE kabiro.library_item SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('grantedBy',${fixture.userId}::text,'grantedAt',now()::text)) WHERE id=${personalSource.id}`,
+            expression`UPDATE kabiro.mcp_server SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('grantedBy',${fixture.userId}::text,'grantedAt',now()::text)) WHERE id=${personalSource.id}`,
           );
           await notifyInvalidation(
             tx,

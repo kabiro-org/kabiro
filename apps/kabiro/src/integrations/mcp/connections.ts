@@ -4,7 +4,7 @@ import { eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { updateMCPItemIn } from "#db/library-item";
-import { libraryItem } from "#db/schema";
+import { mcpServer } from "#db/schema";
 import {
   libraryCoverInput,
   type MCPAssignment,
@@ -51,10 +51,10 @@ const markConnectionReady = (db: DbExecutor, id: string, tools: MCPTool[]) =>
       connectionState: "ready",
       tools,
       allowedTools: tools.map(({ name, digest }) => ({ name, digest })),
-      connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
+      connectionVersion: expression<number>`${mcpServer.connectionVersion}+1`,
       connectionUpdatedAt: expression<Date>`now()`,
     },
-    eq(libraryItem.connectionState, "authorizing"),
+    eq(mcpServer.connectionState, "authorizing"),
   );
 
 async function discoverAndMarkReady(db: MCPDatabase["db"], id: string, client: RemoteMCPClient) {
@@ -77,7 +77,7 @@ async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string,
       await updateMCPItemIn(db, id, {
         connectionRevisionId: input.revisionId,
         connectionState: "authorizing",
-        connectionVersion: expression<number>`CASE WHEN ${libraryItem.connectionState} IS NULL THEN 0 ELSE ${libraryItem.connectionVersion}+1 END`,
+        connectionVersion: expression<number>`CASE WHEN ${mcpServer.connectionState} IS NULL THEN 0 ELSE ${mcpServer.connectionVersion}+1 END`,
         secretKey: null,
         tools: [],
         allowedTools: [],

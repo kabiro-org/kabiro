@@ -1,12 +1,11 @@
 import { expect } from "bun:test";
-import { and, eq, sql as expression } from "drizzle-orm";
 import type postgres from "postgres";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { libraryItem } from "#db/schema";
+import { libraryChoice } from "#db/schema";
 import { ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { runtimeIdentity } from "#domain/runtime";
-import { libraryChoiceKey } from "#domain/skills-and-mcp";
+import { NIL_UUID } from "#domain/skills-and-mcp";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -31,29 +30,21 @@ export async function disableStarterSkillsIn(
   database: ReturnType<typeof createDatabase>,
 ) {
   const view = await createSkillController(database).getLibraryIn(db, userID, projectID);
-  const now = new Date().toISOString();
-  const nilUser = "00000000-0000-0000-0000-000000000000";
-  for (const c of view.choices.filter((i) => i.scope === "system" && i.state === "enable")) {
-    const key = libraryChoiceKey("project", projectID, nilUser, c.role);
-    const rec = {
-      scope: "project",
+  const rows = view.choices
+    .filter((i) => i.scope === "system" && i.state === "enable")
+    .map((c) => ({
+      itemKind: "skill" as const,
+      itemId: c.libraryId,
+      scope: "project" as const,
       contextId: projectID,
-      userId: nilUser,
+      userId: NIL_UUID,
       role: c.role,
-      state: "disable",
+      state: "disable" as const,
       revisionId: null,
       version: 1,
       createdBy: userID,
-      createdAt: now,
-      updatedAt: now,
-    };
-    await db
-      .update(libraryItem)
-      .set({
-        choices: expression`CASE WHEN ${libraryItem.choices} ? ${key} THEN ${libraryItem.choices} ELSE jsonb_set(${libraryItem.choices}, ARRAY[${key}::text], ${JSON.stringify(rec)}::text::jsonb, true) END`,
-      })
-      .where(and(eq(libraryItem.id, c.libraryId), eq(libraryItem.kind, "skill")));
-  }
+    }));
+  if (rows.length) await db.insert(libraryChoice).values(rows).onConflictDoNothing();
 }
 
 export async function fixture(
@@ -476,11 +467,11 @@ export async function fixture(
               () => sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`,
               () => sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`,
               () =>
-                sql`UPDATE kabiro.library_item SET choices=COALESCE((SELECT jsonb_object_agg(k,v) FROM jsonb_each(choices) AS e(k,v) WHERE v->>'contextId' IS DISTINCT FROM ${projectID}::text AND v->>'createdBy' IS DISTINCT FROM ${userID}::text),'{}'::jsonb) WHERE choices<>'{}'::jsonb`,
+                sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`,
               () =>
-                sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`,
+                sql`DELETE FROM kabiro.mcp_server WHERE scope='project' AND project_id=${projectID}`,
               () =>
-                sql`UPDATE kabiro.library_item SET project_grants=project_grants-${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`,
+                sql`UPDATE kabiro.mcp_server SET project_grants=project_grants-${projectID}::text WHERE project_grants ? ${projectID}::text`,
               () => sql`SET LOCAL session_replication_role = origin`,
               () => sql`DELETE FROM kabiro.browser_session WHERE project_id=${projectID}`,
               () => sql`DELETE FROM kabiro.agent_turn WHERE project_id=${projectID}`,
@@ -501,7 +492,7 @@ export async function fixture(
             await sql`SET LOCAL session_replication_role = origin`;
             await sql`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${projectID}`;
             await sql`DELETE FROM kabiro.project WHERE id=${projectID} AND created_by=${userID}`;
-            await sql`DELETE FROM auth."user" WHERE id=${userID} AND email=${`build-turn-${suffix}@kabiro.local`} AND NOT EXISTS(SELECT 1 FROM kabiro.library_item l WHERE l.owner_id=${userID} OR (l.kind='skill' AND l.current_created_by=${userID}))`;
+            await sql`DELETE FROM auth."user" WHERE id=${userID} AND email=${`build-turn-${suffix}@kabiro.local`} AND NOT EXISTS(SELECT 1 FROM kabiro.skill s WHERE s.owner_id=${userID} OR s.current_created_by=${userID}) AND NOT EXISTS(SELECT 1 FROM kabiro.mcp_server m WHERE m.owner_id=${userID})`;
           });
         }
         if (stopFailure) throw stopFailure;

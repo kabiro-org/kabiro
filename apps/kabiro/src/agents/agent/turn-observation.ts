@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, libraryItem, modelConnection, ticketConversation } from "#db/schema";
+import { agentTurn, change, modelConnection, skill, ticketConversation } from "#db/schema";
 import type { AgentTurnAuthority } from "#domain/agent-execution";
 import type { TurnObservation } from "#domain/conversation";
 import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
@@ -91,20 +91,15 @@ export async function readTurnObservation(
     ? (
         await db
           .select({
-            id: libraryItem.currentRevisionId,
-            name: sql<string>`${libraryItem.currentContent}->>'name'`,
-            revision: libraryItem.latestRevision,
-            digest: libraryItem.currentContentDigest,
+            id: skill.currentRevisionId,
+            name: sql<string>`${skill.currentContent}->>'name'`,
+            revision: skill.latestRevision,
+            digest: skill.currentContentDigest,
           })
-          .from(libraryItem)
-          .where(
-            and(
-              eq(libraryItem.kind, "skill"),
-              inArray(libraryItem.currentRevisionId, authority.skillRevisionIds),
-            ),
-          )
+          .from(skill)
+          .where(inArray(skill.currentRevisionId, authority.skillRevisionIds))
           .orderBy(
-            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], ${libraryItem.currentRevisionId})`,
+            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], ${skill.currentRevisionId})`,
           )
       )
         .filter(

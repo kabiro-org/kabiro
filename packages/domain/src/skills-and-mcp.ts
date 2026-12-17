@@ -203,35 +203,6 @@ export const isLibraryChoiceVisible = (
   (choice.contextId === (projectId ?? NIL_UUID) &&
     (choice.scope === "project" || (choice.scope === "personal" && choice.userId === userId)));
 
-export function buildLibraryChoiceRecord<
-  T extends "inherit" | "enable" | "disable" | "required",
->(input: {
-  scope: SkillScope;
-  contextId: string;
-  userId: string;
-  role: SkillRole;
-  state: T;
-  revisionId?: string | null;
-  version?: number;
-  createdBy: string;
-  createdAt?: string | undefined;
-  now?: string;
-}) {
-  const now = input.now ?? new Date().toISOString();
-  return {
-    scope: input.scope,
-    contextId: input.contextId,
-    userId: input.userId,
-    role: input.role,
-    state: input.state,
-    revisionId: input.revisionId ?? null,
-    version: input.version ?? 0,
-    createdBy: input.createdBy,
-    createdAt: input.createdAt ?? now,
-    updatedAt: now,
-  };
-}
-
 export function canonicalJSON(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(",")}]`;
   if (value !== null && typeof value === "object")
@@ -242,13 +213,6 @@ export function canonicalJSON(value: unknown): string {
       .join(",")}}`;
   return JSON.stringify(value) ?? "null";
 }
-
-export const libraryChoiceKey = (
-  scope: SkillScope,
-  contextId: string,
-  userId: string,
-  role: SkillRole,
-) => `${scope}:${contextId}:${userId}:${role}`;
 
 const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
 const librarySaveBase = {

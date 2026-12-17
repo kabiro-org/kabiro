@@ -6,8 +6,8 @@ import type {
 } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt, isNotNull, ne } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { libraryItemWhere, updateMCPItemIn } from "#db/library-item";
-import { libraryItem } from "#db/schema";
+import { updateMCPItemIn } from "#db/library-item";
+import { mcpServer } from "#db/schema";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { CommandError } from "../../shared/command-error";
 import { mcpInvalidationReturning, notifyMCPItemInvalidation } from "./controller-library";
@@ -72,8 +72,8 @@ export const markConnectionReconnect = (
     id,
     { connectionState: "reconnect" },
     onlyState
-      ? eq(libraryItem.connectionState, onlyState)
-      : and(isNotNull(libraryItem.connectionState), ne(libraryItem.connectionState, "revoked")),
+      ? eq(mcpServer.connectionState, onlyState)
+      : and(isNotNull(mcpServer.connectionState), ne(mcpServer.connectionState, "revoked")),
   );
 
 export async function readMaterial(
@@ -108,25 +108,25 @@ export async function persistMaterial(
   });
   const committed = await ctx.database.db.transaction(async (db) => {
     const [updated] = await db
-      .update(libraryItem)
+      .update(mcpServer)
       .set({ secretKey, connectionUpdatedAt: expression<Date>`now()` })
       .where(
         and(
-          libraryItemWhere("mcp", id),
-          isNotNull(libraryItem.connectionState),
-          ne(libraryItem.connectionState, "revoked"),
+          eq(mcpServer.id, id),
+          isNotNull(mcpServer.connectionState),
+          ne(mcpServer.connectionState, "revoked"),
         ),
       )
-      .returning({ id: libraryItem.id, ...mcpInvalidationReturning });
+      .returning({ id: mcpServer.id, ...mcpInvalidationReturning });
     if (updated && tokenRefresh) {
       await db
-        .update(libraryItem)
+        .update(mcpServer)
         .set({ connectionState: "ready" })
         .where(
           and(
-            libraryItemWhere("mcp", id),
-            eq(libraryItem.connectionState, "reconnect"),
-            gt(expression<number>`jsonb_array_length(${libraryItem.allowedTools})`, 0),
+            eq(mcpServer.id, id),
+            eq(mcpServer.connectionState, "reconnect"),
+            gt(expression<number>`jsonb_array_length(${mcpServer.allowedTools})`, 0),
           ),
         );
     }
