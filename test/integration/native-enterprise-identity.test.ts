@@ -1,13 +1,10 @@
 import { expect, test } from "bun:test";
-import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { createPublicKey, verify } from "node:crypto";
 import { z } from "zod";
 import { forgeClientID, forgeClientSecret } from "#auth/forge-issuer";
 import { createKabiroAuth } from "#auth/server";
-import {
-  seedProjectGraph,
-  withMockHttpServer,
-  withOwnedResource,
-} from "../fixtures/integration-helpers";
+import { oidcProviderFixture } from "../fixtures/auth-providers";
+import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const cookies = (response: Response) =>
@@ -70,91 +67,21 @@ test(
   "native OIDC binds verified issuer/subject, rejects nonce/signature/replay/email collisions and disabled accounts",
   () =>
     withAuthHost(async ({ fixture, database, startServer, signInEmail }) => {
-      const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
-      const codes = new Map<
-        string,
-        {
-          sub: string;
-          email: string;
-          nonce: string;
-          codeChallenge: string;
-          authTime: number;
-          wrongSignature?: boolean;
-        }
-      >();
-      await withMockHttpServer(
-        async (request) => {
-          const url = new URL(request.url);
-          if (url.pathname === "/.well-known/openid-configuration")
-            return Response.json({
-              issuer: url.origin,
-              authorization_endpoint: `${url.origin}/authorize`,
-              token_endpoint: `${url.origin}/token`,
-              jwks_uri: `${url.origin}/jwks`,
-              response_types_supported: ["code"],
-              id_token_signing_alg_values_supported: ["RS256"],
-              token_endpoint_auth_methods_supported: ["client_secret_post"],
-            });
-          if (url.pathname === "/jwks")
-            return Response.json({
-              keys: [
-                {
-                  ...keys.publicKey.export({ format: "jwk" }),
-                  kid: "controlled-key",
-                  alg: "RS256",
-                  use: "sig",
-                },
-              ],
-            });
-          if (url.pathname !== "/token") return new Response(null, { status: 404 });
-          const form = await request.formData();
-          const code = codes.get(String(form.get("code")));
-          codes.delete(String(form.get("code")));
-          if (!code || form.get("client_secret") !== "controlled-client-secret")
-            return Response.json({ error: "invalid_grant" }, { status: 400 });
-          const challenge = new Bun.CryptoHasher("sha256")
-            .update(String(form.get("code_verifier")))
-            .digest("base64url");
-          if (challenge !== code.codeChallenge)
-            return Response.json({ error: "invalid_grant" }, { status: 400 });
-          const header = Buffer.from(
-            JSON.stringify({ alg: "RS256", kid: "controlled-key" }),
-          ).toString("base64url");
-          const payload = Buffer.from(
-            JSON.stringify({
-              iss: url.origin,
-              aud: "kabiro-controlled",
-              sub: code.sub,
-              email: code.email,
-              name: "Controlled user",
-              nonce: code.nonce,
-              auth_time: code.authTime,
-              iat: Math.floor(Date.now() / 1000),
-              exp: Math.floor(Date.now() / 1000) + 300,
-            }),
-          ).toString("base64url");
-          const signingKey = code.wrongSignature
-            ? generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
-            : keys.privateKey;
-          const signature = sign(
-            "RSA-SHA256",
-            Buffer.from(`${header}.${payload}`),
-            signingKey,
-          ).toString("base64url");
-          return Response.json({
-            token_type: "Bearer",
-            access_token: "controlled-token-never-persist",
-            id_token: `${header}.${payload}.${signature}`,
-            expires_in: 300,
-          });
-        },
-        async ({ url: issuerOrigin }) => {
+      await withOwnedResource(
+        () =>
+          oidcProviderFixture({
+            tls: false,
+            clientID: "kabiro-controlled",
+            clientSecret: "controlled-client-secret",
+            kid: "controlled-key",
+          }),
+        async (idp) => {
           const provider = {
             domain: "example.test",
             providerId: "company",
             oidcConfig: {
-              issuer: issuerOrigin,
-              discoveryEndpoint: `${issuerOrigin}/.well-known/openid-configuration`,
+              issuer: idp.issuer,
+              discoveryEndpoint: `${idp.issuer}/.well-known/openid-configuration`,
               clientId: "kabiro-controlled",
               clientSecret: "controlled-client-secret",
               pkce: true,
@@ -186,24 +113,18 @@ test(
               }),
             });
             expect(start.status).toBe(200);
-            const url = new URL(((await start.json()) as { url: string }).url);
+            const authURL = ((await start.json()) as { url: string }).url;
+            const url = new URL(authURL);
             expect(url.searchParams.get("nonce")).toBeTruthy();
             expect(url.searchParams.get("code_challenge")).toBeTruthy();
-            const code = crypto.randomUUID();
-            codes.set(code, {
-              sub: input.sub,
+            const callback = idp.callback(authURL, {
+              subject: input.sub,
               email: input.email,
-              nonce: input.badNonce ? "wrong" : (url.searchParams.get("nonce") ?? ""),
-              codeChallenge: url.searchParams.get("code_challenge") ?? "",
-              authTime: Math.floor(Date.now() / 1000) - (input.oldAuth ? 600 : 0),
-              ...(input.wrongSignature ? { wrongSignature: true } : {}),
+              oldAuthentication: input.oldAuth,
+              badNonce: input.badNonce,
+              wrongSignature: input.wrongSignature,
+              badState: input.badState,
             });
-            const callback = new URL(`${fixture.base}/api/auth/sso/callback/company`);
-            callback.searchParams.set("code", code);
-            callback.searchParams.set(
-              "state",
-              input.badState ? "wrong" : (url.searchParams.get("state") ?? ""),
-            );
             const response = await fetch(callback, {
               redirect: "manual",
               headers: {

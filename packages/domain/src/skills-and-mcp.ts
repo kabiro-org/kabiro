@@ -56,8 +56,7 @@ export const libraryCoverCatalog: readonly {
   name: `${key.charAt(0).toUpperCase()}${key.slice(1).replaceAll("-", " ")}`,
 }));
 
-export const libraryCoverState = z.object({ key: libraryCoverKey, version: posInt });
-export type LibraryCover = z.infer<typeof libraryCoverState>;
+export type LibraryCover = { key: LibraryCoverKey; version: number };
 
 export const libraryCoverInput = z.strictObject({
   libraryId: z.uuid(),

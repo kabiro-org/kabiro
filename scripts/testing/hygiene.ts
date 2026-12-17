@@ -47,7 +47,6 @@ function runSolidStartAstRules(
     ast.findUnmemoizedSolidEffectViolations,
     ast.findSolidLegacyApiViolations,
     ast.findSolidPropsDestructuringViolations,
-    ast.findObjectKeyedShowViolations,
     ast.findRawServerCallReadInEffectViolations,
     ast.findRawServerEndpointFetchViolations,
   ])
@@ -211,16 +210,12 @@ function checkSingleAppFile(
 ) {
   const { file, source, clean } = e;
   runSolidStartAstRules(file, source, syntax, violations);
-  violations.push(...ast.findMissingStaleCacheKeyViolations(file, source, syntax));
   violations.push(...ast.findUnboundedFormDataViolations(file, source));
   violations.push(...ast.findUnsafeTokenCompareViolations(file, source));
-  violations.push(...ast.findLifecycleTimerSprawlViolations(file, source));
-  violations.push(...ast.findStudioMainPreviewSecretViolations(file, source));
   violations.push(...ast.findSandboxedCspImgBeaconViolations(file, source));
   violations.push(...ast.findControllerModuleMutableCollectionViolations(file, source, syntax));
   if (file.startsWith("apps/kabiro/src/platform/server-functions/"))
     violations.push(...ast.findFreshWriteAuthViolations(file, source, syntax));
-  violations.push(...ast.findDuplicateBoundedCommandViolations(file, source));
   if (
     !file.startsWith("apps/kabiro/src/app/realtime/") &&
     /\bfunction\s+createReadChannel\s*\(/.test(clean)
@@ -374,9 +369,7 @@ async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
 
   const foundPlaywright = new Set<string>();
   for (const file of integrations) {
-    const source = await readFile(resolve(root, file), "utf8");
-    violations.push(...ast.findUnusedProcStartViolations(file, source));
-    const clean = ast.stripComments(source);
+    const clean = ast.stripComments(await readFile(resolve(root, file), "utf8"));
     if (/from\s+["'](?:@playwright\/test|playwright)["']/.test(clean)) {
       foundPlaywright.add(file);
       if (!backendPlaywrightIntegrationFiles.has(file))

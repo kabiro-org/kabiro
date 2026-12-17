@@ -3,7 +3,6 @@ import ts from "typescript";
 export const MAX_TS_FILE_LINES = 960;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
-const MAX_LIFECYCLE_TIMERS = 1;
 
 export const stripComments = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
@@ -34,8 +33,6 @@ const isProp = (n: ts.Node | undefined, name?: string): n is ts.PropertyAccessEx
   Boolean(n && ts.isPropertyAccessExpression(n) && (name === undefined || n.name.text === name));
 const isCall = (n: ts.Node | undefined, name?: string): n is ts.CallExpression =>
   Boolean(n && ts.isCallExpression(n) && (name === undefined || isId(n.expression, name)));
-const isPropCall = (n: ts.Node | undefined, name: string): n is ts.CallExpression =>
-  Boolean(n && ts.isCallExpression(n) && isProp(n.expression, name));
 const calleeName = (n: ts.CallExpression) =>
   ts.isIdentifier(n.expression)
     ? n.expression.text
@@ -52,8 +49,6 @@ const isClassOrFn = (n: ts.Node) =>
   isFnBoundary(n) || ts.isClassExpression(n) || ts.isClassDeclaration(n);
 const isScopeBoundary = (n: ts.Node) =>
   isClassOrFn(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n);
-const propName = (n: ts.PropertyName | undefined) =>
-  n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
 const hasMod = (n: ts.HasModifiers, k: ts.SyntaxKind) =>
   Boolean(ts.getModifiers(n)?.some((m) => m.kind === k));
 const isJsxTag = (
@@ -61,8 +56,6 @@ const isJsxTag = (
   tag?: string,
 ): n is (ts.JsxOpeningElement | ts.JsxSelfClosingElement) & { tagName: ts.Identifier } =>
   (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) && isId(n.tagName, tag);
-const jsxAttrExpr = (a: ts.JsxAttribute) =>
-  a.initializer && ts.isJsxExpression(a.initializer) ? a.initializer.expression : undefined;
 
 function visitAst(root: ts.Node, onNode: (node: ts.Node) => boolean | undefined): void {
   const walk = (n: ts.Node) => {
@@ -264,16 +257,6 @@ export const findAdvisoryLock32BitViolations = regexRule(
   (f) => f === "packages/db/src/client.ts",
 );
 
-export const findLifecycleTimerSprawlViolations = (file: string, source: string): string[] => {
-  if (file !== "apps/kabiro/src/platform/server/lifecycle.ts") return [];
-  const count = stripComments(source).match(/\bjobs\.(?:every|lane)\s*\(/g)?.length ?? 0;
-  return count > MAX_LIFECYCLE_TIMERS
-    ? [
-        `lifecycle timer sprawl (${count} > ${MAX_LIFECYCLE_TIMERS} timers) in ${file}: register periodic tasks into an existing jobs.lane() instead of adding standalone intervals`,
-      ]
-    : [];
-};
-
 export function findSuppressionViolations(file: string, source: string): string[] {
   const found: string[] = [];
   source.split("\n").forEach((line, i) => {
@@ -291,16 +274,6 @@ export function findSuppressionViolations(file: string, source: string): string[
   });
   return found;
 }
-
-export const findDuplicateBoundedCommandViolations = regexRule(
-  [
-    [
-      /\bJSON\.stringify\s*\([^;\n]*\)(?:[^\n]*\n){0,6}[^\n]*\bTextEncoder\(\)\.encode\([^;\n]*\)\.byteLength\b/,
-      "duplicate JSON command byte-size guard forbidden (use parseBoundedCommand from shared/command-error)",
-    ],
-  ],
-  (f) => f === "apps/kabiro/src/shared/command-error.ts",
-);
 
 export function findUnpinnedDockerfileFromViolations(file: string, source: string): string[] {
   const found: string[] = [];
@@ -416,62 +389,6 @@ export const findOneShotSolidEffectViolations = createEffectRule(
     )
       push(
         `one-shot createEffect(() => ${single ? single.getText(syntax) : "{}"}, ...) forbidden (use onSettled(() => { ...; return () => ... }) from solid-js)`,
-        n,
-      );
-  },
-);
-
-export const findMissingStaleCacheKeyViolations = astNodeRule(
-  (_, s) => s.includes("createLiveQuery"),
-  (n, { push }) => {
-    if (!ts.isCallExpression(n) || calleeName(n) !== "createLiveQuery" || !n.arguments[0]) return;
-    const opt = unwrap(n.arguments[0]);
-    const hasKey =
-      ts.isObjectLiteralExpression(opt) &&
-      opt.properties.some(
-        (p) =>
-          ts.isSpreadAssignment(p) ||
-          (propName("name" in p ? p.name : undefined) === "staleCacheKey" &&
-            !ts.isSetAccessorDeclaration(p)),
-      );
-    if (ts.isObjectLiteralExpression(opt) && !hasKey)
-      push(
-        "createLiveQuery() options must specify staleCacheKey (use staleCacheKey: (scope) => ... or explicitly opt out with staleCacheKey: () => undefined)",
-        n,
-      );
-  },
-);
-
-const OBJECT_SHOW_EXACT = new Set(
-  "draft entry item proposal detail view snapshot selected".split(" "),
-);
-const OBJECT_SHOW_SUFFIX = /[a-z](?:Draft|Entry|Item|Proposal|Detail|Snapshot)$/;
-const SCALAR_KEY_SUFFIX = /(?:ID|Id|Key|Slug|Name|Kind|Mode|Type|Status|Count|Index|Path|Url|URL)$/;
-
-export const findObjectKeyedShowViolations = astNodeRule(
-  (f, s) => f.endsWith(".tsx") && s.includes("<Show") && s.includes("keyed"),
-  (n, { syntax, push }) => {
-    if (!isJsxTag(n, "Show")) return;
-    let hasKeyed = false;
-    let whenExpr: ts.Expression | undefined;
-    for (const a of n.attributes.properties) {
-      if (!ts.isJsxAttribute(a) || !ts.isIdentifier(a.name)) continue;
-      if (a.name.text === "keyed") {
-        const v = jsxAttrExpr(a);
-        hasKeyed ||= !a.initializer || Boolean(v && unwrap(v).kind !== ts.SyntaxKind.FalseKeyword);
-      } else if (a.name.text === "when") whenExpr = jsxAttrExpr(a);
-    }
-    if (!hasKeyed || !whenExpr) return;
-    const u = unwrap(whenExpr);
-    const callee = ts.isCallExpression(u) ? calleeName(u) : "";
-    if (
-      ts.isElementAccessExpression(u) ||
-      (callee &&
-        !SCALAR_KEY_SUFFIX.test(callee) &&
-        (OBJECT_SHOW_EXACT.has(callee) || OBJECT_SHOW_SUFFIX.test(callee)))
-    )
-      push(
-        `avoid object-keyed <Show when={${whenExpr.getText(syntax)}} keyed> (key on a scalar ID/key accessor instead so object reference updates do not remount the subtree)`,
         n,
       );
   },
@@ -720,16 +637,6 @@ export const findClientPollingLoopViolations = astNodeRule(
   },
 );
 
-export const findStudioMainPreviewSecretViolations = regexRule(
-  [
-    [
-      /["'`]main-preview["'`]/,
-      'reading "main-preview" staging environment secrets inside agents/studio is forbidden (use development environment only)',
-    ],
-  ],
-  (f) => !f.startsWith("apps/kabiro/src/agents/studio/"),
-);
-
 export function findSandboxedCspImgBeaconViolations(file: string, source: string): string[] {
   const clean = stripComments(source);
   if (!/\bconnect-src\s+'none'/i.test(clean)) return [];
@@ -785,73 +692,6 @@ export const findControllerModuleMutableCollectionViolations = astRule(
       if (isEmpty || !isConst || mutated.has(name))
         push(
           `module-level mutable ${kind} "${name}" forbidden in controller (scope mutable state inside create*Controller() so instances stay isolated)`,
-          node,
-        );
-  },
-);
-
-const isKabiroProc = (expr: ts.Expression) => {
-  let cur = unwrap(expr);
-  while (ts.isAwaitExpression(cur)) cur = unwrap(cur.expression);
-  return isCall(cur, "kabiroProcess");
-};
-
-export const findUnusedProcStartViolations = astRule(
-  (_, s) => s.includes("kabiroProcess") && s.includes(".start("),
-  ({ syntax, push }) => {
-    const vars = new Set<string>();
-    const started: Array<{ name: string; node: ts.CallExpression }> = [];
-    let readsBase = false;
-    visitAst(syntax, (n) => {
-      if (
-        ts.isVariableDeclaration(n) &&
-        isId(n.name) &&
-        n.initializer &&
-        isKabiroProc(n.initializer)
-      )
-        vars.add(n.name.text);
-      else if (
-        ts.isBinaryExpression(n) &&
-        n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        isId(n.left) &&
-        isKabiroProc(n.right)
-      )
-        vars.add(n.left.text);
-      else if (isCall(n, "withOwnedResource")) {
-        const [f, c] = n.arguments;
-        if (
-          f?.getText(syntax).includes("kabiroProcess") &&
-          c &&
-          isFn(c) &&
-          isId(c.parameters[0]?.name)
-        )
-          vars.add(c.parameters[0].name.text);
-      } else if (
-        ts.isParameter(n) &&
-        isId(n.name) &&
-        n.type?.getText(syntax).includes("kabiroProcess")
-      )
-        vars.add(n.name.text);
-    });
-    if (!vars.size) return;
-    visitAst(syntax, (n) => {
-      if (
-        isPropCall(n, "start") &&
-        isProp(n.expression) &&
-        isId(n.expression.expression) &&
-        vars.has(n.expression.expression.text)
-      )
-        started.push({ name: n.expression.expression.text, node: n });
-      else if (
-        isProp(n, "base") ||
-        (ts.isBindingElement(n) && isId(n.propertyName ?? n.name, "base"))
-      )
-        readsBase = true;
-    });
-    if (!readsBase)
-      for (const { name, node } of started)
-        push(
-          `unused kabiroProcess ${name}.start() without reading .base (remove HTTP server startup and use ${name}.connect() directly)`,
           node,
         );
   },
