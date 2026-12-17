@@ -11,7 +11,7 @@ import { waitForRuntimeCondition } from "./demand";
 import { readRepositoryFileAtRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import type { SubstrateActorObservation } from "./substrate-configuration";
-import type { RuntimeAttemptView } from "./types";
+import type { RuntimeAttemptView } from "./contracts";
 
 type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;

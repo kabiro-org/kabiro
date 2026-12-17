@@ -10,10 +10,10 @@ import {
   libraryCoverInput,
   mcpChoiceInput,
   mcpConnectInput,
+  mcpGrantInput,
   mcpReviewInput,
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
-import { mcpGrantInput } from "../../integrations/mcp/commands";
 import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
 
 // --- MCP ---

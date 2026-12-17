@@ -7,7 +7,7 @@ import { createModelSettingsController } from "../../agents/models/api";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
-import { isRuntimePreparingState } from "../runtime/contracts";
+import { isRuntimeStartingState } from "../runtime/contracts";
 import type {
   PersonalCodingMessage,
   PersonalCodingPendingForm,
@@ -234,7 +234,7 @@ export function createPersonalCoding(
     };
     if (!isReady(target, true)) {
       const workspaceState =
-        isRuntimePreparingState(target.attemptState) || target.attemptState === "ready"
+        isRuntimeStartingState(target.attemptState) || target.attemptState === "ready"
           ? "waking"
           : target.attemptState === "failed"
             ? "failed"

@@ -27,7 +27,7 @@ import {
 } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { reportFailure } from "../../platform/server/failure-log";
-import type { RuntimeAttemptView } from "../runtime/types";
+import type { RuntimeAttemptView } from "../runtime/contracts";
 import { commissionChangeIn, type ImplementationAdmission } from "./commission";
 import { notifyChangeIn, stopChangeWork } from "./dependencies";
 

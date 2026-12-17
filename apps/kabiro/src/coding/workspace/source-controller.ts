@@ -12,7 +12,7 @@ import {
 } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { type RuntimeHub, resolveRepositoryRevision } from "../runtime/api";
-import { isRuntimeAsleepState, isRuntimePreparingState } from "../runtime/contracts";
+import { isRuntimeAsleepState, isRuntimeStartingState } from "../runtime/contracts";
 import {
   boundedSourceBody,
   linkAbortSignal,
@@ -153,7 +153,7 @@ export function createWorkspaceSourceController(
     const ready = Boolean(
       current.attemptReadable && current.attemptID && hub.sourceConnected(current.attemptID),
     );
-    const preparing = isRuntimePreparingState(current.attemptState);
+    const preparing = isRuntimeStartingState(current.attemptState);
     const paused =
       !current.attemptID || current.attemptState === "paused" || current.attemptState === "stopped";
     return {

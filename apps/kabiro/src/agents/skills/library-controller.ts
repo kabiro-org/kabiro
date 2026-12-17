@@ -26,13 +26,13 @@ import {
   type SkillScope,
   skillChoiceInput,
   skillContentInput,
+  skillImportInput,
   skillLibrarySaveInput,
   skillRevisionInput,
   skillScopeInput,
 } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { skillImportInput } from "./commands";
 import { starterSkills } from "./starters";
 
 const starterSkillIds = starterSkills.map((s) => s.id);

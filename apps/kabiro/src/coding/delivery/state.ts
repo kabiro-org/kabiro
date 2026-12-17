@@ -6,7 +6,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../../agents/agent/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type { RuntimeAttemptView } from "../runtime/types";
+import type { RuntimeAttemptView } from "../runtime/contracts";
 import type { DeliveryView } from "./contracts";
 import type { createChangeIntegration } from "./integration";
 

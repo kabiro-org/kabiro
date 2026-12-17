@@ -11,12 +11,12 @@ import {
   type SkillRevision,
   type SkillRole,
   type skillChoiceInput,
+  type skillImportInput,
   type skillLibrarySaveInput,
 } from "#domain/skills-and-mcp";
 import type { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type { skillImportInput } from "./commands";
 import {
   createSkillLibraryController,
   parseSkillRevisionRow,

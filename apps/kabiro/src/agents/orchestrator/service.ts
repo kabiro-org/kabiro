@@ -8,11 +8,11 @@ import type {
 import type { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import type {
+  ConversationView,
   conversationObserveInput,
   conversationReadInput,
   conversationStopInput,
-} from "./commands";
-import type { ConversationView } from "./contracts";
+} from "./contracts";
 import type { createProjectAgentController } from "./controller";
 import { projectResponseStream } from "./response-stream";
 

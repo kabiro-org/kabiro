@@ -25,6 +25,7 @@ import {
   libraryCoverInput,
   type SkillRole,
   skillChoiceInput,
+  skillImportInput,
   skillLibrarySaveInput,
   skillRoleInput,
 } from "#domain/skills-and-mcp";
@@ -32,8 +33,7 @@ import {
   conversationObserveInput,
   conversationReadInput,
   conversationStopInput,
-} from "../../agents/orchestrator/commands";
-import { skillImportInput } from "../../agents/skills/commands";
+} from "../../agents/orchestrator/contracts";
 import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
 
 // --- Coding Agent ---

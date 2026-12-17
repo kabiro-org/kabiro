@@ -60,8 +60,32 @@ export type RuntimeDockTarget = {
 
 export const attemptsResponseSchema = z.object({ attempts: z.array(runtimeAttemptSchema) });
 
+export type RuntimeAttemptView = {
+  id: string;
+  projectId: string;
+  changeId: string | null;
+  workspaceId: string | null;
+  workspaceKind: "personal" | "ticket" | null;
+  ownerUserId: string | null;
+  generation: string;
+  revision: string;
+  runtimeKind: "personal" | "ticket" | "staging" | "verification" | "publication" | null;
+  currentStaging?: boolean;
+  state: string;
+  computeWait?: string | null;
+  failure: string | null;
+  createdAt: string;
+  updatedAt: string;
+  readyAt?: string | null;
+  appReadyAt?: Record<string, string>;
+  native?: {
+    engine: "substrate";
+    actorUID?: string;
+    state: string;
+    version?: string;
+  };
+};
+
 export const isRuntimeStartingState = (state: string | null | undefined) => state === "starting";
 
 export const isRuntimeAsleepState = (state: string | null | undefined) => state === "paused";
-
-export const isRuntimePreparingState = (state: string | null | undefined) => state === "starting";

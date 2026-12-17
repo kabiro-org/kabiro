@@ -4,7 +4,7 @@ import { RuntimeParentOperationError } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { agentActivityStream } from "./activity-stream";
+import { agentActivityStream } from "./service";
 import { classifyBrowserFailure } from "./browser-controller-session";
 import {
   browserMcpResult,

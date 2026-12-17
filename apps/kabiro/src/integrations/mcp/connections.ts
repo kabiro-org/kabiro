@@ -11,12 +11,12 @@ import {
   type MCPTool,
   mcpChoiceInput,
   mcpConnectInput,
+  mcpGrantInput,
   mcpReviewInput,
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { mcpGrantInput } from "./commands";
 import { mcpDigest } from "./controller-library";
 import { createMCPLibrary } from "./library-service";
 import { createRemoteConnection, secureMCPFetch } from "./oauth-provider";

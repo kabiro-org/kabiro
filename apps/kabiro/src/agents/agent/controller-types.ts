@@ -4,7 +4,7 @@ import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { TurnObservation } from "#domain/conversation";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
-import type { RuntimeAttemptView } from "../../coding/runtime/types";
+import type { RuntimeAttemptView } from "../../coding/runtime/contracts";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import {
   CommandError,
