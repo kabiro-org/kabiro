@@ -93,7 +93,10 @@
       }
     }
   }
+}
 
+/* Overrides Tailwind utility classes on nested child primitives (e.g. .hidden, .flex). */
+@layer utilities {
   .settings-content {
     &[data-skills="true"] {
       display: flex;
