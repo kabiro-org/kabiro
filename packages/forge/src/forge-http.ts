@@ -241,8 +241,22 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
   async function response(path: string, init: RequestInit = {}) {
     const result = await send(path, init);
     if (!result.ok) {
-      await result.body?.cancel().catch(() => {});
-      throw new ForgeHttpError(result.status, options.formatError?.(result.status));
+      const detail = await result
+        .text()
+        .then((raw) => {
+          try {
+            const parsed = JSON.parse(raw) as { message?: unknown };
+            return typeof parsed.message === "string" ? parsed.message.trim() : "";
+          } catch {
+            return "";
+          }
+        })
+        .catch(() => "");
+      const base = options.formatError?.(result.status);
+      throw new ForgeHttpError(
+        result.status,
+        detail && !base ? `Forge request failed with HTTP ${result.status}: ${detail}` : base,
+      );
     }
     return result;
   }

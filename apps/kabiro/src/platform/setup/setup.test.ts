@@ -287,11 +287,21 @@ describe("deterministic setup configuration validation", () => {
       "forms-admin:3002",
     ]);
     const tpl = proposal.files.find((f) => f.path === ".kabiro/actor-template.json")?.content ?? "";
-    expect(tpl).not.toContain("npm install");
-    expect(tpl).not.toContain("pnpm install");
+    expect(tpl).toContain("[ -d node_modules ] ||");
+    expect(tpl).toContain("--store-dir /tmp/pnpm-store");
     expect(tpl).toContain('"POSTGRES_USER"');
     expect(tpl).toContain('"forms"');
     expect(tpl).toContain('"forms-dev"');
+    const prebaked = proposeRepositorySetup({
+      filePaths: ["package.json", "pnpm-lock.yaml"],
+      existingFiles: {
+        "package.json": JSON.stringify({ name: "app", packageManager: "pnpm@11.8.0" }),
+      },
+      imageOverrides: { work: `registry.example.test/work@sha256:${"a".repeat(64)}` },
+    });
+    expect(
+      prebaked.files.find((f) => f.path === ".kabiro/actor-template.json")?.content,
+    ).not.toContain("pnpm install");
   });
 });
 

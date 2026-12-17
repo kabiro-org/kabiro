@@ -42,10 +42,16 @@ function formatSetupFailure(error: unknown, kind: "starter" | "import"): string 
     return "Repository authentication failed. Check your access token and repository permissions.";
   if (status === 404)
     return "The source repository could not be found. Check the Git URL and access token.";
-  if (status === 422)
+  if (status === 422) {
+    if (
+      error instanceof Error &&
+      /authentication failed|could not read username/i.test(error.message)
+    )
+      return "Repository authentication failed. Enter an access token for private repositories.";
     return kind === "import"
       ? "The repository could not be imported. Check the Git URL, access token, and repository name."
       : "The repository could not be created. Check the repository name and try again.";
+  }
   if (
     error instanceof Error &&
     /KABIRO_STARTER_IMAGES|Starter images|Starter creation requires/.test(error.message)
@@ -83,20 +89,44 @@ export function createProjectSetupController(options: {
   const { db } = options.database;
   const access = options.access ?? createAccessController(options.database);
 
+  async function createOrImportRepository(
+    repository: { owner: string; name: string },
+    input: { setupID: string; kind: "starter" | "import"; sourceURL: string },
+    importToken?: string,
+  ) {
+    try {
+      return await options.forge.createSetupRepository({
+        repository,
+        setupID: input.setupID,
+        ...(input.kind === "import" ? { sourceURL: input.sourceURL } : {}),
+        ...(importToken ? { importToken } : {}),
+      });
+    } catch (cause) {
+      if (input.kind === "import") {
+        const leftover = await options.forge
+          .setupRepository(repository, input.setupID)
+          .catch(() => null);
+        if (leftover?.empty) {
+          await options.forge.deleteRepository(repository).catch(() => undefined);
+        }
+      }
+      throw cause;
+    }
+  }
+
   async function ensureRepository(
     input: { setupID: string; slug: string; kind: "starter" | "import"; sourceURL: string },
     importToken?: string,
   ) {
     const repository = { owner: options.forgeOwner, name: input.slug };
     let observed = await options.forge.setupRepository(repository, input.setupID);
-    if (!observed) {
-      observed = await options.forge.createSetupRepository({
-        repository,
-        setupID: input.setupID,
-        ...(input.kind === "import" ? { sourceURL: input.sourceURL } : {}),
-        ...(importToken ? { importToken } : {}),
-      });
+    // Forgejo leaves an empty placeholder repository behind when an earlier import
+    // fails (e.g. missing token on a private repo). Clear it so retries succeed cleanly.
+    if (input.kind === "import" && observed?.empty) {
+      await options.forge.deleteRepository(repository).catch(() => undefined);
+      observed = null;
     }
+    observed ??= await createOrImportRepository(repository, input, importToken);
     if (isStarterProjectKind(input.kind)) {
       if (!(await options.forge.getBranch(repository, observed.defaultBranch || "main"))) {
         await options.forge.createSetupFiles({

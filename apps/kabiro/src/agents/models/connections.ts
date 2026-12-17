@@ -257,7 +257,7 @@ async function persistRoleSelectionIn(
   await db
     .update(modelPreference)
     .set({
-      settings: expression`CASE WHEN ${modelPreference.settings} ? 'planningModelId' OR ${modelPreference.settings} ? 'buildModelId' THEN ${modelPreference.settings} || ${patch}::jsonb ELSE ${fallbackIds}::jsonb || ${patch}::jsonb END`,
+      settings: expression`CASE WHEN jsonb_typeof(${modelPreference.settings}) = 'object' AND (${modelPreference.settings} ? 'planningModelId' OR ${modelPreference.settings} ? 'buildModelId') THEN ${modelPreference.settings} || ${patch}::text::jsonb ELSE ${fallbackIds}::text::jsonb || ${patch}::text::jsonb END`,
       version: expression`${modelPreference.version} + 1`,
       updatedBy: userID,
       updatedAt: expression`now()`,

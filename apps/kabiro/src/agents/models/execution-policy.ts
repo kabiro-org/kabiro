@@ -167,6 +167,112 @@ function parseStructuredLoopOutput(finalText: string, schema: z.ZodType, truncat
   throw checked.error;
 }
 
+const STREAM_IDLE_TIMEOUT_MS = 90_000;
+
+async function runSingleStreamStep(params: {
+  model: LanguageModel;
+  system: string;
+  messages: ModelPrompt;
+  tools: ReturnType<typeof tool>[];
+  toolChoice: "auto" | "none" | "required" | undefined;
+  maxOutputTokens: number | undefined;
+  signal: AbortSignal;
+  onDelta: ((chunk: string) => void) | undefined;
+  idleTimeoutMs: number;
+}) {
+  let stepText = "";
+  const toolCalls: ParsedToolCall[] = [];
+  const seenToolIDs = new Set<string>();
+  let usage: Usage | undefined;
+  let finishReason = "unknown";
+  let assistantMessage: Message | undefined;
+  let headers: Record<string, string> | undefined;
+  let receivedAnyEvent = false;
+  let timedOut = false;
+
+  const idleController = new AbortController();
+  const stepSignal = AbortSignal.any([params.signal, idleController.signal]);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetIdleTimer = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      idleController.abort(new Error("Model provider response stalled before completing"));
+    }, params.idleTimeoutMs);
+  };
+  resetIdleTimer();
+
+  try {
+    const events = ai.stream(
+      {
+        model: params.model,
+        system: params.system,
+        messages: params.messages,
+        ...(params.tools.length
+          ? { tools: params.tools, toolChoice: params.toolChoice ?? "auto" }
+          : {}),
+        ...(params.maxOutputTokens !== undefined ? { maxTokens: params.maxOutputTokens } : {}),
+      },
+      {
+        signal: stepSignal,
+        middleware: async (request, next) => {
+          // Disable keep-alive reuse on outbound provider calls so cloud load balancers
+          // (e.g. Azure Front Door) cannot silently blackhole idle pooled sockets.
+          const nextHeaders = new Headers(request.headers);
+          nextHeaders.set("connection", "close");
+          const response = await next(new Request(request, { headers: nextHeaders }));
+          headers = Object.fromEntries(response.headers.entries());
+          resetIdleTimer();
+          return response;
+        },
+      },
+    );
+
+    for await (const event of events) {
+      params.signal.throwIfAborted();
+      resetIdleTimer();
+      receivedAnyEvent = true;
+      if (event.type === "text-delta") {
+        stepText += event.text;
+        if (event.text) params.onDelta?.(event.text);
+      } else if (event.type === "tool-input-error") {
+        seenToolIDs.add(event.id);
+        toolCalls.push({
+          toolCallId: event.id,
+          toolName: event.name,
+          args: {},
+          parseError: `Invalid JSON arguments for tool call: ${event.raw.slice(0, 200)}`,
+        });
+      } else if (event.type === "tool-call" && !seenToolIDs.has(event.id)) {
+        seenToolIDs.add(event.id);
+        toolCalls.push({ toolCallId: event.id, toolName: event.name, args: event.input ?? {} });
+      } else if (event.type === "finish") {
+        usage = event.usage;
+        finishReason = event.reason;
+        assistantMessage = event.message;
+      }
+    }
+  } catch (cause) {
+    if (timedOut && !params.signal.aborted) {
+      throw Object.assign(new Error("Model provider response stalled before completing"), {
+        stalledBeforeOutput: !receivedAnyEvent && !stepText && toolCalls.length === 0,
+        cause,
+      });
+    }
+    throw cause;
+  } finally {
+    clearTimeout(idleTimer);
+  }
+
+  if (assistantMessage && !stepText) {
+    stepText = assistantMessage.content
+      .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+      .map((part) => part.text)
+      .join("");
+  }
+  return { stepText, toolCalls, usage, finishReason, assistantMessage, headers };
+}
+
 async function streamModelStep(params: {
   model: LanguageModel;
   system: string;
@@ -177,64 +283,18 @@ async function streamModelStep(params: {
   signal: AbortSignal;
   onDelta: ((chunk: string) => void) | undefined;
 }) {
-  let stepText = "";
-  const toolCalls: ParsedToolCall[] = [];
-  const seenToolIDs = new Set<string>();
-  let usage: Usage | undefined;
-  let finishReason = "unknown";
-  let assistantMessage: Message | undefined;
-  let headers: Record<string, string> | undefined;
-
-  const events = ai.stream(
-    {
-      model: params.model,
-      system: params.system,
-      messages: params.messages,
-      ...(params.tools.length
-        ? { tools: params.tools, toolChoice: params.toolChoice ?? "auto" }
-        : {}),
-      ...(params.maxOutputTokens !== undefined ? { maxTokens: params.maxOutputTokens } : {}),
-    },
-    {
-      signal: params.signal,
-      middleware: async (request, next) => {
-        const response = await next(request);
-        headers = Object.fromEntries(response.headers.entries());
-        return response;
-      },
-    },
-  );
-
-  for await (const event of events) {
-    params.signal.throwIfAborted();
-    if (event.type === "text-delta") {
-      stepText += event.text;
-      if (event.text) params.onDelta?.(event.text);
-    } else if (event.type === "tool-input-error") {
-      seenToolIDs.add(event.id);
-      toolCalls.push({
-        toolCallId: event.id,
-        toolName: event.name,
-        args: {},
-        parseError: `Invalid JSON arguments for tool call: ${event.raw.slice(0, 200)}`,
-      });
-    } else if (event.type === "tool-call" && !seenToolIDs.has(event.id)) {
-      seenToolIDs.add(event.id);
-      toolCalls.push({ toolCallId: event.id, toolName: event.name, args: event.input ?? {} });
-    } else if (event.type === "finish") {
-      usage = event.usage;
-      finishReason = event.reason;
-      assistantMessage = event.message;
+  try {
+    return await runSingleStreamStep({ ...params, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS });
+  } catch (cause) {
+    if (
+      !params.signal.aborted &&
+      cause instanceof Error &&
+      (cause as { stalledBeforeOutput?: boolean }).stalledBeforeOutput
+    ) {
+      return await runSingleStreamStep({ ...params, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS });
     }
+    throw cause;
   }
-
-  if (assistantMessage && !stepText) {
-    stepText = assistantMessage.content
-      .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-  }
-  return { stepText, toolCalls, usage, finishReason, assistantMessage, headers };
 }
 
 function appendAssistantTurn(

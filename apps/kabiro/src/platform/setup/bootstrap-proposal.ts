@@ -85,6 +85,18 @@ function detectPnpmSpec(pkg: PackageManifest | null, miseToml: string | undefine
   return "pnpm@10";
 }
 
+function pnpmPrepCommand(pnpmSpec: string): string {
+  // Keep caches strictly in /tmp (never durableDir) and skip in 0ms when
+  // pnpm and node_modules are already present (pre-baked image or warm snapshot).
+  return [
+    'TOOLS_DIR="$PWD/.kabiro-tools"',
+    'mkdir -p "$TOOLS_DIR/bin"',
+    "([ ! -d .git ] || grep -qxF .kabiro-tools .git/info/exclude 2>/dev/null || echo .kabiro-tools >> .git/info/exclude)",
+    `(command -v pnpm >/dev/null 2>&1 || [ -x "$TOOLS_DIR/bin/pnpm" ] || npm install --global --prefix "$TOOLS_DIR" --cache /tmp/npm-cache --no-audit --no-fund ${pnpmSpec})`,
+    '([ -d node_modules ] || PATH="$TOOLS_DIR/bin:$PATH" PNPM_HOME="$TOOLS_DIR/bin" pnpm install --frozen-lockfile --store-dir /tmp/pnpm-store)',
+  ].join("; ");
+}
+
 function detectStack(
   paths: ReadonlySet<string>,
   pkg: PackageManifest | null,
@@ -93,6 +105,7 @@ function detectStack(
   stack: DetectedStack;
   label: string;
   image: string;
+  prepCommand?: string | undefined;
   verifyRun: string;
 } {
   if (paths.has("pnpm-lock.yaml") || paths.has("pnpm-workspace.yaml")) {
@@ -102,7 +115,9 @@ function detectStack(
       stack: "node-pnpm",
       label: `Node ${node.major} (${pnpmSpec})`,
       image: node.image,
-      verifyRun: "pnpm test",
+      prepCommand: pnpmPrepCommand(pnpmSpec),
+      verifyRun:
+        "if [ -x .kabiro-tools/bin/pnpm ]; then .kabiro-tools/bin/pnpm test; else pnpm test; fi",
     };
   }
   if (paths.has("bun.lock") || paths.has("bun.lockb")) {
@@ -110,6 +125,8 @@ function detectStack(
       stack: "node-bun",
       label: "Bun",
       image: requirePin("bunWork"),
+      prepCommand:
+        "[ -d node_modules ] || BUN_INSTALL_CACHE_DIR=/tmp/bun-cache bun install --frozen-lockfile",
       verifyRun: "bun test",
     };
   }
@@ -119,6 +136,9 @@ function detectStack(
       stack: "node-npm",
       label: `Node ${node.major} (npm)`,
       image: node.image,
+      prepCommand: paths.has("package-lock.json")
+        ? "[ -d node_modules ] || npm ci --cache /tmp/npm-cache --no-audit --no-fund"
+        : "[ -d node_modules ] || npm install --cache /tmp/npm-cache --no-audit --no-fund",
       verifyRun: "npm test",
     };
   }
@@ -553,6 +573,9 @@ export function proposeRepositorySetup(input: {
       {
         name: "work",
         image: workImage,
+        ...(!input.imageOverrides?.["work"] && detected.prepCommand
+          ? { command: ["/bin/sh", "-ec", detected.prepCommand] }
+          : {}),
         volumeMounts: [{ name: "source", mountPath: "/workspace" }],
       },
       ...detectedServices.map((s) => ({

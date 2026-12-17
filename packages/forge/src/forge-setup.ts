@@ -24,6 +24,8 @@ export function createForgeSetup(transport: ForgeTransport) {
           await transport.json<SetupRepositoryResponse>(repositoryPath(repository)),
         ),
       ),
+    deleteRepository: (repository: ForgeRepository) =>
+      transport.deleteOptional(repositoryPath(repository)),
     createSetupRepository: (input: {
       repository: ForgeRepository;
       setupID: string;

@@ -119,9 +119,16 @@ try {
     ],
     { allowFailure: true },
   );
-  await kubectl(["delete", "secret", `${release}-backup-openbao`, "--ignore-not-found"], {
-    allowFailure: true,
-  });
+  await kubectl(
+    [
+      "delete",
+      "secret",
+      `${release}-backup-openbao`,
+      `${release}-bootstrap-state`,
+      "--ignore-not-found",
+    ],
+    { allowFailure: true },
+  );
 
   console.log(
     "[local-reset] Installing fresh Greenfield release (preserving voice cache & TLS/Substrate secrets)…",

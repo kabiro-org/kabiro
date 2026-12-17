@@ -14,6 +14,9 @@ adminEmail: admin@kabiro.local
 # Set platform (linux/arm64 or linux/amd64), development and postgres (@sha256 references).
 # Installation selects existing images; it never builds or invents them.
 starterImages: {}
+# Optional runtime artifact map (runtime-host, browser-tools, developer-ide, starter-work, starter-postgres)
+# for local/custom installs when the chart is not packaged with runtime-artifacts.json.
+runtimeArtifacts: {}
 
 # Empty uses the cluster's default dynamically provisioned RWO StorageClass.
 storageClass: ""

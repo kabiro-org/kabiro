@@ -157,9 +157,11 @@ export function SetupConfigurationStatus(props: {
   return (
     <Show when={inspection.data()?.state === "failed" || check.error()}>
       <div class="grid gap-3 rounded-md border border-line-default bg-panel p-4 text-sm">
-        <Show when={inspection.data()?.failure}>
+        <Show when={proposal.data()?.missingFiles.length || inspection.data()?.failure}>
           <p class="m-0 text-ink-muted leading-[var(--leading-body)]">
-            {plainErrorMessage(inspection.data()?.failure ?? "")}
+            {proposal.data()?.missingFiles.length
+              ? `Missing required configuration files: ${proposal.data()?.missingFiles.join(", ")}. Review the auto-generated setup below and commit it to start your Workspace, or ask Kabiro's Orchestrator to customize it.`
+              : plainErrorMessage(inspection.data()?.failure ?? "")}
           </p>
         </Show>
 

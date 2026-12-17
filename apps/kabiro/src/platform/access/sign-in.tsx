@@ -27,7 +27,14 @@ export function SignIn(props: {
     props.setError("");
     try {
       const res = await work();
-      if (res.error) throw new Error(plainErrorMessage(res.error.message ?? fallback));
+      if (res.error) {
+        const raw = res.error.message ?? fallback;
+        throw new Error(
+          /invalid email or password/i.test(raw)
+            ? t("common.signInInvalidCredentials")
+            : plainErrorMessage(raw),
+        );
+      }
       if (res.data?.url) return location.assign(res.data.url);
       if (reloadOnEmpty) return location.reload();
       setPending(false);

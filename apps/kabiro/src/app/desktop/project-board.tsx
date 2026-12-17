@@ -18,7 +18,7 @@ import { writeDockDragPayload } from "./top-dock";
 
 export function ProjectBoard(props: { visible?: boolean }) {
   const {
-    core: { signals, planning, board, windowState, pending },
+    core: { signals, planning, board, windowState, pending, projectSetup },
     controllers: { workspaceActions },
     commands: { projectCommands, ticketCommands, spaceActions },
     derived,
@@ -185,7 +185,18 @@ export function ProjectBoard(props: { visible?: boolean }) {
         when={board.selectedProject()}
         fallback={
           derived.projectsLoading() ? null : (
-            <DesktopEmpty onChoose={() => windowState.setProjectMenuOpen(true)} />
+            <DesktopEmpty
+              hasProjects={(planning.projects.data()?.length ?? 0) > 0}
+              onChoose={() => windowState.setProjectMenuOpen(true)}
+              onCreate={
+                projectSetup
+                  ? () => {
+                      windowState.closeMenus();
+                      projectSetup.open();
+                    }
+                  : undefined
+              }
+            />
           )
         }
       >

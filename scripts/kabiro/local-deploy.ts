@@ -86,8 +86,9 @@ if (!cleanDigest.startsWith("sha256:")) {
 }
 const clusterImage = `${imageBase}@${cleanDigest}`;
 
-const parsedArtifacts = process.env["KABIRO_RUNTIME_ARTIFACTS"]
-  ? (JSON.parse(process.env["KABIRO_RUNTIME_ARTIFACTS"]) as Record<string, string>)
+const rawArtifacts = process.env["KABIRO_RUNTIME_ARTIFACTS"]?.trim();
+const parsedArtifacts = rawArtifacts
+  ? (JSON.parse(rawArtifacts) as Record<string, string>)
   : undefined;
 const developerIdeImage = parsedArtifacts?.["developer-ide"];
 
@@ -107,6 +108,7 @@ if (helmUpgrade) {
       "--reset-then-reuse-values",
       "--set",
       `image=${clusterImage}`,
+      ...(rawArtifacts ? ["--set-json", `runtimeArtifacts=${rawArtifacts}`] : []),
       ...(developerIdeImage ? ["--set", `developerIDE.image=${developerIdeImage}`] : []),
       "--wait",
       "--timeout",

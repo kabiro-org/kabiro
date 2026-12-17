@@ -76,7 +76,9 @@ data:
   {{- if include "kabiro.developerIDEEnabled" . }}
   KABIRO_DEVELOPER_IDE_URL: "http://{{ include "kabiro.name" . }}-developer-ide.{{ .Release.Namespace }}.svc:3000"
   {{- end }}
-  {{- if .Files.Get "runtime-artifacts.json" }}
+  {{- if .Values.runtimeArtifacts }}
+  KABIRO_RUNTIME_ARTIFACTS: {{ toJson .Values.runtimeArtifacts | quote }}
+  {{- else if .Files.Get "runtime-artifacts.json" }}
   KABIRO_RUNTIME_ARTIFACTS: {{ .Files.Get "runtime-artifacts.json" | mustFromJson | toJson | quote }}
   {{- end }}
   {{- with .Values.starterImages }}
