@@ -3,7 +3,7 @@ import type { changeAgentPromptInput, changeAgentStartInput } from "#domain/agen
 import type { createAccessController } from "../../platform/access/api";
 import { agentActivityStream } from "./activity-stream";
 import type { newCodingConversationInput } from "./commands";
-import { agentViewSchema } from "./contracts";
+import type { AgentView } from "./contracts";
 import type { createAgentController } from "./controller";
 import { navigationMessages } from "./message-projection";
 
@@ -18,11 +18,14 @@ export function createAgentService(options: {
   >;
 }) {
   const { access, controller } = options;
-  function projectView(value: Awaited<ReturnType<typeof controller.get>>, developer: boolean) {
-    return agentViewSchema.parse({
+  function projectView(
+    value: Awaited<ReturnType<typeof controller.get>>,
+    developer: boolean,
+  ): AgentView {
+    return {
       ...value,
       messages: navigationMessages(value.messages, developer),
-    });
+    } as AgentView;
   }
   async function get(userID: string, changeID: string, history = true) {
     const projectID = await access.requireChange(userID, changeID);

@@ -1,6 +1,6 @@
 import { CommandError } from "../../shared/command-error";
 import { createManagedEventStream } from "../../shared/event-stream";
-import { type ConversationStreamEvent, conversationViewSchema } from "./contracts";
+import type { ConversationStreamEvent, ConversationView } from "./contracts";
 import type { ProjectResponseObserver } from "./controller";
 
 const DEFAULT_HEARTBEAT_MS = 15_000;
@@ -19,7 +19,7 @@ function buildAnswerEvent(
 
 // Disconnecting the browser detaches this observer, not the admitted paid work.
 export function projectResponseStream(
-  run: (observer: ProjectResponseObserver) => Promise<unknown>,
+  run: (observer: ProjectResponseObserver) => Promise<ConversationView>,
   signal: AbortSignal,
   options?: { heartbeatMs?: number },
 ) {
@@ -104,7 +104,7 @@ export function projectResponseStream(
           progress: (turnId, progress) => send({ type: "progress", turnId, progress }),
           answerText: (turnId, text) => send({ type: "answer", turnId, text }),
         });
-        send({ type: "complete", conversation: conversationViewSchema.parse(result) });
+        send({ type: "complete", conversation: result });
       } catch (cause) {
         send({
           type: "error",

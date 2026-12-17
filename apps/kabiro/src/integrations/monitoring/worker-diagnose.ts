@@ -102,8 +102,6 @@ async function settleIncidentFailure(
     .set({
       state: "blocked",
       reason: reason.slice(0, 2_000),
-      ownerToken: null,
-      ownerExpiresAt: null,
       settledAt: query<Date>`now()`,
     })
     .where(
@@ -315,11 +313,8 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         .where(diagnosingWhere);
       if (!current)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
-      await monitoringAuthorityIn(database, sql, incident.id);
       const settledBase = {
         meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::text::jsonb)`,
-        ownerToken: null,
-        ownerExpiresAt: null,
         settledAt: query<Date>`now()`,
       };
       if (result.outcome !== "fix" && result.outcome !== "ticket") {

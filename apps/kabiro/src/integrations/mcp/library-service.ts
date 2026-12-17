@@ -232,12 +232,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         return { saved: true };
       });
     },
-    async review(
-      id: string,
-      userId: string,
-      _version: number,
-      selected: Array<{ name: string; digest: string }>,
-    ) {
+    async review(id: string, userId: string, selected: Array<{ name: string; digest: string }>) {
       await database.client.begin(async (sql) => {
         await authorizeIn(sql, id, userId);
         const connection = await connectionIn(sql, id);
@@ -268,13 +263,7 @@ export function createMCPLibrary(database: MCPDatabase) {
       });
       return { saved: true };
     },
-    async grant(
-      id: string,
-      projectId: string,
-      userId: string,
-      enabled: boolean,
-      _expectedVersion: number,
-    ) {
+    async grant(id: string, projectId: string, userId: string, enabled: boolean) {
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const entry = await authorizeIn(sql, id, userId);

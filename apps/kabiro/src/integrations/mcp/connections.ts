@@ -217,8 +217,8 @@ export function createMCPConnections(
       evictCompiledMCPSchemas(id);
       return result;
     },
-    review: async (id, userId, version, selected) => {
-      const result = await baseLibrary.review(id, userId, version, selected);
+    review: async (id, userId, selected) => {
+      const result = await baseLibrary.review(id, userId, selected);
       evictCompiledMCPSchemas(id);
       return result;
     },
@@ -323,11 +323,11 @@ export function createMCPService(
       connections.connect(id, userID, parseMCPCommand(input, mcpConnectInput)),
     review: (userID: string, id: string, input: z.input<typeof mcpReviewInput>) => {
       const value = parseMCPCommand(input, mcpReviewInput);
-      return library.review(id, userID, value.expectedVersion, value.tools);
+      return library.review(id, userID, value.tools);
     },
     grant: (userID: string, id: string, input: z.input<typeof mcpGrantInput>) => {
       const value = parseMCPCommand(input, mcpGrantInput);
-      return library.grant(id, value.projectId, userID, value.enabled, value.expectedVersion);
+      return library.grant(id, value.projectId, userID, value.enabled);
     },
     disconnect: (userID: string, id: string) => library.disconnect(id, userID),
   };

@@ -366,8 +366,8 @@ test(
           const conn = await f.database.client.begin((sql) => lib.connectionIn(sql, id));
           const tool = normalizeMCPTools(conn.tools)[0];
           if (!tool) throw new Error("Tool missing");
-          await lib.review(id, mgr.id, conn.version, [{ name: tool.name, digest: tool.digest }]);
-          await lib.grant(id, f.projectID, mgr.id, true, conn.version + 1);
+          await lib.review(id, mgr.id, [{ name: tool.name, digest: tool.digest }]);
+          await lib.grant(id, f.projectID, mgr.id, true);
           await choice("required", 0);
 
           const admission = createChangeAdmission(f.database, buildModelID, undefined, {

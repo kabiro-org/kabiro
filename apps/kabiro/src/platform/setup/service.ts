@@ -2,7 +2,7 @@ import { eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project } from "#db/schema";
-import { type projectSetupCreate, type SetupTask, setupReadiness } from "#domain/project";
+import type { projectSetupCreate, SetupTask } from "#domain/project";
 import { createAccessController } from "../access/api";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "./configuration";
 import type { createProjectSetupController } from "./controller";
@@ -31,8 +31,7 @@ export function createSetupService(options: {
         files?: readonly { path: string; content: string }[] | undefined;
       },
     ) => options.inspection.commitProposal(projectID, userID, input),
-    readiness: async (userID: string, projectID: string) =>
-      setupReadiness.parse(await options.readiness.status(projectID, userID)),
+    readiness: (userID: string, projectID: string) => options.readiness.status(projectID, userID),
     scanAdoption: scanRepositoryAdoption,
     validateFiles: validateAdoptionFiles,
     async retryTask(userID: string, projectID: string, task: SetupTask) {
@@ -45,7 +44,7 @@ export function createSetupService(options: {
         .where(eq(project.id, projectID))
         .limit(1);
       await options.readiness.retry(projectID, userID, task, intent?.kind === "starter");
-      return setupReadiness.parse(await options.readiness.status(projectID, userID));
+      return options.readiness.status(projectID, userID);
     },
   };
 }

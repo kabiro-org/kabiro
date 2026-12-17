@@ -16,13 +16,7 @@ import {
   type InboxTransactionDB,
   type ProjectScope,
 } from "./attention-sources";
-import {
-  type InboxItem,
-  type InboxView,
-  type inboxReceiptInput,
-  inboxViewSchema,
-  type responsibilityInput,
-} from "./contracts";
+import type { InboxItem, InboxView, inboxReceiptInput, responsibilityInput } from "./contracts";
 import {
   peopleIn,
   readTicketAttentionIn,
@@ -231,10 +225,10 @@ async function listPooled(
   for (const source of actionSources) append(source, true);
   items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 
-  return inboxViewSchema.parse({
+  return {
     items,
     count: items.filter((item) => item.needsAction || (!item.archived && item.unread)).length,
-  });
+  };
 }
 
 async function saveReceiptIn(
@@ -255,19 +249,10 @@ async function saveReceiptIn(
   await notifyUserInboxInvalidation(transaction, userID);
 }
 
-async function validateReceiptItem(
-  database: InboxDatabase,
-  userID: string,
-  input: z.output<typeof inboxReceiptInput>,
-): Promise<void> {
+function validateReceiptItem(input: z.output<typeof inboxReceiptInput>): void {
   const prefix = input.itemId.split(":")[0] ?? "";
   if (!prefix) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-  const view = await listPooled(database, userID, prefix);
-  const item = view.items.find((entry) => entry.id === input.itemId);
-  if (!item || item.eventId !== input.eventId) {
-    throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-  }
-  if (item.needsAction && input.action === "archive") {
+  if (ACTION_PREFIX_SET.has(prefix) && input.action === "archive") {
     throw new CommandError("conflict", ACTION_ARCHIVE_MESSAGE);
   }
 }
@@ -316,7 +301,7 @@ export function createInboxService(database: InboxDatabase) {
       );
     },
     async receipt(userID: string, input: z.output<typeof inboxReceiptInput>) {
-      await validateReceiptItem(database, userID, input);
+      validateReceiptItem(input);
       return database.client.begin((transaction) => saveReceiptIn(transaction, userID, input));
     },
   };

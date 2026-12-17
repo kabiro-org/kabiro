@@ -196,7 +196,7 @@ describe("mcp library", () => {
         expect(full.state).toBe("ready");
         expect(full.allowedTools.map((t) => t.name).sort()).toEqual(["delete_issue", "read_issue"]);
         const read = must(full.tools.find((t) => t.name === "read_issue"));
-        await lib.review(libId, mgr, full.version, [{ name: read.name, digest: read.digest }]);
+        await lib.review(libId, mgr, [{ name: read.name, digest: read.digest }]);
 
         const asgn: MCPAssignment = {
           connectionId: libId,
@@ -220,7 +220,7 @@ describe("mcp library", () => {
         await expect(conns.resolveAssignment(asgn, pid, author)).rejects.toThrow(
           "not been granted",
         );
-        await lib.grant(libId, pid, mgr, true, full.version + 1);
+        await lib.grant(libId, pid, mgr, true);
         const conv = crypto.randomUUID();
         await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,mode,created_by) VALUES(${conv},${pid},'plan',${author})`;
         await lib.choose(
@@ -436,9 +436,7 @@ describe("mcp cancellation", () => {
           );
           const tool = full.tools[0];
           if (!tool) throw new Error("Owned read tool missing");
-          await connections.library.review(id, userId, full.version, [
-            { name: tool.name, digest: tool.digest },
-          ]);
+          await connections.library.review(id, userId, [{ name: tool.name, digest: tool.digest }]);
           const assignment: MCPAssignment = {
             connectionId: id,
             revisionId,
@@ -640,9 +638,7 @@ describe("mcp oauth", () => {
         const project = await addProject(database, "oauth", manager);
         const connection = await conn();
         const tool = fixtureValue(connection.tools[0], "tool");
-        await connections.library.review(id, manager, connection.version, [
-          { name: tool.name, digest: tool.digest },
-        ]);
+        await connections.library.review(id, manager, [{ name: tool.name, digest: tool.digest }]);
         const read = () =>
           connections.call(
             {

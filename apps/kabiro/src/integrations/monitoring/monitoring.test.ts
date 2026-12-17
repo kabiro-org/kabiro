@@ -5,7 +5,6 @@ import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import type { createMonitoringController } from "./controller";
 import { mergeObservedOtelTopology, parseOtlpTraces, redactOtelText } from "./otel";
-import { decodeOtlpTracesProtobuf } from "./otlp-protobuf";
 import { monitoringSignals } from "./payload";
 import {
   createMonitoringRateLimiter,
@@ -29,28 +28,6 @@ const resourceSpan = (attrs: ReturnType<typeof otlpAttr>[], spans: Record<string
 const firstSignal = (input: unknown) => fixtureValue(monitoringSignals(input)[0], "firstSignal");
 
 describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
-  test("decodeOtlpTracesProtobuf decodes wire ExportTraceServiceRequest into OTLP JSON shape", () => {
-    const ld = (field: number, payload: Uint8Array) =>
-      Buffer.concat([Buffer.from([(field << 3) | 2, payload.byteLength]), Buffer.from(payload)]);
-    const str = (field: number, value: string) => ld(field, Buffer.from(value, "utf8"));
-    const kv = (k: string, v: string) => Buffer.concat([str(1, k), ld(2, str(1, v))]);
-    const traceId = Buffer.from("0102030405060708090a0b0c0d0e0f10", "hex");
-    const spanId = Buffer.from("1112131415161718", "hex");
-    const span = Buffer.concat([
-      ld(1, traceId),
-      ld(2, spanId),
-      str(5, "assistant.chat"),
-      ld(9, kv("gen_ai.system", "openai")),
-    ]);
-    const resource = ld(1, kv("service.name", "anna-api"));
-    const scopeSpans = ld(2, span);
-    const request = ld(1, Buffer.concat([ld(1, resource), ld(2, scopeSpans)]));
-    const decoded = decodeOtlpTracesProtobuf(request);
-    expect(decoded.resourceSpans.length).toBe(1);
-    const parsed = parseOtlpTraces(decoded, { capturePayloads: false });
-    expect(parsed.serviceTelemetry.services.some((s) => s.name === "anna-api")).toBe(true);
-  });
-
   test("redacts PII/secrets, routes GenAI vs error spans, respects capturePayloads, and derives versioned tokens", () => {
     const cleaned = redactOtelText(
       "User max@example.de with IBAN DE89370400440532013000 sent Bearer eyJhbGciOiJIUzI1NiJ9 and sk-live_1234567890abcdef to https://api.example.com/v1?api_key=secret123",

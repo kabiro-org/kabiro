@@ -7,7 +7,7 @@ import type { AttentionMember } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { type InboxTicket, type InboxTransactionDB, uuidList } from "./attention-sources";
-import { type AttentionPerson, type responsibilityInput, ticketAttentionSchema } from "./contracts";
+import type { AttentionPerson, responsibilityInput } from "./contracts";
 
 const memberCapabilities = {
   develop: sql<boolean>`${projectMembership.role}='developer' OR ${authUser.administratorSince} IS NOT NULL`,
@@ -130,7 +130,6 @@ export async function readTicketAttentionIn(
       projectId: ticket.projectId,
       responsibleUserId: ticket.responsibleUserId,
       version: ticket.version,
-      responsibilityEvent: ticket.responsibilityEvent,
     })
     .from(ticket)
     .where(
@@ -144,13 +143,12 @@ export async function readTicketAttentionIn(
   ]);
   return {
     projectID: found.projectId,
-    responsibilityEvent: found.responsibilityEvent ?? null,
-    view: ticketAttentionSchema.parse({
+    view: {
       responsibleId: found.responsibleUserId,
       version: found.version,
       following: followRow?.following ?? false,
       people,
-    }),
+    },
   };
 }
 
@@ -168,23 +166,6 @@ const setTicketFollowIn = (
     .where(and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)))
     .returning({ id: ticket.id });
 
-function validateResponsibilityReplay(
-  current: Awaited<ReturnType<typeof readTicketAttentionIn>>,
-  userID: string,
-  input: z.output<typeof responsibilityInput>,
-) {
-  const receipt =
-    current.responsibilityEvent?.id === input.commandId ? current.responsibilityEvent : null;
-  if (!receipt) return null;
-  if (
-    receipt.actorId !== userID ||
-    (receipt.userId ?? null) !== input.responsibleId ||
-    receipt.expectedVersion !== input.expectedVersion
-  )
-    throw new CommandError("conflict", "Responsibility command identity changed");
-  return current.view;
-}
-
 export async function updateResponsibilityIn(
   transaction: DatabaseTransaction,
   userID: string,
@@ -193,10 +174,6 @@ export async function updateResponsibilityIn(
 ) {
   const db = drizzleTransaction(transaction);
   const current = await readTicketAttentionIn(transaction, userID, ticketID);
-  const replayed = validateResponsibilityReplay(current, userID, input);
-  if (replayed) return replayed;
-  if (current.view.version !== input.expectedVersion)
-    throw new CommandError("conflict", "Responsibility changed. Reload before assigning.");
   if (input.responsibleId && !current.view.people.some((p) => p.id === input.responsibleId))
     throw new CommandError("conflict", "Choose an active member of this Project.");
 
@@ -204,31 +181,12 @@ export async function updateResponsibilityIn(
     .update(ticket)
     .set({
       responsibleUserId: input.responsibleId,
-      version: current.view.version + 1,
+      version: sql<number>`${ticket.version} + 1`,
       updatedAt: sql`now()`,
-      responsibilityEvent: {
-        id: input.commandId,
-        actorId: userID,
-        userId: input.responsibleId,
-        expectedVersion: input.expectedVersion,
-        createdAt: new Date().toISOString(),
-      },
     })
-    .where(
-      and(
-        eq(ticket.id, ticketID),
-        eq(ticket.version, input.expectedVersion),
-        isNull(ticket.trashedAt),
-        isNull(ticket.convertedToEpicId),
-      ),
-    )
+    .where(and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)))
     .returning({ id: ticket.id });
-  if (!updated) {
-    const latest = await readTicketAttentionIn(transaction, userID, ticketID);
-    const concurrentReplay = validateResponsibilityReplay(latest, userID, input);
-    if (concurrentReplay) return concurrentReplay;
-    throw new CommandError("conflict", "Responsibility changed. Reload before assigning.");
-  }
+  if (!updated) throw new CommandError("not-found", "Ticket not found");
   if (input.responsibleId && input.responsibleId !== current.view.responsibleId)
     await setTicketFollowIn(db, ticketID, input.responsibleId, true);
   await notifyInvalidation(

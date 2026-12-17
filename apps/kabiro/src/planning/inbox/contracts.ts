@@ -1,70 +1,63 @@
 import { z } from "zod";
 
-const inboxItemKindSchema = z.enum([
-  "conversation",
-  "conversation-mention",
-  "coding",
-  "coding-mention",
-  "feedback",
-  "feedback-mention",
-  "responsibility",
-  "input",
-  "question",
-  "requirement",
-  "design",
-  "turn",
-  "change",
-  "recheck",
-  "delivery",
-  "review",
-  "verification",
-]);
-export type InboxItemKind = z.infer<typeof inboxItemKindSchema>;
+export type InboxItemKind =
+  | "conversation"
+  | "conversation-mention"
+  | "coding"
+  | "coding-mention"
+  | "feedback"
+  | "feedback-mention"
+  | "responsibility"
+  | "input"
+  | "question"
+  | "requirement"
+  | "design"
+  | "turn"
+  | "change"
+  | "recheck"
+  | "delivery"
+  | "review"
+  | "verification";
 
-const inboxItemSchema = z.object({
-  id: z.string(),
-  kind: inboxItemKindSchema.optional(),
-  eventId: z.string(),
-  projectId: z.uuid(),
-  projectName: z.string(),
-  ticketId: z.uuid().nullable(),
-  ticketTitle: z.string(),
-  title: z.string(),
-  preview: z.string(),
-  createdAt: z.string(),
-  needsAction: z.boolean(),
-  unread: z.boolean(),
-  archived: z.boolean(),
-  updates: z.number().int().positive(),
-  target: z.enum(["ticket", "conversation", "coding", "review", "inputs"]),
-  targetId: z
-    .string()
-    .min(1)
-    .max(200)
-    .regex(/^[a-zA-Z0-9:_-]+$/)
-    .nullable(),
-  contextId: z.uuid().nullable(),
-});
-export type InboxItem = z.infer<typeof inboxItemSchema>;
-export const inboxViewSchema = z.object({
-  items: z.array(inboxItemSchema),
-  count: z.number().int().nonnegative(),
-});
-export type InboxView = z.infer<typeof inboxViewSchema>;
-const attentionPersonSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  develop: z.boolean(),
-  manage: z.boolean(),
-});
-export type AttentionPerson = z.infer<typeof attentionPersonSchema>;
-export const ticketAttentionSchema = z.object({
-  responsibleId: z.uuid().nullable(),
-  version: z.number().int().positive(),
-  following: z.boolean(),
-  people: z.array(attentionPersonSchema),
-});
-export type TicketAttention = z.infer<typeof ticketAttentionSchema>;
+export type InboxItem = {
+  id: string;
+  kind?: InboxItemKind;
+  eventId: string;
+  projectId: string;
+  projectName: string;
+  ticketId: string | null;
+  ticketTitle: string;
+  title: string;
+  preview: string;
+  createdAt: string;
+  needsAction: boolean;
+  unread: boolean;
+  archived: boolean;
+  updates: number;
+  target: "ticket" | "conversation" | "coding" | "review" | "inputs";
+  targetId: string | null;
+  contextId: string | null;
+};
+
+export type InboxView = {
+  items: InboxItem[];
+  count: number;
+};
+
+export type AttentionPerson = {
+  id: string;
+  name: string;
+  develop: boolean;
+  manage: boolean;
+};
+
+export type TicketAttention = {
+  responsibleId: string | null;
+  version: number;
+  following: boolean;
+  people: AttentionPerson[];
+};
+
 export const responsibilityInput = z
   .object({
     commandId: z.uuid(),
@@ -72,6 +65,7 @@ export const responsibilityInput = z
     responsibleId: z.uuid().nullable(),
   })
   .strict();
+
 export const inboxReceiptInput = z
   .object({
     itemId: z.string().min(1).max(200),
