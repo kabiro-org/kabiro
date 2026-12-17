@@ -340,7 +340,6 @@ type SecurityOverview = {
 
 export function SecuritySettings(props: {
   company: boolean;
-  beforeCompanySignIn?: () => void;
   profile?: UserProfileSnapshot | undefined;
   onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
 }) {

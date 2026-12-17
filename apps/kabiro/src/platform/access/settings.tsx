@@ -114,7 +114,6 @@ export function AccessSettings(props: {
   userID?: string | undefined;
   systemManager: boolean;
   project?: { id: string; name: string } | undefined;
-  beforeCompanySignIn?: () => void;
 }) {
   const scope = createMemo<AccessScope>(() => ({
     projectID: props.project?.id,

@@ -11,7 +11,7 @@ import {
 } from "./ide-messages";
 import { createPersonalCoding } from "./personal-coding";
 import { boundedSourceBody } from "./source-cache";
-import { createWorkspaceSourceProtocol } from "./source-protocol";
+import { createWorkspaceSourceProtocol } from "./source-controller";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {
   test("editor/source phase machines, session slots, wait timers, selection messages, origin, and workspace IDs", async () => {

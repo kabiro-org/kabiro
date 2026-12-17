@@ -1,5 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createSignal, createStore, onCleanup, onSettled, untrack } from "solid-js";
+import { createStore, onCleanup, onSettled, untrack } from "solid-js";
 import type { EpicProposal, NonTicketConversationSpace } from "#domain/conversation";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type {
@@ -27,7 +27,6 @@ import { createKnowledgeState } from "../../planning/knowledge/state";
 import type { ProjectSummary } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { Session } from "../../platform/access/contracts";
-import { takeSettingsReturn } from "../../platform/access/settings-return";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
@@ -262,7 +261,6 @@ export function createKabiroWorkspaceControllers(
 ) {
   const {
     userID,
-    systemManager,
     navigation,
     planning,
     workspaces,
@@ -474,28 +472,7 @@ export function createKabiroWorkspaceControllers(
     startInboxItem,
   };
 
-  const securityReturn = takeSettingsReturn(userID);
-  const [securityReturnRestored, setSecurityReturnRestored] = createSignal(false);
   let selectionClearedByRemoval = false;
-  const tryRestoreSecurityReturn = (list: readonly ProjectSummary[]) => {
-    if (!securityReturn || untrack(securityReturnRestored)) return false;
-    setSecurityReturnRestored(true);
-    const project = securityReturn.project && list.find((c) => c.id === securityReturn.project?.id);
-    if (
-      (securityReturn.project && !project) ||
-      (securityReturn.scope === "system" && !systemManager)
-    )
-      return false;
-    signals.setSelectedProjectID(project?.id);
-    workspaceActions.openWorkspaceTab({
-      id: `settings:${project?.id ?? "kabiro"}`,
-      view: "settings",
-      label: t("common.settings"),
-      ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
-      settingsSelection: { scope: securityReturn.scope, category: securityReturn.category },
-    });
-    return true;
-  };
   onSettled(() =>
     planning.projectsQuery.subscribe(
       (snapshot) => {
@@ -512,7 +489,6 @@ export function createKabiroWorkspaceControllers(
           const view = untrack(windowState.workspaceView);
           if (view !== "settings" && view !== "inbox") windowState.setWorkspaceVisible(false);
         } else if (selected) selectionClearedByRemoval = false;
-        if (tryRestoreSecurityReturn(list)) return;
         const home = untrack(() => !navigation || navigation.location().view === "home");
         const kabiroTabs = untrack(() => Boolean(workspaces.states()["kabiro"]?.tabs.length));
         if (home && !selected && !selectionClearedByRemoval && !kabiroTabs && list[0])
@@ -617,7 +593,6 @@ export function createKabiroWorkspaceControllers(
   desktopNavigation = createDesktopNavigation({
     navigation,
     ready: () => {
-      if (securityReturn && !securityReturnRestored()) return false;
       if (!planning.projects.loading()) return true;
       const dest = navigation?.location();
       return Boolean(

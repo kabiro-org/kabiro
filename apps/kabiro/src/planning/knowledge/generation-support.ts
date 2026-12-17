@@ -1,7 +1,7 @@
 import { Marked } from "marked";
 import { isStructuredOutputFailure } from "#domain/conversation";
 import type { KnowledgeIcon } from "#domain/knowledge";
-import { modelProbeFailure } from "../../agents/models/probe-result";
+import { modelProbeFailure } from "../../agents/models/probe";
 
 export type WikiErrorCode = "conflict" | "structured" | "plan" | "quality" | "evidence";
 

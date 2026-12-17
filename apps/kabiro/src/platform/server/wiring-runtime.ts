@@ -45,7 +45,7 @@ import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edg
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
 import { createWorkspaceSourceController } from "../../coding/workspace/source-controller";
-import { createWorkspaceSourceProtocol } from "../../coding/workspace/source-protocol";
+import { createWorkspaceSourceProtocol } from "../../coding/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../../coding/workspace/submission";
 import { createMCPConnections } from "../../integrations/mcp/connections";

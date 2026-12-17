@@ -18,7 +18,7 @@ import { createModelConnections } from "./connections";
 import { modelEnvironment } from "./controller";
 import * as ep from "./execution-policy";
 import * as nm from "./native";
-import { modelProbeFailure, reportedModelLimits } from "./probe-result";
+import { modelProbeFailure, reportedModelLimits } from "./probe";
 import { createModelRelay } from "./relay";
 import { installationPlanningConnection, type StoredModelConnection } from "./connections";
 

@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, latest, Show, untrack } from "solid-js";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
-import { rememberSettingsReturn } from "../../platform/access/settings-return";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
@@ -103,16 +102,6 @@ export function SettingsWorkspace(props: {
     projectId: string;
     connectionId: string;
   }>();
-  const beforeCompanySignIn = () => {
-    const cur = selection();
-    if (cur.category === "people" || cur.category === "security")
-      rememberSettingsReturn({
-        userID: props.userID,
-        project: props.project,
-        ...cur,
-        category: cur.category,
-      });
-  };
   const canManage = () => props.projectManager || props.systemManager;
   const canSeeModels = () =>
     props.systemManager || (Boolean(props.project) && (props.developer || props.projectManager));
@@ -234,7 +223,6 @@ export function SettingsWorkspace(props: {
       render: () => (
         <PANELS.security
           company={selection().scope === "system"}
-          beforeCompanySignIn={beforeCompanySignIn}
           profile={props.userProfile}
           onProfileSaved={props.onProfileSaved}
         />
@@ -296,7 +284,6 @@ export function SettingsWorkspace(props: {
           userID={props.userID}
           project={selection().scope === "project" ? props.project : undefined}
           systemManager={props.systemManager}
-          beforeCompanySignIn={beforeCompanySignIn}
         />
       ),
     },
