@@ -196,7 +196,7 @@ export function applyProjectExecutionPolicy(
   if (options.applyTier) {
     const tierBase = computeTierResources(policy.computeTier, options.kind ?? "workspace");
     const tc = tierOomCeiling(policy.computeTier);
-    resources = options.oomStepFrom
+    const resolved = options.oomStepFrom
       ? applyOomStepUp(
           tierBase,
           nextOomStepUp(options.oomStepFrom, {
@@ -207,6 +207,12 @@ export function applyProjectExecutionPolicy(
           }),
         )
       : tierBase;
+    resources = base.resources
+      ? {
+          cpuMilli: Math.min(resolved.cpuMilli, base.resources.cpuMilli),
+          memoryMiB: Math.min(resolved.memoryMiB, base.resources.memoryMiB),
+        }
+      : resolved;
   }
   return { ...base, egressHosts, ...(resources ? { resources } : {}) };
 }

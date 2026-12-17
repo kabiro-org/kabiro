@@ -328,13 +328,20 @@ export function UsageSettings(props: {
                   <div class="flex items-baseline gap-2">
                     <strong class="text-xl font-semibold text-ink">
                       {formatNumber(
-                        Number(current().totalTokens.input) + Number(current().totalTokens.output),
+                        Number(current().totalTokens.input) +
+                          Number(current().totalTokens.cacheRead) +
+                          Number(current().totalTokens.cacheWrite) +
+                          Number(current().totalTokens.output),
                       )}
                     </strong>
                     <span class="text-xs text-ink-muted">
                       {t("settingsCore.usageColInputOutput")} (
-                      {formatNumber(Number(current().totalTokens.input))} /{" "}
-                      {formatNumber(Number(current().totalTokens.output))})
+                      {formatNumber(
+                        Number(current().totalTokens.input) +
+                          Number(current().totalTokens.cacheRead) +
+                          Number(current().totalTokens.cacheWrite),
+                      )}{" "}
+                      / {formatNumber(Number(current().totalTokens.output))})
                     </span>
                   </div>
                 </div>
@@ -517,7 +524,10 @@ export function UsageSettings(props: {
                               {row.provider}/{row.model}
                             </td>
                             <td class="py-2 pr-3 text-right">
-                              {formatNumber(Number(row.input))} / {formatNumber(Number(row.output))}
+                              {formatNumber(
+                                Number(row.input) + Number(row.cacheRead) + Number(row.cacheWrite),
+                              )}{" "}
+                              / {formatNumber(Number(row.output))}
                             </td>
                           </tr>
                         )}

@@ -1349,7 +1349,7 @@
   "settingsCore.securityReloadButton": "Reload security settings",
   "settingsCore.securitySessionsBody": "Manage active browser sessions on this device or across all devices.",
   "settingsCore.securitySessionsDescription": "Signing out never stops an Agent or background work.",
-  "settingsCore.securitySessionsFooterHint": "Ending all browser sessions requires a recent sign-in.",
+  "settingsCore.securitySessionsFooterHint": "Other browser sessions end immediately; active agents keep running.",
   "settingsCore.securitySessionsTitle": "Sessions",
   "settingsCore.securitySignInDescription": "Authentication policy for this Kabiro installation.",
   "settingsCore.securitySignInTitle": "Sign-in",

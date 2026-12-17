@@ -1349,7 +1349,7 @@
   "settingsCore.securityReloadButton": "Sicherheitseinstellungen neu laden",
   "settingsCore.securitySessionsBody": "Verwalte aktive Browser-Sitzungen auf diesem Gerät oder geräteübergreifend.",
   "settingsCore.securitySessionsDescription": "Abmelden stoppt niemals einen Agent oder Hintergrundarbeit.",
-  "settingsCore.securitySessionsFooterHint": "Zum Beenden aller Browser-Sitzungen ist eine kürzliche Anmeldung erforderlich.",
+  "settingsCore.securitySessionsFooterHint": "Andere Browser-Sitzungen werden sofort beendet; laufende Agents arbeiten weiter.",
   "settingsCore.securitySessionsTitle": "Sitzungen",
   "settingsCore.securitySignInDescription": "Authentifizierungsrichtlinie für diese Kabiro-Installation.",
   "settingsCore.securitySignInTitle": "Anmeldung",
