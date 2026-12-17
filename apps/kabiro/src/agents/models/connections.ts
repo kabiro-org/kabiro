@@ -396,7 +396,7 @@ export function createModelConnections(
         role: input.role,
         ...(input.role === "build" ? { reasoningEffort: reasoningEffort as CodingReasoning } : {}),
         usageSink: recordedModelUsage(database, {
-          engine: input.role === "build" ? "opencode" : "ai-sdk",
+          engine: input.role === "build" ? "opencode" : "native",
           id: `probe:${input.commandID}`,
           projectID: null,
           userID,

@@ -4,7 +4,7 @@ import type { createDatabase } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { change, ticketConversation } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { lockChangeIn } from "../../platform/access/workspace";
+import { readChangeScopeIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import {
   activateCodingContextIn,
@@ -24,7 +24,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
     transcript: { turn?: { id: string } | null; [key: string]: unknown },
   ) => {
     return database.db.transaction(async (tx) => {
-      const locked = await lockChangeIn(tx, changeID);
+      const locked = await readChangeScopeIn(tx, changeID);
       await projectDevelopmentAuthorityIn(tx, userID, locked.projectID);
       const [currentChange] = await tx
         .select({ ticketID: change.ticketId })

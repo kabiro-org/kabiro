@@ -4,7 +4,7 @@ import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { hasActiveCodingTurnIn, lockChangeIn } from "../../platform/access/workspace";
+import { hasActiveCodingTurnIn, readChangeScopeIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import {
@@ -81,7 +81,7 @@ export function createChangeIntegration(
     update: (tx: DbExecutor) => PromiseLike<{ id: string }[]>,
   ) =>
     database.db.transaction(async (tx) => {
-      const locked = await lockChangeIn(tx, changeID);
+      const locked = await readChangeScopeIn(tx, changeID);
       if (!locked.available || (await hasActiveCodingTurnIn(tx, changeID))) return false;
       return Boolean(await notifyIf(tx, await update(tx), changeID));
     });
@@ -94,7 +94,7 @@ export function createChangeIntegration(
     repositoryURL: string,
   ) {
     await database.db.transaction(async (tx) => {
-      const locked = await lockChangeIn(tx, changeID, false);
+      const locked = await readChangeScopeIn(tx, changeID);
       await projectAuthorityIn(tx, userID, locked.projectID);
       if (!locked.available || (await hasActiveCodingTurnIn(tx, changeID)))
         throw new CommandError(

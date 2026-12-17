@@ -138,7 +138,7 @@ describe("generateProjectResponse direct AI SDK loop", () => {
     });
     expect(out).toEqual({ kind: "answer", message: "Grounded answer.", citations: [] });
     expect(observed).toMatchObject({
-      source: "ai-sdk-provider",
+      source: "native-provider",
       coverage: "complete",
       inputTokens: 10,
       outputTokens: 5,

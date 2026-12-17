@@ -2,7 +2,7 @@ import { z } from "zod";
 import { nonEmpty, nonNegInt } from "./schema-primitives";
 
 export type TurnUsage = {
-  source: "ai-sdk-provider" | "opencode-provider" | "unavailable";
+  source: "native-provider" | "opencode-provider" | "unavailable";
   coverage: "complete" | "partial" | "unavailable";
   inputTokens: number | null;
   outputTokens: number | null;

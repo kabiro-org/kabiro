@@ -197,7 +197,7 @@ export const workspaceWriteAuthorityIn = async (
 ) =>
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true }));
 
-export async function lockChangeIn(sql: WorkspaceSQL, changeID: string, _lock = true) {
+export async function readChangeScopeIn(sql: WorkspaceSQL, changeID: string) {
   const lockedChange = alias(change, "change");
   const lockedTicket = alias(ticket, "ticket");
   const [locked] = await workspaceDb(sql)

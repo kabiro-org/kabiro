@@ -32,7 +32,7 @@ import type { SubstrateProjectTemplate } from "#runtime-kubernetes/substrate-pro
 import { LIVE_TURN_STATES } from "../../agents/turn-authority/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import {
-  lockChangeIn,
+  readChangeScopeIn,
   workspaceAuthorityIn,
   workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
@@ -685,7 +685,7 @@ export async function substrateWorkspaceGrantIn(
     return ws;
   }
   if (!ws.changeID) throw new CommandError("forbidden", "Ticket Workspace identity missing");
-  if (!(await lockChangeIn(tx, ws.changeID)).available)
+  if (!(await readChangeScopeIn(tx, ws.changeID)).available)
     throw new CommandError("conflict", "Ticket execution is no longer active");
   if (sourceOnly) {
     await workspaceAuthorityIn(tx, workspaceID, userID);

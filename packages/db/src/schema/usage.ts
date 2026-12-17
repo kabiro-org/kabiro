@@ -12,7 +12,7 @@ export const usageOperation = kabiroSchema.table(
     projectId: uuid("project_id").references(() => project.id, { onDelete: "cascade" }),
     userId: uuid("user_id").references(() => authUser.id),
     purpose: text("purpose").$type<UsagePurpose>().notNull(),
-    engine: text("engine").$type<"opencode" | "ai-sdk">().notNull(),
+    engine: text("engine").$type<"opencode" | "native">().notNull(),
     provider: text("provider").notNull(),
     model: text("model").notNull(),
     steps: integer("steps").default(0).notNull(),

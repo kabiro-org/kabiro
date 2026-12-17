@@ -8,7 +8,7 @@ import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import {
-  lockChangeIn,
+  readChangeScopeIn,
   workspaceAuthorityIn,
   workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
@@ -163,7 +163,7 @@ export function createWorkspaceSubmission(
   }
 
   async function authorize(tx: DbExecutor, saved: Saved, userID: string, expectedCloneURL: string) {
-    const locked = await lockChangeIn(tx, saved.changeID, false);
+    const locked = await readChangeScopeIn(tx, saved.changeID);
     await workspaceWriteAuthorityIn(tx, saved.workspaceID, userID);
     if (!locked.available)
       throw new CommandError("conflict", "Shared submission authority changed");
@@ -245,7 +245,7 @@ export function createWorkspaceSubmission(
     commitSHA: string,
   ) {
     await database.db.transaction(async (tx) => {
-      const locked = await lockChangeIn(tx, saved.changeID);
+      const locked = await readChangeScopeIn(tx, saved.changeID);
       await tx
         .update(change)
         .set({
@@ -294,7 +294,7 @@ export function createWorkspaceSubmission(
     message: string,
   ) {
     const outcome = await database.db.transaction(async (tx) => {
-      await lockChangeIn(tx, saved.changeID);
+      await readChangeScopeIn(tx, saved.changeID);
       const [current] = await tx
         .select({
           headSha: change.headSha,

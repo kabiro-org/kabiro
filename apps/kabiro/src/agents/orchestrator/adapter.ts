@@ -92,7 +92,7 @@ export function observeProjectUsage(steps: readonly { usage: unknown }[]): TurnU
     return Number.isSafeInteger(total) ? total : null;
   };
   return {
-    source: "ai-sdk-provider",
+    source: "native-provider",
     coverage: complete ? "complete" : "partial",
     inputTokens: sum("inputTokens"),
     outputTokens: sum("outputTokens"),

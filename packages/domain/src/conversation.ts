@@ -452,7 +452,7 @@ export type TurnObservation = {
   commandId: string;
   state: AgentTurnState;
   summary?: string | null | undefined;
-  engine: "ai-sdk" | "opencode";
+  engine: "native" | "opencode";
   mode: ConversationMode;
   purpose?: "review" | undefined;
   modelId: string;

@@ -1,7 +1,7 @@
 import { sql as expression, type SQL } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { lockChangeIn } from "../../platform/access/workspace";
+import { readChangeScopeIn } from "../../platform/access/workspace";
 
 export const noChangesToSubmit = "This turn changed no files, so there is nothing new to submit.";
 export const earlierSubmissionUnchanged = " The earlier submission is unchanged.";
@@ -12,7 +12,7 @@ export async function publishWorkspaceCandidate(
   changeID: string,
 ) {
   await database.db.transaction(async (tx) => {
-    const locked = await lockChangeIn(tx, changeID);
+    const locked = await readChangeScopeIn(tx, changeID);
     if (!locked.available) return;
     // The exact human receipt authorizes checks, not another Coding turn.
     // A delayed acknowledgement cannot reopen a newer Stop or Session.

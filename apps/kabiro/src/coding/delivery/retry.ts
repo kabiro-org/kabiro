@@ -5,7 +5,7 @@ import type { change as changeModel, StagingPromotionRecord } from "#db/schema";
 import { verificationDiagnosisInput } from "#domain/agent-execution";
 import { submittedCandidate } from "../../agents/agent/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { lockChangeIn } from "../../platform/access/workspace";
+import { readChangeScopeIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { type AgentController, type Database, hasActiveAgentTurn } from "./state";
 
@@ -232,7 +232,7 @@ export async function retryDeliveryStep(
     headSHA = await step.defaultHead(target.repositoryURL);
   }
   const admitted = await database.db.transaction(async (tx) => {
-    const locked = await lockChangeIn(tx, changeID);
+    const locked = await readChangeScopeIn(tx, changeID);
     await (step.kind === "review" ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
       tx,
       userID,

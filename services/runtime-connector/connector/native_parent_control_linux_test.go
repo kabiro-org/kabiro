@@ -231,8 +231,8 @@ func TestNativeParentControlRejectsUnsupportedSourceOperations(t *testing.T) {
 	peer := f.peer()
 	f.started(peer)
 	for _, req := range []protocol.Message{
-		{Type: "operation-request", Action: "source-resume", OperationID: "old-resume"},
-		{Type: "operation-request", Action: "source-drain", OperationID: "old-drain"},
+		{Type: "operation-request", Action: "unsupported-op-a", OperationID: "op-a"},
+		{Type: "operation-request", Action: "unsupported-op-b", OperationID: "op-b"},
 	} {
 		f.write(peer, req)
 		f.reply(peer, req, "operation requires its native Work or isolated browser owner")
@@ -276,8 +276,8 @@ func TestNativeParentControlReconnectRetainsOriginalTransport(t *testing.T) {
 	f.started(second)
 	testutil.Must(t, git.process.Signal(syscall.Signal(0)))
 	probes := []protocol.Message{
-		{Type: "operation-request", Action: "source-drain", OperationID: "retired-drain"},
-		{Type: "operation-request", Action: "source-resume", OperationID: "retired-resume"},
+		{Type: "operation-request", Action: "unsupported-op-a", OperationID: "probe-a"},
+		{Type: "operation-request", Action: "unsupported-op-b", OperationID: "probe-b"},
 	}
 	for _, p := range probes {
 		f.write(second, p)

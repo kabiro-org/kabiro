@@ -78,7 +78,7 @@ export function AgentBlockers(props: {
   };
   const [dismissedTurnID, setDismissedTurnID] = createSignal<string>();
   const turnFailure = () => {
-    if (blocked() || props.turn?.engine !== "ai-sdk") return undefined;
+    if (blocked() || props.turn?.engine !== "native") return undefined;
     const notice = resolveTurnNotice(props.turn);
     if (!notice || notice.id === dismissedTurnID()) return undefined;
     return notice;

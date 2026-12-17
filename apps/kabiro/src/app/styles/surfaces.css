@@ -93,9 +93,7 @@
       }
     }
   }
-}
 
-@layer utilities {
   .settings-content {
     &[data-skills="true"] {
       display: flex;

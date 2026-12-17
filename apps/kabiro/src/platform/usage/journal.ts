@@ -12,7 +12,7 @@ export type UsageOperation = {
   projectID: string | null;
   userID: string | null;
   purpose: UsagePurpose;
-  engine: "opencode" | "ai-sdk";
+  engine: "opencode" | "native";
   provider: string;
   model: string;
 };
@@ -281,7 +281,7 @@ export function recordedModelUsage(
 ): ModelUsageSink {
   const journal = createUsageJournal(database);
   return {
-    begin: () => journal.begin({ ...input, engine: input.engine ?? "ai-sdk" }),
+    begin: () => journal.begin({ ...input, engine: input.engine ?? "native" }),
     record: (value) => journal.record(input.id, value),
     settle: (outcome) => journal.settle(input.id, outcome),
   };

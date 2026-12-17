@@ -400,7 +400,7 @@ describe("follower, archives, lease renewal & usage", () => {
       { usage: { raw: { raw: { prompt_tokens: 12, completion_tokens: 4 } } } },
       { usage: { raw: { raw: { prompt_tokens: 3, completion_tokens: 2 } } } },
     ]);
-    expect(usage).toMatchObject({ source: "ai-sdk-provider", inputTokens: 15, outputTokens: 6 });
+    expect(usage).toMatchObject({ source: "native-provider", inputTokens: 15, outputTokens: 6 });
 
     let now = 0;
     const obs = createUsageObservations(() => now);
