@@ -663,7 +663,6 @@ export function createSubstrateBrowsers(
     async operation(scope: BrowserExecutionScope, operation: SubstrateBrowserOperation) {
       const live = connections.get(scope.id);
       if (!live) {
-        if (operation.action === "browser-renew") return {};
         throw new RuntimeParentOperationError(
           operation.action,
           "browser session requires owned cleanup after parent restart; do not replay a UI mutation",

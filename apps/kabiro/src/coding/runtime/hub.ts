@@ -590,13 +590,7 @@ export class RuntimeHub {
     id: string,
     op: Record<string, string | number> & { operationId: string; action: string },
   ) {
-    return this.#dispatch(
-      "parent",
-      id,
-      { ...op },
-      this.#pendingParent,
-      op.action === "browser-renew" ? 5_000 : 60_000,
-    );
+    return this.#dispatch("parent", id, { ...op }, this.#pendingParent, 60_000);
   }
   async childOperation(id: string, op: Record<string, string>, timeoutMS = 20_000) {
     if (op["operationId"] && this.#pendingChild.has(op["operationId"]))

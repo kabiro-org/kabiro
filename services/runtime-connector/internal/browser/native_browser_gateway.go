@@ -544,10 +544,6 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			scope, err := decodeBrowserRuntimeRequest(*op, worker.assignment, false)
 			if err != nil {
 				sendOpError(op, "browser operation does not match its admitted execution scope")
-			} else if op.Action == "browser-renew" {
-				if !runOp(*op, scope) {
-					return
-				}
 			} else {
 				if op.Action == "browser-close" {
 					worker.cancel()

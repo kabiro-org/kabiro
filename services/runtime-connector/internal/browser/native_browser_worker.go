@@ -216,7 +216,6 @@ func (worker *nativeBrowserWorker) handleScoped(ctx context.Context, message pro
 			response.Data, err = worker.call(scope)
 		case "desktop-call":
 			response.Data, err = worker.callDesktop(ctx, scope)
-		case "browser-renew":
 		case "browser-close":
 			err = worker.close()
 		case "browser-recording-finish":

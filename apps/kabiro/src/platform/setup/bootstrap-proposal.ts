@@ -85,20 +85,6 @@ function detectPnpmSpec(pkg: PackageManifest | null, miseToml: string | undefine
   return "pnpm@10";
 }
 
-function pnpmPrepCommand(pnpmSpec: string): string {
-  // Install the exact repo-declared pnpm version into $PWD/.kabiro-tools
-  // (excluded via .git/info/exclude so git status stays clean). Default package
-  // cache directories (/tmp/kabiro-cache/*) are injected by runtime-connector
-  // and pruned automatically after preparation so Substrate snapshots stay lean.
-  return [
-    'TOOLS_DIR="$PWD/.kabiro-tools"',
-    'mkdir -p "$TOOLS_DIR/bin"',
-    "([ ! -d .git ] || grep -qxF .kabiro-tools .git/info/exclude 2>/dev/null || echo .kabiro-tools >> .git/info/exclude)",
-    `[ -x "$TOOLS_DIR/bin/pnpm" ] || npm install --global --prefix "$TOOLS_DIR" --no-audit --no-fund ${pnpmSpec}`,
-    'PNPM_HOME="$TOOLS_DIR/bin" "$TOOLS_DIR/bin/pnpm" install --frozen-lockfile',
-  ].join(" && ");
-}
-
 function detectStack(
   paths: ReadonlySet<string>,
   pkg: PackageManifest | null,
@@ -107,7 +93,6 @@ function detectStack(
   stack: DetectedStack;
   label: string;
   image: string;
-  prepCommand: string;
   verifyRun: string;
 } {
   if (paths.has("pnpm-lock.yaml") || paths.has("pnpm-workspace.yaml")) {
@@ -117,9 +102,7 @@ function detectStack(
       stack: "node-pnpm",
       label: `Node ${node.major} (${pnpmSpec})`,
       image: node.image,
-      prepCommand: pnpmPrepCommand(pnpmSpec),
-      verifyRun:
-        "if [ -x .kabiro-tools/bin/pnpm ]; then .kabiro-tools/bin/pnpm test; else pnpm test; fi",
+      verifyRun: "pnpm test",
     };
   }
   if (paths.has("bun.lock") || paths.has("bun.lockb")) {
@@ -127,7 +110,6 @@ function detectStack(
       stack: "node-bun",
       label: "Bun",
       image: requirePin("bunWork"),
-      prepCommand: "bun install --frozen-lockfile",
       verifyRun: "bun test",
     };
   }
@@ -137,9 +119,6 @@ function detectStack(
       stack: "node-npm",
       label: `Node ${node.major} (npm)`,
       image: node.image,
-      prepCommand: paths.has("package-lock.json")
-        ? "npm ci --no-audit --no-fund"
-        : "npm install --no-audit --no-fund",
       verifyRun: "npm test",
     };
   }
@@ -148,7 +127,6 @@ function detectStack(
       stack: "go",
       label: "Go",
       image: requirePin("goWork"),
-      prepCommand: "go mod download",
       verifyRun: "go test ./...",
     };
   }
@@ -157,7 +135,6 @@ function detectStack(
       stack: "dotnet",
       label: ".NET / C#",
       image: requirePin("dotnetWork"),
-      prepCommand: "dotnet restore",
       verifyRun: "dotnet test",
     };
   }
@@ -166,9 +143,6 @@ function detectStack(
       stack: "python",
       label: "Python",
       image: requirePin("pythonWork"),
-      prepCommand: paths.has("requirements.txt")
-        ? "pip install --no-cache-dir -r requirements.txt"
-        : "pip install --no-cache-dir -e .",
       verifyRun: "pytest",
     };
   }
@@ -176,7 +150,6 @@ function detectStack(
     stack: "node-npm",
     label: "Node.js",
     image: requirePin("nodeWork"),
-    prepCommand: "true",
     verifyRun: "true",
   };
 }
@@ -580,7 +553,6 @@ export function proposeRepositorySetup(input: {
       {
         name: "work",
         image: workImage,
-        command: ["/bin/sh", "-ec", detected.prepCommand],
         volumeMounts: [{ name: "source", mountPath: "/workspace" }],
       },
       ...detectedServices.map((s) => ({

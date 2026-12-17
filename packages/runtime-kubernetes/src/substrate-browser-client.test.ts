@@ -193,7 +193,7 @@ test("mTLS handshake enforces Actor identity, retries 503 upgrades, and dispatch
       (
         await conn.operation({
           operationId: uuid(),
-          action: "browser-renew",
+          action: "browser-call",
           runtimeAttemptId: c.runtimeAttemptId,
           generation: 1,
           data: "{}",

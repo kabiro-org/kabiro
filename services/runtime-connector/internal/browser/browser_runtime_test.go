@@ -130,8 +130,6 @@ func TestBrowserNavigationRecoveryRecordingAndConfig(t *testing.T) {
 		v := poll()
 		check(t, v.Error == "" && v.Data == `{"state":"pending"}`, v)
 	}
-	spol.ExpiresAt = time.Now().Add(25 * time.Second)
-	check(t, wpol.handle(context.Background(), browserScopeMessage(wpol, spol, "browser-renew")).Error == "", "renew")
 	wpol.cancel()
 	wpol.stateMu.Lock()
 	fin := wpol.recordingFinish

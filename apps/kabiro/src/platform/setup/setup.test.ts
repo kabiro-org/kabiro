@@ -287,8 +287,8 @@ describe("deterministic setup configuration validation", () => {
       "forms-admin:3002",
     ]);
     const tpl = proposal.files.find((f) => f.path === ".kabiro/actor-template.json")?.content ?? "";
-    expect(tpl).toContain("pnpm@11.8.0");
-    expect(tpl).toContain(".kabiro-tools");
+    expect(tpl).not.toContain("npm install");
+    expect(tpl).not.toContain("pnpm install");
     expect(tpl).toContain('"POSTGRES_USER"');
     expect(tpl).toContain('"forms"');
     expect(tpl).toContain('"forms-dev"');

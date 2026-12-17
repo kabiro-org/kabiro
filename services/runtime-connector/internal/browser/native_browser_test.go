@@ -175,7 +175,7 @@ func TestNativeBrowserGatewayAndWorkerUnit(t *testing.T) {
 	conn := dial(101)
 	s := b.Scope
 	s.ExpiresAt = time.Now().Add(20 * time.Second)
-	op := nativeBrowserUnitOperation(t, b, s, "browser-renew")
+	op := nativeBrowserUnitOperation(t, b, s, "browser-close")
 	mustOK(t, conn.WriteJSON(nativeBrowserFrame{Type: "operation-request", Operation: &op}))
 	var frame nativeBrowserFrame
 	mustOK(t, conn.ReadJSON(&frame))
@@ -185,10 +185,10 @@ func TestNativeBrowserGatewayAndWorkerUnit(t *testing.T) {
 	gw.handlers.Wait()
 	dial(409)
 
-	// Worker renew, malformed/ended rejections, desktop-call, close idempotency, cache TTL, HTTP obs & parallel observe.
+	// Worker close idempotency, malformed/ended rejections, desktop-call, cache TTL, HTTP obs & parallel observe.
 	w, wb, _ := nativeBrowserUnitWorker(t, false)
 	for range 2 {
-		r := callUnitWorker(t, w, wb, 20*time.Second, "browser-renew")
+		r := callUnitWorker(t, w, wb, 20*time.Second, "browser-close")
 		_, stErr := os.Stat(w.directory)
 		check(t, r.Error == "" && w.process == nil && w.proxyStop == nil && errors.Is(stErr, os.ErrNotExist), r)
 	}
@@ -209,7 +209,7 @@ func TestNativeBrowserGatewayAndWorkerUnit(t *testing.T) {
 		{"trailing-json", nil, func(m *protocol.Message) { m.Data += "{}" }, ""},
 		{"oversize", nil, func(m *protocol.Message) { m.Data = strings.Repeat(" ", 16385) }, ""},
 		{"caller-cancelled", func(s *RuntimeRequest) { s.Call = openCall }, func(m *protocol.Message) { m.Action = "browser-call" }, "caller"},
-		{"worker-cancelled", nil, nil, "worker"}, {"unsupported-action", nil, func(m *protocol.Message) { m.Action = "browser-other" }, ""},
+		{"worker-cancelled", func(s *RuntimeRequest) { s.Call = openCall }, func(m *protocol.Message) { m.Action = "browser-call" }, "worker"}, {"unsupported-action", nil, func(m *protocol.Message) { m.Action = "browser-other" }, ""},
 		{"unopened-snapshot", func(s *RuntimeRequest) { s.Call = snapCall }, func(m *protocol.Message) { m.Action = "browser-call" }, ""},
 	} {
 		w2, b2, _ := nativeBrowserUnitWorker(t, false)
@@ -218,7 +218,7 @@ func TestNativeBrowserGatewayAndWorkerUnit(t *testing.T) {
 		if tc.scope != nil {
 			tc.scope(&sc)
 		}
-		m := nativeBrowserUnitOperation(t, b2, sc, "browser-renew")
+		m := nativeBrowserUnitOperation(t, b2, sc, "browser-call")
 		if tc.msg != nil {
 			tc.msg(&m)
 		}

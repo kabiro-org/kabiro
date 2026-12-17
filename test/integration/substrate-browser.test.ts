@@ -65,7 +65,6 @@ async function ownedBrowser() {
           return {
             async operation(op) {
               emitted.push(op.action);
-              if (op.action === "browser-renew") return {};
               const context = await callbacks.inspect("app", new AbortController().signal);
               return {
                 data: JSON.stringify({
