@@ -276,7 +276,6 @@ export const commonEn = {
   roleDeveloper: "Developer",
   instructions: "Instructions",
   personal: "Personal",
-  unknown: "Unknown",
   research: "Research",
   requirements: "Requirements",
   coding: "Coding",

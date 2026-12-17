@@ -250,7 +250,7 @@ test("native OpenAI limits and DeepSeek V4 reasoning history via AI SDK", async 
   });
 });
 
-test.each(["../learning/worker.ts", "../../integrations/monitoring/worker-diagnose.ts"])(
+test.each(["../../integrations/monitoring/worker-diagnose.ts"])(
   "%s background model resolution explicitly excludes personal configuration",
   async (path) => {
     const code = await Bun.file(new URL(path, import.meta.url)).text();

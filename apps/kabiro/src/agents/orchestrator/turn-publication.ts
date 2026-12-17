@@ -14,7 +14,6 @@ import {
   type Citation,
   lockConversation,
 } from "../conversations/api";
-import { retainLearningArtifactsIn } from "../learning/api";
 import {
   knownModelRejection,
   ModelExecutionBoundError,
@@ -430,7 +429,6 @@ export async function publishProjectOutput(
           technical,
           fullPlanningSourceCommit,
         );
-        await retainLearningArtifactsIn(tx, owner, state.learningArtifacts);
       },
     );
     if (!settled) throw new CommandError("conflict", "The Agent turn no longer owns this response");

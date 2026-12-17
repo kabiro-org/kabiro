@@ -224,7 +224,7 @@ export function createSubstrateOwner<
         ? sql`workspace_id IS NOT NULL`
         : scope === "verification"
           ? sql`isolated_kind='verification' AND verification_id IS NOT NULL AND workspace_id IS NULL`
-          : sql`workspace_id IS NULL AND change_id IS NULL AND isolated_kind IN ('staging','publication','learning')`;
+          : sql`workspace_id IS NULL AND change_id IS NULL AND isolated_kind IN ('staging','publication')`;
     const row = await hydrate(
       sql,
       sql`id=${attemptID} AND project_id=${config.projectID} AND ${scopeSQL}`,
@@ -242,8 +242,7 @@ export function createSubstrateOwner<
         : scope === "verification"
           ? sql`isolated_kind='verification' AND state IN ('starting','ready')`
           : sql`atespace IS NOT NULL AND deleted_at IS NULL
-              AND ((isolated_kind IN ('staging','publication','learning') AND state IN ('starting','ready'))
-                OR (isolated_kind='learning' AND state='failed'))`;
+              AND isolated_kind IN ('staging','publication') AND state IN ('starting','ready')`;
     const rows = await sql<{ id: string; state: string; actorUid: string | null }[]>`
       SELECT id, state, actor_uid AS "actorUid" FROM kabiro.runtime_attempt
       WHERE project_id=${config.projectID} AND provision_intent IS NOT NULL AND ${filter}`;

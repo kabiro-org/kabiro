@@ -22,7 +22,6 @@ import { codeReadInput } from "../../planning/knowledge/contracts";
 import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import type { ConversationEntry } from "../conversations/api";
-import type { LearningSourceArtifact } from "../learning/api";
 import { appendLoadedSkillRevisionIdsIn } from "../turn-authority/api";
 import { readResearch, searchResearch } from "./research-service";
 import type { ProjectTurnExecutionDeps } from "./turn-admission";
@@ -165,7 +164,6 @@ export type TurnObservationState = {
   codeRead: boolean;
   readCodeSources: Set<string>;
   projectSources: Set<string>;
-  learningArtifacts: LearningSourceArtifact[];
 };
 
 export function createTurnObservationState(
@@ -187,7 +185,6 @@ export function createTurnObservationState(
       ),
     ),
     projectSources,
-    learningArtifacts: [],
   };
 }
 
@@ -222,13 +219,6 @@ export async function assembleTurnTools(
       expectedVersion,
     );
     state.projectSources.add(`${source}:${id}`);
-    if (state.learningArtifacts.length < 3) {
-      state.learningArtifacts.push({
-        reference: `${source}:${id}:v${result.version}`,
-        body: result.body,
-        truncated: result.truncated || (offset ?? 0) > 0,
-      });
-    }
     if (result.attachments?.length) {
       await attachmentTools.discover(
         owner.id,
@@ -331,13 +321,6 @@ export async function assembleTurnTools(
                   const res = await knowledge.code(command.projectId, parsed, command.createdBy);
                   state.codeRead = true;
                   state.readCodeSources.add(`${parsed.commitSha}:${parsed.path}`);
-                  if (state.learningArtifacts.length < 3) {
-                    state.learningArtifacts.push({
-                      reference: `code:${parsed.commitSha}:${parsed.path}:${parsed.startLine}`,
-                      body: res.body,
-                      truncated: res.truncated,
-                    });
-                  }
                   return res;
                 },
               },

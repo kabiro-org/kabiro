@@ -7,11 +7,6 @@ import {
   interviewAnswerCommandInput,
 } from "#domain/conversation";
 import {
-  learningDecisionCommand,
-  learningPolicyCommand,
-  learningReviewNowCommand,
-} from "#domain/learning";
-import {
   modelConnectionWrite,
   modelDefaultsInput,
   modelRoleConnectionInput,
@@ -139,33 +134,13 @@ export const stopConversationTurn = createServerFn({ method: "POST", strict: { o
     kabiro.conversations.stop(kabiro.actorID, projectID, input),
   );
 
-// --- Learning ---
+// --- On-demand Repository Audit ---
 
-const learningArgs = z.tuple([z.uuid().nullable()]);
-
-export const getLearning = createServerFn({ method: "POST" })
-  .validator((args: [projectId: string | null]) => learningArgs.parse(args))
+export const runRepositoryAudit = createServerFn({ method: "POST" })
+  .middleware([writeMiddleware])
+  .validator(idArg)
   .handler(({ data: [projectId], context: { kabiro } }) =>
-    kabiro.learning.get(kabiro.actorID, projectId),
-  );
-
-export const saveLearning = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(learningPolicyCommand))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.learning.set(kabiro.actorID, input));
-
-export const decideLearning = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(learningDecisionCommand))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.learning.decide(kabiro.actorID, input),
-  );
-
-export const reviewLearningNow = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(learningReviewNowCommand))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.learning.reviewNow(kabiro.actorID, input),
+    kabiro.learning.auditRepository(kabiro.actorID, projectId),
   );
 
 // --- Models ---

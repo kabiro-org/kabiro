@@ -12,12 +12,7 @@ import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint"
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
 import { createAttemptOpenCodeClient } from "../../agents/agent/opencode-adapter";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
-import {
-  createLearningMcpEndpoint,
-  createOpenCodeLearningRunner,
-} from "../../agents/learning/runner";
 import { createLearningService } from "../../agents/learning/service";
-import { createLearningWorker } from "../../agents/learning/worker";
 import { createModelConnections, createModelService } from "../../agents/models/connections";
 import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
@@ -192,7 +187,7 @@ export async function wirePlatform({
     mcpConnections,
     mcpOAuthCallback: createMCPOAuthCallback(mcpConnections),
     usageService: createUsagePolicy(database),
-    learningService: createLearningService(database, accessController),
+    learningService: createLearningService(database),
   };
 }
 export type PlatformSubsystem = Awaited<ReturnType<typeof wirePlatform>>;
@@ -323,7 +318,6 @@ export async function wireRuntime({
   });
   runtimeControllerRef = runtimeController;
 
-  const learningMcpEndpoint = createLearningMcpEndpoint(runtimeSecret);
   const userSSHKeys = createUserSSHKeys(database);
   const developerEditors = createDeveloperIDEController(database, config.developerIDEURL);
   const developerIDEEdge = createDeveloperIDEEdge(
@@ -430,20 +424,6 @@ export async function wireRuntime({
     runtimeAccess,
     workspaceSources,
     runtimeController,
-    learningMcpEndpoint,
-    learningWorker: createLearningWorker(database, {
-      signingKey: runtimeSecret,
-      forge: forgeClient,
-      runLearning: createOpenCodeLearningRunner({
-        database,
-        runtime: runtimeController,
-        hub: runtimeHub,
-        mcp: learningMcpEndpoint,
-        usage: recordedOpenCodeUsage,
-        signingKey: runtimeSecret,
-        connectorURL: nativeSetup.connectorURL,
-      }),
-    }),
     workspaceCommands: createWorkspaceCommands(database, runtimeHub, runtimeController),
     personalCoding: createPersonalCoding(database, runtimeHub),
     workspaceSubmission: createWorkspaceSubmission(

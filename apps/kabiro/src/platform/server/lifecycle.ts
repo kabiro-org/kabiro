@@ -17,7 +17,6 @@ type LifecycleServices = Pick<
   | "environmentSecrets"
   | "idleCompute"
   | "knowledgeController"
-  | "learningWorker"
   | "monitoringWorker"
   | "observeRecoveredRuntimes"
   | "projectAgentController"
@@ -255,7 +254,6 @@ export function startKabiroLifecycle(
           async () => (await app.sweepVoiceStreams?.()) ?? false,
           MINUTE,
         ],
-        ["Work review is unavailable", () => app.learningWorker.sweep(), MINUTE],
         ["Review media retention is unavailable", () => app.reviewMedia.sweep(), MINUTE],
         ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), MINUTE],
       ],
@@ -298,7 +296,6 @@ export function startKabiroLifecycle(
         app.workspaceSubmission.close(),
         app.monitoringWorker.close(),
         app.deliveryController.close(),
-        app.learningWorker.close(),
         app.projectAgentController.shutdown(),
         app.knowledgeController.close(),
         app.setupReadiness.close(),

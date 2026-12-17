@@ -197,7 +197,5 @@ export const runtimeModelToken = (secret: string, attemptID: string, generation:
   hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`, generation);
 export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation: number) =>
   hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`, generation);
-export const runtimeLearningMcpToken = (secret: string, attemptID: string, generation: number) =>
-  hmacToken(secret, `kabiro-learning-mcp-v1:${attemptID}:${generation}`, generation);
 
 export const nativeLifecycleWindowMS = 420_000;

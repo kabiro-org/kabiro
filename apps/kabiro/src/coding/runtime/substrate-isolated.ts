@@ -25,7 +25,6 @@ import {
   previousCrashedOomResources,
   projectAtespaceName,
   renderOwnedProjectTemplate,
-  resolveProjectBaseTag,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   type SubstrateWorkspaceConfiguration,
@@ -69,7 +68,7 @@ type VerificationIntent = OwnedIntentBase & {
 
 type OwnedTarget =
   | { kind: "verification"; ownerID: string }
-  | { kind: "staging" | "publication" | "learning"; ownerID: string; promotionID: string | null };
+  | { kind: "staging" | "publication"; ownerID: string; promotionID: string | null };
 
 async function isOwnedAttemptReplaceable(
   sql: ReturnType<typeof createDatabase>["client"],
@@ -274,7 +273,7 @@ async function startOwnedAttempt<Intent extends OwnedIntentBase>(
 }
 
 async function buildIsolatedIntent(opts: {
-  target: { kind: "staging" | "publication" | "learning"; promotionID: string | null };
+  target: { kind: "staging" | "publication"; promotionID: string | null };
   userID: string;
   selected: SubstrateWorkspaceConfiguration;
   attemptID: string;
@@ -298,16 +297,7 @@ async function buildIsolatedIntent(opts: {
     version: envRow?.version ?? 0,
     secretKey: envRow?.secretKey ?? null,
   };
-  const sourceTag =
-    target.kind === "learning"
-      ? (priorIntent?.sourceTag ??
-        (await resolveProjectBaseTag(
-          opts.editor,
-          selected.atespace ?? projectAtespaceName(selected.projectID),
-          rendered.template.metadata.name,
-          0,
-        )))
-      : undefined;
+  const sourceTag = undefined;
   const assignment = contract
     ? buildDeclaredAppAssignment(contract, selected, opts.attemptID)
     : null;
@@ -359,7 +349,7 @@ export function createSubstrateIsolated(
     shutdownCoding,
     bindExtra: (row) => ({
       isolatedID: row.ownerId,
-      isolatedKind: row.kind as "staging" | "publication" | "learning",
+      isolatedKind: row.kind as "staging" | "publication",
       promotionID: row.intent.promotionID,
       environment: row.intent.environment,
       ...(row.intent.sourceTag ? { sourceTag: row.intent.sourceTag } : {}),
@@ -370,10 +360,9 @@ export function createSubstrateIsolated(
     recoverRow: async (row, exec) => {
       const sql = database.client;
       const bound = await runtime.loadBy(
-        sql`id=${row.id} AND project_id=${runtime.config.projectID} AND isolated_kind IN ('staging','publication','learning')`,
+        sql`id=${row.id} AND project_id=${runtime.config.projectID} AND isolated_kind IN ('staging','publication')`,
         sql,
       );
-      if (bound.kind === "learning") return void (await exec?.stop());
       await (row.state === "starting" && row.actorUid === null
         ? exec?.start(bound.intent.createdBy)
         : exec?.recover());
@@ -469,21 +458,6 @@ export function createSubstrateIsolated(
           userID,
         ),
       ),
-    learn: (reviewID: string, userID: string) =>
-      withRuntimeSingleflight(`native-isolated:learning:${reviewID}`, async () => {
-        try {
-          return await startIsolated(
-            { isolatedID: reviewID, isolatedKind: "learning", promotionID: null },
-            userID,
-          );
-        } catch (cause) {
-          await runtime
-            .forAttempt(runtimeIdentity(reviewID, 1).attemptID)
-            .then((exec) => exec?.stop())
-            .catch(() => {});
-          throw cause;
-        }
-      }),
   };
 }
 

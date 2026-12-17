@@ -199,10 +199,7 @@ export async function ensureOpenCodeMessageBoundary(
   );
 }
 
-export const openCodeActiveSessionsSchema = z.record(
-  z.string(),
-  z.object({ type: z.literal("running") }),
-);
+const openCodeActiveSessionsSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
 
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
   const session = await client.session.get({ sessionID: root }, timeout5s());
@@ -389,24 +386,6 @@ export async function awaitOpenCodeModel(
   );
 }
 
-export async function drainOpenCodeActive(
-  client: Pick<OpenCodeClient, "session">,
-  signal?: AbortSignal,
-  timeoutMS = 8_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMS;
-  while (Date.now() < deadline && !signal?.aborted) {
-    const probeSignal = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(2_000)])
-      : AbortSignal.timeout(2_000);
-    const parsed = openCodeActiveSessionsSchema.safeParse(
-      await client.session.active({ signal: probeSignal }).catch(() => null),
-    );
-    if (parsed.success && Object.keys(parsed.data).length === 0) break;
-    await Bun.sleep(400);
-  }
-}
-
 const facades = {
   kabiro_browser: {
     timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
@@ -418,7 +397,7 @@ const facades = {
   },
 };
 
-export async function connectOpenCodeRemoteMcp(
+async function connectOpenCodeRemoteMcp(
   client: OpenCodeClient,
   options: {
     server: string;

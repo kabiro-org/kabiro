@@ -58,12 +58,6 @@ export function formatUuidV5(digest: Uint8Array, fixedVariant = false): string {
 export const IGNORED_REPO_PATH =
   /(?:^|\/)(?:node_modules|dist|build|\.git|\.next|\.astro|coverage)(?:\/|$)/i;
 
-export function fnv1a32(value: string): number {
-  let hash = 2166136261;
-  for (const ch of value) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
-  return hash >>> 0;
-}
-
 export function hasParentCycle(
   items: readonly { id: string; parentId?: string | null | undefined }[],
   id: string,

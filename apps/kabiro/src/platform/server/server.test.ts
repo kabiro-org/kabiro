@@ -34,7 +34,6 @@ const SERVICE_NAMES = [
   "executionReserve",
   "idleCompute",
   "knowledgeController",
-  "learningWorker",
   "mcpConnections",
   "monitoringWorker",
   "projectAgentController",

@@ -62,7 +62,7 @@ type Tx = DatabaseTransaction;
 type SubstrateSQL = SubstrateDatabase["client"] | Tx;
 
 export type SubstrateIsolatedOwner = {
-  isolatedKind: "staging" | "publication" | "learning";
+  isolatedKind: "staging" | "publication";
   isolatedID: string;
   promotionID: string | null;
 };
@@ -215,7 +215,7 @@ export function applyProjectExecutionPolicy(
 export async function previousCrashedOomResources(
   sql: SubstrateSQL,
   ownerID: string,
-  kind: "workspace" | "staging" | "publication" | "verification" | "learning",
+  kind: "workspace" | "staging" | "publication" | "verification",
 ): Promise<ComputeSize | null> {
   const [row] = await sql<
     {
@@ -645,7 +645,7 @@ export async function retainedSourceIn(sql: Tx, workspaceID: string, attemptID: 
 export async function isolatedPrincipalIn(
   sql: Tx,
   id: string,
-  kinds: readonly ("verification" | "staging" | "publication" | "learning")[],
+  kinds: readonly ("verification" | "staging" | "publication")[],
 ) {
   return requireRow(
     await sql<{ userID: string }[]>`
@@ -729,43 +729,34 @@ export async function substrateIsolatedAuthorityIn(
 ): Promise<IsolatedScope & { projectID: string; changeID: null }> {
   const devOnly = owner.isolatedKind !== "staging";
   if (devOnly && owner.promotionID)
-    throw new CommandError(
-      "conflict",
-      `${owner.isolatedKind === "learning" ? "Learning" : "Publication"} owner is invalid`,
-    );
+    throw new CommandError("conflict", "Publication owner is invalid");
   if (!devOnly && !owner.promotionID && owner.isolatedID !== substrateStagingOwner(projectID))
     throw new CommandError("conflict", "Initial Staging execution identity is invalid");
   const [body, conflict]: [ReturnType<Tx>, string] =
-    owner.isolatedKind === "learning"
+    owner.isolatedKind === "publication"
       ? [
-          sql`r.commit_sha AS revision, ${NULL_RUNNER(sql)} FROM kabiro.learning_review r JOIN kabiro.project p ON p.id=r.project_id
-            WHERE r.id=${owner.isolatedID} AND r.project_id=${projectID} AND r.state='running' AND r.commit_sha IS NOT NULL AND r.owner_expires_at > clock_timestamp()`,
-          "Active learning review authority is required",
-        ]
-      : owner.isolatedKind === "publication"
-        ? [
-            sql`r.commit_sha AS revision, r.attempt->>'runnerUuid' AS "runnerUUID", r.attempt->>'runnerToken' AS "runnerToken", r.attempt->>'jobHandle' AS "jobHandle", r.version
+          sql`r.commit_sha AS revision, r.attempt->>'runnerUuid' AS "runnerUUID", r.attempt->>'runnerToken' AS "runnerToken", r.attempt->>'jobHandle' AS "jobHandle", r.version
               FROM kabiro.project_release r JOIN kabiro.project p ON p.id=r.project_id
               WHERE (r.id=${owner.isolatedID} OR r.attempt->>'id'=${owner.isolatedID}) AND r.attempt IS NOT NULL AND r.project_id=${projectID} AND r.created_by=${userID}
                 AND r.state='running' AND r.attempt->>'state'='running' AND (r.attempt->>'runId') IS NOT NULL AND (r.attempt->>'runnerUuid') IS NOT NULL
                 AND (r.attempt->>'runnerToken') IS NOT NULL AND (r.attempt->>'jobHandle') IS NOT NULL AND ((r.attempt->>'runtimeAttemptId') IS NULL OR r.attempt->>'runtimeAttemptId'=${attemptID})`,
-            "Current exact native publication job is required",
-          ]
-        : owner.promotionID
-          ? [
-              sql`c.staging_promotion->>'commitSha' AS revision, ${NULL_RUNNER(sql)}
+          "Current exact native publication job is required",
+        ]
+      : owner.promotionID
+        ? [
+            sql`c.staging_promotion->>'commitSha' AS revision, ${NULL_RUNNER(sql)}
                 FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL JOIN kabiro.project p ON p.id=c.project_id
                 WHERE c.project_id=${projectID} AND c.staging_promotion->>'id'=${owner.promotionID} AND c.meta->'merge'->>'state'='succeeded' AND c.meta->'merge'->>'commitSha'=c.staging_promotion->>'commitSha'
                   AND (((c.staging_promotion->>'state') IN ('pending','starting') AND c.state='delivering' AND c.cancel_requested_at IS NULL) OR (c.staging_promotion->>'state'='succeeded' AND c.state='delivered' AND p.staging_preview->>'runtimeAttemptId'=${attemptID}))
                   AND ((${owner.isolatedID === owner.promotionID} AND (c.staging_promotion->>'replacementRuntimeAttemptId') IS NULL) OR c.staging_promotion->>'replacementRuntimeAttemptId'=${attemptID})`,
-              "Current approved exact-commit native promotion is required",
-            ]
-          : [
-              sql`p.staging_preview->>'revision' AS revision, ${NULL_RUNNER(sql)} FROM kabiro.project p
+            "Current approved exact-commit native promotion is required",
+          ]
+        : [
+            sql`p.staging_preview->>'revision' AS revision, ${NULL_RUNNER(sql)} FROM kabiro.project p
                 WHERE p.id=${projectID} AND p.staging_preview IS NOT NULL AND ((p.staging_preview->>'runtimeAttemptId') IS NULL OR (p.staging_preview->>'runtimeAttemptId')=${attemptID}
                   OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt pred WHERE pred.id=(p.staging_preview->>'runtimeAttemptId')::uuid AND pred.state='stopped'))`,
-              "Current native Staging Preview intent is required",
-            ];
+            "Current native Staging Preview intent is required",
+          ];
   return queryProjectScope<IsolatedScope>(sql, projectID, userID, devOnly, body, conflict);
 }
 

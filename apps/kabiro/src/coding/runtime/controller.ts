@@ -39,7 +39,7 @@ import {
 } from "./substrate-workspaces";
 
 type Database = ReturnType<typeof createDatabase>;
-type IsolatedRuntimeKind = "staging" | "verification" | "publication" | "learning" | null;
+type IsolatedRuntimeKind = "staging" | "verification" | "publication" | null;
 type ProjectOwners = {
   workspaces: ReturnType<typeof createSubstrateWorkspaces>;
   verification: ReturnType<typeof createSubstrateVerification>;
@@ -50,7 +50,7 @@ export const selectRuntimeOwner = <I, V, W>(
   owners: { isolated: I; verification: V; workspaces: W },
   isolatedKind: IsolatedRuntimeKind,
 ): I | V | W =>
-  isolatedKind === "staging" || isolatedKind === "publication" || isolatedKind === "learning"
+  isolatedKind === "staging" || isolatedKind === "publication"
     ? owners.isolated
     : isolatedKind === "verification"
       ? owners.verification
@@ -237,10 +237,6 @@ export function createRuntimeController(
         "Publication",
         (p) => p.isolated.publish(publicationID, userID),
       ),
-    async startLearning(projectID: string, reviewID: string, userID: string) {
-      await requireSetupReady(database.client, projectID);
-      return recordedAttempt(await project(projectID).isolated.learn(reviewID, userID));
-    },
     startStagingReplacement: (promotionID: string, userID: string) =>
       startInProject(
         database.client<{ projectID: string }[]>`

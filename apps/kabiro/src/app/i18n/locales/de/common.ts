@@ -286,7 +286,6 @@ export const commonDe: MatchingTranslations<typeof commonEn> = {
   roleDeveloper: "Developer",
   instructions: "Anweisungen",
   personal: "Persönlich",
-  unknown: "Unbekannt",
   research: "Recherche",
   requirements: "Anforderungen",
   coding: "Coding",

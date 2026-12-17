@@ -1,12 +1,6 @@
 import { and, desc, eq, sql as expression, gt, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import {
-  agentTurn,
-  change,
-  learningReview,
-  runtimeAttempt,
-  workspaceCodingSession,
-} from "#db/schema";
+import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
 import { type ModelConnectionReference, modelConnectionReference } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
@@ -306,34 +300,6 @@ export function createModelRelay(
     if (!runtime) return new Response("Unauthorized", { status: 401 });
 
     const shared = { request, connections, fallbackConnection: connection, suffix };
-
-    if (runtime.isolatedKind === "learning" && runtime.isolatedOwnerId !== null) {
-      const [review] = await database.db
-        .select({
-          modelId: learningReview.modelId,
-          modelConnection: learningReview.modelConnection,
-        })
-        .from(learningReview)
-        .where(
-          and(
-            eq(learningReview.id, runtime.isolatedOwnerId),
-            eq(learningReview.state, "running"),
-            gt(learningReview.ownerExpiresAt, expression`clock_timestamp()`),
-          ),
-        );
-      if (!review) return json({ error: "No active Learning authority for model inference" }, 403);
-      return executeRelay({
-        ...shared,
-        modelConnection: review.modelConnection as ModelConnectionReference | null,
-        codingReasoning: null,
-        retryOn400: true,
-        modelLabel: review.modelId,
-        validate: (payload, resolved) =>
-          (googleRelayModel(suffix) ?? payload.model) !== review.modelId
-            ? json({ error: "Model does not match the admitted Learning review" }, 403)
-            : validateProviderTransport(resolved.provider, suffix),
-      });
-    }
 
     if (runtime.changeId === null && runtime.workspaceId !== null) {
       const [personalSession] = await database.db

@@ -14,13 +14,9 @@ export {
   type RawOpenCodeMessage,
 } from "./message-projection";
 export {
-  awaitOpenCodeModel,
-  connectOpenCodeRemoteMcp,
   createAttemptOpenCodeClient,
   createOpenCodeClient,
-  drainOpenCodeActive,
   ensureOpenCodeSession as ensureNativeOpenCodeSession,
-  openCodeActiveSessionsSchema,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
 export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-lifecycle";

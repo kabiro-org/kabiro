@@ -20,7 +20,6 @@ type InternalServices = Pick<
   | "kabiroOrigin"
 > & {
   forgeConfig?: KabiroApplication["forgeConfig"];
-  learningMcpEndpoint?: KabiroApplication["learningMcpEndpoint"];
 };
 
 const notFound = () => new Response("Not found", { status: 404 });
@@ -30,7 +29,6 @@ export function createInternalProtocol(services: InternalServices) {
     buildBrowserEndpoint,
     database,
     forgeConfig,
-    learningMcpEndpoint,
     mcpSourceEndpoint,
     relayModel,
     releaseController,
@@ -54,11 +52,6 @@ export function createInternalProtocol(services: InternalServices) {
     [
       /^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/,
       (req, m) => buildBrowserEndpoint(req, { attemptID: m[1] as string, turnID: m[2] as string }),
-    ],
-    [
-      /^\/internal\/learning\/([0-9a-f-]+)$/,
-      async (req, m) =>
-        learningMcpEndpoint ? learningMcpEndpoint.handle(req, m[1] as string) : notFound(),
     ],
     [
       /^\/internal\/mcp\/([0-9a-f-]+)\/([0-9a-f-]+)$/,

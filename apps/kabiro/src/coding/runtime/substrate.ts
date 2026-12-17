@@ -279,12 +279,6 @@ export function createSubstrateExecution(
     owner: SubstrateIsolatedConfiguration,
     revision: string,
   ) {
-    if (owner.isolatedKind === "learning") {
-      const [linked] = await tx<{ id: string }[]>`
-        SELECT id FROM kabiro.learning_review WHERE id=${owner.isolatedID} AND project_id=${pid} AND state='running'`;
-      if (!linked) throw new Error("Learning review owner changed before binding");
-      return;
-    }
     if (owner.isolatedKind === "publication") {
       const [linked] = await tx<{ id: string }[]>`
         UPDATE kabiro.project_release
@@ -320,7 +314,7 @@ export function createSubstrateExecution(
     if (!env) return undefined;
     const environment = "isolatedID" in config ? config.environment.environment : "development";
     if (
-      (isolated?.isolatedKind === "publication" || isolated?.isolatedKind === "learning") &&
+      isolated?.isolatedKind === "publication" &&
       (environment !== "development" || env.version !== 0 || env.secretKey !== null)
     )
       throw new Error(`${isolated.isolatedKind} cannot inherit Project secrets`);
@@ -684,7 +678,7 @@ export function createSubstrateExecution(
           verificationID
             ? isolatedPrincipalIn(tx, attemptID, ["verification"])
             : isolated
-              ? isolatedPrincipalIn(tx, attemptID, ["staging", "publication", "learning"])
+              ? isolatedPrincipalIn(tx, attemptID, ["staging", "publication"])
               : runtimePrincipalIn(tx, attemptID, Boolean(workspaceID)),
         );
         return void (await resumeActor(sql, saved, actor, principal));

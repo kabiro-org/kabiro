@@ -523,7 +523,7 @@ export type SubstrateVerificationConfiguration = BaseSubstrateExecutionConfig & 
 };
 export type SubstrateIsolatedConfiguration = Omit<BaseSubstrateExecutionConfig, "environment"> & {
   isolatedID: string;
-  isolatedKind: "staging" | "publication" | "learning";
+  isolatedKind: "staging" | "publication";
   promotionID: string | null;
   environment: {
     environment: "development" | "main-preview";
