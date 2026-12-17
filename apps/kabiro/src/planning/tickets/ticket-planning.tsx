@@ -43,7 +43,6 @@ const PROSE_FIELDS: ReadonlyArray<
   ["context", "tickets.designCurrentSystem", "tickets.designCurrentSystem"],
   ["proposedChanges", "tickets.designProposedChanges", "tickets.designProposedChangesAria"],
 ];
-
 const LIST_FIELDS: ReadonlyArray<readonly ["decisions" | "assumptions" | "risks", TranslationKey]> =
   [
     ["decisions", "tickets.designDecisions"],
@@ -51,24 +50,22 @@ const LIST_FIELDS: ReadonlyArray<readonly ["decisions" | "assumptions" | "risks"
     ["risks", "tickets.designRisks"],
   ];
 
-function ChapterSection(props: {
+const ChapterSection = (props: {
   id: string;
   title: string;
   actions?: JSX.Element;
   children: JSX.Element;
-}) {
-  return (
-    <section id={props.id} class={CHAPTER_SECTION_CLASS} aria-label={props.title} tabindex="-1">
-      <div class="ticket-chapter-heading mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
-        <h2 class="m-0 font-display text-2xl font-normal italic leading-[1.2] text-ink">
-          {props.title}
-        </h2>
-        {props.actions}
-      </div>
-      {props.children}
-    </section>
-  );
-}
+}) => (
+  <section id={props.id} class={CHAPTER_SECTION_CLASS} aria-label={props.title} tabindex="-1">
+    <div class="ticket-chapter-heading mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+      <h2 class="m-0 font-display text-2xl font-normal italic leading-[1.2] text-ink">
+        {props.title}
+      </h2>
+      {props.actions}
+    </div>
+    {props.children}
+  </section>
+);
 
 function TechnicalProse(props: {
   value: string;
@@ -76,13 +73,13 @@ function TechnicalProse(props: {
   citations?: readonly TechnicalDesignRevision["citations"][number][] | undefined;
   onCitation?: ((reference: number) => void) | undefined;
 }) {
-  const rendered = createMemo(() => formatTechnicalDesignHTML(props.value, props.citations));
+  const html = createMemo(() => formatTechnicalDesignHTML(props.value, props.citations));
   return (
     <MarkdownReader
       value={props.value}
       label={props.label}
       class={TECHNICAL_PROSE_CLASS}
-      html={rendered()}
+      html={html()}
       onCitation={props.onCitation}
     />
   );
@@ -161,11 +158,6 @@ function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
     setSourcesOpen(true);
     sourcesContainer?.scrollIntoView({ block: "nearest" });
   };
-  const groups = () =>
-    LIST_FIELDS.map(([key, labelKey]) => ({
-      label: t(labelKey),
-      values: props.revision.content[key],
-    })).filter((g) => g.values.length);
   return (
     <div class="ticket-design-sections grid gap-3">
       <For each={PROSE_FIELDS}>
@@ -183,7 +175,12 @@ function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
           </div>
         )}
       </For>
-      <For each={groups()}>
+      <For
+        each={LIST_FIELDS.map(([key, labelKey]) => ({
+          label: t(labelKey),
+          values: props.revision.content[key],
+        })).filter((g) => g.values.length)}
+      >
         {(group) => (
           <div class={`${DESIGN_CARD_CLASS} ticket-design-list`}>
             <div class="specification-block-heading flex items-center justify-between gap-2">
@@ -260,7 +257,6 @@ function TechnicalDesignEditorForm(props: {
       ...props.draft,
       diagrams: props.draft.diagrams.map((v, i) => (i === index ? { ...v, ...patch } : v)),
     });
-
   return (
     <form
       id={props.formID}
@@ -407,13 +403,11 @@ type TechnicalDesignSectionProps = {
   onEditing?(read: (() => boolean) | undefined): void;
 };
 
-export function TechnicalDesignSections(props: TechnicalDesignSectionProps) {
-  return (
-    <For each={[props.storageKey]}>
-      {(storageKey) => <TechnicalDesignDocument {...props} storageKey={storageKey} />}
-    </For>
-  );
-}
+export const TechnicalDesignSections = (props: TechnicalDesignSectionProps) => (
+  <For each={[props.storageKey]}>
+    {(storageKey) => <TechnicalDesignDocument {...props} storageKey={storageKey} />}
+  </For>
+);
 
 function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
   const formID = createUniqueId();
@@ -461,13 +455,6 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
     }
   }
 
-  function change(content: TechnicalDesignContent) {
-    const current = editorState();
-    if (current.kind !== "editing") return;
-    setEditorState({ ...current, draft: content });
-    writeLocalDraft(props.storageKey, { id: current.baseID, content });
-  }
-
   async function save() {
     const current = editorState();
     if (current.kind !== "editing" || props.busy) return;
@@ -495,9 +482,8 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
       error = saveErrorMessage(cause);
     }
     const latest = editorState();
-    if (props.storageKey === scopeKey && latest.kind === "saving" && latest.baseID === revisionID) {
+    if (props.storageKey === scopeKey && latest.kind === "saving" && latest.baseID === revisionID)
       setEditorState({ kind: "editing", baseID: latest.baseID, draft: latest.draft, error });
-    }
   }
 
   return (
@@ -608,7 +594,12 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
               formID={formID}
               draft={active().draft}
               disabled={saving() || props.busy}
-              onChange={change}
+              onChange={(content) => {
+                const cur = editorState();
+                if (cur.kind !== "editing") return;
+                setEditorState({ ...cur, draft: content });
+                writeLocalDraft(props.storageKey, { id: cur.baseID, content });
+              }}
               onSubmit={() => void save()}
             />
           )}

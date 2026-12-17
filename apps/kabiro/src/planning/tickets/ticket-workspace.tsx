@@ -1,7 +1,9 @@
 import { createMemo, createSignal, For, flush, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { Icon } from "../../app/ui/icon";
 import type { ReviewActions } from "../../coding/review/panel";
 import { TicketDocumentHeader } from "./ticket-document-header";
+import { TechnicalDesignSections } from "./ticket-planning";
 import { documentChangedSinceImplementation } from "./ticket-section-state";
 import { canShowReviewFeedback, createTicketWorkspaceActions } from "./ticket-workspace-actions";
 import { createTicketDraft } from "./ticket-workspace-draft";
@@ -10,16 +12,11 @@ import {
   TicketReviewSection,
   TicketSaveErrorBanner,
   TicketSpecificationSection,
-  TicketTechnicalNotesDrawer,
-  TicketTechnicalSection,
-  TicketVersionHistoryDrawer,
 } from "./ticket-workspace-sections";
 import { canEditTicketSpecification, type TicketWorkspaceProps } from "./ticket-workspace-types";
+import { VersionHistory } from "./version-history";
 
 export function TicketWorkspace(props: TicketWorkspaceProps) {
-  // A Ticket owns its editor and draft lifetime. Keying the item preserves the
-  // same editor for server revisions, but never rebinds an old editor to another
-  // Ticket. The item accessor also fences late work to its original Ticket.
   return (
     <For each={[props.current]} keyed={(current) => current.ticket.id}>
       {(current) => <TicketDocument {...props} current={current()} />}
@@ -29,6 +26,7 @@ export function TicketWorkspace(props: TicketWorkspaceProps) {
 
 function TicketDocument(props: TicketWorkspaceProps) {
   let documentElement: HTMLElement | undefined;
+  let bodyEditorElement: HTMLElement | undefined;
   const [technicalEditing, setTechnicalEditing] = createSignal<() => boolean>();
   const technicalDirty = () => technicalEditing()?.() ?? false;
   const technical = createMemo(() => props.current.technicalDesigns?.[0]);
@@ -75,48 +73,9 @@ function TicketDocument(props: TicketWorkspaceProps) {
       }
     })(),
   );
-  let bodyEditorElement: HTMLElement | undefined;
 
   const canEditSpecification = () => canEditTicketSpecification(props.current.ticket);
   const draft = createTicketDraft({ props });
-
-  const hasMultipleChapters = () => Boolean(showTechnical() || props.change || props.delivery);
-
-  function focusBodyEditor() {
-    queueMicrotask(() => {
-      if (!bodyEditorElement?.isConnected) return;
-      bodyEditorElement.focus();
-    });
-  }
-
-  function cancelEditing() {
-    draft.retainDraft();
-    queueMicrotask(() => documentElement?.focus());
-  }
-
-  function handleFieldEdit(update: (value: string) => void, value: string) {
-    if (!draft.ownsEditor()) return;
-    // Autosave can acknowledge the previous draft while the field stays focused.
-    // Every new edit must regain draft protection before a server revision arrives.
-    draft.beginEditing();
-    update(value);
-    flush();
-    if (!draft.ownsEditor()) return;
-    draft.scheduleAutosave();
-  }
-
-  function handleEditorKeyDown(event: KeyboardEvent) {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && draft.hasChanges()) {
-      event.preventDefault();
-      void draft.saveChanges();
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      cancelEditing();
-    }
-  }
-
   const actions = createTicketWorkspaceActions({
     props,
     proposal: draft.proposal,
@@ -130,43 +89,71 @@ function TicketDocument(props: TicketWorkspaceProps) {
     onConfirmProposal: draft.confirmProposal,
   });
 
+  const handleFieldEdit = (update: (value: string) => void, value: string) => {
+    if (!draft.ownsEditor()) return;
+    draft.beginEditing();
+    update(value);
+    flush();
+    if (draft.ownsEditor()) draft.scheduleAutosave();
+  };
+
+  const handleEditorKeyDown = (event: KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && draft.hasChanges()) {
+      event.preventDefault();
+      void draft.saveChanges();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      draft.retainDraft();
+      queueMicrotask(() => documentElement?.focus());
+    }
+  };
+
   const versions = () => [
     ...props.current.documentRevisions,
     ...props.current.revisions.filter(
-      (revision) =>
+      (r) =>
         !props.current.documentRevisions.some(
-          (document) =>
-            document.requirementRevisionId === revision.id &&
-            document.canonicalContent === revision.canonicalContent,
+          (d) => d.requirementRevisionId === r.id && d.canonicalContent === r.canonicalContent,
         ),
     ),
   ];
-  const historicalRevision = () =>
-    versions().find((revision) => revision.id === historyRevisionID());
+  const currentRevisionID = () => draft.currentDocument()?.id ?? props.latestRevision?.id;
+  const historicalRevision = () => versions().find((r) => r.id === historyRevisionID());
   const implementationRevision = () =>
     props.current.revisions.find(
-      (revision) =>
-        revision.id === props.change?.approvedRequirementRevisionId && Boolean(revision.approvedAt),
+      (r) => r.id === props.change?.approvedRequirementRevisionId && Boolean(r.approvedAt),
     );
   const documentNotice = () =>
     Boolean(props.change) &&
     documentChangedSinceImplementation(props.current.documentRevisions, implementationRevision()) &&
     draft.currentDocument()?.id !== dismissedDocumentID();
 
-  function dismissDocumentNotice() {
-    const id = draft.currentDocument()?.id;
-    setDismissedDocumentID(id);
-    try {
-      if (id) sessionStorage.setItem(`document-notice:${props.current.ticket.id}`, id);
-    } catch {
-      // Dismissal still works for this view when browser storage is unavailable.
-    }
-  }
-
-  function closeHistory() {
+  const closeHistory = () => {
     setHistoryOpen(false);
     setHistoryRevisionID(undefined);
-  }
+  };
+
+  const renderTechnical = () => (
+    <>
+      <Show when={technical()}>
+        {(rev) => (
+          <TechnicalDesignSections
+            revision={rev()}
+            productRevisionID={props.latestRevision?.id}
+            editable={!props.change && !props.latestRevision?.approvedAt}
+            storageKey={`ticket-edit:${props.userID ?? "anonymous"}:${props.current.ticket.id}:technical`}
+            busy={props.pending || Boolean(props.planningBusy)}
+            onPlan={props.onTechnicalPlanning}
+            onSave={props.onSaveTechnicalDesign}
+            onEditing={(read) => setTechnicalEditing(() => read)}
+          />
+        )}
+      </Show>
+      <Show when={!props.planningBusy && props.current.technicalPlanningPending}>
+        <p role="status">{t("tickets.techPlanningIncomplete")}</p>
+      </Show>
+    </>
+  );
 
   return (
     <div
@@ -181,7 +168,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
             canRestore={
               canEditSpecification() &&
               Boolean(historicalRevision()) &&
-              historicalRevision()?.id !== (draft.currentDocument()?.id ?? props.latestRevision?.id)
+              historicalRevision()?.id !== currentRevisionID()
             }
             saving={draft.saving()}
             onBackToCurrent={() => setHistoryRevisionID(undefined)}
@@ -198,8 +185,8 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 ? t("tickets.elaboratedRequirementsAria")
                 : t("common.ticketDocument")
             }
-            ref={(element) => {
-              documentElement = element;
+            ref={(el) => {
+              documentElement = el;
             }}
             tabindex="-1"
           >
@@ -218,7 +205,9 @@ function TicketDocument(props: TicketWorkspaceProps) {
               implementationRevision={implementationRevision()}
               onEditTitle={(value) => handleFieldEdit(draft.setTitle, value)}
               onEditDescription={(value) => handleFieldEdit(draft.updateDescription, value)}
-              onFocusBody={focusBodyEditor}
+              onFocusBody={() =>
+                queueMicrotask(() => bodyEditorElement?.isConnected && bodyEditorElement.focus())
+              }
               onEditorKeyDown={handleEditorKeyDown}
               onToggleHistory={() => {
                 if (historyOpen()) closeHistory();
@@ -239,7 +228,13 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 setHistoryOpen(true);
                 setHistoryRevisionID(draft.currentDocument()?.id);
               }}
-              onDismissDocumentNotice={dismissDocumentNotice}
+              onDismissDocumentNotice={() => {
+                const id = draft.currentDocument()?.id;
+                setDismissedDocumentID(id);
+                try {
+                  if (id) sessionStorage.setItem(`document-notice:${props.current.ticket.id}`, id);
+                } catch {}
+              }}
             />
 
             <TicketSaveErrorBanner draft={draft} />
@@ -250,7 +245,9 @@ function TicketDocument(props: TicketWorkspaceProps) {
                   workspace={props}
                   draft={draft}
                   canEditSpecification={canEditSpecification()}
-                  showChapterHeading={!hasReviewView() && hasMultipleChapters()}
+                  showChapterHeading={
+                    !hasReviewView() && Boolean(showTechnical() || props.change || props.delivery)
+                  }
                   clampedUnderReview={hasReviewView()}
                   onRegisterBody={(el) => {
                     bodyEditorElement = el;
@@ -264,38 +261,65 @@ function TicketDocument(props: TicketWorkspaceProps) {
                   onThreadCount={setOpenReviewThreads}
                   onActions={(read) => setReviewActionSource(() => read)}
                 />
-                <Show when={!hasReviewView()}>
-                  <TicketTechnicalSection
-                    workspace={props}
-                    show={showTechnical()}
-                    technical={technical()}
-                    onEditing={(read) => setTechnicalEditing(() => read)}
-                  />
-                </Show>
+                <Show when={!hasReviewView() && showTechnical()}>{renderTechnical()}</Show>
               </div>
             </div>
           </article>
         </div>
       </div>
-      <TicketVersionHistoryDrawer
-        open={historyOpen()}
-        documentElement={() => documentElement}
-        selectedID={historyRevisionID() ?? draft.currentDocument()?.id ?? props.latestRevision?.id}
-        versions={versions()}
-        currentRevisionID={draft.currentDocument()?.id ?? props.latestRevision?.id}
-        onSelect={(id) => {
-          const currentID = draft.currentDocument()?.id ?? props.latestRevision?.id;
-          setHistoryRevisionID(id === currentID ? undefined : id);
-        }}
-        onClose={closeHistory}
-      />
-      <TicketTechnicalNotesDrawer
-        open={technicalOpen()}
-        workspace={props}
-        technical={technical()}
-        onEditing={(read) => setTechnicalEditing(() => read)}
-        onClose={() => setTechnicalOpen(false)}
-      />
+      <Show when={historyOpen()}>
+        <VersionHistory
+          opener={
+            documentElement?.querySelector<HTMLButtonElement>("button.workspace-menu-trigger") ??
+            undefined
+          }
+          label={t("tickets.specHistoryAria")}
+          selectedID={historyRevisionID() ?? currentRevisionID()}
+          versions={versions().map((r, i) => ({
+            id: r.id,
+            label: t("common.versionNumber", { version: versions().length - i }),
+            author: r.author ?? undefined,
+            createdAt: r.createdAt,
+            state: t("tickets.versionStateCombined", {
+              recency: t(
+                r.id === currentRevisionID()
+                  ? "tickets.versionStateCurrent"
+                  : "tickets.versionStateEarlier",
+              ),
+              kind: t(
+                r.approvedAt
+                  ? "tickets.versionKindImplScope"
+                  : r.authorKind === "ai"
+                    ? "tickets.versionKindAiElaboration"
+                    : "tickets.versionKindHumanEdit",
+              ),
+            }),
+          }))}
+          onSelect={(id) => setHistoryRevisionID(id === currentRevisionID() ? undefined : id)}
+          onClose={closeHistory}
+        />
+      </Show>
+      <Show when={technicalOpen() && technical()}>
+        <aside
+          class="ticket-technical-drawer flex min-h-0 min-w-0 flex-col border-l border-line-subtle bg-panel"
+          aria-label={t("tickets.chapterTechnicalDesign")}
+        >
+          <header class="ticket-technical-drawer-header flex items-center justify-between gap-2 border-b border-line-subtle px-4 py-3 font-sans text-sm font-semibold leading-[1.3] text-ink">
+            <strong>{t("tickets.chapterTechnicalDesign")}</strong>
+            <button
+              type="button"
+              class="bare-icon"
+              aria-label={t("tickets.closeTechnicalNotesAria")}
+              onClick={() => setTechnicalOpen(false)}
+            >
+              <Icon name="close" />
+            </button>
+          </header>
+          <div class="ticket-technical-drawer-body min-h-0 flex-auto overflow-auto p-4">
+            {renderTechnical()}
+          </div>
+        </aside>
+      </Show>
     </div>
   );
 }

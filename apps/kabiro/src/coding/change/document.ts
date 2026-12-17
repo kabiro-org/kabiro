@@ -1,14 +1,4 @@
-import {
-  and,
-  desc,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  notExists,
-  sql as query,
-} from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
@@ -17,7 +7,6 @@ import {
   drizzleTransaction,
   isUniqueViolation,
 } from "#db/client";
-import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   change,
   conversationEntry,
@@ -33,8 +22,9 @@ import {
   type TicketDocumentInput,
   type TicketFollowUpInput,
 } from "#domain/requirement";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { latestTicketRevisionIn, notifyTicketIn } from "./dependencies";
 
 const proposedDocument = z.object({
   ticket: z.object({ title: z.string(), description: z.string() }),
@@ -88,10 +78,8 @@ async function verifyProposalEntryIn(
       ),
     );
   const payload = entry?.payload;
-  if (payload?.["visibility"] === "developer") {
-    const { projectDevelopmentAuthorityIn } = await import("../../platform/access/authority");
+  if (payload?.["visibility"] === "developer")
     await projectDevelopmentAuthorityIn(sql, userID, ticket.projectID);
-  }
   const fullPlanning = payload?.["fullPlanning"] === true;
   const fullPlanningSource = fullPlanning
     ? z
@@ -123,31 +111,6 @@ async function verifyProposalEntryIn(
   };
 }
 
-async function findFollowUpReplayIn(
-  db: TransactionDB,
-  ticketID: string,
-  userID: string,
-  input: TicketFollowUpInput,
-) {
-  const [existing] = await db
-    .select({
-      sourceID: ticketTable.sourceTicketId,
-      followUpSource: ticketTable.followUpSource,
-      userID: ticketTable.createdBy,
-    })
-    .from(ticketTable)
-    .where(and(eq(ticketTable.id, input.commandId), isNotNull(ticketTable.followUpSource)));
-  if (!existing?.followUpSource) return null;
-  if (
-    existing.sourceID !== ticketID ||
-    existing.followUpSource.documentId !== input.expectedDocumentId ||
-    existing.followUpSource.revisionId !== input.requirementRevisionId ||
-    existing.userID !== userID
-  )
-    throw new CommandError("conflict", "This follow-up command belongs to different work");
-  return { ticketId: input.commandId };
-}
-
 async function writeDocumentSaveIn(
   db: TransactionDB,
   ticketID: string,
@@ -157,23 +120,9 @@ async function writeDocumentSaveIn(
   canonical: string,
   completeSuccess: boolean,
 ) {
-  const [[latest], [current]] = await Promise.all([
-    db
-      .select({
-        id: ticketRevision.id,
-        ordinal: ticketRevision.ordinal,
-        canonical: ticketRevision.canonicalContent,
-      })
-      .from(ticketRevision)
-      .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
-      .orderBy(desc(ticketRevision.ordinal))
-      .limit(1),
-    db
-      .select({ id: ticketRevision.id, ordinal: ticketRevision.ordinal })
-      .from(ticketRevision)
-      .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
-      .orderBy(desc(ticketRevision.ordinal))
-      .limit(1),
+  const [latest, current] = await Promise.all([
+    latestTicketRevisionIn(db, ticketID, "requirement"),
+    latestTicketRevisionIn(db, ticketID, "document"),
   ]);
   const expectedRevisionID = ticket.approvedRevisionID ?? latest?.id ?? null;
   if (
@@ -224,18 +173,33 @@ async function writeDocumentSaveIn(
     .returning({ projectId: ticketTable.projectId });
   if (!updatedTicket)
     throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
-  if (updatedTicket) {
-    await notifyInvalidation(
-      db,
-      ticketInvalidationEvents({
-        projectId: updatedTicket.projectId,
-        ticketId: ticketID,
-        planning: true,
-        conversation: true,
-      }),
-    );
-  }
+  await notifyTicketIn(db, updatedTicket.projectId, ticketID);
   return revisionID;
+}
+
+async function checkFollowUpReplayIn(
+  db: TransactionDB,
+  ticketID: string,
+  userID: string,
+  input: TicketFollowUpInput,
+) {
+  const [existing] = await db
+    .select({
+      sourceID: ticketTable.sourceTicketId,
+      followUpSource: ticketTable.followUpSource,
+      userID: ticketTable.createdBy,
+    })
+    .from(ticketTable)
+    .where(and(eq(ticketTable.id, input.commandId), isNotNull(ticketTable.followUpSource)));
+  if (!existing?.followUpSource) return null;
+  if (
+    existing.sourceID !== ticketID ||
+    existing.followUpSource.documentId !== input.expectedDocumentId ||
+    existing.followUpSource.revisionId !== input.requirementRevisionId ||
+    existing.userID !== userID
+  )
+    throw new CommandError("conflict", "This follow-up command belongs to different work");
+  return { ticketId: input.commandId };
 }
 
 export function createTicketDocumentController(
@@ -267,12 +231,12 @@ export function createTicketDocumentController(
           .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.trashedAt)));
         if (!ticket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(sql, userID, ticket.projectID);
-        const replay = await findFollowUpReplayIn(db, ticketID, userID, input);
+        const replay = await checkFollowUpReplayIn(db, ticketID, userID, input);
         if (replay) return replay;
         if (input.commandId === ticketID)
           throw new CommandError("conflict", "This follow-up command belongs to different work");
 
-        const [[delivered], [document], [revision]] = await Promise.all([
+        const [[delivered], document, [revision]] = await Promise.all([
           db
             .select({ id: change.id })
             .from(change)
@@ -290,12 +254,7 @@ export function createTicketDocumentController(
                 eq(ticketTable.approvedRequirementRevisionId, input.requirementRevisionId),
               ),
             ),
-          db
-            .select({ id: ticketRevision.id, canonical: ticketRevision.canonicalContent })
-            .from(ticketRevision)
-            .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
-            .orderBy(desc(ticketRevision.ordinal))
-            .limit(1),
+          latestTicketRevisionIn(db, ticketID, "document"),
           db
             .select({ canonical: ticketRevision.canonicalContent })
             .from(ticketRevision)
@@ -407,9 +366,8 @@ export function createTicketDocumentController(
           };
         });
       } catch (cause) {
-        if (isUniqueViolation(cause)) {
+        if (isUniqueViolation(cause))
           throw new CommandError("conflict", "This save command belongs to another document");
-        }
         throw cause;
       }
     },

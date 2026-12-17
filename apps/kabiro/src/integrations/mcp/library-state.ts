@@ -12,7 +12,7 @@ import { libraryCoverURL } from "../library-covers/catalog";
 
 export type MCPScope = "personal" | "project" | "system";
 export type MCPEntry = MCPLibraryView["entries"][number];
-export type MCPDraft = {
+type MCPDraft = {
   content: MCPDefinition;
   scope: MCPScope;
   projectId?: string;
@@ -20,6 +20,13 @@ export type MCPDraft = {
   entry?: MCPEntry;
 };
 export type MCPMonitoringSetup = { id: string; projectId: string; projectName: string };
+export type PendingMCPSave = { basis: string; input: z.input<typeof mcpSaveInput> };
+export type MCPDraftState = { draft: MCPDraft; pendingSave?: PendingMCPSave } | null;
+export type MCPDetailState = {
+  token: string;
+  allowed: string[];
+  authorizationUrl?: string | undefined;
+};
 
 export const cover = (provider: string, selected?: LibraryCover | null) =>
   selected
@@ -107,14 +114,6 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
   };
 }
 
-export type PendingMCPSave = { basis: string; input: z.input<typeof mcpSaveInput> };
-export type MCPDraftState = { draft: MCPDraft; pendingSave?: PendingMCPSave } | null;
-export type MCPDetailState = {
-  token: string;
-  allowed: string[];
-  authorizationUrl?: string | undefined;
-};
-
 export const initialMCPDetailState = (allowed: string[] = []): MCPDetailState => ({
   token: "",
   allowed,
@@ -190,10 +189,13 @@ export function syncMCPDetailAfterLoad(
     (previousEntry.current.id !== nextEntry?.current.id ||
       previousEntry.connection?.version !== nextEntry?.connection?.version ||
       previousEntry.connection?.state !== nextEntry?.connection?.state);
-  const allowed = changed ? (nextEntry?.connection?.allowedTools ?? []) : state.allowed;
   const authorizationUrl =
     nextEntry?.connection?.state === "authorizing" ? state.authorizationUrl : undefined;
-  return { token: state.token, allowed, ...(authorizationUrl ? { authorizationUrl } : {}) };
+  return {
+    token: state.token,
+    allowed: changed ? (nextEntry?.connection?.allowedTools ?? []) : state.allowed,
+    ...(authorizationUrl ? { authorizationUrl } : {}),
+  };
 }
 
 export function filterMCPEntries(

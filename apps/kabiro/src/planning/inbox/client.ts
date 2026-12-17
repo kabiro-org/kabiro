@@ -10,25 +10,22 @@ export type InboxMarkAction = "read" | "unread" | "archive";
 export type PendingInboxAction = { readonly eventId: string; readonly action: InboxMarkAction };
 
 const REFRESH_ERROR = "Your Inbox could not be refreshed. Check your connection, then refresh.";
-
-// Transport failures carry framework wording. People see a plain sentence instead.
-function failureMessage(cause: unknown, fallback: string) {
-  if (cause instanceof APIRequestError && cause.message && cause.message !== genericFailure)
-    return cause.message;
-  return fallback;
-}
-
-function applyOptimisticAction(item: InboxItem, action: InboxMarkAction): InboxItem {
-  if (action === "archive") return { ...item, archived: true, unread: false };
-  if (action === "read") return { ...item, unread: false, archived: false };
-  return { ...item, unread: true, archived: false };
-}
-
-function withMappedItems(base: InboxView, mapItem: (item: InboxItem) => InboxItem): InboxView {
+const failureMessage = (cause: unknown, fallback: string) =>
+  cause instanceof APIRequestError && cause.message && cause.message !== genericFailure
+    ? cause.message
+    : fallback;
+const applyAction = (item: InboxItem, action: InboxMarkAction): InboxItem =>
+  action === "archive"
+    ? { ...item, archived: true, unread: false }
+    : { ...item, unread: action === "unread", archived: false };
+const withMappedItems = (base: InboxView, mapItem: (item: InboxItem) => InboxItem): InboxView => {
   const items = base.items.map(mapItem);
-  const count = items.filter((item) => item.needsAction || (!item.archived && item.unread)).length;
-  return { ...base, items, count };
-}
+  return {
+    ...base,
+    items,
+    count: items.filter((i) => i.needsAction || (!i.archived && i.unread)).length,
+  };
+};
 
 export function createInboxClient() {
   const [pendingActions, setPendingActions] = createSignal<Record<string, PendingInboxAction>>({});
@@ -49,55 +46,42 @@ export function createInboxClient() {
   const view = createMemo<InboxView | undefined>(() => {
     const base = inbox.data();
     const pending = pendingActions();
-    if (!base || Object.keys(pending).length === 0) return base;
+    if (!base || !Object.keys(pending).length) return base;
     return withMappedItems(base, (item) => {
       const override = pending[item.id];
-      return override && override.eventId === item.eventId
-        ? applyOptimisticAction(item, override.action)
-        : item;
+      return override?.eventId === item.eventId ? applyAction(item, override.action) : item;
     });
   });
 
   const busy = () => Object.keys(pendingActions()).length > 0;
-  const error = () => actionError() || inbox.error();
-  const refresh = () => inbox.reload();
-
-  function clearPending(id: string) {
-    setPendingActions((current) => {
-      const next = { ...current };
-      delete next[id];
-      return next;
-    });
-  }
 
   async function mark(item: InboxItem, action: InboxMarkAction) {
     if (pendingActions()[item.id]) return;
-    setPendingActions((current) => ({
-      ...current,
-      [item.id]: { eventId: item.eventId, action },
-    }));
+    setPendingActions((cur) => ({ ...cur, [item.id]: { eventId: item.eventId, action } }));
     inbox.reset();
     let failed = false;
     try {
       await markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] });
       const base = !disposed ? untrack(inbox.data) : undefined;
-      if (base) {
+      if (base)
         inbox.mutate(
-          withMappedItems(base, (entry) =>
-            entry.id === item.id && entry.eventId === item.eventId
-              ? applyOptimisticAction(entry, action)
-              : entry,
+          withMappedItems(base, (e) =>
+            e.id === item.id && e.eventId === item.eventId ? applyAction(e, action) : e,
           ),
         );
-      }
     } catch (cause) {
       failed = true;
       setActionError(failureMessage(cause, t("knowledge.inboxWriteFailed")));
     } finally {
-      clearPending(item.id);
+      setPendingActions((cur) => {
+        const next = { ...cur };
+        delete next[item.id];
+        return next;
+      });
       if (failed && !disposed && !busy()) void inbox.reload();
     }
   }
+
   onSettled(() => {
     const wake = () => {
       if (!document.hidden && !busy()) void inbox.reload();
@@ -108,13 +92,14 @@ export function createInboxClient() {
       window.removeEventListener("kabiro-review-changed", wake);
     };
   });
+
   return {
     view,
     loading: inbox.loading,
     busy,
     pendingActions,
-    error,
-    refresh,
+    error: () => actionError() || inbox.error(),
+    refresh: () => inbox.reload(),
     mark,
     onLoaded: (listener: (next: InboxView) => void) => inbox.subscribe((v) => listener(v)),
   };

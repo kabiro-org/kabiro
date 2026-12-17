@@ -2,12 +2,10 @@ import { type Accessor, createMemo, createSignal, For, Match, Show, Switch } fro
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { ChangeGuide } from "../../coding/review/change-guide";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
 import { localizedDocumentBlocks, markdownHTML } from "../editor/client";
 import { DocumentEditor } from "../editor/markdown-editor";
-import { TechnicalDesignSections } from "./ticket-planning";
 import { resolveTicketSaveError } from "./ticket-section-state";
 import { canShowReviewFeedback } from "./ticket-workspace-actions";
 import { formatRequirementMarkdown, type TicketDraftController } from "./ticket-workspace-draft";
@@ -16,7 +14,6 @@ import {
   type RequirementRevisionView,
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
-import { VersionHistory } from "./version-history";
 
 export function TicketHistoricalDocument(props: {
   revision: RequirementRevisionView | undefined;
@@ -257,7 +254,7 @@ export function TicketSpecificationSection(props: {
             slashMenuAriaLabel={t("tickets.specBlocksAria")}
             onHandle={(h) => props.onRegisterBody?.(h.element)}
             onChange={props.onEditBody}
-            onKeyDown={(e) => props.onEditorKeyDown(e)}
+            onKeyDown={props.onEditorKeyDown}
           />
         </div>
         <Show when={canClamp()}>
@@ -322,119 +319,5 @@ export function TicketSpecificationSection(props: {
         </section>
       </Show>
     </section>
-  );
-}
-
-export function TicketTechnicalSection(props: {
-  workspace: TicketWorkspaceProps;
-  show: boolean;
-  technical: TechnicalDesignRevision | undefined;
-  onEditing: (read: () => boolean) => void;
-}) {
-  return (
-    <Show when={props.show}>
-      <Show when={props.technical}>
-        {(rev) => (
-          <TechnicalDesignSections
-            revision={rev()}
-            productRevisionID={props.workspace.latestRevision?.id}
-            editable={!props.workspace.change && !props.workspace.latestRevision?.approvedAt}
-            storageKey={`ticket-edit:${props.workspace.userID ?? "anonymous"}:${props.workspace.current.ticket.id}:technical`}
-            busy={props.workspace.pending || Boolean(props.workspace.planningBusy)}
-            onPlan={props.workspace.onTechnicalPlanning}
-            onSave={props.workspace.onSaveTechnicalDesign}
-            onEditing={props.onEditing}
-          />
-        )}
-      </Show>
-      <Show
-        when={!props.workspace.planningBusy && props.workspace.current.technicalPlanningPending}
-      >
-        <p role="status">{t("tickets.techPlanningIncomplete")}</p>
-      </Show>
-    </Show>
-  );
-}
-
-export function TicketVersionHistoryDrawer(props: {
-  open: boolean;
-  documentElement: () => HTMLElement | undefined;
-  selectedID: string | undefined;
-  versions: readonly RequirementRevisionView[];
-  currentRevisionID: string | undefined;
-  onSelect: (id: string) => void;
-  onClose: () => void;
-}) {
-  return (
-    <Show when={props.open}>
-      <VersionHistory
-        opener={
-          props
-            .documentElement()
-            ?.querySelector<HTMLButtonElement>("button.workspace-menu-trigger") ?? undefined
-        }
-        label={t("tickets.specHistoryAria")}
-        selectedID={props.selectedID}
-        versions={props.versions.map((r, i) => ({
-          id: r.id,
-          label: t("common.versionNumber", { version: props.versions.length - i }),
-          author: r.author ?? undefined,
-          createdAt: r.createdAt,
-          state: t("tickets.versionStateCombined", {
-            recency: t(
-              r.id === props.currentRevisionID
-                ? "tickets.versionStateCurrent"
-                : "tickets.versionStateEarlier",
-            ),
-            kind: t(
-              r.approvedAt
-                ? "tickets.versionKindImplScope"
-                : r.authorKind === "ai"
-                  ? "tickets.versionKindAiElaboration"
-                  : "tickets.versionKindHumanEdit",
-            ),
-          }),
-        }))}
-        onSelect={props.onSelect}
-        onClose={props.onClose}
-      />
-    </Show>
-  );
-}
-
-export function TicketTechnicalNotesDrawer(props: {
-  open: boolean;
-  workspace: TicketWorkspaceProps;
-  technical: TechnicalDesignRevision | undefined;
-  onEditing: (read: () => boolean) => void;
-  onClose: () => void;
-}) {
-  return (
-    <Show when={props.open && props.technical}>
-      <aside
-        class="ticket-technical-drawer flex min-h-0 min-w-0 flex-col border-l border-line-subtle bg-panel"
-        aria-label={t("tickets.chapterTechnicalDesign")}
-      >
-        <header class="ticket-technical-drawer-header flex items-center justify-between gap-2 border-b border-line-subtle px-4 py-3 font-sans text-sm font-semibold leading-[1.3] text-ink">
-          <strong>{t("tickets.chapterTechnicalDesign")}</strong>
-          <button
-            type="button"
-            class="bare-icon"
-            aria-label={t("tickets.closeTechnicalNotesAria")}
-            onClick={props.onClose}
-          >
-            <Icon name="close" />
-          </button>
-        </header>
-        <div class="ticket-technical-drawer-body min-h-0 flex-auto overflow-auto p-4">
-          <TicketTechnicalSection
-            workspace={props.workspace}
-            show={true}
-            technical={props.technical}
-            onEditing={props.onEditing}
-          />
-        </div>
-      </aside>
-    </Show>
   );
 }

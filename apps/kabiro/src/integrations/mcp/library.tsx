@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import {
   type MCPDefinition,
   type MCPLibraryView,
@@ -7,18 +7,18 @@ import {
   recommendedMCPs,
 } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
-import {
-  createChangeEffect,
-  createLiveQuery,
-  SYSTEM_SCOPE_PROJECT_ID,
-} from "../../app/realtime/reads";
+import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
+import { Input, Textarea } from "../../app/ui/input";
 import {
   LIBRARY_GALLERY_CLASS,
+  LIBRARY_SCREEN_CLASS,
   LIBRARY_SCROLL_CLASS,
   LibraryCoverCard,
+  LibraryFilterSelect,
   LibraryGalleryGrid,
   LibraryHeader,
+  LibraryRoleFieldset,
   LibraryScopeHeader,
   libraryScopeOptions,
   localizedLibraryScope,
@@ -26,7 +26,6 @@ import {
 import { getMCPLibrary, saveMCPDefinition } from "../../platform/server-functions/integrations";
 import { createSettingsAction, type SettingsAction } from "../../shared/settings-action";
 import { MCPLibraryDetail } from "./library-detail";
-import { MCPLibraryEditor } from "./library-editor";
 import {
   cover,
   createMCPNavigation,
@@ -37,6 +36,7 @@ import {
   type MCPDraftState,
   type MCPEntry,
   type MCPMonitoringSetup,
+  type MCPScope,
   openMCPDraft,
   resolvePendingMCPSave,
   syncMCPDetailAfterLoad,
@@ -106,10 +106,16 @@ export function MCPLibrary(props: {
     const cur = draft();
     return cur?.scope === "project" && cur.projectId === props.monitoringSetup?.projectId;
   };
+  const isMonitoringDraft = () => Boolean(props.monitoringSetup && draftForMonitoring());
+  const [showConnectionSettings, setShowConnectionSettings] = createSignal(() =>
+    editor()
+      ? untrack(() => !props.monitoringSetup || draft()?.content.provider === "custom")
+      : false,
+  );
   const entry = createMemo(() => view()?.entries.find((item) => item.id === nav.selected()));
   const [detail, setDetail] = createSignal((prev?: ReturnType<typeof initialMCPDetailState>) => {
-    const id = setupId();
-    if (!id) return initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? []));
+    if (!setupId())
+      return initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? []));
     return prev ? { token: "", allowed: prev.allowed } : initialMCPDetailState();
   });
   const entries = createMemo(() =>
@@ -139,8 +145,8 @@ export function MCPLibrary(props: {
   let gallery: HTMLDivElement | undefined;
   let scroll = 0;
 
-  async function mutate(run: () => Promise<unknown>, notice: string) {
-    return (
+  const mutate = async (run: () => Promise<unknown>, notice: string) =>
+    (
       await action.run(
         async () => {
           await run();
@@ -149,17 +155,21 @@ export function MCPLibrary(props: {
         { notice },
       )
     ).ok;
-  }
+
+  const updateDraftContent = (value: Partial<MCPDefinition>) =>
+    setDraftState((prev) =>
+      prev
+        ? { ...prev, draft: { ...prev.draft, content: { ...prev.draft.content, ...value } } }
+        : prev,
+    );
 
   async function saveDraft(event: SubmitEvent) {
     event.preventDefault();
     const curDraft = draftState();
     if (!curDraft || setupBlocked() || (props.monitoringSetup && !draftForMonitoring())) return;
     const parsed = mcpSaveContent.safeParse(curDraft.draft.content);
-    if (!parsed.success) {
-      action.setError(parsed.error.issues[0]?.message ?? "Check the MCP definition");
-      return;
-    }
+    if (!parsed.success)
+      return void action.setError(parsed.error.issues[0]?.message ?? "Check the MCP definition");
     const { nextState, submitted } = resolvePendingMCPSave(curDraft, parsed.data);
     setDraftState(nextState);
     const saved = await mutate(
@@ -184,26 +194,25 @@ export function MCPLibrary(props: {
     nav.setWorkType("all");
   };
 
-  createChangeEffect(
-    () =>
-      [
-        props.active !== false && setupHere() && entry()?.connection?.state === "authorizing",
-        props.projectId,
-      ] as const,
-    ([watching]) => {
-      if (!watching) return;
-      const onReturn = () => {
-        if (document.visibilityState === "visible" && !action.busy() && !libraryQuery.loading())
-          void libraryQuery.reload();
-      };
-      document.addEventListener("visibilitychange", onReturn);
-      window.addEventListener("focus", onReturn);
-      return () => {
-        document.removeEventListener("visibilitychange", onReturn);
-        window.removeEventListener("focus", onReturn);
-      };
-    },
-  );
+  onSettled(() => {
+    const onReturn = () => {
+      if (
+        props.active !== false &&
+        setupHere() &&
+        entry()?.connection?.state === "authorizing" &&
+        document.visibilityState === "visible" &&
+        !action.busy() &&
+        !libraryQuery.loading()
+      )
+        void libraryQuery.reload();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+    };
+  });
 
   function open(item: MCPEntry) {
     scroll = gallery?.scrollTop ?? 0;
@@ -237,6 +246,30 @@ export function MCPLibrary(props: {
     nav.setEditor(true);
     requestAnimationFrame(() => editorHeading?.focus());
   }
+  const draftScopeOptions = (cur: NonNullable<ReturnType<typeof draft>>) => [
+    { value: "personal", label: t("settingsOps.skillsPersonalLibrary") },
+    ...(view()?.canManageProject && cur.projectId
+      ? [
+          {
+            value: "project",
+            label: t("settingsOps.skillsScopeLibrary", {
+              scope: cur.projectName ?? t("common.project"),
+            }),
+          },
+        ]
+      : []),
+    ...(view()?.canManageSystem
+      ? [{ value: "system", label: t("settingsOps.mcpEditorKabiroLibrary") }]
+      : []),
+  ];
+  const draftHeading = (cur: NonNullable<ReturnType<typeof draft>>) =>
+    isMonitoringDraft()
+      ? t("settingsOps.mcpEditorSetupHeading", {
+          name: cur.content.name || t("settingsOps.mcpEditorDefaultSource"),
+        })
+      : cur.entry
+        ? t("settingsOps.mcpEditorEditTitle")
+        : t("settingsOps.mcpEditorAddTitle");
 
   return (
     <div
@@ -245,7 +278,7 @@ export function MCPLibrary(props: {
       data-monitoring={props.monitoringSetup ? "true" : undefined}
     >
       <Show keyed when={setupId()}>
-        {(_id) => (
+        {(_setupId) => (
           <Show when={props.monitoringSetup}>
             {(setup) => (
               <section
@@ -263,9 +296,7 @@ export function MCPLibrary(props: {
                 </button>
                 <h2
                   tabindex="-1"
-                  ref={(el) => {
-                    requestAnimationFrame(() => el.focus({ preventScroll: true }));
-                  }}
+                  ref={(el) => requestAnimationFrame(() => el.focus({ preventScroll: true }))}
                 >
                   {t("settingsOps.mcpMonitoringSetupTitle", { project: setup().projectName })}
                 </h2>
@@ -368,42 +399,168 @@ export function MCPLibrary(props: {
       <p class="skill-library-status text-ink-muted not-empty:mt-3" role="status">
         {libraryQuery.loading() ? t("common.loadingConnections") : action.notice()}
       </p>
-      <MCPLibraryEditor
-        open={editor()}
-        draft={draft()}
-        monitoringSetup={Boolean(props.monitoringSetup)}
-        draftForMonitoring={draftForMonitoring()}
-        projectId={props.projectId}
-        canManageProject={Boolean(view()?.canManageProject)}
-        canManageSystem={Boolean(view()?.canManageSystem)}
-        busy={action.busy()}
-        setupBlocked={setupBlocked()}
-        onBack={() => {
-          nav.setEditor(false);
-          requestAnimationFrame(() => addButton?.focus());
-        }}
-        onHeadingRef={(el) => {
-          editorHeading = el;
-        }}
-        onUpdateContent={(value) =>
-          setDraftState((prev) =>
-            prev
-              ? { ...prev, draft: { ...prev.draft, content: { ...prev.draft.content, ...value } } }
-              : prev,
-          )
-        }
-        onChangeScope={(nextScope) =>
-          setDraftState((prev) =>
-            prev ? { ...prev, draft: { ...prev.draft, scope: nextScope } } : prev,
-          )
-        }
-        onSubmit={saveDraft}
-        onDiscard={() => {
-          setDraftState(null);
-          nav.setEditor(false);
-          action.clearError();
-        }}
-      />
+      <div class={LIBRARY_SCREEN_CLASS} hidden={!editor()}>
+        <Show when={draft()}>
+          {(current) => (
+            <form
+              class="skill-editor mcp-editor grid max-w-[680px] gap-3"
+              onSubmit={(e) => void saveDraft(e)}
+            >
+              <button
+                type="button"
+                class="quiet-button skill-back mb-4 inline-flex items-center justify-self-start gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
+                onClick={() => {
+                  nav.setEditor(false);
+                  requestAnimationFrame(() => addButton?.focus());
+                }}
+              >
+                <Icon name="chevron" />
+                {t("settingsOps.backToLibrary")}
+              </button>
+              <h3
+                tabindex="-1"
+                ref={(el) => {
+                  editorHeading = el;
+                }}
+              >
+                {draftHeading(current())}
+              </h3>
+              <p>
+                {isMonitoringDraft()
+                  ? t("settingsOps.mcpEditorSetupDesc")
+                  : t("settingsOps.mcpEditorDefaultDesc")}
+              </p>
+              <Show when={props.monitoringSetup && !draftForMonitoring()}>
+                <p role="alert">{t("settingsOps.mcpEditorOtherDraftAlert")}</p>
+              </Show>
+              <Show when={current().scope === "project" && current().projectId !== props.projectId}>
+                <p>
+                  {t("settingsOps.mcpEditorDraftWrongProject", {
+                    project: current().projectName ?? t("settingsOps.mcpEditorOriginalProject"),
+                  })}
+                </p>
+              </Show>
+              <label>
+                {t("common.name")}
+                <Input
+                  required
+                  maxlength={100}
+                  value={current().content.name}
+                  onValueChange={(name) => updateDraftContent({ name })}
+                />
+              </label>
+              <Show when={props.monitoringSetup && current().content.provider !== "custom"}>
+                <button
+                  type="button"
+                  class="quiet-button"
+                  aria-expanded={showConnectionSettings() ? "true" : "false"}
+                  onClick={() => setShowConnectionSettings((v) => !v)}
+                >
+                  {showConnectionSettings()
+                    ? t("settingsOps.mcpEditorHideSettings")
+                    : t("settingsOps.mcpEditorShowSettings")}
+                </button>
+              </Show>
+              <div
+                class="mcp-definition-settings grid gap-3 [&>:is(label,p)]:mt-3 [&>summary]:cursor-pointer [&>summary]:font-medium [&[hidden]]:hidden!"
+                hidden={!showConnectionSettings()}
+              >
+                <label>
+                  {t("settingsOps.fieldWhenToUse")}
+                  <Textarea
+                    rows={3}
+                    maxlength={2000}
+                    value={current().content.description}
+                    onValueChange={(description) => updateDraftContent({ description })}
+                  />
+                </label>
+                <label>
+                  {t("settingsOps.mcpEditorEndpointLabel")}
+                  <Input
+                    required
+                    type="url"
+                    placeholder="https://example.com/mcp"
+                    value={current().content.endpoint}
+                    onValueChange={(endpoint) => updateDraftContent({ endpoint })}
+                  />
+                </label>
+                <p class="skill-help mt-4 text-ink-muted">
+                  {t("settingsOps.mcpEditorEndpointHelp")}
+                </p>
+                <LibraryFilterSelect
+                  label={t("settingsOps.mcpEditorAuthLabel")}
+                  value={current().content.authentication}
+                  options={[
+                    { value: "oauth", label: t("settingsOps.mcpEditorAuthOAuth") },
+                    { value: "bearer", label: t("settingsOps.mcpReadOnlyTokenLabel") },
+                    { value: "none", label: t("settingsOps.mcpEditorAuthNone") },
+                  ]}
+                  onChange={(value) =>
+                    updateDraftContent({ authentication: value as MCPDefinition["authentication"] })
+                  }
+                />
+              </div>
+              <Show when={!props.monitoringSetup || current().entry}>
+                <LibraryRoleFieldset
+                  legend={t("settingsOps.mcpEditorAvailableFor")}
+                  roles={current().content.roles}
+                  labelClass="mcp-checkbox flex! items-start gap-2 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:items-center"
+                  onChange={(roles) => updateDraftContent({ roles })}
+                />
+              </Show>
+              <Show
+                when={!isMonitoringDraft()}
+                fallback={
+                  <p>
+                    {t("settingsOps.mcpEditorMonitoringSharedHelp", {
+                      project: current().projectName ?? t("common.thisProjectLower"),
+                    })}
+                  </p>
+                }
+              >
+                <LibraryFilterSelect
+                  label={t("settingsOps.mcpEditorSaveIn")}
+                  value={current().scope}
+                  disabled={Boolean(current().entry) || Boolean(props.monitoringSetup)}
+                  options={draftScopeOptions(current())}
+                  onChange={(value) =>
+                    setDraftState((prev) =>
+                      prev ? { ...prev, draft: { ...prev.draft, scope: value as MCPScope } } : prev,
+                    )
+                  }
+                />
+              </Show>
+              <div class="mcp-actions flex flex-wrap items-center gap-3 @max-[540px]/skill-library:[&>button]:flex-auto">
+                <button
+                  type="submit"
+                  class="primary-button"
+                  disabled={
+                    action.busy() ||
+                    setupBlocked() ||
+                    (Boolean(props.monitoringSetup) && !draftForMonitoring())
+                  }
+                >
+                  {isMonitoringDraft()
+                    ? t("common.saveConnection")
+                    : t("settingsOps.mcpEditorSaveDefinition")}
+                </button>
+                <button
+                  type="button"
+                  class="quiet-button"
+                  disabled={action.busy()}
+                  onClick={() => {
+                    setDraftState(null);
+                    nav.setEditor(false);
+                    action.clearError();
+                  }}
+                >
+                  {t("settingsOps.discardDraft")}
+                </button>
+              </div>
+            </form>
+          )}
+        </Show>
+      </div>
       <div
         class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
         hidden={editor()}

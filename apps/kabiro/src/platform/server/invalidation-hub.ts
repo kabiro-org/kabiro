@@ -398,6 +398,6 @@ export function createReadInvalidationHub(
   return hub;
 }
 
-export type ReadInvalidationHub = ReturnType<typeof createReadInvalidationHub>;
+type ReadInvalidationHub = ReturnType<typeof createReadInvalidationHub>;
 const hubsByDatabase = new WeakMap<object, ReadInvalidationHub>();
 export const getReadInvalidationHub = (database: object) => hubsByDatabase.get(database);

@@ -11,20 +11,19 @@ export function formatTechnicalDesignHTML(
   markdown: string,
   citations: readonly TechnicalDesignRevision["citations"][number][] = [],
 ): string {
-  const references = citations.map((citation, index) => ({
-    reference: citation.reference ?? index + 1,
+  const references = citations.map((c, i) => ({
+    reference: c.reference ?? i + 1,
     label:
-      citation.source === "code" && citation.path
-        ? `${citation.path}${citation.commitSha ? ` · ${citation.commitSha.slice(0, 8)}` : ""}`
-        : citation.label,
+      c.source === "code" && c.path
+        ? `${c.path}${c.commitSha ? ` · ${c.commitSha.slice(0, 8)}` : ""}`
+        : c.label,
   }));
-  const html = markdownHTML(markdown, true, references);
-  return html.replace(
+  return markdownHTML(markdown, true, references).replace(
     PROTECTED_OR_FOOTNOTE,
-    (match, protectedSegment: string | undefined, reference: string | undefined) => {
-      if (protectedSegment || !reference) return match;
-      return `&#8288;<sup class="ticket-citation-ref" aria-label="Reference ${reference}">${reference}</sup>`;
-    },
+    (match, protectedSegment: string | undefined, reference: string | undefined) =>
+      protectedSegment || !reference
+        ? match
+        : `&#8288;<sup class="ticket-citation-ref" aria-label="Reference ${reference}">${reference}</sup>`,
   );
 }
 
@@ -35,10 +34,7 @@ const technicalDraftInput = technicalDesignContentInput.extend({
   proposedChanges: z.string().max(12_000),
   validation: z
     .array(
-      z.strictObject({
-        criterion: z.number().int().min(1).max(100),
-        check: z.string().max(2_000),
-      }),
+      z.strictObject({ criterion: z.number().int().min(1).max(100), check: z.string().max(2_000) }),
     )
     .max(100),
   diagrams: z
@@ -54,54 +50,35 @@ const technicalDraftInput = technicalDesignContentInput.extend({
 
 export type TechnicalDesignEditorState =
   | { kind: "viewing" }
-  | {
-      kind: "editing";
-      baseID: string;
-      draft: TechnicalDesignContent;
-      error?: string | undefined;
-    }
-  | {
-      kind: "saving";
-      baseID: string;
-      draft: TechnicalDesignContent;
-    };
-
-function loadTechnicalDesignDraft(
-  storageKey: string,
-  revision: TechnicalDesignRevision,
-): TechnicalDesignContent {
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-    const content = technicalDraftInput.safeParse(saved?.content);
-    if (saved?.id === revision.id && content.success) return content.data;
-  } catch {
-    /* A corrupt draft never replaces the saved design. */
-  }
-  return revision.content;
-}
+  | { kind: "editing"; baseID: string; draft: TechnicalDesignContent; error?: string | undefined }
+  | { kind: "saving"; baseID: string; draft: TechnicalDesignContent };
 
 export function beginTechnicalDesignEdit(
   storageKey: string,
   revision: TechnicalDesignRevision,
 ): TechnicalDesignEditorState {
-  return {
-    kind: "editing",
-    baseID: revision.id,
-    draft: loadTechnicalDesignDraft(storageKey, revision),
-  };
+  let draft = revision.content;
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+    const content = technicalDraftInput.safeParse(saved?.content);
+    if (saved?.id === revision.id && content.success) draft = content.data;
+  } catch {
+    /* A corrupt draft never replaces the saved design. */
+  }
+  return { kind: "editing", baseID: revision.id, draft };
 }
 
 export function validateTechnicalDesignForSave(
   state: Extract<TechnicalDesignEditorState, { kind: "editing" }>,
   currentRevisionID: string,
 ): { ok: true; data: TechnicalDesignContent } | { ok: false; error: string } {
-  const cleanedDraft = {
+  const clean = (lines: readonly string[]) => lines.map((l) => l.trim()).filter(Boolean);
+  const parsed = technicalDesignContentInput.safeParse({
     ...state.draft,
-    decisions: state.draft.decisions.map((line) => line.trim()).filter(Boolean),
-    assumptions: state.draft.assumptions.map((line) => line.trim()).filter(Boolean),
-    risks: state.draft.risks.map((line) => line.trim()).filter(Boolean),
-  };
-  const parsed = technicalDesignContentInput.safeParse(cleanedDraft);
+    decisions: clean(state.draft.decisions),
+    assumptions: clean(state.draft.assumptions),
+    risks: clean(state.draft.risks),
+  });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return {
@@ -109,11 +86,7 @@ export function validateTechnicalDesignForSave(
       error: issue ? technicalDesignProblem(issue) : "Complete the technical design before saving.",
     };
   }
-  if (state.baseID !== currentRevisionID) {
-    return {
-      ok: false,
-      error: "The technical design changed elsewhere. Your draft is retained.",
-    };
-  }
-  return { ok: true, data: parsed.data };
+  return state.baseID !== currentRevisionID
+    ? { ok: false, error: "The technical design changed elsewhere. Your draft is retained." }
+    : { ok: true, data: parsed.data };
 }

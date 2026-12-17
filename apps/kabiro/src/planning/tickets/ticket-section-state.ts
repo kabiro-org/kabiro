@@ -64,21 +64,6 @@ type DocFields = {
   requirementRevisionId: string | null;
 };
 
-function approvedDocument(
-  docs: readonly DocFields[],
-  impl: { id: string; approvedAt?: string | null | undefined },
-) {
-  const at = Date.parse(impl.approvedAt ?? "");
-  if (Number.isNaN(at)) return undefined;
-  const before = docs
-    .filter((d) => Date.parse(d.createdAt ?? "") <= at)
-    .sort(
-      (a, b) =>
-        Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? "") || b.ordinal - a.ordinal,
-    );
-  return before.find((d) => d.requirementRevisionId === impl.id) ?? before[0];
-}
-
 export function documentChangedSinceImplementation(
   docs: readonly DocFields[],
   impl: { id: string; approvedAt?: string | null | undefined } | undefined,
@@ -86,7 +71,13 @@ export function documentChangedSinceImplementation(
   const cur = docs[0];
   const at = Date.parse(impl?.approvedAt ?? "");
   if (!cur || !impl || Number.isNaN(at) || !(Date.parse(cur.createdAt ?? "") > at)) return false;
-  const b = approvedDocument(docs, impl);
+  const before = docs
+    .filter((d) => Date.parse(d.createdAt ?? "") <= at)
+    .sort(
+      (a, b) =>
+        Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? "") || b.ordinal - a.ordinal,
+    );
+  const b = before.find((d) => d.requirementRevisionId === impl.id) ?? before[0];
   return (
     !b ||
     (b.id !== cur.id &&
@@ -345,12 +336,11 @@ function resolveStalled(
   ]);
 }
 
-function resolveTicketRecoveryAction(o: {
-  workspace: TicketWorkspaceProps;
-  implementationBusy: boolean;
-  canDeliver: boolean;
-}): TicketRecoveryAction | undefined {
-  const { workspace: ws, implementationBusy: busy, canDeliver } = o;
+function resolveTicketRecoveryAction(
+  ws: TicketWorkspaceProps,
+  busy: boolean,
+  canDeliver: boolean,
+): TicketRecoveryAction | undefined {
   const { change: c, delivery: d } = ws;
   if (ws.current.ticket.trashedAt || !c) return undefined;
   if (
@@ -372,33 +362,36 @@ function resolveTicketRecoveryAction(o: {
     c.state === "active" ||
     (["starting", "failed"].includes(c.state) &&
       ["stopped", "failed"].includes(c.runtimeState ?? ""));
-  const quick = pick([
-    [
-      ws.canDevelop && ws.onResumeChecks && (d?.checksStopId || d?.checksRetryAttemptId),
-      act(
-        "resume-checks",
-        d?.checksStopId
-          ? t("tickets.checksDetailPaused")
-          : msgOr(d?.verificationPreparationFailure, "tickets.checksEnvFailed"),
-        d?.checksStopId ? "tickets.actionResumeChecks" : "tickets.actionRetryChecks",
-        () => ws.onResumeChecks?.(c.id),
-      ),
-    ],
-    [
-      !canDeliver && ws.onRetryReview && canRetryRev && RETRY_REVIEW.has(d?.reviewState ?? ""),
-      act(
-        "retry-review",
-        t(
-          d?.reviewState === "incomplete"
-            ? "common.autoReviewIncomplete"
-            : "tickets.checksAutoReviewInterrupted",
+  return (
+    pick([
+      [
+        ws.canDevelop && ws.onResumeChecks && (d?.checksStopId || d?.checksRetryAttemptId),
+        act(
+          "resume-checks",
+          d?.checksStopId
+            ? t("tickets.checksDetailPaused")
+            : msgOr(d?.verificationPreparationFailure, "tickets.checksEnvFailed"),
+          d?.checksStopId ? "tickets.actionResumeChecks" : "tickets.actionRetryChecks",
+          () => ws.onResumeChecks?.(c.id),
         ),
-        "tickets.actionRetryReview",
-        () => ws.onRetryReview?.(c.id),
-      ),
-    ],
-  ]);
-  return quick ?? resolveStalled(ws, c, d, canDeliver) ?? (d ? resolveAlert(ws, c, d) : undefined);
+      ],
+      [
+        !canDeliver && ws.onRetryReview && canRetryRev && RETRY_REVIEW.has(d?.reviewState ?? ""),
+        act(
+          "retry-review",
+          t(
+            d?.reviewState === "incomplete"
+              ? "common.autoReviewIncomplete"
+              : "tickets.checksAutoReviewInterrupted",
+          ),
+          "tickets.actionRetryReview",
+          () => ws.onRetryReview?.(c.id),
+        ),
+      ],
+    ]) ??
+    resolveStalled(ws, c, d, canDeliver) ??
+    (d ? resolveAlert(ws, c, d) : undefined)
+  );
 }
 
 type StatusOpts = Record<
@@ -495,11 +488,7 @@ export function resolveTicketStatusView(o: StatusOpts): TicketStatusView {
     buildTodos: ws.buildTodos,
     buildActivity: ws.buildActivity,
   });
-  const rawRec = resolveTicketRecoveryAction({
-    workspace: ws,
-    implementationBusy: o.implementationBusy,
-    canDeliver: o.canDeliver,
-  });
+  const rawRec = resolveTicketRecoveryAction(ws, o.implementationBusy, o.canDeliver);
   const recovery =
     rawRec &&
     (!buildStatus ||

@@ -9,8 +9,8 @@ import type { Epic } from "../projects/contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";
 import {
   BOARD_STAGE_KEYS,
+  type BoardCardContext,
   createBoardKeyboardTriage,
-  createStageImpactTracker,
   EpicFolderCard,
   EpicFolderDialog,
   emptyRootEpics,
@@ -48,7 +48,10 @@ export function TicketBoardContents(props: {
   onLoadMore?(): void;
   exitingTicketIDs?: ReadonlySet<string> | undefined;
 }) {
-  const [editing, setEditing] = createSignal(false);
+  const [editing, setEditing] = createSignal(() => {
+    props.epicID;
+    return false;
+  });
   const [creatingEpic, setCreatingEpic] = createSignal(false);
   const [draggingTicketID, setDraggingTicketID] = createSignal<string | undefined>(undefined);
   let board: HTMLDivElement | undefined;
@@ -56,11 +59,6 @@ export function TicketBoardContents(props: {
   let openerEpicID = "";
   let newEpicOpener: HTMLElement | undefined;
 
-  const impactedTicketIDs = createStageImpactTracker({
-    tickets: () => props.tickets,
-    stage: (t) => props.stage(t),
-    incomplete: () => Boolean(props.ticketsIncomplete),
-  });
   createBoardKeyboardTriage({ historyOpen: () => props.historyOpen, board: () => board });
 
   const selected = createMemo(() => props.epics.find((e) => e.id === props.epicID));
@@ -72,7 +70,28 @@ export function TicketBoardContents(props: {
     groupStageTickets(props.tickets, (tk) => props.stage(tk), needsYou()),
   );
 
-  const closeEpic = () => props.onEpic("");
+  const cardCtx: BoardCardContext = {
+    pending: () => props.pending,
+    selectedTicketID: () => props.selectedTicketID,
+    draggingTicketID,
+    exitingTicketIDs: () => props.exitingTicketIDs,
+    needsYou,
+    reference: (id) => props.reference(id),
+    status: (tk) => props.status(tk),
+    blockers: (id) => props.blockers(id),
+    onCloseEpic: () => props.onEpic(""),
+    onSelect: (id) => props.onSelect(id),
+    onOpenInboxItem: (item, beside) => props.onOpenInboxItem?.(item, beside),
+    get onCardDragStart() {
+      return props.onCardDragStart;
+    },
+    onDragStartState: setDraggingTicketID,
+    onDragEndState: () => setDraggingTicketID(undefined),
+    get onCardContextMenu() {
+      return props.onCardContextMenu;
+    },
+  };
+
   const openEpic = (id: string, el: HTMLElement) => {
     if (!selected()) {
       opener = el;
@@ -216,27 +235,7 @@ export function TicketBoardContents(props: {
                                 return v.kind === "ticket" ? v.ticket : undefined;
                               })()}
                             >
-                              {(v) => (
-                                <TicketBoardCard
-                                  ticket={v()}
-                                  pending={props.pending}
-                                  selected={props.selectedTicketID === v().id}
-                                  dragging={draggingTicketID() === v().id}
-                                  impacted={impactedTicketIDs().has(v().id)}
-                                  exiting={Boolean(props.exitingTicketIDs?.has(v().id))}
-                                  attentionItem={needsYou().get(v().id)}
-                                  reference={(id) => props.reference(id)}
-                                  status={(tk) => props.status(tk)}
-                                  blockers={(id) => props.blockers(id)}
-                                  onCloseEpic={closeEpic}
-                                  onSelect={(id) => props.onSelect(id)}
-                                  onOpenInboxItem={props.onOpenInboxItem}
-                                  onCardDragStart={props.onCardDragStart}
-                                  onDragStartState={setDraggingTicketID}
-                                  onDragEndState={() => setDraggingTicketID(undefined)}
-                                  onCardContextMenu={props.onCardContextMenu}
-                                />
-                              )}
+                              {(v) => <TicketBoardCard ticket={v()} ctx={cardCtx} />}
                             </Show>
                           }
                         >
@@ -297,33 +296,17 @@ export function TicketBoardContents(props: {
         </div>
       </Show>
       <EpicFolderDialog
+        ctx={cardCtx}
         selected={selected()}
         epics={props.epics}
         members={members()}
-        pending={props.pending}
-        selectedTicketID={props.selectedTicketID}
-        draggingTicketID={draggingTicketID()}
-        impactedTicketIDs={impactedTicketIDs()}
-        exitingTicketIDs={props.exitingTicketIDs}
-        needsYouByTicketID={needsYou()}
         ticketsIncomplete={props.ticketsIncomplete}
         loadingMore={props.loadingMore}
-        stage={(tk) => props.stage(tk)}
-        status={(tk) => props.status(tk)}
-        blockers={(id) => props.blockers(id)}
-        reference={(id) => props.reference(id)}
-        onSelectTicket={(id) => props.onSelect(id)}
-        onOpenInboxItem={props.onOpenInboxItem}
-        onCardContextMenu={props.onCardContextMenu}
-        onCardDragStart={props.onCardDragStart}
-        onDragStartState={setDraggingTicketID}
-        onDragEndState={() => setDraggingTicketID(undefined)}
+        stage={props.stage}
         onOpenEpic={openEpic}
-        onSelectEpic={(id) => props.onEpic(id)}
-        onClose={closeEpic}
+        onSelectEpic={props.onEpic}
         onEditEpic={() => setEditing(true)}
-        onSelectedEpicChanged={() => setEditing(false)}
-        onSaveEpic={(input, cur) => props.onSaveEpic(input, cur)}
+        onSaveEpic={props.onSaveEpic}
         onLoadMore={props.onLoadMore}
         boardElement={() => board}
         consumeOpener={consumeOpener}

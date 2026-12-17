@@ -30,14 +30,9 @@ export { publicMCPAddress };
 
 const DNS_CACHE_TTL_MS = 30_000;
 const MAX_DNS_CACHE_ENTRIES = 256;
-
 type PinnedAddress = { address: string; family: number };
 const dnsCache = new Map<string, { pinned: PinnedAddress; expiresAt: number }>();
-const mcpHttpsAgent = new HttpsAgent({
-  keepAlive: true,
-  maxSockets: 64,
-  keepAliveMsecs: 30_000,
-});
+const mcpHttpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 30_000 });
 
 async function resolvePinnedPublicAddress(hostname: string): Promise<PinnedAddress> {
   const ipFamily = isIP(hostname);
@@ -59,7 +54,7 @@ async function resolvePinnedPublicAddress(hostname: string): Promise<PinnedAddre
   const pinned = addresses.find((a) => a.family === 4) ?? addresses[0];
   if (!pinned) throw new Error("MCP endpoint has no public address");
   if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
-    for (const [key, entry] of dnsCache) if (entry.expiresAt <= now) dnsCache.delete(key);
+    for (const [k, e] of dnsCache) if (e.expiresAt <= now) dnsCache.delete(k);
     while (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
       const oldest = dnsCache.keys().next().value;
       if (oldest === undefined) break;
@@ -74,15 +69,15 @@ export const secureMCPFetch: FetchLike = async (input, init) => {
   const request = new Request(input instanceof URL ? input.href : input, init);
   const url = new URL(mcpEndpoint.parse(request.url));
   if (url.port && url.port !== "443") throw new Error("MCP endpoints must use HTTPS port 443");
-  const hostname = url.hostname.replace(/^\[|\]$/g, "");
-  const pinned = await resolvePinnedPublicAddress(hostname);
+  const pinned = await resolvePinnedPublicAddress(url.hostname.replace(/^\[|\]$/g, ""));
   let body: Buffer | undefined;
   if (request.body) {
     const bounded = await readBoundedRequestBody(request, { maxBytes: 262_144, timeoutMs: 30_000 });
-    if (!bounded.ok) {
-      if (bounded.reason === "too-large") throw new Error("MCP request is too large");
-      if (bounded.reason === "timeout") throw new Error("MCP request body timed out");
-    } else body = Buffer.from(bounded.bytes);
+    if (!bounded.ok)
+      throw new Error(
+        bounded.reason === "too-large" ? "MCP request is too large" : "MCP request body timed out",
+      );
+    body = Buffer.from(bounded.bytes);
   }
   return new Promise<Response>((resolve, reject) => {
     const outgoing = httpsRequest(
@@ -226,14 +221,16 @@ function createOAuthProvider(
   let data = initialData;
   let redirect: string | undefined;
   let refreshing = false;
-
+  const redirectUrl = flow?.redirectUri ?? ctx.callback;
+  const patchData = async (patch: Partial<Material>) => {
+    data = { ...data, ...patch };
+    await persistMaterial(ctx, id, data);
+  };
   const abandonRefresh = async () => {
     if (!refreshing) return;
     refreshing = false;
     await markConnectionReconnect(ctx.database.db, id);
   };
-  const redirectUrl = flow?.redirectUri ?? ctx.callback;
-  const save = () => persistMaterial(ctx, id, data);
   const provider: OAuthClientProvider = {
     redirectUrl,
     clientMetadata: {
@@ -250,8 +247,7 @@ function createOAuthProvider(
     clientInformation: (context) => (context ? data.clients?.[context.issuer] : undefined),
     saveClientInformation: async (info, context) => {
       if (!context) throw new Error("OAuth client registration is missing its issuer");
-      data = { ...data, clients: { ...data.clients, [context.issuer]: info } };
-      await save();
+      await patchData({ clients: { ...data.clients, [context.issuer]: info } });
     },
     tokens: (context) =>
       !context || data.tokens?.issuer === context.issuer ? data.tokens : undefined,
@@ -288,18 +284,14 @@ function createOAuthProvider(
     },
     saveCodeVerifier: async (verifier) => {
       if (flow) flow.verifier = verifier;
-      data = { ...data, verifier };
-      await save();
+      await patchData({ verifier });
     },
     codeVerifier: () => {
       const verifier = flow?.verifier ?? data.verifier;
       if (!verifier) throw new CommandError("conflict", "OAuth authorization has expired");
       return verifier;
     },
-    saveDiscoveryState: async (discovery) => {
-      data = { ...data, discovery };
-      await save();
-    },
+    saveDiscoveryState: (discovery) => patchData({ discovery }),
     discoveryState: () => data.discovery,
     validateResourceURL: async (endpoint, resource) => {
       const expected = resourceUrlFromServerUrl(endpoint);
@@ -311,22 +303,26 @@ function createOAuthProvider(
       return expected;
     },
     invalidateCredentials: async (scope) => {
-      if (scope === "all" || scope === "tokens") delete data.tokens;
-      if (scope === "all" || scope === "client") delete data.clients;
-      if (scope === "all" || scope === "verifier") delete data.verifier;
-      if (scope === "all" || scope === "discovery") delete data.discovery;
-      await save();
+      const keys: Record<string, keyof Material> = {
+        tokens: "tokens",
+        client: "clients",
+        verifier: "verifier",
+        discovery: "discovery",
+      };
+      for (const [k, field] of Object.entries(keys))
+        if (scope === "all" || scope === k) delete data[field];
+      await persistMaterial(ctx, id, data);
     },
   };
 
   const guardedFetch: FetchLike = async (input, options) => {
     const request = new Request(input instanceof URL ? input.href : input, options);
-    const registrationEndpoint = data.discovery?.authorizationServerMetadata?.registration_endpoint;
+    const regEndpoint = data.discovery?.authorizationServerMetadata?.registration_endpoint;
     if (
       !state &&
       request.method === "POST" &&
-      registrationEndpoint &&
-      request.url === new URL(registrationEndpoint).href
+      regEndpoint &&
+      request.url === new URL(regEndpoint).href
     ) {
       const reg: unknown = await request
         .clone()

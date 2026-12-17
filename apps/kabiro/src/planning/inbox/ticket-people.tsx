@@ -18,88 +18,6 @@ import type { TicketAttention } from "./contracts";
 const PICKER_OPTION_BUTTON_CLASS =
   "flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent bg-none px-2.5 py-1.5 text-left text-sm font-normal text-ink shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:not-aria-disabled:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-river-deep aria-disabled:cursor-wait aria-disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-11";
 
-function TicketPeoplePickerBody(props: {
-  value: TicketAttention;
-  busy: boolean;
-  query: string;
-  onQuery(value: string): void;
-  onAssign(id: string | null): void;
-  onFollow(following: boolean): Promise<void>;
-}) {
-  const people = () =>
-    props.value.people.filter((person) => matchesSearchTerms(person.name, props.query));
-
-  return (
-    <SearchablePopoverPicker
-      ariaLabel={t("knowledge.inboxAssignResponsibility")}
-      query={props.query}
-      onQuery={props.onQuery}
-      searchAriaLabel={t("knowledge.inboxSearchMembers")}
-      searchPlaceholder={t("knowledge.inboxTypeName")}
-      emptyOption={{
-        label: t("knowledge.inboxNotAssigned"),
-        selected: !props.value.responsibleId,
-        ariaDisabled: props.busy,
-        onSelect: () => props.onAssign(null),
-      }}
-      items={people()}
-      itemLabel={(person) => person.name}
-      isSelected={(person) => props.value.responsibleId === person.id}
-      ariaDisabled={props.busy}
-      onSelect={(person) => props.onAssign(person.id)}
-      emptyMessage={
-        props.query.trim()
-          ? t("knowledge.inboxNoMatchingMembersShort")
-          : t("knowledge.inboxNoMembersAvailable")
-      }
-      footer={
-        <div class="ticket-person-follow mt-0.5 border-t border-line-subtle pt-1">
-          <button
-            type="button"
-            class={PICKER_OPTION_BUTTON_CLASS}
-            data-popover-option
-            aria-disabled={props.busy ? "true" : "false"}
-            aria-busy={props.busy ? "true" : "false"}
-            aria-pressed={props.value.following ? "true" : "false"}
-            onClick={() => {
-              if (props.busy) return;
-              void props.onFollow(!props.value.following);
-            }}
-          >
-            <span class="inline-flex min-w-0 flex-1 items-center gap-2">
-              <Icon name="inbox" />
-              <span class="truncate">
-                {props.value.following ? t("knowledge.inboxFollowing") : t("knowledge.inboxFollow")}
-              </span>
-            </span>
-            <Show when={props.value.following}>
-              <Icon name="check" />
-            </Show>
-          </button>
-        </div>
-      }
-    />
-  );
-}
-
-function PersonTriggerContent(props: { responsibleId: string | null | undefined; name: string }) {
-  return (
-    <>
-      <Show when={props.responsibleId} fallback={<Icon name="plus" />}>
-        <span
-          class="ticket-person-initial grid size-5 flex-none place-items-center rounded-pill bg-accent text-xs font-medium text-ink"
-          aria-hidden="true"
-        >
-          {props.name.trim().slice(0, 1).toLocaleUpperCase()}
-        </span>
-      </Show>
-      <span class="ticket-person-name min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-        {props.responsibleId ? props.name : t("knowledge.inboxPeople")}
-      </span>
-    </>
-  );
-}
-
 function TicketPeople(props: {
   value: TicketAttention;
   busy: boolean;
@@ -109,19 +27,14 @@ function TicketPeople(props: {
   const secondaryMenu = useTicketSecondaryMenu();
   const [query, setQuery] = createSignal("");
   if (!secondaryMenu) return null;
-  const responsible = () =>
-    props.value.people.find((person) => person.id === props.value.responsibleId);
-  const name = () => responsible()?.name ?? t("knowledge.inboxUnavailableMember");
-  const triggerAriaLabel = () =>
-    props.value.responsibleId
-      ? t("knowledge.inboxResponsibleAria", { name: name() })
-      : t("knowledge.inboxPeopleAddAria");
-
-  function assign(id: string | null) {
+  const name = () =>
+    props.value.people.find((p) => p.id === props.value.responsibleId)?.name ??
+    t("knowledge.inboxUnavailableMember");
+  const assign = (id: string | null) => {
     if (props.busy) return;
-    secondaryMenu?.close();
+    secondaryMenu.close();
     if (id !== props.value.responsibleId) void props.onAssign(id);
-  }
+  };
 
   return (
     <div class="ticket-people min-w-0 w-full">
@@ -132,7 +45,11 @@ function TicketPeople(props: {
             type="button"
             role="menuitem"
             class="ticket-person-trigger flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent bg-none px-3 py-1.5 text-left text-sm font-normal text-ink shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:not-aria-disabled:bg-accent aria-disabled:cursor-wait aria-disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-[var(--touch-target)]"
-            aria-label={triggerAriaLabel()}
+            aria-label={
+              props.value.responsibleId
+                ? t("knowledge.inboxResponsibleAria", { name: name() })
+                : t("knowledge.inboxPeopleAddAria")
+            }
             aria-disabled={props.busy ? "true" : "false"}
             aria-busy={props.busy ? "true" : "false"}
             title={t("knowledge.inboxResponsibleTooltip")}
@@ -142,7 +59,17 @@ function TicketPeople(props: {
               secondaryMenu.openPeople();
             }}
           >
-            <PersonTriggerContent responsibleId={props.value.responsibleId} name={name()} />
+            <Show when={props.value.responsibleId} fallback={<Icon name="plus" />}>
+              <span
+                class="ticket-person-initial grid size-5 flex-none place-items-center rounded-pill bg-accent text-xs font-medium text-ink"
+                aria-hidden="true"
+              >
+                {name().trim().slice(0, 1).toLocaleUpperCase()}
+              </span>
+            </Show>
+            <span class="ticket-person-name min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+              {props.value.responsibleId ? name() : t("knowledge.inboxPeople")}
+            </span>
             <span
               data-menu-chevron
               class="inline-flex flex-none items-center -rotate-90 text-ink-muted"
@@ -153,13 +80,55 @@ function TicketPeople(props: {
           </button>
         }
       >
-        <TicketPeoplePickerBody
-          value={props.value}
-          busy={props.busy}
+        <SearchablePopoverPicker
+          ariaLabel={t("knowledge.inboxAssignResponsibility")}
           query={query()}
           onQuery={setQuery}
-          onAssign={assign}
-          onFollow={props.onFollow}
+          searchAriaLabel={t("knowledge.inboxSearchMembers")}
+          searchPlaceholder={t("knowledge.inboxTypeName")}
+          emptyOption={{
+            label: t("knowledge.inboxNotAssigned"),
+            selected: !props.value.responsibleId,
+            ariaDisabled: props.busy,
+            onSelect: () => assign(null),
+          }}
+          items={props.value.people.filter((p) => matchesSearchTerms(p.name, query()))}
+          itemLabel={(p) => p.name}
+          isSelected={(p) => props.value.responsibleId === p.id}
+          ariaDisabled={props.busy}
+          onSelect={(p) => assign(p.id)}
+          emptyMessage={
+            query().trim()
+              ? t("knowledge.inboxNoMatchingMembersShort")
+              : t("knowledge.inboxNoMembersAvailable")
+          }
+          footer={
+            <div class="ticket-person-follow mt-0.5 border-t border-line-subtle pt-1">
+              <button
+                type="button"
+                class={PICKER_OPTION_BUTTON_CLASS}
+                data-popover-option
+                aria-disabled={props.busy ? "true" : "false"}
+                aria-busy={props.busy ? "true" : "false"}
+                aria-pressed={props.value.following ? "true" : "false"}
+                onClick={() => {
+                  if (!props.busy) void props.onFollow(!props.value.following);
+                }}
+              >
+                <span class="inline-flex min-w-0 flex-1 items-center gap-2">
+                  <Icon name="inbox" />
+                  <span class="truncate">
+                    {props.value.following
+                      ? t("knowledge.inboxFollowing")
+                      : t("knowledge.inboxFollow")}
+                  </span>
+                </span>
+                <Show when={props.value.following}>
+                  <Icon name="check" />
+                </Show>
+              </button>
+            </div>
+          }
         />
       </Show>
     </div>

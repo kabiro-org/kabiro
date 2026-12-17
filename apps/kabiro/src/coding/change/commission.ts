@@ -1,26 +1,40 @@
-import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import { change as changeTable, project, ticketRevision, ticket as ticketTable } from "#db/schema";
+import {
+  agentTurn,
+  change as changeTable,
+  project,
+  ticketConversation,
+  ticketRevision,
+  ticket as ticketTable,
+} from "#db/schema";
 import { changeIdentity } from "#domain/change";
+import type { CodingReasoning } from "#domain/models";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { requireDeliveredPrerequisites } from "./dependencies";
 import {
-  admitChangeBuildIn,
-  ensureImplementationApprovalIn,
-  type ImplementationAdmission,
-} from "./requirement-approval";
+  type ChangeDb,
+  latestTicketRevisionIn,
+  notifyTicketIn,
+  requireDeliveredPrerequisites,
+} from "./dependencies";
 
-type Database = ReturnType<typeof createDatabase>;
-type Db = Database["db"] | ReturnType<typeof drizzleTransaction>;
+export type ImplementationAdmission = {
+  commandID: string;
+  revisionID: string;
+  technicalDesignRevisionID?: string;
+  codingReasoning?: CodingReasoning;
+  expectedBaseSHA?: string;
+  admitBuild(sql: DatabaseTransaction, changeID: string): Promise<unknown>;
+};
 
 export type ForgeCommissionConfig = {
   forge: ReturnType<typeof createForgejoClient>;
@@ -56,8 +70,7 @@ function validateForgeRepository(
 }
 
 const lockedTicket = alias(ticketTable, "ticket");
-
-const ticketProjectQuery = (db: Db, ticketID: string) =>
+const ticketProjectQuery = (db: ChangeDb, ticketID: string) =>
   db
     .select({
       projectID: lockedTicket.projectId,
@@ -70,7 +83,7 @@ const ticketProjectQuery = (db: Db, ticketID: string) =>
     .innerJoin(project, eq(project.id, lockedTicket.projectId))
     .where(eq(lockedTicket.id, ticketID));
 
-const findActiveChange = async (db: Db, ticketID: string) =>
+const findActiveChange = async (db: ChangeDb, ticketID: string) =>
   (
     await db
       .select({ id: changeTable.id })
@@ -84,15 +97,135 @@ const findActiveChange = async (db: Db, ticketID: string) =>
       .limit(1)
   )[0];
 
-function assertTicketStartable(meta: { state: string; trashed: boolean } | undefined) {
+function assertStartable<T extends { state: string; trashed: boolean }>(meta: T | undefined): T {
   if (!meta) throw new CommandError("not-found", "Ticket not found");
   if (meta.trashed || meta.state === "cancelled" || meta.state === "done")
     throw new CommandError("conflict", "Completed or trashed Tickets cannot start implementation");
   return meta;
 }
 
+async function ensureImplementationApprovalIn(
+  sql: DatabaseTransaction,
+  ticketID: string,
+  projectID: string,
+  userID: string,
+  implementation: ImplementationAdmission,
+) {
+  const db = drizzleTransaction(sql);
+  const [[command], latest, document, technical, [approval], [busy]] = await Promise.all([
+    db
+      .select({
+        ticketID: agentTurn.ticketId,
+        userID: agentTurn.createdBy,
+        revisionID: query<string>`${agentTurn.authority}->>'requirementRevisionId'`,
+        kind: query<string>`${agentTurn.input}->>'kind'`,
+        codingReasoning: query<string | null>`${agentTurn.input}->>'codingReasoning'`,
+      })
+      .from(agentTurn)
+      .where(eq(agentTurn.commandId, implementation.commandID)),
+    latestTicketRevisionIn(db, ticketID, "requirement"),
+    latestTicketRevisionIn(db, ticketID, "document"),
+    latestTicketRevisionIn(db, ticketID, "technical_design"),
+    db
+      .select({
+        revisionID: ticketTable.approvedRequirementRevisionId,
+        technicalID: ticketTable.approvedTechnicalDesignRevisionId,
+      })
+      .from(ticketTable)
+      .where(eq(ticketTable.id, ticketID)),
+    db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.ticketId, ticketID),
+          isNull(agentTurn.changeId),
+          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
+        ),
+      ),
+  ]);
+  if (
+    command &&
+    (command.ticketID !== ticketID ||
+      command.userID !== userID ||
+      command.revisionID !== implementation.revisionID ||
+      command.kind !== "change-start" ||
+      (command.codingReasoning ?? null) !== (implementation.codingReasoning ?? null))
+  )
+    throw new CommandError(
+      "conflict",
+      "The implementation command identity was reused with different input",
+    );
+  if (latest?.id !== implementation.revisionID)
+    throw new CommandError(
+      "conflict",
+      "The Ticket changed. Review the current requirements before implementing.",
+    );
+  if (document && document.requirementRevisionId !== implementation.revisionID)
+    throw new CommandError("conflict", "Finish the current specification before implementing.");
+  if (technical || implementation.technicalDesignRevisionID) {
+    await projectDevelopmentAuthorityIn(sql, userID, projectID);
+    if (
+      technical?.id !== implementation.technicalDesignRevisionID ||
+      technical?.requirementRevisionId !== implementation.revisionID
+    )
+      throw new CommandError(
+        "conflict",
+        "Review the current technical design for these exact requirements before implementing.",
+      );
+  }
+  if (approval?.revisionID && approval.revisionID !== implementation.revisionID)
+    throw new CommandError("conflict", "This Ticket already implements different requirements.");
+  if (
+    approval?.revisionID &&
+    approval.technicalID !== (implementation.technicalDesignRevisionID ?? null)
+  )
+    throw new CommandError("conflict", "This Ticket keeps its approved technical design.");
+  if (!approval?.revisionID)
+    await db
+      .update(ticketTable)
+      .set({
+        approvedRequirementRevisionId: implementation.revisionID,
+        approvedTechnicalDesignRevisionId: implementation.technicalDesignRevisionID ?? null,
+        requirementApprovedBy: userID,
+        requirementApprovedAt: query`now()`,
+      })
+      .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.approvedRequirementRevisionId)));
+  if (busy)
+    throw new CommandError("conflict", "Wait for the Requirements response before implementing.");
+  await db
+    .update(ticketConversation)
+    .set({
+      mode: "build",
+      version: query`${ticketConversation.version} + 1`,
+      updatedAt: query`now()`,
+    })
+    .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
+  await notifyTicketIn(sql, projectID, ticketID);
+}
+
+async function admitChangeBuildIn(
+  sql: DatabaseTransaction,
+  changeID: string,
+  implementation: ImplementationAdmission,
+) {
+  const [bootstrap] = await drizzleTransaction(sql)
+    .select({ commandID: agentTurn.commandId })
+    .from(agentTurn)
+    .where(
+      and(
+        eq(agentTurn.changeId, changeID),
+        query`(${agentTurn.meta}->>'codingBootstrap')::boolean = true`,
+      ),
+    )
+    .orderBy(asc(agentTurn.createdAt))
+    .limit(1);
+  if (!bootstrap || bootstrap.commandID === implementation.commandID)
+    await implementation.admitBuild(sql, changeID);
+}
+
 export async function commissionChangeIn(
-  database: Database,
+  database: ReturnType<typeof createDatabase>,
   ticketID: string,
   userID: string,
   implementation: ImplementationAdmission,
@@ -105,10 +238,8 @@ export async function commissionChangeIn(
     );
 
   // Resolve Forge default branch outside the Ticket row lock so external HTTP never blocks Postgres.
-  const [meta] = await ticketProjectQuery(database.db, ticketID);
-  if (!meta) throw new CommandError("not-found", "Ticket not found");
+  const meta = assertStartable((await ticketProjectQuery(database.db, ticketID))[0]);
   await projectAuthorityIn(database.db, userID, meta.projectID);
-  assertTicketStartable(meta);
 
   let defaultBranch: { name: string; headSha: string } | undefined;
   if (!(await findActiveChange(database.db, ticketID))) {
@@ -131,9 +262,7 @@ export async function commissionChangeIn(
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [locked] = await ticketProjectQuery(db, ticketID);
-    if (!locked) throw new CommandError("not-found", "Ticket not found");
-    assertTicketStartable(locked);
+    const locked = assertStartable((await ticketProjectQuery(db, ticketID))[0]);
     await ensureImplementationApprovalIn(sql, ticketID, locked.projectID, userID, implementation);
 
     const existing = await findActiveChange(db, ticketID);

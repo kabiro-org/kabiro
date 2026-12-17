@@ -20,6 +20,7 @@ import {
   type DrizzleDB,
   type ForgeClient,
   failureMessage,
+  notifyIf,
   type RuntimeController,
 } from "./state";
 import { stopVerificationResources, verificationWorkflowPath } from "./verification";
@@ -70,10 +71,13 @@ export async function ensurePullRequest(
     url: pullRequest.url,
     state: "succeeded",
   });
-  const [updated] = await db.execute<{ id: string }>(
-    query`UPDATE kabiro.change SET meta = meta || jsonb_build_object('pullRequest', ${prJson}::text::jsonb) WHERE id=${change.id} RETURNING id`,
+  await notifyIf(
+    db,
+    await db.execute<{ id: string }>(
+      query`UPDATE kabiro.change SET meta = meta || jsonb_build_object('pullRequest', ${prJson}::text::jsonb) WHERE id=${change.id} RETURNING id`,
+    ),
+    change.id,
   );
-  if (updated) await notifyChangeById(db, change.id);
   return { repository, pullRequest };
 }
 
@@ -100,11 +104,15 @@ async function ensurePromotionIn(
     previousRuntimeAttemptId: preview.runtimeAttemptId ?? null,
     createdBy: change.userID,
   });
-  const [inserted] = await sql<{ id: string }[]>`
-    UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
-    WHERE id=${change.id} AND staging_promotion IS NULL AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='succeeded'
-    RETURNING id`;
-  if (inserted) await notifyChangeById(sql, change.id, { releases: true });
+  await notifyIf(
+    sql,
+    await sql<{ id: string }[]>`
+      UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
+      WHERE id=${change.id} AND staging_promotion IS NULL AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='succeeded'
+      RETURNING id`,
+    change.id,
+    { releases: true },
+  );
 }
 
 export async function reconcileMerge(
@@ -120,14 +128,16 @@ export async function reconcileMerge(
   if (merge.state === "succeeded")
     return database.client.begin((sql) => ensurePromotionIn(sql, change, merge));
 
-  const failPending = async (failure: string) => {
-    const [updated] = await database.client<{ id: string }[]>`
-      UPDATE kabiro.change SET state='active', failure=${failure}, version=version+1,
-          meta = jsonb_set(meta, '{merge}', (meta->'merge') || '{"state":"failed"}'::jsonb)
-      WHERE id=${change.id} AND state='delivering' AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending'
-      RETURNING id`;
-    if (updated) await notifyChangeById(database.db, change.id);
-  };
+  const failPending = async (failure: string) =>
+    notifyIf(
+      database.db,
+      await database.client<{ id: string }[]>`
+        UPDATE kabiro.change SET state='active', failure=${failure}, version=version+1,
+            meta = jsonb_set(meta, '{merge}', (meta->'merge') || '{"state":"failed"}'::jsonb)
+        WHERE id=${change.id} AND state='delivering' AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending'
+        RETURNING id`,
+      change.id,
+    );
 
   let [pr, base] = await Promise.all([
     forge.getPullRequest(repository, change.defaultBranch, change.branchName),
@@ -139,7 +149,8 @@ export async function reconcileMerge(
     pr = await forge.getPullRequest(repository, change.defaultBranch, change.branchName);
   const alreadyMerged =
     base.headSha === merge.commitSha || Boolean(pr?.merged && pr.headSha === merge.commitSha);
-  if (!alreadyMerged && basisMismatch()) return failPending("Delivery basis changed before merge");
+  if (!alreadyMerged && basisMismatch())
+    return void (await failPending("Delivery basis changed before merge"));
 
   try {
     const prSha =

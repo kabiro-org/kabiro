@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurnInvalidationEvents,
   changeInvalidationEvents,
@@ -16,32 +16,18 @@ import {
 } from "#db/schema";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { stopChangeWork } from "./cancellation";
-
-type TrashRuntime = { stop(id: string): Promise<unknown> };
-type TrashAgent = { stop(id: string): Promise<unknown> };
-type TrashVerification = { stopForTrash(id: string): Promise<void> };
+import { notifyTicketIn, stopChangeWork } from "./dependencies";
 
 const STOP_UNCONFIRMED = "Workspace stop is not confirmed. Retry stopping before restoring.";
 
 export function createTicketTrashController(
   database: ReturnType<typeof createDatabase>,
-  runtime: TrashRuntime,
-  agent: TrashAgent,
-  verification: TrashVerification,
+  runtime: { stop(id: string): Promise<unknown> },
+  agent: { stop(id: string): Promise<unknown> },
+  verification: { stopForTrash(id: string): Promise<void> },
 ) {
   const running = new Set<string>();
   let closed = false;
-
-  const notifyTicket = (
-    target: ReturnType<typeof createDatabase>["db"] | DatabaseTransaction,
-    projectId: string,
-    ticketId: string,
-  ) =>
-    notifyInvalidation(
-      target,
-      ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
-    );
 
   const unstoppedAttempts = (ticketID: string) =>
     database.db
@@ -113,7 +99,7 @@ export function createTicketTrashController(
         .set({ trashStopPending: false, trashError: null })
         .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
         .returning({ projectId: ticket.projectId });
-      if (cleared) await notifyTicket(database.db, cleared.projectId, ticketID);
+      if (cleared) await notifyTicketIn(database.db, cleared.projectId, ticketID);
     } catch {
       if (!closed) {
         const [errored] = await database.db
@@ -121,7 +107,7 @@ export function createTicketTrashController(
           .set({ trashError: STOP_UNCONFIRMED })
           .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
           .returning({ projectId: ticket.projectId });
-        if (errored) await notifyTicket(database.db, errored.projectId, ticketID);
+        if (errored) await notifyTicketIn(database.db, errored.projectId, ticketID);
       }
     } finally {
       running.delete(ticketID);
@@ -130,8 +116,8 @@ export function createTicketTrashController(
 
   return {
     async trash(ticketID: string, userID: string) {
-      await database.client.begin(async (transaction) => {
-        const db = drizzleTransaction(transaction);
+      await database.client.begin(async (tx) => {
+        const db = drizzleTransaction(tx);
         const [savedTicket] = await db
           .update(ticket)
           .set({
@@ -145,7 +131,7 @@ export function createTicketTrashController(
           .where(eq(ticket.id, ticketID))
           .returning({ projectID: ticket.projectId });
         if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
-        await projectAuthorityIn(transaction, userID, savedTicket.projectID);
+        await projectAuthorityIn(tx, userID, savedTicket.projectID);
         const changes = await db
           .select({ id: change.id, state: change.state })
           .from(change)
@@ -172,7 +158,7 @@ export function createTicketTrashController(
             ),
           )
           .returning({ changeId: verificationRecord.changeId });
-        await notifyInvalidation(transaction, [
+        await notifyInvalidation(tx, [
           ...ticketInvalidationEvents({
             projectId: savedTicket.projectID,
             ticketId: ticketID,
@@ -191,8 +177,8 @@ export function createTicketTrashController(
       void reconcile(ticketID);
     },
     async restore(ticketID: string, userID: string, expectedVersion: number) {
-      return database.client.begin(async (transaction) => {
-        const db = drizzleTransaction(transaction);
+      return database.client.begin(async (tx) => {
+        const db = drizzleTransaction(tx);
         const [saved] = await db
           .select({
             projectID: ticket.projectId,
@@ -202,7 +188,7 @@ export function createTicketTrashController(
           .from(ticket)
           .where(eq(ticket.id, ticketID));
         if (!saved) throw new CommandError("not-found", "Ticket not found");
-        await projectAuthorityIn(transaction, userID, saved.projectID);
+        await projectAuthorityIn(tx, userID, saved.projectID);
         if (saved.version !== expectedVersion)
           throw new CommandError("conflict", "Ticket changed. Refresh Trash before restoring.");
         if (saved.pending)
@@ -241,7 +227,7 @@ export function createTicketTrashController(
                 : "Ticket changed. Refresh Trash before restoring.",
             );
         }
-        await notifyTicket(transaction, saved.projectID, ticketID);
+        await notifyTicketIn(tx, saved.projectID, ticketID);
       });
     },
     async recover() {

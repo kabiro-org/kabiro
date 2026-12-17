@@ -32,7 +32,6 @@ import { evictCompiledMCPSchemas } from "./sources";
 
 const OAUTH_FLOW_TTL_MS = 10 * 60_000;
 const MAX_EPHEMERAL_ENTRIES = 1_000;
-
 type RemoteMCPClient = Awaited<ReturnType<typeof createRemoteConnection>>;
 
 function pruneTimedMap<T extends { expiresAt: number }>(map: Map<string, T>, now: number) {
@@ -62,49 +61,39 @@ const markConnectionReady = (
     eq(libraryItem.connectionState, "authorizing"),
   );
 
-async function discoverTools(client: RemoteMCPClient): Promise<MCPTool[]> {
+async function discoverAndMarkReady(db: MCPDatabase["db"], id: string, client: RemoteMCPClient) {
   await client.connect();
-  return client.tools();
-}
-
-async function admitConnection(
-  ctx: MCPConnectionContext,
-  id: string,
-  userId: string,
-  input: typeof mcpConnectInput._output,
-) {
-  const authentication = await ctx.database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    await ctx.library.authorizeIn(sql, id, userId);
-    const revision = await ctx.library.revisionIn(sql, input.revisionId);
-    if (revision.libraryId !== id)
-      throw new CommandError("conflict", "MCP revision belongs to another entry");
-    if (revision.content.authentication === "bearer" && !input.token)
-      throw new CommandError("conflict", "Enter the read-only access token");
-    if (revision.content.authentication !== "bearer" && input.token)
-      throw new CommandError("conflict", "This MCP connection does not accept a bearer token");
-    await updateMCPItemIn(db, id, {
-      connectionRevisionId: input.revisionId,
-      connectionState: "authorizing",
-      connectionVersion: expression<number>`CASE WHEN ${libraryItem.connectionState} IS NULL THEN 0 ELSE ${libraryItem.connectionVersion}+1 END`,
-      secretKey: null,
-      tools: [],
-      allowedTools: [],
-      authorizedBy: userId,
-      credentialEpoch: input.commandId,
-      connectionUpdatedAt: expression<Date>`now()`,
-    });
-    return revision.content.authentication;
-  });
-  for (const [digest, flow] of ctx.oauthFlows)
-    if (flow.connectionId === id) ctx.oauthFlows.delete(digest);
-  return authentication;
+  await markConnectionReady(db, id, await client.tools());
 }
 
 async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string, value: unknown) {
   const input = mcpConnectInput.parse(value);
   return ctx.serializeConnection(id, async () => {
-    const authentication = await admitConnection(ctx, id, userId, input);
+    const authentication = await ctx.database.client.begin(async (sql) => {
+      await ctx.library.authorizeIn(sql, id, userId);
+      const revision = await ctx.library.revisionIn(sql, input.revisionId);
+      if (revision.libraryId !== id)
+        throw new CommandError("conflict", "MCP revision belongs to another entry");
+      if (revision.content.authentication === "bearer" && !input.token)
+        throw new CommandError("conflict", "Enter the read-only access token");
+      if (revision.content.authentication !== "bearer" && input.token)
+        throw new CommandError("conflict", "This MCP connection does not accept a bearer token");
+      await updateMCPItemIn(drizzleTransaction(sql), id, {
+        connectionRevisionId: input.revisionId,
+        connectionState: "authorizing",
+        connectionVersion: expression<number>`CASE WHEN ${libraryItem.connectionState} IS NULL THEN 0 ELSE ${libraryItem.connectionVersion}+1 END`,
+        secretKey: null,
+        tools: [],
+        allowedTools: [],
+        authorizedBy: userId,
+        credentialEpoch: input.commandId,
+        connectionUpdatedAt: expression<Date>`now()`,
+      });
+      return revision.content.authentication;
+    });
+    for (const [digest, flow] of ctx.oauthFlows)
+      if (flow.connectionId === id) ctx.oauthFlows.delete(digest);
+
     let client: RemoteMCPClient | undefined;
     let flowDigest: string | undefined;
     try {
@@ -128,8 +117,7 @@ async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string,
       }
       client = await createRemoteConnection(ctx, id, state, undefined, flow);
       try {
-        const tools = await discoverTools(client);
-        await markConnectionReady(ctx.database.db, id, tools);
+        await discoverAndMarkReady(ctx.database.db, id, client);
       } catch (cause) {
         if (!(cause instanceof UnauthorizedError) || !client.redirect()) throw cause;
       }
@@ -180,8 +168,7 @@ async function completeOAuthCallback(
       await client.transport.finishAuth(params);
       const connected = await createRemoteConnection(ctx, flow.connectionId);
       try {
-        const tools = await discoverTools(connected);
-        await markConnectionReady(ctx.database.db, flow.connectionId, tools);
+        await discoverAndMarkReady(ctx.database.db, flow.connectionId, connected);
         ctx.oauthFlows.delete(stateDigest);
       } finally {
         await connected.close().catch(() => {});
@@ -209,7 +196,6 @@ export function createMCPConnections(
   now: () => number = Date.now,
 ) {
   const baseLibrary = createMCPLibrary(database);
-
   const library: typeof baseLibrary = {
     ...baseLibrary,
     disconnect: async (id, userId) => {
@@ -235,38 +221,13 @@ export function createMCPConnections(
     serializeConnection: createKeyedQueue().run,
   };
 
-  async function invokeTool(
-    assignment: MCPAssignment,
-    name: string,
-    args: Record<string, unknown>,
-    signal: AbortSignal,
-  ) {
-    signal.throwIfAborted();
-    const callSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-    let remote: RemoteMCPClient | undefined;
-    try {
-      remote = await createRemoteConnection(ctx, assignment.connectionId, undefined, callSignal);
-      await remote.connect();
-      return await remote.client.callTool({ name, arguments: args }, { signal: callSignal });
-    } catch (cause) {
-      if (cause instanceof CommandError) throw cause;
-      throw new CommandError(
-        "unavailable",
-        "MCP lookup failed. Check connection status in Settings",
-      );
-    } finally {
-      if (remote) void remote.close().catch(() => {});
-    }
-  }
-
   return {
     library,
     resolveAssignment: (assignment: MCPAssignment, projectId: string, userId: string) =>
       database.client.begin(async (sql) => {
         const connection = await library.connectionIn(sql, assignment.connectionId);
         await library.usableIn(sql, connection, projectId, userId);
-        const revision = await library.revisionIn(sql, connection.revisionId);
-        return { name: revision.content.name };
+        return { name: (await library.revisionIn(sql, connection.revisionId)).content.name };
       }),
     connect: async (id: string, userId: string, value: unknown) => {
       evictCompiledMCPSchemas(id);
@@ -292,7 +253,22 @@ export function createMCPConnections(
       signal.throwIfAborted();
       await authorize();
       signal.throwIfAborted();
-      const result = await invokeTool(assignment, name, args, signal);
+      const callSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+      let remote: RemoteMCPClient | undefined;
+      let result: Awaited<ReturnType<RemoteMCPClient["client"]["callTool"]>>;
+      try {
+        remote = await createRemoteConnection(ctx, assignment.connectionId, undefined, callSignal);
+        await remote.connect();
+        result = await remote.client.callTool({ name, arguments: args }, { signal: callSignal });
+      } catch (cause) {
+        if (cause instanceof CommandError) throw cause;
+        throw new CommandError(
+          "unavailable",
+          "MCP lookup failed. Check connection status in Settings",
+        );
+      } finally {
+        if (remote) void remote.close().catch(() => {});
+      }
       const text = result.content
         .filter((part) => part.type === "text")
         .map((part) => part.text)
@@ -321,10 +297,8 @@ export function createMCPService(
       library.choose(parseMCPCommand(input, mcpChoiceInput), userID),
     connect: (userID: string, id: string, input: z.input<typeof mcpConnectInput>) =>
       connections.connect(id, userID, parseMCPCommand(input, mcpConnectInput)),
-    review: (userID: string, id: string, input: z.input<typeof mcpReviewInput>) => {
-      const value = parseMCPCommand(input, mcpReviewInput);
-      return library.review(id, userID, value.tools);
-    },
+    review: (userID: string, id: string, input: z.input<typeof mcpReviewInput>) =>
+      library.review(id, userID, parseMCPCommand(input, mcpReviewInput).tools),
     grant: (userID: string, id: string, input: z.input<typeof mcpGrantInput>) => {
       const value = parseMCPCommand(input, mcpGrantInput);
       return library.grant(id, value.projectId, userID, value.enabled);

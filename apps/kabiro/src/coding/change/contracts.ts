@@ -1,30 +1,20 @@
 import { z } from "zod";
-import { sourceCitationInput } from "#domain/conversation";
-import {
-  type RequirementContent,
-  requirementContentInput,
-  technicalDesignContentInput,
-} from "#domain/requirement";
+import type { SourceCitation } from "#domain/conversation";
+import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
 import type { PlanningTicket } from "../../planning/board/contracts";
 import { optionalString } from "../../shared/optional-values";
 
-const requirementProposalSchema = z.object({
-  id: z.uuid(),
-  ticket: z.object({ title: z.string(), description: z.string() }),
-  requirement: requirementContentInput,
-  fullPlanning: z.boolean().optional(),
-  base: z.object({
-    version: z.number(),
-    documentId: z.uuid().nullable(),
-    revisionId: z.uuid().nullable(),
-  }),
-});
+export type RequirementProposal = {
+  id: string;
+  ticket: { title: string; description: string };
+  requirement: RequirementContent;
+  fullPlanning?: boolean | undefined;
+  base: { version: number; documentId: string | null; revisionId: string | null };
+};
 
-export type RequirementProposal = z.infer<typeof requirementProposalSchema>;
-
-type TicketEdit = { title: string; description: string };
-
-export type TicketDraft = TicketEdit & {
+export type TicketDraft = {
+  title: string;
+  description: string;
   requirement: RequirementContent;
   expectedVersion?: number;
   expectedDocumentId?: string | null;
@@ -63,36 +53,30 @@ export type Ticket = Pick<
   convertedToEpicId?: string | null | undefined;
 };
 
-const requirementRevisionSchema = z.object({
-  id: z.string(),
-  ordinal: z.coerce.number(),
-  canonicalContent: z.string(),
-  contentDigest: z.string(),
-  createdAt: z.string().optional(),
-  approvedAt: optionalString,
-  author: optionalString,
-  authorKind: z.enum(["human", "ai"]).optional(),
-});
+export type RequirementRevision = {
+  id: string;
+  ordinal: number;
+  canonicalContent: string;
+  contentDigest: string;
+  createdAt?: string | undefined;
+  approvedAt?: string | undefined;
+  author?: string | undefined;
+  authorKind?: "human" | "ai" | undefined;
+};
 
-export type RequirementRevision = z.infer<typeof requirementRevisionSchema>;
-
-const ticketDocumentRevisionSchema = requirementRevisionSchema.extend({
-  title: z.string(),
-  description: z.string(),
-  requirementRevisionId: z.uuid().nullable(),
-  proposalEntryId: z.uuid().nullable().optional(),
-});
-
-export type TicketDocumentRevision = z.infer<typeof ticketDocumentRevisionSchema>;
+export type TicketDocumentRevision = RequirementRevision & {
+  title: string;
+  description: string;
+  requirementRevisionId: string | null;
+  proposalEntryId?: string | null | undefined;
+};
 
 // Exact base for the next write, independent of delayed read projections.
-const ticketDocumentSaveSchema = z.object({
-  id: z.uuid(),
-  ticketVersion: z.number().int().positive(),
-  requirementRevisionId: z.uuid().nullable(),
-});
-
-export type TicketDocumentSave = z.infer<typeof ticketDocumentSaveSchema>;
+export type TicketDocumentSave = {
+  id: string;
+  ticketVersion: number;
+  requirementRevisionId: string | null;
+};
 
 export const changeSchema = z.object({
   id: z.string(),
@@ -118,48 +102,42 @@ export const changeSchema = z.object({
 
 export type Change = z.infer<typeof changeSchema>;
 
-export const ticketDetailSchema = z.object({
-  ticket: z.object({
-    id: z.string(),
-    projectId: z.string(),
-    epicId: z.uuid().nullable().default(null),
-    convertedToEpicId: z.uuid().nullable().default(null),
-    title: z.string(),
-    description: z.string(),
-    state: z.enum(["inbox", "backlog", "ready", "in-progress", "cancelled", "done"]),
-    version: z.coerce.number(),
-    trashedAt: optionalString,
-    trashStopPending: z.boolean().optional(),
-    trashError: optionalString,
-  }),
-  revisions: z.array(requirementRevisionSchema),
-  documentRevisions: z.array(ticketDocumentRevisionSchema).default([]),
-  proposal: requirementProposalSchema.nullable().default(null),
-  origin: z.object({ id: z.uuid(), title: z.string() }).nullable().default(null),
-  followUps: z.array(z.object({ id: z.uuid(), title: z.string() })).default([]),
-  technicalDesigns: z
-    .array(
-      z.object({
-        id: z.uuid(),
-        ordinal: z.number().int().positive(),
-        requirementRevisionId: z.uuid(),
-        sourceCommit: z.string(),
-        content: technicalDesignContentInput,
-        citations: z.array(sourceCitationInput),
-        diagramRenders: z.array(z.string().nullable()),
-        rendererVersion: z.string(),
-        authorKind: z.enum(["human", "ai"]),
-        createdAt: z.string(),
-        approved: z.boolean(),
-      }),
-    )
-    .optional(),
-  technicalDesignPresent: z.boolean().optional(),
-  technicalPlanningPending: z.boolean().optional(),
-});
+export type TechnicalDesignRevision = {
+  id: string;
+  ordinal: number;
+  requirementRevisionId: string;
+  sourceCommit: string;
+  content: TechnicalDesignContent;
+  citations: SourceCitation[];
+  diagramRenders: Array<string | null>;
+  rendererVersion: string;
+  authorKind: "human" | "ai";
+  createdAt: string;
+  approved: boolean;
+};
 
-type TicketDetail = z.infer<typeof ticketDetailSchema>;
-
-export type TechnicalDesignRevision = NonNullable<TicketDetail["technicalDesigns"]>[number];
+export type TicketDetail = {
+  ticket: {
+    id: string;
+    projectId: string;
+    epicId: string | null;
+    convertedToEpicId: string | null;
+    title: string;
+    description: string;
+    state: "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
+    version: number;
+    trashedAt?: string | undefined;
+    trashStopPending?: boolean | undefined;
+    trashError?: string | undefined;
+  };
+  revisions: RequirementRevision[];
+  documentRevisions: TicketDocumentRevision[];
+  proposal: RequirementProposal | null;
+  origin: { id: string; title: string } | null;
+  followUps: Array<{ id: string; title: string }>;
+  technicalDesigns?: TechnicalDesignRevision[] | undefined;
+  technicalDesignPresent?: boolean | undefined;
+  technicalPlanningPending?: boolean | undefined;
+};
 
 export const changesResponseSchema = z.object({ changes: z.array(changeSchema) });

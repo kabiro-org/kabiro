@@ -6,7 +6,7 @@ import { parseAgentsContract } from "#domain/agents-contract";
 import {
   type ContentWriteOutcome,
   discoverRepoTargetFolders,
-  isAgentStudioRepoPath,
+  isAgentsManifestPath,
   projectAgentSuggestionBranch,
   type StudioAgentSummary,
   slugifyAgentName,
@@ -137,7 +137,7 @@ export function createProjectAgentRepoSync(dependencies: {
         });
       await fetchIntoMap(
         entries
-          .filter((entry) => isAgentStudioRepoPath(entry.path) && entry.size <= 150_000)
+          .filter((entry) => isAgentsManifestPath(entry.path) && entry.size <= 150_000)
           .slice(0, 120)
           .map((e) => e.path),
       );
@@ -187,7 +187,7 @@ export function createProjectAgentRepoSync(dependencies: {
       runtimeHub,
       userID,
       projectID,
-      (path) => isAgentStudioRepoPath(path) || matchesTarget(path, extraPaths),
+      (path) => isAgentsManifestPath(path) || matchesTarget(path, extraPaths),
       (loaded, liveDirty) => {
         const updatedManifest = loaded.get(".kabiro/agents.json");
         if (!updatedManifest) return [];

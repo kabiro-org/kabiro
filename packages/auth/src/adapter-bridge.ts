@@ -6,7 +6,7 @@ import { type AccountExternalIdentityRecord, authSession, authUser } from "#db/s
 
 export type AuthDatabase = ReturnType<typeof createDatabase>;
 
-export type ExternalIdentityRecord = {
+type ExternalIdentityRecord = {
   id: string;
   issuer: string;
   subject: string;

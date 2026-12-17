@@ -37,25 +37,6 @@ const groupLabelClass =
   "ticket-menu-group-label select-none px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint";
 const separatorClass = "ticket-menu-separator mx-2 my-1 h-px border-0 bg-line-subtle";
 
-function MenuGroup(props: {
-  when?: unknown;
-  sep?: unknown;
-  label: TranslationKey;
-  children: JSX.Element;
-}) {
-  return (
-    <Show when={props.when ?? true}>
-      <Show when={props.sep}>
-        <hr class={separatorClass} />
-      </Show>
-      <div class={groupLabelClass} role="presentation">
-        {t(props.label)}
-      </div>
-      {props.children}
-    </Show>
-  );
-}
-
 const ACTION_VIEW_KEYS: Record<ActionView, TranslationKey> = {
   actions: "tickets.ticketActions",
   people: "knowledge.inboxResponsible",
@@ -65,7 +46,24 @@ const ACTION_VIEW_KEYS: Record<ActionView, TranslationKey> = {
   diagnostics: "tickets.diagnostics",
 };
 
-function MenuBtn(props: {
+const MenuGroup = (props: {
+  when?: unknown;
+  sep?: unknown;
+  label: TranslationKey;
+  children: JSX.Element;
+}) => (
+  <Show when={props.when ?? true}>
+    <Show when={props.sep}>
+      <hr class={separatorClass} />
+    </Show>
+    <div class={groupLabelClass} role="presentation">
+      {t(props.label)}
+    </div>
+    {props.children}
+  </Show>
+);
+
+const MenuBtn = (props: {
   when?: unknown;
   icon: Parameters<typeof Icon>[0]["name"];
   label: string;
@@ -75,32 +73,30 @@ function MenuBtn(props: {
   expanded?: boolean;
   chevron?: boolean;
   onClick: () => void;
-}) {
-  return (
-    <Show when={props.when ?? true}>
-      <button
-        type="button"
-        role="menuitem"
-        class={`${props.danger ? dangerItemClass : menuItemClass}${props.class ? ` ${props.class}` : ""}`}
-        aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
-        disabled={props.disabled}
-        onClick={props.onClick}
-      >
-        <Icon name={props.icon} />
-        <span>{props.label}</span>
-        <Show when={props.chevron}>
-          <span
-            data-menu-chevron
-            class="inline-flex flex-none items-center -rotate-90 text-ink-muted"
-            aria-hidden="true"
-          >
-            <Icon name="chevron" />
-          </span>
-        </Show>
-      </button>
-    </Show>
-  );
-}
+}) => (
+  <Show when={props.when ?? true}>
+    <button
+      type="button"
+      role="menuitem"
+      class={`${props.danger ? dangerItemClass : menuItemClass}${props.class ? ` ${props.class}` : ""}`}
+      aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <Icon name={props.icon} />
+      <span>{props.label}</span>
+      <Show when={props.chevron}>
+        <span
+          data-menu-chevron
+          class="inline-flex flex-none items-center -rotate-90 text-ink-muted"
+          aria-hidden="true"
+        >
+          <Icon name="chevron" />
+        </span>
+      </Show>
+    </button>
+  </Show>
+);
 
 export const matchesSearchTerms = (text: string, query: string): boolean => {
   const lower = text.toLocaleLowerCase();
@@ -174,11 +170,7 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
       <div class="ticket-picker-search mx-1 mb-1 flex min-w-0 items-center gap-2 rounded-menu-item border border-line-subtle bg-input px-2.5 py-1 text-ink-muted focus-within:border-focus [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted">
         <Icon name="search" />
         <Input
-          ref={(el) => {
-            queueMicrotask(() => {
-              if (el.isConnected) el.focus({ preventScroll: true });
-            });
-          }}
+          ref={(el) => queueMicrotask(() => el.isConnected && el.focus({ preventScroll: true }))}
           type="search"
           class="min-h-0 w-full min-w-0 rounded-none border-0 bg-transparent px-0 py-1 [font:inherit] shadow-none outline-none pointer-coarse:min-h-11 pointer-coarse:text-lg"
           aria-label={props.searchAriaLabel}

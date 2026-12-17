@@ -101,20 +101,14 @@ async function retryReviewIn(
   commandID: string,
   step: Extract<RetryDeliveryStep, { kind: "review" }>,
 ) {
-  const [change] = await sql<
-    {
-      base: string;
-      state: string;
-      runtimeState: string | null;
-      sha: string | null;
-    }[]
-  >`
-    SELECT COALESCE(c.integration_base_sha, c.base_sha) AS base, c.state, a.state AS "runtimeState",
-      c.head_sha AS sha
-    FROM kabiro.change c LEFT JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id WHERE c.id=${changeID}`;
+  const [[change], [old]] = await Promise.all([
+    sql<{ base: string; state: string; runtimeState: string | null; sha: string | null }[]>`
+      SELECT COALESCE(c.integration_base_sha, c.base_sha) AS base, c.state, a.state AS "runtimeState", c.head_sha AS sha
+      FROM kabiro.change c LEFT JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id WHERE c.id=${changeID}`,
+    sql<{ changeID: string; userID: string }[]>`
+      SELECT change_id AS "changeID", created_by AS "userID" FROM kabiro.candidate_review WHERE id=${commandID}`,
+  ]);
   if (!change) throw new CommandError("not-found", "Change not found");
-  const [old] = await sql<{ changeID: string; userID: string }[]>`
-    SELECT change_id AS "changeID", created_by AS "userID" FROM kabiro.candidate_review WHERE id=${commandID}`;
   if (old) {
     if (old.changeID !== changeID || old.userID !== userID) conflict("Review retry changed target");
     return false;
@@ -144,8 +138,8 @@ async function retryReviewIn(
     !eligible ||
     !prev ||
     prev.id !== step.previousReviewID ||
-    (await hasActiveAgentTurn(drizzleTransaction(sql), changeID)) ||
-    !retryable
+    !retryable ||
+    (await hasActiveAgentTurn(drizzleTransaction(sql), changeID))
   )
     conflict("Resolve active or stale work before retrying an incomplete review");
   await sql`
@@ -240,8 +234,11 @@ export async function retryDeliveryStep(
   }
   const admitted = await database.client.begin(async (sql) => {
     const locked = await lockChangeIn(sql, changeID);
-    if (step.kind === "review") await projectAuthorityIn(sql, userID, locked.projectID);
-    else await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
+    await (step.kind === "review" ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
+      sql,
+      userID,
+      locked.projectID,
+    );
     if (step.kind === "bootstrap") return retryBootstrapIn(sql, changeID, locked.available, step);
     if (step.kind === "resume-checks") return retryResumeChecksIn(sql, changeID, locked.available);
     if (step.kind === "review") return retryReviewIn(sql, changeID, userID, commandID, step);

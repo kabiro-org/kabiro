@@ -10,9 +10,10 @@ import {
   ticketRevision,
 } from "#db/schema";
 import type { implementationInput } from "#domain/change";
-import { sourceCitationInput } from "#domain/conversation";
+import { type SourceCitation, sourceCitationInput } from "#domain/conversation";
 import type {
   saveTechnicalDesignInput,
+  TechnicalDesignContent,
   TicketDocumentInput,
   TicketFollowUpInput,
 } from "#domain/requirement";
@@ -27,14 +28,31 @@ import type { createAccessController } from "../../platform/access/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import { ticketDetailSchema } from "./contracts";
+import type { RequirementProposal, TechnicalDesignRevision, TicketDetail } from "./contracts";
 import type { createChangeController } from "./controller";
+import { latestTicketRevisionIn } from "./dependencies";
 import type { createTicketDocumentController } from "./document";
 import type { createTicketTrashController } from "./trash";
 
-async function readDiagramRenders(raw: unknown): Promise<(string | null)[]> {
-  return Array.isArray(raw) ? (raw as (string | null)[]) : [];
-}
+const isoOpt = (v: Date | string | null | undefined): string | undefined =>
+  v == null ? undefined : v instanceof Date ? v.toISOString() : v;
+
+const revisionRow = <
+  T extends {
+    createdAt?: Date | null;
+    approvedAt?: Date | null;
+    author?: string | null;
+    ordinal: number;
+  },
+>(
+  r: T,
+) => ({
+  ...r,
+  ordinal: Number(r.ordinal),
+  createdAt: isoOpt(r.createdAt),
+  approvedAt: isoOpt(r.approvedAt),
+  author: r.author ?? undefined,
+});
 
 export function createTicketService(options: {
   database: ReturnType<typeof createDatabase>;
@@ -49,14 +67,6 @@ export function createTicketService(options: {
   planning?: Pick<ReturnType<typeof createProjectAgentController>, "recover">;
 }) {
   const { database, access } = options;
-  // JSON used to serialize SQL Dates at the HTTP boundary. Keep the same
-  // application DTO when the native transport can otherwise retain a Date.
-  const revisionDTO = (row: Record<string, unknown>) => ({
-    ...row,
-    createdAt: row["createdAt"] instanceof Date ? row["createdAt"].toISOString() : row["createdAt"],
-    approvedAt:
-      row["approvedAt"] instanceof Date ? row["approvedAt"].toISOString() : row["approvedAt"],
-  });
   const requireTicketDevelopment = async (userID: string, ticketID: string) => {
     const [savedTicket] = await database.db
       .select({ projectID: ticket.projectId })
@@ -66,7 +76,7 @@ export function createTicketService(options: {
     await access.requireDevelopment(userID, savedTicket.projectID);
   };
   return {
-    async detail(userID: string, ticketID: string) {
+    async detail(userID: string, ticketID: string): Promise<TicketDetail> {
       const db = database.db;
       const [savedTicket] = await db
         .select({
@@ -87,8 +97,7 @@ export function createTicketService(options: {
         .where(eq(ticket.id, ticketID));
       if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
 
-      const projectAccess = await projectAccessIn(db, userID, savedTicket.projectId);
-      const developer = projectAccess.develop;
+      const developer = (await projectAccessIn(db, userID, savedTicket.projectId)).develop;
       const newer = alias(conversationEntry, "newer");
       const reqRev = alias(ticketRevision, "req_rev");
 
@@ -103,7 +112,6 @@ export function createTicketService(options: {
         db
           .select({
             id: ticketRevision.id,
-            ticketId: ticketRevision.ticketId,
             ordinal: ticketRevision.ordinal,
             canonicalContent: ticketRevision.canonicalContent,
             contentDigest: ticketRevision.contentDigest,
@@ -242,14 +250,24 @@ export function createTicketService(options: {
                 ),
               )
               .orderBy(desc(ticketRevision.ordinal))
-              .then(async (rows) => ({
+              .then((rows) => ({
                 present: rows.length > 0,
-                designs: await Promise.all(
-                  rows.map(async (design) => ({
-                    ...revisionDTO(design),
-                    diagramRenders: await readDiagramRenders(design.diagramRenders),
-                    content: JSON.parse(String(design["canonicalContent"])),
-                  })),
+                designs: rows.map(
+                  (d): TechnicalDesignRevision => ({
+                    id: d.id,
+                    ordinal: Number(d.ordinal),
+                    requirementRevisionId: d.requirementRevisionId ?? "",
+                    sourceCommit: d.sourceCommit,
+                    content: JSON.parse(d.canonicalContent) as TechnicalDesignContent,
+                    citations: Array.isArray(d.citations) ? (d.citations as SourceCitation[]) : [],
+                    diagramRenders: Array.isArray(d.diagramRenders)
+                      ? (d.diagramRenders as Array<string | null>)
+                      : [],
+                    rendererVersion: d.rendererVersion,
+                    authorKind: d.authorKind,
+                    createdAt: isoOpt(d.createdAt) ?? "",
+                    approved: Boolean(d.approved),
+                  }),
                 ),
               }))
           : db
@@ -266,26 +284,33 @@ export function createTicketService(options: {
       ]);
 
       const visibleProposal = proposal?.payload["visibility"] !== "developer" || developer;
-      return ticketDetailSchema.parse({
+      const mappedProposal =
+        visibleProposal && proposal?.payload["base"] && proposal.payload["requirement"]
+          ? ({ ...proposal.payload, id: proposal.id } as unknown as RequirementProposal)
+          : null;
+      return {
         ticket: {
-          ...savedTicket,
-          trashedAt:
-            savedTicket.trashedAt instanceof Date
-              ? savedTicket.trashedAt.toISOString()
-              : savedTicket.trashedAt,
+          id: savedTicket.id,
+          projectId: savedTicket.projectId,
+          epicId: savedTicket.epicId ?? null,
+          convertedToEpicId: savedTicket.convertedToEpicId ?? null,
+          title: savedTicket.title,
+          description: savedTicket.description,
+          state: savedTicket.state,
+          version: Number(savedTicket.version),
+          trashedAt: isoOpt(savedTicket.trashedAt),
+          trashStopPending: savedTicket.trashStopPending,
+          trashError: savedTicket.trashError ?? undefined,
         },
-        revisions: revisions.map(revisionDTO),
-        documentRevisions: documentRevisions.map(revisionDTO),
-        proposal:
-          visibleProposal && proposal?.payload["base"] && proposal.payload["requirement"]
-            ? { ...proposal.payload, id: proposal.id }
-            : null,
+        revisions: revisions.map(revisionRow),
+        documentRevisions: documentRevisions.map(revisionRow),
+        proposal: mappedProposal,
         origin: origin ?? null,
         followUps,
         technicalDesignPresent: technicalResult.present,
         technicalPlanningPending,
         technicalDesigns: technicalResult.designs,
-      });
+      };
     },
     async saveTechnicalDesign(
       userID: string,
@@ -293,39 +318,31 @@ export function createTicketService(options: {
       input: z.output<typeof saveTechnicalDesignInput>,
     ) {
       await requireTicketDevelopment(userID, ticketID);
-      const [previous] = await database.db
-        .select({
-          requirementRevisionId: ticketRevision.requirementRevisionId,
-          sourceCommit: sql<string>`${ticketRevision.meta}->>'sourceCommit'`,
-          citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
-          planningTurnID: ticketRevision.planningTurnId,
-        })
-        .from(ticketRevision)
-        .where(
-          and(
-            eq(ticketRevision.id, input.expectedRevisionId),
-            eq(ticketRevision.ticketId, ticketID),
-            eq(ticketRevision.kind, "technical_design"),
+      const [[previous], latestRequirement, document] = await Promise.all([
+        database.db
+          .select({
+            requirementRevisionId: ticketRevision.requirementRevisionId,
+            sourceCommit: sql<string>`${ticketRevision.meta}->>'sourceCommit'`,
+            citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
+            planningTurnID: ticketRevision.planningTurnId,
+          })
+          .from(ticketRevision)
+          .where(
+            and(
+              eq(ticketRevision.id, input.expectedRevisionId),
+              eq(ticketRevision.ticketId, ticketID),
+              eq(ticketRevision.kind, "technical_design"),
+            ),
           ),
-        );
-      const [latestRequirement] = await database.db
-        .select({ id: ticketRevision.id })
-        .from(ticketRevision)
-        .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
-        .orderBy(desc(ticketRevision.ordinal))
-        .limit(1);
+        latestTicketRevisionIn(database.db, ticketID, "requirement"),
+        latestTicketRevisionIn(database.db, ticketID, "document"),
+      ]);
       const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)
         throw new CommandError("conflict", "The technical design is unavailable.");
-      const [document] = await database.db
-        .select({ id: ticketRevision.id })
-        .from(ticketRevision)
-        .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
-        .orderBy(desc(ticketRevision.ordinal))
-        .limit(1);
       const renders = await renderArchitectureDiagrams(input.content);
-      await database.client.begin((sql) =>
-        saveTechnicalDesignIn(sql, {
+      await database.client.begin((tx) =>
+        saveTechnicalDesignIn(tx, {
           id: input.commandId,
           ticketID,
           userID,
@@ -349,19 +366,13 @@ export function createTicketService(options: {
         void options.planning?.recover().catch(reportFailure("Planning recovery"));
       return saved;
     },
-    async followUp(userID: string, ticketID: string, input: TicketFollowUpInput) {
-      return options.documents.followUp(ticketID, userID, input);
-    },
-    async trash(userID: string, ticketID: string) {
-      await options.trash.trash(ticketID, userID);
-    },
-    async restore(userID: string, ticketID: string, expectedVersion: number) {
-      await options.trash.restore(ticketID, userID, expectedVersion);
-    },
+    followUp: (userID: string, ticketID: string, input: TicketFollowUpInput) =>
+      options.documents.followUp(ticketID, userID, input),
+    trash: (userID: string, ticketID: string) => options.trash.trash(ticketID, userID),
+    restore: (userID: string, ticketID: string, expectedVersion: number) =>
+      options.trash.restore(ticketID, userID, expectedVersion),
     async implement(userID: string, ticketID: string, input: z.output<typeof implementationInput>) {
-      if (input.codingReasoning) {
-        await requireTicketDevelopment(userID, ticketID);
-      }
+      if (input.codingReasoning) await requireTicketDevelopment(userID, ticketID);
       const change = await options.changes.start(ticketID, userID, {
         commandID: input.commandId,
         revisionID: input.revisionId,
@@ -369,10 +380,10 @@ export function createTicketService(options: {
           ? { technicalDesignRevisionID: input.technicalDesignRevisionId }
           : {}),
         ...(input.codingReasoning ? { codingReasoning: input.codingReasoning } : {}),
-        admitBuild: (sql, changeID) =>
-          options.agent.admitStartIn(sql, changeID, userID, input.commandId, input.codingReasoning),
+        admitBuild: (tx, changeID) =>
+          options.agent.admitStartIn(tx, changeID, userID, input.commandId, input.codingReasoning),
       });
-      return { id: z.uuid().parse(change?.id ?? input.commandId) };
+      return { id: change?.id ?? input.commandId };
     },
   };
 }

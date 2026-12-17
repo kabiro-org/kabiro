@@ -61,7 +61,7 @@ export interface PlanningProject {
   desktopBackgroundKey: DesktopBackgroundKey;
 }
 
-export interface PlanningMembership {
+interface PlanningMembership {
   projectId: string;
   userId: string;
   role: "developer" | "product-contributor";
@@ -102,7 +102,7 @@ export interface PlanningTicket {
   requirementApprovedAt: number | null;
 }
 
-export interface PlanningDependency {
+interface PlanningDependency {
   projectId: string;
   ticketId: string;
   prerequisiteId: string;

@@ -18,7 +18,7 @@ import {
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
 
-export type TicketPrimaryActionContext = {
+type TicketPrimaryActionContext = {
   ticketState: TicketView["state"];
   continueTechnical: boolean;
   technicalPlanningPending: boolean;
@@ -31,14 +31,16 @@ export function canShowReviewFeedback(options: {
   openReviewThreads?: number | undefined;
   hasRevisionThreads?: boolean | undefined;
 }): boolean {
-  if (!options.change) return false;
   return Boolean(
-    options.change.headSha ||
-      options.feedbackID ||
-      options.hasRevisionThreads ||
-      (effectiveOpenReviewThreads(options.openReviewThreads, options.delivery?.openReviewThreads) ??
-        0) > 0 ||
-      options.delivery?.reviewState,
+    options.change &&
+      (options.change.headSha ||
+        options.feedbackID ||
+        options.hasRevisionThreads ||
+        (effectiveOpenReviewThreads(
+          options.openReviewThreads,
+          options.delivery?.openReviewThreads,
+        ) ?? 0) > 0 ||
+        options.delivery?.reviewState),
   );
 }
 
@@ -51,22 +53,20 @@ const PRIMARY_ACTION_PRIORITY = [
   "implement",
 ] as const;
 
-/**
- * Selects at most one primary header action by explicit stage priority so
- * no ticket state ever presents competing primary buttons.
- */
 export function selectPrimaryHeaderActionId(
   actions: readonly Pick<TicketHeaderAction, "id">[],
   context: TicketPrimaryActionContext,
 ): string | undefined {
-  const ids = new Set(actions.map((action) => action.id));
+  const ids = new Set(actions.map((a) => a.id));
   const prioritized = PRIMARY_ACTION_PRIORITY.find((id) => ids.has(id));
   if (prioritized) return prioritized;
-  const interviewLeads =
-    context.continueTechnical ||
-    context.ticketState === "inbox" ||
-    context.ticketState === "backlog";
-  if (interviewLeads && ids.has("interview")) return "interview";
+  if (
+    (context.continueTechnical ||
+      context.ticketState === "inbox" ||
+      context.ticketState === "backlog") &&
+    ids.has("interview")
+  )
+    return "interview";
   return ids.has("epic") ? "epic" : undefined;
 }
 
@@ -102,18 +102,19 @@ export function createTicketWorkspaceActions(options: {
       revState === "passed" ||
       (revState === "incomplete" &&
         !(p.delivery?.reviewFindings ?? []).some((f) => f.severity === "blocking"));
-    return (
+    return Boolean(
       !ticket().trashedAt &&
-      p.canDevelop &&
-      p.change?.state === "active" &&
-      p.change.implementationState === "committed" &&
-      !implementationBusy() &&
-      p.delivery?.verificationState === "succeeded" &&
-      reviewOk &&
-      !(
-        effectiveOpenReviewThreads(options.openReviewThreads(), p.delivery?.openReviewThreads) ?? 0
-      ) &&
-      !p.delivery.approvedAt
+        p.canDevelop &&
+        p.change?.state === "active" &&
+        p.change.implementationState === "committed" &&
+        !implementationBusy() &&
+        p.delivery?.verificationState === "succeeded" &&
+        reviewOk &&
+        !(
+          effectiveOpenReviewThreads(options.openReviewThreads(), p.delivery?.openReviewThreads) ??
+          0
+        ) &&
+        !p.delivery.approvedAt,
     );
   };
   const readyWithoutChange = () =>
@@ -136,8 +137,7 @@ export function createTicketWorkspaceActions(options: {
     const doc = options.currentDocument();
     if (doc && doc.requirementRevisionId !== p.latestRevision?.id)
       return t("tickets.actionReasonCompleteReqs");
-    if (!p.implementationAvailable) return t("tickets.actionReasonNoCodingModel");
-    return undefined;
+    return p.implementationAvailable ? undefined : t("tickets.actionReasonNoCodingModel");
   };
   const implementationDisabled = () => Boolean(implementationDisabledReason());
   const visibleDisabledReason = () => {
@@ -164,7 +164,7 @@ export function createTicketWorkspaceActions(options: {
       hasRevisionThreads: Boolean(options.reviewActions()?.revision),
     });
 
-  const planningActions = (
+  const buildPlanningActions = (
     tk: TicketView,
     continueTechnical: (() => void) | undefined,
   ): Array<TicketHeaderAction | false | undefined> => {
@@ -227,7 +227,7 @@ export function createTicketWorkspaceActions(options: {
     ];
   };
 
-  const deliveryActions = (tk: TicketView): Array<TicketHeaderAction | false | undefined> => {
+  const buildDeliveryActions = (tk: TicketView): Array<TicketHeaderAction | false | undefined> => {
     if (tk.trashedAt) return [];
     const review = options.reviewActions();
     const rev = review?.revision;
@@ -294,11 +294,11 @@ export function createTicketWorkspaceActions(options: {
     const tk = ticket();
     const continueTechnical =
       p.canDevelop && p.current.technicalPlanningPending ? p.onTechnicalPlanning : undefined;
-    const [interview, epic, restore, confirm, incompleteImpl, impl] = planningActions(
+    const [interview, epic, restore, confirm, incompleteImpl, impl] = buildPlanningActions(
       tk,
       continueTechnical,
     );
-    const [preview, ide, feedback, deliver, revision, followUp] = deliveryActions(tk);
+    const [preview, ide, feedback, deliver, revision, followUp] = buildDeliveryActions(tk);
     const actions = [
       interview,
       epic,
@@ -319,7 +319,7 @@ export function createTicketWorkspaceActions(options: {
       technicalPlanningPending: Boolean(p.current.technicalPlanningPending),
     });
     return primaryId
-      ? actions.map((action) => (action.id === primaryId ? { ...action, primary: true } : action))
+      ? actions.map((a) => (a.id === primaryId ? { ...a, primary: true } : a))
       : actions;
   });
 

@@ -7,7 +7,6 @@ import {
 } from "#domain/interface";
 import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Dialog, DialogBackdrop, DialogContent } from "../../app/ui/dialog";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -24,11 +23,17 @@ const TICKET_CARD_SELECTED_CLASS =
 const DEFAULT_HIDDEN_STATUSES = new Set(["Idea", "Requirements", "Implementation"]);
 const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
-type SharedCardProps = {
-  pending: boolean;
+export type BoardCardContext = {
+  pending: () => boolean;
+  selectedTicketID: () => string | undefined;
+  draggingTicketID: () => string | undefined;
+  exitingTicketIDs: () => ReadonlySet<string> | undefined;
+  needsYou: () => ReadonlyMap<string, InboxItem>;
   reference: (ticketID: string) => string;
   status: (ticket: Ticket) => string;
   blockers: (ticketID: string) => readonly PrerequisiteView[];
+  onCloseEpic: () => void;
+  onSelect: (ticketID: string) => void;
   onOpenInboxItem?: ((item: InboxItem, beside?: boolean) => void) | undefined;
   onCardDragStart?: ((event: DragEvent, ticket: Ticket) => void) | undefined;
   onDragStartState: (ticketID: string) => void;
@@ -36,53 +41,45 @@ type SharedCardProps = {
   onCardContextMenu?: ((event: MouseEvent, ticket: Ticket) => void) | undefined;
 };
 
-export function TicketBoardCard(
-  props: SharedCardProps & {
-    ticket: Ticket;
-    showStatus?: boolean;
-    selected: boolean;
-    dragging: boolean;
-    impacted: boolean;
-    exiting: boolean;
-    attentionItem: InboxItem | undefined;
-    onCloseEpic: () => void;
-    onSelect: (ticketID: string) => void;
-  },
-) {
-  const status = createMemo(() => props.status(props.ticket));
-  const blockers = createMemo(() => props.blockers(props.ticket.id));
+export function TicketBoardCard(props: {
+  ticket: Ticket;
+  showStatus?: boolean;
+  ctx: BoardCardContext;
+}) {
+  const status = createMemo(() => props.ctx.status(props.ticket));
+  const blockers = createMemo(() => props.ctx.blockers(props.ticket.id));
+  const attentionItem = () => props.ctx.needsYou().get(props.ticket.id);
   return (
     <article
-      class={`${TICKET_CARD_BASE_CLASS}${props.selected ? TICKET_CARD_SELECTED_CLASS : ""}`}
+      class={`${TICKET_CARD_BASE_CLASS}${props.ctx.selectedTicketID() === props.ticket.id ? TICKET_CARD_SELECTED_CLASS : ""}`}
       data-ticket-id={props.ticket.id}
-      data-needs-you={props.attentionItem ? "true" : undefined}
-      data-dragging={props.dragging ? "true" : undefined}
-      data-impact={props.impacted ? "accent" : undefined}
-      data-exiting={props.exiting ? "true" : undefined}
-      draggable={props.onCardDragStart ? "true" : "false"}
+      data-needs-you={attentionItem() ? "true" : undefined}
+      data-dragging={props.ctx.draggingTicketID() === props.ticket.id ? "true" : undefined}
+      data-exiting={props.ctx.exitingTicketIDs()?.has(props.ticket.id) ? "true" : undefined}
+      draggable={props.ctx.onCardDragStart ? "true" : "false"}
       onDragStart={(e) => {
-        props.onDragStartState(props.ticket.id);
-        props.onCardDragStart?.(e, props.ticket);
+        props.ctx.onDragStartState(props.ticket.id);
+        props.ctx.onCardDragStart?.(e, props.ticket);
       }}
-      onDragEnd={() => props.onDragEndState()}
-      onContextMenu={(e) => props.onCardContextMenu?.(e, props.ticket)}
+      onDragEnd={() => props.ctx.onDragEndState()}
+      onContextMenu={(e) => props.ctx.onCardContextMenu?.(e, props.ticket)}
     >
       <button
         type="button"
         class="ticket-card-body grid w-full min-w-0 gap-1 border-0 bg-transparent p-0 text-left text-inherit [overflow-wrap:anywhere] hover:not-disabled:bg-transparent focus-visible:outline-none"
-        disabled={props.pending}
+        disabled={props.ctx.pending()}
         onClick={() => {
-          props.onCloseEpic();
-          if (props.attentionItem && props.onOpenInboxItem)
-            props.onOpenInboxItem(props.attentionItem);
-          else props.onSelect(props.ticket.id);
+          props.ctx.onCloseEpic();
+          const item = attentionItem();
+          if (item && props.ctx.onOpenInboxItem) props.ctx.onOpenInboxItem(item);
+          else props.ctx.onSelect(props.ticket.id);
         }}
       >
         <div class="ticket-card-meta flex min-w-0 items-center justify-between gap-1.5">
           <small class="font-mono text-xs font-normal text-ink-muted">
-            {props.reference(props.ticket.id)}
+            {props.ctx.reference(props.ticket.id)}
           </small>
-          <Show when={props.attentionItem}>
+          <Show when={attentionItem()}>
             {(item) => (
               <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill border border-[color-mix(in_srgb,var(--color-warning)_28%,transparent)] bg-warning-soft px-1.5 py-0.5 font-sans text-xs font-semibold leading-[1.2] text-warning">
                 <span
@@ -115,10 +112,10 @@ export function TicketBoardCard(
               <button
                 type="button"
                 class="dependency-link min-h-0 min-w-0 border-0 bg-transparent p-0 text-left text-ink [overflow-wrap:anywhere] hover:bg-transparent hover:underline"
-                disabled={props.pending}
+                disabled={props.ctx.pending()}
                 onClick={() => {
-                  props.onCloseEpic();
-                  props.onSelect(prerequisite.id);
+                  props.ctx.onCloseEpic();
+                  props.ctx.onSelect(prerequisite.id);
                 }}
               >
                 {prerequisite.title}
@@ -172,33 +169,32 @@ export function EpicFolderCard(props: {
   );
 }
 
-export function EpicFolderDialog(
-  props: SharedCardProps & {
-    selected: Epic | undefined;
-    epics: readonly Epic[];
-    members: readonly Ticket[];
-    selectedTicketID: string | undefined;
-    draggingTicketID: string | undefined;
-    impactedTicketIDs: ReadonlySet<string>;
-    exitingTicketIDs?: ReadonlySet<string> | undefined;
-    needsYouByTicketID: ReadonlyMap<string, InboxItem>;
-    ticketsIncomplete?: boolean | undefined;
-    loadingMore?: boolean | undefined;
-    stage: (ticket: Ticket) => BoardStage | "history";
-    onSelectTicket: (ticketID: string) => void;
-    onOpenEpic: (id: string, element: HTMLElement) => void;
-    onSelectEpic: (id: string) => void;
-    onClose: () => void;
-    onEditEpic: () => void;
-    onSelectedEpicChanged: () => void;
-    onSaveEpic: (input: EpicEdit, current?: Epic) => Promise<boolean>;
-    onLoadMore?: (() => void) | undefined;
-    boardElement: () => HTMLDivElement | undefined;
-    consumeOpener: () => { element: HTMLElement | undefined; epicID: string };
-    ensureOpener: (id: string) => void;
-  },
-) {
-  const [editingTitle, setEditingTitle] = createSignal(false);
+function EpicDialogFocus(props: { onMount: () => () => void }) {
+  onSettled(() => props.onMount());
+  return null;
+}
+
+export function EpicFolderDialog(props: {
+  ctx: BoardCardContext;
+  selected: Epic | undefined;
+  epics: readonly Epic[];
+  members: readonly Ticket[];
+  ticketsIncomplete?: boolean | undefined;
+  loadingMore?: boolean | undefined;
+  stage: (ticket: Ticket) => BoardStage | "history";
+  onOpenEpic: (id: string, element: HTMLElement) => void;
+  onSelectEpic: (id: string) => void;
+  onEditEpic: () => void;
+  onSaveEpic: (input: EpicEdit, current?: Epic) => Promise<boolean>;
+  onLoadMore?: (() => void) | undefined;
+  boardElement: () => HTMLDivElement | undefined;
+  consumeOpener: () => { element: HTMLElement | undefined; epicID: string };
+  ensureOpener: (id: string) => void;
+}) {
+  const [editingTitle, setEditingTitle] = createSignal(() => {
+    props.selected?.id;
+    return false;
+  });
   const [titleDraft, setTitleDraft] = createSignal("");
   let dialogContent: HTMLDivElement | undefined;
   let titleInput: HTMLInputElement | undefined;
@@ -220,34 +216,6 @@ export function EpicFolderDialog(
       savingTitle = false;
     }
   };
-
-  createChangeEffect(
-    () => props.selected?.id,
-    (id) => {
-      props.onSelectedEpicChanged();
-      setEditingTitle(false);
-      if (id) {
-        props.ensureOpener(id);
-        queueMicrotask(() => {
-          if (props.selected?.id !== id || !dialogContent) return;
-          dialogContent.scrollTop = 0;
-          (
-            dialogContent.querySelector<HTMLElement>(".epic-folder-content button") ??
-            dialogContent.querySelector<HTMLElement>(".epic-folder-actions button:last-child")
-          )?.focus({ preventScroll: true });
-        });
-      } else {
-        const { element, epicID } = props.consumeOpener();
-        (
-          (element?.isConnected ? element : undefined) ??
-          props
-            .boardElement()
-            ?.querySelector<HTMLButtonElement>(`[data-epic-id="${CSS.escape(epicID)}"]`)
-        )?.focus({ preventScroll: true });
-      }
-    },
-  );
-
   const countByState = (state: string) => props.members.filter((tk) => tk.state === state).length;
 
   return (
@@ -258,7 +226,7 @@ export function EpicFolderDialog(
         if (editingTitle() && d.reason === "escape-key") cancelTitleEdit();
       }}
       onOpenChange={(next) => {
-        if (!next) props.onClose();
+        if (!next) props.ctx.onCloseEpic();
       }}
     >
       <DialogBackdrop />
@@ -268,6 +236,35 @@ export function EpicFolderDialog(
         aria-labelledby="epic-folder-title"
         finalFocus="none"
       >
+        <Show when={props.selected?.id} keyed>
+          {(id) => (
+            <EpicDialogFocus
+              onMount={() => {
+                props.ensureOpener(id);
+                queueMicrotask(() => {
+                  if (props.selected?.id !== id || !dialogContent) return;
+                  dialogContent.scrollTop = 0;
+                  (
+                    dialogContent.querySelector<HTMLElement>(".epic-folder-content button") ??
+                    dialogContent.querySelector<HTMLElement>(
+                      ".epic-folder-actions button:last-child",
+                    )
+                  )?.focus({ preventScroll: true });
+                });
+                return () => {
+                  if (props.selected) return;
+                  const { element, epicID } = props.consumeOpener();
+                  (
+                    (element?.isConnected ? element : undefined) ??
+                    props
+                      .boardElement()
+                      ?.querySelector<HTMLButtonElement>(`[data-epic-id="${CSS.escape(epicID)}"]`)
+                  )?.focus({ preventScroll: true });
+                };
+              }}
+            />
+          )}
+        </Show>
         <Show when={props.selected}>
           {(epic) => (
             <>
@@ -299,9 +296,9 @@ export function EpicFolderDialog(
                             type="button"
                             class="epic-folder-title-button -mx-1.5 -my-1 inline-block min-h-0 max-w-full cursor-text rounded-xs border border-transparent bg-transparent px-1.5 py-1 text-left [font:inherit] leading-[inherit] text-inherit [overflow-wrap:anywhere] transition-[background,border-color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-subtle hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]"
                             title={t("tickets.epicRenameHint")}
-                            disabled={props.pending}
+                            disabled={props.ctx.pending()}
                             onClick={() => {
-                              if (props.pending) return;
+                              if (props.ctx.pending()) return;
                               [cancellingTitle, savingTitle] = [false, false];
                               setTitleDraft(epic().title);
                               setEditingTitle(true);
@@ -355,7 +352,7 @@ export function EpicFolderDialog(
                       <button
                         type="button"
                         class="workspace-action"
-                        disabled={props.pending || props.loadingMore}
+                        disabled={props.ctx.pending() || props.loadingMore}
                         onClick={() => props.onLoadMore?.()}
                       >
                         {t(
@@ -369,7 +366,7 @@ export function EpicFolderDialog(
                       type="button"
                       class="workspace-action epic-folder-edit h-[30px] min-h-[30px] rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-2.5 text-xs font-medium text-ink-muted hover:not-disabled:border-line-default hover:not-disabled:bg-card-hover hover:not-disabled:text-ink"
                       aria-label={t("tickets.epicEditorEditTitle")}
-                      disabled={props.pending}
+                      disabled={props.ctx.pending()}
                       onClick={() => props.onEditEpic()}
                     >
                       {t("common.edit")}
@@ -379,7 +376,7 @@ export function EpicFolderDialog(
                       class="bare-icon epic-folder-close inline-grid size-[30px] min-h-[30px] min-w-[30px] place-items-center rounded-full border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] p-0 text-ink-muted hover:not-disabled:border-line-default hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] hover:not-disabled:text-ink"
                       aria-label={t("tickets.epicCloseAria")}
                       title={t("tickets.epicCloseAria")}
-                      onClick={() => props.onClose()}
+                      onClick={() => props.ctx.onCloseEpic()}
                     >
                       <Icon name="close" />
                     </button>
@@ -412,28 +409,7 @@ export function EpicFolderDialog(
                   )}
                   keyed={(tk) => tk.id}
                 >
-                  {(ticket) => (
-                    <TicketBoardCard
-                      ticket={ticket()}
-                      showStatus
-                      pending={props.pending}
-                      selected={props.selectedTicketID === ticket().id}
-                      dragging={props.draggingTicketID === ticket().id}
-                      impacted={props.impactedTicketIDs.has(ticket().id)}
-                      exiting={Boolean(props.exitingTicketIDs?.has(ticket().id))}
-                      attentionItem={props.needsYouByTicketID.get(ticket().id)}
-                      reference={props.reference}
-                      status={props.status}
-                      blockers={props.blockers}
-                      onCloseEpic={props.onClose}
-                      onSelect={props.onSelectTicket}
-                      onOpenInboxItem={props.onOpenInboxItem}
-                      onCardDragStart={props.onCardDragStart}
-                      onDragStartState={props.onDragStartState}
-                      onDragEndState={props.onDragEndState}
-                      onCardContextMenu={props.onCardContextMenu}
-                    />
-                  )}
+                  {(ticket) => <TicketBoardCard ticket={ticket()} showStatus ctx={props.ctx} />}
                 </For>
                 <Show
                   when={!props.members.length && !props.epics.some((c) => c.parentId === epic().id)}
@@ -547,16 +523,6 @@ export function groupStageTickets(
     for (const s of boardStages)
       buckets[s.id].sort((a, b) => Number(attention.has(b.id)) - Number(attention.has(a.id)));
   return buckets;
-}
-
-const NO_IMPACTED_TICKETS: ReadonlySet<string> = new Set();
-
-export function createStageImpactTracker(_options: {
-  tickets: () => readonly Ticket[];
-  stage: (ticket: Ticket) => BoardStage | "history";
-  incomplete: () => boolean;
-}): () => ReadonlySet<string> {
-  return () => NO_IMPACTED_TICKETS;
 }
 
 export function createBoardKeyboardTriage(options: {

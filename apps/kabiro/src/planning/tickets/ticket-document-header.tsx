@@ -181,7 +181,7 @@ export function TicketDocumentHeader(props: {
                       placeholder={t("tickets.requestDetailsPlaceholder")}
                       surfaceClass="ticket-inline-description"
                       onChange={props.onEditDescription}
-                      onKeyDown={(e) => props.onEditorKeyDown(e)}
+                      onKeyDown={props.onEditorKeyDown}
                     />
                   ) : undefined
                 }
@@ -227,7 +227,7 @@ export function TicketDocumentHeader(props: {
             class="ticket-inline-title"
             onChange={props.onEditTitle}
             onEnter={props.onFocusBody}
-            onKeyDown={(e) => props.onEditorKeyDown(e)}
+            onKeyDown={props.onEditorKeyDown}
           />
           <Show when={assignedEpic() || activeBlockers().length > 0}>
             <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5">

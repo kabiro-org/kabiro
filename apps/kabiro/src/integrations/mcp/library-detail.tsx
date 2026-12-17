@@ -89,7 +89,6 @@ export function MCPLibraryDetail(props: {
   function saveAllowlist() {
     const current = conn();
     if (!current) return;
-    const allowed = props.detail.allowed;
     void props.mutate(
       () =>
         reviewMCPAccess({
@@ -98,7 +97,7 @@ export function MCPLibraryDetail(props: {
             {
               expectedVersion: current.version,
               tools: current.tools
-                .filter((tool) => allowed.includes(tool.name))
+                .filter((tool) => props.detail.allowed.includes(tool.name))
                 .map(({ name, digest }) => ({ name, digest })),
             },
           ],
@@ -124,7 +123,6 @@ export function MCPLibraryDetail(props: {
   }
 
   function choose(role: MCPRole, state: MCPChoice["state"]) {
-    const rev = latest();
     const current = props.choices.find(
       (c) => c.libraryId === props.item.id && c.role === role && c.scope === props.scope,
     );
@@ -134,7 +132,7 @@ export function MCPLibraryDetail(props: {
           data: [
             {
               libraryId: props.item.id,
-              revisionId: rev.id,
+              revisionId: latest().id,
               scope: props.scope,
               role,
               state,

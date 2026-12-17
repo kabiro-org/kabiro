@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseTransaction } from "#db/client";
-import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
+import { notifyInvalidation } from "#db/invalidation";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { hasActiveCodingTurnIn, lockChangeIn } from "../../platform/access/workspace";
@@ -16,6 +16,7 @@ import {
   type Database,
   isBlockedForDelivery,
   loadDeliveryState,
+  notifyIf,
 } from "./state";
 
 function deterministicIntegrationOperationId(changeID: string, headSHA: string, base: string) {
@@ -29,6 +30,10 @@ function deterministicIntegrationOperationId(changeID: string, headSHA: string, 
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
+const pendingPromotionWhere = (sql: Database["client"] | DatabaseTransaction) => sql`
+  meta->'merge' IS NOT NULL AND (meta->'merge'->>'state') <> 'failed'
+  AND ((meta->'merge'->>'state') <> 'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded')`;
+
 export function createDeliveryCoordination(database: Database) {
   return {
     async claim(projectID: string, changeID: string) {
@@ -37,12 +42,7 @@ export function createDeliveryCoordination(database: Database) {
           SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${projectID}`;
         if (!slot) return false;
         const [promotion] = await sql<{ changeID: string }[]>`
-          SELECT id AS "changeID" FROM kabiro.change
-          WHERE project_id=${projectID}
-            AND meta->'merge' IS NOT NULL
-            AND (meta->'merge'->>'state') <> 'failed'
-            AND ((meta->'merge'->>'state') <> 'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded')
-          ORDER BY id LIMIT 1`;
+          SELECT id AS "changeID" FROM kabiro.change WHERE project_id=${projectID} AND ${pendingPromotionWhere(sql)} ORDER BY id LIMIT 1`;
         if (promotion && promotion.changeID !== changeID) return false;
         if (slot.changeID && slot.changeID !== changeID) {
           const holder = await loadDeliveryState(sql, slot.changeID);
@@ -50,9 +50,7 @@ export function createDeliveryCoordination(database: Database) {
         }
         const [claimed] = await sql<{ id: string }[]>`
           UPDATE kabiro.project SET delivery_queue_change_id=${changeID}, updated_at=now()
-          WHERE id=${projectID}
-            AND delivery_queue_change_id IS NOT DISTINCT FROM ${slot.changeID}
-          RETURNING id`;
+          WHERE id=${projectID} AND delivery_queue_change_id IS NOT DISTINCT FROM ${slot.changeID} RETURNING id`;
         if (!claimed) return false;
         if (slot.changeID !== changeID)
           await notifyInvalidation(sql, { projectId: projectID, scope: "lifecycle" });
@@ -63,13 +61,7 @@ export function createDeliveryCoordination(database: Database) {
       const [released] = await database.client<{ id: string }[]>`
         UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now()
         WHERE delivery_queue_change_id=${changeID}
-          AND NOT EXISTS(
-            SELECT 1 FROM kabiro.change
-            WHERE id=${changeID}
-              AND meta->'merge' IS NOT NULL
-              AND (meta->'merge'->>'state') <> 'failed'
-              AND ((meta->'merge'->>'state') <> 'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded')
-          )
+          AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${pendingPromotionWhere(database.client)})
         RETURNING id`;
       if (released)
         await notifyInvalidation(database.db, { projectId: released.id, scope: "lifecycle" });
@@ -90,9 +82,7 @@ export function createChangeIntegration(
     database.client.begin(async (sql) => {
       const locked = await lockChangeIn(sql, changeID);
       if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return false;
-      const rows = await update(sql);
-      if (rows.length === 1) await notifyChangeById(sql, changeID);
-      return rows.length === 1;
+      return Boolean(await notifyIf(sql, await update(sql), changeID));
     });
 
   async function authorizeIntegration(
@@ -174,8 +164,8 @@ export function createChangeIntegration(
         WHERE c.id=${changeID} AND c.state='active' AND c.cancel_requested_at IS NULL
           AND c.session_state='committed' AND c.head_sha IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running'))`;
-      if (!row?.headSHA) return false;
-      const headSHA = row.headSHA;
+      const headSHA = row?.headSHA;
+      if (!headSHA) return false;
       if (row.integrationBaseSHA === base) return true;
       if (row.conflictBaseSHA === base && row.failure === "integration has conflicts") return false;
       const ready = await ensureReadyRuntime(changeID, row.userID, headSHA);

@@ -7,14 +7,6 @@ import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import { observeFloatingPosition } from "../editor/document-editor-popovers";
 import type { AttentionPerson } from "./contracts";
 
-function isMentionTarget(target: HTMLTextAreaElement, sharedTicket: boolean): boolean {
-  if (target.disabled) return false;
-  return Boolean(
-    target.closest(".review-composer, .review-reply-composer") ||
-      (sharedTicket && target.name === "message"),
-  );
-}
-
 function handleMentionBackspace(event: KeyboardEvent): boolean {
   const field = event.target;
   if (
@@ -26,7 +18,6 @@ function handleMentionBackspace(event: KeyboardEvent): boolean {
     event.altKey
   )
     return false;
-  // A chosen mention is one unit: remove it whole instead of leaving half a name.
   const length = mentionEndingAt(field.value, field.selectionStart);
   if (!length) return false;
   event.preventDefault();
@@ -35,37 +26,30 @@ function handleMentionBackspace(event: KeyboardEvent): boolean {
   return true;
 }
 
-// Delegated input support keeps native textarea refs, attachment serialization,
-// retained drafts, and each existing composer's submit behavior intact.
 export function MentionSupport(props: {
   projectID: string | undefined;
   sharedTicket: boolean;
   loadPeople?: (id: string) => Promise<AttentionPerson[]>;
 }) {
-  const [options, setOptions] = createSignal<AttentionPerson[]>(() => {
-    props.projectID;
-    return [];
-  });
+  const reset = <T,>(initial: T) =>
+    createSignal<T>(() => {
+      props.projectID;
+      return initial;
+    });
+  const [options, setOptions] = reset<AttentionPerson[]>([]);
+  const [open, setOpen] = reset(false);
+  const [loading, setLoading] = reset(false);
   const [selected, setSelected] = createSignal(0);
-  const [open, setOpen] = createSignal(() => {
-    props.projectID;
-    return false;
-  });
-  const [loading, setLoading] = createSignal(() => {
-    props.projectID;
-    return false;
-  });
   const [error, setError] = createSignal("");
   const [position, setPosition] = createSignal({ left: 8, top: 8, width: 280 });
   let input: HTMLTextAreaElement | undefined;
-  let start = 0,
-    end = 0,
-    generation = 0;
-  let people: AttentionPerson[] = [];
-  let loadedProjectID: string | undefined;
   let popup: HTMLElement | undefined;
   let detachLayer: (() => void) | undefined;
+  let loadedProjectID: string | undefined;
+  let people: AttentionPerson[] = [];
+  let [start, end, generation] = [0, 0, 0];
   const listID = `mention-options-${createUniqueId()}`;
+
   function close() {
     detachLayer?.();
     detachLayer = undefined;
@@ -74,14 +58,26 @@ export function MentionSupport(props: {
     setOpen(false);
     setOptions([]);
     setLoading(false);
-    input?.removeAttribute("aria-controls");
-    input?.removeAttribute("aria-activedescendant");
-    input?.removeAttribute("aria-autocomplete");
+    for (const attr of ["aria-controls", "aria-activedescendant", "aria-autocomplete"])
+      input?.removeAttribute(attr);
     input = undefined;
   }
+
+  function positionPopup() {
+    if (!open() && !input) return;
+    if (!input?.isConnected) return close();
+    const b = input.getBoundingClientRect();
+    const width = Math.min(320, innerWidth - 16);
+    setPosition({
+      left: Math.max(8, Math.min(b.left, innerWidth - width - 8)),
+      top: b.bottom + 240 > innerHeight ? Math.max(8, b.top - 240) : b.bottom + 4,
+      width,
+    });
+  }
+
   function attachLayer() {
     if (detachLayer) return;
-    const stopPositioning = observeFloatingPosition({
+    const stopPos = observeFloatingPosition({
       targets: [],
       scrollTargets: [window],
       captureScroll: true,
@@ -90,27 +86,16 @@ export function MentionSupport(props: {
     let unbind: (() => void) | undefined;
     let disposed = false;
     queueMicrotask(() => {
-      if (disposed || !open() || !popup?.isConnected) return;
-      unbind = bindLayer(popup, {
-        contains: (target) => target === input,
-        onDismiss: close,
-      });
+      if (!disposed && open() && popup?.isConnected)
+        unbind = bindLayer(popup, { contains: (target) => target === input, onDismiss: close });
     });
     detachLayer = () => {
       disposed = true;
-      stopPositioning();
+      stopPos();
       unbind?.();
     };
   }
-  function positionPopup() {
-    if (!open() && !input) return;
-    if (!input?.isConnected) return close();
-    const bounds = input.getBoundingClientRect();
-    const width = Math.min(320, innerWidth - 16);
-    const top =
-      bounds.bottom + 240 > innerHeight ? Math.max(8, bounds.top - 240) : bounds.bottom + 4;
-    setPosition({ left: Math.max(8, Math.min(bounds.left, innerWidth - width - 8)), top, width });
-  }
+
   function choose(person: AttentionPerson) {
     const target = input;
     if (!target || target.disabled) return;
@@ -119,6 +104,7 @@ export function MentionSupport(props: {
     target.dispatchEvent(new Event("input", { bubbles: true }));
     target.focus();
   }
+
   async function ensurePeopleLoaded(projectID: string, read: number): Promise<boolean> {
     if (loadedProjectID === projectID && people.length) return true;
     if (loadedProjectID !== projectID) {
@@ -142,12 +128,16 @@ export function MentionSupport(props: {
       if (read === generation && props.projectID === projectID) setLoading(false);
     }
   }
+
   async function update(target: HTMLTextAreaElement) {
     const projectID = props.projectID;
-    if (!projectID || !isMentionTarget(target, props.sharedTicket)) return close();
+    const eligible =
+      !target.disabled &&
+      (Boolean(target.closest(".review-composer, .review-reply-composer")) ||
+        (props.sharedTicket && target.name === "message"));
+    if (!projectID || !eligible) return close();
     const cursor = target.selectionStart;
-    const token = /(?:^|\s)@([^\s@[\]]{0,40})$/.exec(target.value.slice(0, cursor));
-    const query = token?.[1];
+    const query = /(?:^|\s)@([^\s@[\]]{0,40})$/.exec(target.value.slice(0, cursor))?.[1];
     if (query === undefined) return close();
     input = target;
     start = cursor - query.length - 1;
@@ -161,49 +151,44 @@ export function MentionSupport(props: {
     target.setAttribute("aria-controls", listID);
     target.setAttribute("aria-autocomplete", "list");
     if (!(await ensurePeopleLoaded(projectID, read)) || read !== generation) return;
-    // Solid applies the write later, so decide from the matches themselves, not options().
-    const matches = people.filter((person) =>
-      person.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+    const matches = people.filter((p) =>
+      p.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
     );
     setOptions(matches);
     if (matches.length) target.setAttribute("aria-activedescendant", `${listID}-0`);
     else target.removeAttribute("aria-activedescendant");
   }
-  function handleOpenPickerKey(event: KeyboardEvent) {
-    if (event.key === "Tab" && event.shiftKey) {
-      close();
-      return;
+
+  function handleOpenPickerKey(e: KeyboardEvent) {
+    if (e.key === "Tab" && e.shiftKey) return close();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return close();
     }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      close();
-      return;
-    }
-    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && options().length) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options().length) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
       const next =
-        (selected() + (event.key === "ArrowDown" ? 1 : -1) + options().length) % options().length;
+        (selected() + (e.key === "ArrowDown" ? 1 : -1) + options().length) % options().length;
       setSelected(next);
       input?.setAttribute("aria-activedescendant", `${listID}-${next}`);
       return;
     }
-    if ((event.key === "Enter" || event.key === "Tab") && options()[selected()]) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      const person = options()[selected()];
-      if (person) choose(person);
+    const person = e.key === "Enter" || e.key === "Tab" ? options()[selected()] : undefined;
+    if (person) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      choose(person);
     }
   }
+
   onSettled(() => {
-    const onInput = (event: Event) => {
-      if (event.target instanceof HTMLTextAreaElement) void update(event.target);
+    const onInput = (e: Event) => {
+      if (e.target instanceof HTMLTextAreaElement) void update(e.target);
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (handleMentionBackspace(event)) return;
-      if (!open() || event.target !== input) return;
-      handleOpenPickerKey(event);
+    const onKey = (e: KeyboardEvent) => {
+      if (!handleMentionBackspace(e) && open() && e.target === input) handleOpenPickerKey(e);
     };
     document.addEventListener("input", onInput);
     document.addEventListener("keydown", onKey, true);
@@ -213,6 +198,7 @@ export function MentionSupport(props: {
       document.removeEventListener("keydown", onKey, true);
     };
   });
+
   return (
     <Show when={open()}>
       <Portal>
@@ -245,7 +231,7 @@ export function MentionSupport(props: {
                   class="flex w-full flex-col items-start gap-1 border-0 rounded-menu-item p-2 bg-transparent shadow-none text-inherit text-start [font:inherit] text-[0.875rem] aria-selected:bg-accent hover:bg-chrome-hover"
                   aria-selected={selected() === index() ? "true" : "false"}
                   id={`${listID}-${index()}`}
-                  onPointerDown={(event) => event.preventDefault()}
+                  onPointerDown={(e) => e.preventDefault()}
                   onClick={() => choose(person)}
                 >
                   <span>{person.name}</span>

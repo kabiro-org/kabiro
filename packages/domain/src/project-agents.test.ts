@@ -7,7 +7,7 @@ import {
 } from "./agents-contract";
 import {
   discoverRepoTargetFolders,
-  isAgentStudioRepoPath,
+  isAgentsManifestPath,
   projectAgentSuggestionBranch,
   slugifyAgentName,
 } from "./project-agents";
@@ -30,7 +30,7 @@ describe("project agents domain contracts", () => {
   test("slugify, repo path detection, target discovery, path safety, and agent root validation", () => {
     expect(slugifyAgentName("Customer Support (DE)!")).toBe("customer-support-de");
     expect(projectAgentSuggestionBranch("Support Helper!")).toBe("kabiro/agent-support-helper");
-    expect([".kabiro/agents.json", ".kabiro/system.json"].every(isAgentStudioRepoPath)).toBe(true);
+    expect([".kabiro/agents.json", ".kabiro/system.json"].every(isAgentsManifestPath)).toBe(true);
     expect(
       discoverRepoTargetFolders(["apps/api/package.json", "packages/ui/package.json"]),
     ).toEqual(["apps/api", "packages/ui"]);

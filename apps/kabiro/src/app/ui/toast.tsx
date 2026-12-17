@@ -14,7 +14,7 @@ import { t } from "../i18n/client";
 import { joinClass } from "./client";
 import { Icon, type IconName } from "./icon";
 
-export interface KabiroToastMeta {
+interface KabiroToastMeta {
   readonly icon?: IconName | undefined;
   readonly role?: "status" | "alert" | undefined;
   readonly ariaLabel?: string | undefined;

@@ -247,7 +247,6 @@ export const projectAgentSuggestionBranch = (slugOrName: string) =>
   `kabiro/agent-${slugifyAgentName(slugOrName)}`;
 export const isAgentsManifestPath = (path: string) =>
   path === ".kabiro/agents.json" || path === ".kabiro/system.json";
-export const isAgentStudioRepoPath = isAgentsManifestPath;
 
 export function discoverRepoTargetFolders(paths: readonly string[]): string[] {
   const folders = new Set<string>();

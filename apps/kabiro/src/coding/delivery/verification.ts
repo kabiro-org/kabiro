@@ -1,6 +1,5 @@
 import { sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
 import {
   verificationChangeScope,
   verificationDiagnosisInput,
@@ -21,6 +20,7 @@ import {
   type Database,
   type DrizzleDB,
   type ForgeClient,
+  notifyIf,
   type RuntimeController,
 } from "./state";
 
@@ -78,10 +78,12 @@ export async function stopVerificationResources(
     revokeRunner: runnerID
       ? async () => {
           await deps.forge.deleteRunner(repository, Number(runnerID));
-          const [cleared] = await deps.db.execute<{ changeId: string }>(query`
-            UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', NULL::bigint), updated_at=now()
-            WHERE id=${target.id} AND (meta->>'runnerId')::bigint=${runnerID}::bigint RETURNING change_id AS "changeId"`);
-          if (cleared) await notifyChangeById(deps.db, cleared.changeId);
+          await notifyIf(
+            deps.db,
+            await deps.db.execute<{ changeId: string }>(query`
+              UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', NULL::bigint), updated_at=now()
+              WHERE id=${target.id} AND (meta->>'runnerId')::bigint=${runnerID}::bigint RETURNING change_id AS "changeId"`),
+          );
         }
       : undefined,
     swallowErrors: options?.swallowErrors ?? false,
@@ -165,14 +167,17 @@ export function createDeliveryVerification(
     ]);
     if (candWf !== protWf)
       throw new Error("Change modifies the protected Kabiro Verification workflow");
-    const [inserted] = await database.client<{ id: string }[]>`
-      INSERT INTO kabiro.verification (id, change_id, commit_sha, pull_request_number, created_by)
-      SELECT ${crypto.randomUUID()}::uuid, c.id, ${commitSHA}, ${prNum}, ${change.userID}::uuid
-      FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
-      WHERE c.id=${change.id} AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL
-        AND c.session_state IS DISTINCT FROM 'stopped'
-      ON CONFLICT (change_id, commit_sha) DO NOTHING RETURNING id`;
-    if (inserted) await notifyChangeById(db, change.id);
+    await notifyIf(
+      db,
+      await database.client<{ id: string }[]>`
+        INSERT INTO kabiro.verification (id, change_id, commit_sha, pull_request_number, created_by)
+        SELECT ${crypto.randomUUID()}::uuid, c.id, ${commitSHA}, ${prNum}, ${change.userID}::uuid
+        FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
+        WHERE c.id=${change.id} AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL
+          AND c.session_state IS DISTINCT FROM 'stopped'
+        ON CONFLICT (change_id, commit_sha) DO NOTHING RETURNING id`,
+      change.id,
+    );
     return (await readVerification(change.id, commitSHA))[0];
   }
 
@@ -207,10 +212,13 @@ export function createDeliveryVerification(
       v.id,
       true,
     );
-    const [repaired] = await database.client<{ id: string }[]>`
-      UPDATE kabiro.verification SET meta=meta || jsonb_build_object('repairPromptedAt', now()::text), updated_at=now()
-      WHERE id=${v.id} AND (meta->>'repairPromptedAt') IS NULL RETURNING id`;
-    if (repaired) await notifyChangeById(db, change.id);
+    await notifyIf(
+      db,
+      await database.client<{ id: string }[]>`
+        UPDATE kabiro.verification SET meta=meta || jsonb_build_object('repairPromptedAt', now()::text), updated_at=now()
+        WHERE id=${v.id} AND (meta->>'repairPromptedAt') IS NULL RETURNING id`,
+      change.id,
+    );
   }
 
   async function observeReceipt(
@@ -233,28 +241,26 @@ export function createDeliveryVerification(
     return obs;
   }
 
-  async function persistResult(
+  async function persistOutcome(
     id: string,
-    succeeded: boolean,
+    ok: boolean,
     summary: string,
-    diagnosis: ReturnType<typeof verificationDiagnosisInput.parse> | null,
+    diag: ReturnType<typeof verificationDiagnosisInput.parse> | null,
     receipt: Awaited<ReturnType<typeof observeReceipt>>,
   ) {
-    const [diagJson, recJson] = [
-      diagnosis ? JSON.stringify(diagnosis) : null,
-      JSON.stringify({ receipt }),
-    ];
-    const [recorded] = await database.client<{ changeId: string; diagnosis: unknown }[]>`
-      UPDATE kabiro.verification
-      SET state=${succeeded ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
-          meta=meta || jsonb_build_object('diagnosis', CASE WHEN ${succeeded} THEN
-            CASE WHEN octet_length((COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
-              THEN COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb ELSE NULLIF(meta->'diagnosis','null'::jsonb) END
-            ELSE ${diagJson}::text::jsonb END)
-      WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (NULLIF(meta->'diagnosis','null'::jsonb) IS NULL OR ${succeeded})
-      RETURNING change_id AS "changeId", NULLIF(meta->'diagnosis','null'::jsonb) AS diagnosis`;
-    if (recorded) await notifyChangeById(db, recorded.changeId);
-    return recorded;
+    const [diagJson, recJson] = [diag ? JSON.stringify(diag) : null, JSON.stringify({ receipt })];
+    return notifyIf(
+      db,
+      await database.client<{ changeId: string; diagnosis: unknown }[]>`
+        UPDATE kabiro.verification
+        SET state=${ok ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
+            meta=meta || jsonb_build_object('diagnosis', CASE WHEN ${ok} THEN
+              CASE WHEN octet_length((COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
+                THEN COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb ELSE NULLIF(meta->'diagnosis','null'::jsonb) END
+              ELSE ${diagJson}::text::jsonb END)
+        WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (NULLIF(meta->'diagnosis','null'::jsonb) IS NULL OR ${ok})
+        RETURNING change_id AS "changeId", NULLIF(meta->'diagnosis','null'::jsonb) AS diagnosis`,
+    );
   }
 
   async function settleCompletedRun(
@@ -278,7 +284,7 @@ export function createDeliveryVerification(
         ? diag.summary
         : `Forgejo Actions passed ${sha.slice(0, 12)}.${receipt?.complete ? "" : " Detailed check observations are incomplete."}`,
     );
-    const recorded = await persistResult(v.id, ok, summary, diag, receipt);
+    const recorded = await persistOutcome(v.id, ok, summary, diag, receipt);
     if (ok && recorded)
       await broadcastGate(
         change.id,
@@ -323,12 +329,14 @@ export function createDeliveryVerification(
             : {}),
           jobs: [],
         });
-        const [failed] = await database.client<{ changeId: string }[]>`
-          UPDATE kabiro.verification SET state='failed', summary=${diag.summary}, completed_at=now(), updated_at=now(),
-              meta=meta || jsonb_build_object('diagnosis', ${JSON.stringify(diag)}::text::jsonb)
-          WHERE id=${v.id} AND runtime_attempt_id=${v.runtimeAttemptID} AND state IN ('pending','runner-starting','running')
-          RETURNING change_id AS "changeId"`;
-        if (failed) await notifyChangeById(db, failed.changeId);
+        await notifyIf(
+          db,
+          await database.client<{ changeId: string }[]>`
+            UPDATE kabiro.verification SET state='failed', summary=${diag.summary}, completed_at=now(), updated_at=now(),
+                meta=meta || jsonb_build_object('diagnosis', ${JSON.stringify(diag)}::text::jsonb)
+            WHERE id=${v.id} AND runtime_attempt_id=${v.runtimeAttemptID} AND state IN ('pending','runner-starting','running')
+            RETURNING change_id AS "changeId"`,
+        );
         await stopOne(repo, v);
       },
       hasRunner: Boolean(v.runnerID && v.runnerUUID && v.runnerToken),
@@ -343,15 +351,18 @@ export function createDeliveryVerification(
               await database.client`UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', ${r.id}::bigint, 'runnerUuid', ${r.uuid}::text, 'runnerToken', ${r.token}::text), updated_at=now() WHERE id=${v.id} AND state IN ('pending','runner-starting','running')`
             ).count === 1,
         });
-        if (reg) await notifyChangeById(db, change.id);
+        if (reg) await notifyIf(db, [{ id: change.id }], change.id);
         return Boolean(reg);
       },
       startRuntime: async () => void (await runtime.startVerification(v.id, change.userID)),
       onStarted: async () => {
-        const [started] = await database.client<{ id: string }[]>`
-          UPDATE kabiro.verification SET state=${nextState}, updated_at=now()
-          WHERE id=${v.id} AND state IN ('pending','runner-starting','running') AND state<>${nextState} RETURNING id`;
-        if (started) await notifyChangeById(db, change.id);
+        await notifyIf(
+          db,
+          await database.client<{ id: string }[]>`
+            UPDATE kabiro.verification SET state=${nextState}, updated_at=now()
+            WHERE id=${v.id} AND state IN ('pending','runner-starting','running') AND state<>${nextState} RETURNING id`,
+          change.id,
+        );
       },
     });
   }
@@ -375,10 +386,12 @@ export function createDeliveryVerification(
       );
       if (!run || !(await isActive(v.id))) return;
       if (!v.actionRunID) {
-        const [bound] = await database.client<{ changeId: string }[]>`
-          UPDATE kabiro.verification SET action_run_id=${run.id}, action_run_url=${run.url}, updated_at=now()
-          WHERE id=${v.id} AND action_run_id IS NULL RETURNING change_id AS "changeId"`;
-        if (bound) await notifyChangeById(db, bound.changeId);
+        await notifyIf(
+          db,
+          await database.client<{ changeId: string }[]>`
+            UPDATE kabiro.verification SET action_run_id=${run.id}, action_run_url=${run.url}, updated_at=now()
+            WHERE id=${v.id} AND action_run_id IS NULL RETURNING change_id AS "changeId"`,
+        );
         v.actionRunID = String(run.id);
       }
       if (TERMINAL_STATUSES.has(run.status))
@@ -395,7 +408,7 @@ export function createDeliveryVerification(
           AND (v.state IN ('pending','runner-starting','running') OR (v.state='cancelled' AND ((v.meta->>'runnerId') IS NOT NULL
             OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt a WHERE a.id=v.runtime_attempt_id AND a.state NOT IN ('stopped','failed')))))
         RETURNING v.id, v.runtime_attempt_id AS "runtimeAttemptID", v.meta->>'runnerId' AS "runnerID"`;
-      if (rows.length > 0) await notifyChangeById(db, changeID);
+      await notifyIf(db, rows, changeID);
       await runBounded(rows, 6, (v) => stopOne(repo, v));
     },
     async revokeRetainedRunners(changeID: string, repo: ForgeRepository) {

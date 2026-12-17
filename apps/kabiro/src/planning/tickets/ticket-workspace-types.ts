@@ -1,34 +1,25 @@
 import type { JSX } from "@solidjs/web";
 import type { DeliveryBlock, TicketBoardInput } from "#domain/interface";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
-import type { CandidateReviewResult } from "#domain/review";
 import type { PrerequisiteView } from "#domain/ticket";
 import type { AgentTodoItem } from "../../agents/agent/contracts";
 import type {
+  Change,
   RequirementProposal,
+  RequirementRevision,
   TechnicalDesignRevision,
+  TicketDocumentRevision,
   TicketDocumentSave,
   TicketDraft,
 } from "../../coding/change/contracts";
+import type { DeliveryView } from "../../coding/delivery/contracts";
 import { type Epic, requirementContent } from "../projects/contracts";
-
-type TicketDependenciesProps = {
-  prerequisites: readonly PrerequisiteView[];
-  pending: boolean;
-  onOpen(ticketId: string): void;
-  onRemove(ticketId: string): void;
-};
 
 export type TicketDependencyPickerProps = {
   candidates: readonly { id: string; title: string }[];
   admitted: boolean;
   onAdd(ticketId: string): Promise<boolean>;
 };
-
-type TicketWorkspaceDependencies = Omit<TicketDependenciesProps, "pending"> &
-  TicketDependencyPickerProps & {
-    pending?: boolean | undefined;
-  };
 
 export type TicketView = {
   id: string;
@@ -42,68 +33,29 @@ export type TicketView = {
   trashStopPending?: boolean | null | undefined;
 };
 
-export type RequirementRevisionView = {
-  id: string;
-  ordinal: number;
-  canonicalContent: string;
-  contentDigest: string;
-  createdAt?: string | undefined;
-  approvedAt?: string | undefined;
+export type RequirementRevisionView = Omit<RequirementRevision, "author"> & {
   author?: string | null | undefined;
-  authorKind?: "human" | "ai" | undefined;
   title?: string | undefined;
   description?: string | undefined;
 };
 
-export type TicketDocumentRevisionView = RequirementRevisionView & {
-  title: string;
-  description: string;
-  requirementRevisionId: string | null;
+export type TicketDocumentRevisionView = Omit<TicketDocumentRevision, "author"> & {
+  author?: string | null | undefined;
 };
 
-type ChangeView = {
-  id: string;
-  approvedRequirementRevisionId?: string | undefined;
-  state: string;
-  baseSha: string;
-  headSha?: string | null | undefined;
-  branchName: string;
-  runtimeState?: string | undefined;
-  verificationState?: string | undefined;
-  buildTurnState?: string | undefined;
-  buildTurnPurpose?: string | undefined;
-  implementationState?: string | undefined;
-  failure?: string | undefined;
-};
-
-type DeliveryView = {
-  openReviewThreads?: number | undefined;
-  checksStopId?: string | undefined;
-  checksRetryAttemptId?: string | undefined;
-  pullRequestNumber?: number | undefined;
-  pullRequestUrl?: string | undefined;
-  pullRequestState?: string | undefined;
-  verificationState?: string | undefined;
-  verificationSummary?: string | undefined;
-  verificationPreparationFailure?: string | undefined;
-  verificationComputeWait?: boolean | undefined;
-  verificationFailureKind?: string | undefined;
-  correctionState?: string | undefined;
-  actionRunUrl?: string | undefined;
-  reviewState?: string | undefined;
-  reviewCurrent?: boolean | undefined;
-  reviewSummary?: string | undefined;
-  reviewUi?: "checked" | "not-applicable" | "unverified" | undefined;
-  reviewCriteria?: CandidateReviewResult["criteria"] | undefined;
-  reviewFindings?: CandidateReviewResult["findings"] | undefined;
-  approvedAt?: string | undefined;
-  mergeState?: string | undefined;
-  promotionState?: string | undefined;
-  promotionId?: string | undefined;
-  promotionFailure?: string | undefined;
-  cleanupError?: string | undefined;
-  replacementRuntimeState?: string | undefined;
-};
+type ChangeView = Pick<Change, "id" | "state" | "baseSha" | "branchName"> &
+  Partial<
+    Pick<
+      Change,
+      | "approvedRequirementRevisionId"
+      | "runtimeState"
+      | "verificationState"
+      | "buildTurnState"
+      | "buildTurnPurpose"
+      | "implementationState"
+      | "failure"
+    >
+  > & { headSha?: string | null | undefined };
 
 export type TicketWorkspaceProps = {
   projectID?: string | undefined;
@@ -131,7 +83,12 @@ export type TicketWorkspaceProps = {
   buildTodos?: readonly AgentTodoItem[] | undefined;
   buildActivity?: string | undefined;
   epics: readonly Epic[];
-  dependencies: TicketWorkspaceDependencies;
+  dependencies: TicketDependencyPickerProps & {
+    prerequisites: readonly PrerequisiteView[];
+    pending?: boolean | undefined;
+    onOpen(ticketId: string): void;
+    onRemove(ticketId: string): void;
+  };
   onAssignEpic(epicId: string | null): void;
   drafts: Map<string, TicketDraft>;
   onInterview(): void;
@@ -169,24 +126,17 @@ export type TicketWorkspaceProps = {
   userID?: string;
 };
 
-export function canEditTicketSpecification(ticket: TicketView): boolean {
-  return !ticket.trashedAt && !ticket.convertedToEpicId && ticket.state !== "cancelled";
-}
+export const canEditTicketSpecification = (ticket: TicketView): boolean =>
+  !ticket.trashedAt && !ticket.convertedToEpicId && ticket.state !== "cancelled";
 
-export function parseRequirement(revision: RequirementRevisionView) {
-  return requirementContent(revision, true);
-}
+export const parseRequirement = (revision: RequirementRevisionView) =>
+  requirementContent(revision, true);
 
-export function normalizedRequirement(content: RequirementContent): RequirementContent {
-  return {
-    summary: content.summary.trim(),
-    acceptanceCriteria: content.acceptanceCriteria.map((value) => value.trim()).filter(Boolean),
-    nonGoals: content.nonGoals.map((value) => value.trim()).filter(Boolean),
-  };
-}
+export const normalizedRequirement = (content: RequirementContent): RequirementContent => ({
+  summary: content.summary.trim(),
+  acceptanceCriteria: content.acceptanceCriteria.map((v) => v.trim()).filter(Boolean),
+  nonGoals: content.nonGoals.map((v) => v.trim()).filter(Boolean),
+});
 
-export function sameRequirement(left: RequirementContent, right: RequirementContent) {
-  return (
-    JSON.stringify(normalizedRequirement(left)) === JSON.stringify(normalizedRequirement(right))
-  );
-}
+export const sameRequirement = (left: RequirementContent, right: RequirementContent) =>
+  JSON.stringify(normalizedRequirement(left)) === JSON.stringify(normalizedRequirement(right));

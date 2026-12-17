@@ -1,21 +1,20 @@
 import { DrizzleQueryError, sql as query } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import type { DeliveryApprovalRecord, StagingPromotionRecord } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../../agents/agent/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
-import type { createChangeIntegration, createDeliveryCoordination } from "./integration";
-import type { createDeliveryVerification } from "./verification";
+import type { DeliveryView } from "./contracts";
+import type { createChangeIntegration } from "./integration";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type DrizzleDB = ReturnType<typeof drizzleTransaction>;
 export type SqlExecutor = Database["client"] | DatabaseTransaction;
 export type ForgeClient = ReturnType<typeof createForgejoClient>;
 export type DeliveryIntegration = Pick<ReturnType<typeof createChangeIntegration>, "reconcile">;
-export type DeliveryCoordination = ReturnType<typeof createDeliveryCoordination>;
-export type DeliveryVerificationChecks = ReturnType<typeof createDeliveryVerification>;
 
 export type RuntimeController = {
   startVerification(verificationID: string, userID: string): Promise<RuntimeAttemptView | null>;
@@ -43,6 +42,18 @@ export function failureMessage(cause: unknown, fallback: string): string {
   return bounded(cause instanceof Error ? cause.message : fallback);
 }
 
+export async function notifyIf<T extends { id?: string; changeId?: string }>(
+  db: DrizzleDB | SqlExecutor,
+  rows: readonly T[],
+  changeID?: string,
+  options?: { releases?: boolean },
+): Promise<T | undefined> {
+  const row = rows[0];
+  const id = changeID ?? row?.changeId ?? row?.id;
+  if (row && id) await notifyChangeById(db, id, options);
+  return row;
+}
+
 export const hasActiveAgentTurn = (db: DrizzleDB, changeID: string) =>
   db
     .execute<{ id: string }>(
@@ -57,8 +68,8 @@ export async function countFailedCorrections(db: DrizzleDB, changeID: string) {
   return Number(row?.count ?? 0);
 }
 
-type NullableStrings<K extends string> = Record<K, string | null>;
-type RawStateRow = Record<
+type StrMap<K extends string, V = string> = Record<K, V>;
+type RawStateRow = StrMap<
   | "id"
   | "projectID"
   | "ticketID"
@@ -70,10 +81,9 @@ type RawStateRow = Record<
   | "userID"
   | "repositoryURL"
   | "defaultBranch"
-  | "approvedRequirementRevisionID",
-  string
+  | "approvedRequirementRevisionID"
 > &
-  NullableStrings<
+  StrMap<
     | "commitSHA"
     | "runtimeAttemptID"
     | "sessionState"
@@ -86,10 +96,11 @@ type RawStateRow = Record<
     | "revId"
     | "revState"
     | "revBaseSHA"
-    | "revTurnState"
+    | "revTurnState",
+    string | null
   > &
-  Record<"trashed" | "hasActiveTurn", boolean> &
-  Record<"meta" | "sessionTurnAuthority" | "verMeta", Record<string, unknown> | null> & {
+  StrMap<"trashed" | "hasActiveTurn", boolean> &
+  StrMap<"meta" | "sessionTurnAuthority" | "verMeta", Record<string, unknown> | null> & {
     openReviewThreads: number;
     deliveryApproval: DeliveryApprovalRecord | null;
     promotion: StagingPromotionRecord | null;
@@ -191,9 +202,10 @@ export function isBlockedForDelivery(
   )
     return true;
   if (slot) return s.openReviewThreads > 0;
-  if (s.sessionState === null || !s.commitSHA) return false;
   return Boolean(
-    s.latestReview &&
+    s.sessionState !== null &&
+      s.commitSHA &&
+      s.latestReview &&
       (s.latestReview.state === "incomplete" ||
         ["failed", "stopped"].includes(s.latestReview.turnState ?? "")),
   );
@@ -294,8 +306,13 @@ export const listReconcilableChanges = (db: DrizzleDB) =>
           AND ((c.staging_promotion->>'completedAt') IS NULL OR (c.staging_promotion->>'lastError') IS NOT NULL))))
     ORDER BY c.created_at ASC, c.id ASC`);
 
-type DiagnosisMeta = { kind?: string; runtimeAttemptId?: string; jobs?: unknown[] } | null;
-type DeliveryViewRow = NullableStrings<
+type DiagnosisMeta = {
+  kind?: DeliveryView["verificationFailureKind"];
+  runtimeAttemptId?: string;
+  jobs?: unknown[];
+} | null;
+
+type DeliveryViewRow = StrMap<
   | "sessionState"
   | "ticketId"
   | "ticketState"
@@ -318,51 +335,58 @@ type DeliveryViewRow = NullableStrings<
   | "reviewTurnState"
   | "reviewTurnOutcomeSummary"
   | "replacementRuntimeState"
-  | "replacementFailure"
+  | "replacementFailure",
+  string | null
 > &
-  Record<"projectId" | "changeState", string> &
-  Record<"submitted", boolean> &
-  Record<
+  StrMap<"projectId" | "changeState"> &
+  StrMap<
     | "cancelRequestedAt"
     | "ticketTrashedAt"
     | "verificationCompletedAt"
     | "vrReadyAt"
     | "approvedAt",
-    Date | null
+    Date | string | null
   > &
-  Record<"changeMeta" | "verificationMeta" | "vrMeta", Record<string, unknown> | null> & {
+  StrMap<"changeMeta" | "verificationMeta" | "vrMeta", Record<string, unknown> | null> & {
+    submitted: boolean;
     latestTurnInput: { kind?: string } | null;
     reviewResult: {
       summary?: string | null;
-      ui?: string | null;
-      criteria?: unknown;
-      findings?: unknown;
+      ui?: DeliveryView["reviewUi"] | null;
+      criteria?: DeliveryView["reviewCriteria"] | null;
+      findings?: DeliveryView["reviewFindings"] | null;
     } | null;
     openReviewThreads: number;
     promotion: StagingPromotionRecord | null;
   };
 
-function resolveCheckFlags(r: DeliveryViewRow, diag: DiagnosisMeta) {
+const opt = <T>(v: T | null | undefined): T | undefined => (v == null ? undefined : v);
+const isoOpt = (v: Date | string | null | undefined): string | undefined =>
+  v == null ? undefined : v instanceof Date ? v.toISOString() : v;
+const prNum = (v: number | string | null | undefined): number | undefined => {
+  if (v == null) return undefined;
+  const n = typeof v === "string" && /^[1-9]\d*$/.test(v) ? Number(v) : v;
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
+};
+
+function deriveCheckFlags(r: DeliveryViewRow, diag: DiagnosisMeta) {
   const active =
     r.changeState === "active" && !r.cancelRequestedAt && Boolean(r.ticketId) && !r.ticketTrashedAt;
   const committed = r.sessionState === "committed";
+  const vs = r.verificationState ?? "";
+  const vrs = r.vrState ?? "";
   return {
     checksStop:
-      active &&
-      r.submitted &&
-      r.sessionState === "stopped" &&
-      Boolean(r.verificationState) &&
-      r.verificationState !== "cancelled",
+      active && r.submitted && r.sessionState === "stopped" && Boolean(vs) && vs !== "cancelled",
     checksRetry:
       active &&
       r.submitted &&
-      r.verificationState === "failed" &&
+      vs === "failed" &&
       (!r.sessionState || committed) &&
       r.verificationMeta?.["runnerId"] == null &&
-      Boolean(r.verificationActionRunId) &&
-      Boolean(r.verificationCompletedAt) &&
+      Boolean(r.verificationActionRunId && r.verificationCompletedAt) &&
       r.verificationMeta?.["repairPromptedAt"] == null &&
-      r.vrState === "stopped" &&
+      vrs === "stopped" &&
       r.vrVerificationId === r.verificationId &&
       diag?.kind === "execution-failed" &&
       diag.runtimeAttemptId === r.vrId &&
@@ -376,59 +400,27 @@ function resolveCheckFlags(r: DeliveryViewRow, diag: DiagnosisMeta) {
       Boolean(r.verificationCreatedBy) &&
       r.vrMeta?.["computeWaitReason"] === "compute-capacity" &&
       r.vrVerificationId === r.verificationId &&
-      r.vrState === "starting" &&
+      vrs === "starting" &&
       !r.vrFailure &&
       !r.vrReadyAt &&
-      (r.verificationState === "pending" || r.verificationState === "runner-starting"),
+      (vs === "pending" || vs === "runner-starting"),
+    failedRt:
+      r.vrId !== null &&
+      ["pending", "runner-starting", "running"].includes(vs) &&
+      (vrs === "failed" || (vrs === "stopped" && r.vrFailure !== null)),
+    prepFail:
+      ["pending", "runner-starting"].includes(vs) && vrs === "starting" && Boolean(r.vrFailure),
+    interrupted:
+      ["pending", "running"].includes(r.reviewState ?? "") &&
+      ["failed", "stopped"].includes(r.reviewTurnState ?? ""),
   };
 }
 
-function mapVerificationPart(r: DeliveryViewRow, diag: DiagnosisMeta) {
-  const [vs, vrs] = [r.verificationState ?? "", r.vrState ?? ""];
-  const failedRt =
-    r.vrId !== null &&
-    ["pending", "runner-starting", "running"].includes(vs) &&
-    (vrs === "failed" || (vrs === "stopped" && r.vrFailure !== null));
-  const interrupted =
-    ["pending", "running"].includes(r.reviewState ?? "") &&
-    ["failed", "stopped"].includes(r.reviewTurnState ?? "");
-  return {
-    verificationState: failedRt ? "failed" : r.verificationState,
-    verificationSummary: failedRt
-      ? (r.vrFailure?.slice(0, 1_000) ?? "Verification compute failed before checks completed.")
-      : r.verificationSummary,
-    verificationPreparationFailure:
-      ["pending", "runner-starting"].includes(vs) && vrs === "starting" && r.vrFailure
-        ? r.vrFailure.slice(0, 1_000)
-        : null,
-    verificationFailureKind: failedRt
-      ? "execution-failed"
-      : vs === "failed"
-        ? (diag?.kind ?? null)
-        : null,
-    correctionState: r.latestTurnInput?.kind === "change-repair" ? r.latestTurnState : null,
-    reviewId: r.reviewId,
-    reviewState: interrupted ? r.reviewTurnState : r.reviewState,
-    reviewCurrent: Boolean(r.reviewTurnId && r.reviewTurnId === r.latestTurnId),
-    reviewSummary: r.reviewResult?.summary ?? r.reviewTurnOutcomeSummary ?? null,
-    reviewUi: r.reviewResult?.ui ?? null,
-    reviewCriteria: r.reviewResult?.criteria ?? null,
-    reviewFindings: r.reviewResult?.findings ?? null,
-  };
-}
-
-type ChangeMeta = {
-  pullRequest?: {
-    number?: number | string | null;
-    url?: string | null;
-    state?: string | null;
-  } | null;
-  merge?: { commitSha?: string | null; state?: string | null; mergeSha?: string | null } | null;
-  sessionStopId?: string | null;
-};
-
-export async function getDeliveryView(database: Database, changeID: string) {
-  const [row] = await database.client<DeliveryViewRow[]>`
+export async function getDeliveryView(
+  database: Database,
+  changeID: string,
+): Promise<DeliveryView | null> {
+  const [r] = await database.client<DeliveryViewRow[]>`
     SELECT change.project_id AS "projectId", change.state AS "changeState", change.cancel_requested_at AS "cancelRequestedAt",
       change.session_state AS "sessionState", change.meta AS "changeMeta",
       (${submittedCandidate(database.client)}) AS submitted,
@@ -458,47 +450,69 @@ export async function getDeliveryView(database: Database, changeID: string) {
     LEFT JOIN kabiro.agent_turn rt ON rt.id=r.turn_id
     LEFT JOIN kabiro.runtime_attempt rep ON rep.id=(change.staging_promotion->>'replacementRuntimeAttemptId')::uuid
     WHERE change.id=${changeID}`;
-  if (!row) return null;
-  const diag = (row.verificationMeta?.["diagnosis"] ?? null) as DiagnosisMeta;
-  const flags = resolveCheckFlags(row, diag);
+  if (!r) return null;
+  const diag = (r.verificationMeta?.["diagnosis"] ?? null) as DiagnosisMeta;
+  const f = deriveCheckFlags(r, diag);
   const verificationComputeWait =
-    flags.computeWait && row.verificationCreatedBy
-      ? await projectAccessIn(database.client, row.verificationCreatedBy, row.projectId).then(
+    f.computeWait && r.verificationCreatedBy
+      ? await projectAccessIn(database.client, r.verificationCreatedBy, r.projectId).then(
           () => true,
           () => false,
         )
       : false;
-  const meta = (row.changeMeta ?? {}) as ChangeMeta;
-  const [pr, merge, promo] = [meta.pullRequest, meta.merge, row.promotion];
+  const meta = (r.changeMeta ?? {}) as {
+    pullRequest?: {
+      number?: number | string | null;
+      url?: string | null;
+      state?: string | null;
+    } | null;
+    merge?: { commitSha?: string | null; state?: string | null; mergeSha?: string | null } | null;
+    sessionStopId?: string | null;
+  };
+  const [pr, merge, promo] = [meta.pullRequest, meta.merge, r.promotion];
   const mergeMatches = Boolean(
-    row.verificationCommitSha && merge?.commitSha === row.verificationCommitSha,
+    r.verificationCommitSha && merge?.commitSha === r.verificationCommitSha,
   );
   const cleanupPending =
     promo?.state === "succeeded" && !promo.completedAt && promo.lastError === null;
   return {
-    verificationId: row.verificationId,
-    checksStopId: flags.checksStop ? (meta.sessionStopId ?? null) : null,
-    checksRetryAttemptId: flags.checksRetry ? row.vrId : null,
-    verificationCommitSha: row.verificationCommitSha,
+    openReviewThreads: r.openReviewThreads,
+    verificationId: opt(r.verificationId),
+    checksStopId: f.checksStop ? opt(meta.sessionStopId) : undefined,
+    checksRetryAttemptId: f.checksRetry ? opt(r.vrId) : undefined,
+    reviewId: opt(r.reviewId),
+    reviewState: opt(f.interrupted ? r.reviewTurnState : r.reviewState),
+    reviewCurrent: Boolean(r.reviewTurnId && r.reviewTurnId === r.latestTurnId),
+    reviewSummary: opt(r.reviewResult?.summary ?? r.reviewTurnOutcomeSummary),
+    reviewUi: opt(r.reviewResult?.ui),
+    reviewCriteria: opt(r.reviewResult?.criteria),
+    reviewFindings: opt(r.reviewResult?.findings),
+    cleanupError: cleanupPending ? "Delivery cleanup pending" : opt(promo?.lastError),
+    pullRequestNumber: prNum(pr?.number),
+    pullRequestUrl: opt(pr?.url),
+    pullRequestState: opt(pr?.state),
+    verificationCommitSha: opt(r.verificationCommitSha),
+    verificationState: f.failedRt ? "failed" : opt(r.verificationState),
+    verificationSummary: f.failedRt
+      ? (r.vrFailure?.slice(0, 1_000) ?? "Verification compute failed before checks completed.")
+      : opt(r.verificationSummary),
+    verificationPreparationFailure: f.prepFail ? r.vrFailure?.slice(0, 1_000) : undefined,
     verificationComputeWait,
-    actionRunUrl: row.actionRunUrl,
-    openReviewThreads: row.openReviewThreads,
-    approvedAt:
-      (row.approvedAt as unknown) instanceof Date
-        ? (row.approvedAt as unknown as Date).toISOString()
-        : row.approvedAt,
-    ...mapVerificationPart(row, diag),
-    pullRequestNumber: pr?.number ?? null,
-    pullRequestUrl: pr?.url ?? null,
-    pullRequestState: pr?.state ?? null,
-    mergeState: mergeMatches ? (merge?.state ?? null) : null,
-    mergedCommitSha: mergeMatches ? (merge?.mergeSha ?? null) : null,
-    promotionId: promo?.id ?? null,
-    promotionState: promo?.state ?? null,
-    cleanupError: cleanupPending ? "Delivery cleanup pending" : (promo?.lastError ?? null),
-    cleanupPending,
-    replacementRuntimeAttemptId: promo?.replacementRuntimeAttemptId ?? null,
-    replacementRuntimeState: row.replacementRuntimeState,
-    promotionFailure: row.replacementFailure ? row.replacementFailure.slice(0, 2_000) : null,
+    verificationFailureKind: f.failedRt
+      ? "execution-failed"
+      : r.verificationState === "failed"
+        ? opt(diag?.kind)
+        : undefined,
+    correctionState:
+      r.latestTurnInput?.kind === "change-repair" ? opt(r.latestTurnState) : undefined,
+    actionRunUrl: opt(r.actionRunUrl),
+    approvedAt: isoOpt(r.approvedAt),
+    mergeState: mergeMatches ? opt(merge?.state) : undefined,
+    mergedCommitSha: mergeMatches ? opt(merge?.mergeSha) : undefined,
+    promotionId: opt(promo?.id),
+    promotionState: opt(promo?.state),
+    promotionFailure: r.replacementFailure ? r.replacementFailure.slice(0, 2_000) : undefined,
+    replacementRuntimeAttemptId: opt(promo?.replacementRuntimeAttemptId),
+    replacementRuntimeState: opt(r.replacementRuntimeState),
   };
 }

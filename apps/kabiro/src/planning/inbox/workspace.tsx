@@ -1,6 +1,5 @@
-import { createMemo, createSignal, For, Repeat, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Repeat, Show, untrack } from "solid-js";
 import { formatDateTime, formatNumber, type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -19,7 +18,6 @@ const SECTION_BTN_BASE =
   "inline-flex gap-2 items-center px-3 py-2 border-0 flex-none min-h-[var(--control-height)] rounded-control shadow-none font-sans text-sm leading-[var(--leading-label)] whitespace-nowrap transition-[background-color] duration-[var(--duration-fast)] ease-standard pointer-coarse:min-h-11 max-[600px]:px-2 max-[600px]:gap-1 [&>span]:tabular-nums [&>span]:text-ink-muted [&>span]:text-xs";
 const ITEM_ACTION_CLASS =
   "workspace-action inbox-item-action relative size-8 p-0 pointer-coarse:size-11 data-[tooltip]:after:top-auto data-[tooltip]:after:bottom-[calc(100%+var(--space-1))] data-[tooltip]:after:left-auto data-[tooltip]:after:right-0 data-[tooltip]:after:translate-y-1 data-[tooltip]:hover:after:translate-y-0 data-[tooltip]:focus-visible:after:translate-y-0";
-
 const TARGET_ICONS = {
   conversation: "agent",
   review: "comment",
@@ -27,77 +25,66 @@ const TARGET_ICONS = {
   inputs: "inbox",
   ticket: "ticket",
 } as const;
-
 const SECTION_COPY: Record<
   InboxSection,
-  readonly [desc: TranslationKey, emptyTitle: TranslationKey, emptyHint: TranslationKey]
+  readonly [
+    label: TranslationKey,
+    desc: TranslationKey,
+    emptyTitle: TranslationKey,
+    emptyHint: TranslationKey,
+  ]
 > = {
   action: [
+    "knowledge.inboxSectionNeedsYou",
     "knowledge.inboxDescAction",
     "knowledge.inboxEmptyAction",
     "knowledge.inboxEmptyActionHint",
   ],
   activity: [
+    "knowledge.inboxSectionActivity",
     "knowledge.inboxDescActivity",
     "knowledge.inboxEmptyActivity",
     "knowledge.inboxEmptyActivityHint",
   ],
   archive: [
+    "knowledge.inboxSectionArchived",
     "knowledge.inboxDescArchive",
     "knowledge.inboxEmptyArchive",
     "knowledge.inboxEmptyArchiveHint",
   ],
 };
-
 const INBOX_KIND_TITLE_KEYS: Partial<Record<NonNullable<InboxItem["kind"]>, TranslationKey>> = {
   requirement: "common.inboxConfirmRequirements",
   question: "common.inboxAnswerQuestion",
   design: "common.inboxReviewDesign",
 };
-
 const SHORTCUTS: ReadonlyArray<readonly [keys: readonly string[], labelKey: TranslationKey]> = [
   [["J", "K"], "knowledge.inboxShortcutNextPrev"],
   [["Enter"], "knowledge.inboxShortcutOpen"],
   [["E"], "knowledge.inboxShortcutArchive"],
   [["U"], "knowledge.inboxShortcutToggleRead"],
 ];
+const SECTION_TABS = ["action", "activity", "archive"] as const;
 
 const localizedInboxTitle = (item: InboxItem) => {
   const key = item.kind ? INBOX_KIND_TITLE_KEYS[item.kind] : undefined;
   return key ? t(key) : item.title;
 };
-
 const localizedInboxPreview = (item: InboxItem) =>
   item.kind === "design" ? t("common.inboxReviewDesignPreview") : item.preview;
 
-function shouldIgnoreInboxKeydown(e: KeyboardEvent): boolean {
-  return (
-    e.defaultPrevented ||
-    e.isComposing ||
-    e.altKey ||
-    e.ctrlKey ||
-    e.metaKey ||
-    e.shiftKey ||
-    !(e.target instanceof HTMLElement) ||
-    Boolean(
-      e.target.closest(
-        "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']",
-      ),
-    )
-  );
-}
-
-function resolveInboxMarkNotice(
-  item: InboxItem,
-  current: InboxItem | undefined,
-  action: ReceiptAction,
-): string | undefined {
+function markNotice(item: InboxItem, current: InboxItem | undefined, action: ReceiptAction) {
   if (current?.eventId !== item.eventId) return undefined;
   if (action === "archive" && current.archived) return t("knowledge.inboxNoticeArchived");
   if (action === "unread" && current.unread) return t("knowledge.inboxNoticeUnread");
   if (action === "read" && !current.unread && !current.archived)
     return t(item.archived ? "knowledge.inboxNoticeMovedToActivity" : "knowledge.inboxNoticeRead");
   return undefined;
+}
+
+function RestoreFocus(props: { restore: () => void }) {
+  onSettled(props.restore);
+  return null;
 }
 
 function InboxListRow(props: {
@@ -281,31 +268,6 @@ export function InboxWorkspace(props: {
     exitingIDs().size > 0 ||
     Boolean(props.pendingActions && Object.keys(props.pendingActions).length > 0);
 
-  createChangeEffect(
-    () => ({ loaded: !!props.view, key: props.restoreKey }),
-    ({ loaded, key }) => {
-      if (!loaded || restored === key) return;
-      restored = key;
-      const remembered = untrack(() => props.position);
-      queueMicrotask(() => {
-        if (!root?.isConnected || root.contains(document.activeElement)) return;
-        if (!list) {
-          if (remembered.selectedId)
-            root
-              .querySelector<HTMLElement>(".inbox-sections .is-current")
-              ?.focus({ preventScroll: true });
-          return;
-        }
-        list.scrollTop = remembered.scrollTop;
-        if (!remembered.selectedId) return;
-        const item =
-          visible().find((i) => i.id === remembered.selectedId) ??
-          visible()[Math.min(remembered.index, visible().length - 1)];
-        if (item) focusItem(item.id, true);
-      });
-    },
-  );
-
   function focusItem(id: string, preserveScroll = false) {
     const button = list?.querySelector<HTMLButtonElement>(
       `[data-inbox-id="${CSS.escape(id)}"] .inbox-open`,
@@ -321,6 +283,29 @@ export function InboxWorkspace(props: {
       button.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
 
+  function restoreSelection() {
+    const key = untrack(() => props.restoreKey);
+    if (restored === key) return;
+    restored = key;
+    const remembered = untrack(() => props.position);
+    queueMicrotask(() => {
+      if (!root?.isConnected || root.contains(document.activeElement)) return;
+      if (!list) {
+        if (remembered.selectedId)
+          root
+            .querySelector<HTMLElement>(".inbox-sections .is-current")
+            ?.focus({ preventScroll: true });
+        return;
+      }
+      list.scrollTop = remembered.scrollTop;
+      if (!remembered.selectedId) return;
+      const item =
+        visible().find((i) => i.id === remembered.selectedId) ??
+        visible()[Math.min(remembered.index, visible().length - 1)];
+      if (item) focusItem(item.id, true);
+    });
+  }
+
   const resetPosition = (patch: Partial<InboxPosition>) => {
     props.onPosition({ ...patch, selectedId: undefined, index: 0, scrollTop: 0 });
     if (list) list.scrollTop = 0;
@@ -331,22 +316,34 @@ export function InboxWorkspace(props: {
       projectName: projectOptions().find((p) => p.id === id)?.name ?? "",
     });
 
-  function keydown(event: KeyboardEvent) {
-    if (shouldIgnoreInboxKeydown(event)) return;
-    const row = (event.target as HTMLElement).closest<HTMLElement>("[data-inbox-id]");
+  function keydown(e: KeyboardEvent) {
+    if (
+      e.defaultPrevented ||
+      e.isComposing ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey ||
+      !(e.target instanceof HTMLElement) ||
+      e.target.closest(
+        "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']",
+      )
+    )
+      return;
+    const row = e.target.closest<HTMLElement>("[data-inbox-id]");
     const index = visible().findIndex((i) => i.id === row?.dataset["inboxId"]);
     const item = visible()[index];
     if (!item) return;
-    const delta = triageKeyDelta(event.key, { allowArrows: true });
+    const delta = triageKeyDelta(e.key, { allowArrows: true });
     if (delta !== undefined) {
-      event.preventDefault();
+      e.preventDefault();
       const next = visible()[stepTriageIndex(index, delta, visible().length)];
       if (next) focusItem(next.id);
       return;
     }
-    const key = event.key.toLowerCase();
+    const key = e.key.toLowerCase();
     if (
-      event.repeat ||
+      e.repeat ||
       isItemPending(item.id) ||
       item.needsAction ||
       item.archived ||
@@ -357,7 +354,7 @@ export function InboxWorkspace(props: {
       key === "e" ? ".inbox-archive" : ".inbox-read",
     );
     if (!button || button.disabled) return;
-    event.preventDefault();
+    e.preventDefault();
     void mark(item, key === "e" ? "archive" : item.unread ? "read" : "unread", button);
   }
 
@@ -381,21 +378,20 @@ export function InboxWorkspace(props: {
         await new Promise<void>((resolve) => setTimeout(resolve, reduced ? 1 : 110));
       }
       await props.onMark(item, action);
-      const resolvedNotice = resolveInboxMarkNotice(
+      const msg = markNotice(
         item,
         items().find((v) => v.id === item.id),
         action,
       );
-      if (resolvedNotice) setNotice(resolvedNotice);
+      if (msg) setNotice(msg);
     } finally {
-      if (willExit) {
+      if (willExit)
         setExitingIDs((cur) => {
           if (!cur.has(item.id)) return cur;
           const next = new Set(cur);
           next.delete(item.id);
           return next;
         });
-      }
       requestAnimationFrame(() => {
         if (
           !root?.isConnected ||
@@ -417,14 +413,7 @@ export function InboxWorkspace(props: {
     }
   }
 
-  const SECTION_TABS = ["action", "activity", "archive"] as const;
-  const sectionLabel = (id: (typeof SECTION_TABS)[number]) =>
-    id === "action"
-      ? t("knowledge.inboxSectionNeedsYou")
-      : id === "activity"
-        ? t("knowledge.inboxSectionActivity")
-        : t("knowledge.inboxSectionArchived");
-  const sectionBadge = (id: (typeof SECTION_TABS)[number]) =>
+  const sectionBadge = (id: InboxSection) =>
     id === "action"
       ? props.view
         ? formatNumber(count("action"))
@@ -442,6 +431,9 @@ export function InboxWorkspace(props: {
       aria-label={t("knowledge.inboxPersonal")}
       aria-busy={props.loading || working() ? "true" : "false"}
     >
+      <Show when={props.view ? props.restoreKey + 1 : undefined} keyed>
+        {(_key) => <RestoreFocus restore={restoreSelection} />}
+      </Show>
       <header class="inbox-heading flex items-center justify-between gap-2 flex-none px-6 pt-4 pb-2 max-[600px]:px-4 max-[600px]:pt-3 max-[600px]:pb-1">
         <h2 class="m-0 font-sans text-xl font-medium leading-[var(--leading-label)]">
           {t("knowledge.inboxTitle")}
@@ -481,7 +473,7 @@ export function InboxWorkspace(props: {
                 <Icon name="refresh" />
                 {t("knowledge.inboxRefresh")}
               </button>
-              <p>{t(SECTION_COPY[section()][0])}</p>
+              <p>{t(SECTION_COPY[section()][1])}</p>
               <dl class="inbox-shortcuts grid gap-2 m-0 mt-4 [&>div]:grid [&>div]:grid-cols-[4rem_minmax(0,1fr)] [&>div]:gap-2 [&_dt]:m-0 [&_dd]:m-0 [&_kbd]:[font:inherit] [&_kbd]:font-medium [&_kbd]:text-ink">
                 <For each={SHORTCUTS}>
                   {([keys, labelKey]) => (
@@ -517,7 +509,7 @@ export function InboxWorkspace(props: {
               aria-current={section() === id ? "page" : "false"}
               onClick={() => resetPosition({ section: id })}
             >
-              {sectionLabel(id)}
+              {t(SECTION_COPY[id][0])}
               <Show when={sectionBadge(id) !== undefined}>
                 {" "}
                 <span>{sectionBadge(id)}</span>
@@ -576,12 +568,12 @@ export function InboxWorkspace(props: {
                     ? "knowledge.inboxUnavailable"
                     : project()
                       ? "knowledge.inboxEmptyProject"
-                      : SECTION_COPY[section()][1],
+                      : SECTION_COPY[section()][2],
                 )}
               </h3>
               <Show when={!props.error}>
                 <p>
-                  {t(project() ? "knowledge.inboxEmptyProjectHint" : SECTION_COPY[section()][2])}
+                  {t(project() ? "knowledge.inboxEmptyProjectHint" : SECTION_COPY[section()][3])}
                 </p>
                 <Show when={project()}>
                   <button type="button" class="workspace-action" onClick={() => setProject("")}>

@@ -48,7 +48,6 @@ const workspaceToolInput = z.strictObject({
   stderrOffset: z.number().int().nonnegative().optional(),
   limit: z.number().int().positive().max(100).default(50),
 });
-type WorkspaceToolInput = z.output<typeof workspaceToolInput>;
 
 export function registerWorkspaceControlTools(
   { services, tool }: ExternalToolContext,
@@ -64,32 +63,7 @@ export function registerWorkspaceControlTools(
       .orderBy(desc(runtimeAttempt.generation))
       .limit(1);
 
-  const listWorkspaces = async (userID: string, projectID: string, limit: number) => {
-    await projectDevelopmentAuthorityIn(database.client, userID, projectID);
-    const rows = await db()
-      .select({
-        changeID: change.id,
-        ticketID: ticket.id,
-        title: ticket.title,
-        state: change.state,
-        workspaceID: developmentWorkspace.id,
-      })
-      .from(change)
-      .innerJoin(ticket, eq(ticket.id, change.ticketId))
-      .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, change.id))
-      .where(
-        and(
-          eq(change.projectId, projectID),
-          isNull(change.cancelRequestedAt),
-          isNull(ticket.trashedAt),
-        ),
-      )
-      .orderBy(desc(change.createdAt))
-      .limit(limit);
-    return { workspaces: rows.map((row) => ({ ...row, prepared: Boolean(row.workspaceID) })) };
-  };
-
-  const openWorkspace = async (userID: string, input: WorkspaceToolInput) => {
+  const openWorkspace = async (userID: string, input: z.output<typeof workspaceToolInput>) => {
     const sources = requireService(services.workspaceSources, "Workspace source");
     const opened = input.workspaceID
       ? await sources.ensure(input.workspaceID, userID)
@@ -102,23 +76,20 @@ export function registerWorkspaceControlTools(
     const [attempt] = await latestAttempt(opened.workspaceID);
     const previews =
       attempt?.id && runtimeHub.ready(attempt.id)
-        ? runtimeHub.appChannels(attempt.id).map((name) => ({
-            name,
-            url: appRuntimeOrigin(kabiroOrigin, attempt.id, name),
-          }))
+        ? runtimeHub
+            .appChannels(attempt.id)
+            .map((name) => ({ name, url: appRuntimeOrigin(kabiroOrigin, attempt.id, name) }))
         : [];
     return { ...opened, previews };
   };
 
-  const getWorkspaceSsh = async (userID: string, workspaceID: string) => {
+  const getSsh = async (userID: string, workspaceID: string) => {
     const access = await database.client.begin((sql) =>
       workspaceAuthorityIn(sql, workspaceID, userID),
     );
     const [attempt] = await latestAttempt(workspaceID);
     const intent =
-      attempt?.meta &&
-      typeof attempt.meta === "object" &&
-      typeof attempt.meta["bindingIntent"] === "object"
+      attempt?.meta && typeof attempt.meta["bindingIntent"] === "object"
         ? (attempt.meta["bindingIntent"] as Record<string, unknown> | null)
         : null;
     const remoteFolder =
@@ -147,7 +118,7 @@ export function registerWorkspaceControlTools(
     };
   };
 
-  const handleExec = (userID: string, input: WorkspaceToolInput) => {
+  const runExec = (userID: string, input: z.output<typeof workspaceToolInput>) => {
     const commands = requireService(services.workspaceCommands, "Workspace command execution");
     if (input.action === "execRead")
       return commands.read(userID, {
@@ -177,20 +148,36 @@ export function registerWorkspaceControlTools(
     workspaceToolInput,
     { readOnlyHint: false },
     async (input, call) => {
-      if (input.action === "list")
-        return listWorkspaces(
-          call.userID,
-          requireArg(input.projectID, "projectID is required"),
-          input.limit,
-        );
+      if (input.action === "list") {
+        const projectID = requireArg(input.projectID, "projectID is required");
+        await projectDevelopmentAuthorityIn(database.client, call.userID, projectID);
+        const rows = await db()
+          .select({
+            changeID: change.id,
+            ticketID: ticket.id,
+            title: ticket.title,
+            state: change.state,
+            workspaceID: developmentWorkspace.id,
+          })
+          .from(change)
+          .innerJoin(ticket, eq(ticket.id, change.ticketId))
+          .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, change.id))
+          .where(
+            and(
+              eq(change.projectId, projectID),
+              isNull(change.cancelRequestedAt),
+              isNull(ticket.trashedAt),
+            ),
+          )
+          .orderBy(desc(change.createdAt))
+          .limit(input.limit);
+        return { workspaces: rows.map((r) => ({ ...r, prepared: Boolean(r.workspaceID) })) };
+      }
       if (input.action === "open") return openWorkspace(call.userID, input);
       if (input.action === "ssh")
-        return getWorkspaceSsh(
-          call.userID,
-          requireArg(input.workspaceID, "workspaceID is required"),
-        );
+        return getSsh(call.userID, requireArg(input.workspaceID, "workspaceID is required"));
       call.requireWorkScope();
-      if (input.action.startsWith("exec")) return handleExec(call.userID, input);
+      if (input.action.startsWith("exec")) return runExec(call.userID, input);
       const requestID = input.requestID ?? crypto.randomUUID();
       if (input.action === "pause")
         return lifecycle.pause(call.userID, {
@@ -208,7 +195,7 @@ export function registerWorkspaceControlTools(
     },
   );
 
-  async function readChangeStatus(changeID: string, userID: string) {
+  const readChangeStatus = async (changeID: string, userID: string) => {
     const conn = db();
     const [row] = await conn
       .select({
@@ -234,7 +221,6 @@ export function registerWorkspaceControlTools(
       .limit(1);
     if (!row) throw new CommandError("not-found", "Change not found");
     await projectAccessIn(conn, userID, row.projectId);
-
     const [{ latestVerification, latestReview }, openThreads] = await Promise.all([
       readLatestChangeChecks(conn, row.id),
       conn
@@ -249,7 +235,6 @@ export function registerWorkspaceControlTools(
         .orderBy(desc(reviewFeedback.createdAt))
         .limit(20),
     ]);
-
     const { deliveryApproval, pullRequest, commitSource, ...changeRow } = row;
     const latestCommit = row.headSha
       ? {
@@ -259,7 +244,6 @@ export function registerWorkspaceControlTools(
           commitSha: row.headSha,
         }
       : null;
-
     return {
       change: { ...changeRow, createdAt: iso(changeRow.createdAt) },
       latestCommit,
@@ -283,7 +267,7 @@ export function registerWorkspaceControlTools(
           ? { number: pullRequest.number ?? null, url: pullRequest.url ?? null }
           : null,
     };
-  }
+  };
 
   tool(
     "delivery",
@@ -299,33 +283,27 @@ export function registerWorkspaceControlTools(
     }),
     { readOnlyHint: false },
     async (input, call) => {
-      if (input.action === "submit") {
-        call.requireWorkScope();
-        const submission = requireService(services.workspaceSubmission, "Workspace submission");
-        if (
-          !input.workspaceID ||
-          !input.message ||
-          !input.expectedHead ||
-          !input.expectedRemoteHead
-        )
-          throw new CommandError(
-            "invalid",
-            "workspaceID, expectedHead, expectedRemoteHead, and message are required for submit",
-          );
-        return submission.submit(
+      if (input.action !== "submit")
+        return readChangeStatus(
+          requireArg(input.changeID, "changeID is required for status"),
           call.userID,
-          workspaceSubmissionInput.parse({
-            workspaceID: input.workspaceID,
-            requestID: input.requestID ?? crypto.randomUUID(),
-            expectedHead: input.expectedHead,
-            expectedRemoteHead: input.expectedRemoteHead,
-            message: input.message,
-          }),
         );
-      }
-      return readChangeStatus(
-        requireArg(input.changeID, "changeID is required for status"),
+      call.requireWorkScope();
+      const submission = requireService(services.workspaceSubmission, "Workspace submission");
+      if (!input.workspaceID || !input.message || !input.expectedHead || !input.expectedRemoteHead)
+        throw new CommandError(
+          "invalid",
+          "workspaceID, expectedHead, expectedRemoteHead, and message are required for submit",
+        );
+      return submission.submit(
         call.userID,
+        workspaceSubmissionInput.parse({
+          workspaceID: input.workspaceID,
+          requestID: input.requestID ?? crypto.randomUUID(),
+          expectedHead: input.expectedHead,
+          expectedRemoteHead: input.expectedRemoteHead,
+          message: input.message,
+        }),
       );
     },
   );

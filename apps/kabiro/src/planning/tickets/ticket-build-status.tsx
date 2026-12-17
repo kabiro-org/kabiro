@@ -4,13 +4,27 @@ import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import type { BuildStatusView, TicketRecoveryAction } from "./ticket-section-state";
 
+const PHASE_LABEL_CLASS = {
+  active: "font-semibold text-river-deep",
+  done: "font-medium text-ink-muted",
+  upcoming: "font-normal text-ink-faint",
+} as const;
+const TODO_ICON_CLASS: Record<string, string> = {
+  completed: "text-success",
+  in_progress: "text-river-deep",
+};
+const TODO_TEXT_CLASS: Record<string, string> = {
+  completed: "text-ink-faint line-through",
+  cancelled: "text-ink-faint line-through",
+  in_progress: "font-medium text-ink",
+};
+const RETRY_KINDS = new Set(["retry-promotion", "resume-checks", "retry-review"]);
+
 export function TicketBuildStatusCard(props: {
   status: BuildStatusView;
   pending: boolean;
   onStop: () => void;
 }) {
-  const hasLayer2 = () => Boolean(props.status.todos?.length || props.status.verificationSummary);
-
   return (
     <section
       class="ticket-build-status mt-3 grid gap-2.5 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_84%,transparent)] px-3.5 py-3 shadow-xs backdrop-blur-sm"
@@ -57,44 +71,28 @@ export function TicketBuildStatusCard(props: {
               aria-current={phase().state === "active" ? "step" : undefined}
             >
               <span
-                class={`h-1 w-full rounded-pill transition-[background-color,opacity] duration-[var(--duration-fast)] ease-standard ${
-                  phase().state === "done" || phase().state === "active"
-                    ? "bg-river-deep"
-                    : "bg-line-subtle"
-                }`}
+                class={`h-1 w-full rounded-pill transition-[background-color,opacity] duration-[var(--duration-fast)] ease-standard ${phase().state === "upcoming" ? "bg-line-subtle" : "bg-river-deep"}`}
                 aria-hidden="true"
               />
               <span
-                class={`inline-flex min-w-0 items-center gap-1 text-xs leading-[var(--leading-label)] ${
-                  phase().state === "active"
-                    ? "font-semibold text-river-deep"
-                    : phase().state === "done"
-                      ? "font-medium text-ink-muted"
-                      : "font-normal text-ink-faint"
-                }`}
+                class={`inline-flex min-w-0 items-center gap-1 text-xs leading-[var(--leading-label)] ${PHASE_LABEL_CLASS[phase().state]}`}
               >
-                <Switch>
-                  <Match when={phase().state === "done"}>
+                <Show
+                  when={phase().state === "done"}
+                  fallback={
                     <span
-                      class="inline-flex size-3.5 flex-none items-center justify-center text-river-deep [&_svg]:size-3"
-                      aria-hidden="true"
-                    >
-                      <Icon name="check" />
-                    </span>
-                  </Match>
-                  <Match when={phase().state === "active"}>
-                    <span
-                      class="inline-block size-1.5 flex-none rounded-full bg-river-deep"
+                      class={`inline-block size-1.5 flex-none rounded-full ${phase().state === "active" ? "bg-river-deep" : "bg-line-strong"}`}
                       aria-hidden="true"
                     />
-                  </Match>
-                  <Match when={phase().state === "upcoming"}>
-                    <span
-                      class="inline-block size-1.5 flex-none rounded-full bg-line-strong"
-                      aria-hidden="true"
-                    />
-                  </Match>
-                </Switch>
+                  }
+                >
+                  <span
+                    class="inline-flex size-3.5 flex-none items-center justify-center text-river-deep [&_svg]:size-3"
+                    aria-hidden="true"
+                  >
+                    <Icon name="check" />
+                  </span>
+                </Show>
                 <span class="truncate">{t(phase().labelKey)}</span>
               </span>
             </li>
@@ -102,72 +100,55 @@ export function TicketBuildStatusCard(props: {
         </For>
       </ol>
 
-      <Show when={hasLayer2()}>
+      <Show when={props.status.todos?.length || props.status.verificationSummary}>
         <div class="grid gap-1.5 border-t border-line-subtle pt-2">
           <Show when={props.status.todos?.length ? props.status.todos : undefined}>
-            {(todos) => {
-              const doneCount = () => todos().filter((item) => item.status === "completed").length;
-              return (
-                <div class="grid gap-1">
-                  <span class="text-xs font-medium text-ink-muted">
-                    {t("tickets.buildPlanProgress", {
-                      done: doneCount(),
-                      total: todos().length,
-                    })}
-                  </span>
-                  <ul class="m-0 grid list-none gap-1 p-0">
-                    <For each={todos()} keyed={(item) => item.id}>
-                      {(item) => (
-                        <li
-                          class="flex min-w-0 items-start gap-1.5 text-xs leading-[1.4]"
-                          data-todo-status={item().status}
+            {(todos) => (
+              <div class="grid gap-1">
+                <span class="text-xs font-medium text-ink-muted">
+                  {t("tickets.buildPlanProgress", {
+                    done: todos().filter((item) => item.status === "completed").length,
+                    total: todos().length,
+                  })}
+                </span>
+                <ul class="m-0 grid list-none gap-1 p-0">
+                  <For each={todos()} keyed={(item) => item.id}>
+                    {(item) => (
+                      <li
+                        class="flex min-w-0 items-start gap-1.5 text-xs leading-[1.4]"
+                        data-todo-status={item().status}
+                      >
+                        <span
+                          class={`mt-0.5 inline-flex size-3.5 flex-none items-center justify-center [&_svg]:size-3 ${TODO_ICON_CLASS[item().status] ?? "text-ink-faint"}`}
+                          aria-hidden="true"
                         >
-                          <span
-                            class={`mt-0.5 inline-flex size-3.5 flex-none items-center justify-center [&_svg]:size-3 ${
-                              item().status === "completed"
-                                ? "text-success"
-                                : item().status === "in_progress"
-                                  ? "text-river-deep"
-                                  : "text-ink-faint"
-                            }`}
-                            aria-hidden="true"
+                          <Switch
+                            fallback={
+                              <span class="inline-block size-1.5 rounded-full bg-current" />
+                            }
                           >
-                            <Switch
-                              fallback={
-                                <span class="inline-block size-1.5 rounded-full bg-current" />
-                              }
-                            >
-                              <Match when={item().status === "completed"}>
-                                <Icon name="check" />
-                              </Match>
-                              <Match when={item().status === "in_progress"}>
-                                <span class="inline-block size-1.5 rounded-full bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)]" />
-                              </Match>
-                              <Match when={item().status === "cancelled"}>
-                                <Icon name="minus-circle" />
-                              </Match>
-                            </Switch>
-                          </span>
-                          <span
-                            class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
-                              item().status === "completed"
-                                ? "text-ink-faint line-through"
-                                : item().status === "in_progress"
-                                  ? "font-medium text-ink"
-                                  : item().status === "cancelled"
-                                    ? "text-ink-faint line-through"
-                                    : "text-ink-muted"
-                            }`}
-                          >
-                            {item().content}
-                          </span>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </div>
-              );
-            }}
+                            <Match when={item().status === "completed"}>
+                              <Icon name="check" />
+                            </Match>
+                            <Match when={item().status === "in_progress"}>
+                              <span class="inline-block size-1.5 rounded-full bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)]" />
+                            </Match>
+                            <Match when={item().status === "cancelled"}>
+                              <Icon name="minus-circle" />
+                            </Match>
+                          </Switch>
+                        </span>
+                        <span
+                          class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${TODO_TEXT_CLASS[item().status] ?? "text-ink-muted"}`}
+                        >
+                          {item().content}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </div>
+            )}
           </Show>
           <Show when={props.status.verificationSummary}>
             {(summary) => (
@@ -183,11 +164,6 @@ export function TicketBuildStatusCard(props: {
 }
 
 export function TicketRecoveryAlert(props: { recovery: TicketRecoveryAction; pending: boolean }) {
-  const isRetryAction = () =>
-    props.recovery.kind === "retry-promotion" ||
-    props.recovery.kind === "resume-checks" ||
-    props.recovery.kind === "retry-review";
-
   return (
     <div
       class="ticket-recovery-alert mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-sm border border-line-danger/50 bg-danger-surface/60 px-3 py-2 text-xs text-ink"
@@ -228,7 +204,7 @@ export function TicketRecoveryAlert(props: { recovery: TicketRecoveryAction; pen
               disabled={props.pending}
               onClick={() => props.recovery.run?.()}
             >
-              <Show when={isRetryAction()}>
+              <Show when={RETRY_KINDS.has(props.recovery.kind)}>
                 <Icon name="refresh" />
               </Show>
               <span>{props.recovery.actionLabel}</span>

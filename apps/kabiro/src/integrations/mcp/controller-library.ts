@@ -26,7 +26,6 @@ export const mcpInvalidationReturning = libraryInvalidationReturning;
 export const notifyMCPItemInvalidation = notifyMCPItemInvalidationIn;
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
-
 export type MCPConnection = {
   id: string;
   revisionId: string;
@@ -68,8 +67,13 @@ async function entryIn(sql: DatabaseTransaction, id: string): Promise<LibraryIte
 
 export async function authorizeIn(sql: DatabaseTransaction, id: string, userId: string) {
   const entry = await entryIn(sql, id);
-  const access = await capabilitiesIn(sql, userId, entry.projectId ?? undefined);
-  if (!canEditLibraryEntry(entry, userId, access))
+  if (
+    !canEditLibraryEntry(
+      entry,
+      userId,
+      await capabilitiesIn(sql, userId, entry.projectId ?? undefined),
+    )
+  )
     throw new CommandError("forbidden", "You cannot manage this MCP connection");
   return entry;
 }
@@ -154,14 +158,11 @@ export async function usableIn(
     if (entry.projectId !== projectId)
       throw new CommandError("forbidden", "MCP connection belongs to another Project");
     await projectAuthorityIn(sql, connection.authorizedBy, projectId, true);
-  } else {
-    const manager = await isAdministratorIn(sql, connection.authorizedBy);
-    if (!manager || !connection.projectGrants[projectId])
-      throw new CommandError(
-        "forbidden",
-        "This MCP connection has not been granted to the Project",
-      );
-  }
+  } else if (
+    !(await isAdministratorIn(sql, connection.authorizedBy)) ||
+    !connection.projectGrants[projectId]
+  )
+    throw new CommandError("forbidden", "This MCP connection has not been granted to the Project");
   if (connection.state !== "ready")
     throw new CommandError("conflict", "Reconnect or review the MCP connection before using it");
 }

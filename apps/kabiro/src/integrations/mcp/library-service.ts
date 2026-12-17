@@ -54,7 +54,10 @@ import {
 const fail: LibraryItemFailure = (code, message) => {
   throw new CommandError(code, message);
 };
-
+const bumpVersion = () => ({
+  connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
+  connectionUpdatedAt: expression<Date>`now()`,
+});
 const filterAllowedTools = (tools: readonly MCPTool[], allowed: readonly { name: string }[]) => {
   const names = new Set(allowed.map((a) => a.name));
   return tools.filter((t) => names.has(t.name));
@@ -79,7 +82,7 @@ async function viewMCPLibraryIn(
     const hasConn = Boolean(entry.connectionState && entry.connectionRevisionId);
     const grants = hasConn
       ? Object.keys((entry.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>)
-          .filter((pid) => editable || (projectId !== undefined && pid === projectId))
+          .filter((pid) => editable || pid === projectId)
           .sort()
       : [];
     const visible =
@@ -247,12 +250,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         const updated = await updateMCPItemIn(
           drizzleTransaction(sql),
           id,
-          {
-            connectionState: "ready",
-            allowedTools,
-            connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
-            connectionUpdatedAt: expression<Date>`now()`,
-          },
+          { connectionState: "ready", allowedTools, ...bumpVersion() },
           and(
             eq(libraryItem.connectionState, "ready"),
             eq(libraryItem.connectionVersion, connection.version),
@@ -291,14 +289,6 @@ export function createMCPLibrary(database: MCPDatabase) {
           grantedBy: userId,
           grantedAt: new Date().toISOString(),
         };
-        const grantGuard = enabled
-          ? and(
-              eq(libraryItem.connectionState, "ready"),
-              conn.credentialEpoch !== null
-                ? eq(libraryItem.credentialEpoch, conn.credentialEpoch)
-                : isNull(libraryItem.credentialEpoch),
-            )
-          : isNotNull(libraryItem.connectionState);
         const updated = await updateMCPItemIn(
           db,
           id,
@@ -307,7 +297,14 @@ export function createMCPLibrary(database: MCPDatabase) {
               ? expression`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(payload)}::text::jsonb, true)`
               : expression`${libraryItem.projectGrants} - ${projectId}::text`,
           },
-          grantGuard,
+          enabled
+            ? and(
+                eq(libraryItem.connectionState, "ready"),
+                conn.credentialEpoch !== null
+                  ? eq(libraryItem.credentialEpoch, conn.credentialEpoch)
+                  : isNull(libraryItem.credentialEpoch),
+              )
+            : isNotNull(libraryItem.connectionState),
           [projectId],
         );
         if (!updated)
@@ -321,13 +318,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         await updateMCPItemIn(
           drizzleTransaction(sql),
           id,
-          {
-            connectionState: "revoked",
-            secretKey: null,
-            allowedTools: [],
-            connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
-            connectionUpdatedAt: expression<Date>`now()`,
-          },
+          { connectionState: "revoked", secretKey: null, allowedTools: [], ...bumpVersion() },
           isNotNull(libraryItem.connectionState),
         );
       });
