@@ -47,7 +47,7 @@ export {
 } from "./store-context";
 
 const USER_VISIBLE_CONVERSION_ERROR =
-  /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|Use a regular DOCX|File processing)/;
+  /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|File processing)/;
 
 const CONVERSION_WORKER_URL = new URL("./conversion-worker.ts", import.meta.url).href;
 let activeConversions = 0;
@@ -234,23 +234,6 @@ async function uploadAttachmentData(
     });
     const reserved =
       manifest.reduce((sum, i) => sum + i.bytes, 0) + Buffer.byteLength(converted.text);
-    const storedText = converted.text;
-    if (
-      row.objects.length > 0 &&
-      (row.text !== converted.text ||
-        row.objects.length !== manifest.length ||
-        !row.objects.every(
-          (p, i) =>
-            p.key === manifest[i]?.key &&
-            p.sha256 === manifest[i]?.sha256 &&
-            p.bytes === manifest[i]?.bytes &&
-            p.mediaType === manifest[i]?.mediaType,
-        ))
-    )
-      throw new CommandError(
-        "conflict",
-        "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
-      );
     await database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, row.projectId);
       const [updated] = await drizzleTransaction(sql)
@@ -258,7 +241,7 @@ async function uploadAttachmentData(
         .set({
           reservedBytes: reserved,
           objects: manifest,
-          textContent: storedText,
+          textContent: converted.text,
           textCharacters: converted.text.length,
           uploadExpiresAt: expression`clock_timestamp()+interval '90 seconds'`,
         })

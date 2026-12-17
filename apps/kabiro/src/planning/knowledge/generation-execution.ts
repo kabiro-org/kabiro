@@ -1,6 +1,10 @@
 import { sql as expression } from "drizzle-orm";
 import { project } from "#db/schema";
-import { validateWikiGeneration, type WikiGenerationOutput } from "#domain/knowledge";
+import {
+  validateWikiGeneration,
+  type WikiGenerationOutput,
+  type WikiGenerationProgress,
+} from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { recordedModelUsage } from "../../platform/usage/api";
 import { wikiGenerationFailureMessage } from "./generation-support";
@@ -12,7 +16,6 @@ import {
   prepareWikiPublication,
   publishWikiPackage,
   resolveGenerationConnection,
-  WikiPublicationConflict,
   wikiPublicationSnapshotsIn,
 } from "./publication";
 import {
@@ -34,7 +37,7 @@ type GenerationPatch = Partial<{
   state: "pending" | "running" | "succeeded" | "failed";
   failure: string | null;
   attemptId: string | null;
-  progress: Record<string, unknown> | null;
+  progress: WikiGenerationProgress | null;
   completedAt: string | null;
 }>;
 
@@ -115,112 +118,96 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       generation,
       modelConnections,
     );
-    const recordProgress = async (progress: unknown) => {
+    const recordProgress = async (progress: WikiGenerationProgress) => {
       try {
         await updateCurrentGeneration(
           database,
           generation.projectID,
           generationID,
           { states: ["running"], attemptId },
-          () => ({
-            progress:
-              progress && typeof progress === "object" && !Array.isArray(progress)
-                ? (progress as Record<string, unknown>)
-                : null,
-          }),
+          () => ({ progress }),
         );
       } catch {
         console.error("[kabiro] Wiki progress could not be recorded");
       }
     };
-    for (let retry = 0; retry < 3; retry++) {
-      signal.throwIfAborted();
-      failureMessage =
-        "Wiki source could not be read at this revision. Saved pages are retained; retry the update.";
-      const pages = await wikiPublicationSnapshotsIn(database.db, generation.projectID);
-      const pageContext = () => pages.map(({ generatedBody: _, ...page }) => page);
-      const completedPageIDs = await completedPublications(
-        database,
+    signal.throwIfAborted();
+    failureMessage =
+      "Wiki source could not be read at this revision. Saved pages are retained; retry the update.";
+    const pages = await wikiPublicationSnapshotsIn(database.db, generation.projectID);
+    const pageContext = () => pages.map(({ generatedBody: _, ...page }) => page);
+    const completedPageIDs = await completedPublications(
+      database,
+      generationID,
+      attemptId,
+      generation.projectID,
+      generation.commitSha,
+    );
+    const bundle = await repository.sourceBundle(
+      generation.projectID,
+      generation.commitSha,
+      pageContext(),
+    );
+    const publishPkg = (out: WikiGenerationOutput, complete: boolean) =>
+      publishWikiPackage(database, {
         generationID,
-        attemptId,
-        generation.projectID,
-        generation.commitSha,
-      );
-      const bundle = await repository.sourceBundle(
-        generation.projectID,
-        generation.commitSha,
-        pageContext(),
-      );
-      const publishPkg = (out: WikiGenerationOutput, complete: boolean) =>
-        publishWikiPackage(database, {
-          generationID,
-          attemptID: attemptId,
-          ...generation,
-          pages,
-          output: out,
-          complete,
-        });
-      failureMessage =
-        "The Wiki model could not finish a supported update. Saved pages are retained; retry the update.";
-      try {
-        const output = await generationAgent({
-          runId: `wiki:${generationID}:${attemptId}`,
-          name: bundle.project.name,
-          actorTemplatePath: bundle.project.actorTemplatePath,
-          commit: generation.commitSha,
-          modelId,
-          connection,
-          pages: pageContext(),
-          completedPageIDs,
-          inventory: bundle.candidates,
-          changedPaths: bundle.changedPaths,
-          sources: bundle.sources,
-          readFiles: bundle.readFiles,
-          signal,
-          progress: recordProgress,
-          usageSink: (callID) =>
-            recordedModelUsage(database, {
-              id: `wiki:${generationID}:${attemptId}:${callID}`,
-              projectID: generation.projectID,
-              userID: generation.automatic ? null : generation.userID,
-              purpose: "wiki",
-              provider: connection.provider ?? "openai",
-              model: modelId,
-            }),
-          preparePublication: (out) => prepareWikiPublication(pages, out),
-          publish: async (out) => {
-            signal.throwIfAborted();
-            validateWikiGeneration(out, pages, bundle.readPaths());
-            await repository.verifyHead(
-              bundle.project.repository,
-              generation.commitSha,
-              "Source head changed",
-            );
-            const published = await publishPkg(out, false);
-            if (!published)
-              throw new WikiPublicationConflict("Wiki changed during checked publication");
-            pages.splice(0, pages.length, ...published);
-            return pageContext();
-          },
-        });
-        validateWikiGeneration(output, pages, bundle.readPaths());
-        failureMessage =
-          "Wiki source changed during the update. Saved pages are retained; a fresh update will follow.";
+        attemptID: attemptId,
+        ...generation,
+        pages,
+        output: out,
+        complete,
+      });
+    failureMessage =
+      "The Wiki model could not finish a supported update. Saved pages are retained; retry the update.";
+    const output = await generationAgent({
+      runId: `wiki:${generationID}:${attemptId}`,
+      name: bundle.project.name,
+      actorTemplatePath: bundle.project.actorTemplatePath,
+      commit: generation.commitSha,
+      modelId,
+      connection,
+      pages: pageContext(),
+      completedPageIDs,
+      inventory: bundle.candidates,
+      changedPaths: bundle.changedPaths,
+      sources: bundle.sources,
+      readFiles: bundle.readFiles,
+      signal,
+      progress: recordProgress,
+      usageSink: (callID) =>
+        recordedModelUsage(database, {
+          id: `wiki:${generationID}:${attemptId}:${callID}`,
+          projectID: generation.projectID,
+          userID: generation.automatic ? null : generation.userID,
+          purpose: "wiki",
+          provider: connection.provider ?? "openai",
+          model: modelId,
+        }),
+      preparePublication: (out) => prepareWikiPublication(pages, out),
+      publish: async (out) => {
+        signal.throwIfAborted();
+        validateWikiGeneration(out, pages, bundle.readPaths());
         await repository.verifyHead(
           bundle.project.repository,
           generation.commitSha,
-          "Default branch changed during Wiki update. A fresh update will follow.",
+          "Source head changed",
         );
-        failureMessage =
-          "The Wiki update could not be saved. Current pages are retained; retry the update.";
-        if (await publishPkg(output, true)) return;
-      } catch (cause) {
-        if (!(cause instanceof WikiPublicationConflict)) throw cause;
-      }
-    }
+        const published = await publishPkg(out, false);
+        pages.splice(0, pages.length, ...published);
+        return pageContext();
+      },
+    });
+    validateWikiGeneration(output, pages, bundle.readPaths());
     failureMessage =
-      "Wiki changed repeatedly during the update. Saved content is retained; retry when edits settle.";
-    throw new Error(failureMessage);
+      "Wiki source changed during the update. Saved pages are retained; a fresh update will follow.";
+    await repository.verifyHead(
+      bundle.project.repository,
+      generation.commitSha,
+      "Default branch changed during Wiki update. A fresh update will follow.",
+    );
+    failureMessage =
+      "The Wiki update could not be saved. Current pages are retained; retry the update.";
+    await publishPkg(output, true);
   } catch (cause) {
     failureMessage = wikiGenerationFailureMessage(cause, failureMessage);
     if (!claimedProjectID) return;

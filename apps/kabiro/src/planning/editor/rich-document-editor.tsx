@@ -37,8 +37,6 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
       label: props.label,
       field: props.field,
       placeholder: props.placeholder,
-      onElement: props.onElement,
-      onEditor: props.onEditor,
     }),
     (cur, prev) => {
       const { instance } = cur;
@@ -52,15 +50,11 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
         prev.instance !== instance ||
         prev.label !== cur.label ||
         prev.field !== cur.field ||
-        prev.placeholder !== cur.placeholder ||
-        prev.onElement !== cur.onElement ||
-        prev.onEditor !== cur.onEditor
+        prev.placeholder !== cur.placeholder
       ) {
         instance.element.setAttribute("aria-label", cur.label);
         instance.element.dataset["field"] = cur.field;
         instance.element.dataset["placeholder"] = cur.placeholder ?? "";
-        cur.onElement?.(instance.element);
-        cur.onEditor?.(instance.element, instance);
       }
     },
   );
@@ -73,6 +67,8 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
     className: `${props.class}${props.editable ? " inline-editor-surface" : ""}`,
     field: props.field,
     ...(props.placeholder ? { placeholder: props.placeholder } : {}),
+    onElement: props.onElement,
+    onEditor: props.onEditor,
   }));
   onSettled(() => {
     if (!host || !root) return;
@@ -90,6 +86,8 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
       onChooseAttachment: (imagesOnly) => attachments?.choose(imagesOnly),
     });
     setEditor(instance);
+    initial.onElement?.(instance.element);
+    initial.onEditor?.(instance.element, instance);
     return () => {
       instance.destroy();
     };

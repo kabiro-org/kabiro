@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { wikiGenerationProgress } from "#domain/knowledge";
-import { optionalNumber, optionalString } from "../../shared/optional-values";
+import type { WikiGenerationProgress } from "#domain/knowledge";
 import type { PlanningKnowledgePage, PlanningKnowledgePageOutline } from "../board/contracts";
 
 const codeReference = z
@@ -35,55 +34,33 @@ export const knowledgeSaveSchema = z.object({
 
 export type KnowledgeSave = z.infer<typeof knowledgeSaveSchema>;
 
-const repositoryDocumentSchema = z.object({
-  path: z.string(),
-  title: z.string(),
-  sha: z.string(),
-  size: z.coerce.number(),
-});
+export type RepositoryDocument = {
+  path: string;
+  title: string;
+  sha: string;
+  size: number;
+};
 
-export type RepositoryDocument = z.infer<typeof repositoryDocumentSchema>;
+export type OpenRepositoryDocument = {
+  path: string;
+  title: string;
+  body: string;
+  blobSha: string;
+  commitSha: string;
+};
 
-export const openRepositoryDocumentSchema = z.object({
-  path: z.string(),
-  title: z.string(),
-  body: z.string(),
-  blobSha: z.string(),
-  commitSha: z.string(),
-});
+export type KnowledgeGeneration = {
+  id: string;
+  state: "pending" | "running" | "succeeded" | "failed";
+  pageCount?: number | undefined;
+  failure?: string | undefined;
+  progress?: WikiGenerationProgress | undefined;
+};
 
-export type OpenRepositoryDocument = z.infer<typeof openRepositoryDocumentSchema>;
-
-export const knowledgeGenerationSchema = z.object({
-  id: z.string(),
-  state: z.enum(["pending", "running", "succeeded", "failed"]),
-  pageCount: optionalNumber,
-  failure: optionalString,
-  progress: z.preprocess(
-    (value) => (value === null ? undefined : value),
-    wikiGenerationProgress.optional(),
-  ),
-});
-
-export type KnowledgeGeneration = z.infer<typeof knowledgeGenerationSchema>;
-
-export const knowledgeSourcesSchema = z.object({
-  citations: z.array(z.object({ path: z.string(), commitSha: z.string() })),
-});
-
-export const repositoryDocumentsSchema = z.object({
-  commitSha: z.string(),
-  documents: z.array(repositoryDocumentSchema),
-});
-
-const knowledgeSearchResultSchema = z.object({
-  id: z.string(),
-  kind: z.enum(["page", "document"]),
-  title: z.string(),
-  path: z.string(),
-  snippet: z.string(),
-});
-
-export type KnowledgeSearchResult = z.infer<typeof knowledgeSearchResultSchema>;
-
-export const knowledgeSearchSchema = z.object({ results: z.array(knowledgeSearchResultSchema) });
+export type KnowledgeSearchResult = {
+  id: string;
+  kind: "page" | "document";
+  title: string;
+  path: string;
+  snippet: string;
+};

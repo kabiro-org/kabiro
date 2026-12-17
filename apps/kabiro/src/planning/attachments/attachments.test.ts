@@ -3,7 +3,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
-import { strToU8 } from "fflate";
 import { attachmentIDs, attachmentMarkdown, attachmentToolCatalogue } from "#domain/conversation";
 import {
   attachmentDOCX,
@@ -83,13 +82,12 @@ describe("attachment conversion and worker isolation", () => {
       );
       for (const token of ["Reference requirement 7319", "Owner", "Scope"])
         expect(docx.text).toContain(token);
-      await expect(convert(attachmentDOCX("<w:pict/>"), docxType)).rejects.toThrow("PDF");
 
       const embedded = await convert(
         attachmentDOCX(
           '<w:p><w:r><w:t>Inspect the blue reference.</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdImage"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>',
           {
-            "word/_rels/document.xml.rels": strToU8(
+            "word/_rels/document.xml.rels": new TextEncoder().encode(
               '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/reference.png"/></Relationships>',
             ),
             "word/media/reference.png": await solidPng(80, 40, "#0055ff"),
@@ -111,12 +109,12 @@ describe("attachment conversion and worker isolation", () => {
     expect(
       (await samplePixel(fixtureValue(red.previews[0], "red p0").data, 80, 40, 20, 20))[0],
     ).toBeGreaterThan(240);
-    expect((await processAttachment(strToU8("Änderung 7319"), "text/plain")).text).toBe(
-      "Änderung 7319",
-    );
+    expect(
+      (await processAttachment(new TextEncoder().encode("Änderung 7319"), "text/plain")).text,
+    ).toBe("Änderung 7319");
 
     await expect(
-      convertAttachment(strToU8("<html>not an image</html>"), "image/png"),
+      convertAttachment(new TextEncoder().encode("<html>not an image</html>"), "image/png"),
     ).rejects.toThrow("file type");
     await expect(convertAttachment(new Uint8Array([0, 1]), "text/plain")).rejects.toThrow();
     const giantPng = new Uint8Array(24);

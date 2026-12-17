@@ -22,7 +22,7 @@ import {
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
-import { attachmentIDs, attachmentLimits, attachmentSummary } from "#domain/conversation";
+import { type AttachmentSummary, attachmentIDs, attachmentLimits } from "#domain/conversation";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import type { PrivateObjects } from "../../platform/storage/objects";
@@ -74,17 +74,16 @@ export function configuredAttachmentLimits() {
   return { fileBytes: value("fileBytes"), messageBytes: value("messageBytes") };
 }
 
-export const attachmentSummaryFromRow = (row: AttachmentRow) =>
-  attachmentSummary.parse({
-    id: row.id,
-    name: row.name,
-    mediaType: row.mediaType,
-    bytes: row.bytes,
-    sha256: row.sha256,
-    state: row.state,
-    failure: row.failure,
-    pages: Math.max(0, row.objects.length - 1),
-  });
+export const attachmentSummaryFromRow = (row: AttachmentRow): AttachmentSummary => ({
+  id: row.id,
+  name: row.name,
+  mediaType: row.mediaType,
+  bytes: row.bytes,
+  sha256: row.sha256,
+  state: row.state,
+  failure: row.failure,
+  pages: Math.max(0, row.objects.length - 1),
+});
 
 export async function readableAttachmentIn(
   sql: DatabaseTransaction | AttachmentDatabase["db"],
@@ -94,14 +93,13 @@ export async function readableAttachmentIn(
 ) {
   const db = "select" in sql ? sql : drizzleTransaction(sql);
   const parsedId = z.uuid().parse(id);
-  const [initial] = await db
+  const [row] = await db
     .select(attachmentFields)
     .from(attachment)
     .where(eq(attachment.id, parsedId));
-  if (!initial) throw new CommandError("not-found", "Attachment not found");
-  await projectAuthorityIn(sql, userID, initial.projectId);
-  const row = initial;
-  if (!row || row.state === "deleted" || row.state === "deleting")
+  if (!row) throw new CommandError("not-found", "Attachment not found");
+  await projectAuthorityIn(sql, userID, row.projectId);
+  if (row.state === "deleted" || row.state === "deleting")
     throw new CommandError("not-found", "Attachment not found");
   if (row.ownerId !== userID) {
     const [shared] = await db

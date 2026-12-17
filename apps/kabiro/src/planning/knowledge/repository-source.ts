@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project as projectTable } from "#db/schema";
-import type { WikiPageSnapshot } from "#domain/knowledge";
+import type { WikiGenerationProgress, WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
@@ -116,7 +116,7 @@ export type KnowledgeGenerationRecord = {
   attemptId: string | null;
   modelConnectionId: string | null;
   modelConnectionVersion: number | null;
-  progress: Record<string, unknown> | null;
+  progress: WikiGenerationProgress | null;
   revisionIds?: string[];
   createdAt: string;
   updatedAt: string;

@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test";
 import { documentationLanguage } from "#domain/knowledge";
 import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
-import { knowledgeGenerationSchema } from "./contracts";
 import { localizeWikiGenerationFailure, wikiGenerationProgress } from "./draft";
 import * as support from "./generation-support";
 import { generateWiki } from "./generation-workflow";
@@ -88,9 +87,7 @@ test("page tidying, wikiLinkIssues, sourceExcerpt, snippets, language, progress,
       },
       180_000,
     ).includes("Writing guide 3 of 7: Billing."),
-    knowledgeGenerationSchema.parse({ id: crypto.randomUUID(), state: "running", progress: null })
-      .progress,
-  ]).toEqual(["de", "en", undefined, true, true, undefined]);
+  ]).toEqual(["de", "en", undefined, true, true]);
 
   await loadLocaleDictionary("de");
   await setLocalePreference("de");

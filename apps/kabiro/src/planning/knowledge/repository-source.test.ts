@@ -221,67 +221,57 @@ test("repository and document search caches coalesce reads, retry failures, and 
   expect(lockReads).toBe(2);
   await expect(repo.documentContent(snapLock, "README.md")).rejects.toThrow("size limit");
 
-  // Document search cache coalescing, retry, LRU eviction, and byte bounds via createKnowledgePages.
+  // Bounded path/title document search matches inventory entries directly without fetching markdown blobs.
   let docReads = 0;
-  let searchCommit = "s-a";
-  let searchBody = "Useful content";
-  let searchDocFail = false;
+  let searchFiles = [
+    { path: "docs/billing/guide.md", sha: "s1", size: 100 },
+    { path: "docs/guide-invoices.md", sha: "s2", size: 100 },
+    { path: "src/invoices.ts", sha: "s3", size: 100 },
+    { path: "docs/oversized.md", sha: "s4", size: 300_000 },
+  ];
   const pages = createKnowledgePages(
     fakeDb,
     {
       inventory: async () => ({
         project: { repositoryURL: "https://git.test/owned/search.git" },
-        commitSha: searchCommit,
-        files: [{ path: "docs/use.md", sha: `sha-${searchCommit}`, size: 100 }],
+        commitSha: "s-a",
+        files: searchFiles,
       }),
       documentContent: async () => {
         docReads++;
-        if (searchDocFail) throw new Error("Unavailable");
-        return { body: searchBody };
+        throw new Error("Document search must not fetch file blobs");
       },
     } as never,
     { canDevelop: async () => true, requireDevelopment: async () => ({}) as never },
   );
 
-  await Promise.all([pages.search("a", "useful", "u"), pages.search("a", "useful", "u")]);
-  expect(docReads).toBe(1);
-  searchCommit = "s-b";
-  await pages.search("a", "useful", "u");
-  expect(docReads).toBe(2);
-
-  searchCommit = "s-fail";
-  searchDocFail = true;
-  await expect(pages.search("a", "useful", "u")).rejects.toThrow("Unavailable");
-  searchDocFail = false;
-  expect((await pages.search("a", "useful", "u")).length).toBe(1);
-
-  searchCommit = "s-first";
-  await pages.search("a", "useful", "u");
-  const readsBeforeEvict = docReads;
-  for (let i = 0; i < 32; i++) {
-    searchCommit = `s-c-${i}`;
-    await pages.search("a", "useful", "u");
-  }
-  searchCommit = "s-first";
-  await pages.search("a", "useful", "u");
-  expect(docReads).toBe(readsBeforeEvict + 33);
-
-  searchCommit = "s-huge";
-  searchBody = "é".repeat(8 * 1024 * 1024 + 1);
-  await expect(pages.search("a", "useful", "u")).rejects.toThrow("size limit");
-
-  const big = "x".repeat(12 * 1024 * 1024);
-  searchBody = big;
-  searchCommit = "big-a";
-  await pages.search("a", "x", "u");
-  const readsAfterBigA = docReads;
-  searchCommit = "big-b";
-  await pages.search("a", "x", "u");
-  searchCommit = "big-c";
-  await pages.search("a", "x", "u");
-  searchCommit = "big-a";
-  await pages.search("a", "x", "u");
-  expect(docReads).toBe(readsAfterBigA + 3);
+  expect(await pages.search("a", "guide", "u")).toEqual([
+    {
+      id: "document:docs/billing/guide.md",
+      kind: "document",
+      title: "guide",
+      path: "docs/billing/guide.md",
+      snippet: "docs/billing/guide.md",
+    },
+    {
+      id: "document:docs/guide-invoices.md",
+      kind: "document",
+      title: "guide invoices",
+      path: "docs/guide-invoices.md",
+      snippet: "docs/guide-invoices.md",
+    },
+  ]);
+  expect((await pages.search("a", "billing guide", "u")).map((r) => r.path)).toEqual([
+    "docs/billing/guide.md",
+  ]);
+  expect(await pages.search("a", "oversized", "u")).toEqual([]);
+  searchFiles = Array.from({ length: 80 }, (_, i) => ({
+    path: `docs/guide-${String(i).padStart(2, "0")}.md`,
+    sha: `s-${i}`,
+    size: 40,
+  }));
+  expect(await pages.search("a", "guide", "u")).toHaveLength(50);
+  expect(docReads).toBe(0);
 });
 
 test("kabiroForgeSource, Source controller binding matrix, and public commit links stay strictly bounded", async () => {

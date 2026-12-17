@@ -2,9 +2,16 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 
 type DocumentBlockSection = "basic" | "structure" | "ticket";
 
-type DocumentBlockDescriptor = {
+export type DocumentSlashItem = {
   readonly id: string;
   readonly label: string;
+  readonly command?: string | undefined;
+  readonly section?: string | undefined;
+  readonly keywords?: readonly string[] | undefined;
+};
+
+type DocumentBlockDescriptor = {
+  readonly id: string;
   readonly labelKey: TranslationKey;
   readonly section: DocumentBlockSection;
   readonly command?: string;
@@ -14,14 +21,12 @@ type DocumentBlockDescriptor = {
 const DOCUMENT_BLOCK_DESCRIPTORS = [
   {
     id: "paragraph",
-    label: "Text",
     labelKey: "tickets.blockParagraph",
     section: "basic",
     keywords: ["text", "paragraph", "absatz"],
   },
   {
     id: "heading-1",
-    label: "Heading 1",
     labelKey: "tickets.blockHeading1",
     section: "basic",
     command: "#",
@@ -29,7 +34,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "heading-2",
-    label: "Heading 2",
     labelKey: "tickets.blockHeading2",
     section: "basic",
     command: "##",
@@ -37,7 +41,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "heading-3",
-    label: "Heading 3",
     labelKey: "tickets.blockHeading3",
     section: "basic",
     command: "###",
@@ -45,7 +48,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "bullet-list",
-    label: "Bullet list",
     labelKey: "tickets.blockBulletList",
     section: "basic",
     command: "-",
@@ -53,7 +55,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "numbered-list",
-    label: "Numbered list",
     labelKey: "tickets.blockNumberedList",
     section: "basic",
     command: "1.",
@@ -61,7 +62,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "checklist",
-    label: "Checklist",
     labelKey: "tickets.blockChecklist",
     section: "basic",
     command: "[]",
@@ -69,7 +69,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "quote",
-    label: "Quote",
     labelKey: "tickets.blockQuote",
     section: "basic",
     command: ">",
@@ -77,7 +76,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "callout",
-    label: "Callout",
     labelKey: "tickets.blockCallout",
     section: "structure",
     command: "[!]",
@@ -96,7 +94,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "toggle",
-    label: "Toggle",
     labelKey: "tickets.blockToggle",
     section: "structure",
     command: "▸",
@@ -113,7 +110,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "code-block",
-    label: "Code block",
     labelKey: "tickets.blockCodeBlock",
     section: "structure",
     command: "```",
@@ -121,14 +117,12 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "table",
-    label: "Table",
     labelKey: "tickets.blockTable",
     section: "structure",
     keywords: ["table", "tabelle"],
   },
   {
     id: "divider",
-    label: "Divider",
     labelKey: "tickets.blockDivider",
     section: "structure",
     command: "---",
@@ -136,21 +130,18 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "image",
-    label: "Image",
     labelKey: "common.attachmentTypeImage",
     section: "structure",
     keywords: ["image", "picture", "photo", "bild", "foto"],
   },
   {
     id: "file",
-    label: "File",
     labelKey: "common.file",
     section: "structure",
     keywords: ["file", "attachment", "datei", "anhang"],
   },
   {
     id: "acceptance",
-    label: "Acceptance criteria",
     labelKey: "common.chatAcceptanceCriteria",
     section: "ticket",
     command: "/acceptance",
@@ -168,7 +159,6 @@ const DOCUMENT_BLOCK_DESCRIPTORS = [
   },
   {
     id: "non-goal",
-    label: "Out of scope",
     labelKey: "tickets.outOfScope",
     section: "ticket",
     command: "/out-of-scope",
@@ -191,7 +181,12 @@ export type DocumentBlock = (typeof DOCUMENT_BLOCK_DESCRIPTORS)[number]["id"];
 export type DocumentFormat = DocumentBlock | "heading" | "bold" | "italic" | "strike" | "code";
 
 export const documentBlocks: readonly { readonly id: DocumentBlock; readonly label: string }[] =
-  DOCUMENT_BLOCK_DESCRIPTORS.map(({ id, label }) => ({ id, label }));
+  DOCUMENT_BLOCK_DESCRIPTORS.map(({ id, labelKey }) => ({
+    id,
+    get label() {
+      return t(labelKey);
+    },
+  }));
 
 export type DocumentActiveMarks = {
   block:

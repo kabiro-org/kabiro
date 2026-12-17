@@ -6,7 +6,7 @@ import {
 } from "#domain/knowledge";
 import { knownModelRejection } from "../../agents/models/execution-policy";
 import { generateWiki, type WikiGenerationInput } from "./generation-workflow";
-import { prepareWikiPublication, WikiPublicationConflict } from "./publication";
+import { prepareWikiPublication } from "./publication";
 
 type Role = "planner" | "writer";
 type Prompt = Record<string, unknown> & { input?: Record<string, unknown>; correction?: string };
@@ -254,7 +254,7 @@ test("plan validation refusals & progressive workflow", async () => {
       ...(kind === "no-op" ? { pages: [snap({ slug: "overview", body: "Ready." })] } : {}),
       inventory: files,
       budget,
-      ...(kind === "conflict" ? { publishError: new WikiPublicationConflict("Conflict") } : {}),
+      ...(kind === "conflict" ? { publishError: new Error("Conflict") } : {}),
       onPublish: (o) => {
         for (const p of o.pages) {
           if (p.parentSlug) expect(pubSlugs.has(p.parentSlug)).toBe(true);

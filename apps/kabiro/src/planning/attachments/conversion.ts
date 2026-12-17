@@ -159,49 +159,12 @@ async function convertPdfAttachment(data: Uint8Array, result: ConvertedAttachmen
   }
 }
 
-function validateDocxEntries(entries: Record<string, Uint8Array>) {
-  if (!entries["word/document.xml"] || entries["word/vbaProject.bin"])
-    throw new Error("Use a regular DOCX without macros.");
-  for (const [path, bytes] of Object.entries(entries)) {
-    if (!path.endsWith(".xml")) continue;
-    const xml = new TextDecoder().decode(bytes);
-    if (/<!DOCTYPE|<!ENTITY/i.test(xml))
-      throw new Error("This DOCX contains unsupported XML declarations. Export it as PDF.");
-    if (
-      /^word\/(?:header|footer)\d*\.xml$/.test(path) &&
-      /<(?:\w+:)?(?:t|drawing|pict)(?:\s|>)/.test(xml)
-    )
-      throw new Error(
-        "This DOCX contains header or footer content that requires PDF export to preserve it.",
-      );
-  }
-  if (Object.keys(entries).some((path) => /^word\/(?:charts|diagrams|embeddings)\//.test(path)))
-    throw new Error("This DOCX contains diagrams or embedded objects. Export it as PDF.");
-  const document = new TextDecoder().decode(entries["word/document.xml"]);
-  if (/<(?:\w+:)?(?:object|pict|altChunk|chart|sp|wsp|wgp)\b/.test(document))
-    throw new Error(
-      "This DOCX contains drawings or embedded objects that cannot be read faithfully. Export it as PDF and attach that instead.",
-    );
-}
-
 async function convertDocxAttachment(data: Uint8Array, result: ConvertedAttachment) {
-  const [{ unzipSync }, { default: mammoth }, { default: TurndownService }, { gfm }] =
-    await Promise.all([
-      import("fflate"),
-      import("mammoth"),
-      import("turndown"),
-      import("turndown-plugin-gfm"),
-    ]);
-  let expanded = 0;
-  const entries = unzipSync(data, {
-    filter: (file) => {
-      expanded += file.originalSize;
-      if (expanded > 64 * 1024 * 1024 || file.originalSize > 25 * 1024 * 1024)
-        throw new Error("This DOCX expands beyond the safe processing limit.");
-      return true;
-    },
-  });
-  validateDocxEntries(entries);
+  const [{ default: mammoth }, { default: TurndownService }, { gfm }] = await Promise.all([
+    import("mammoth"),
+    import("turndown"),
+    import("turndown-plugin-gfm"),
+  ]);
   const markdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" }).use(gfm);
   const converted = await mammoth.convertToHtml(
     { buffer: Buffer.from(data) },
@@ -222,13 +185,6 @@ async function convertDocxAttachment(data: Uint8Array, result: ConvertedAttachme
       }),
     },
   );
-  const unsupported = converted.messages.filter((message) =>
-    /unrecogni[sz]ed|unsupported|could not|ignored/i.test(message.message),
-  );
-  if (unsupported.length)
-    throw new Error(
-      "Parts of this DOCX cannot be read faithfully. Export it as PDF and attach that instead.",
-    );
   result.text = markdown.turndown(converted.value);
 }
 

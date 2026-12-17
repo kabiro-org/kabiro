@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -10,6 +9,7 @@ import { VoiceInputButton } from "../../integrations/voice/client";
 import {
   type DocumentActiveMarks,
   type DocumentFormat,
+  type DocumentSlashItem,
   editorCommandHeight,
   editorPopoverPosition,
 } from "./document-model";
@@ -33,12 +33,29 @@ const SLASH_BLOCK_ICONS: Readonly<Record<string, IconName>> = {
   file: "file",
   voice: "mic",
 };
+const TOOLBAR_BLOCK_BUTTONS = [
+  { command: "paragraph", labelKey: "tickets.blockParagraph", text: "T" },
+  { command: "heading-1", labelKey: "tickets.blockHeading1", text: "H1" },
+  { command: "heading-2", labelKey: "tickets.blockHeading2", text: "H2" },
+  { command: "heading-3", labelKey: "tickets.blockHeading3", text: "H3" },
+] as const satisfies ReadonlyArray<{
+  command: DocumentActiveMarks["block"];
+  labelKey: TranslationKey;
+  text: string;
+}>;
+const TOOLBAR_MARK_BUTTONS = [
+  { command: "bold", labelKey: "tickets.editorFormatBold", icon: "bold" },
+  { command: "italic", labelKey: "tickets.editorFormatItalic", icon: "italic" },
+  { command: "strike", labelKey: "tickets.editorFormatStrike", icon: "strike" },
+  { command: "code", labelKey: "common.code", icon: "code" },
+] as const satisfies ReadonlyArray<{
+  command: "bold" | "italic" | "strike" | "code";
+  labelKey: TranslationKey;
+  icon: IconName;
+}>;
 const SLASH_BLOCK_LABELS: Readonly<Record<string, string>> = {
-  paragraph: "T",
-  "heading-1": "H1",
-  "heading-2": "H2",
+  ...Object.fromEntries(TOOLBAR_BLOCK_BUTTONS.map((b) => [b.command, b.text])),
   heading: "H2",
-  "heading-3": "H3",
 };
 const SLASH_SECTION_KEYS: Readonly<Record<string, TranslationKey>> = {
   ticket: "tickets.editorSlashGroupTicket",
@@ -66,6 +83,48 @@ function SlashBlockGlyph(props: { id: string }) {
     >
       {(name) => <Icon name={name()} />}
     </Show>
+  );
+}
+
+function ToolbarButton(props: {
+  label: string;
+  title?: string;
+  pressed: boolean;
+  onClick: () => void;
+  children: JSX.Element;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      class="selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep"
+      aria-label={props.label}
+      title={props.title ?? props.label}
+      aria-pressed={props.pressed ? "true" : "false"}
+      onClick={props.onClick}
+    >
+      {props.children}
+    </Button>
+  );
+}
+
+function LinkActionButton(props: {
+  label: string;
+  icon: IconName;
+  class?: string;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant="icon"
+      size="xs"
+      class={props.class}
+      aria-label={props.label}
+      title={props.label}
+      onClick={props.onClick}
+    >
+      <Icon name={props.icon} />
+    </Button>
   );
 }
 
@@ -117,37 +176,25 @@ function DocumentLinkEditor(props: {
         </label>
         <div class="flex items-center gap-1">
           <Show when={props.initialHref && props.onOpenLink}>
-            <Button
-              variant="icon"
-              size="xs"
-              aria-label={t("tickets.editorLinkOpen")}
-              title={t("tickets.editorLinkOpen")}
+            <LinkActionButton
+              label={t("tickets.editorLinkOpen")}
+              icon="external"
               onClick={() => props.onOpenLink?.(props.initialHref ?? "")}
-            >
-              <Icon name="external" />
-            </Button>
+            />
           </Show>
           <Show when={props.initialHref && props.onUnlink}>
-            <Button
-              variant="icon"
-              size="xs"
+            <LinkActionButton
+              label={t("tickets.editorLinkRemove")}
+              icon="trash"
               class="text-danger! hover:text-danger!"
-              aria-label={t("tickets.editorLinkRemove")}
-              title={t("tickets.editorLinkRemove")}
               onClick={() => props.onUnlink?.()}
-            >
-              <Icon name="trash" />
-            </Button>
+            />
           </Show>
-          <Button
-            variant="icon"
-            size="xs"
-            aria-label={t("tickets.editorLinkCancel")}
-            title={t("tickets.editorLinkCancel")}
+          <LinkActionButton
+            label={t("tickets.editorLinkCancel")}
+            icon="close"
             onClick={props.onCancel}
-          >
-            <Icon name="close" />
-          </Button>
+          />
         </div>
       </div>
       <div class="document-link-fields flex min-w-0 items-center gap-2">
@@ -194,32 +241,21 @@ function DocumentLinkEditor(props: {
 
 const SELECTION_TOOLBAR_CLASS =
   "selection-toolbar glass-document-popover transition-none absolute z-8 flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink [&:not([data-positioned])]:invisible";
-const TOOLBAR_BUTTON_CLASS =
-  "selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep";
 const COMMAND_MENU_CLASS =
   "specification-command-menu caret-command-menu glass-menu absolute z-8 grid max-h-[min(24rem,50vh)] min-w-[15.5rem] max-w-[calc(100%-var(--space-4))] gap-0.5 overflow-y-auto p-1.5 [&:not([data-positioned])]:invisible";
 const COMMAND_MENU_ITEM_CLASS =
   "flex w-full items-center gap-2.5 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm text-ink shadow-none transition-colors duration-[var(--duration-fast)] hover:bg-accent";
 
-export interface EditorSlashMenuItem {
-  readonly id: string;
-  readonly label: string;
-  readonly command?: string | undefined;
-  readonly section?: string | undefined;
-}
-
-export function placeFloatingEditorPopover(options: {
-  element: HTMLElement | undefined;
-  anchor: Range | undefined;
-  root: HTMLElement | undefined;
-  viewport?: HTMLElement | null | undefined;
-  preferBelow: boolean;
-  setPlacementAttr?: boolean;
-}) {
-  const { element, anchor, root, preferBelow, setPlacementAttr } = options;
-  if (!element?.isConnected || !anchor || !root) return;
+function placeFloatingEditorPopover(
+  element: HTMLElement,
+  anchor: Range,
+  root: HTMLElement,
+  viewport: HTMLElement | null | undefined,
+  preferBelow: boolean,
+) {
+  if (!element.isConnected) return;
   const origin = root.getBoundingClientRect();
-  const vp = (options.viewport ?? root).getBoundingClientRect();
+  const vp = (viewport ?? root).getBoundingClientRect();
   const style = getComputedStyle(element);
   const gap = Number.parseFloat(style.getPropertyValue("--space-2"));
   const anchorBounds = anchor.getBoundingClientRect();
@@ -243,10 +279,9 @@ export function placeFloatingEditorPopover(options: {
     preferBelow,
     align: preferBelow || element.classList.contains("is-link-editing") ? "start" : "center",
   });
-  if (!pos) return;
   element.style.left = `${pos.left - origin.left}px`;
   element.style.top = `${pos.top - origin.top}px`;
-  if (setPlacementAttr) element.setAttribute("data-placement", "floating");
+  element.setAttribute("data-placement", "floating");
   element.setAttribute("data-positioned", "true");
 }
 
@@ -265,7 +300,8 @@ export function observeFloatingPosition(options: {
     Boolean(x),
   );
   const capture = options.captureScroll ?? false;
-  for (const t of scrollTargets) t.addEventListener("scroll", run, { capture, passive: true });
+  for (const target of scrollTargets)
+    target.addEventListener("scroll", run, { capture, passive: true });
   window.addEventListener("resize", run, { passive: true });
   queueMicrotask(() => {
     if (disposed) return;
@@ -275,33 +311,40 @@ export function observeFloatingPosition(options: {
   return () => {
     disposed = true;
     observer.disconnect();
-    for (const t of scrollTargets) t.removeEventListener("scroll", run, capture);
+    for (const target of scrollTargets) target.removeEventListener("scroll", run, capture);
     window.removeEventListener("resize", run);
   };
 }
 
 export function bindFloatingPopoverLifecycle(options: {
-  element: HTMLElement | undefined;
+  element: HTMLElement;
+  anchor: Range;
+  root: HTMLElement;
   viewport?: HTMLElement | null | undefined;
-  position: () => void;
+  preferBelow: boolean;
   onDismiss: () => void;
   shouldKeepOpen?: () => boolean;
 }): () => void {
   const stopPos = observeFloatingPosition({
     targets: [options.element, options.viewport],
     scrollTargets: [options.viewport],
-    place: options.position,
+    place: () =>
+      placeFloatingEditorPopover(
+        options.element,
+        options.anchor,
+        options.root,
+        options.viewport,
+        options.preferBelow,
+      ),
   });
-  const unbindLayer = options.element
-    ? bindSurfaceLayer(options.element, {
-        onDismiss: () => !options.shouldKeepOpen?.() && options.onDismiss(),
-        closeOnFocusOut: false,
-        autoFocus: false,
-      })
-    : undefined;
+  const unbindLayer = bindSurfaceLayer(options.element, {
+    onDismiss: () => !options.shouldKeepOpen?.() && options.onDismiss(),
+    closeOnFocusOut: false,
+    autoFocus: false,
+  });
   return () => {
     stopPos();
-    unbindLayer?.();
+    unbindLayer();
   };
 }
 
@@ -339,31 +382,8 @@ export function handleSlashMenuKeyDown<T>(
   return false;
 }
 
-const TOOLBAR_BLOCK_BUTTONS = [
-  { command: "paragraph", labelKey: "tickets.blockParagraph", text: "T" },
-  { command: "heading-1", labelKey: "tickets.blockHeading1", text: "H1" },
-  { command: "heading-2", labelKey: "tickets.blockHeading2", text: "H2" },
-  { command: "heading-3", labelKey: "tickets.blockHeading3", text: "H3" },
-] as const satisfies ReadonlyArray<{
-  command: DocumentActiveMarks["block"];
-  labelKey: TranslationKey;
-  text: string;
-}>;
-
-const TOOLBAR_MARK_BUTTONS = [
-  { command: "bold", labelKey: "tickets.editorFormatBold", icon: "bold" },
-  { command: "italic", labelKey: "tickets.editorFormatItalic", icon: "italic" },
-  { command: "strike", labelKey: "tickets.editorFormatStrike", icon: "strike" },
-  { command: "code", labelKey: "common.code", icon: "code" },
-] as const satisfies ReadonlyArray<{
-  command: "bold" | "italic" | "strike" | "code";
-  labelKey: TranslationKey;
-  icon: IconName;
-}>;
-
 export function DocumentSelectionToolbar(props: {
   ref?: ((element: HTMLDivElement) => void) | undefined;
-  class?: string | undefined;
   ariaLabel: string;
   linkEditing: boolean;
   linkInputLabel: string;
@@ -384,7 +404,7 @@ export function DocumentSelectionToolbar(props: {
   return (
     <div
       ref={props.ref}
-      class={`${props.class ?? SELECTION_TOOLBAR_CLASS}${props.linkEditing ? " is-link-editing w-[var(--editor-link-width)] p-3" : ""}${props.voiceActive ? " is-voice-active" : ""}`}
+      class={`${SELECTION_TOOLBAR_CLASS}${props.linkEditing ? " is-link-editing w-[var(--editor-link-width)] p-3" : ""}${props.voiceActive ? " is-voice-active" : ""}`}
       role="toolbar"
       aria-label={props.ariaLabel}
       onMouseDown={(e) => !props.linkEditing && e.preventDefault()}
@@ -401,17 +421,13 @@ export function DocumentSelectionToolbar(props: {
           <>
             <For each={TOOLBAR_BLOCK_BUTTONS}>
               {(item) => (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  class={TOOLBAR_BUTTON_CLASS}
-                  aria-label={t(item.labelKey)}
-                  title={t(item.labelKey)}
-                  aria-pressed={blockType() === item.command ? "true" : "false"}
+                <ToolbarButton
+                  label={t(item.labelKey)}
+                  pressed={blockType() === item.command}
                   onClick={() => props.onFormat(item.command)}
                 >
                   {item.text}
-                </Button>
+                </ToolbarButton>
               )}
             </For>
             <span
@@ -420,30 +436,23 @@ export function DocumentSelectionToolbar(props: {
             />
             <For each={TOOLBAR_MARK_BUTTONS}>
               {(item) => (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  class={TOOLBAR_BUTTON_CLASS}
-                  aria-label={t(item.labelKey)}
-                  title={t(item.labelKey)}
-                  aria-pressed={props.activeMarks?.[item.command] ? "true" : "false"}
+                <ToolbarButton
+                  label={t(item.labelKey)}
+                  pressed={Boolean(props.activeMarks?.[item.command])}
                   onClick={() => props.onFormat(item.command)}
                 >
                   <Icon name={item.icon} />
-                </Button>
+                </ToolbarButton>
               )}
             </For>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.editorFormatLink")}
+            <ToolbarButton
+              label={t("tickets.editorFormatLink")}
               title={`${t("tickets.editorFormatLink")} (⌘K)`}
-              aria-pressed={props.activeMarks?.linkHref ? "true" : "false"}
+              pressed={Boolean(props.activeMarks?.linkHref)}
               onClick={props.onStartLink}
             >
               <Icon name="link" />
-            </Button>
+            </ToolbarButton>
             <span class="selection-toolbar-voice inline-flex flex-none items-center">
               <VoiceInputButton
                 compact
@@ -469,30 +478,17 @@ export function DocumentSelectionToolbar(props: {
   );
 }
 
-export function DocumentSlashMenu<T extends EditorSlashMenuItem>(props: {
+export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
   ref?: ((element: HTMLDivElement) => void) | undefined;
-  class?: string | undefined;
-  itemClass?: string | undefined;
   ariaLabel: string;
   items: readonly T[];
   activeIndex: number;
   onSelect: (item: T) => void;
 }) {
-  let menuRoot: HTMLDivElement | undefined;
-  createChangeEffect(
-    () => ({ index: props.activeIndex, count: props.items.length }),
-    ({ index }) =>
-      menuRoot
-        ?.querySelector<HTMLButtonElement>(`[data-slash-index="${index}"]`)
-        ?.scrollIntoView({ block: "nearest" }),
-  );
   return (
     <div
-      ref={(el) => {
-        menuRoot = el;
-        props.ref?.(el);
-      }}
-      class={props.class ?? COMMAND_MENU_CLASS}
+      ref={props.ref}
+      class={COMMAND_MENU_CLASS}
       role="menu"
       aria-label={props.ariaLabel}
       onMouseDown={(e) => e.preventDefault()}
@@ -519,7 +515,7 @@ export function DocumentSlashMenu<T extends EditorSlashMenuItem>(props: {
               <Button
                 role="menuitem"
                 data-slash-index={index()}
-                class={`${props.itemClass || COMMAND_MENU_ITEM_CLASS}${props.activeIndex === index() ? " active bg-accent text-river-deep" : ""}`}
+                class={`${COMMAND_MENU_ITEM_CLASS}${props.activeIndex === index() ? " active bg-accent text-river-deep" : ""}`}
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => props.onSelect(item)}
               >

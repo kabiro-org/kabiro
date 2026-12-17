@@ -10,13 +10,13 @@ import {
   DocumentSlashMenu,
   handleSlashMenuKeyDown,
   isLinkShortcut,
-  placeFloatingEditorPopover,
 } from "./document-editor-popovers";
 import {
   type DocumentActiveMarks,
   type DocumentBlock,
   type DocumentEditor as DocumentEditorHandle,
   type DocumentFormat,
+  type DocumentSlashItem,
   documentBlocks,
   filterDocumentBlocks,
   findScrollContainer,
@@ -26,13 +26,7 @@ import {
 } from "./document-model";
 import { RichDocumentSurface } from "./rich-document-surface";
 
-export type DocumentSlashItem = {
-  readonly id: string;
-  readonly label: string;
-  readonly command?: string | undefined;
-  readonly section?: string | undefined;
-  readonly keywords?: readonly string[] | undefined;
-};
+export type { DocumentSlashItem };
 
 type DocumentEditorProps = {
   value: string;
@@ -203,7 +197,12 @@ export function DocumentEditor(props: DocumentEditorProps) {
       handleSlashMenuKeyDown(event, {
         items: filteredBlocks(),
         activeIndex: index(),
-        setActiveIndex: setIndex,
+        setActiveIndex: (next) => {
+          setIndex(next);
+          control()
+            ?.querySelector<HTMLButtonElement>(`[data-slash-index="${next}"]`)
+            ?.scrollIntoView({ block: "nearest" });
+        },
         onSelect: selectSlash,
         onClose: dismissMenu,
       })
@@ -278,24 +277,17 @@ export function DocumentEditor(props: DocumentEditorProps) {
     () => ({ menu: menu(), element: control(), link: linkEditing(), voice: toolbarVoiceActive() }),
     ({ menu: current, element }) => {
       if (!current || !element || !root) return;
-      const viewport = findScrollContainer(root, "y");
       return bindFloatingPopoverLifecycle({
         element,
-        viewport,
+        anchor: current.range,
+        root,
+        viewport: findScrollContainer(root, "y"),
+        preferBelow: current.slash,
         shouldKeepOpen: toolbarVoiceActive,
         onDismiss: () => {
           setMenu(undefined);
           setLinkEditing(false);
         },
-        position: () =>
-          placeFloatingEditorPopover({
-            element,
-            anchor: current.range,
-            root,
-            viewport,
-            preferBelow: current.slash,
-            setPlacementAttr: true,
-          }),
       });
     },
   );

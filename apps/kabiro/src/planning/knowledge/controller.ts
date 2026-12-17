@@ -1,5 +1,5 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
-import { z } from "zod";
+import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
@@ -12,14 +12,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import {
-  knowledgeGenerationSchema,
-  knowledgeSaveSchema,
-  knowledgeSearchSchema,
-  knowledgeSourcesSchema,
-  openRepositoryDocumentSchema,
-  repositoryDocumentsSchema,
-} from "./contracts";
+import type { KnowledgeGeneration } from "./contracts";
 import { kabiroForgeSource, recordObservedBranch } from "./forge-source";
 import { executeWikiGeneration } from "./generation-execution";
 import { generateWiki, type WikiGenerationInput } from "./generation-workflow";
@@ -326,17 +319,15 @@ export function createKnowledgeController(
       });
       return worked;
     },
-    async generation(projectID: string) {
+    async generation(projectID: string): Promise<KnowledgeGeneration | null> {
       const latest = (await readProjectKnowledgeState(database.db, projectID)).generation;
       if (!latest) return null;
       return {
         id: latest.id,
         state: latest.state,
-        pageCount: latest.pageCount,
-        failure: latest.failure,
-        createdAt: latest.createdAt,
-        completedAt: latest.completedAt,
-        progress: latest.progress,
+        pageCount: latest.pageCount ?? undefined,
+        failure: latest.failure ?? undefined,
+        progress: latest.progress ?? undefined,
       };
     },
   };
@@ -354,38 +345,31 @@ export function createKnowledgeService(options: {
   return {
     async generation(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
-      return knowledgeGenerationSchema.nullable().parse(await controller.generation(projectID));
+      return controller.generation(projectID);
     },
     async generate(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
-      const result = knowledgeGenerationSchema
-        .nullable()
-        .parse(await controller.generate(projectID, userID));
-      if (result) await options.observeRetry(projectID, userID, z.uuid().parse(result.id));
+      const result = await controller.generate(projectID, userID);
+      if (result) await options.observeRetry(projectID, userID, result.id);
       return result;
     },
     save: async (userID: string, pageID: string, input: z.input<typeof knowledgeEditInput>) =>
-      knowledgeSaveSchema.parse(
-        await controller.edit(pageID, knowledgeEditInput.parse(input), userID),
-      ),
+      controller.edit(pageID, knowledgeEditInput.parse(input), userID),
     archive: async (userID: string, pageID: string, expectedVersion: number) => {
       await controller.archive(pageID, expectedVersion, userID);
     },
-    sources: async (userID: string, pageID: string) =>
-      knowledgeSourcesSchema.parse(await controller.sources(pageID, userID)),
+    sources: (userID: string, pageID: string) => controller.sources(pageID, userID),
     async search(userID: string, projectID: string, query: string) {
       await access.requireProject(userID, projectID);
-      return knowledgeSearchSchema.parse({
-        results: await controller.search(projectID, query, userID),
-      });
+      return { results: await controller.search(projectID, query, userID) };
     },
     async documents(userID: string, projectID: string) {
       await access.requireDevelopment(userID, projectID);
-      return repositoryDocumentsSchema.parse(await controller.documents(projectID));
+      return controller.documents(projectID);
     },
     async document(userID: string, projectID: string, path: string) {
       await access.requireDevelopment(userID, projectID);
-      return openRepositoryDocumentSchema.parse(await controller.document(projectID, path));
+      return controller.document(projectID, path);
     },
   };
 }

@@ -6,10 +6,9 @@ import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { runBounded } from "../../shared/run-bounded";
+import type { KnowledgeSearchResult } from "./contracts";
 import { editKnowledge } from "./edit";
 import {
-  createAsyncCache,
   isMarkdownDocument,
   type KnowledgeDatabase,
   type KnowledgeRepository,
@@ -17,6 +16,7 @@ import {
 } from "./repository-source";
 
 const STOP_WORDS = new Set(["about", "from", "have", "that", "this", "what", "which"]);
+const MAX_DOCUMENT_SEARCH_RESULTS = 50;
 
 export function searchExpression(value: string) {
   const terms = [
@@ -43,30 +43,6 @@ function searchSnippet(body: string, terms: readonly string[]) {
   return `${start ? "…" : ""}${excerpt}${start + excerpt.length < text.length ? "…" : ""}`;
 }
 
-type SearchCacheEntry = { path: string; sha: string; title: string; body: string };
-const loweredIndex = new WeakMap<SearchCacheEntry, { heading: string; full: string }>();
-const indexedText = (doc: SearchCacheEntry) => {
-  let cached = loweredIndex.get(doc);
-  if (!cached) {
-    const heading = `${doc.path} ${doc.title}`.toLocaleLowerCase();
-    cached = { heading, full: `${heading} ${doc.body.toLocaleLowerCase()}` };
-    loweredIndex.set(doc, cached);
-  }
-  return cached;
-};
-
-function createDocumentSearchCache() {
-  const cache = createAsyncCache<SearchCacheEntry[]>(32, 32 * 1024 * 1024);
-  return {
-    get: (key: string, load: () => Promise<SearchCacheEntry[]>) =>
-      cache(key, load, {
-        bytes: (docs) => docs.reduce((total, doc) => total + Buffer.byteLength(doc.body), 0),
-        limit: 16 * 1024 * 1024,
-        error: "Repository documents exceed the full-text search size limit.",
-      }),
-  };
-}
-
 export type KnowledgeEdit = typeof knowledgeEditInput._output;
 
 export function createKnowledgePages(
@@ -78,7 +54,6 @@ export function createKnowledgePages(
   >,
 ) {
   const access = providedAccess ?? createAccessController(database);
-  const documentSearchCache = createDocumentSearchCache();
   const edit = (pageID: string, input: KnowledgeEdit, userID: string) =>
     editKnowledge(database, pageID, input, userID);
 
@@ -96,37 +71,25 @@ export function createKnowledgePages(
 
   async function searchDocuments(projectID: string, terms: string[]) {
     const current = await repository.inventory(projectID);
-    const files = current.files.filter(isMarkdownDocument);
-    if (files.length > 2_000 || files.reduce((t, f) => t + f.size, 0) > 16 * 1024 * 1024)
-      throw new CommandError(
-        "unavailable",
-        "Repository documents exceed the full-text search size limit.",
-      );
-    const corpus = await documentSearchCache.get(
-      `${current.project.repositoryURL}:${current.commitSha}`,
-      async () => {
-        const read: SearchCacheEntry[] = [];
-        await runBounded(files, 16, async (file) => {
-          const { body } = await repository.documentContent(current, file.path);
-          read.push({ path: file.path, sha: file.sha, title: repositoryTitle(file.path), body });
-        });
-        return read.sort((a, b) => a.path.localeCompare(b.path));
-      },
-    );
-    return corpus.flatMap((doc) => {
-      const idx = indexedText(doc);
-      if (!terms.every((t) => idx.full.includes(t))) return [];
-      return [
-        {
-          id: `document:${doc.path}`,
-          kind: "document" as const,
-          title: doc.title,
-          path: doc.path,
-          snippet: searchSnippet(doc.body, terms),
-          rank: terms.every((t) => idx.heading.includes(t)) ? 2 : 0.5,
-        },
-      ];
-    });
+    const matches: Array<KnowledgeSearchResult & { rank: number }> = [];
+    for (const file of current.files) {
+      if (!isMarkdownDocument(file)) continue;
+      const title = repositoryTitle(file.path);
+      const heading = `${file.path} ${title}`.toLocaleLowerCase();
+      if (!terms.every((t) => heading.includes(t))) continue;
+      const titleLower = title.toLocaleLowerCase();
+      matches.push({
+        id: `document:${file.path}`,
+        kind: "document",
+        title,
+        path: file.path,
+        snippet: file.path,
+        rank: terms.every((t) => titleLower.includes(t)) ? 2 : 1,
+      });
+    }
+    return matches
+      .sort((a, b) => b.rank - a.rank || a.path.localeCompare(b.path))
+      .slice(0, MAX_DOCUMENT_SEARCH_RESULTS);
   }
 
   return {
@@ -205,9 +168,10 @@ export function createKnowledgePages(
         snippet: searchSnippet(p.currentBody, terms),
         rank: Number(p.rank),
       }));
-      if (!develop) return results;
-      const documents = await searchDocuments(projectID, terms);
-      return [...results, ...documents]
+      const combined = develop
+        ? [...results, ...(await searchDocuments(projectID, terms))]
+        : results;
+      return combined
         .sort(
           (a, b) =>
             Number(b.kind === "page") - Number(a.kind === "page") ||
@@ -215,7 +179,8 @@ export function createKnowledgePages(
             a.title.localeCompare(b.title) ||
             a.id.localeCompare(b.id),
         )
-        .slice(0, 50);
+        .slice(0, 50)
+        .map(({ rank: _, ...result }): KnowledgeSearchResult => result);
     },
   };
 }
