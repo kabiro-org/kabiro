@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { isIP } from "node:net";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import {
@@ -7,7 +6,7 @@ import {
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
-import { type RuntimeArtifacts, runtimeImageReference } from "./artifacts";
+import type { RuntimeArtifacts } from "./artifacts";
 
 /** Validate the concrete native installation before changing installation resources. */
 export function requireNativeInstallation(
@@ -53,16 +52,6 @@ export function requireNativeRuntimeArtifact(
     throw new Error(
       "Substrate workloadImage differs from the exact Actor image in this Kabiro artifact generation",
     );
-}
-
-export function requireNativeBrowserImage(environment: Record<string, string | undefined>) {
-  const image = environment["KABIRO_BROWSER_TOOLS_IMAGE"];
-  if (!image) throw new Error("Source publication requires a released KABIRO_BROWSER_TOOLS_IMAGE");
-  runtimeImageReference.parse(image);
-  const registry = new URL(`https://${image.split("/")[0]}`);
-  if (registry.port || isIP(registry.hostname) || !registry.hostname.includes("."))
-    throw new Error("Native browser tools require a TLS registry DNS name on port 443");
-  return image;
 }
 
 export function requireNativeStarterImages(

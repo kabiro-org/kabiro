@@ -44,12 +44,8 @@ data:
   KABIRO_OPENBAO_URL: "https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200"
   KABIRO_OPENBAO_CA_FILE: "/run/kabiro/openbao/ca.crt"
   KABIRO_REGISTRY_CA_FILE: {{ ternary "/run/kabiro/registry/ca.crt" "/etc/ssl/certs/ca-certificates.crt" (not (empty .Values.registryCASecret)) | quote }}
-  {{- if include "kabiro.usePVC" . }}
-  KABIRO_STATE_DIRECTORY: "/var/lib/kabiro"
-  {{- else }}
   KABIRO_STATE_DIRECTORY: "/tmp/kabiro-state"
   KABIRO_BOOTSTRAP_SECRET: "{{ include "kabiro.name" . }}-bootstrap-state"
-  {{- end }}
   {{- if .Values.allowDomainMigration }}
   KABIRO_ALLOW_DOMAIN_MIGRATION: "1"
   {{- end }}

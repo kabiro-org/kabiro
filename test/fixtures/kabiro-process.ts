@@ -6,7 +6,7 @@ import { signInCookie, withEnvSync } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 import { fixtureRuntime } from "./substrate";
 
-export const ownedKabiroSigningSecret = "owned-process-auth-secret-not-a-production-credential";
+const ownedKabiroSigningSecret = "owned-process-auth-secret-not-a-production-credential";
 
 function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
   // Owned proofs pass their complete environment explicitly. Loading the
@@ -28,6 +28,13 @@ export async function eventually<T>(
   }
   throw new Error(message);
 }
+
+export const observe = <T>(
+  read: () => Promise<T>,
+  accepts: (value: T) => boolean,
+  failure = "Owned process assertion did not become true",
+  timeout = 15_000,
+) => eventually(read, accepts, failure, timeout);
 
 export type KabiroProcessOverrides = {
   KABIRO_MODEL_IDS?: string;

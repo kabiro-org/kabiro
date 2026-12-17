@@ -397,7 +397,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             projectID: incident.projectId,
             userID: authority.userId,
             purpose: "research",
-            engine: "mastra",
+            engine: "ai-sdk",
             provider: connection.provider ?? "openai",
             model: admitted.modelId,
           }),

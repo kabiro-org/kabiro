@@ -492,7 +492,7 @@ export const turnObservationInput = z.object({
   commandId: z.uuid(),
   state: z.enum(agentTurnStates),
   summary: z.string().nullable().optional(),
-  engine: z.enum(["mastra", "opencode"]),
+  engine: z.enum(["ai-sdk", "opencode"]),
   mode: conversationModeInput,
   purpose: z.literal("review").optional(),
   modelId: z.string(),

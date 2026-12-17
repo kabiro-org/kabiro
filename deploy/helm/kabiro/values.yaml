@@ -17,14 +17,9 @@ starterImages: {}
 
 # Empty uses the cluster's default dynamically provisioned RWO StorageClass.
 storageClass: ""
-# "secret" (default) stores the ~1.2 KB bootstrap state in a Kubernetes Secret so the Kabiro
-# Deployment stays stateless for zero-downtime RollingUpdate upgrades. Set "pvc" only to retain
-# a legacy kabiro-state RWO claim without migrating it to the Secret.
-stateStorage: "secret"
 # Set true intentionally during a domain or storageClass migration so Kabiro adopts retained state
 # and re-registers Forgejo OIDC instead of failing closed.
 allowDomainMigration: false
-stateSize: 8Gi
 databaseSize: 8Gi
 forgejoSize: 8Gi
 openbaoSize: 1Gi

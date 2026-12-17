@@ -116,7 +116,7 @@ export async function readTurnObservation(
     commandId: row.commandId,
     state: row.state,
     summary: row.summary,
-    engine: authority.mode === "build" ? "opencode" : "mastra",
+    engine: authority.mode === "build" ? "opencode" : "ai-sdk",
     mode: authority.mode,
     ...(authority.mode === "build" && authority.review ? { purpose: "review" as const } : {}),
     modelId: authority.modelId,

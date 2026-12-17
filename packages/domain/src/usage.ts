@@ -4,7 +4,7 @@ import { isoTimestamp, nonEmpty, nonNegInt, safeNonNegInt } from "./schema-primi
 const nullableCount = safeNonNegInt.nullable();
 
 export const turnUsageInput = z.object({
-  source: z.enum(["mastra-provider", "opencode-provider", "unavailable"]),
+  source: z.enum(["ai-sdk-provider", "opencode-provider", "unavailable"]),
   coverage: z.enum(["complete", "partial", "unavailable"]),
   inputTokens: nullableCount,
   outputTokens: nullableCount,

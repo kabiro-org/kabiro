@@ -5,8 +5,7 @@ import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
-import { observe } from "../fixtures/pinned-opencode";
+import { kabiroProcess, observe } from "../fixtures/kabiro-process";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
 const stopOf = (owned: Pick<Owned, "database" | "hub">) =>

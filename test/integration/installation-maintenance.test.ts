@@ -144,7 +144,7 @@ test.each([
         projectID,
         userID,
         purpose: "requirements",
-        engine: "mastra",
+        engine: "ai-sdk",
         provider: "openai",
         model: "owned-maintenance",
       });

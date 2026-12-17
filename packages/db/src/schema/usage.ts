@@ -22,7 +22,7 @@ export const usageOperation = kabiroSchema.table(
     projectId: uuid("project_id"),
     userId: uuid("user_id"),
     purpose: text("purpose").$type<UsagePurpose>().notNull(),
-    engine: text("engine").$type<"opencode" | "mastra">().notNull(),
+    engine: text("engine").$type<"opencode" | "ai-sdk">().notNull(),
     provider: text("provider").notNull(),
     model: text("model").notNull(),
     steps: integer("steps").default(0).notNull(),

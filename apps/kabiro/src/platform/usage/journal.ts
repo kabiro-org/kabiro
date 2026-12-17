@@ -14,7 +14,7 @@ const operation = z.object({
   projectID: z.uuid().nullable(),
   userID: z.uuid().nullable(),
   purpose: usagePurpose,
-  engine: z.enum(["opencode", "mastra"]),
+  engine: z.enum(["opencode", "ai-sdk"]),
   provider: z.string().min(1).max(100),
   model: z.string().min(1).max(200),
 });
@@ -295,7 +295,7 @@ export function recordedModelUsage(
 ): ModelUsageSink {
   const journal = createUsageJournal(database);
   return {
-    begin: () => journal.begin({ ...input, engine: input.engine ?? "mastra" }),
+    begin: () => journal.begin({ ...input, engine: input.engine ?? "ai-sdk" }),
     record: (value) => journal.record(input.id, value),
     settle: (outcome) => journal.settle(input.id, outcome),
   };

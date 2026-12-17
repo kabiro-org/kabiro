@@ -185,7 +185,7 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
     "Bearbeite lokale Substrate-Konfiguration, GitOps-IaC/CI-Workflows und OTel-Verdrahtung direkt im Workspace. Mit einem Klick zur Prüfung einreichen.",
   codingEmptyAgentsTitle: "Live-Agents-Coding",
   codingEmptyAgentsBody:
-    "Bearbeite Mastra-Agents, Tools und Workflows direkt im Workspace und teste sie live.",
+    "Bearbeite Projekt-Agents, Tools und Workflows direkt im Workspace und teste sie live.",
   codingEmptyIdeTitle: "Persönliches Coding",
   codingEmptyIdeBody:
     "Bearbeite Dateien, führe Checks aus und iteriere direkt in deinem Workspace.",

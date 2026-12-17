@@ -157,7 +157,7 @@ test("conversation, interviews, agent turns, clarification, epics, and attachmen
     id: uid(),
     commandId: uid(),
     state: "running",
-    engine: "mastra",
+    engine: "ai-sdk",
     mode: "plan",
     modelId: "o",
     skills: [],

@@ -520,7 +520,7 @@ describe("skill planning", () => {
         expect(observed).toMatchObject({
           id: turn?.id,
           commandId: cmdID,
-          engine: "mastra",
+          engine: "ai-sdk",
           mode: "plan",
           modelId: "controlled-skill-planning",
           state: "completed",
@@ -537,7 +537,7 @@ describe("skill planning", () => {
         expect(observed).not.toHaveProperty("ownerToken");
         expect(JSON.stringify(observed)).not.toContain(requirementsInterviewSkill.instructions);
         expect(observed?.usage).toMatchObject({
-          source: "mastra-provider",
+          source: "ai-sdk-provider",
           coverage: "complete",
           inputTokens: 1,
           outputTokens: 1,
@@ -810,7 +810,7 @@ describe("skill planning", () => {
         const turn = await createAgentTurnStore(o.db).getByCommand(cmdID);
         expect(turn?.state).toBe("completed");
         expect(turn?.authority.skillRevisionIds).toEqual([revID]);
-        expect(res?.turn?.usage.source).toBe("mastra-provider");
+        expect(res?.turn?.usage.source).toBe("ai-sdk-provider");
         expect(res?.turn?.usage.inputTokens).toBeGreaterThan(0);
         expect(res?.turn?.usage.outputTokens).toBeGreaterThan(0);
         expect(await o.loaded(turn?.id ?? null)).toEqual([revID]);

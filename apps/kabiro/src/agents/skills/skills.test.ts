@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, lstat, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import {
   type LibraryChoice,
   type SkillLibraryEntry,
@@ -11,7 +8,6 @@ import {
   type SkillRevision,
   skillContentInput,
 } from "#domain/skills-and-mcp";
-import { installSkills } from "../../../../../deploy/opencode-server/install-skills.mjs";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -19,7 +15,6 @@ import {
   createSkillService,
   nativeInputSkills,
   nativeSkillId,
-  nativeSkillManifest,
   observedNativeSkillIds,
 } from "./controller";
 import { hashSkillContent } from "./library-controller";
@@ -35,115 +30,6 @@ import {
 import { starterSkills } from "./starters";
 
 const requirementsInterviewSkill = fixtureValue(starterSkills[0]?.content, "requirements starter");
-
-const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
-
-function packageManifest() {
-  return nativeSkillManifest([
-    {
-      id: crypto.randomUUID(),
-      revision: 1,
-      content: {
-        ...requirementsInterviewSkill,
-        files: [
-          { path: "assets/logo.bin", body: "AAECAw==", encoding: "base64" },
-          {
-            path: "scripts/check.sh",
-            body: "#!/bin/sh\nprintf 'owned skill\\n'\n",
-            encoding: "utf8",
-            executable: true,
-          },
-        ],
-      },
-      digest: "a".repeat(64),
-    },
-  ]);
-}
-
-async function unseal(path: string) {
-  const info = await lstat(path);
-  if (!info.isDirectory() || info.isSymbolicLink()) return;
-  await chmod(path, 0o755);
-  for (const name of await readdir(path)) await unseal(join(path, name));
-}
-
-async function withStorage(
-  run: (root: string, manifest: ReturnType<typeof nativeSkillManifest>) => Promise<void>,
-) {
-  const own = await mkdtemp(join(tmpdir(), "kabiro-skills-proof-"));
-  try {
-    await run(join(own, "admitted"), packageManifest());
-  } finally {
-    await unseal(own);
-    await rm(own, { recursive: true, force: true });
-  }
-}
-
-describe("native skill installer", () => {
-  test("seals read-only files/executables, is idempotent, and rejects replacement, corruption, bad parents, and symlinks", async () => {
-    await withStorage(async (root, manifest) => {
-      await installSkills(manifest, root);
-      await installSkills(manifest, root);
-      expect((await lstat(root)).mode & 0o7777).toBe(0o555);
-      const metadata = join(root, ".manifest.json");
-      expect((await lstat(metadata)).mode & 0o7777).toBe(0o444);
-      expect(JSON.parse(await readFile(metadata, "utf8"))).toEqual(manifest);
-      for (const file of manifest.files) {
-        const target = join(root, file.path);
-        const info = await lstat(target);
-        expect({ uid: info.uid, gid: info.gid, links: info.nlink }).toEqual({
-          uid: fixtureValue(process.getuid?.(), "UID"),
-          gid: fixtureValue(process.getgid?.(), "GID"),
-          links: 1,
-        });
-        expect(info.mode & 0o7777).toBe(file.executable ? 0o555 : 0o444);
-        expect(await readFile(target)).toEqual(Buffer.from(file.body, "base64"));
-      }
-      const firstFile = join(root, fixtureValue(manifest.files[0], "f0").path);
-      expect(await readFile(firstFile, "utf8")).toContain(requirementsInterviewSkill.instructions);
-      await expect(installSkills(nativeSkillManifest([]), root)).rejects.toThrow("another");
-      const sym = join(root, "..", "link");
-      await symlink(root, sym);
-      await expect(installSkills(manifest, sym)).rejects.toThrow("regular directory");
-      await chmod(root, 0o755);
-      await rm(metadata);
-      await expect(installSkills(manifest, root)).rejects.toThrow();
-    });
-
-    await withStorage(async (root, manifest) => {
-      const parent = join(root, "..");
-      await chmod(parent, 0o777);
-      await expect(installSkills(manifest, root)).rejects.toThrow("permissions");
-      expect((await lstat(parent)).mode & 0o777).toBe(0o777);
-      expect(await readdir(parent)).toEqual([]);
-      await chmod(parent, 0o700);
-      const alias = join(parent, "alias");
-      await symlink(parent, alias);
-      await expect(installSkills(manifest, join(alias, "admitted"))).rejects.toThrow(
-        "regular directory",
-      );
-      expect(await readdir(parent)).toEqual(["alias"]);
-    });
-  });
-
-  test.each(["traversal", "duplicate", "file-digest", "manifest-digest", "file-count"] as const)(
-    "validates %s before writing",
-    async (invalid) => {
-      await withStorage(async (root, manifest) => {
-        const file = fixtureValue(manifest.files[0], "f0");
-        if (invalid === "traversal") file.path = file.path.replace("SKILL.md", "../escaped");
-        else if (invalid === "duplicate") manifest.files.push(file);
-        else if (invalid === "file-digest") file.body = Buffer.from("changed").toString("base64");
-        else if (invalid === "file-count")
-          manifest.files = Array.from({ length: 1101 }, () => file);
-        manifest.digest =
-          invalid === "manifest-digest" ? "a".repeat(64) : sha256(JSON.stringify(manifest.files));
-        await expect(installSkills(manifest, root)).rejects.toThrow("Invalid admitted skill");
-        expect(await readdir(join(root, ".."))).toEqual([]);
-      });
-    },
-  );
-});
 
 describe("skill library, gallery, native input, service, chat invocation, and covers", () => {
   test("library scope resolution", () => {

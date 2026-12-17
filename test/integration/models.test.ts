@@ -146,7 +146,7 @@ test(
         await expect(select("planning", "stale", 0)).rejects.toThrow("changed");
 
         const expired = uid();
-        await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,created_at) VALUES(${`probe:${expired}`},NULL,${manager},'probe','mastra','openai','m',now()-interval '31 seconds')`;
+        await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,created_at) VALUES(${`probe:${expired}`},NULL,${manager},'probe','ai-sdk','openai','m',now()-interval '31 seconds')`;
         await ctrl.recover();
         const [row] =
           await database.client`SELECT outcome,settled_at FROM kabiro.usage_operation WHERE id=${`probe:${expired}`}`;

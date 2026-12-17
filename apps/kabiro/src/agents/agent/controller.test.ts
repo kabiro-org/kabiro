@@ -429,7 +429,7 @@ describe("follower, archives, lease renewal & usage", () => {
     }
   });
 
-  test("observes OpenCode and Mastra usage per turn with bounded cache expiry", () => {
+  test("observes OpenCode and AI SDK usage per turn with bounded cache expiry", () => {
     const tok = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } };
     const msgs = [
       { id: "new", type: "assistant", time: { created: 2, completed: 3 }, tokens: tok },
@@ -450,7 +450,7 @@ describe("follower, archives, lease renewal & usage", () => {
       { usage: { raw: { raw: { prompt_tokens: 12, completion_tokens: 4 } } } },
       { usage: { raw: { raw: { prompt_tokens: 3, completion_tokens: 2 } } } },
     ]);
-    expect(usage).toMatchObject({ source: "mastra-provider", inputTokens: 15, outputTokens: 6 });
+    expect(usage).toMatchObject({ source: "ai-sdk-provider", inputTokens: 15, outputTokens: 6 });
 
     let now = 0;
     const obs = createUsageObservations(() => now);

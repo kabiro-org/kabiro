@@ -26,7 +26,6 @@ docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
     test -s /opt/kabiro/language-tools/node_modules/typescript-language-server/lib/cli.mjs
     test -s /opt/kabiro/language-tools/node_modules/pyright/langserver.index.js
     test -s /opt/kabiro/opencode/server/server.mjs
-    test -s /opt/kabiro/opencode/server/install-skills.mjs
     test -r /opt/kabiro/opencode/server/config/AGENTS.md
     test -r /opt/kabiro/opencode/server/config/opencode.json
     for executable in node npm docker dockerd docker-compose docker-buildx devcontainer \

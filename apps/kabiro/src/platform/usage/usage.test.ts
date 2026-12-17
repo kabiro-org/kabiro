@@ -84,7 +84,7 @@ describe("OpenCode usage accounting", () => {
   });
 });
 
-describe("Mastra usage sink", () => {
+describe("AI SDK usage sink", () => {
   test("records OpenAI/Anthropic counters and settles unobserved failures cleanly", async () => {
     const entries: UsageEntry[] = [];
     const settled: string[] = [];

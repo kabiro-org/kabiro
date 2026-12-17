@@ -6,7 +6,7 @@ import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
-import { observe } from "../fixtures/pinned-opencode";
+import { observe } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();

@@ -12,8 +12,7 @@ import {
 } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
-import { observe } from "../fixtures/pinned-opencode";
+import { kabiroProcess, observe } from "../fixtures/kabiro-process";
 
 let installation: Awaited<ReturnType<typeof kabiroProcess>>;
 beforeAll(async () => {

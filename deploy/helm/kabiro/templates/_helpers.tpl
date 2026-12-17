@@ -204,23 +204,6 @@ edge.internalActorTLS=true so Actor control and Git traffic stay inside the clus
 {{- printf "%s-git-edge.%s.svc.cluster.local" (include "kabiro.name" .) .Release.Namespace -}}
 {{- end -}}
 
-{{- /*
-Stateless Secret-backed bootstrap state is the default for new installs.
-When upgrading an existing PVC-backed release whose bootstrap Secret has not
-yet been populated, auto-preserve PVC mode so upgrades never lose OpenBao
-unseal material.
-*/ -}}
-{{- define "kabiro.usePVC" -}}
-{{- $mode := default "secret" .Values.stateStorage -}}
-{{- if eq $mode "pvc" -}}true
-{{- else -}}
-{{- $name := include "kabiro.name" . -}}
-{{- $legacyPvc := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-state" $name) -}}
-{{- $existingSecret := lookup "v1" "Secret" .Release.Namespace (printf "%s-bootstrap-state" $name) -}}
-{{- if and $legacyPvc (not (and $existingSecret (gt (len (default (dict) $existingSecret.data)) 0))) -}}true{{- end -}}
-{{- end -}}
-{{- end -}}
-
 {{- /* All native-configuration consumers must use the same public trust projection. */ -}}
 {{- define "kabiro.substrateConfigurationVolume" -}}
 {{- $actorEdge := include "kabiro.internalActorEdge" . -}}

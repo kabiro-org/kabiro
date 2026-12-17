@@ -178,7 +178,7 @@ export const desktopEn = {
     "Edit local Substrate config, GitOps IaC/CI workflows, and OTel wiring directly in your workspace. Ship to Review in one click.",
   codingEmptyAgentsTitle: "Live Agents Coding",
   codingEmptyAgentsBody:
-    "Edit Mastra agents, tools, and workflows directly in your workspace and test them live.",
+    "Edit project agents, tools, and workflows directly in your workspace and test them live.",
   codingEmptyIdeTitle: "Personal Coding",
   codingEmptyIdeBody: "Edit files, run checks, and iterate directly inside your workspace.",
   sessionStateWorking: "Working",

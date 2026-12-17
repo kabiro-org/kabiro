@@ -1,17 +1,3 @@
-{{- $usePVC := ne (include "kabiro.usePVC" .) "" }}
-{{- if $usePVC }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "kabiro.name" . }}-state
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-  annotations:
-    helm.sh/resource-policy: keep
-spec:
-  {{- include "kabiro.claim" (dict "root" . "size" .Values.stateSize) | nindent 2 }}
----
-{{- else }}
 {{- $secretName := printf "%s-bootstrap-state" (include "kabiro.name" .) }}
 {{- $prevSecret := lookup "v1" "Secret" .Release.Namespace $secretName }}
 apiVersion: v1
@@ -29,7 +15,6 @@ data:
   {{- toYaml $prevSecret.data | nindent 2 }}
 {{- end }}
 ---
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -68,37 +53,6 @@ spec:
       terminationGracePeriodSeconds: 120
       securityContext:
         seccompProfile: {type: RuntimeDefault}
-      {{- if $usePVC }}
-      # No fsGroup: kubelet would add group read and write to every retained state file, and
-      # Kabiro refuses an OpenBao token file that is group-accessible. This container chowns the
-      # fresh claim once instead.
-      initContainers:
-        - name: own-state
-          image: {{ include "kabiro.image" . }}
-          imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command:
-            - sh
-            - -c
-            - |
-              marker=/var/lib/kabiro/.owner-uid-1000
-              chmod 0700 /var/lib/kabiro
-              test -e "$marker" && exit 0
-              chown -R 1000:1000 /var/lib/kabiro
-              : > "$marker"
-              chown 1000:1000 "$marker"
-          securityContext:
-            runAsUser: 0
-            runAsNonRoot: false
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL], add: [CHOWN, DAC_OVERRIDE, FOWNER]}
-            seccompProfile: {type: RuntimeDefault}
-          resources:
-            requests: {cpu: 10m, memory: 16Mi}
-            limits: {cpu: 250m, memory: 64Mi}
-          volumeMounts:
-            - {name: state, mountPath: /var/lib/kabiro}
-      {{- end }}
       containers:
         - name: kabiro
           image: {{ include "kabiro.image" . }}
@@ -183,9 +137,6 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            {{- if $usePVC }}
-            - {name: state, mountPath: /var/lib/kabiro}
-            {{- end }}
             - {name: temporary, mountPath: /tmp}
             - {name: openbao-tls, mountPath: /run/kabiro/openbao, readOnly: true}
             - {name: substrate-configuration, mountPath: /run/kabiro/substrate-configuration, readOnly: true}
@@ -219,10 +170,6 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: ca.pem
-        {{- if $usePVC }}
-        - name: state
-          persistentVolumeClaim: {claimName: "{{ include "kabiro.name" . }}-state"}
-        {{- end }}
         - name: temporary
           emptyDir: {sizeLimit: 1Gi}
         - name: openbao-tls

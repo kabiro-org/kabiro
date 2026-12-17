@@ -1,7 +1,4 @@
 {{- if .Values.backup.enabled }}
-{{- if include "kabiro.usePVC" . }}
-{{- fail "backup.enabled requires stateStorage=secret (migrate bootstrap state to <release>-bootstrap-state Secret first)" }}
-{{- end }}
 {{- $name := include "kabiro.name" . }}
 {{- $useS3 := not (empty .Values.backup.s3.endpoint) }}
 {{- if not $useS3 }}
