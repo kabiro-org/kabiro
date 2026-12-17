@@ -93,6 +93,7 @@ export function createDeveloperIDERuntime(
       AuthorizedWorkspaceRow,
       "available" | "kind" | "attemptID" | "attemptState" | "attemptFailure"
     >,
+    activeCodingTurn = false,
   ) {
     if (!row.available) {
       return {
@@ -101,6 +102,8 @@ export function createDeveloperIDERuntime(
         attemptID: null,
         state: "unavailable",
         failure: "This implementation is no longer active. Its retained files are not replaced.",
+        writerState: "unavailable" as const,
+        canWrite: false,
       };
     }
     return {
@@ -112,18 +115,22 @@ export function createDeveloperIDERuntime(
           ? "reconnecting"
           : (row.attemptState ?? "stopped"),
       failure: row.attemptFailure,
+      writerState: activeCodingTurn ? ("agent" as const) : ("human" as const),
+      canWrite: !activeCodingTurn,
     };
   }
 
   async function context(workspaceID: string, userID: string, write = false) {
-    return toContext(
-      workspaceID,
-      await resolveAuthorizedWorkspaceIn(
-        database.db,
-        { workspaceID, userID },
-        { write, attempt: "active-change" },
-      ),
+    const row = await resolveAuthorizedWorkspaceIn(
+      database.db,
+      { workspaceID, userID },
+      { write, attempt: "active-change" },
     );
+    const active =
+      row.available && row.changeID
+        ? await hasActiveCodingTurnIn(database.db, row.changeID)
+        : false;
+    return toContext(workspaceID, row, active);
   }
 
   async function exactAttempt(
@@ -180,21 +187,6 @@ export function createDeveloperIDERuntime(
       return json(await git.show(wsID, userID, i.path, i.ref));
     }
     return json(await git.mutate(wsID, userID, action, body.value));
-  }
-
-  async function handleWriter(wsID: string, req: Request, userID: string) {
-    if (req.method !== "GET") return new Response(null, { status: 405 });
-    const source = await resolveAuthorizedWorkspaceIn(database.db, {
-      workspaceID: wsID,
-      userID,
-    });
-    const active =
-      source.available && source.changeID
-        ? await hasActiveCodingTurnIn(database.db, source.changeID)
-        : false;
-    const canWrite = source.available && !active;
-    const state = !source.available ? "unavailable" : active ? "agent" : "human";
-    return json({ state, canWrite });
   }
 
   async function handlePause(source: AuthorizedWorkspaceRow, req: Request) {
@@ -291,8 +283,6 @@ export function createDeveloperIDERuntime(
         /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch|stash-push|stash-pop)$/,
       );
       if (gitM?.[1] && gitM[2]) return handleGit(gitM[1], gitM[2], req, authorized.grant.userID);
-      const writerM = suffix.match(/^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/writer$/);
-      if (writerM?.[1]) return handleWriter(writerM[1], req, authorized.grant.userID);
       const selM = suffix.match(
         /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/,
       );

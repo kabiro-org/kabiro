@@ -36,7 +36,6 @@ import { KabiroWorkspaceNavigator, KabiroWorkspaceTree } from "./kabiro-workspac
 import { KabiroWorkspaceSearch } from "./kabiro-workspace-search";
 import { KabiroWorkspaceSelection } from "./kabiro-workspace-selection";
 import { KabiroWorkspaceWidget } from "./kabiro-workspace-widget";
-import { KabiroWriterContribution } from "./kabiro-writer";
 import "./kabiro-ide.css";
 import {
   KabiroGitResourceResolver,
@@ -117,8 +116,6 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
       return container.get(KabiroActivityNavigation).resolve(uri);
     },
   }));
-  bind(KabiroWriterContribution).toSelf().inSingletonScope();
-  bind(FrontendApplicationContribution).toService(KabiroWriterContribution);
 
   bind(KabiroLanguageTools).toSelf().inSingletonScope();
   bind(FrontendApplicationContribution).toService(KabiroLanguageTools);

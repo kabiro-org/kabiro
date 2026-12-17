@@ -331,20 +331,18 @@ describe("Workspace pause command", () => {
         () => setupPause("ticket"),
         async (f) => {
           const pausePath = `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`;
-          const writerPath = `/__kabiro/workspaces/${f.workspaceID}/writer`;
-          expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
-            state: "human",
+          const runtimePath = `/__kabiro/workspaces/${f.workspaceID}/runtime`;
+          expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
+            writerState: "human",
             canWrite: true,
           });
-          expect((await f.callRoute(writerPath, "POST"))?.status).toBe(405);
-          for (const sub of ["activity", "release", "idle-takeover"])
-            expect(await f.callRoute(`${writerPath}/${sub}`, "POST")).toBeUndefined();
+          expect((await f.callRoute(runtimePath, "POST"))?.status).toBe(405);
           const pendingTurnID = uid();
           await f.sql`
           INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state)
           VALUES(${pendingTurnID},${uid()},${f.projectID},(SELECT ticket_id FROM kabiro.change WHERE id=${f.changeID}),${f.changeID},${f.userID},'{"kind":"change-prompt"}'::jsonb,'{"mode":"build"}'::jsonb,'pending')`;
-          expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
-            state: "agent",
+          expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
+            writerState: "agent",
             canWrite: false,
           });
           await expect(f.callRoute(pausePath, "POST", { requestID: uid() })).rejects.toThrow(
@@ -363,8 +361,8 @@ describe("Workspace pause command", () => {
           expect(f.pauses).toEqual([f.attemptID]);
 
           await f.sql`UPDATE kabiro.change SET state='cancelled',cancelled_at=now() WHERE id=${f.changeID}`;
-          expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
-            state: "unavailable",
+          expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
+            writerState: "unavailable",
             canWrite: false,
           });
           await f.sql`UPDATE kabiro.change SET state='active',cancelled_at=NULL WHERE id=${f.changeID}`;

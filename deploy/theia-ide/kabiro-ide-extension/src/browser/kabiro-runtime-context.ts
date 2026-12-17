@@ -1,4 +1,5 @@
 import { authorizedKabiroOrigin } from "./kabiro-parent-context";
+import { type KabiroWriterState, kabiroWriteContext } from "./kabiro-write-context";
 
 export interface KabiroRuntimeReference {
   readonly workspaceID: string;
@@ -10,6 +11,8 @@ export interface KabiroRuntimeState {
   readonly kind?: string;
   readonly state: string;
   readonly failure: string | null;
+  readonly writerState?: KabiroWriterState;
+  readonly canWrite?: boolean;
 }
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -313,11 +316,19 @@ export class KabiroRuntimeContext {
     }
   }
   #set(value: KabiroRuntimeState) {
+    if (value.workspaceID !== this.#value?.workspaceID)
+      kabiroWriteContext.select(value.workspaceID);
+    if (typeof value.canWrite === "boolean") {
+      this.#writable = value.canWrite;
+      kabiroWriteContext.confirm(value.workspaceID, value.canWrite, value.writerState === "agent");
+    }
     if (
       this.#value?.workspaceID === value.workspaceID &&
       this.#value.attemptID === value.attemptID &&
       this.#value.state === value.state &&
-      this.#value.failure === value.failure
+      this.#value.failure === value.failure &&
+      this.#value.writerState === value.writerState &&
+      this.#value.canWrite === value.canWrite
     )
       return;
     this.#value = value;

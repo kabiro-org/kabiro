@@ -6,6 +6,7 @@ import {
 } from "@theia/core/lib/browser";
 import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-bar/status-bar";
 import { inject, injectable } from "@theia/core/shared/inversify";
+import { listenKabiroParentMessages } from "./kabiro-parent-context";
 import {
   computeLifecycleAction,
   kabiroProcessHub,
@@ -15,9 +16,11 @@ import {
   readyRuntime,
 } from "./kabiro-runtime-context";
 import { KabiroRuntimeContribution } from "./kabiro-runtime-widget";
-import { kabiroWriteContext } from "./kabiro-write-context";
+import { kabiroWriteContext, kabiroWriterLabel } from "./kabiro-write-context";
 
 const STATUS_BAR_ID = "kabiro-compute-corner";
+const WRITER_STATUS_BAR_ID = "kabiro-writing";
+const ACTIVITY_EVENTS = ["pointerdown", "wheel", "keydown"] as const;
 
 const STATE_STATUS_COPY: Record<string, readonly [text: string, tooltip: string]> = {
   paused: [
@@ -34,6 +37,7 @@ type ActionPick = QuickPickItem & { run: () => void };
 @injectable()
 export class KabiroComputeStatusContribution implements FrontendApplicationContribution {
   #subs: Array<{ dispose(): void }> = [];
+  #lifecycle: AbortController | undefined;
 
   constructor(
     @inject(StatusBar) private readonly statusBar: StatusBar,
@@ -43,18 +47,44 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
   ) {}
 
   onDidInitializeLayout(): void {
+    this.#lifecycle?.abort();
+    this.#lifecycle = new AbortController();
+    const { signal } = this.#lifecycle;
+    const onUse = (e: Event) => {
+      if (e.isTrusted && !document.hidden) void kabiroRuntimeContext.use();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void kabiroRuntimeContext.observe();
+    };
+    for (const ev of ACTIVITY_EVENTS)
+      document.addEventListener(ev, onUse, { passive: true, capture: true, signal });
+    document.addEventListener("visibilitychange", onVisible, { signal });
+    window.addEventListener("focus", onVisible, { signal });
+
     const render = () => this.#renderStatusBar();
+    const stopParent = listenKabiroParentMessages(
+      (data) => {
+        const type = (data as { type?: unknown } | null)?.type;
+        if (type === "kabiro:refresh-writer" || type === "kabiro:refresh-runtime")
+          void kabiroRuntimeContext.observe();
+      },
+      { bufferEarly: true },
+    );
     this.#subs = [
       kabiroRuntimeContext.subscribe(render),
       kabiroWriteContext.subscribe(render),
       kabiroProcessHub.subscribe(render),
+      { dispose: stopParent },
     ];
   }
 
   onStop(): void {
+    this.#lifecycle?.abort();
+    this.#lifecycle = undefined;
     for (const sub of this.#subs) sub.dispose();
     this.#subs = [];
     void this.statusBar.removeElement(STATUS_BAR_ID);
+    void this.statusBar.removeElement(WRITER_STATUS_BAR_ID);
   }
 
   #apps() {
@@ -65,7 +95,17 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
     const state = kabiroRuntimeContext.value;
     if (!state) {
       void this.statusBar.removeElement(STATUS_BAR_ID);
+      void this.statusBar.removeElement(WRITER_STATUS_BAR_ID);
       return;
+    }
+    if (state.writerState && typeof state.canWrite === "boolean") {
+      const writerText = kabiroWriterLabel({ state: state.writerState, canWrite: state.canWrite });
+      void this.statusBar.setElement(WRITER_STATUS_BAR_ID, {
+        text: writerText,
+        tooltip: writerText,
+        alignment: StatusBarAlignment.LEFT,
+        priority: 97,
+      });
     }
     const apps = this.#apps();
     const running = apps.filter((p) => p.state === "running").length;
