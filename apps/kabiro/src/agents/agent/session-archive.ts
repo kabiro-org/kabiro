@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, runtimeAttempt, ticketConversation } from "#db/schema";
+import { agentTurn, change, conversationContext, runtimeAttempt } from "#db/schema";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
@@ -188,16 +188,17 @@ export function createSessionArchives(database: Database, client: (attemptID: st
 
     async retainedMessages(target: string | CurrentTranscript) {
       if (typeof target === "string") {
-        const [conv] = await database.db
-          .select({ contexts: ticketConversation.contexts })
-          .from(ticketConversation)
+        const [ctx] = await database.db
+          .select()
+          .from(conversationContext)
           .where(
-            sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ id: target }])}::text::jsonb`,
+            and(
+              eq(conversationContext.id, target),
+              eq(conversationContext.kind, "coding"),
+              isNotNull(conversationContext.archivedSession),
+            ),
           )
           .limit(1);
-        const ctx = conv?.contexts.find(
-          (i) => i.id === target && i.kind === "coding" && i.archivedSession !== undefined,
-        );
         if (!ctx) return undefined;
         const transcript = ctx.transcript;
         const messages = parseRetainedMessages(transcript);

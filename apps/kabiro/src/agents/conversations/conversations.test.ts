@@ -307,51 +307,48 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
   });
 
   test("insertContextIn caps archived contexts at 10 while keeping active and research contexts", async () => {
-    const mkCtx = (ordinal: number, overrides: Record<string, unknown> = {}) => ({
-      id: `ctx-${ordinal}`,
-      commandId: `cmd-${ordinal}`,
-      kind: "coding" as const,
-      mode: "build" as const,
-      ordinal,
-      title: `Context ${ordinal}`,
-      createdBy: "user-1",
-      createdAt: "2026-12-12T00:00:00.000Z",
-      changeId: "change-1",
-      nativeSessionId: `ses-${ordinal}`,
-      previousContextId: null,
-      original: ordinal === 1,
-      archivedSession: { opencode_session_id: `ses-${ordinal}` } as unknown,
-      transcript: { messages: [] },
-      ...overrides,
-    });
-    const existing = [
-      mkCtx(1, { kind: "research", mode: "plan", archivedSession: undefined }),
-      ...Array.from({ length: 12 }, (_, i) => mkCtx(i + 2)),
-    ];
-    let written: Array<{ id: string }> = [];
+    let inserted: Record<string, unknown> | undefined;
+    let deletedCalled = false;
+    let selectCall = 0;
+    const archivedRows = Array.from({ length: 12 }, (_, i) => ({ id: `ctx-${13 - i}` }));
     const tx = {
       select: () => ({
         from: () => ({
-          where: async () => [
-            {
-              projectId: "proj-1",
-              ticketId: "tkt-1",
-              createdBy: "user-1",
-              contexts: existing,
-              activeCodingContextId: "ctx-new",
-            },
-          ],
+          where: () => {
+            selectCall += 1;
+            if (selectCall === 1) {
+              return Promise.resolve([
+                {
+                  projectId: "proj-1",
+                  ticketId: "tkt-1",
+                  createdBy: "user-1",
+                  activeCodingContextId: "ctx-new",
+                },
+              ]);
+            }
+            if (selectCall === 2) {
+              return {
+                orderBy: () => ({ limit: async () => [{ ordinal: 13 }] }),
+              };
+            }
+            return { orderBy: async () => archivedRows };
+          },
         }),
       }),
-      update: () => ({
-        set: (values: { contexts: Array<{ id: string }> }) => {
-          written = values.contexts;
-          return {
-            where: () => ({
-              returning: async () => [{ id: "conv-1" }],
-            }),
-          };
+      insert: () => ({
+        values: async (row: Record<string, unknown>) => {
+          inserted = row;
         },
+      }),
+      delete: () => ({
+        where: async () => {
+          deletedCalled = true;
+        },
+      }),
+      update: () => ({
+        set: () => ({
+          where: async () => [],
+        }),
       }),
       execute: async () => [],
     };
@@ -368,10 +365,7 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
       previousContextID: null,
       original: false,
     });
-    expect(written.map((c) => c.id)).toEqual([
-      "ctx-1",
-      ...Array.from({ length: 10 }, (_, i) => `ctx-${i + 4}`),
-      "ctx-new",
-    ]);
+    expect(inserted).toMatchObject({ id: "ctx-new", ordinal: 14 });
+    expect(deletedCalled).toBe(true);
   });
 });

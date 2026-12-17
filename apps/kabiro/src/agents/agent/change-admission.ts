@@ -13,6 +13,7 @@ import {
   reviewFeedbackMessage,
   runtimeAttempt,
   ticket,
+  conversationContext,
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
@@ -282,7 +283,6 @@ export function createChangeAdmission(
         mode: ticketConversation.mode,
         version: ticketConversation.version,
         contextID: ticketConversation.activeCodingContextId,
-        contexts: ticketConversation.contexts,
       })
       .from(ticketConversation)
       .where(eq(ticketConversation.ticketId, locked.ticketID));
@@ -300,9 +300,15 @@ export function createChangeAdmission(
       locked.meta.sessionImplementationSessionConfirmedAt ??
         locked.meta.sessionNativeSessionConfirmedAt,
     );
-    const codingContext = contextID
-      ? conversation?.contexts.find((c) => c.id === contextID && c.changeId === changeID)
-      : undefined;
+    const [codingContext] = contextID
+      ? await db
+          .select({ nativeSessionId: conversationContext.nativeSessionId })
+          .from(conversationContext)
+          .where(
+            and(eq(conversationContext.id, contextID), eq(conversationContext.changeId, changeID)),
+          )
+          .limit(1)
+      : [];
     const sessionID =
       codingContext?.nativeSessionId ??
       (nativeConfirmed

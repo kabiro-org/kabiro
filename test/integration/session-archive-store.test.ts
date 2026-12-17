@@ -211,8 +211,8 @@ test(
           messagesAvailable: false,
         });
         const [context] = await f.database.client<{ id: string }[]>`
-        SELECT el->>'id' AS id FROM kabiro.ticket_conversation, jsonb_array_elements(contexts) AS el
-        WHERE id=${conversationID} AND (el->>'original')::boolean`;
+        SELECT id FROM kabiro.conversation_context
+        WHERE conversation_id=${conversationID} AND original`;
         if (!context) throw new Error("Owned archived context missing");
         const history = await archives.retainedMessages(context.id);
         expect(history?.messagesAvailable).toBe(true);

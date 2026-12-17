@@ -182,6 +182,25 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_branch_name_check" CHECK ("branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text)
 );
 
+CREATE TABLE "kabiro"."conversation_context" (
+	"id" uuid PRIMARY KEY,
+	"conversation_id" uuid NOT NULL,
+	"command_id" uuid NOT NULL CONSTRAINT "conversation_context_command_id_key" UNIQUE,
+	"kind" text NOT NULL,
+	"mode" text NOT NULL,
+	"ordinal" integer NOT NULL,
+	"title" text NOT NULL,
+	"created_by" uuid NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"change_id" uuid,
+	"native_session_id" text,
+	"previous_context_id" uuid,
+	"original" boolean DEFAULT false NOT NULL,
+	"archived_session" jsonb,
+	"transcript" jsonb DEFAULT '[]' NOT NULL,
+	CONSTRAINT "conversation_context_conv_ordinal_key" UNIQUE("conversation_id","ordinal")
+);
+
 CREATE TABLE "kabiro"."conversation_entry" (
 	"id" uuid PRIMARY KEY,
 	"conversation_id" uuid NOT NULL,
@@ -764,8 +783,7 @@ CREATE TABLE "kabiro"."ticket_conversation" (
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"active_coding_context_id" uuid,
-	"contexts" jsonb DEFAULT '[]' NOT NULL
+	"active_coding_context_id" uuid
 );
 
 CREATE TABLE "kabiro"."ticket_dependency" (
@@ -893,6 +911,7 @@ CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" ("ticket_id");
 CREATE INDEX "change_reconcilable_idx" ON "kabiro"."change" ("created_at","id") WHERE "head_sha" IS NOT NULL AND "state" NOT IN ('delivered'::text, 'cancelled'::text);
 CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" ("ticket_id") WHERE "state" = ANY (ARRAY['starting'::text, 'active'::text, 'cancelling'::text]);
 CREATE UNIQUE INDEX "change_opencode_session_uidx" ON "kabiro"."change" ("opencode_session_id") WHERE "opencode_session_id" IS NOT NULL;
+CREATE INDEX "conversation_context_conv_idx" ON "kabiro"."conversation_context" ("conversation_id","ordinal");
 CREATE INDEX "conversation_entry_conversation_kind_ordinal_idx" ON "kabiro"."conversation_entry" ("conversation_id","kind","ordinal");
 CREATE INDEX "conversation_entry_created_by_idx" ON "kabiro"."conversation_entry" ("created_by") WHERE "created_by" IS NOT NULL;
 CREATE INDEX "conversation_entry_mentioned_user_ids_idx" ON "kabiro"."conversation_entry" USING gin ("mentioned_user_ids");
@@ -1013,6 +1032,8 @@ ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_created_by_user_id_
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id");
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_runtime_attempt_id_fkey" FOREIGN KEY ("session_runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id");
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_active_turn_id_fkey" FOREIGN KEY ("session_active_turn_id") REFERENCES "kabiro"."agent_turn"("id");
+ALTER TABLE "kabiro"."conversation_context" ADD CONSTRAINT "conversation_context_B1ovFRavZsK8_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."conversation_context" ADD CONSTRAINT "conversation_context_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_conversation_id_ticket_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_dTH2aLSulPUR_fkey" FOREIGN KEY ("requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id") ON DELETE RESTRICT;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
@@ -1123,5 +1144,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'581f7a1dea534667f88675c0b781f6beb013919540c6da32af097030fec4fbf9');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'966c785b026a1a91752f1ffcc26995f66b0ee0d6f61695ce1e33743e724fb0ec');
 COMMIT;

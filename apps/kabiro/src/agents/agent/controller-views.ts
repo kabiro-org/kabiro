@@ -1,6 +1,12 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { agentTurn, change as changeTable, runtimeAttempt, ticketConversation } from "#db/schema";
+import {
+  agentTurn,
+  change as changeTable,
+  conversationContext,
+  runtimeAttempt,
+  ticketConversation,
+} from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -86,16 +92,25 @@ export function createAgentViews(deps: AgentViewsDeps) {
   const inFlightViews = new Map<string, Promise<Awaited<ReturnType<typeof loadView>>>>();
 
   async function retainedMessages(conversationID: string, contextID?: string) {
-    const [conversation] = await database.db
-      .select({ contexts: ticketConversation.contexts })
-      .from(ticketConversation)
-      .where(eq(ticketConversation.id, conversationID))
+    const [match] = await database.db
+      .select({
+        id: conversationContext.id,
+        changeId: conversationContext.changeId,
+        original: conversationContext.original,
+        nativeSessionId: conversationContext.nativeSessionId,
+        archivedSession: conversationContext.archivedSession,
+      })
+      .from(conversationContext)
+      .where(
+        and(
+          eq(conversationContext.conversationId, conversationID),
+          isNotNull(conversationContext.archivedSession),
+          contextID === undefined
+            ? eq(conversationContext.original, true)
+            : eq(conversationContext.id, contextID),
+        ),
+      )
       .limit(1);
-    const match = conversation?.contexts.find(
-      (item) =>
-        item.archivedSession !== undefined &&
-        (contextID === undefined ? item.original : item.id === contextID),
-    );
     if (!match?.changeId) return;
     const archived = parseArchivedSessionFields(
       match.archivedSession &&

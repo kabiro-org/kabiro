@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -6,8 +6,8 @@ import { resolveInboxItemsIn, upsertInboxItemsIn } from "#db/inbox";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   agentTurn,
-  type ConversationContextRecord,
   change,
+  conversationContext,
   conversationEntry,
   ticket,
   ticketConversation,
@@ -107,31 +107,35 @@ const notifyConversationInvalidation = (
   );
 
 const loadContexts = async (db: DbExecutor, conversationID: string) =>
+  db
+    .select()
+    .from(conversationContext)
+    .where(eq(conversationContext.conversationId, conversationID))
+    .orderBy(asc(conversationContext.ordinal));
+
+const loadContextById = async (db: DbExecutor, conversationID: string, contextID: string) =>
   (
     await db
-      .select({ contexts: ticketConversation.contexts })
-      .from(ticketConversation)
-      .where(eq(ticketConversation.id, conversationID))
+      .select()
+      .from(conversationContext)
+      .where(
+        and(
+          eq(conversationContext.conversationId, conversationID),
+          eq(conversationContext.id, contextID),
+        ),
+      )
       .limit(1)
-  )[0]?.contexts;
+  )[0];
 
-const requireContext = (
-  contexts: readonly ConversationContextRecord[] | undefined,
-  contextID: string,
-) => {
-  const ctx = contexts?.find((item) => item.id === contextID);
-  if (!ctx) throw new CommandError("not-found", "Conversation not found.");
-  return ctx;
-};
-
-const withResearchContext = (
+const withResearchContext = async (
+  db: DbExecutor,
   conv: ConversationRow,
-  contexts: readonly ConversationContextRecord[],
   contextID: string | undefined,
   researchOnly = false,
-): ConversationRow | undefined => {
+): Promise<ConversationRow | undefined> => {
   if (!contextID) return conv;
-  const ctx = requireContext(contexts, contextID);
+  const ctx = await loadContextById(db, conv.id, contextID);
+  if (!ctx) throw new CommandError("not-found", "Conversation not found.");
   if (researchOnly && ctx.kind !== "research") return undefined;
   return {
     ...conv,
@@ -298,13 +302,12 @@ export async function lockConversation(
   contextID?: string,
 ): Promise<ConversationRow | undefined> {
   const [row] = await db
-    .select({ ...conversationFields, contexts: ticketConversation.contexts })
+    .select(conversationFields)
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID))
     .for("update");
   if (!row) return undefined;
-  const { contexts, ...conv } = row;
-  return withResearchContext(conv, contexts, contextID, true);
+  return withResearchContext(db, row, contextID, true);
 }
 
 export async function findConversation(
@@ -332,13 +335,11 @@ export async function readConversation(
     .select({
       ...conversationFields,
       activeCodingContextId: ticketConversation.activeCodingContextId,
-      contexts: ticketConversation.contexts,
     })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID));
   if (!row) return undefined;
-  const { contexts, ...current } = row;
-  return withResearchContext(current, contexts, contextID);
+  return withResearchContext(database.db, row, contextID);
 }
 
 export async function readConversationEntries(
@@ -360,30 +361,38 @@ export async function readConversationEntries(
   return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
 }
 
-function capArchivedContexts(
-  contexts: readonly ConversationContextRecord[],
+async function pruneArchivedContextsIn(
+  db: DbExecutor,
+  conversationID: string,
   activeCodingContextId: string | null | undefined,
   maxArchived = 10,
-): ConversationContextRecord[] {
-  const archivedIndices = contexts
-    .map((item, idx) =>
-      item.archivedSession !== undefined && item.id !== activeCodingContextId ? idx : -1,
+) {
+  const archived = await db
+    .select({ id: conversationContext.id })
+    .from(conversationContext)
+    .where(
+      and(
+        eq(conversationContext.conversationId, conversationID),
+        isNotNull(conversationContext.archivedSession),
+        ...(activeCodingContextId ? [ne(conversationContext.id, activeCodingContextId)] : []),
+      ),
     )
-    .filter((idx) => idx >= 0);
-  if (archivedIndices.length <= maxArchived) return [...contexts];
-  archivedIndices.sort(
-    (a, b) => (contexts[a]?.ordinal ?? 0) - (contexts[b]?.ordinal ?? 0) || a - b,
-  );
-  const dropped = new Set(archivedIndices.slice(0, archivedIndices.length - maxArchived));
-  return contexts.filter((_item, idx) => !dropped.has(idx));
+    .orderBy(desc(conversationContext.ordinal), desc(conversationContext.id));
+  if (archived.length <= maxArchived) return;
+  const dropIds = archived.slice(maxArchived).map((r) => r.id);
+  await db.delete(conversationContext).where(inArray(conversationContext.id, dropIds));
 }
 
 export async function contextIn(db: DbExecutor, conversationID: string, contextID: string) {
-  const { id, kind, original, nativeSessionId, mode } = requireContext(
-    await loadContexts(db, conversationID),
-    contextID,
-  );
-  return { id, kind, original, nativeSessionID: nativeSessionId, mode };
+  const ctx = await loadContextById(db, conversationID, contextID);
+  if (!ctx) throw new CommandError("not-found", "Conversation not found.");
+  return {
+    id: ctx.id,
+    kind: ctx.kind,
+    original: ctx.original,
+    nativeSessionID: ctx.nativeSessionId,
+    mode: ctx.mode,
+  };
 }
 
 export async function contextsIn(db: DbExecutor, conversationID: string) {
@@ -451,8 +460,16 @@ export async function contextTranscriptIn(
   conversationID: string,
   contextID?: string,
 ) {
-  const contexts = await loadContexts(db, conversationID);
-  const archive = contexts?.find((c) => (contextID ? c.id === contextID : c.original));
+  const [archive] = await db
+    .select({ transcript: conversationContext.transcript })
+    .from(conversationContext)
+    .where(
+      and(
+        eq(conversationContext.conversationId, conversationID),
+        contextID ? eq(conversationContext.id, contextID) : eq(conversationContext.original, true),
+      ),
+    )
+    .limit(1);
   return archive ? { transcript: archive.transcript as Record<string, unknown> } : undefined;
 }
 
@@ -463,17 +480,14 @@ type ContextCommand = {
 } & ({ kind: "research" } | { kind: "coding"; changeID: string; previousContextID: string | null });
 
 export async function contextCommandIn(db: DbExecutor, command: ContextCommand) {
-  const [row] = await db
-    .select({ conversationID: ticketConversation.id, contexts: ticketConversation.contexts })
-    .from(ticketConversation)
-    .where(
-      sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ commandId: command.commandID }])}::text::jsonb`,
-    )
+  const [previous] = await db
+    .select()
+    .from(conversationContext)
+    .where(eq(conversationContext.commandId, command.commandID))
     .limit(1);
-  const previous = row?.contexts.find((context) => context.commandId === command.commandID);
-  if (!row || !previous) return undefined;
+  if (!previous) return undefined;
   if (
-    row.conversationID !== command.conversationID ||
+    previous.conversationId !== command.conversationID ||
     previous.createdBy !== command.createdBy ||
     previous.kind !== command.kind ||
     (command.kind === "coding" &&
@@ -503,69 +517,46 @@ type ContextInsert = {
     }
 );
 
-async function updateConversationContextsIn(
-  db: DbExecutor,
-  conversationID: string,
-  transform: (row: {
-    contexts: ConversationContextRecord[];
-    activeCodingContextId: string | null;
-  }) => { contexts: ConversationContextRecord[]; activeCodingContextId?: string | null },
-  missingError = () => new CommandError("not-found", "Conversation not found."),
-) {
+export async function insertContextIn(db: DbExecutor, context: ContextInsert) {
   const [row] = await db
     .select({
       projectId: ticketConversation.projectId,
       ticketId: ticketConversation.ticketId,
       createdBy: ticketConversation.createdBy,
-      contexts: ticketConversation.contexts,
       activeCodingContextId: ticketConversation.activeCodingContextId,
     })
     .from(ticketConversation)
-    .where(eq(ticketConversation.id, conversationID));
-  if (!row) throw missingError();
-  const next = transform(row);
-  const retainedActiveId =
-    next.activeCodingContextId === undefined
-      ? row.activeCodingContextId
-      : next.activeCodingContextId;
-  const [updated] = await db
-    .update(ticketConversation)
-    .set({
-      contexts: capArchivedContexts(next.contexts, retainedActiveId),
-      updatedAt: sql<Date>`now()`,
-    })
-    .where(eq(ticketConversation.id, conversationID))
-    .returning({ id: ticketConversation.id });
-  if (!updated) throw new CommandError("conflict", "Conversation context changed.");
-  await notifyConversationInvalidation(db, row);
-}
-
-export async function insertContextIn(db: DbExecutor, context: ContextInsert) {
+    .where(eq(ticketConversation.id, context.conversationID));
+  if (!row) throw new CommandError("not-found", "Conversation not found.");
+  const [latest] = await db
+    .select({ ordinal: conversationContext.ordinal })
+    .from(conversationContext)
+    .where(eq(conversationContext.conversationId, context.conversationID))
+    .orderBy(desc(conversationContext.ordinal))
+    .limit(1);
   const coding = context.kind === "coding" ? context : undefined;
-  await updateConversationContextsIn(db, context.conversationID, (row) => {
-    const ordinal = row.contexts.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
-    return {
-      contexts: [
-        ...row.contexts,
-        {
-          id: context.id,
-          commandId: context.commandID,
-          kind: context.kind,
-          mode: context.mode,
-          ordinal,
-          title: context.title,
-          createdBy: context.createdBy,
-          createdAt: new Date().toISOString(),
-          changeId: coding?.changeID ?? null,
-          nativeSessionId: coding?.nativeSessionID ?? null,
-          previousContextId: coding?.previousContextID ?? null,
-          original: coding?.original ?? false,
-          archivedSession: coding?.archive?.session,
-          transcript: coding?.archive?.transcript !== undefined ? coding.archive.transcript : [],
-        },
-      ],
-    };
+  await db.insert(conversationContext).values({
+    id: context.id,
+    conversationId: context.conversationID,
+    commandId: context.commandID,
+    kind: context.kind,
+    mode: context.mode,
+    ordinal: (latest?.ordinal ?? 0) + 1,
+    title: context.title,
+    createdBy: context.createdBy,
+    changeId: coding?.changeID ?? null,
+    nativeSessionId: coding?.nativeSessionID ?? null,
+    previousContextId: coding?.previousContextID ?? null,
+    original: coding?.original ?? false,
+    archivedSession: coding?.archive?.session ?? null,
+    transcript: coding?.archive?.transcript !== undefined ? coding.archive.transcript : [],
   });
+  await pruneArchivedContextsIn(db, context.conversationID, row.activeCodingContextId);
+  await db
+    .update(ticketConversation)
+    .set({ updatedAt: sql<Date>`now()` })
+    .where(eq(ticketConversation.id, context.conversationID));
+  await notifyConversationInvalidation(db, row);
 }
 
 export async function archiveContextIn(
@@ -574,29 +565,38 @@ export async function archiveContextIn(
   contextID: string,
   archive: { session: unknown; transcript: unknown },
 ) {
-  const conflict = () => new CommandError("conflict", "Conversation context changed.");
-  await updateConversationContextsIn(
-    db,
-    conversationID,
-    (row) => {
-      const index = row.contexts.findIndex((item) => item.id === contextID);
-      if (index < 0) throw conflict();
-      return {
-        contexts: row.contexts.map((item, i) =>
-          i !== index
-            ? item
-            : {
-                ...item,
-                ...(archive.session !== undefined ? { archivedSession: archive.session } : {}),
-                ...(archive.transcript !== undefined ? { transcript: archive.transcript } : {}),
-              },
-        ),
-        activeCodingContextId:
-          row.activeCodingContextId === contextID ? null : row.activeCodingContextId,
-      };
-    },
-    conflict,
-  );
+  const [row] = await db
+    .select({
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      createdBy: ticketConversation.createdBy,
+      activeCodingContextId: ticketConversation.activeCodingContextId,
+    })
+    .from(ticketConversation)
+    .where(eq(ticketConversation.id, conversationID));
+  if (!row) throw new CommandError("conflict", "Conversation context changed.");
+  const [updated] = await db
+    .update(conversationContext)
+    .set({
+      ...(archive.session !== undefined ? { archivedSession: archive.session } : {}),
+      ...(archive.transcript !== undefined ? { transcript: archive.transcript } : {}),
+    })
+    .where(
+      and(
+        eq(conversationContext.id, contextID),
+        eq(conversationContext.conversationId, conversationID),
+      ),
+    )
+    .returning({ id: conversationContext.id });
+  if (!updated) throw new CommandError("conflict", "Conversation context changed.");
+  const retainedActiveId =
+    row.activeCodingContextId === contextID ? null : row.activeCodingContextId;
+  await pruneArchivedContextsIn(db, conversationID, retainedActiveId);
+  await db
+    .update(ticketConversation)
+    .set({ updatedAt: sql<Date>`now()` })
+    .where(eq(ticketConversation.id, conversationID));
+  await notifyConversationInvalidation(db, row);
 }
 
 export async function activateCodingContextIn(
