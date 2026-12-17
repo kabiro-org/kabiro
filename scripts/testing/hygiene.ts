@@ -255,9 +255,11 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
         `distributed ownerToken/ownerExpiresAt lease machinery is forbidden in production code: ${file}`,
       );
     if (
-      (file.startsWith("packages/forge/src/") ||
+      ((file.startsWith("packages/forge/src/") ||
         file === "apps/kabiro/src/platform/secrets/openbao.ts") &&
-      /from\s+["']zod["']/.test(clean)
+        /from\s+["']zod["']/.test(clean)) ||
+      (file === "packages/runtime-kubernetes/src/substrate-control.ts" &&
+        /\bconst\s+native(?:Actor|Snapshot|Tag)\s*=\s*z\./.test(clean))
     )
       violations.push(
         `Zod response validation is forbidden over trusted internal mTLS control planes: ${file}`,
