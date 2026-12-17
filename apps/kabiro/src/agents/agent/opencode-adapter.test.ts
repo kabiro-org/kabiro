@@ -4,15 +4,12 @@ import type { RuntimeHub } from "../../coding/runtime/hub";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
 import {
   cancelQueuedOpenCodeInput,
-  confirmSettledOpenCodeInput,
   connectOpenCodeBrowser,
   connectOpenCodeSources,
   createActivityWake,
   createOpenCodeClient,
   createOpenCodeEvents,
-  decodeOpenCodeAdmission,
   ensureOpenCodeMessageBoundary,
-  installedOpenCodeSkillIDs,
   interruptOpenCodeSession,
   promptRecordedOpenCodeInput,
   readOpenCodeInputMessages,
@@ -53,13 +50,6 @@ describe("workspace, skills, goal instructions & boundary", () => {
         ),
       ).rejects.toThrow("directory is invalid");
     }
-    const id = `kabiro-${crypto.randomUUID()}`;
-    expect(
-      installedOpenCodeSkillIDs([
-        { id: "browser", path: "skill://browser/SKILL.md" },
-        { id, path: `/opt/kabiro/admitted-skills/${id}/SKILL.md` },
-      ]),
-    ).toEqual([id]);
 
     expect(buildGoalInstructions(2)).toContain("Kabiro Build goal v1: criteria=2");
     expect(() => buildGoalInstructions(0)).toThrow();
@@ -105,22 +95,18 @@ describe("workspace, skills, goal instructions & boundary", () => {
 });
 
 describe("admission, pagination, guidance sync & stop", () => {
-  test("decodes admission receipts, promotes/queues prompts, paginates messages, and syncs guidance", async () => {
-    expect(decodeOpenCodeAdmission(receipt, input)).toEqual({
-      id: pid,
-      sessionID: sid,
-      state: "queued",
-    });
-    for (const bad of [null, { ...receipt, id: "other" }, { ...receipt, delivery: "steer" }]) {
-      expect(() => decodeOpenCodeAdmission(bad, input)).toThrow("admission");
-    }
-
+  test("promotes/queues prompts, paginates messages, and syncs guidance", async () => {
     let queued = false;
     const client = oc(async (req) => {
       const p = new URL(req.url).pathname;
       if (p.endsWith("/prompt")) return ok(receipt);
       if (p.endsWith("/inbox")) return ok(queued ? [receipt] : []);
       throw new Error(`Unexpected ${p}`);
+    });
+    expect(await promptRecordedOpenCodeInput(client, input, true)).toEqual({
+      id: pid,
+      sessionID: sid,
+      state: "queued",
     });
     expect((await promptRecordedOpenCodeInput(client, input, false)).state).toBe("promoted");
     queued = true;
@@ -198,31 +184,18 @@ describe("admission, pagination, guidance sync & stop", () => {
     expect(
       await interruptOpenCodeSession(mkCtrl({ active: { [sid]: { type: "running" } } }), sid),
     ).toBe("unconfirmed");
-    expect(await confirmSettledOpenCodeInput(mkCtrl(), sid, pid)).toBe(true);
-    expect(await confirmSettledOpenCodeInput(mkCtrl({ inbox: [receipt] }), sid, pid)).toBe(false);
-    expect(
-      await confirmSettledOpenCodeInput(
-        oc(async () =>
-          Response.json({ _tag: "SessionNotFoundError", sessionID: sid }, { status: 404 }),
-        ),
-        sid,
-        pid,
-      ),
-    ).toBe(true);
 
-    let pending = true;
+    let cancelled = false;
     const cancelClient = oc(async (req, path) => {
-      if (path.startsWith("/api/shell")) return ok([]);
-      if (path.startsWith("/api/session?")) return Response.json({ data: [], cursor: {} });
       if (req.method === "DELETE") {
-        pending = false;
+        cancelled = true;
         return noContent();
       }
-      if (path.endsWith("/inbox")) return ok(pending ? [receipt] : []);
-      if (path.endsWith("/active")) return ok({});
+      if (path.endsWith("/inbox")) return ok(cancelled ? [] : [receipt]);
       return ok({ id: sid, location: { directory: "/code/app" } });
     });
-    expect(await cancelQueuedOpenCodeInput(cancelClient, sid, pid)).toBe(true);
+    await cancelQueuedOpenCodeInput(cancelClient, sid, pid);
+    expect(cancelled).toBe(true);
   });
 
   test.each([

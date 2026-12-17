@@ -9,6 +9,7 @@ import { runBounded } from "../../shared/run-bounded";
 
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
+type OpenCodePermission = { action: string; resource: string; effect: "allow" | "deny" | "ask" };
 
 type RecordedInput = {
   readonly sessionID: string;
@@ -38,50 +39,13 @@ const nativeDirectory = z
 
 const timeout5s = () => ({ signal: AbortSignal.timeout(5_000) });
 
-const admissionInput = z.object({
-  id: z.string().min(1),
-  sessionID: z.string().min(1),
-  type: z.literal("user"),
-  time: z.object({ created: z.number().int().nonnegative() }),
-  delivery: z.literal("queue"),
-  payload: z.object({
-    text: z.string(),
-    files: z.array(z.unknown()).max(0).optional(),
-    agents: z.array(z.unknown()).max(0).optional(),
-    skills: z
-      .array(
-        z
-          .object({ id: z.string(), name: z.string().optional(), text: z.string().optional() })
-          .strict(),
-      )
-      .max(16)
-      .optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
-  }),
-});
-
-const permissionsInput = (sessionID: string) =>
-  z.object({
-    id: z.literal(sessionID),
-    permissions: z
-      .array(
-        z
-          .object({
-            action: z.string(),
-            resource: z.string(),
-            effect: z.enum(["allow", "deny", "ask"]),
-          })
-          .strict(),
-      )
-      .optional(),
-  });
-
-const isMissingSession = (cause: unknown, sessionID: string) => {
-  const res = z
-    .object({ _tag: z.literal("SessionNotFoundError"), sessionID: z.string() })
-    .safeParse(cause);
-  return res.success && res.data.sessionID === sessionID;
-};
+const isMissingSession = (cause: unknown, sessionID: string) =>
+  typeof cause === "object" &&
+  cause !== null &&
+  "_tag" in cause &&
+  cause._tag === "SessionNotFoundError" &&
+  "sessionID" in cause &&
+  cause.sessionID === sessionID;
 
 export async function readOpenCodeWorkspace(client: OpenCodeClient) {
   const context = await client.location.get(undefined, timeout5s());
@@ -96,32 +60,6 @@ export async function readOpenCodeWorkspace(client: OpenCodeClient) {
 export const isOpenCodeObservationTransportError = (error: unknown) =>
   (error instanceof ClientError && error.reason === "Transport") ||
   (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name));
-
-export const installedOpenCodeSkillIDs = (skills: readonly { id: string; path: string }[]) =>
-  skills
-    .filter((s) => s.path !== `skill://${s.id}/SKILL.md`)
-    .map((s) => s.id)
-    .sort();
-
-export function decodeOpenCodeAdmission(
-  value: unknown,
-  expected: RecordedInput,
-): OpenCodeAdmission {
-  const result = admissionInput.safeParse(value);
-  if (!result.success) throw new Error("OpenCode returned an invalid durable admission");
-  const admitted = result.data;
-  if (
-    admitted.id !== expected.promptID ||
-    admitted.sessionID !== expected.sessionID ||
-    admitted.payload.text !== expected.text ||
-    JSON.stringify((admitted.payload.skills ?? []).map((s) => ({ id: s.id }))) !==
-      JSON.stringify(expected.skills ?? []) ||
-    (expected.bootstrap && admitted.payload.metadata?.["kabiroBootstrap"] !== true)
-  ) {
-    throw new Error("OpenCode durable admission does not match its recorded input");
-  }
-  return { id: admitted.id, sessionID: admitted.sessionID, state: "queued" };
-}
 
 export async function readOpenCodeInputMessages(
   client: OpenCodeClient,
@@ -199,7 +137,7 @@ export async function promptRecordedOpenCodeInput(
   client: OpenCodeClient,
   input: RecordedInput,
   resume: boolean,
-) {
+): Promise<OpenCodeAdmission> {
   const admitted = await client.session.prompt({
     sessionID: input.sessionID,
     id: input.promptID,
@@ -209,7 +147,12 @@ export async function promptRecordedOpenCodeInput(
     delivery: "queue",
     resume,
   });
-  const receipt = decodeOpenCodeAdmission(admitted, input);
+  if (!admitted?.id) throw new Error("OpenCode returned an invalid durable admission");
+  const receipt: OpenCodeAdmission = {
+    id: admitted.id,
+    sessionID: input.sessionID,
+    state: "queued",
+  };
   if (resume) return receipt;
   const inbox = await client.session.inbox.list({ sessionID: input.sessionID });
   return inbox.some((item) => item.id === input.promptID)
@@ -217,9 +160,7 @@ export async function promptRecordedOpenCodeInput(
     : { ...receipt, state: "promoted" };
 }
 
-const hasQuestionDenyTail = (
-  permissions: readonly { action: string; resource: string; effect: "allow" | "deny" | "ask" }[],
-) => {
+const hasQuestionDenyTail = (permissions: readonly OpenCodePermission[]) => {
   const last = permissions.at(-1);
   return last?.action === "question" && last.resource === "*" && last.effect === "deny";
 };
@@ -227,7 +168,7 @@ const hasQuestionDenyTail = (
 export async function ensureOpenCodeMessageBoundary(
   client: OpenCodeClient,
   sessionID: string,
-  knownSession?: unknown,
+  knownSession?: { id?: string; permissions?: readonly OpenCodePermission[] },
 ) {
   const deadline = Date.now() + 30_000;
   let messages: Awaited<ReturnType<typeof client.message.list>>;
@@ -236,22 +177,18 @@ export async function ensureOpenCodeMessageBoundary(
       messages = await client.message.list({ sessionID, limit: 1 });
       break;
     } catch (error) {
-      const unavailable = z
-        .object({ cause: z.object({ status: z.literal(503) }) })
-        .safeParse(error);
-      if (!unavailable.success || Date.now() >= deadline) throw error;
+      const status = (error as { cause?: { status?: unknown } } | null)?.cause?.status;
+      if (status !== 503 || Date.now() >= deadline) throw error;
       await Bun.sleep(100);
     }
   }
   if (messages.data.length === 0) await client.session.switchAgent({ sessionID, agent: "build" });
-  const known =
-    knownSession !== undefined ? permissionsInput(sessionID).safeParse(knownSession) : null;
-  if (known?.success && hasQuestionDenyTail(known.data.permissions ?? [])) return;
-  const result = permissionsInput(sessionID).safeParse(
-    await client.session.get({ sessionID }, timeout5s()),
-  );
-  if (!result.success) throw new Error("OpenCode interaction boundary could not be confirmed");
-  const current = result.data.permissions ?? [];
+  if (knownSession?.id === sessionID && hasQuestionDenyTail(knownSession.permissions ?? [])) return;
+  const session = await client.session.get({ sessionID }, timeout5s());
+  if (session.id !== sessionID) {
+    throw new Error("OpenCode interaction boundary could not be confirmed");
+  }
+  const current = session.permissions ?? [];
   if (hasQuestionDenyTail(current)) return;
   await client.session.update(
     {
@@ -269,7 +206,6 @@ export const openCodeActiveSessionsSchema = z.record(
 
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
   const session = await client.session.get({ sessionID: root }, timeout5s());
-  if (session.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
   const location = { directory: nativeDirectory.parse(session.location.directory) };
   const [tree, rawShells, rawActive] = await Promise.all([
     listOpenCodeSessionTree(client, root, location.directory),
@@ -277,20 +213,17 @@ export async function observeOpenCodeWork(client: OpenCodeClient, root: string) 
     client.session.active(timeout5s()),
   ]);
   const sessionIDs = new Set(tree);
-  const shells = z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        status: z.literal("running"),
-        metadata: z.object({ sessionID: z.string().optional() }),
-      }),
-    )
-    .parse(rawShells.data);
+  const shells = rawShells.data.filter((s) => s.status === "running");
   const active = openCodeActiveSessionsSchema.parse(rawActive);
-  const ownedShells = shells.filter(
-    (s) => s.metadata.sessionID && sessionIDs.has(s.metadata.sessionID),
-  );
-  const unknownShell = shells.some((s) => !s.metadata.sessionID);
+  const shellSessionID = (shell: (typeof shells)[number]) => {
+    const sid = shell.metadata?.["sessionID"];
+    return typeof sid === "string" && sid.length > 0 ? sid : null;
+  };
+  const ownedShells = shells.filter((s) => {
+    const sid = shellSessionID(s);
+    return sid !== null && sessionIDs.has(sid);
+  });
+  const unknownShell = shells.some((s) => shellSessionID(s) === null);
   const sessionsRunning = [...sessionIDs].some((id) => Object.hasOwn(active, id));
   return {
     location,
@@ -303,43 +236,6 @@ export async function observeOpenCodeWork(client: OpenCodeClient, root: string) 
 }
 
 const OPENCODE_CHILD_CONCURRENCY = 4;
-
-async function isEmptyQuiescentSession(client: OpenCodeClient, sessionID: string) {
-  const [inbox, session] = await Promise.all([
-    client.session.inbox.list({ sessionID }, timeout5s()),
-    client.session.get({ sessionID }, timeout5s()),
-  ]);
-  return Array.isArray(inbox) && inbox.length === 0 && session.id === sessionID && !session.revert;
-}
-
-export async function confirmSettledOpenCodeInput(
-  client: OpenCodeClient,
-  sessionID: string,
-  _promptID: string,
-  options?: { requireEmpty?: boolean },
-) {
-  try {
-    if (!(await isEmptyQuiescentSession(client, sessionID))) return false;
-    if (options?.requireEmpty) {
-      const messages = await client.message.list({ sessionID, limit: 1 }, timeout5s());
-      if (messages.data.length !== 0) return false;
-    }
-    const work = await observeOpenCodeWork(client, sessionID);
-    if (work.running) return false;
-    let quiescent = true;
-    await runBounded(
-      work.sessionIDs,
-      OPENCODE_CHILD_CONCURRENCY,
-      async (child) => {
-        if (!(await isEmptyQuiescentSession(client, child))) quiescent = false;
-      },
-      { shouldStop: () => !quiescent },
-    );
-    return quiescent;
-  } catch (cause) {
-    return isMissingSession(cause, sessionID);
-  }
-}
 
 export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
   try {
@@ -381,7 +277,6 @@ export async function cancelQueuedOpenCodeInput(
   if (inbox.some((item) => item.id === promptID)) {
     await client.session.inbox.cancel({ sessionID, inboxID: promptID });
   }
-  return confirmSettledOpenCodeInput(client, sessionID, promptID);
 }
 
 export async function ensureOpenCodeSession(
@@ -391,7 +286,7 @@ export async function ensureOpenCodeSession(
     title: string;
     location: { directory: string };
     modelID: string;
-    permissions: Array<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }>;
+    permissions: OpenCodePermission[];
   },
 ) {
   try {
@@ -483,7 +378,6 @@ export async function awaitOpenCodeModel(
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
       options.signal?.throwIfAborted();
-      // Only read-only readiness probes retry. No Session or prompt has been dispatched.
     }
     await Bun.sleep(delayMS);
     delayMS = Math.min(delayMS * 2, 500);

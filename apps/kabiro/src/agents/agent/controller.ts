@@ -135,14 +135,7 @@ export function createAgentController(
     return { modelId, ...(modelConnection ? { modelConnection } : {}) };
   });
   const candidates = createAgentCandidates(database, hub, activity.isClosed);
-  const renewExecution: RenewExecution = async (turnID, ownerToken) => {
-    const renewed = await turns.renew(turnID, ownerToken);
-    // Browser renewal coalesces per turn and can await slow owned cleanup.
-    // Join it as background work without occupying the owner keepalive.
-    if (renewed && !activity.isClosed() && browser)
-      activity.run(browser.renewTurn(turnID, ownerToken));
-    return renewed;
-  };
+  const renewExecution: RenewExecution = (turnID, ownerToken) => turns.renew(turnID, ownerToken);
   const shared = {
     database,
     hub,

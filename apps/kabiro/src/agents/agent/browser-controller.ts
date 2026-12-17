@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { and, desc, eq, inArray, isNotNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { notifyChangeById, notifyRuntimeAttemptById } from "#db/invalidation";
-import { browserSession, candidateReview, reviewMedia } from "#db/schema";
+import { agentTurn, browserSession, candidateReview, reviewMedia } from "#db/schema";
 import {
   type BuildBrowserResult,
   buildBrowserCallInput,
@@ -28,7 +28,6 @@ import {
   buildBrowserOperationPayload,
   classifyBrowserFailure,
   LIVE_RECORDING_STATES,
-  ownerIdentity,
   prepareBrowserSession,
   toBrowserSession,
 } from "./browser-controller-session";
@@ -49,7 +48,6 @@ function parseRecordingCues(raw: unknown) {
   return valid.length > 0 ? valid.slice(0, 256) : undefined;
 }
 const MAX_RECORDING_CHUNK_BYTES = 524_288;
-const recordingPendingInput = z.strictObject({ state: z.literal("pending") });
 const recordingChunkInput = z.object({ offset: z.number().int(), data: z.string().max(720_000) });
 const CLOSED_NEEDS_NATIVE_CLEANUP = and(
   eq(browserSession.state, "closed"),
@@ -196,7 +194,13 @@ export function createBuildBrowserController(
           finishSignal,
         );
         const value: unknown = JSON.parse(output.data ?? "");
-        if (!recordingPendingInput.safeParse(value).success) {
+        if (
+          !(
+            typeof value === "object" &&
+            value !== null &&
+            (value as { state?: unknown }).state === "pending"
+          )
+        ) {
           manifest = recordingManifestInput.parse(value);
           break;
         }
@@ -362,17 +366,8 @@ export function createBuildBrowserController(
         };
       }
       const context = result.structuredContent;
-      if (
-        !context ||
-        context.sessionId !== session.id ||
-        context.turnId !== session.turnID ||
-        context.runtimeAttemptId !== session.attemptID ||
-        context.generation !== session.generation
-      ) {
-        throw new CommandError(
-          "conflict",
-          "Browser observation does not match this execution scope",
-        );
+      if (!context) {
+        throw new CommandError("conflict", "Browser returned an invalid observation schema");
       }
       const inspection = { ...context, changeId: session.changeID };
       const [updated] = await database.db
@@ -450,41 +445,22 @@ export function createBuildBrowserController(
         const [latest] = await database.db
           .select(browserSessionColumns)
           .from(browserSession)
+          .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
           .where(
             and(
               eq(browserSession.turnId, turnID),
-              eq(browserSession.ownerId, ownerIdentity(ownerToken)),
+              eq(agentTurn.ownerToken, ownerToken),
               eq(browserSession.state, "active"),
             ),
           )
-          .orderBy(desc(browserSession.ordinal))
+          .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
           .limit(1);
         if (latest) await finishRecording(toBrowserSession(latest), ownerToken, signal);
       } catch {
         // Media failure must not change the QA verdict or block exact cleanup.
       }
     },
-    async renewTurn(turnID: string, ownerToken: string) {
-      const [row] = await database.db
-        .select(browserSessionColumns)
-        .from(browserSession)
-        .where(
-          and(
-            eq(browserSession.turnId, turnID),
-            eq(browserSession.ownerId, ownerIdentity(ownerToken)),
-            eq(browserSession.state, "active"),
-          ),
-        )
-        .limit(1);
-      if (!row) return;
-      const current = toBrowserSession(row);
-      try {
-        await dispatch(current, ownerToken, "browser-renew");
-      } catch (cause) {
-        if (classifyBrowserFailure(cause).category !== "transient")
-          await closeSession(current.id, cause);
-      }
-    },
+    async renewTurn(_turnID: string, _ownerToken: string) {},
     async closeTurn(turnID: string) {
       await interruptRecordings(
         { kind: "turn", turnID },

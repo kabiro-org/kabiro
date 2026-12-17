@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, browserSession, change, runtimeAttempt } from "#db/schema";
 import type { BuildBrowserCall, DesktopCall } from "#domain/agent-execution";
@@ -43,7 +43,6 @@ export type BrowserSession = {
 export type BrowserAction =
   | "browser-call"
   | "desktop-call"
-  | "browser-renew"
   | "browser-recording-start"
   | "browser-recording-finish"
   | "browser-recording-chunk";
@@ -66,9 +65,27 @@ export const browserSessionColumns = {
   state: browserSession.state,
 } as const;
 
-export const ownerIdentity = (token: string) => createHash("sha256").update(token).digest("hex");
 const sessionCapability = (secret: string, id: string) =>
   createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
+
+const liveTurnFilter = () =>
+  and(
+    isNotNull(agentTurn.ownerToken),
+    query`${agentTurn.ownerExpiresAt}>clock_timestamp()`,
+    inArray(agentTurn.state, DISPATCHED_TURN_STATES),
+  );
+
+const leaseExpiry = () => new Date(Date.now() + 25_000).toISOString();
+
+async function hasProjectAuthority(sql: DatabaseTransaction, userID: string, projectID: string) {
+  try {
+    await projectAuthorityIn(sql, userID, projectID);
+    return true;
+  } catch (cause) {
+    if (cause instanceof CommandError) return false;
+    throw cause;
+  }
+}
 
 export const buildBrowserOperationPayload = (
   session: BrowserSession,
@@ -147,36 +164,32 @@ export const toBrowserSession = (
   state: r.state === "closed" ? "closed" : "active",
 });
 
-export async function authorizeBrowserLease(
+export function authorizeBrowserLease(
   database: BrowserControllerDatabase,
   session: BrowserSession,
   ownerToken: string,
   allowClosed = false,
 ): Promise<string | null> {
-  if (ownerIdentity(ownerToken) !== session.ownerID) return null;
-  const [active] = await database.db
-    .select({ projectId: agentTurn.projectId, userId: agentTurn.createdBy })
-    .from(agentTurn)
-    .innerJoin(change, eq(change.id, agentTurn.changeId))
-    .innerJoin(browserSession, eq(browserSession.turnId, agentTurn.id))
-    .where(
-      and(
-        eq(agentTurn.id, session.turnID),
-        inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-        eq(change.sessionActiveTurnId, agentTurn.id),
-        eq(browserSession.id, session.id),
-        allowClosed ? undefined : eq(browserSession.state, "active"),
-      ),
-    )
-    .limit(1);
-  if (!active) return null;
-  try {
-    await database.client.begin((sql) => projectAuthorityIn(sql, active.userId, active.projectId));
-  } catch (cause) {
-    if (cause instanceof CommandError) return null;
-    throw cause;
-  }
-  return new Date(Date.now() + 25_000).toISOString();
+  return database.client.begin(async (sql) => {
+    const [active] = await drizzleTransaction(sql)
+      .select({ projectId: agentTurn.projectId, userId: agentTurn.createdBy })
+      .from(agentTurn)
+      .innerJoin(change, eq(change.id, agentTurn.changeId))
+      .innerJoin(browserSession, eq(browserSession.turnId, agentTurn.id))
+      .where(
+        and(
+          eq(agentTurn.id, session.turnID),
+          eq(agentTurn.ownerToken, ownerToken),
+          liveTurnFilter(),
+          eq(change.sessionActiveTurnId, agentTurn.id),
+          eq(browserSession.id, session.id),
+          allowClosed ? undefined : eq(browserSession.state, "active"),
+        ),
+      )
+      .limit(1);
+    if (!active || !(await hasProjectAuthority(sql, active.userId, active.projectId))) return null;
+    return leaseExpiry();
+  });
 }
 
 export async function prepareBrowserSession(
@@ -185,7 +198,7 @@ export async function prepareBrowserSession(
   turnID: string,
   ownerToken: string,
 ) {
-  const ownerID = ownerIdentity(ownerToken);
+  const ownerID = createHash("sha256").update(ownerToken).digest("hex");
   const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}:${ownerID}`);
   let session: BrowserSession | undefined;
   let bindingIntent: unknown;
@@ -265,68 +278,58 @@ export async function authorizeBrowserTarget(
   authorization: string | null,
   allowClosed: boolean,
 ): Promise<{ session: BrowserSession; ownerToken: string; expiresAt?: string } | null> {
-  const liveTurn = and(
-    isNotNull(agentTurn.ownerToken),
-    query`${agentTurn.ownerExpiresAt}>clock_timestamp()`,
-    inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-  );
-  let matched: { session: BrowserSession; ownerToken: string } | null = null;
-  if (target.kind === "session") {
-    if (!timingSafeEqualString(authorization, `Bearer ${sessionCapability(secret, target.id)}`))
-      return null;
-    const [row] = await database.db
+  if (
+    target.kind === "session" &&
+    !timingSafeEqualString(authorization, `Bearer ${sessionCapability(secret, target.id)}`)
+  ) {
+    return null;
+  }
+  return database.client.begin(async (sql) => {
+    const [row] = await drizzleTransaction(sql)
       .select({
         session: browserSessionColumns,
         ownerToken: query<string>`${agentTurn.ownerToken}`,
+        projectId: agentTurn.projectId,
+        userId: agentTurn.createdBy,
+        generation: runtimeAttempt.generation,
       })
       .from(browserSession)
       .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
-      .where(and(eq(browserSession.id, target.id), liveTurn))
-      .limit(1);
-    if (row) matched = { session: toBrowserSession(row.session), ownerToken: row.ownerToken };
-  } else {
-    const rows = await database.db
-      .select({
-        generation: runtimeAttempt.generation,
-        ownerToken: query<string>`${agentTurn.ownerToken}`,
-        session: browserSessionColumns,
-      })
-      .from(runtimeAttempt)
-      .innerJoin(agentTurn, eq(agentTurn.id, target.turnID))
-      .innerJoin(
-        browserSession,
-        and(
-          eq(browserSession.runtimeAttemptId, runtimeAttempt.id),
-          eq(browserSession.turnId, agentTurn.id),
-          eq(browserSession.generation, runtimeAttempt.generation),
-        ),
-      )
+      .innerJoin(change, eq(change.id, agentTurn.changeId))
+      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, browserSession.runtimeAttemptId))
       .where(
         and(
-          eq(runtimeAttempt.id, target.attemptID),
-          eq(runtimeAttempt.state, "ready"),
-          eq(runtimeAttempt.changeId, agentTurn.changeId),
-          liveTurn,
+          eq(change.sessionActiveTurnId, agentTurn.id),
+          liveTurnFilter(),
+          allowClosed ? undefined : eq(browserSession.state, "active"),
+          target.kind === "session"
+            ? eq(browserSession.id, target.id)
+            : and(
+                eq(runtimeAttempt.id, target.attemptID),
+                eq(runtimeAttempt.state, "ready"),
+                eq(runtimeAttempt.changeId, agentTurn.changeId),
+                eq(agentTurn.id, target.turnID),
+                eq(browserSession.generation, runtimeAttempt.generation),
+              ),
         ),
       )
-      .orderBy(desc(browserSession.ordinal));
-    const hit = rows.find((r) => ownerIdentity(r.ownerToken) === r.session.ownerId);
+      .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
+      .limit(1);
     if (
-      hit &&
-      timingSafeEqualString(
-        authorization,
-        `Bearer ${runtimeBuildBrowserToken(secret, target.attemptID, hit.generation)}`,
-      )
+      !row ||
+      (target.kind === "runtime" &&
+        !timingSafeEqualString(
+          authorization,
+          `Bearer ${runtimeBuildBrowserToken(secret, target.attemptID, row.generation)}`,
+        )) ||
+      !(await hasProjectAuthority(sql, row.userId, row.projectId))
     ) {
-      matched = { session: toBrowserSession(hit.session), ownerToken: hit.ownerToken };
+      return null;
     }
-  }
-  if (!matched || (!allowClosed && matched.session.state === "closed")) return null;
-  const exp = await authorizeBrowserLease(
-    database,
-    matched.session,
-    matched.ownerToken,
-    allowClosed,
-  ).catch(() => null);
-  return exp ? { ...matched, expiresAt: exp } : null;
+    return {
+      session: toBrowserSession(row.session),
+      ownerToken: row.ownerToken,
+      expiresAt: leaseExpiry(),
+    };
+  });
 }

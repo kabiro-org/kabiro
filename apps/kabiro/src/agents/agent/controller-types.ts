@@ -265,9 +265,7 @@ export async function markSessionFailedIn(
 
 export async function recordNativeSkillLoads(
   database: Database,
-  _turns: AgentTurnStore,
   turnID: string,
-  _ownerToken: string,
   promptID: string | null,
   messages: readonly unknown[],
 ) {

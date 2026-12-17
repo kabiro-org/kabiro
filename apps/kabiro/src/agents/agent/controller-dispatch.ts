@@ -16,8 +16,7 @@ import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
 import { candidateReviewPermissions } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
-import { readWorkspaceGitStatus } from "../../coding/runtime/api";
-import type { RuntimeHub } from "../../coding/runtime/api";
+import { type RuntimeHub, readWorkspaceGitStatus } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 import { createAgentCandidates } from "./candidate-agent";
 import {
@@ -29,7 +28,6 @@ import {
   type AgentTurnStore,
   type AgentUsageJournal,
   awaitReadyChange,
-  confirmNativeSession,
   type Database,
   type ExecuteTurn,
   type MonitorTurn,
@@ -77,13 +75,22 @@ export type AgentDispatchDeps = {
   isMonitoring(turnID: string): boolean;
 };
 
-type RecoveryContext = {
+type TurnContext = {
   owned: AgentTurnRecord;
   intent: AgentIntent;
   changeID: string;
+  userID: string;
   turnID: string;
   ownerToken: string;
 };
+
+type DispatchFlags = { dispatched: boolean; promptSubmitted: boolean };
+
+const workingChangeSet = (promptID: string) => ({
+  sessionState: "working" as const,
+  meta: expression`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', ${promptID}::text, 'sessionLastError', NULL::text)`,
+  sessionUpdatedAt: expression`now()`,
+});
 
 export function createAgentDispatcher(deps: AgentDispatchDeps) {
   const {
@@ -228,12 +235,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
   }
 
   function prepareTurnSession(
-    turnID: string,
-    ownerToken: string,
-    changeID: string,
+    ctx: TurnContext,
     attemptID: string,
-    userID: string,
-    intent: AgentIntent,
     isReview: boolean,
   ): Promise<boolean> {
     return database.client.begin(async (sql) => {
@@ -245,49 +248,53 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         })
         .where(
           and(
-            eq(agentTurn.id, turnID),
+            eq(agentTurn.id, ctx.turnID),
             eq(agentTurn.state, "pending"),
-            eq(agentTurn.ownerToken, ownerToken),
+            eq(agentTurn.ownerToken, ctx.ownerToken),
           ),
         )
         .returning({ id: agentTurn.id });
       if (!active) return false;
-      const implSessionID = isReview ? null : intent.sessionID;
+      const implSessionID = isReview ? null : ctx.intent.sessionID;
       await db
         .update(changeTable)
         .set({
           sessionRuntimeAttemptId: attemptID,
-          sessionCreatedBy: expression`COALESCE(${changeTable.sessionCreatedBy}, ${userID}::uuid)`,
-          opencodeSessionId: intent.sessionID,
+          sessionCreatedBy: expression`COALESCE(${changeTable.sessionCreatedBy}, ${ctx.userID}::uuid)`,
+          opencodeSessionId: ctx.intent.sessionID,
           sessionState: "starting",
-          sessionActiveTurnId: turnID,
+          sessionActiveTurnId: ctx.turnID,
           sessionUpdatedAt: expression`now()`,
           meta: expression`${changeTable.meta} || jsonb_build_object(
             'sessionCreatedAt', COALESCE(${changeTable.meta}->>'sessionCreatedAt', now()::text),
             'sessionImplementationSessionId', COALESCE(${implSessionID}::text, ${changeTable.meta}->>'sessionImplementationSessionId', ${changeTable.opencodeSessionId}),
             'sessionImplementationSessionConfirmedAt', COALESCE(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt',
               CASE WHEN (${changeTable.meta}->>'sessionImplementationSessionId') IS NULL THEN ${changeTable.meta}->>'sessionNativeSessionConfirmedAt' END),
-            'sessionNativeSessionConfirmedAt', CASE WHEN ${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${intent.sessionID}::text
+            'sessionNativeSessionConfirmedAt', CASE WHEN ${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${ctx.intent.sessionID}::text
               THEN ${changeTable.meta}->>'sessionNativeSessionConfirmedAt' END,
             'sessionActiveInboxId', NULL::text,
             'sessionLastError', NULL::text
           )`,
         })
-        .where(eq(changeTable.id, changeID));
-      await notifyChangeById(sql, changeID);
+        .where(eq(changeTable.id, ctx.changeID));
+      await notifyChangeById(sql, ctx.changeID);
       return true;
     });
   }
 
-  async function settleDispatchFailure(
+  async function failTurnSession(
     turnID: string,
     owned: AgentTurnRecord | null,
-    flags: { dispatched: boolean; promptSubmitted: boolean; startupRejected: boolean },
     cause: unknown,
+    options?: { dispatchFlags?: DispatchFlags },
   ) {
     if (activity.isClosed() || !owned?.ownerToken || !("changeId" in owned.command)) return;
     const changeID = owned.command.changeId;
     const summary = bounded(readableError(cause), 2_000);
+    const flags = options?.dispatchFlags;
+    const sessionFilter = flags
+      ? inArray(changeTable.sessionState, ["starting", "working"])
+      : ne(changeTable.sessionState, "stopped");
     const markFailedIn = (sql: Parameters<typeof markSessionFailedIn>[0]) =>
       markSessionFailedIn(
         sql,
@@ -296,16 +303,25 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         and(
           eq(changeTable.id, changeID),
           eq(changeTable.sessionActiveTurnId, turnID),
-          inArray(changeTable.sessionState, ["starting", "working"]),
+          sessionFilter,
         ),
         true,
       );
-    const changed = flags.dispatched
-      ? await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn)
-      : (await turns.failPending(turnID, owned.ownerToken, summary, markFailedIn)) ||
-        (await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn));
+    const changed =
+      !flags || flags.dispatched
+        ? await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn)
+        : (await turns.failPending(turnID, owned.ownerToken, summary, markFailedIn)) ||
+          (await turns.settle(
+            turnID,
+            owned.ownerToken,
+            "failed",
+            summary,
+            undefined,
+            markFailedIn,
+          ));
     if (
       !changed ||
+      !flags ||
       flags.promptSubmitted ||
       owned.authority.mode !== "build" ||
       !owned.authority.review
@@ -338,12 +354,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       );
   }
 
-  async function ensureRuntimeStarted(
-    changeID: string,
-    userID: string,
-    initial: CurrentChange,
-    flags: { startupRejected: boolean },
-  ) {
+  async function ensureRuntimeStarted(changeID: string, userID: string, initial: CurrentChange) {
     if (initial.runtimeAttemptID && initial.runtimeState === "ready") {
       return { current: initial, capacityWaiting: false };
     }
@@ -360,65 +371,53 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           return { current: updated, capacityWaiting: true };
         }
       }
-      flags.startupRejected = true;
       throw cause;
     }
   }
 
   async function prepareRuntimeAttempt(
-    changeID: string,
-    userID: string,
-    turnID: string,
-    ownerToken: string,
-    intent: AgentIntent,
+    ctx: TurnContext,
     isReview: boolean,
-    flags: { startupRejected: boolean },
     turnSignal: AbortSignal,
   ) {
     turnSignal.throwIfAborted();
-    const initial = await readCurrentChange(database, changeID);
+    const initial = await readCurrentChange(database, ctx.changeID);
     if (initial.changeState === "starting" && !initial.runtimeAttemptID) {
-      await turns.releasePending(turnID, ownerToken);
-      clearCapacityRetry(turnID);
+      await turns.releasePending(ctx.turnID, ctx.ownerToken);
+      clearCapacityRetry(ctx.turnID);
       return null;
     }
-    if (intent.attemptID && intent.attemptID !== initial.runtimeAttemptID) {
+    if (ctx.intent.attemptID && ctx.intent.attemptID !== initial.runtimeAttemptID) {
       throw new Error("The recorded runtime generation changed before Build dispatch");
     }
     const { current, capacityWaiting } = await ensureRuntimeStarted(
-      changeID,
-      userID,
+      ctx.changeID,
+      ctx.userID,
       initial,
-      flags,
     );
     turnSignal.throwIfAborted();
     if (!current.runtimeAttemptID) throw new Error("Ticket Sandbox was not created");
     const attemptID = current.runtimeAttemptID;
-    if (
-      !(await prepareTurnSession(turnID, ownerToken, changeID, attemptID, userID, intent, isReview))
-    ) {
-      clearCapacityRetry(turnID);
+    if (!(await prepareTurnSession(ctx, attemptID, isReview))) {
+      clearCapacityRetry(ctx.turnID);
       return null;
     }
-    if (capacityWaiting) return releaseForComputeWait(turnID, ownerToken, "compute-capacity");
+    if (capacityWaiting)
+      return releaseForComputeWait(ctx.turnID, ctx.ownerToken, "compute-capacity");
     const wait = await readAttemptComputeWait(attemptID);
-    if (wait?.reason) return releaseForComputeWait(turnID, ownerToken, wait.reason);
-    clearCapacityRetry(turnID);
+    if (wait?.reason) return releaseForComputeWait(ctx.turnID, ctx.ownerToken, wait.reason);
+    clearCapacityRetry(ctx.turnID);
     return { attemptID, current };
   }
 
   async function submitPromptForTurn(
-    owned: AgentTurnRecord,
-    ownerToken: string,
-    changeID: string,
-    userID: string,
+    ctx: TurnContext,
     attemptID: string,
     current: CurrentChange,
-    intent: AgentIntent,
-    flags: { dispatched: boolean; promptSubmitted: boolean },
+    flags: DispatchFlags,
     turnSignal: AbortSignal,
   ) {
-    const turnID = owned.id;
+    const { owned, intent, changeID, userID, turnID, ownerToken } = ctx;
     if (owned.authority.mode !== "build") return;
     const { skillRevisionIds, review: reviewAuthority, modelId } = owned.authority;
     const readyChange = await awaitReadyChange(
@@ -479,14 +478,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       "The retained OpenCode session does not match its recorded configuration",
     );
     await prepareOpenCodeTurnSession({
+      database,
       client,
       intent,
       browser,
+      changeID,
+      attemptID,
       turnID,
       ownerToken,
       isReview: Boolean(reviewAuthority),
-      confirmSession: () =>
-        confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID),
       afterConfirm: async () => {
         await Promise.all([
           ensureOpenCodeMessageBoundary(client, intent.sessionID, session),
@@ -495,20 +495,12 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       },
     });
     flags.promptSubmitted = true;
-    const inbox = await promptRecordedOpenCodeInput(client, intent, true);
-    if (inbox.id !== intent.promptID) throw new Error("OpenCode returned another prompt identity");
+    await promptRecordedOpenCodeInput(client, intent, true);
     const running = await turns.markRunning(turnID, ownerToken, async (sql) => {
       const db = drizzleTransaction(sql);
       const [row] = await db
         .update(changeTable)
-        .set({
-          sessionState: "working",
-          meta: expression`${changeTable.meta} || jsonb_build_object(
-            'sessionActiveInboxId', ${intent.promptID}::text,
-            'sessionLastError', NULL::text
-          )`,
-          sessionUpdatedAt: expression`now()`,
-        })
+        .set(workingChangeSet(intent.promptID))
         .where(
           and(
             eq(changeTable.id, changeID),
@@ -544,66 +536,74 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     });
   }
 
-  const execute: ExecuteTurn = async (turnID: string) => {
-    if (activity.isClosed() || starters.has(turnID)) return;
-    starters.add(turnID);
-    const flags = { dispatched: false, promptSubmitted: false, startupRejected: false };
+  async function runOwnedTurn(
+    turnID: string,
+    activeSet: Set<string>,
+    claim: () => Promise<AgentTurnRecord | null>,
+    run: (ctx: TurnContext, turnSignal: AbortSignal) => Promise<void>,
+    options?: {
+      dispatchFlags?: DispatchFlags;
+      onUnclaimed?: () => void;
+      onError?: () => void;
+    },
+  ) {
+    activeSet.add(turnID);
     let owned: AgentTurnRecord | null = null;
     try {
-      owned = await turns.claimPending(turnID);
+      owned = await claim();
       if (
         !owned?.ownerToken ||
         owned.authority.mode !== "build" ||
         !("changeId" in owned.command)
       ) {
-        clearCapacityRetry(turnID);
+        options?.onUnclaimed?.();
         return;
       }
-      const { ownerToken } = owned;
-      const { createdBy: userID, changeId: changeID } = owned.command;
       const intent = await admission.intent(turnID);
-      const isReview = Boolean(owned.authority.review);
-      const turnRecord = owned;
-      await withExecutionRenewal(
-        activity,
-        renewExecution,
+      const ctx: TurnContext = {
+        owned,
+        intent,
+        changeID: owned.command.changeId,
+        userID: owned.command.createdBy,
         turnID,
-        ownerToken,
-        async (turnSignal) => {
-          const ready = await prepareRuntimeAttempt(
-            changeID,
-            userID,
-            turnID,
-            ownerToken,
-            intent,
-            isReview,
-            flags,
-            turnSignal,
-          );
-          if (!ready) return;
-          await submitPromptForTurn(
-            turnRecord,
-            ownerToken,
-            changeID,
-            userID,
-            ready.attemptID,
-            ready.current,
-            intent,
-            flags,
-            turnSignal,
-          );
-        },
+        ownerToken: owned.ownerToken,
+      };
+      await withExecutionRenewal(activity, renewExecution, turnID, owned.ownerToken, (signal) =>
+        run(ctx, signal),
       );
     } catch (cause) {
-      clearCapacityRetry(turnID);
-      await settleDispatchFailure(turnID, owned, flags, cause);
+      options?.onError?.();
+      await failTurnSession(turnID, owned, cause, options);
     } finally {
       await browser?.closeTurn(turnID);
-      starters.delete(turnID);
+      activeSet.delete(turnID);
     }
+  }
+
+  const execute: ExecuteTurn = async (turnID: string) => {
+    if (activity.isClosed() || starters.has(turnID)) return;
+    const flags: DispatchFlags = { dispatched: false, promptSubmitted: false };
+    await runOwnedTurn(
+      turnID,
+      starters,
+      () => turns.claimPending(turnID),
+      async (ctx, turnSignal) => {
+        const isReview = Boolean(
+          ctx.owned.authority.mode === "build" && ctx.owned.authority.review,
+        );
+        const ready = await prepareRuntimeAttempt(ctx, isReview, turnSignal);
+        if (!ready) return;
+        await submitPromptForTurn(ctx, ready.attemptID, ready.current, flags, turnSignal);
+      },
+      {
+        dispatchFlags: flags,
+        onUnclaimed: () => clearCapacityRetry(turnID),
+        onError: () => clearCapacityRetry(turnID),
+      },
+    );
   };
 
-  async function restoreWorkingSession(ctx: RecoveryContext, attemptID: string): Promise<boolean> {
+  async function restoreWorkingSession(ctx: TurnContext, attemptID: string): Promise<boolean> {
     const liveTurn = database.db
       .select({ id: agentTurn.id })
       .from(agentTurn)
@@ -616,11 +616,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       );
     const rows = await database.db
       .update(changeTable)
-      .set({
-        sessionState: "working",
-        meta: expression`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', ${ctx.intent.promptID}::text, 'sessionLastError', NULL::text)`,
-        sessionUpdatedAt: expression`now()`,
-      })
+      .set(workingChangeSet(ctx.intent.promptID))
       .where(
         and(
           eq(changeTable.id, ctx.changeID),
@@ -637,7 +633,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
   }
 
   async function reconcileObserved(
-    ctx: RecoveryContext,
+    ctx: TurnContext,
     attemptID: string,
     client: ReturnType<typeof createAttemptOpenCodeClient>,
     work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
@@ -645,15 +641,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     state: { queueWakeRequested: boolean },
     turnSignal: AbortSignal,
   ): Promise<"continue" | "sleep" | "done"> {
-    const { owned, intent, changeID, turnID, ownerToken } = ctx;
-    await recordNativeSkillLoads(
-      database,
-      turns,
-      turnID,
-      ownerToken,
-      intent.promptID,
-      messages.data,
-    );
+    const { intent, changeID, userID, turnID, ownerToken } = ctx;
+    await recordNativeSkillLoads(database, turnID, intent.promptID, messages.data);
     const input = messages.data.find((m) => m.type === "user" && m.id === intent.promptID);
     if (!input) {
       await ensureOpenCodeMessageBoundary(client, intent.sessionID);
@@ -666,11 +655,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       }
       return "sleep";
     }
-    if (input.type !== "user" || input.text !== intent.text) {
-      throw new Error(
-        "The recorded OpenCode input is not identifiable in message history; no execution was repeated",
-      );
-    }
     if (
       classifyAgentTurn(messages.data, intent.promptID, work.running).state === "pending" &&
       !work.running
@@ -680,12 +664,12 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       );
     }
     if (await restoreWorkingSession(ctx, attemptID)) {
-      await monitor(changeID, owned.command.createdBy, turnID, ownerToken, { signal: turnSignal });
+      await monitor(changeID, userID, turnID, ownerToken, { signal: turnSignal });
     }
     return "done";
   }
 
-  async function readyAttemptForRecovery(ctx: RecoveryContext, lastObservedAt: number) {
+  async function readyAttemptForRecovery(ctx: TurnContext, lastObservedAt: number) {
     const [session, current] = await Promise.all([
       readAgentRow(database, ctx.changeID),
       readCurrentChange(database, ctx.changeID),
@@ -714,7 +698,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       : null;
   }
 
-  async function runRecoveryLoop(ctx: RecoveryContext, turnSignal: AbortSignal) {
+  async function runRecoveryLoop(ctx: TurnContext, turnSignal: AbortSignal) {
     const state = { queueWakeRequested: false };
     let lastObservedAt = performance.now();
     while (!activity.isClosed() && !turnSignal.aborted) {
@@ -739,20 +723,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           "Recovered OpenCode session does not match its recorded configuration",
         );
         await prepareOpenCodeTurnSession({
+          database,
           client,
           intent: ctx.intent,
           browser,
+          changeID: ctx.changeID,
+          attemptID,
           turnID: ctx.turnID,
           ownerToken: ctx.ownerToken,
           isReview: Boolean(ctx.owned.authority.review),
-          confirmSession: () =>
-            confirmNativeSession(
-              database,
-              ctx.changeID,
-              ctx.turnID,
-              attemptID,
-              ctx.intent.sessionID,
-            ),
           afterConfirm: () => usageJournal.drain(ctx.turnID, client, ctx.intent.sessionID),
         });
         const [work, messages] = await Promise.all([
@@ -789,52 +768,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       recovering.has(turnID) ||
       isMonitoring(turnID) ||
       starters.has(turnID)
-    )
+    ) {
       return;
-    recovering.add(turnID);
-    let owned: AgentTurnRecord | null = null;
-    try {
-      owned = await turns.claimExternalRecovery(turnID);
-      if (
-        !owned?.ownerToken ||
-        owned.authority.mode !== "build" ||
-        !("changeId" in owned.command)
-      ) {
-        return;
-      }
-      const intent = await admission.intent(turnID);
-      const ctx: RecoveryContext = {
-        owned,
-        intent,
-        changeID: owned.command.changeId,
-        turnID,
-        ownerToken: owned.ownerToken,
-      };
-      await withExecutionRenewal(activity, renewExecution, turnID, owned.ownerToken, (turnSignal) =>
-        runRecoveryLoop(ctx, turnSignal),
-      );
-    } catch (cause) {
-      if (!activity.isClosed() && owned?.ownerToken && "changeId" in owned.command) {
-        const changeID = owned.command.changeId;
-        const summary = bounded(readableError(cause), 2_000);
-        await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, (sql) =>
-          markSessionFailedIn(
-            sql,
-            changeID,
-            summary,
-            and(
-              eq(changeTable.id, changeID),
-              eq(changeTable.sessionActiveTurnId, turnID),
-              ne(changeTable.sessionState, "stopped"),
-            ),
-            true,
-          ),
-        );
-      }
-    } finally {
-      await browser?.closeTurn(turnID);
-      recovering.delete(turnID);
     }
+    await runOwnedTurn(
+      turnID,
+      recovering,
+      () => turns.claimExternalRecovery(turnID),
+      runRecoveryLoop,
+    );
   }
 
   return {

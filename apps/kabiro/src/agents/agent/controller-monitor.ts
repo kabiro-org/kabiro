@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { candidateReview, change } from "#db/schema";
+import { agentTurn, candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -56,6 +56,16 @@ type MonitorState = {
   settled: boolean;
   needsSkillInspect: boolean;
   lastSkillSignature: string;
+};
+type MonitorContext = {
+  client: OpenCodeClient;
+  changeID: string;
+  turnID: string;
+  ownerToken: string;
+  promptID: string;
+  initialAttemptID: string;
+  state: MonitorState;
+  signal: AbortSignal;
 };
 
 const MONITOR_RENEW_INTERVAL_MS = 10_000;
@@ -119,54 +129,51 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       expression`(${change.meta}->>'sessionActiveInboxId') = ${activeInboxID}::text`,
     );
 
-  async function handleOwnershipRefusal(changeID: string, turnID: string, ownerToken: string) {
-    const [current] = await database.client<
-      { ownerExpiresAt: string | null; observedAt: string; expired: boolean }[]
-    >`WITH observation AS MATERIALIZED (SELECT clock_timestamp() AS at)
-      SELECT turn.owner_expires_at::text AS "ownerExpiresAt", observation.at::text AS "observedAt",
-        COALESCE(turn.owner_expires_at <= observation.at,false) AS expired
-      FROM kabiro.agent_turn turn CROSS JOIN observation
-      WHERE turn.id=${turnID} AND turn.change_id=${changeID}
-        AND turn.owner_token=${ownerToken} AND turn.state='running'`;
-    if (!current) return;
-    console.warn("[kabiro] Coding ownership renewal refused", { turnID, changeID, ...current });
-    await stop.persist(changeID, "authority-loss");
+  const confirmStop = (changeID: string) =>
     activity.run(
       stop
         .confirm(changeID)
         .catch(() => {})
         .finally(() => activity.notifyActivity(changeID)),
     );
-  }
 
   async function handleRenewalRefusal(changeID: string, turnID: string, ownerToken: string) {
     const stopped = await readAgentRow(database, changeID);
     if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
-      activity.run(
-        stop
-          .confirm(changeID)
-          .catch(() => {})
-          .finally(() => activity.notifyActivity(changeID)),
-      );
-    } else {
-      await handleOwnershipRefusal(changeID, turnID, ownerToken);
+      confirmStop(changeID);
+      return;
     }
+    const [current] = await database.db
+      .select({ ownerExpiresAt: agentTurn.ownerExpiresAt })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.id, turnID),
+          eq(agentTurn.changeId, changeID),
+          eq(agentTurn.ownerToken, ownerToken),
+          eq(agentTurn.state, "running"),
+        ),
+      );
+    if (!current) return;
+    console.warn("[kabiro] Coding ownership renewal refused", {
+      turnID,
+      changeID,
+      ownerExpiresAt: current.ownerExpiresAt?.toISOString() ?? null,
+    });
+    await stop.persist(changeID, "authority-loss");
+    confirmStop(changeID);
   }
 
-  async function settleSucceededTurn(
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
-    activeInboxID: string | null,
-    state: MonitorState,
-    monitorSignal: AbortSignal,
-  ) {
+  async function settleSucceededTurn(ctx: MonitorContext, activeInboxID: string | null) {
     if (activity.isClosed()) return;
+    const { changeID, turnID, ownerToken, state, signal } = ctx;
     await usageJournal.settle(turnID, "completed");
     const reviewTurn = await turns.get(turnID);
-    if (reviewTurn?.authority.mode === "build" && reviewTurn.authority.review) {
-      await browser?.finishTurnRecording(turnID, ownerToken, monitorSignal);
-      const reviewID = reviewTurn.authority.review.reviewId;
+    const reviewAuthority =
+      reviewTurn?.authority.mode === "build" ? reviewTurn.authority.review : undefined;
+    if (reviewAuthority) {
+      await browser?.finishTurnRecording(turnID, ownerToken, signal);
+      const reviewID = reviewAuthority.reviewId;
       const [review] = await database.db
         .select({ result: candidateReview.result })
         .from(candidateReview)
@@ -206,69 +213,58 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       );
       if (!settled)
         throw new CommandError("conflict", "Review no longer owns this exact candidate");
-      state.settled = true;
-      activity.notifyActivity(changeID);
-      activity.run(archives.savePending());
-      return;
-    }
-    const settled = await turns.settle(
-      turnID,
-      ownerToken,
-      "completed",
-      "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
-      async (sql) => {
-        const [accepted] = await drizzleTransaction(sql)
-          .update(change)
-          .set({
-            sessionState: "waiting",
-            meta: expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text)`,
-            sessionUpdatedAt: expression`now()`,
-          })
-          .where(workingWhere(changeID, turnID, activeInboxID))
-          .returning({ id: change.id });
-        if (!accepted) {
-          throw new CommandError("conflict", "Build outcome no longer owns this session");
-        }
-        await candidates.assertCommitAuthority(sql, turnID);
-        await notifyChangeById(sql, changeID);
-      },
-    );
-    if (!settled) {
-      throw new CommandError("conflict", "Build outcome no longer owns its current authority");
+    } else {
+      const settled = await turns.settle(
+        turnID,
+        ownerToken,
+        "completed",
+        "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
+        async (sql) => {
+          const [accepted] = await drizzleTransaction(sql)
+            .update(change)
+            .set({
+              sessionState: "waiting",
+              meta: expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text)`,
+              sessionUpdatedAt: expression`now()`,
+            })
+            .where(workingWhere(changeID, turnID, activeInboxID))
+            .returning({ id: change.id });
+          if (!accepted) {
+            throw new CommandError("conflict", "Build outcome no longer owns this session");
+          }
+          await candidates.assertCommitAuthority(sql, turnID);
+          await notifyChangeById(sql, changeID);
+        },
+      );
+      if (!settled) {
+        throw new CommandError("conflict", "Build outcome no longer owns its current authority");
+      }
     }
     state.settled = true;
     activity.notifyActivity(changeID);
     activity.run(archives.savePending());
-    await candidates.commitTurn(turnID);
+    if (!reviewAuthority) await candidates.commitTurn(turnID);
   }
 
   async function verifyMonitorSession(
-    changeID: string,
-    turnID: string,
-    state: MonitorState,
-    monitorSignal: AbortSignal,
+    ctx: MonitorContext,
   ): Promise<
     | { status: "stop" }
     | { status: "wait" }
     | { status: "observe"; session: AgentRow; sessionID: string }
   > {
-    if (monitorSignal.aborted) return { status: "stop" };
-    const session = await readAgentRow(database, changeID);
-    if (!session?.sessionID || session.activeTurnID !== turnID) return { status: "stop" };
+    if (ctx.signal.aborted) return { status: "stop" };
+    const session = await readAgentRow(database, ctx.changeID);
+    if (!session?.sessionID || session.activeTurnID !== ctx.turnID) return { status: "stop" };
     if (session.state === "stopped") {
-      activity.run(
-        stop
-          .confirm(changeID)
-          .catch(() => {})
-          .finally(() => activity.notifyActivity(changeID)),
-      );
+      confirmStop(ctx.changeID);
       return { status: "stop" };
     }
     if (session.state !== "working") return { status: "stop" };
     if (["failed", "stopped"].includes(session.runtimeState)) {
       throw new Error("The Ticket Workspace stopped during implementation");
     }
-    if (performance.now() - state.lastObservedAt >= nativeLifecycleWindowMS) {
+    if (performance.now() - ctx.state.lastObservedAt >= nativeLifecycleWindowMS) {
       throw new Error(
         "OpenCode execution could not be observed within the recovery window. Send a new message to retry.",
       );
@@ -279,64 +275,47 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   }
 
   async function handleObservedMessages(
-    client: OpenCodeClient,
+    ctx: MonitorContext,
     work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
     orphanedShells: boolean,
     messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>,
-    promptID: string,
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
     activeInboxID: string | null,
-    state: MonitorState,
-    monitorSignal: AbortSignal,
   ): Promise<"continue" | "return" | null> {
     const skillSignature = skillLoadSignature(messages.data);
-    if (skillSignature !== state.lastSkillSignature) {
-      await recordNativeSkillLoads(
-        database,
-        turns,
-        turnID,
-        ownerToken,
-        activeInboxID,
-        messages.data,
-      );
-      state.lastSkillSignature = skillSignature;
+    if (skillSignature !== ctx.state.lastSkillSignature) {
+      await recordNativeSkillLoads(database, ctx.turnID, activeInboxID, messages.data);
+      ctx.state.lastSkillSignature = skillSignature;
     }
     if (!work.running) {
-      const outcome = classifyAgentTurn(messages.data, promptID, false);
+      const outcome = classifyAgentTurn(messages.data, ctx.promptID, false);
       if (activity.isClosed()) return "return";
       if (outcome.state === "failed") {
-        await usageJournal.settle(turnID, "failed");
+        await usageJournal.settle(ctx.turnID, "failed");
         const summary = bounded(readableError(outcome.error), 2_000);
-        await turns.settle(turnID, ownerToken, "failed", summary, undefined, (sql) =>
+        await turns.settle(ctx.turnID, ctx.ownerToken, "failed", summary, undefined, (sql) =>
           markSessionFailedIn(
             sql,
-            changeID,
+            ctx.changeID,
             summary,
-            workingWhere(changeID, turnID, activeInboxID),
+            workingWhere(ctx.changeID, ctx.turnID, activeInboxID),
           ),
         );
-        state.settled = true;
+        ctx.state.settled = true;
         return "return";
       }
       if (outcome.state === "succeeded") {
-        await settleSucceededTurn(
-          changeID,
-          turnID,
-          ownerToken,
-          activeInboxID,
-          state,
-          monitorSignal,
-        );
+        await settleSucceededTurn(ctx, activeInboxID);
         return "return";
       }
       return null;
     }
-    if (orphanedShells && classifyAgentTurn(messages.data, promptID, false).state !== "pending") {
+    if (
+      orphanedShells &&
+      classifyAgentTurn(messages.data, ctx.promptID, false).state !== "pending"
+    ) {
       await Promise.all(
         work.shells.map((shell) =>
-          client.shell.remove(
+          ctx.client.shell.remove(
             { id: shell.id, location: work.location },
             { signal: AbortSignal.timeout(5_000) },
           ),
@@ -357,100 +336,68 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   }
 
   async function observeStep(
-    client: OpenCodeClient,
-    promptID: string,
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
+    ctx: MonitorContext,
     session: AgentRow,
     sessionID: string,
-    state: MonitorState,
-    monitorSignal: AbortSignal,
   ): Promise<"continue" | "return" | "sleep"> {
     try {
-      const work = await observeOpenCodeWork(client, sessionID);
+      const work = await observeOpenCodeWork(ctx.client, sessionID);
       const orphanedShells = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
-      const inspectMessages = !work.running || orphanedShells || state.needsSkillInspect;
-      state.needsSkillInspect = false;
+      const inspectMessages = !work.running || orphanedShells || ctx.state.needsSkillInspect;
+      ctx.state.needsSkillInspect = false;
       const [, messages] = await Promise.all([
-        usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
+        usageJournal.drain(ctx.turnID, ctx.client, sessionID, work.sessionIDs),
         inspectMessages
           ? readOpenCodeInputMessages(
-              client,
+              ctx.client,
               sessionID,
-              promptID,
-              AbortSignal.any([monitorSignal, AbortSignal.timeout(5_000)]),
+              ctx.promptID,
+              AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]),
             )
           : Promise.resolve(null),
       ]);
-      state.lastObservedAt = performance.now();
+      ctx.state.lastObservedAt = performance.now();
       if (messages) {
         const next = await handleObservedMessages(
-          client,
+          ctx,
           work,
           orphanedShells,
           messages,
-          promptID,
-          changeID,
-          turnID,
-          ownerToken,
           session.activeInboxID,
-          state,
-          monitorSignal,
         );
         if (next) return next;
       }
-      if (activity.isClosed() || monitorSignal.aborted) return "return";
-      state.inactiveObservations = work.running ? 0 : state.inactiveObservations + 1;
-      if (state.inactiveObservations >= 2) {
+      if (activity.isClosed() || ctx.signal.aborted) return "return";
+      ctx.state.inactiveObservations = work.running ? 0 : ctx.state.inactiveObservations + 1;
+      if (ctx.state.inactiveObservations >= 2) {
         throw new Error(
           "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
         );
       }
       return "sleep";
     } catch (cause) {
-      if (monitorSignal.aborted) return "return";
+      if (ctx.signal.aborted) return "return";
       if (isTransientObservationError(cause, session.runtimeAttemptID)) return "sleep";
       throw cause;
     }
   }
 
-  async function runMonitorLoop(
-    client: OpenCodeClient,
-    promptID: string,
-    initialAttemptID: string,
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
-    wake: ReturnType<typeof createActivityWake>,
-    state: MonitorState,
-    monitorSignal: AbortSignal,
-  ) {
-    while (!activity.isClosed() && !monitorSignal.aborted) {
+  async function runMonitorLoop(ctx: MonitorContext, wake: ReturnType<typeof createActivityWake>) {
+    while (!activity.isClosed() && !ctx.signal.aborted) {
       const rev = wake.revision();
-      const check = await verifyMonitorSession(changeID, turnID, state, monitorSignal);
+      const check = await verifyMonitorSession(ctx);
       if (check.status === "stop") return;
       if (check.status === "wait") {
         await Bun.sleep(1_000);
         continue;
       }
-      if (check.session.runtimeAttemptID !== initialAttemptID) return;
-      const step = await observeStep(
-        client,
-        promptID,
-        changeID,
-        turnID,
-        ownerToken,
-        check.session,
-        check.sessionID,
-        state,
-        monitorSignal,
-      );
+      if (check.session.runtimeAttemptID !== ctx.initialAttemptID) return;
+      const step = await observeStep(ctx, check.session, check.sessionID);
       if (step === "continue") continue;
       if (step === "return") return;
-      if (state.inactiveObservations) await Bun.sleep(1_000);
+      if (ctx.state.inactiveObservations) await Bun.sleep(1_000);
       else await wake.wait(rev, MONITOR_RENEW_INTERVAL_MS);
-      if (!activity.isClosed() && !monitorSignal.aborted) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
+      if (!activity.isClosed() && !ctx.signal.aborted) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
     }
   }
 
@@ -464,10 +411,10 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);
     const monitorAbort = new AbortController();
-    const monitorSignal = known?.signal
+    const signal = known?.signal
       ? AbortSignal.any([activity.signal, monitorAbort.signal, known.signal])
       : AbortSignal.any([activity.signal, monitorAbort.signal]);
-    const wake = createActivityWake(monitorSignal);
+    const wake = createActivityWake(signal);
     let detach: (() => void) | undefined;
     let stopLeaseRenewal: (() => Promise<void>) | undefined;
     let onOuterAbort: (() => void) | undefined;
@@ -480,13 +427,22 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         readAgentRow(database, changeID),
       ]);
       if (!initial?.sessionID) return;
-      const client = createAttemptOpenCodeClient(hub, initial.runtimeAttemptID);
       const state: MonitorState = {
         inactiveObservations: 0,
         lastObservedAt: performance.now(),
         settled: false,
         needsSkillInspect: false,
         lastSkillSignature: "",
+      };
+      const ctx: MonitorContext = {
+        client: createAttemptOpenCodeClient(hub, initial.runtimeAttemptID),
+        changeID,
+        turnID,
+        ownerToken,
+        promptID,
+        initialAttemptID: initial.runtimeAttemptID,
+        state,
+        signal,
       };
       if (known?.signal) {
         onOuterAbort = () => {
@@ -516,17 +472,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         if (type.includes("skill")) state.needsSkillInspect = true;
         wake.notify();
       });
-      await runMonitorLoop(
-        client,
-        promptID,
-        initial.runtimeAttemptID,
-        changeID,
-        turnID,
-        ownerToken,
-        wake,
-        state,
-        monitorSignal,
-      );
+      await runMonitorLoop(ctx, wake);
     } finally {
       if (onOuterAbort) known?.signal?.removeEventListener("abort", onOuterAbort);
       await refusalWork;

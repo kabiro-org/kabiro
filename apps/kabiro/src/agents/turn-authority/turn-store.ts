@@ -357,15 +357,18 @@ async function admitTurnIn(
   const authority = agentTurnAuthorityInput.parse(rawAuthority);
   assertAgentTurnAuthority(command, authority);
   const db = drizzleTransaction(transaction);
-  const [existing] = await db
-    .select()
-    .from(agentTurn)
-    .where(eq(agentTurn.commandId, command.commandId));
-  if (existing) {
-    const record = toTurnRecord(existing);
+  const replay = async () => {
+    const [row] = await db
+      .select()
+      .from(agentTurn)
+      .where(eq(agentTurn.commandId, command.commandId));
+    if (!row) return null;
+    const record = toTurnRecord(row);
     assertSameCommandScope(record.command, command);
-    return { turn: record, replayed: true };
-  }
+    return { turn: record, replayed: true as const };
+  };
+  const existing = await replay();
+  if (existing) return existing;
   await assertInstallationAdmittingIn(db);
   if (command.ticketId !== null) await assertUntrashedTicketIn(db, command.ticketId);
   const [inserted] = await db
@@ -388,15 +391,8 @@ async function admitTurnIn(
     .onConflictDoNothing()
     .returning();
   if (!inserted) {
-    const [replayed] = await db
-      .select()
-      .from(agentTurn)
-      .where(eq(agentTurn.commandId, command.commandId));
-    if (replayed) {
-      const record = toTurnRecord(replayed);
-      assertSameCommandScope(record.command, command);
-      return { turn: record, replayed: true };
-    }
+    const replayed = await replay();
+    if (replayed) return replayed;
     throw new CommandError(
       "conflict",
       "An active or unresolved Agent turn already owns this conversation",
@@ -419,6 +415,7 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
   ) => admitTurnIn(database, tx, cmd, auth, persist, mcpBinding);
 
   return {
+    ...createAgentTurnAuthority(database),
     admitIn,
     admit: (
       command: AgentTurnCommand,
@@ -431,11 +428,6 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
         .select()
         .from(agentTurn)
         .where(eq(agentTurn.commandId, commandID));
-      return row ? toTurnRecord(row) : null;
-    },
-
-    async get(id: string) {
-      const [row] = await database.db.select().from(agentTurn).where(eq(agentTurn.id, id));
       return row ? toTurnRecord(row) : null;
     },
 
@@ -468,13 +460,6 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       if (updated) await notifyInvalidation(database.db, agentTurnInvalidationEvents(updated));
       return updated ? toTurnRecord(updated) : null;
     },
-
-    validateExecutionIn: checkTurnOwnershipIn,
-    validateExecution: (
-      id: string,
-      ownerToken: string,
-      forward?: (sql: DatabaseTransaction) => Promise<void>,
-    ) => database.client.begin((sql) => checkTurnOwnershipIn(sql, id, ownerToken, forward)),
 
     async claimExternalRecovery(id: string, milliseconds = 30_000) {
       const [row] = await database.db
