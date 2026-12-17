@@ -19,21 +19,16 @@ export const verificationResumeInput = z.union([
 ]);
 
 const reviewPath = nonEmpty(1_024).refine(
-  (path) =>
-    !path.includes("\\") &&
-    [...path].every((character) => character.charCodeAt(0) >= 32) &&
-    path.split("/").every((part) => part && part !== "." && part !== ".."),
+  (p) =>
+    !p.includes("\\") &&
+    [...p].every((ch) => ch.charCodeAt(0) >= 32) &&
+    p.split("/").every((part) => part && part !== "." && part !== ".."),
   "Use a repository-relative file path",
 );
-
 const evidence = trimmed(2_000);
-
 const criterionStatus = z.enum(["passed", "failed", "unverified"]);
-
 const scenarioId = z.string().regex(/^[a-z0-9-]{1,64}$/);
-
 const reviewRevision = z.union([z.enum(["candidate", "base", "previous"]), sha1Hex]);
-
 const reviewComparison = z.union([z.enum(["base", "previous"]), sha1Hex]);
 
 export const candidateReviewResultInput = z
@@ -59,9 +54,9 @@ export const candidateReviewResultInput = z
       .max(20),
     ui: z.enum(["checked", "not-applicable", "unverified"]),
   })
-  .superRefine((result, context) => {
+  .superRefine((result, ctx) => {
     if (new Set(result.criteria.map((i) => i.criterion)).size !== result.criteria.length)
-      context.addIssue({ code: "custom", message: "Each criterion appears once" });
+      ctx.addIssue({ code: "custom", message: "Each criterion appears once" });
     const hasBlocking = result.findings.some((f) => f.severity === "blocking");
     if (
       result.verdict === "passed" &&
@@ -69,14 +64,10 @@ export const candidateReviewResultInput = z
         hasBlocking ||
         result.ui === "unverified")
     )
-      context.addIssue({ code: "custom", message: "Unverified or blocking work cannot pass" });
+      ctx.addIssue({ code: "custom", message: "Unverified or blocking work cannot pass" });
     if (result.verdict === "changes-requested" && !hasBlocking)
-      context.addIssue({
-        code: "custom",
-        message: "Corrections need a reproducible blocking finding",
-      });
+      ctx.addIssue({ code: "custom", message: "Corrections need a reproducible blocking finding" });
   });
-
 export type CandidateReviewResult = z.infer<typeof candidateReviewResultInput>;
 
 export const candidateReviewCallInput = z.discriminatedUnion("name", [
@@ -149,12 +140,10 @@ export const candidateReviewToolCatalogue = buildToolCatalogue(
   "input",
 );
 
-// Session rules come after agent defaults in pinned OpenCode. Deny by default
-// here, not just in an agent profile that a later wildcard allow could override.
 export const candidateReviewPermissions = [
   { action: "*", resource: "*", effect: "deny" as const },
   ...[
-    ...candidateReviewToolCatalogue.map((tool) => `kabiro_browser_${tool.name}`),
+    ...candidateReviewToolCatalogue.map((t) => `kabiro_browser_${t.name}`),
     "kabiro_browser_browser_*",
     "kabiro_browser_desktop_*",
     "kabiro_browser_attachment_list",
@@ -162,17 +151,14 @@ export const candidateReviewPermissions = [
   ].map((action) => ({ action, resource: "*", effect: "allow" as const })),
 ];
 
-export function reviewNeedsBrowser(paths: readonly string[]) {
-  return paths.some(
-    (path) =>
+export const reviewNeedsBrowser = (paths: readonly string[]) =>
+  paths.some(
+    (p) =>
       /\.(tsx|jsx|html|css|scss|sass|less|pcss|vue|svelte|astro|ejs|hbs|pug|erb|jinja2?|twig|templ)$/i.test(
-        path,
+        p,
       ) ||
-      /(?:^|\/)(?:pages|routes|components|views|hooks|stores|client|frontend)\/.*\.[jt]s$/i.test(
-        path,
-      ),
+      /(?:^|\/)(?:pages|routes|components|views|hooks|stores|client|frontend)\/.*\.[jt]s$/i.test(p),
   );
-}
 
 export function candidateReviewInstructions(input: {
   commitSHA: string;
@@ -200,7 +186,7 @@ export function correctionReviewInstructions(input: {
 }) {
   return [
     `Focused correction review. Previous candidate ${input.commit}, review ${input.reviewId}.`,
-    `Earlier findings:\n${JSON.stringify(input.report.findings.filter((finding) => finding.severity === "blocking"))}`,
+    `Earlier findings:\n${JSON.stringify(input.report.findings.filter((f) => f.severity === "blocking"))}`,
     "Start with the earlier blockers and compare previous to candidate through review_files/review_diff with comparison=previous. Inspect the correction and affected callers/dependencies. Recheck affected App behavior, not every old interaction. Expand coverage when the delta affects broader behavior. For unaffected criteria, inspect current immutable source and record source cases explaining why the correction does not affect them. Every criterion still needs current-candidate evidence; the old report is context, never a reused verdict.",
   ].join("\n\n");
 }
@@ -221,7 +207,6 @@ export const reviewCueSchema = z.strictObject({
   label: z.string().max(80).optional(),
   changedRatio: z.number().min(0).max(1).optional(),
 });
-
 export type ReviewCue = z.infer<typeof reviewCueSchema>;
 
 const annotationPosition = {
@@ -229,7 +214,6 @@ const annotationPosition = {
   region: reviewRegion.optional(),
   element: z.string().max(1_000).optional(),
 };
-
 const annotationInput = z.discriminatedUnion("source", [
   z.strictObject({
     ...annotationPosition,
@@ -248,7 +232,7 @@ const annotationInput = z.discriminatedUnion("source", [
       selector: z.string().max(1_000).optional(),
       representation: z.enum(["original", "dom-reconstruction", "unavailable"]).optional(),
     })
-    .refine((value) => Boolean(value.mediaId || value.attemptId), {
+    .refine((v) => Boolean(v.mediaId || v.attemptId), {
       message: "Preview feedback needs its Runtime Attempt, even without a context image",
     }),
 ]);
@@ -288,19 +272,15 @@ export const feedbackSchema = z.object({
     z.object({ id: z.uuid(), author: z.string(), body: z.string(), createdAt: z.string() }),
   ),
 });
-
 export type ReviewFeedback = z.infer<typeof feedbackSchema>;
 
-// The UI has no per-item selection. This is the complete batch a person can
-// explicitly commission, excluding notes and work already awaiting rechecking.
-export function pendingReviewThreads(feedback: readonly ReviewFeedback[]) {
-  return feedback.filter(
-    (item) =>
-      item.kind === "thread" &&
-      item.state === "open" &&
-      (!item.correctionState || ["pending", "retry"].includes(item.correctionState)),
+export const pendingReviewThreads = (feedback: readonly ReviewFeedback[]) =>
+  feedback.filter(
+    (i) =>
+      i.kind === "thread" &&
+      i.state === "open" &&
+      (!i.correctionState || i.correctionState === "pending" || i.correctionState === "retry"),
   );
-}
 
 export const visualReviewSchema = z.object({
   feedback: z.array(feedbackSchema),
@@ -334,7 +314,6 @@ export const visualReviewSchema = z.object({
   ),
   cues: z.array(reviewCueSchema).max(256).optional(),
 });
-
 export type VisualReview = z.infer<typeof visualReviewSchema>;
 
 export const feedbackToolCallInput = z.discriminatedUnion("name", [

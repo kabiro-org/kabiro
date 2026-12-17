@@ -13,7 +13,6 @@ export const turnUsageInput = z.object({
   cacheWriteTokens: nullableCount,
   observedAt: isoTimestamp.nullable(),
 });
-
 export type TurnUsage = z.infer<typeof turnUsageInput>;
 
 export const unavailableTurnUsage = (): TurnUsage => ({
@@ -36,7 +35,6 @@ export const usagePurpose = z.enum([
   "probe",
   "learning",
 ]);
-
 export type UsagePurpose = z.infer<typeof usagePurpose>;
 
 // Token counters are disjoint. Reasoning is a detail of output.
@@ -47,7 +45,6 @@ export const usageCounters = z.object({
   cacheWrite: nullableCount,
   reasoning: nullableCount,
 });
-
 export type UsageCounters = z.infer<typeof usageCounters>;
 
 export const unknownCounters = (): UsageCounters => ({
@@ -59,11 +56,8 @@ export const unknownCounters = (): UsageCounters => ({
 });
 
 const computeTier = z.enum(["small", "medium", "large"]);
-
 export type ComputeTier = z.infer<typeof computeTier>;
-
 type ComputeWorkloadKind = "workspace" | "browser" | "preview";
-
 export type ComputeSize = { readonly cpuMilli: number; readonly memoryMiB: number };
 
 const COMPUTE_TIER_RESOURCES: Readonly<
@@ -93,7 +87,7 @@ export const computeTierResources = (
   ...COMPUTE_TIER_RESOURCES[tier][kind],
 });
 
-const OOM_STEP_UP_LADDER: readonly ComputeSize[] = [
+const OOM_LADDER: readonly ComputeSize[] = [
   { cpuMilli: 1000, memoryMiB: 1024 },
   { cpuMilli: 1500, memoryMiB: 1536 },
   { cpuMilli: 2000, memoryMiB: 2048 },
@@ -116,7 +110,7 @@ export function nextOomStepUp(
   current: ComputeSize,
   ceiling?: Partial<ComputeSize>,
 ): ComputeSize | null {
-  const step = OOM_STEP_UP_LADDER.find((s) => s.memoryMiB > current.memoryMiB);
+  const step = OOM_LADDER.find((s) => s.memoryMiB > current.memoryMiB);
   if (!step) return null;
   const candidate: ComputeSize = {
     cpuMilli: Math.min(Math.max(current.cpuMilli, step.cpuMilli), ceiling?.cpuMilli ?? 3000),
@@ -139,47 +133,21 @@ export function effectiveComputeReservation(
 
 const DNS_HOSTNAME =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-const ALPHABETIC_TLD = /\.[a-z]{2,63}$/;
-const BLOCKED_EGRESS_SUFFIXES = [
-  ".localhost",
-  ".local",
-  ".localdomain",
-  ".internal",
-  ".svc",
-  ".cluster.local",
-  ".arpa",
-  ".lan",
-  ".home",
-  ".corp",
-  ".intranet",
-  ".private",
-  ".nip.io",
-  ".sslip.io",
-  ".xip.io",
-] as const;
+const BLOCKED_EGRESS_SUFFIX_RE =
+  /\.(?:localhost|local|localdomain|internal|svc|cluster\.local|arpa|lan|home|corp|intranet|private|nip\.io|sslip\.io|xip\.io)$/;
 
 export function isAllowedEgressHostname(host: string): boolean {
-  const value = host.trim().toLowerCase();
-  if (!value || value.length > 253) return false;
-  if (!DNS_HOSTNAME.test(value) || !ALPHABETIC_TLD.test(value)) return false;
-  if (value === "localhost" || value.includes(".svc.")) return false;
-  if (BLOCKED_EGRESS_SUFFIXES.some((suffix) => value.endsWith(suffix))) return false;
-  return true;
-}
-
-const egressHost = z
-  .string()
-  .transform((value) => value.trim().toLowerCase())
-  .refine(
-    isAllowedEgressHostname,
-    "Use a public lowercase DNS hostname (for example cdn.contentful.com; no wildcards, IPs or cluster-internal hosts)",
+  const v = host.trim().toLowerCase();
+  return (
+    Boolean(v) &&
+    v.length <= 253 &&
+    DNS_HOSTNAME.test(v) &&
+    /\.[a-z]{2,63}$/.test(v) &&
+    v !== "localhost" &&
+    !v.includes(".svc.") &&
+    !BLOCKED_EGRESS_SUFFIX_RE.test(v)
   );
-
-const egressHostsList = z
-  .array(egressHost)
-  .max(64)
-  .transform((hosts) => [...new Set(hosts)])
-  .default([]);
+}
 
 export const executionPolicy = z.strictObject({
   sandboxes: nonNegInt.max(256).nullable().default(null),
@@ -187,9 +155,20 @@ export const executionPolicy = z.strictObject({
   memoryMiB: nonNegInt.max(10_000_000).nullable().default(null),
   computeTier: computeTier.default("small"),
   overcommitPercent: z.int().min(100).max(300).default(150),
-  egressHosts: egressHostsList,
+  egressHosts: z
+    .array(
+      z
+        .string()
+        .transform((v) => v.trim().toLowerCase())
+        .refine(
+          isAllowedEgressHostname,
+          "Use a public lowercase DNS hostname (for example cdn.contentful.com; no wildcards, IPs or cluster-internal hosts)",
+        ),
+    )
+    .max(64)
+    .transform((hosts) => [...new Set(hosts)])
+    .default([]),
 });
-
 export type ExecutionPolicy = z.output<typeof executionPolicy>;
 
 export const defaultExecutionPolicy = (): ExecutionPolicy => executionPolicy.parse({});
@@ -225,7 +204,10 @@ export const executionPolicyCommand = z.strictObject({
 
 export const usageMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM month format");
 
-export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: ExecutionPolicy | null) {
+export function effectiveExecutionPolicy(
+  kabiro: ExecutionPolicy,
+  project: ExecutionPolicy | null,
+): ExecutionPolicy {
   const min = (a: number | null, b: number | null) =>
     a === null ? b : b === null ? a : Math.min(a, b);
   return {
@@ -238,21 +220,19 @@ export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: Execu
       project?.overcommitPercent ?? kabiro.overcommitPercent,
     ),
     egressHosts: [...new Set([...kabiro.egressHosts, ...(project?.egressHosts ?? [])])],
-  } satisfies ExecutionPolicy;
+  };
 }
 
 export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: ExecutionPolicy) {
   const tierSize = computeTierResources(project.computeTier, "workspace");
-  const tierWithinKabiroCaps =
-    project.computeTier === "small" ||
-    ((kabiro.cpuMilli === null || tierSize.cpuMilli <= kabiro.cpuMilli) &&
-      (kabiro.memoryMiB === null || tierSize.memoryMiB <= kabiro.memoryMiB));
   return (
     (["sandboxes", "cpuMilli", "memoryMiB"] as const).every(
-      (key) => project[key] === null || kabiro[key] === null || project[key] <= kabiro[key],
+      (k) => project[k] === null || kabiro[k] === null || project[k] <= kabiro[k],
     ) &&
     project.overcommitPercent <= kabiro.overcommitPercent &&
-    tierWithinKabiroCaps
+    (project.computeTier === "small" ||
+      ((kabiro.cpuMilli === null || tierSize.cpuMilli <= kabiro.cpuMilli) &&
+        (kabiro.memoryMiB === null || tierSize.memoryMiB <= kabiro.memoryMiB)))
   );
 }
 

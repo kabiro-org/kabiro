@@ -14,7 +14,7 @@ import {
 } from "better-auth";
 import { addOAuthServerContext, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { z } from "zod";
-import type { ExternalIdentityRecord, ExternalIdentityStore } from "./adapter-bridge";
+import type { ExternalIdentityStore } from "./adapter-bridge";
 
 const sessionPolicyFields = z.object({ loginMethod: z.string(), authenticatedAt: z.coerce.date() });
 
@@ -38,17 +38,13 @@ export type IdentityPolicyStatus = {
   readonly companySignIn: boolean;
   readonly emergencyOnly: boolean;
 };
-type AccountAccess = {
-  id: string;
-  disabledAt: Date | null;
-  directoryDisabledAt: Date | null;
-};
 
 export async function requireAccountAccess(database: DBTransactionAdapter, userId: string) {
-  const access = await database.findOne<AccountAccess>({
-    model: "user",
-    where: [{ field: "id", value: userId }],
-  });
+  const access = await database.findOne<{
+    id: string;
+    disabledAt: Date | null;
+    directoryDisabledAt: Date | null;
+  }>({ model: "user", where: [{ field: "id", value: userId }] });
   if (!access || access.disabledAt || access.directoryDisabledAt)
     throw new APIError("FORBIDDEN", {
       code: "ACCOUNT_DISABLED",
@@ -67,24 +63,14 @@ const BLOCKED_SELF_SERVICE_PATHS = new Set([
   "/sign-up/email",
   "/sign-in/social",
 ]);
-
 const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
-
 export const deferSessionAccessCheck = new AsyncLocalStorage<boolean>();
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object";
-}
-
-function extractReturnedUserId(value: unknown): string | null {
-  if (!isRecord(value) || !isRecord(value["user"])) return null;
-  return typeof value["user"]["id"] === "string" ? value["user"]["id"] : null;
-}
-
-function extractReturnedUrl(value: unknown): string | null {
-  if (!isRecord(value)) return null;
-  return typeof value["url"] === "string" ? value["url"] : null;
-}
+const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
+const returnedUserId = (v: unknown) =>
+  isRecord(v) && isRecord(v["user"]) && typeof v["user"]["id"] === "string"
+    ? v["user"]["id"]
+    : null;
 
 export function isSessionPolicyDisallowed(
   session: { readonly loginMethod: string; readonly authenticatedAt: Date },
@@ -99,124 +85,6 @@ export function isSessionPolicyDisallowed(
     session.loginMethod === "sso" &&
     Date.now() - session.authenticatedAt.getTime() > SSO_SESSION_MAX_AGE_MS
   );
-}
-
-function isDisallowedSession(result: unknown, policy: IdentityPolicy): boolean {
-  if (!isRecord(result) || !("session" in result)) return false;
-  const parsed = sessionPolicyFields.safeParse(result["session"]);
-  if (!parsed.success) return false;
-  return isSessionPolicyDisallowed(parsed.data, extractReturnedUserId(result) ?? "", policy);
-}
-
-async function prepareSsoSignInContext(
-  baseURL: string,
-  oauthQuery: unknown,
-  policy: IdentityPolicy,
-) {
-  if (!policy.provider) throw new APIError("NOT_FOUND");
-  const nonce = crypto.randomUUID();
-  await addOAuthServerContext({ kabiroNonce: nonce });
-  return {
-    context: {
-      body: {
-        callbackURL: new URL(baseURL).origin,
-        providerId: policy.provider.providerId,
-        providerType: "oidc",
-        additionalParams: { prompt: "login", max_age: "300" },
-        ...(typeof oauthQuery === "string" ? { oauth_query: oauthQuery } : {}),
-      },
-    },
-  };
-}
-
-type OIDCUserResolutionInput = Extract<SSOUserResolutionInput, { protocol: "oidc" }>;
-
-function assertAllowedProvider(
-  input: SSOUserResolutionInput,
-  policy: IdentityPolicy,
-): { provider: NonNullable<IdentityPolicy["provider"]>; oidcInput: OIDCUserResolutionInput } {
-  if (
-    input.protocol !== "oidc" ||
-    !policy.provider ||
-    input.accountKey.issuer !== policy.provider.oidcConfig?.issuer ||
-    input.providerId !== policy.provider.providerId
-  )
-    throw new APIError("FORBIDDEN", { code: "IDENTITY_NOT_ALLOWED" });
-  return { provider: policy.provider, oidcInput: input };
-}
-
-function assertFreshIdTokenClaims(claims: Record<string, unknown>, nonce: unknown) {
-  const authenticated = claims["auth_time"];
-  const nowSeconds = Date.now() / 1000;
-  const validAuthTime =
-    typeof authenticated === "number" &&
-    Number.isFinite(authenticated) &&
-    authenticated <= nowSeconds + 60 &&
-    authenticated >= nowSeconds - 300;
-  if (typeof nonce !== "string" || claims["nonce"] !== nonce || !validAuthTime)
-    throw new APIError("FORBIDDEN", { code: "IDENTITY_REVALIDATION_REQUIRED" });
-}
-
-async function resolveDirectoryUserId(
-  directory: NonNullable<IdentityPolicy["directory"]>,
-  claims: Record<string, unknown>,
-  previous: ExternalIdentityRecord | null,
-  database: DBTransactionAdapter,
-): Promise<string> {
-  const externalId = claims[directory.subjectClaim];
-  if (typeof externalId !== "string" || !externalId)
-    throw new APIError("FORBIDDEN", { code: "DIRECTORY_IDENTITY_REQUIRED" });
-  const link = await acquireActiveSCIMUserLink(
-    { connectionId: "company", externalId },
-    { database },
-  );
-  const mismatch =
-    previous && (previous.userId !== link?.userId || previous.directorySubject !== externalId);
-  if (!link || mismatch) throw new APIError("FORBIDDEN", { code: "DIRECTORY_ACCESS_DISABLED" });
-  return link.userId;
-}
-
-async function createSelfProvisionedUser(
-  input: SSOUserResolutionInput,
-  provider: NonNullable<IdentityPolicy["provider"]>,
-  database: DBTransactionAdapter,
-  createExternalIdentity: ExternalIdentityStore["createExternalIdentity"],
-): Promise<string> {
-  // An email collision is a conflict, never permission to attach another identity.
-  const email = input.providerUser.email.toLowerCase();
-  const allowedDomains = provider.domain.split(",").map((domain) => domain.trim().toLowerCase());
-  if (!allowedDomains.includes(email.split("@").at(-1) ?? ""))
-    throw new APIError("FORBIDDEN", { code: "IDENTITY_DOMAIN_NOT_ALLOWED" });
-  const collision = await database.findOne({
-    model: "user",
-    where: [{ field: "email", value: email }],
-  });
-  if (collision)
-    throw new APIError("CONFLICT", {
-      code: "IDENTITY_EMAIL_CONFLICT",
-      message: "Ask a System Manager to resolve this account",
-    });
-  const userId = crypto.randomUUID();
-  await database.create({
-    model: "user",
-    forceAllowId: true,
-    data: {
-      id: userId,
-      email,
-      name: input.providerUser.name || email,
-      emailVerified: input.providerUser.emailVerified,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    },
-  });
-  await createExternalIdentity(database, {
-    issuer: input.accountKey.issuer,
-    subject: input.accountKey.accountId,
-    userId,
-    directorySubject: null,
-  });
-  await requireAccountAccess(database, userId);
-  return userId;
 }
 
 export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
@@ -238,18 +106,27 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
         {
           matcher: () => true,
           handler: createAuthMiddleware(async (ctx) => {
-            // Kabiro controls provider configuration and identity changes. No native self-service linking.
-            const blockedSsoPath =
-              ctx.path.startsWith("/sso/") && !ctx.path.startsWith("/sso/callback/");
-            if (blockedSsoPath || BLOCKED_SELF_SERVICE_PATHS.has(ctx.path))
+            if (
+              (ctx.path.startsWith("/sso/") && !ctx.path.startsWith("/sso/callback/")) ||
+              BLOCKED_SELF_SERVICE_PATHS.has(ctx.path)
+            )
               throw new APIError("NOT_FOUND");
-            if (ctx.path === "/sign-in/sso") {
-              return prepareSsoSignInContext(
-                ctx.context.options.baseURL as string,
-                ctx.body?.oauth_query,
-                policy,
-              );
-            }
+            if (ctx.path !== "/sign-in/sso") return;
+            if (!policy.provider) throw new APIError("NOT_FOUND");
+            await addOAuthServerContext({ kabiroNonce: crypto.randomUUID() });
+            return {
+              context: {
+                body: {
+                  callbackURL: new URL(ctx.context.options.baseURL as string).origin,
+                  providerId: policy.provider.providerId,
+                  providerType: "oidc",
+                  additionalParams: { prompt: "login", max_age: "300" },
+                  ...(typeof ctx.body?.oauth_query === "string"
+                    ? { oauth_query: ctx.body.oauth_query }
+                    : {}),
+                },
+              },
+            };
           }),
         },
       ],
@@ -257,20 +134,26 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
         {
           matcher: (ctx) => ctx.path === "/sign-in/sso" || ctx.path === "/get-session",
           handler: createAuthMiddleware(async (ctx) => {
+            const ret = ctx.context.returned;
             if (ctx.path === "/sign-in/sso") {
-              const state = await getOAuthState();
-              const nonce = state?.serverContext?.["kabiroNonce"];
-              const returnedUrl = extractReturnedUrl(ctx.context.returned);
+              const nonce = (await getOAuthState())?.serverContext?.["kabiroNonce"];
+              const returnedUrl =
+                isRecord(ret) && typeof ret["url"] === "string" ? ret["url"] : null;
               if (!nonce || !returnedUrl) return;
               const url = new URL(returnedUrl);
               url.searchParams.set("nonce", String(nonce));
               return ctx.json({ url: url.toString(), redirect: true });
             }
-            if (ctx.path === "/get-session" && isDisallowedSession(ctx.context.returned, policy)) {
-              return ctx.json(null);
+            if (isRecord(ret) && "session" in ret) {
+              const parsed = sessionPolicyFields.safeParse(ret["session"]);
+              if (
+                parsed.success &&
+                isSessionPolicyDisallowed(parsed.data, returnedUserId(ret) ?? "", policy)
+              )
+                return ctx.json(null);
             }
             if (deferSessionAccessCheck.getStore()) return;
-            const userId = extractReturnedUserId(ctx.context.returned);
+            const userId = returnedUserId(ret);
             if (!userId) return;
             try {
               await requireAccountAccess(await getCurrentAdapter(ctx.context.adapter), userId);
@@ -290,18 +173,47 @@ export async function resolveIdentity(
   policy: IdentityPolicy,
   externalIdentities: ExternalIdentityStore,
 ) {
-  const state = await getOAuthState();
-  const { provider, oidcInput } = assertAllowedProvider(input, policy);
-  const claims = oidcInput.verifiedIdTokenClaims;
-  assertFreshIdTokenClaims(claims, state?.serverContext?.["kabiroNonce"]);
+  if (
+    input.protocol !== "oidc" ||
+    !policy.provider ||
+    input.accountKey.issuer !== policy.provider.oidcConfig?.issuer ||
+    input.providerId !== policy.provider.providerId
+  )
+    throw new APIError("FORBIDDEN", { code: "IDENTITY_NOT_ALLOWED" });
+  const claims = input.verifiedIdTokenClaims;
+  const nonce = (await getOAuthState())?.serverContext?.["kabiroNonce"];
+  const authTime = claims["auth_time"];
+  const nowSec = Date.now() / 1000;
+  if (
+    typeof nonce !== "string" ||
+    claims["nonce"] !== nonce ||
+    typeof authTime !== "number" ||
+    !Number.isFinite(authTime) ||
+    authTime > nowSec + 60 ||
+    authTime < nowSec - 300
+  )
+    throw new APIError("FORBIDDEN", { code: "IDENTITY_REVALIDATION_REQUIRED" });
 
   const previous = await externalIdentities.findExternalIdentity({
     issuer: input.accountKey.issuer,
     subject: input.accountKey.accountId,
   });
-  const provisionedUserId = policy.directory
-    ? await resolveDirectoryUserId(policy.directory, claims, previous, database)
-    : undefined;
+  let provisionedUserId: string | undefined;
+  if (policy.directory) {
+    const externalId = claims[policy.directory.subjectClaim];
+    if (typeof externalId !== "string" || !externalId)
+      throw new APIError("FORBIDDEN", { code: "DIRECTORY_IDENTITY_REQUIRED" });
+    const link = await acquireActiveSCIMUserLink(
+      { connectionId: "company", externalId },
+      { database },
+    );
+    if (
+      !link ||
+      (previous && (previous.userId !== link.userId || previous.directorySubject !== externalId))
+    )
+      throw new APIError("FORBIDDEN", { code: "DIRECTORY_ACCESS_DISABLED" });
+    provisionedUserId = link.userId;
+  }
 
   if (previous) {
     await requireAccountAccess(database, previous.userId);
@@ -318,12 +230,36 @@ export async function resolveIdentity(
     });
     return { action: "link", userId: provisionedUserId, profile: "preserve" } as const;
   }
-  const userId = await createSelfProvisionedUser(
-    input,
-    provider,
-    database,
-    externalIdentities.createExternalIdentity,
-  );
+
+  const email = input.providerUser.email.toLowerCase();
+  const allowedDomains = policy.provider.domain.split(",").map((d) => d.trim().toLowerCase());
+  if (!allowedDomains.includes(email.split("@").at(-1) ?? ""))
+    throw new APIError("FORBIDDEN", { code: "IDENTITY_DOMAIN_NOT_ALLOWED" });
+  if (await database.findOne({ model: "user", where: [{ field: "email", value: email }] }))
+    throw new APIError("CONFLICT", {
+      code: "IDENTITY_EMAIL_CONFLICT",
+      message: "Ask a System Manager to resolve this account",
+    });
+  const userId = crypto.randomUUID();
+  await database.create({
+    model: "user",
+    forceAllowId: true,
+    data: {
+      id: userId,
+      email,
+      name: input.providerUser.name || email,
+      emailVerified: input.providerUser.emailVerified,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  });
+  await externalIdentities.createExternalIdentity(database, {
+    issuer: input.accountKey.issuer,
+    subject: input.accountKey.accountId,
+    userId,
+    directorySubject: null,
+  });
+  await requireAccountAccess(database, userId);
   return { action: "link", userId, profile: "preserve" } as const;
 }
 
@@ -340,7 +276,7 @@ export function directoryProvisioning(
 ): BetterAuthPlugin[] {
   if (!policy.directory) return [];
   if (!policy.provider) throw new Error("Directory provisioning requires company sign-in");
-  const issuer = policy.provider.oidcConfig?.issuer;
+  const issuer = policy.provider.oidcConfig?.issuer ?? "";
   const native = scim({
     connections: [
       {
@@ -358,23 +294,21 @@ export function directoryProvisioning(
             message: "A stable directory externalId is required",
           });
         const bound = await callbacks.findExternalIdentity({
-          issuer: issuer ?? "",
+          issuer,
           directorySubject: input.resource.externalId,
         });
-        if (bound) return { action: "link", userId: bound.userId, profile: "preserve" };
-        // Native SCIM creates its own user. Existing email is an error, never an identity link.
-        return { action: "create" };
+        return bound
+          ? { action: "link", userId: bound.userId, profile: "preserve" }
+          : { action: "create" };
       },
-      async reconcileUser(input, context) {
-        await callbacks.reconcileAccess(input.userId, input.active, context.database);
-      },
+      reconcileUser: (input, context) =>
+        callbacks.reconcileAccess(input.userId, input.active, context.database),
     },
   });
-  // Static provisioning omits the native managed-catalog tables and their optional type keys.
   const {
-    scimManagedConnection: _connection,
-    scimManagedCredential: _credential,
-    scimManagedConnectionEvent: _event,
+    scimManagedConnection: _c,
+    scimManagedCredential: _cr,
+    scimManagedConnectionEvent: _e,
     ...schema
   } = native.schema;
   return [{ ...native, schema }];

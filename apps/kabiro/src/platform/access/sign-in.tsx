@@ -13,6 +13,7 @@ export function SignIn(props: {
 }) {
   const [pending, setPending] = createSignal(false);
   const [emergency, setEmergency] = createSignal(false);
+
   async function runSignIn(
     work: () => Promise<{
       data?: { url?: string | null | undefined } | null | undefined;
@@ -25,42 +26,15 @@ export function SignIn(props: {
     setPending(true);
     props.setError("");
     try {
-      const response = await work();
-      if (response.error) throw new Error(plainErrorMessage(response.error.message ?? fallback));
-      if (response.data?.url) {
-        location.assign(response.data.url);
-        return;
-      }
-      if (reloadOnEmpty) {
-        location.reload();
-        return;
-      }
+      const res = await work();
+      if (res.error) throw new Error(plainErrorMessage(res.error.message ?? fallback));
+      if (res.data?.url) return location.assign(res.data.url);
+      if (reloadOnEmpty) return location.reload();
       setPending(false);
     } catch (cause) {
       props.setError(cause instanceof Error ? plainErrorMessage(cause.message) : fallback);
       setPending(false);
     }
-  }
-
-  function company() {
-    return runSignIn(
-      () => kabiroIdentityClient.signIn.sso({ providerId: "company", callbackURL: location.href }),
-      t("common.signInCompanyFailed"),
-    );
-  }
-
-  function signIn(event: SubmitEvent) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget as HTMLFormElement);
-    return runSignIn(
-      () =>
-        kabiroIdentityClient.signIn.email({
-          email: String(form.get("email")),
-          password: String(form.get("password")),
-        }),
-      t("common.signInFailed"),
-      true,
-    );
   }
 
   return (
@@ -78,7 +52,22 @@ export function SignIn(props: {
         <p class="max-w-[36rem] text-lg leading-[1.6] text-ink">{t("common.signInHeroSubtitle")}</p>
       </section>
       <section class="signin-form glass-window flex min-h-0 flex-col justify-center rounded-xl border-glass-border-strong [background-image:var(--glass-sheen)] p-8">
-        <form onSubmit={signIn} class="grid w-full gap-3">
+        <form
+          class="grid w-full gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            void runSignIn(
+              () =>
+                kabiroIdentityClient.signIn.email({
+                  email: String(form.get("email")),
+                  password: String(form.get("password")),
+                }),
+              t("common.signInFailed"),
+              true,
+            );
+          }}
+        >
           <p class="eyebrow">{t("common.signInEyebrow")}</p>
           <h2 class="mt-1 mb-0 font-display text-[length:var(--text-title)] leading-[1.05] font-normal italic">
             {t("common.signIn")}
@@ -89,7 +78,16 @@ export function SignIn(props: {
               type="button"
               class="primary-button mt-3"
               disabled={pending()}
-              onClick={() => void company()}
+              onClick={() =>
+                void runSignIn(
+                  () =>
+                    kabiroIdentityClient.signIn.sso({
+                      providerId: "company",
+                      callbackURL: location.href,
+                    }),
+                  t("common.signInCompanyFailed"),
+                )
+              }
             >
               {pending() ? t("common.signInCompanyOpening") : t("common.signInCompanyContinue")}
             </button>
@@ -123,12 +121,11 @@ export function SignIn(props: {
               <p
                 class="error"
                 role="alert"
-                // On a phone the form sits below the brand text, so a failure can land under the fold.
-                ref={(el) => {
+                ref={(el) =>
                   queueMicrotask(() => {
                     if (el.isConnected) el.scrollIntoView?.({ block: "nearest" });
-                  });
-                }}
+                  })
+                }
               >
                 {error}
               </p>

@@ -1,28 +1,15 @@
 import { z } from "zod";
-import { nonEmpty, trimmed } from "./schema-primitives";
+import { commandArgv, nonEmpty, parseJsonContract, trimmed } from "./schema-primitives";
 
 const appID = z
   .string()
   .regex(/^[a-z][a-z0-9-]{0,26}$/)
-  .refine((value) => !["agent", "ide", "terminal", "verification"].includes(value), {
+  .refine((v) => !["agent", "ide", "terminal", "verification"].includes(v), {
     message: "App id is reserved by Kabiro",
   });
 
-const command = z
-  .array(
-    nonEmpty(1_024).refine((value) => !value.includes("\0"), {
-      message: "Command contains a null byte",
-    }),
-  )
-  .min(1)
-  .max(32);
-
 const healthPath = nonEmpty(256).refine(
-  (value) =>
-    value.startsWith("/") &&
-    !value.startsWith("//") &&
-    !value.includes("?") &&
-    !value.includes("#"),
+  (v) => v.startsWith("/") && !v.startsWith("//") && !v.includes("?") && !v.includes("#"),
   { message: "Health path must be one absolute path without query or fragment" },
 );
 
@@ -35,7 +22,7 @@ export const systemContract = z
         z.strictObject({
           id: appID,
           label: trimmed(64),
-          command,
+          command: commandArgv,
           port: z.int().min(1_024).max(65_535),
           healthPath,
           autoStart: z.boolean().optional(),
@@ -77,22 +64,5 @@ export class SystemContractError extends Error {
   override readonly name = "SystemContractError";
 }
 
-export function parseSystemContract(content: string): SystemContract {
-  if (new TextEncoder().encode(content).byteLength > 64 * 1_024)
-    throw new SystemContractError(".kabiro/system.json exceeds 64 KiB");
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(content);
-  } catch {
-    throw new SystemContractError(".kabiro/system.json is not valid JSON");
-  }
-  const parsed = systemContract.safeParse(decoded);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const location = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
-    throw new SystemContractError(
-      `.kabiro/system.json is invalid${location}: ${issue?.message ?? "unknown error"}`,
-    );
-  }
-  return parsed.data;
-}
+export const parseSystemContract = (content: string): SystemContract =>
+  parseJsonContract(content, ".kabiro/system.json", systemContract, SystemContractError);

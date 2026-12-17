@@ -1,6 +1,6 @@
-import { Show } from "solid-js";
+import { onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -12,6 +12,26 @@ export function FreshAuthentication(props: {
   beforeCompanySignIn?: (() => void) | undefined;
   onFresh?: ((fresh: boolean) => void) | undefined;
 }) {
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearExpiryTimer = () => {
+    if (expiryTimer !== undefined) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+  };
+  const scheduleExpiry = (current: { fresh: boolean; freshUntilMs?: number | null }) => {
+    clearExpiryTimer();
+    props.onFresh?.(current.fresh);
+    if (props.active !== false && current.fresh && current.freshUntilMs != null) {
+      expiryTimer = setTimeout(
+        () => {
+          if (props.active !== false && !document.hidden) void authQuery.reload();
+        },
+        Math.max(250, current.freshUntilMs - Date.now() + 250),
+      );
+    }
+  };
+
   const authQuery = createLiveQuery<Awaited<ReturnType<typeof getAuthenticationState>>, string>({
     scope: () => (props.active !== false ? "active" : undefined),
     readSource: () => null,
@@ -20,61 +40,26 @@ export function FreshAuthentication(props: {
     fetch: (_scope, signal) => getAuthenticationState({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.reauthUnavailable"),
     formatError: () => t("settingsCore.reauthUnavailable"),
-    onSuccess: (current) => {
-      props.onFresh?.(current.fresh);
-    },
+    onSuccess: scheduleExpiry,
   });
+
+  onSettled(() => {
+    const onFocus = () => {
+      if (props.active !== false && !document.hidden) void authQuery.reload();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearExpiryTimer();
+      window.removeEventListener("focus", onFocus);
+    };
+  });
+
   const state = authQuery.data;
   const signInAction = createSettingsAction({
     fallbackError: t("settingsCore.reauthSignInFailed"),
   });
-  const busy = signInAction.busy;
   const error = () => signInAction.error() || authQuery.error();
-  let pendingRefresh = false;
-  let refreshAgain = false;
-  let refreshDisposed = false;
-  async function refreshAuth() {
-    if (refreshDisposed) return;
-    if (pendingRefresh) {
-      refreshAgain = true;
-      return;
-    }
-    pendingRefresh = true;
-    try {
-      await authQuery.reload();
-    } finally {
-      pendingRefresh = false;
-      if (refreshAgain && !refreshDisposed) {
-        refreshAgain = false;
-        void refreshAuth();
-      }
-    }
-  }
-  createChangeEffect(
-    () => [props.active !== false, state()?.fresh ?? false, state()?.freshUntilMs ?? null] as const,
-    ([active, fresh, freshUntilMs]) => {
-      if (!active) return;
-      refreshDisposed = false;
-      const onFocus = () => {
-        if (!document.hidden) void refreshAuth();
-      };
-      window.addEventListener("focus", onFocus);
-      const timer =
-        fresh && freshUntilMs !== null
-          ? setTimeout(
-              () => {
-                if (!document.hidden) void refreshAuth();
-              },
-              Math.max(250, freshUntilMs - Date.now() + 250),
-            )
-          : undefined;
-      return () => {
-        refreshDisposed = true;
-        window.removeEventListener("focus", onFocus);
-        if (timer !== undefined) clearTimeout(timer);
-      };
-    },
-  );
+
   function signIn(password?: string) {
     const current = state();
     if (!current) return Promise.resolve();
@@ -94,15 +79,14 @@ export function FreshAuthentication(props: {
         throw new Error(
           plainErrorMessage(result.error.message ?? t("settingsCore.reauthSignInFailed")),
         );
-      if (current.companySignIn && result.data?.url) location.assign(result.data.url);
-      else {
-        const refreshed = await getAuthenticationState({ data: [] });
-        if (signInAction.disposed()) return;
-        authQuery.mutate(refreshed);
-        props.onFresh?.(refreshed.fresh);
-      }
+      if (current.companySignIn && result.data?.url) return location.assign(result.data.url);
+      const refreshed = await getAuthenticationState({ data: [] });
+      if (signInAction.disposed()) return;
+      authQuery.mutate(refreshed);
+      scheduleExpiry(refreshed);
     });
   }
+
   return (
     <Show when={state() && !state()?.fresh}>
       <section class="access-reauth grid gap-3 min-w-0" aria-label={t("settingsCore.reauthTitle")}>
@@ -116,8 +100,7 @@ export function FreshAuthentication(props: {
               onSubmit={(event) => {
                 event.preventDefault();
                 const form = event.currentTarget;
-                const password = String(new FormData(form).get("password"));
-                void signIn(password).finally(() => form.reset());
+                void signIn(String(new FormData(form).get("password"))).finally(() => form.reset());
               }}
             >
               <label class="control-field">
@@ -127,10 +110,14 @@ export function FreshAuthentication(props: {
                   type="password"
                   autocomplete="current-password"
                   required
-                  disabled={busy()}
+                  disabled={signInAction.busy()}
                 />
               </label>
-              <button type="submit" class="quiet-button justify-self-end" disabled={busy()}>
+              <button
+                type="submit"
+                class="quiet-button justify-self-end"
+                disabled={signInAction.busy()}
+              >
                 {t("settingsCore.reauthConfirmButton")}
               </button>
             </form>
@@ -139,7 +126,7 @@ export function FreshAuthentication(props: {
           <button
             type="button"
             class="quiet-button in-[.access-settings]:mt-2"
-            disabled={busy()}
+            disabled={signInAction.busy()}
             onClick={() => void signIn()}
           >
             {t("settingsCore.reauthCompanyButton")}

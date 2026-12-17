@@ -23,86 +23,80 @@ function createHealthProtocol(
   let cachedStat: { mtimeMs: number; size: number; completed: boolean } | null = null;
   let cachedDbProbe: { at: number; ok: boolean } | null = null;
   let dbProbeInFlight: Promise<boolean> | null = null;
+
   async function databaseReachable(): Promise<boolean> {
     if (!database?.client || typeof database.client !== "function") return true;
-    const now = Date.now();
-    if (cachedDbProbe && now - cachedDbProbe.at < 2_000) return cachedDbProbe.ok;
-    if (dbProbeInFlight) return dbProbeInFlight;
-    dbProbeInFlight = (async () => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const ok = await Promise.race([
-          database.client`SELECT 1`.then(
-            () => true,
-            () => false,
-          ),
-          new Promise<boolean>((resolveTimeout) => {
-            timer = setTimeout(() => resolveTimeout(false), 1_000);
-          }),
-        ]);
-        cachedDbProbe = { at: Date.now(), ok };
-        return ok;
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        dbProbeInFlight = null;
-      }
-    })();
+    if (cachedDbProbe && Date.now() - cachedDbProbe.at < 2_000) return cachedDbProbe.ok;
+    if (!dbProbeInFlight) {
+      dbProbeInFlight = (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const ok = await Promise.race([
+            database.client`SELECT 1`.then(
+              () => true,
+              () => false,
+            ),
+            new Promise<boolean>((resolveTimeout) => {
+              timer = setTimeout(() => resolveTimeout(false), 1_000);
+            }),
+          ]);
+          cachedDbProbe = { at: Date.now(), ok };
+          return ok;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+          dbProbeInFlight = null;
+        }
+      })();
+    }
     return dbProbeInFlight;
   }
+
   async function installationCompleted() {
     const info = await stat(readyFile).catch(() => null);
     if (!info) {
       cachedStat = null;
       return false;
     }
-    if (cachedStat && cachedStat.mtimeMs === info.mtimeMs && cachedStat.size === info.size) {
+    if (cachedStat?.mtimeMs === info.mtimeMs && cachedStat.size === info.size)
       return cachedStat.completed;
-    }
     const completed = await readFile(readyFile, "utf8")
       .then((text) => JSON.parse(text)?.startupID === startupID)
       .catch(() => false);
     cachedStat = { mtimeMs: info.mtimeMs, size: info.size, completed };
     return completed;
   }
+
   return async (request: Request): Promise<Response> => {
     try {
       const url = kabiroRequestURL(request, kabiroOrigin);
-      if (url.pathname === "/health/ready") {
-        if (request.method !== "GET" && request.method !== "HEAD")
-          return new Response(null, { status: 405 });
-        if (url.searchParams.get("installation") === "complete") {
-          // Only readiness/startup probes gate on installation completion + Postgres
-          // reachability; livenessProbe (/health/ready) stays decoupled so a transient
-          // DB restart never SIGKILLs healthy Kabiro pods and drops active streams.
-          if (!(await installationCompleted()))
-            return json({ ready: false }, 503, { "cache-control": "no-store" });
-          if (!(await databaseReachable()))
-            return json({ ready: false, database: "unavailable" }, 503, {
-              "cache-control": "no-store",
-            });
-        }
-        return json({ ready: true }, 200, {
-          "x-open-kabiro": "ready",
-          "x-open-kabiro-startup": startupID,
-          "cache-control": "no-store",
-        });
+      if (url.pathname !== "/health/ready") return new Response("Not found", { status: 404 });
+      if (request.method !== "GET" && request.method !== "HEAD")
+        return new Response(null, { status: 405 });
+      if (url.searchParams.get("installation") === "complete") {
+        // Readiness probes gate on installation completion + Postgres; liveness stays decoupled.
+        if (!(await installationCompleted()))
+          return json({ ready: false }, 503, { "cache-control": "no-store" });
+        if (!(await databaseReachable()))
+          return json({ ready: false, database: "unavailable" }, 503, {
+            "cache-control": "no-store",
+          });
       }
-      return new Response("Not found", { status: 404 });
+      return json({ ready: true }, 200, {
+        "x-open-kabiro": "ready",
+        "x-open-kabiro-startup": startupID,
+        "cache-control": "no-store",
+      });
     } catch (cause) {
       return protocolFailure(request, cause);
     }
   };
 }
 
-type HookServices = Pick<KabiroApplication, "monitoringRoutes">;
-type EditorServices = Pick<KabiroApplication, "developerIDEEdge">;
-
 export type KabiroProtocolServices = Parameters<typeof createApiProtocol>[0] &
   Parameters<typeof createInternalProtocol>[0] &
   Parameters<typeof createRuntimeProtocol>[0] &
   Parameters<typeof createHealthProtocol>[0] &
-  HookServices &
-  EditorServices;
+  Pick<KabiroApplication, "monitoringRoutes" | "developerIDEEdge">;
 
 export function createKabiroProtocols(application: KabiroProtocolServices) {
   return {
@@ -110,7 +104,7 @@ export function createKabiroProtocols(application: KabiroProtocolServices) {
     internal: createInternalProtocol(application),
     runtime: createRuntimeProtocol(application),
     health: createHealthProtocol(application),
-    hooks: async (request: Request): Promise<Response> => {
+    hooks: async (request: Request) => {
       try {
         return (
           (await application.monitoringRoutes.intake(request)) ??
@@ -120,7 +114,7 @@ export function createKabiroProtocols(application: KabiroProtocolServices) {
         return protocolFailure(request, cause);
       }
     },
-    editor: async (request: Request): Promise<Response> => {
+    editor: async (request: Request) => {
       try {
         return await application.developerIDEEdge.route(request);
       } catch (cause) {

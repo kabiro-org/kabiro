@@ -14,11 +14,16 @@ const issuerSession = z.object({
   loginMethod: z.enum(["password", "sso", "emergency", "identity-test"]),
   authenticatedAt: z.coerce.date(),
 });
-export function forgeClientSecret(signingKey: string) {
-  return createHmac("sha256", signingKey)
-    .update("kabiro-forgejo-oidc-client-v1")
-    .digest("base64url");
-}
+const BLOCKED_OAUTH_PATHS = new Set([
+  "/oauth2/create-client",
+  "/oauth2/register",
+  "/oauth2/update-client",
+  "/oauth2/delete-client",
+  "/oauth2/rotate-client-secret",
+]);
+
+export const forgeClientSecret = (signingKey: string) =>
+  createHmac("sha256", signingKey).update("kabiro-forgejo-oidc-client-v1").digest("base64url");
 
 export function kabiroForgeIssuer(
   database: ReturnType<typeof createDatabase>,
@@ -34,39 +39,36 @@ export function kabiroForgeIssuer(
           OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE user_id=${userID} AND role='developer'))`;
     if (!allowed) throw new APIError("FORBIDDEN", { message: "Developer access required" });
   }
+  const preferredUsername = async ({ user }: { user: { id: string } }) => {
+    await developer(user.id);
+    return { preferred_username: `kabiro-${user.id.replaceAll("-", "")}` };
+  };
   const boundary: BetterAuthPlugin = {
     id: "kabiro-forge-identity",
     hooks: {
       before: [
         {
-          matcher: (context) =>
-            Boolean(context.path?.startsWith("/oauth2/")) ||
-            Boolean(context.path?.startsWith("/admin/oauth2/")) ||
-            context.path === "/mcp/register" ||
-            context.path === "/token",
-          handler: createAuthMiddleware(async (context) => {
-            if (policy.emergencyOnly) throw new APIError("NOT_FOUND");
-            if (context.path === "/token") throw new APIError("NOT_FOUND");
-            if (context.path.startsWith("/admin/oauth2/")) {
-              // Native client creation is server-only. No client-administration product API.
-              if (context.request) throw new APIError("NOT_FOUND");
+          matcher: (ctx) =>
+            Boolean(ctx.path?.startsWith("/oauth2/") || ctx.path?.startsWith("/admin/oauth2/")) ||
+            ctx.path === "/mcp/register" ||
+            ctx.path === "/token",
+          handler: createAuthMiddleware(async (ctx) => {
+            if (policy.emergencyOnly || ctx.path === "/token" || BLOCKED_OAUTH_PATHS.has(ctx.path))
+              throw new APIError("NOT_FOUND");
+            if (ctx.path.startsWith("/admin/oauth2/")) {
+              if (ctx.request) throw new APIError("NOT_FOUND");
               return;
             }
-            if (
-              [
-                "/oauth2/create-client",
-                "/oauth2/register",
-                "/oauth2/update-client",
-                "/oauth2/delete-client",
-                "/oauth2/rotate-client-secret",
-              ].includes(context.path)
-            )
-              throw new APIError("NOT_FOUND");
-            if (context.path === "/oauth2/authorize") {
-              const session = await getSessionFromCtx(context);
+            if (ctx.path === "/oauth2/authorize") {
+              const session = await getSessionFromCtx(ctx);
               if (!session) return;
-              const fields = issuerSession.parse(session.session);
-              if (isSessionPolicyDisallowed(fields, session.user.id, policy))
+              if (
+                isSessionPolicyDisallowed(
+                  issuerSession.parse(session.session),
+                  session.user.id,
+                  policy,
+                )
+              )
                 throw new APIError("UNAUTHORIZED", {
                   message: "Company sign-in must be revalidated",
                 });
@@ -107,55 +109,43 @@ export function kabiroForgeIssuer(
         await database.client`SELECT id FROM auth."user" WHERE id=${user.id} AND administrator_since IS NOT NULL`;
       return Boolean(manager);
     },
-    customIdTokenClaims: async ({ user }) => {
-      await developer(user.id);
-      return { preferred_username: `kabiro-${user.id.replaceAll("-", "")}` };
-    },
-    customUserInfoClaims: async ({ user }) => {
-      await developer(user.id);
-      return { preferred_username: `kabiro-${user.id.replaceAll("-", "")}` };
-    },
+    customIdTokenClaims: preferredUsername,
+    customUserInfoClaims: preferredUsername,
     customAccessTokenClaims: async ({ user, scopes }) => {
-      if (scopes.some((scope) => kabiroMCPScopes.some((allowed) => allowed === scope))) {
+      if (scopes.some((s) => kabiroMCPScopes.some((a) => a === s))) {
         if (!user) throw new APIError("FORBIDDEN", { message: "User authentication is required" });
         await developer(user.id);
         if (
           policy.emergencyOnly ||
           !(await hasActivePolicySession(database.db, { userId: user.id, policy }))
         )
-          throw new APIError("UNAUTHORIZED", {
-            message: "Company sign-in must be revalidated",
-          });
+          throw new APIError("UNAUTHORIZED", { message: "Company sign-in must be revalidated" });
       }
       return {};
     },
   });
-  // The pinned plugin's generated OpenAPI parameter union contains explicit undefined keys.
-  // Keep its native handler and endpoint options; Kabiro does not expose OpenAPI documentation.
   const authorize = native.endpoints.oauth2Authorize;
   const { openapi: _openapi, ...metadata } = authorize.options.metadata;
   const adaptedAuthorize = Object.assign(
     (...args: Parameters<typeof authorize>) => authorize(...args),
-    { ...authorize, options: { ...authorize.options, metadata } },
+    {
+      ...authorize,
+      options: { ...authorize.options, metadata },
+    },
   );
   const before = native.hooks.before.map((hook) => ({
     ...hook,
-    handler: createAuthMiddleware(async (context) => {
-      const { request, headers, ...input } = context;
+    handler: createAuthMiddleware(async (ctx) => {
+      const { request, headers, ...input } = ctx;
       await hook.handler({
         ...input,
         ...(request ? { request } : {}),
         ...(headers ? { headers } : {}),
       });
-      if (context.path !== "/sign-in/sso" || typeof context.body?.oauth_query !== "string") return;
-      // Native OAuth middleware has already verified the signature and expiry.
-      // Carry its authorization through native SSO state, as upstream does for social login.
-      const query = new URLSearchParams(context.body.oauth_query);
+      if (ctx.path !== "/sign-in/sso" || typeof ctx.body?.oauth_query !== "string") return;
+      const query = new URLSearchParams(ctx.body.oauth_query);
       const issued = query.get("ba_iat");
-      query.delete("sig");
-      query.delete("exp");
-      query.delete("ba_iat");
-      query.delete("ba_pl");
+      for (const k of ["sig", "exp", "ba_iat", "ba_pl"]) query.delete(k);
       await addOAuthServerContext({
         query: query.toString(),
         ...(issued ? { signedQueryIssuedAtMs: Number(issued) } : {}),
@@ -234,8 +224,6 @@ export function forgeBackchannelOrigin(value: string | undefined) {
   return url;
 }
 
-// Discovery transport and token endpoints are not the issuer identity. Public
-// authorization and signed issuer claims remain unchanged in every deployment.
 export function forgeBackchannelMetadata<
   T extends {
     token_endpoint?: string | undefined;

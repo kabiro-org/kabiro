@@ -16,8 +16,7 @@ const learningKind = z.enum(["work", "repo-audit"]);
 export type LearningKind = z.infer<typeof learningKind>;
 
 const passage = (max: number) =>
-  nonEmpty(max).refine((value) => value.trim().length > 0, "Use a nonempty passage");
-
+  nonEmpty(max).refine((v) => v.trim().length > 0, "Use a nonempty passage");
 const targetBase = { id: z.uuid(), revisionId: z.uuid(), version: posInt };
 
 const learningTarget = z.discriminatedUnion("kind", [
@@ -29,7 +28,6 @@ const learningTarget = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("knowledge"), ...targetBase, field: z.literal("body") }),
   z.strictObject({ kind: z.literal("input"), ...targetBase, field: z.literal("instructions") }),
 ]);
-
 export type LearningTarget = z.infer<typeof learningTarget>;
 
 export const learningEdit = z.strictObject({
@@ -37,22 +35,7 @@ export const learningEdit = z.strictObject({
   before: passage(3_000),
   after: passage(6_000),
 });
-
 export type LearningEdit = z.infer<typeof learningEdit>;
-
-const learningTargetEvidence = z.object({
-  target: learningTarget,
-  evidenceId: trimmed(400),
-  text: passage(4_000),
-  truncated: z.boolean(),
-});
-
-const learningEvidence = z.object({
-  id: trimmed(400),
-  kind: z.enum(["task", "outcome", "artifact", "feedback", "configuration"]),
-  body: trimmed(12_000),
-  truncated: z.boolean(),
-});
 
 export const learningCase = z.object({
   id: trimmed(400),
@@ -60,11 +43,29 @@ export const learningCase = z.object({
   activity: trimmed(80),
   outcome: z.enum(["completed", "failed", "interrupted", "unknown"]),
   settledAt: isoTimestamp,
-  evidence: z.array(learningEvidence).max(24),
-  targets: z.array(learningTargetEvidence).max(8).default([]),
+  evidence: z
+    .array(
+      z.object({
+        id: trimmed(400),
+        kind: z.enum(["task", "outcome", "artifact", "feedback", "configuration"]),
+        body: trimmed(12_000),
+        truncated: z.boolean(),
+      }),
+    )
+    .max(24),
+  targets: z
+    .array(
+      z.object({
+        target: learningTarget,
+        evidenceId: trimmed(400),
+        text: passage(4_000),
+        truncated: z.boolean(),
+      }),
+    )
+    .max(8)
+    .default([]),
   reviewReasons: z.array(trimmed(80)).max(8).optional(),
 });
-
 export type LearningCase = z.infer<typeof learningCase>;
 
 const refIds = {
@@ -72,58 +73,57 @@ const refIds = {
   evidenceIds: z.array(trimmed(400)).min(1).max(16),
 };
 
-const learningFinding = z.object({
-  ...refIds,
-  dimension: z.enum(["fulfillment", "rework", "verification", "method"]),
-  cause: trimmed(1_200),
-  observation: trimmed(2_000),
-});
-
-const learningProposalTarget = z.enum([
-  "guardrail",
-  "skill",
-  "knowledge",
-  "input",
-  "tests",
-  "ci",
-  "instructions",
-  "kabiro-defect",
-]);
-
 export const learningProposal = z.object({
   ...refIds,
   title: trimmed(200),
-  target: learningProposalTarget,
+  target: z.enum([
+    "guardrail",
+    "skill",
+    "knowledge",
+    "input",
+    "tests",
+    "ci",
+    "instructions",
+    "kabiro-defect",
+  ]),
   change: trimmed(4_000),
   expectedEffect: trimmed(1_200),
   validation: trimmed(2_000),
   edit: learningEdit.nullable().optional(),
 });
-
 export type LearningProposal = z.infer<typeof learningProposal>;
 
-const learningVerdictCase = z.object({
-  caseId: trimmed(400),
-  fulfillment: z.enum(["supported", "problem", "unknown"]),
-  rework: z.enum(["avoidable", "necessary", "unknown"]),
-  verification: z.enum(["supported", "problem", "unknown"]),
-  explanation: trimmed(1_200),
-  evidenceIds: z.array(trimmed(400)).max(16),
-});
-
 export const learningResult = z.object({
-  cases: z.array(learningVerdictCase).max(8).default([]),
-  findings: z.array(learningFinding).max(12).default([]),
+  cases: z
+    .array(
+      z.object({
+        caseId: trimmed(400),
+        fulfillment: z.enum(["supported", "problem", "unknown"]),
+        rework: z.enum(["avoidable", "necessary", "unknown"]),
+        verification: z.enum(["supported", "problem", "unknown"]),
+        explanation: trimmed(1_200),
+        evidenceIds: z.array(trimmed(400)).max(16),
+      }),
+    )
+    .max(8)
+    .default([]),
+  findings: z
+    .array(
+      z.object({
+        ...refIds,
+        dimension: z.enum(["fulfillment", "rework", "verification", "method"]),
+        cause: trimmed(1_200),
+        observation: trimmed(2_000),
+      }),
+    )
+    .max(12)
+    .default([]),
   proposals: z.array(learningProposal).max(4).default([]),
 });
-
 export type LearningResult = z.infer<typeof learningResult>;
 
 export const learningReportCallInput = z.discriminatedUnion("name", [
-  z.strictObject({
-    name: z.literal("learning_report"),
-    arguments: learningResult,
-  }),
+  z.strictObject({ name: z.literal("learning_report"), arguments: learningResult }),
 ]);
 
 export const learningReportToolCatalogue = buildToolCatalogue(
@@ -143,9 +143,114 @@ export class LearningResultRejected extends Error {
 }
 
 const OBSERVED_EVIDENCE_KINDS = new Set(["outcome", "artifact", "feedback"]);
+const REPO_PATH_SEGMENT = /^[A-Za-z0-9._@+$[\]()-]+$/;
+const STRUCTURED_EVIDENCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-// A learning agent can interpret observed evidence and inspect the repository,
-// never invent case identities or propose edits outside observed exact revisions.
+function isValidRepoRelativePath(raw: string, requireSlashOrDot: boolean): boolean {
+  if (!raw || raw.startsWith("/") || raw.endsWith("/") || raw.includes("\\")) return false;
+  let pathPart = raw;
+  const colon = raw.indexOf(":");
+  if (colon !== -1) {
+    pathPart = raw.slice(0, colon);
+    const match = /^(\d+)(?:-(\d+))?$/.exec(raw.slice(colon + 1));
+    if (!match) return false;
+    const start = Number(match[1]);
+    const end = match[2] !== undefined ? Number(match[2]) : start;
+    if (start < 1 || end < start) return false;
+  }
+  if (!pathPart) return false;
+  const segments = pathPart.split("/");
+  if (segments.some((s) => !s || s === "." || s === ".." || !REPO_PATH_SEGMENT.test(s)))
+    return false;
+  return !requireSlashOrDot || segments.length > 1 || pathPart.includes(".");
+}
+
+function isValidRepoAuditEvidenceId(id: string): boolean {
+  if (!id || /\s/.test(id)) return false;
+  if (id.startsWith("repo:")) return isValidRepoRelativePath(id.slice(5), false);
+  if (id.startsWith("git:")) {
+    const parts = id.slice(4).split("..");
+    return (
+      (parts.length === 1 || parts.length === 2) && parts.every((p) => /^[0-9a-f]{7,40}$/i.test(p))
+    );
+  }
+  if (id.startsWith("review:")) return STRUCTURED_EVIDENCE_ID.test(id.slice(7));
+  if (id.startsWith("feedback:")) return STRUCTURED_EVIDENCE_ID.test(id.slice(9));
+  return isValidRepoRelativePath(id, true);
+}
+
+function validatedRepoAuditResult(input: unknown): LearningResult {
+  const value = learningResult.parse(input);
+  if (value.cases.length > 0) throw new Error("Repository audit must not emit work-case verdicts");
+  for (const item of [...value.findings, ...value.proposals]) {
+    if (item.caseIds.length > 0)
+      throw new Error("Repository audit findings and proposals must not reference work cases");
+    if (!item.evidenceIds.length || item.evidenceIds.some((id) => !isValidRepoAuditEvidenceId(id)))
+      throw new Error(
+        "Repository audit must cite valid repository paths or structured evidence IDs",
+      );
+  }
+  if (value.proposals.some((p) => p.edit))
+    throw new Error("Repository audit proposals cannot attach direct settings edits");
+  return value;
+}
+
+function validatedWorkResult(input: unknown, cases: LearningCase[]): LearningResult {
+  const value = learningResult.parse(input);
+  const byId = new Map(cases.map((item) => [item.id, item]));
+  if (
+    value.cases.length !== cases.length ||
+    new Set(value.cases.map((i) => i.caseId)).size !== cases.length ||
+    value.cases.some((i) => !byId.has(i.caseId))
+  )
+    throw new Error("Work review must account for every admitted case exactly once");
+
+  const observedCase = (id: string) => {
+    const item = byId.get(id);
+    if (!item) throw new Error("Unknown work review case");
+    return item;
+  };
+  const references = (caseIds: string[], evidenceIds: string[]) => {
+    if (!caseIds.length) throw new Error("A learning finding needs observed work");
+    const evidence = caseIds.flatMap((id) => observedCase(id).evidence);
+    if (evidenceIds.some((id) => !evidence.some((i) => i.id === id)))
+      throw new Error("Work review cited unobserved evidence");
+    return evidence.filter((i) => evidenceIds.includes(i.id));
+  };
+
+  for (const result of value.cases) {
+    const evidence = references([result.caseId], result.evidenceIds);
+    const hasVerdict =
+      result.fulfillment !== "unknown" ||
+      result.verification !== "unknown" ||
+      result.rework !== "unknown";
+    if (hasVerdict && !evidence.some((i) => OBSERVED_EVIDENCE_KINDS.has(i.kind)))
+      throw new Error("Missing work evidence cannot establish a review verdict");
+  }
+  for (const item of [...value.findings, ...value.proposals])
+    if (
+      !references(item.caseIds, item.evidenceIds).some((s) => OBSERVED_EVIDENCE_KINDS.has(s.kind))
+    )
+      throw new Error("A learning finding needs observed work");
+  for (const proposal of value.proposals) {
+    if (!proposal.edit) continue;
+    const { edit } = proposal;
+    if (proposal.target !== edit.target.kind || edit.before === edit.after)
+      throw new Error("An improvement edit must change its declared target");
+    const observed = proposal.caseIds
+      .flatMap((id) => observedCase(id).targets)
+      .some(
+        (s) =>
+          JSON.stringify(s.target) === JSON.stringify(edit.target) &&
+          proposal.evidenceIds.includes(s.evidenceId) &&
+          s.text.includes(edit.before),
+      );
+    if (!observed)
+      throw new Error("An improvement edit must name an observed exact revision and text");
+  }
+  return value;
+}
+
 export function validateLearningResult(
   input: unknown,
   cases: LearningCase[],
@@ -163,133 +268,11 @@ export function validateLearningResult(
   }
 }
 
-const REPO_PATH_SEGMENT = /^[A-Za-z0-9._@+$[\]()-]+$/;
-const STRUCTURED_EVIDENCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const GIT_SHA = /^[0-9a-f]{7,40}$/i;
-const LINE_SUFFIX = /^(\d+)(?:-(\d+))?$/;
-
-function isValidRepoRelativePath(raw: string, requireSlashOrDot: boolean): boolean {
-  if (!raw || raw.startsWith("/") || raw.endsWith("/") || raw.includes("\\")) return false;
-  let pathPart = raw;
-  const colonIndex = raw.indexOf(":");
-  if (colonIndex !== -1) {
-    pathPart = raw.slice(0, colonIndex);
-    const suffix = raw.slice(colonIndex + 1);
-    const match = LINE_SUFFIX.exec(suffix);
-    if (!match) return false;
-    const start = Number(match[1]);
-    const end = match[2] !== undefined ? Number(match[2]) : start;
-    if (start < 1 || end < start) return false;
-  }
-  if (!pathPart) return false;
-  const segments = pathPart.split("/");
-  if (segments.some((seg) => !seg || seg === "." || seg === ".." || !REPO_PATH_SEGMENT.test(seg)))
-    return false;
-  if (requireSlashOrDot && segments.length === 1 && !pathPart.includes(".")) return false;
-  return true;
-}
-
-function isValidRepoAuditEvidenceId(id: string): boolean {
-  if (!id || /\s/.test(id)) return false;
-  if (id.startsWith("repo:")) return isValidRepoRelativePath(id.slice(5), false);
-  if (id.startsWith("git:")) {
-    const ref = id.slice(4);
-    const parts = ref.split("..");
-    return (parts.length === 1 || parts.length === 2) && parts.every((part) => GIT_SHA.test(part));
-  }
-  if (id.startsWith("review:")) return STRUCTURED_EVIDENCE_ID.test(id.slice(7));
-  if (id.startsWith("feedback:")) return STRUCTURED_EVIDENCE_ID.test(id.slice(9));
-  return isValidRepoRelativePath(id, true);
-}
-
-function validatedRepoAuditResult(input: unknown): LearningResult {
-  const value = learningResult.parse(input);
-  if (value.cases.length > 0) throw new Error("Repository audit must not emit work-case verdicts");
-  for (const item of [...value.findings, ...value.proposals]) {
-    if (item.caseIds.length > 0)
-      throw new Error("Repository audit findings and proposals must not reference work cases");
-    if (
-      item.evidenceIds.length === 0 ||
-      item.evidenceIds.some((id) => !isValidRepoAuditEvidenceId(id))
-    )
-      throw new Error(
-        "Repository audit must cite valid repository paths or structured evidence IDs",
-      );
-  }
-  for (const proposal of value.proposals) {
-    if (proposal.edit)
-      throw new Error("Repository audit proposals cannot attach direct settings edits");
-  }
-  return value;
-}
-
-function validatedWorkResult(input: unknown, cases: LearningCase[]): LearningResult {
-  const value = learningResult.parse(input);
-  const byId = new Map(cases.map((item) => [item.id, item]));
-  if (
-    value.cases.length !== cases.length ||
-    new Set(value.cases.map((item) => item.caseId)).size !== cases.length ||
-    value.cases.some((item) => !byId.has(item.caseId))
-  )
-    throw new Error("Work review must account for every admitted case exactly once");
-
-  const observedCase = (id: string) => {
-    const item = byId.get(id);
-    if (!item) throw new Error("Unknown work review case");
-    return item;
-  };
-  const references = (caseIds: string[], evidenceIds: string[]) => {
-    if (!caseIds.length) throw new Error("A learning finding needs observed work");
-    const evidence = caseIds.flatMap((id) => observedCase(id).evidence);
-    if (evidenceIds.some((id) => !evidence.some((item) => item.id === id)))
-      throw new Error("Work review cited unobserved evidence");
-    return evidence.filter((item) => evidenceIds.includes(item.id));
-  };
-
-  for (const result of value.cases) {
-    const evidence = references([result.caseId], result.evidenceIds);
-    const hasVerdict =
-      result.fulfillment !== "unknown" ||
-      result.verification !== "unknown" ||
-      result.rework !== "unknown";
-    if (hasVerdict && !evidence.some((item) => OBSERVED_EVIDENCE_KINDS.has(item.kind)))
-      throw new Error("Missing work evidence cannot establish a review verdict");
-  }
-  for (const item of [...value.findings, ...value.proposals]) {
-    if (
-      !references(item.caseIds, item.evidenceIds).some((s) => OBSERVED_EVIDENCE_KINDS.has(s.kind))
-    )
-      throw new Error("A learning finding needs observed work");
-  }
-  for (const proposal of value.proposals) {
-    if (!proposal.edit) continue;
-    const { edit } = proposal;
-    if (proposal.target !== edit.target.kind || edit.before === edit.after)
-      throw new Error("An improvement edit must change its declared target");
-    const observed = proposal.caseIds
-      .flatMap((id) => observedCase(id).targets)
-      .some(
-        (source) =>
-          JSON.stringify(source.target) === JSON.stringify(edit.target) &&
-          proposal.evidenceIds.includes(source.evidenceId) &&
-          source.text.includes(edit.before),
-      );
-    if (!observed)
-      throw new Error("An improvement edit must name an observed exact revision and text");
-  }
-  return value;
-}
-
-// Signal-first sampling: friction signals (failed/interrupted outcomes, review blockers,
-// human review feedback, failed verification, incidents) are always selected; a 5% healthy
-// baseline keeps the 28-day avoidable-rework comparison meaningful with minimal noise.
-export function sampleLearningCase(
+export const sampleLearningCase = (
   id: string,
   outcome: LearningCase["outcome"],
   reviewReasons: readonly string[] = [],
-) {
-  return outcome !== "completed" || reviewReasons.length > 0 || fnv1a32(id) % 20 === 0;
-}
+) => outcome !== "completed" || reviewReasons.length > 0 || fnv1a32(id) % 20 === 0;
 
 export const learningBatchSize = 6;
 export const learningBatchAgeMs = 24 * 60 * 60_000;
@@ -299,12 +282,9 @@ export const learningWorkTimeoutMs = 10 * 60_000;
 export const learningRepoAuditTimeoutMs = 15 * 60_000;
 export const learningReviewWindowMs = 60 * 60_000;
 
-export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
-  return (
-    cases.length >= learningBatchSize ||
-    cases.some((item) => now - Date.parse(item.settledAt) >= learningBatchAgeMs)
-  );
-}
+export const learningBatchDue = (cases: LearningCase[], now = Date.now()) =>
+  cases.length >= learningBatchSize ||
+  cases.some((item) => now - Date.parse(item.settledAt) >= learningBatchAgeMs);
 
 export const learningReviewNowCommand = z.strictObject({
   kind: learningKind.default("work"),
@@ -321,11 +301,7 @@ export const learningPolicyCommand = z.strictObject({
 });
 
 export const learningDecisionCommand = z.discriminatedUnion("decision", [
-  z.strictObject({
-    commandId: z.uuid(),
-    decision: z.literal("dismiss"),
-    proposalId: z.uuid(),
-  }),
+  z.strictObject({ commandId: z.uuid(), decision: z.literal("dismiss"), proposalId: z.uuid() }),
   z.strictObject({
     commandId: z.uuid(),
     decision: z.literal("create-ticket"),

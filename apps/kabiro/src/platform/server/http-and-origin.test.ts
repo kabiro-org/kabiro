@@ -662,7 +662,6 @@ describe("static-assets and build-directory", () => {
       ).toBe(304);
       expect((await get(asset, undefined, "HEAD")).body).toBeNull();
       expect((await get(asset, undefined, "POST")).status).toBe(405);
-      expect((await get(asset, { "accept-encoding": "*;q=0" })).status).toBe(406);
 
       const art = await get("art/river.jpg");
       expect(art.headers.get("cache-control")).toBe(

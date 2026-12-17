@@ -2,78 +2,18 @@ import { type Dirent, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseKabiroOrigin } from "./http";
 
-// The primary font is otherwise discovered only after the desktop renders, so
-// text swaps late. The Link header starts that download with the document.
-// Module preloads were measured and rejected: under HTTP/1.1's six connections
-// they queued ahead of the bootstrap call.
+// Preload the primary font with the document; module preloads queued ahead of bootstrap under HTTP/1.1.
 export function createPageHint(clientDirectory: string) {
-  let files: string[] = [];
   try {
-    files = readdirSync(resolve(clientDirectory, "assets"));
+    const font = readdirSync(resolve(clientDirectory, "assets")).find((f) =>
+      /^inter-latin-wght-normal-[\w-]{8,}\.woff2$/.test(f),
+    );
+    return font
+      ? `</assets/${font}>; rel=preload; as=font; type="font/woff2"; crossorigin`
+      : undefined;
   } catch {
     return undefined;
   }
-  const font = files.find((file) => /^inter-latin-wght-normal-[\w-]{8,}\.woff2$/.test(file));
-  const link = font
-    ? `</assets/${font}>; rel=preload; as=font; type="font/woff2"; crossorigin`
-    : undefined;
-  return link;
-}
-
-type AcceptedEncodings = {
-  br: number;
-  gzip: number;
-  identity: number;
-};
-
-function parseEncodingQ(params: string): number {
-  for (const option of params.split(";")) {
-    const opt = option.trim();
-    if (!opt.startsWith("q=")) continue;
-    const parsed = Number(opt.slice(2));
-    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
-  }
-  return 1;
-}
-
-function parseAcceptEncoding(header: string | null): AcceptedEncodings {
-  if (!header) return { br: 0, gzip: 0, identity: 1 };
-  const weights: Partial<Record<"br" | "gzip" | "identity" | "*", number>> = {};
-  for (const entry of header.split(",")) {
-    const trimmed = entry.trim().toLowerCase();
-    if (!trimmed) continue;
-    const semi = trimmed.indexOf(";");
-    const encoding = semi === -1 ? trimmed : trimmed.slice(0, semi).trim();
-    if (encoding === "br" || encoding === "gzip" || encoding === "identity" || encoding === "*") {
-      weights[encoding] = semi === -1 ? 1 : parseEncodingQ(trimmed.slice(semi + 1));
-    }
-  }
-  return {
-    br: weights.br ?? weights["*"] ?? 0,
-    gzip: weights.gzip ?? weights["*"] ?? 0,
-    identity: weights.identity ?? weights["*"] ?? 1,
-  };
-}
-
-function decodeRequestPath(url: string): string | null {
-  try {
-    return decodeURIComponent(new URL(url).pathname);
-  } catch {
-    return null;
-  }
-}
-
-function isHiddenOrCompressedPath(path: string): boolean {
-  return path.split("/").some((part) => part.startsWith(".")) || /\0|\.(?:br|gz)$/.test(path);
-}
-
-// Only client navigation falls back to the shell, never an outdated asset or API.
-function shouldFallbackToShell(path: string, request: Request): boolean {
-  return (
-    !/^\/(?:api|internal|_server|assets|src)(?:\/|$)/.test(path) &&
-    !path.split("/").at(-1)?.includes(".") &&
-    Boolean(request.headers.get("accept")?.includes("text/html"))
-  );
 }
 
 type AssetVariant = {
@@ -81,7 +21,6 @@ type AssetVariant = {
   readonly size: number;
   readonly etag: string;
 };
-
 type IndexedAsset = {
   readonly contentType: string;
   readonly cacheControl: string;
@@ -91,117 +30,86 @@ type IndexedAsset = {
   readonly gzip?: AssetVariant;
 };
 
-function makeVariant(filePath: string, encoding: "identity" | "br" | "gzip"): AssetVariant | null {
+const BR_ACCEPTED = /\bbr\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/;
+const GZIP_ACCEPTED = /\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/;
+
+function makeVariant(filePath: string, encoding: string): AssetVariant | undefined {
   try {
     const info = statSync(filePath);
-    if (!info.isFile()) return null;
-    const file = Bun.file(filePath);
+    if (!info.isFile()) return undefined;
     return {
-      file,
+      file: Bun.file(filePath),
       size: info.size,
       etag: `"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}-${encoding}"`,
     };
   } catch {
-    return null;
+    return undefined;
   }
+}
+
+function buildAssetEntry(
+  fullPath: string,
+  urlPath: string,
+  name: string,
+  files: ReadonlySet<string>,
+): IndexedAsset | undefined {
+  const raw = makeVariant(fullPath, "identity");
+  if (!raw) return undefined;
+  const br = files.has(`${name}.br`) ? makeVariant(`${fullPath}.br`, "br") : undefined;
+  const gzip = files.has(`${name}.gz`) ? makeVariant(`${fullPath}.gz`, "gzip") : undefined;
+  const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath);
+  const artwork = /^\/(?:art|font-licenses)\//.test(urlPath);
+  return {
+    contentType: raw.file.type || "application/octet-stream",
+    cacheControl: immutable
+      ? "public, max-age=31536000, immutable"
+      : artwork
+        ? "public, max-age=3600, stale-while-revalidate=86400"
+        : "no-store",
+    cacheable: immutable || artwork,
+    raw,
+    ...(br ? { br } : {}),
+    ...(gzip ? { gzip } : {}),
+  };
 }
 
 function indexStaticAssets(root: string): Map<string, IndexedAsset> {
   const index = new Map<string, IndexedAsset>();
-  const allFiles = new Set<string>();
-  const rawPaths: Array<{ urlPath: string; filePath: string }> = [];
-
-  function walk(dir: string, urlPrefix: string) {
+  const walk = (dir: string, urlPrefix: string) => {
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
+    const files = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const fullPath = resolve(dir, entry.name);
       const urlPath = `${urlPrefix}/${entry.name}`;
-      if (entry.isDirectory()) {
-        walk(fullPath, urlPath);
-      } else if (entry.isFile()) {
-        allFiles.add(fullPath);
-        if (!/\.(?:br|gz)$/.test(entry.name)) {
-          rawPaths.push({ urlPath, filePath: fullPath });
-        }
+      if (entry.isDirectory()) walk(fullPath, urlPath);
+      else if (entry.isFile() && !/\.(?:br|gz)$/.test(entry.name)) {
+        const asset = buildAssetEntry(fullPath, urlPath, entry.name, files);
+        if (asset) index.set(urlPath, asset);
       }
     }
-  }
-
+  };
   walk(root, "");
-
-  for (const { urlPath, filePath } of rawPaths) {
-    const raw = makeVariant(filePath, "identity");
-    if (!raw) continue;
-    const br = allFiles.has(`${filePath}.br`) ? makeVariant(`${filePath}.br`, "br") : null;
-    const gzip = allFiles.has(`${filePath}.gz`) ? makeVariant(`${filePath}.gz`, "gzip") : null;
-    const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(filePath);
-    // Bundled artwork keeps stable names, so it revalidates daily instead of reloading 1-2 MB per visit.
-    const artwork = /^\/(?:art|font-licenses)\//.test(urlPath);
-    index.set(urlPath, {
-      contentType: raw.file.type || "application/octet-stream",
-      cacheControl: immutable
-        ? "public, max-age=31536000, immutable"
-        : artwork
-          ? "public, max-age=3600, stale-while-revalidate=86400"
-          : "no-store",
-      cacheable: immutable || artwork,
-      raw,
-      ...(br ? { br } : {}),
-      ...(gzip ? { gzip } : {}),
-    });
-  }
-
   return index;
 }
 
-function selectVariant(
-  asset: IndexedAsset,
-  request: Request,
-  accepted: AcceptedEncodings,
-): { variant: AssetVariant; encoding: "identity" | "br" | "gzip" } {
-  if (request.headers.has("range")) return { variant: asset.raw, encoding: "identity" };
-  if (accepted.br >= accepted.gzip) {
-    if (accepted.br > 0 && asset.br) return { variant: asset.br, encoding: "br" };
-    if (accepted.gzip > 0 && asset.gzip) return { variant: asset.gzip, encoding: "gzip" };
-  } else {
-    if (accepted.gzip > 0 && asset.gzip) return { variant: asset.gzip, encoding: "gzip" };
-    if (accepted.br > 0 && asset.br) return { variant: asset.br, encoding: "br" };
-  }
-  return { variant: asset.raw, encoding: "identity" };
-}
+const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
+  ["cache-control", "no-store, no-transform"],
+  ["x-accel-buffering", "no"],
+  ["x-content-type-options", "nosniff"],
+  ["x-frame-options", "DENY"],
+  ["referrer-policy", "strict-origin-when-cross-origin"],
+  ["content-security-policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"],
+];
 
-function matchesIfNoneMatch(request: Request, etag: string): boolean {
-  return Boolean(
-    request.headers
-      .get("if-none-match")
-      ?.split(",")
-      .some((value) => value.trim() === "*" || value.trim().replace(/^W\//, "") === etag),
-  );
-}
-
-const HTML_DOCUMENT_CSP = "frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
-
-function applyHtmlDocumentSecurityHeaders(
-  response: Response,
-  kabiroOrigin: string,
-  pageHint?: string,
-): Response {
+function applyHtmlHeaders(response: Response, kabiroOrigin: string, pageHint?: string): Response {
   const headers = new Headers(response.headers);
-  for (const [k, v] of [
-    ["cache-control", "no-store, no-transform"],
-    ["x-accel-buffering", "no"],
-    ["x-content-type-options", "nosniff"],
-    ["x-frame-options", "DENY"],
-    ["referrer-policy", "strict-origin-when-cross-origin"],
-    ["content-security-policy", HTML_DOCUMENT_CSP],
-  ] as const)
-    headers.set(k, v);
+  for (const [k, v] of HTML_HEADERS) headers.set(k, v);
   try {
     if (parseKabiroOrigin(kabiroOrigin).isHttps)
       headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
@@ -216,49 +124,68 @@ function applyHtmlDocumentSecurityHeaders(
   });
 }
 
+function serveIndexedAsset(asset: IndexedAsset, request: Request): Response {
+  const ae = request.headers.has("range")
+    ? ""
+    : (request.headers.get("accept-encoding") ?? "").toLowerCase();
+  const [variant, encoding] =
+    asset.br && BR_ACCEPTED.test(ae)
+      ? ([asset.br, "br"] as const)
+      : asset.gzip && GZIP_ACCEPTED.test(ae)
+        ? ([asset.gzip, "gzip"] as const)
+        : ([asset.raw, "identity"] as const);
+  const headers = new Headers({
+    "content-type": asset.contentType,
+    "cache-control": asset.cacheControl,
+    vary: "Accept-Encoding",
+    "x-content-type-options": "nosniff",
+  });
+  if (encoding !== "identity") headers.set("content-encoding", encoding);
+  if (asset.cacheable) {
+    headers.set("etag", variant.etag);
+    const inm = request.headers.get("if-none-match");
+    if (
+      inm?.split(",").some((v) => v.trim() === "*" || v.trim().replace(/^W\//, "") === variant.etag)
+    )
+      return new Response(null, { status: 304, headers });
+  }
+  headers.set("content-length", String(variant.size));
+  return new Response(request.method === "HEAD" ? null : variant.file, { headers });
+}
+
 export function createStaticAssets(
   directory: string,
   renderPage: (request: Request) => Promise<Response>,
   securityHeaders?: { kabiroOrigin: string; pageHint?: string | undefined },
 ) {
-  const root = resolve(directory);
-  const assets = indexStaticAssets(root);
+  const assets = indexStaticAssets(resolve(directory));
   const renderHtml = securityHeaders
-    ? async (request: Request) =>
-        applyHtmlDocumentSecurityHeaders(
-          await renderPage(request),
+    ? async (req: Request) =>
+        applyHtmlHeaders(
+          await renderPage(req),
           securityHeaders.kabiroOrigin,
           securityHeaders.pageHint,
         )
     : renderPage;
+
   return async (request: Request): Promise<Response> => {
-    if (!["GET", "HEAD"].includes(request.method))
+    if (request.method !== "GET" && request.method !== "HEAD")
       return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
-    const path = decodeRequestPath(request.url);
-    if (!path || isHiddenOrCompressedPath(path)) return new Response(null, { status: 404 });
+    let path: string;
+    try {
+      path = decodeURIComponent(new URL(request.url).pathname);
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+    if (path.split("/").some((p) => p.startsWith(".")) || /\0|\.(?:br|gz)$/.test(path))
+      return new Response(null, { status: 404 });
     if (path === "/") return renderHtml(request);
     const asset = assets.get(path);
-    if (!asset) {
-      return shouldFallbackToShell(path, request)
-        ? renderHtml(request)
-        : new Response(null, { status: 404 });
-    }
-    const headers = new Headers({
-      "content-type": asset.contentType,
-      "cache-control": asset.cacheControl,
-      vary: "Accept-Encoding",
-      "x-content-type-options": "nosniff",
-    });
-    const accepted = parseAcceptEncoding(request.headers.get("accept-encoding"));
-    const { variant, encoding } = selectVariant(asset, request, accepted);
-    if (encoding !== "identity") headers.set("content-encoding", encoding);
-    else if (accepted.identity === 0) return new Response(null, { status: 406, headers });
-    if (asset.cacheable) {
-      headers.set("etag", variant.etag);
-      if (matchesIfNoneMatch(request, variant.etag))
-        return new Response(null, { status: 304, headers });
-    }
-    headers.set("content-length", String(variant.size));
-    return new Response(request.method === "HEAD" ? null : variant.file, { headers });
+    if (asset) return serveIndexedAsset(asset, request);
+    const fallback =
+      !/^\/(?:api|internal|_server|assets|src)(?:\/|$)/.test(path) &&
+      !path.split("/").at(-1)?.includes(".") &&
+      Boolean(request.headers.get("accept")?.includes("text/html"));
+    return fallback ? renderHtml(request) : new Response(null, { status: 404 });
   };
 }

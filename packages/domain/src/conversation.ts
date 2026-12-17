@@ -15,33 +15,29 @@ import {
 import { turnUsageInput, unavailableTurnUsage } from "./usage";
 
 export const nonTicketConversationSpaceInput = z.enum(["project", "system", "agents"]);
-
 export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
 
 export const responseLocaleInput = z.enum(["en", "de"]);
-
 export type ResponseLocale = z.infer<typeof responseLocaleInput>;
-
-const studioFocusKindInput = z.enum([
-  "topology",
-  "service",
-  "datastore",
-  "release",
-  "target",
-  "incident",
-  "branch",
-  "blueprint",
-  "studio",
-  "agent",
-  "workflow",
-  "step",
-  "tool",
-  "trace",
-]);
 
 export const studioFocusInput = z.strictObject({
   studio: z.enum(["system", "agents"]),
-  kind: studioFocusKindInput,
+  kind: z.enum([
+    "topology",
+    "service",
+    "datastore",
+    "release",
+    "target",
+    "incident",
+    "branch",
+    "blueprint",
+    "studio",
+    "agent",
+    "workflow",
+    "step",
+    "tool",
+    "trace",
+  ]),
   id: trimmed(160),
   label: trimmed(120),
   subtitle: trimmedOpt(160).optional(),
@@ -50,11 +46,9 @@ export const studioFocusInput = z.strictObject({
     .refine((obj) => Object.keys(obj).length <= 12, "Too many focus metadata entries")
     .optional(),
 });
-
 export type StudioFocus = z.infer<typeof studioFocusInput>;
 
 const memberKey = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
-
 const workText = z.strictObject({
   title: trimmed(200),
   description: z.string().max(10000).default(""),
@@ -77,19 +71,16 @@ export const epicProposalInput = z
       .min(2)
       .max(12),
   })
-  .superRefine((proposal, context) => {
-    const members = new Map(proposal.members.map((member) => [member.key, member]));
+  .superRefine((proposal, ctx) => {
+    const members = new Map(proposal.members.map((m) => [m.key, m]));
     if (members.size !== proposal.members.length)
-      context.addIssue({ code: "custom", message: "Member keys must be unique" });
+      ctx.addIssue({ code: "custom", message: "Member keys must be unique" });
     const reused = new Set<string>();
     for (const member of proposal.members) {
       if (Boolean(member.existingTicketId) !== Boolean(member.expectedVersion))
-        context.addIssue({
-          code: "custom",
-          message: "Reused Tickets require their observed version",
-        });
+        ctx.addIssue({ code: "custom", message: "Reused Tickets require their observed version" });
       if (member.existingTicketId && reused.has(member.existingTicketId))
-        context.addIssue({ code: "custom", message: "Reuse each Ticket once" });
+        ctx.addIssue({ code: "custom", message: "Reuse each Ticket once" });
       if (member.existingTicketId) reused.add(member.existingTicketId);
       const visited = new Set<string>();
       const walk = (key: string): boolean => {
@@ -99,13 +90,12 @@ export const epicProposalInput = z
         return members.get(key)?.dependsOn.some(walk) ?? false;
       };
       if (member.dependsOn.some((key) => !members.has(key) || walk(key)))
-        context.addIssue({
+        ctx.addIssue({
           code: "custom",
           message: "Dependencies must name members and cannot cycle",
         });
     }
   });
-
 export type EpicProposal = z.infer<typeof epicProposalInput>;
 
 export const confirmEpicProposalInput = z.strictObject({
@@ -118,11 +108,9 @@ export const planningIntentInput = z.enum([
   "full-planning",
   "technical-planning",
 ]);
-
 export type PlanningIntent = z.infer<typeof planningIntentInput>;
 
 const conversationModeInput = z.enum(["plan", "build"]);
-
 export type ConversationMode = z.infer<typeof conversationModeInput>;
 
 export const sourceCitationInput = z
@@ -134,28 +122,27 @@ export const sourceCitationInput = z
     commitSha: gitCommitSha.optional(),
     path: nonEmpty(1000).optional(),
   })
-  .refine((value) => value.source !== "code" || (!!value.commitSha && !!value.path), {
+  .refine((v) => v.source !== "code" || (!!v.commitSha && !!v.path), {
     message: "Code citations require an exact commit and path",
   });
-
 export type SourceCitation = z.infer<typeof sourceCitationInput>;
-
-const questionOptionInput = z.strictObject({
-  id: z
-    .string()
-    .trim()
-    .regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
-  label: trimmed(160),
-  description: trimmedOpt(320).default(""),
-});
 
 const choiceQuestionFields = {
   prompt: trimmed(1_000),
   options: z
-    .array(questionOptionInput)
+    .array(
+      z.strictObject({
+        id: z
+          .string()
+          .trim()
+          .regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
+        label: trimmed(160),
+        description: trimmedOpt(320).default(""),
+      }),
+    )
     .min(2)
     .max(8)
-    .refine((options) => new Set(options.map((o) => o.id)).size === options.length, {
+    .refine((opts) => new Set(opts.map((o) => o.id)).size === opts.length, {
       message: "Question option identities must be unique",
     }),
   allowCustom: z.boolean().default(true),
@@ -170,14 +157,12 @@ export const interviewQuestionInput = z.discriminatedUnion("type", [
     placeholder: trimmedOpt(200).default("Write your answer"),
   }),
 ]);
-
 export type InterviewQuestion = z.infer<typeof interviewQuestionInput>;
 
 export const interviewAnswerInput = z.strictObject({
   selectedOptionIds: z.array(z.string()).max(8).default([]),
   customText: trimmedOpt(4_000).default(""),
 });
-
 export type InterviewAnswer = z.infer<typeof interviewAnswerInput>;
 
 const conversationTargetFields = {
@@ -195,9 +180,7 @@ export const conversationMessageInput = z
     studioFocus: studioFocusInput.optional(),
     locale: responseLocaleInput.optional(),
   })
-  .refine((value) => !value.intent || !!value.ticketId, {
-    message: "An Interview requires a Ticket",
-  });
+  .refine((v) => !v.intent || !!v.ticketId, { message: "An Interview requires a Ticket" });
 
 export const newConversationInput = z.strictObject(conversationTargetFields);
 
@@ -247,7 +230,6 @@ export const projectAgentOutput = z.discriminatedUnion("kind", [
     citations: citations(),
   }),
 ]);
-
 export type ProjectAgentOutput = z.infer<typeof projectAgentOutput>;
 
 export function normalizeInterviewAnswer(question: InterviewQuestion, value: InterviewAnswer) {
@@ -258,7 +240,7 @@ export function normalizeInterviewAnswer(question: InterviewQuestion, value: Int
     if (!answer.customText) throw new Error("An answer is required");
     return { selectedOptionIds: [], customText: answer.customText, labels: [answer.customText] };
   }
-  const options = new Map(question.options.map((option) => [option.id, option.label]));
+  const options = new Map(question.options.map((o) => [o.id, o.label]));
   if (options.size !== question.options.length)
     throw new Error("Question option identities must be unique");
   if (selected.some((id) => !options.has(id)))
@@ -279,10 +261,7 @@ export function normalizeInterviewAnswer(question: InterviewQuestion, value: Int
   };
 }
 
-const optionalString = z.preprocess(
-  (value) => (value === null ? undefined : value),
-  z.string().optional(),
-);
+const optionalString = z.preprocess((v) => (v === null ? undefined : v), z.string().optional());
 
 export const agentMessageSchema = z.object({
   id: z.string(),
@@ -307,45 +286,38 @@ export const agentMessageSchema = z.object({
     })
     .optional(),
 });
-
 export type AgentMessage = z.infer<typeof agentMessageSchema>;
-
-const attachmentMediaTypes = [
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "application/pdf",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "text/plain",
-  "text/markdown",
-] as const;
 
 export const attachmentInput = z.strictObject({
   id: z.uuid(),
   projectId: z.uuid(),
   name: trimmed(240),
-  mediaType: z.enum(attachmentMediaTypes),
+  mediaType: z.enum([
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+  ]),
   bytes: posInt,
   sha256: sha256Hex,
   draftId: z.uuid().optional(),
 });
-
 export type AttachmentInput = z.infer<typeof attachmentInput>;
 
 export const attachmentLimits = {
   fileBytes: 10 * 1024 * 1024,
   messageBytes: 20 * 1024 * 1024,
 } as const;
-
 const reference = new RegExp(`\\/api\\/attachments\\/(${UUID_PATTERN})(?=[/)\\s"'\\\\]|$)`, "gi");
 
 export function attachmentIDs(content: string): string[] {
   const authored = content.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, "").replace(/`[^`]*`/g, "");
   return [
     ...new Set(
-      [...authored.matchAll(reference)].flatMap((match) =>
-        match[1] ? [match[1].toLowerCase()] : [],
-      ),
+      [...authored.matchAll(reference)].flatMap((m) => (m[1] ? [m[1].toLowerCase()] : [])),
     ),
   ];
 }
@@ -375,7 +347,6 @@ export const attachmentSummary = z.strictObject({
   failure: z.string().nullable(),
   pages: nonNegInt,
 });
-
 export type AttachmentSummary = z.infer<typeof attachmentSummary>;
 
 export const attachmentReadInput = z.strictObject({
@@ -383,12 +354,10 @@ export const attachmentReadInput = z.strictObject({
   page: nonNegInt.default(0),
   offset: nonNegInt.default(0),
 });
-
 export const attachmentListInput = z.strictObject({
   offset: nonNegInt.default(0),
   contextOffset: nonNegInt.default(0),
 });
-
 export const attachmentToolCallInput = z.discriminatedUnion("name", [
   z.strictObject({ name: z.literal("attachment_list"), arguments: attachmentListInput }),
   z.strictObject({ name: z.literal("attachment_read"), arguments: attachmentReadInput }),
@@ -413,42 +382,36 @@ type ClarificationEntry = {
   payload?: Record<string, unknown> | undefined;
 };
 
-export function supersedesClarification(entry: ClarificationEntry) {
-  return entry.kind === "question" || entry.kind === "requirement" || entry.kind === "user-message";
-}
+export const supersedesClarification = (e: ClarificationEntry) =>
+  e.kind === "question" || e.kind === "requirement" || e.kind === "user-message";
 
 export function unansweredClarification<T extends ClarificationEntry>(entries: readonly T[]) {
   const answered = new Set<string>();
-  let latestClarification = Number.NEGATIVE_INFINITY;
-  for (const entry of entries) {
-    if (entry.kind === "answer" && entry.inReplyToEntryId) answered.add(entry.inReplyToEntryId);
-    if (supersedesClarification(entry))
-      latestClarification = Math.max(latestClarification, entry.ordinal);
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const e of entries) {
+    if (e.kind === "answer" && e.inReplyToEntryId) answered.add(e.inReplyToEntryId);
+    if (supersedesClarification(e)) latest = Math.max(latest, e.ordinal);
   }
-  return entries.find(
-    (entry) =>
-      entry.kind === "question" && !answered.has(entry.id) && entry.ordinal >= latestClarification,
-  );
+  return entries.find((e) => e.kind === "question" && !answered.has(e.id) && e.ordinal >= latest);
 }
 
-export function clarificationAction(input: {
+export const clarificationAction = (i: {
   question: boolean;
   working: boolean;
   open: boolean;
   started: boolean;
-}) {
-  if (input.working) return { label: "Clarification in progress", status: input.open };
-  if (input.question) return { label: "Continue clarification", status: input.open };
-  return { label: input.started ? "Clarify further with AI" : "Ask AI to clarify", status: false };
-}
+}) =>
+  i.working
+    ? { label: "Clarification in progress", status: i.open }
+    : i.question
+      ? { label: "Continue clarification", status: i.open }
+      : { label: i.started ? "Clarify further with AI" : "Ask AI to clarify", status: false };
 
 export const researchSource = z.enum(["knowledge", "ticket", "epic"]);
-
 export const projectSearchInput = z.strictObject({
   query: trimmed(500),
   source: researchSource.optional(),
 });
-
 export const projectReadInput = z.strictObject({
   source: researchSource,
   id: z.uuid(),
@@ -483,10 +446,8 @@ export const projectAgentProgressInput = z.object({
   phase: z.enum(["guidance", "thinking", "searching", "reading", "validating"]),
   completedLookups: nonNegInt,
 });
-
 export type ProjectAgentProgress = z.infer<typeof projectAgentProgressInput>;
 
-// Public read projection. Execution leases, commands and instruction bodies stay server-side.
 export const turnObservationInput = z.object({
   id: z.uuid(),
   commandId: z.uuid(),
@@ -511,7 +472,6 @@ export const turnObservationInput = z.object({
     )
     .max(16),
 });
-
 export type TurnObservation = z.infer<typeof turnObservationInput>;
 
 const conversationEntrySchema = z.object({
@@ -527,7 +487,6 @@ const conversationEntrySchema = z.object({
   requirementRevisionId: optionalString,
   createdAt: z.string(),
 });
-
 export type ConversationEntry = z.infer<typeof conversationEntrySchema>;
 
 export const conversationViewSchema = z.object({
@@ -564,21 +523,15 @@ export const conversationViewSchema = z.object({
   entries: z.array(conversationEntrySchema),
   turn: turnObservationInput.optional(),
 });
-
 export type ConversationView = z.infer<typeof conversationViewSchema>;
 
 export const conversationStreamEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("admitted"), turnId: z.uuid() }),
   z.object({ type: z.literal("heartbeat") }),
-  z.object({
-    type: z.literal("progress"),
-    turnId: z.uuid(),
-    progress: projectAgentProgressInput,
-  }),
+  z.object({ type: z.literal("progress"), turnId: z.uuid(), progress: projectAgentProgressInput }),
   z.object({ type: z.literal("answer"), turnId: z.uuid(), text: z.string().max(12_000) }),
   z.object({ type: z.literal("answer-delta"), turnId: z.uuid(), delta: z.string().max(12_000) }),
   z.object({ type: z.literal("complete"), conversation: conversationViewSchema }),
   z.object({ type: z.literal("error"), error: z.string() }),
 ]);
-
 export type ConversationStreamEvent = z.infer<typeof conversationStreamEventSchema>;

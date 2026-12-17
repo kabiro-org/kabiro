@@ -83,10 +83,7 @@ const tierCardClass = (active: boolean) =>
       : "border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] hover:border-line-strong"
   }`;
 
-const initialPolicyFor = (
-  value: UsageSettingsView,
-  projectID: string | undefined,
-): ExecutionPolicy =>
+const initialPolicyFor = (value: UsageSettingsView, projectID?: string): ExecutionPolicy =>
   projectID
     ? (value.project ??
       executionPolicy.parse({
@@ -135,8 +132,7 @@ export function UsageSettings(props: {
   const selectedScope = createMemo<"project" | "system">(() => {
     const cur = rawScope();
     if (cur === "system" && effectiveProjectID() && !props.systemManager) return "project";
-    if (cur === "project" && !effectiveProjectID()) return "system";
-    return cur;
+    return cur === "project" && !effectiveProjectID() ? "system" : cur;
   });
   const [selectedMonth, setSelectedMonth] = createSignal<string | null>(null);
   const [egressInput, setEgressInput] = createSignal("");
@@ -228,10 +224,8 @@ export function UsageSettings(props: {
   function addEgressHost() {
     const host = egressInput().trim().toLowerCase();
     if (!host) return;
-    if (!isAllowedEgressHostname(host)) {
-      setEgressError(t("settingsCore.usageEgressHostsInvalid"));
-      return;
-    }
+    if (!isAllowedEgressHostname(host))
+      return setEgressError(t("settingsCore.usageEgressHostsInvalid"));
     setEgressError("");
     setEgressInput("");
     if (!form.draft.policy.egressHosts.includes(host))
@@ -345,7 +339,6 @@ export function UsageSettings(props: {
                     </span>
                   </div>
                 </div>
-
                 <Show when={!activeProjectID() && current().canEdit}>
                   <label class="grid gap-1 text-xs text-ink-muted max-w-64">
                     {t("settingsCore.usageInstallationTimezone")}
@@ -385,7 +378,6 @@ export function UsageSettings(props: {
                     )}
                   </For>
                 </fieldset>
-
                 <Show when={current().canEdit}>
                   <div class="grid gap-2">
                     <span class="text-xs font-medium text-ink">
@@ -407,7 +399,6 @@ export function UsageSettings(props: {
                       </For>
                     </div>
                   </div>
-
                   <div class="grid gap-2">
                     <span class="text-xs font-medium text-ink">
                       {t("settingsCore.usageEgressHostsLabel")}
@@ -461,7 +452,6 @@ export function UsageSettings(props: {
                     </Show>
                   </div>
                 </Show>
-
                 <Show when={current().canEdit && form.dirty()}>
                   <div class="flex justify-end gap-2 pt-2 border-t border-line-subtle">
                     <button
@@ -516,21 +506,22 @@ export function UsageSettings(props: {
                     </thead>
                     <tbody>
                       <For each={current().summary}>
-                        {(row) => {
-                          const purposeKey = PURPOSE_KEYS[row.purpose];
-                          return (
-                            <tr class="border-b border-line-subtle/60">
-                              <td class="py-2 pr-3">{purposeKey ? t(purposeKey) : row.purpose}</td>
-                              <td class="py-2 pr-3 font-mono">
-                                {row.provider}/{row.model}
-                              </td>
-                              <td class="py-2 pr-3 text-right">
-                                {formatNumber(Number(row.input))} /{" "}
-                                {formatNumber(Number(row.output))}
-                              </td>
-                            </tr>
-                          );
-                        }}
+                        {(row) => (
+                          <tr class="border-b border-line-subtle/60">
+                            <td class="py-2 pr-3">
+                              {(() => {
+                                const key = PURPOSE_KEYS[row.purpose];
+                                return key ? t(key) : row.purpose;
+                              })()}
+                            </td>
+                            <td class="py-2 pr-3 font-mono">
+                              {row.provider}/{row.model}
+                            </td>
+                            <td class="py-2 pr-3 text-right">
+                              {formatNumber(Number(row.input))} / {formatNumber(Number(row.output))}
+                            </td>
+                          </tr>
+                        )}
                       </For>
                     </tbody>
                   </table>

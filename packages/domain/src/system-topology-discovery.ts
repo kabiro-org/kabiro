@@ -267,7 +267,6 @@ export function detectRepoDeliveryArtifacts(
 
 type TopologyNodeSpec = Omit<SystemTopologyNode, "metrics" | "recentIncidents" | "health"> &
   Partial<Pick<SystemTopologyNode, "health" | "metrics" | "recentIncidents">>;
-
 export type TopologyGraphBuilder = ReturnType<typeof createTopologyGraphBuilder>;
 
 export function createTopologyGraphBuilder() {
@@ -349,10 +348,9 @@ export function discoverRepoServicesAndDatastores(
       /postgres|drizzle|migrations/i,
     ],
     ["datastore:redis", "Redis / Cache", "In-memory store", /redis|valkey/i, /redis|valkey/i],
-  ] as const) {
+  ] as const)
     if ((tpl?.content && tplRe.test(tpl.content)) || clean.some((p) => pathRe.test(p)))
       builder.ensureNode({ id, kind: "datastore", label, subtitle, source: "repo", repoPath });
-  }
 }
 
 export function discoverStudioEntities(
@@ -383,10 +381,9 @@ export function discoverStudioEntities(
       if (toId) builder.addEdge(fromId, toId, "calls", "sub-agent", false);
     }
   }
-  for (const wf of discovered.repoWorkflows) {
-    const nodeId = `workflow:${slugifyAgentName(wf.id)}`;
+  for (const wf of discovered.repoWorkflows)
     builder.ensureNode({
-      id: nodeId,
+      id: `workflow:${slugifyAgentName(wf.id)}`,
       kind: "workflow",
       label: wf.name,
       subtitle: wf.path,
@@ -394,7 +391,6 @@ export function discoverStudioEntities(
       repoPath: wf.path,
       workflowId: wf.id,
     });
-  }
 }
 
 export function discoverMcpNodes(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {

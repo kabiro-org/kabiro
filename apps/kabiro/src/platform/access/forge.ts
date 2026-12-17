@@ -18,6 +18,8 @@ import type { createIdentityConfiguration } from "./identity-configuration";
 type Database = ReturnType<typeof createDatabase>;
 
 const forgeKeyQueue = createKeyedQueue();
+const FORGE_CONNECTION_KEY = "forge_connection";
+const VERIFICATION_WORKFLOW_PATH = ".forgejo/workflows/kabiro-verification.yml";
 
 export function createForgeAccessReconciliation(options: {
   database: Database;
@@ -28,6 +30,7 @@ export function createForgeAccessReconciliation(options: {
 }) {
   const { database, forge, owner } = options;
   const origins = new Set([new URL(options.origin).origin, new URL(options.publicOrigin).origin]);
+
   async function protectMain(
     projectID: string,
     repository: string,
@@ -35,61 +38,33 @@ export function createForgeAccessReconciliation(options: {
     protectWorkflow?: boolean,
   ) {
     await forgeKeyQueue.run(`forge-branch:${projectID}:${branch}`, async () => {
+      let protectedFiles: string | undefined;
       if (protectWorkflow !== undefined) {
-        await forge.protectBranch({
-          owner,
-          repository,
-          branch,
-          writers: [],
-          merger: owner,
-          protectedFiles: protectWorkflow ? ".forgejo/workflows/kabiro-verification.yml" : "",
-        });
-        return;
+        protectedFiles = protectWorkflow ? VERIFICATION_WORKFLOW_PATH : "";
+      } else {
+        const [unreadyImport] = await database.db
+          .select({ id: projectTable.id })
+          .from(projectTable)
+          .where(
+            and(
+              eq(projectTable.id, projectID),
+              typedSQL`${projectTable.setupState}->'repositoryIntent'->>'kind' = 'import'`,
+              typedSQL`${projectTable.setupState}->'repositoryIntent'->>'state' = 'committed'`,
+              typedSQL`(${projectTable.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
+            ),
+          )
+          .limit(1);
+        if (!unreadyImport) protectedFiles = VERIFICATION_WORKFLOW_PATH;
       }
-      const db = database.db;
-      const [unreadyImport] = await db
-        .select({ id: projectTable.id })
-        .from(projectTable)
-        .where(
-          and(
-            eq(projectTable.id, projectID),
-            typedSQL`${projectTable.setupState}->'repositoryIntent'->>'kind' = 'import'`,
-            typedSQL`${projectTable.setupState}->'repositoryIntent'->>'state' = 'committed'`,
-            typedSQL`(${projectTable.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
-          ),
-        )
-        .limit(1);
       await forge.protectBranch({
         owner,
         repository,
         branch,
         writers: [],
         merger: owner,
-        ...(unreadyImport ? {} : { protectedFiles: ".forgejo/workflows/kabiro-verification.yml" }),
+        ...(protectedFiles !== undefined ? { protectedFiles } : {}),
       });
     });
-  }
-
-  function assertValidGrantRepository(repositoryURL: string, slug: string) {
-    const repository = new URL(repositoryURL);
-    if (
-      repository.username ||
-      repository.password ||
-      repository.search ||
-      repository.hash ||
-      !origins.has(repository.origin) ||
-      repository.pathname.replace(/\.git$/, "") !== `/${owner}/${slug}`
-    )
-      throw new Error("Kabiro Project repository differs from its recorded forge identity");
-  }
-
-  async function reconcileProjectGrant(
-    userID: string,
-    project: { id: string; slug: string; repositoryURL: string; branch: string; grant: boolean },
-  ) {
-    if (project.grant) assertValidGrantRepository(project.repositoryURL, project.slug);
-    if (project.grant) await protectMain(project.id, project.slug, project.branch);
-    await forge.repositoryGrant(owner, project.slug, userID, project.grant);
   }
 
   return {
@@ -105,15 +80,15 @@ export function createForgeAccessReconciliation(options: {
         .innerJoin(projectTable, eq(projectTable.id, changeTable.projectId))
         .where(eq(changeTable.id, changeID));
       if (!change) throw new Error("Forge Change branch is unavailable");
-      await forgeKeyQueue.run(`forge-branch:${change.projectID}:${change.branch}`, async () => {
-        await forge.protectBranch({
+      await forgeKeyQueue.run(`forge-branch:${change.projectID}:${change.branch}`, () =>
+        forge.protectBranch({
           owner,
           repository: change.repository,
           branch: change.branch,
           writers,
           merger: owner,
-        });
-      });
+        }),
+      );
     },
     async reconcile(userID: string) {
       const [connection] = await database.db
@@ -123,7 +98,7 @@ export function createForgeAccessReconciliation(options: {
         .from(installationSetting)
         .where(
           and(
-            eq(installationSetting.key, "forge_connection"),
+            eq(installationSetting.key, FORGE_CONNECTION_KEY),
             eq(installationSetting.state, "ready"),
           ),
         );
@@ -159,15 +134,14 @@ export function createForgeAccessReconciliation(options: {
         if (!person) throw new Error("Kabiro account access is unavailable");
         const existing = await forge.readAccount(forgeUsername(userID));
         if (!person.allowed && !existing) return;
-        // Disable first, before grant removals. Enabled users remain prohibited until all grants agree.
-        await forge.ensureAccount({
+        const accountBase = {
           userID,
           sourceID: connection.sourceID,
           email: person.email,
           name: person.name,
-          enabled: false,
-          suspended: person.allowed,
-        });
+        };
+        // Disable first, before grant removals. Enabled users remain prohibited until all grants agree.
+        await forge.ensureAccount({ ...accountBase, enabled: false, suspended: person.allowed });
         const everyProject = await db
           .select({
             id: projectTable.id,
@@ -189,37 +163,35 @@ export function createForgeAccessReconciliation(options: {
           })
           .from(projectTable)
           .orderBy(projectTable.id);
-        // A Project hosted elsewhere has no repository here to grant on. It must not stop the
-        // grants of the Projects that are.
-        const projects = everyProject.filter((project) =>
-          origins.has(new URL(project.repositoryURL).origin),
-        );
+        const projects = everyProject.filter((p) => origins.has(new URL(p.repositoryURL).origin));
         await forge.removeAlternativeGrants(
           userID,
-          projects
-            .filter((project) => project.grant)
-            .map((project) => ({ owner, name: project.slug })),
+          projects.filter((p) => p.grant).map((p) => ({ owner, name: p.slug })),
         );
-        for (const project of projects) {
-          await reconcileProjectGrant(userID, project);
+        for (const p of projects) {
+          if (p.grant) {
+            const repo = new URL(p.repositoryURL);
+            if (
+              repo.username ||
+              repo.password ||
+              repo.search ||
+              repo.hash ||
+              !origins.has(repo.origin) ||
+              repo.pathname.replace(/\.git$/, "") !== `/${owner}/${p.slug}`
+            )
+              throw new Error("Kabiro Project repository differs from its recorded forge identity");
+            await protectMain(p.id, p.slug, p.branch);
+          }
+          await forge.repositoryGrant(owner, p.slug, userID, p.grant);
         }
-        if (!person.allowed) return;
-        await forge.ensureAccount({
-          userID,
-          sourceID: connection.sourceID,
-          email: person.email,
-          name: person.name,
-          enabled: true,
-        });
+        if (person.allowed) await forge.ensureAccount({ ...accountBase, enabled: true });
       });
     },
   };
 }
 
-const FORGE_CONNECTION_KEY = "forge_connection";
-
 export function createForgeIdentityRoutes(options: {
-  database: ReturnType<typeof createDatabase>;
+  database: Database;
   identity: Pick<ReturnType<typeof createIdentityConfiguration>, "ensureForgeClient"> & {
     requireFresh: (request: Request) => Promise<unknown>;
   };
@@ -230,32 +202,32 @@ export function createForgeIdentityRoutes(options: {
   const access = createAccessController(options.database);
   return async (request: Request, userID: string): Promise<Response | undefined> => {
     const path = new URL(request.url).pathname;
-    if (!["/api/admin/forge/client", "/api/admin/forge/connection"].includes(path))
+    if (path !== "/api/admin/forge/client" && path !== "/api/admin/forge/connection")
       return undefined;
     if (request.method !== "POST") return new Response(null, { status: 405 });
     await access.requireSystemManager(userID);
     await options.identity.requireFresh(request);
+    const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
+    if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+    const db = drizzleTransaction(options.database.client);
+
     if (path.endsWith("/client")) {
-      const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
-      if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
       const input = z
         .object({ redirectURI: z.url(), discoveryURL: z.url() })
         .strict()
         .parse(parsed.value);
-      const callback = new URL(input.redirectURI);
+      const cb = new URL(input.redirectURI);
       if (
-        callback.origin !== options.forgeOrigin ||
-        callback.pathname !== "/user/oauth2/Kabiro/callback" ||
-        callback.username ||
-        callback.password ||
-        callback.search ||
-        callback.hash
+        cb.origin !== options.forgeOrigin ||
+        cb.pathname !== "/user/oauth2/Kabiro/callback" ||
+        cb.username ||
+        cb.password ||
+        cb.search ||
+        cb.hash
       )
         return json({ error: "Forge callback differs from this installation" }, 400);
       if (input.discoveryURL !== options.discoveryURL)
         return json({ error: "Forge discovery differs from this installation" }, 400);
-      // Record the native source identity before creating its OAuth client.
-      const db = drizzleTransaction(options.database.client);
       await db
         .insert(installationSetting)
         .values({
@@ -285,24 +257,22 @@ export function createForgeIdentityRoutes(options: {
         intent.redirectURI !== input.redirectURI
       )
         return json({ error: "Forge connection identity differs from its intent" }, 409);
-      const clientID = await options.identity.ensureForgeClient(request.headers, input.redirectURI);
-      return json({ clientID });
+      return json({
+        clientID: await options.identity.ensureForgeClient(request.headers, input.redirectURI),
+      });
     }
-    const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
-    if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+
     const { sourceID } = z
       .object({ sourceID: z.number().int().positive() })
       .strict()
       .parse(parsed.value);
-    const db = drizzleTransaction(options.database.client);
-    const observedAt = new Date().toISOString();
     const [intent] = await db
       .update(installationSetting)
       .set({
         state: "ready",
         payload: typedSQL`${installationSetting.payload} || ${JSON.stringify({
           sourceId: sourceID,
-          observedAt,
+          observedAt: new Date().toISOString(),
         })}::text::jsonb`,
         updatedBy: userID,
         updatedAt: typedSQL`now()`,

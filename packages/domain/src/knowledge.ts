@@ -2,19 +2,7 @@ import { diffChars } from "diff";
 import { z } from "zod";
 import { hasParentCycle, nonEmpty, posInt, trimmed } from "./schema-primitives";
 
-const knowledgePageInput = z.strictObject({
-  title: trimmed(200),
-  slug: trimmed(160).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-  body: nonEmpty(120_000),
-  sources: z.array(nonEmpty(500)).max(64),
-});
-
-export const knowledgeEditInput = z.strictObject({
-  expectedVersion: posInt,
-  title: trimmed(200),
-  body: nonEmpty(120_000),
-});
-
+const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const knowledgeIcons = [
   "knowledge",
   "home",
@@ -23,25 +11,30 @@ export const knowledgeIcons = [
   "preview",
   "settings",
 ] as const;
-
 export type KnowledgeIcon = (typeof knowledgeIcons)[number];
+
+export const knowledgeEditInput = z.strictObject({
+  expectedVersion: posInt,
+  title: trimmed(200),
+  body: nonEmpty(120_000),
+});
 
 export const wikiGenerationOutput = z.strictObject({
   pages: z
     .array(
-      knowledgePageInput
-        .extend({
-          id: z.uuid().nullable(),
-          parentSlug: z
-            .string()
-            .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
-            .nullable(),
-          icon: z.enum(knowledgeIcons).optional(),
-        })
-        .strict(),
+      z.strictObject({
+        title: trimmed(200),
+        slug: trimmed(160).regex(slugPattern),
+        body: nonEmpty(120_000),
+        sources: z.array(nonEmpty(500)).max(64),
+        id: z.uuid().nullable(),
+        parentSlug: z.string().regex(slugPattern).nullable(),
+        icon: z.enum(knowledgeIcons).optional(),
+      }),
     )
     .max(12),
 });
+export type WikiGenerationOutput = z.infer<typeof wikiGenerationOutput>;
 
 export type WikiGenerationProgress = {
   phase: "planning" | "writing" | "publishing" | "done";
@@ -62,8 +55,6 @@ export type WikiPageSnapshot = {
   state: string;
   citations: Array<{ path: string; commitSha: string }>;
 };
-
-export type WikiGenerationOutput = z.infer<typeof wikiGenerationOutput>;
 
 function validatePageParent(
   page: WikiGenerationOutput["pages"][number],
@@ -105,7 +96,7 @@ export function validateWikiGeneration(
     } else if (pages.some((current) => current.slug === page.slug)) {
       throw new Error("Wiki update duplicates an existing or archived page");
     }
-    if (!page.sources.length || page.sources.some((path) => !readPaths.has(path)))
+    if (!page.sources.length || page.sources.some((p) => !readPaths.has(p)))
       throw new Error("Wiki update must cite sources actually read");
     validatePageParent(page, output.pages, pages);
   }
@@ -118,10 +109,6 @@ const stopwords: Record<string, readonly string[]> = {
   en: "the and is not with for of to in on this that are be or as it from by an".split(" "),
 };
 
-/**
- * The language the Project's own documentation is written in, when it is clearly German or
- * English. Anything else returns undefined and agents match the repository's documentation.
- */
 export function documentationLanguage(samples: readonly string[]): "de" | "en" | undefined {
   const words = samples
     .join("\n")
@@ -137,22 +124,13 @@ export function documentationLanguage(samples: readonly string[]): "de" | "en" |
   return german > english * 1.5 ? "de" : english > german * 1.5 ? "en" : undefined;
 }
 
-const pageMetaBase = {
-  projectId: z.uuid(),
-  pageId: z.uuid(),
-  expectedVersion: posInt,
-};
-
+const pageMetaBase = { projectId: z.uuid(), pageId: z.uuid(), expectedVersion: posInt };
 export const moveKnowledgePageInput = z.object({
   ...pageMetaBase,
   parentId: z.uuid().nullable(),
   beforeId: z.uuid().nullable(),
 });
-
-export const knowledgePageIconInput = z.object({
-  ...pageMetaBase,
-  icon: z.enum(knowledgeIcons),
-});
+export const knowledgePageIconInput = z.object({ ...pageMetaBase, icon: z.enum(knowledgeIcons) });
 
 type KnowledgeNode = {
   id: string;
@@ -161,34 +139,30 @@ type KnowledgeNode = {
   title: string;
 };
 
-export function pageSiblings<T extends KnowledgeNode>(
+export const pageSiblings = <T extends KnowledgeNode>(
   pages: readonly T[],
   parentId: string | null,
-) {
-  return pages
-    .filter((page) => (page.parentId ?? null) === parentId)
+) =>
+  pages
+    .filter((p) => (p.parentId ?? null) === parentId)
     .sort(
       (a, b) =>
         a.sortOrder - b.sortOrder || a.title.localeCompare(b.title) || a.id.localeCompare(b.id),
     );
-}
 
-/** The returned order is shared by optimistic and authoritative planning mutations. */
 export function movePageOrder(
   pages: readonly KnowledgeNode[],
   id: string,
   parentId: string | null,
   beforeId: string | null,
 ) {
-  if (!pages.some((page) => page.id === id)) throw new Error("Wiki page not found");
-  if (parentId && !pages.some((page) => page.id === parentId))
-    throw new Error("Parent page not found");
+  if (!pages.some((p) => p.id === id)) throw new Error("Wiki page not found");
+  if (parentId && !pages.some((p) => p.id === parentId)) throw new Error("Parent page not found");
   if (hasParentCycle(pages, id, parentId)) throw new Error("Wiki pages cannot contain a cycle");
-  const siblings = pageSiblings(pages, parentId).filter((page) => page.id !== id);
-  const index =
-    beforeId === null ? siblings.length : siblings.findIndex((page) => page.id === beforeId);
+  const siblings = pageSiblings(pages, parentId).filter((p) => p.id !== id);
+  const index = beforeId === null ? siblings.length : siblings.findIndex((p) => p.id === beforeId);
   if (index < 0 || beforeId === id) throw new Error("Move target is not a sibling");
-  const ids = siblings.map((page) => page.id);
+  const ids = siblings.map((p) => p.id);
   ids.splice(index, 0, id);
   return ids;
 }
@@ -218,14 +192,12 @@ function edits(base: string, next: string): Edit[] {
   return result;
 }
 
-/** Character offsets, not headings, identify changes. Ambiguity retains the local draft. */
 export function mergeDocumentText(base: string, local: string, remote: string) {
   if (local === remote || remote === base) return { text: local, conflict: false };
   if (local === base) return { text: remote, conflict: false };
   const ours = edits(base, local);
-  const theirs = edits(base, remote);
   const combined = [...ours];
-  for (const next of theirs) {
+  for (const next of edits(base, remote)) {
     let duplicate = false;
     for (const own of ours) {
       if (own.start === next.start && own.end === next.end && own.text === next.text) {
@@ -246,7 +218,6 @@ export function mergeDocumentText(base: string, local: string, remote: string) {
   return { text, conflict: false };
 }
 
-/** Keep the human edit separate from the next generated baseline, not just today's visible text. */
 export function mergeGeneratedDocument(base: string, human: string, generated: string) {
   const conflict = () => ({ body: human, generatedBody: base, conflict: true });
   const result = (body: string, generatedBody: string) =>
@@ -259,20 +230,17 @@ export function mergeGeneratedDocument(base: string, human: string, generated: s
   if (base.length && start >= 0 && start === human.lastIndexOf(base)) {
     const before = human.slice(0, start);
     const after = human.slice(start + base.length);
-    // Notes outside the generated document do not overlap a rewritten first/last
-    // paragraph. Character merging alone treats their boundary offsets as conflicts.
     if ((!before || before.endsWith("\n\n")) && (!after || after.startsWith("\n\n"))) {
       let next = generated;
       for (const block of [before.replace(/\n+$/, ""), after.replace(/^\n+/, "")]) {
         if (!block) continue;
-        const index = next.indexOf(block);
+        const idx = next.indexOf(block);
         if (
-          index >= 0 &&
-          (index === 0 || next.slice(0, index).endsWith("\n\n")) &&
-          (index + block.length === next.length ||
-            next.slice(index + block.length).startsWith("\n\n"))
+          idx >= 0 &&
+          (idx === 0 || next.slice(0, idx).endsWith("\n\n")) &&
+          (idx + block.length === next.length || next.slice(idx + block.length).startsWith("\n\n"))
         )
-          next = (next.slice(0, index) + next.slice(index + block.length)).trim();
+          next = (next.slice(0, idx) + next.slice(idx + block.length)).trim();
       }
       next = next.trim();
       return result(before + next + after, next);
@@ -280,11 +248,8 @@ export function mergeGeneratedDocument(base: string, human: string, generated: s
   }
   const merged = mergeDocumentText(base, human, generated);
   if (merged.conflict) return conflict();
-  // The writer may already have repeated the human edit. Undo that edit only in
-  // the stored generated baseline, so the next generation still sees its owner.
   const baseline = mergeDocumentText(human, base, generated);
-  if (baseline.conflict) return conflict();
-  return result(merged.text, baseline.text);
+  return baseline.conflict ? conflict() : result(merged.text, baseline.text);
 }
 
 export function withoutRepeatedTitle(body: string, title: string) {

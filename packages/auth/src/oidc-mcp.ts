@@ -36,13 +36,9 @@ export function createOidcMcpHelpers(deps: {
   const resourceActions = oauthProviderResourceClient(auth).getActions();
 
   async function mcpConsentDetails(request: Request, query: string) {
-    const session = await getSession(request);
-    if (!session) throw new APIError("UNAUTHORIZED");
-    const parameters = new URLSearchParams(query);
-    const clientID = z
-      .string()
-      .startsWith(kabiroMCPClientPrefix)
-      .parse(parameters.get("client_id"));
+    if (!(await getSession(request))) throw new APIError("UNAUTHORIZED");
+    const params = new URLSearchParams(query);
+    const clientID = z.string().startsWith(kabiroMCPClientPrefix).parse(params.get("client_id"));
     const [registered] = await db
       .select({ name: oauthClient.name })
       .from(oauthClient)
@@ -58,40 +54,35 @@ export function createOidcMcpHelpers(deps: {
       clientID,
       name: registered.name ?? "MCP client",
       scopes:
-        parameters
+        params
           .get("scope")
           ?.split(/\s+/)
-          .filter((scope) => kabiroMCPScopes.some((allowed) => allowed === scope)) ?? [],
+          .filter((s) => kabiroMCPScopes.some((a) => a === s)) ?? [],
     };
   }
 
   return {
+    mcpConsentDetails,
     async mcpDiscovery() {
-      const metadata = await auth.api.getOAuthServerConfig();
       return {
-        ...metadata,
+        ...(await auth.api.getOAuthServerConfig()),
         registration_endpoint: `${baseURL}/api/auth/mcp/register`,
         scopes_supported: [...kabiroMCPScopes],
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
       };
     },
-
-    async mcpResourceMetadata() {
-      return resourceActions.getProtectedResourceMetadata({
+    mcpResourceMetadata: () =>
+      resourceActions.getProtectedResourceMetadata({
         resource: kabiroMCPResource(baseURL),
         authorization_servers: [`${baseURL}/api/auth`],
         scopes_supported: ["kabiro:read", "kabiro:work"],
         bearer_methods_supported: ["header"],
         resource_name: "Kabiro workspaces",
-      });
-    },
-
+      }),
     async mcpSession(request: Request) {
       if (policy.emergencyOnly) throw new APIError("UNAUTHORIZED");
       const payload = await resourceActions.verifyAccessTokenRequest(request, {
-        // Omit jwksUrl so @better-auth/oauth-provider verifies in-process via localJwks
-        // instead of making an HTTP loopback request to /api/auth/jwks.
         verifyOptions: { audience: kabiroMCPResource(baseURL) },
         requiredScopes: ["kabiro:read"],
       });
@@ -120,25 +111,12 @@ export function createOidcMcpHelpers(deps: {
         )
         .limit(1);
       if (!row) throw new APIError("UNAUTHORIZED", { message: "Kabiro MCP access was revoked" });
-      return {
-        userID,
-        sessionID,
-        clientID,
-        scopes: scopes.filter((scope) => row.scopes.includes(scope)),
-      };
+      return { userID, sessionID, clientID, scopes: scopes.filter((s) => row.scopes.includes(s)) };
     },
-
-    mcpConsentDetails,
-
     async mcpConsent(request: Request, query: string, accept: boolean, work: boolean) {
       await mcpConsentDetails(request, query);
-      const requested = new URLSearchParams(query).get("scope")?.split(/\s+/) ?? [];
-      const scope = requested
-        .filter(
-          (value) =>
-            kabiroMCPScopes.some((allowed) => allowed === value) &&
-            (work || value !== "kabiro:work"),
-        )
+      const scope = (new URLSearchParams(query).get("scope")?.split(/\s+/) ?? [])
+        .filter((v) => kabiroMCPScopes.some((a) => a === v) && (work || v !== "kabiro:work"))
         .join(" ");
       const headers = new Headers(request.headers);
       headers.set("origin", new URL(baseURL).origin);
@@ -155,13 +133,10 @@ export function createOidcMcpHelpers(deps: {
         throw new APIError("BAD_REQUEST", { message: "OAuth consent was not accepted" });
       return z.object({ redirect: z.boolean(), url: z.url() }).parse(await response.json());
     },
-
     async discovery() {
       const native = await auth.api.getOpenIdConfig();
       if (!internalIssuer) return forgeBackchannelMetadata(native, backchannel);
       const internal = (url: string) => `${internalIssuer.origin}${new URL(url).pathname}`;
-      // Browser authorization remains public. Native claims and server-to-server discovery
-      // use the same issuer reached from local Docker, without disabling certificate checks.
       return {
         ...native,
         issuer: internalIssuer.href,
@@ -170,7 +145,6 @@ export function createOidcMcpHelpers(deps: {
         ...(native.jwks_uri ? { jwks_uri: internal(native.jwks_uri) } : {}),
       };
     },
-
     async ensureForgeClient(headers: Headers, redirectURI: string) {
       const session = await requireFresh(new Request(baseURL, { headers }));
       const [manager] = await db

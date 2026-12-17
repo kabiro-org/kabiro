@@ -23,45 +23,6 @@ import {
 import { createSessionAccessHelpers } from "./session-access";
 import { isDevelopmentOrigin, kabiroSigningSecret } from "./signing-secret";
 
-function createAuthDatabaseHooks(policy: IdentityPolicy) {
-  const stripProviderTokens = async <T extends Record<string, unknown>>(account: T) => ({
-    data: { ...account, accessToken: null, refreshToken: null, idToken: null },
-  });
-  return {
-    account: {
-      create: { before: stripProviderTokens },
-      update: { before: stripProviderTokens },
-    },
-    session: {
-      create: {
-        before: async (
-          session: { userId: string },
-          context: { path: string; context: { adapter: DBAdapter } } | null,
-        ) => {
-          if (!context) throw new APIError("FORBIDDEN");
-          await requireAccountAccess(
-            await getCurrentAdapter(context.context.adapter),
-            session.userId,
-          );
-          const ssoLogin = context.path.startsWith("/sso/callback/");
-          if (
-            (policy.provider || policy.emergencyOnly) &&
-            !ssoLogin &&
-            session.userId !== emergencyAdministratorID
-          )
-            throw new APIError("FORBIDDEN", { message: "Use company sign-in" });
-          return {
-            data: {
-              authenticatedAt: new Date(),
-              loginMethod: ssoLogin ? "sso" : policy.provider ? "emergency" : "password",
-            },
-          };
-        },
-      },
-    },
-  };
-}
-
 function createBetterAuthInstance(params: {
   database: AuthDatabase;
   policy: IdentityPolicy;
@@ -71,6 +32,10 @@ function createBetterAuthInstance(params: {
 }) {
   const { database, policy, baseURL, secret, cookiePrefix } = params;
   const externalIdentities = createExternalIdentityStore(database.db);
+  const stripProviderTokens = async <T extends Record<string, unknown>>(account: T) => ({
+    data: { ...account, accessToken: null, refreshToken: null, idToken: null },
+  });
+  const secure = baseURL.startsWith("https://");
 
   return betterAuth({
     appName: "Kabiro",
@@ -110,7 +75,36 @@ function createBetterAuthInstance(params: {
       storeStateStrategy: "database",
       accountLinking: { enabled: false, disableImplicitLinking: true },
     },
-    databaseHooks: createAuthDatabaseHooks(policy),
+    databaseHooks: {
+      account: { create: { before: stripProviderTokens }, update: { before: stripProviderTokens } },
+      session: {
+        create: {
+          before: async (
+            session: { userId: string },
+            context: { path: string; context: { adapter: DBAdapter } } | null,
+          ) => {
+            if (!context) throw new APIError("FORBIDDEN");
+            await requireAccountAccess(
+              await getCurrentAdapter(context.context.adapter),
+              session.userId,
+            );
+            const ssoLogin = context.path.startsWith("/sso/callback/");
+            if (
+              (policy.provider || policy.emergencyOnly) &&
+              !ssoLogin &&
+              session.userId !== emergencyAdministratorID
+            )
+              throw new APIError("FORBIDDEN", { message: "Use company sign-in" });
+            return {
+              data: {
+                authenticatedAt: new Date(),
+                loginMethod: ssoLogin ? "sso" : policy.provider ? "emergency" : "password",
+              },
+            };
+          },
+        },
+      },
+    },
     emailAndPassword: {
       enabled: true,
       disableSignUp: true,
@@ -132,14 +126,9 @@ function createBetterAuthInstance(params: {
       },
     },
     advanced: {
-      useSecureCookies: baseURL.startsWith("https://"),
+      useSecureCookies: secure,
       cookiePrefix,
-      defaultCookieAttributes: {
-        httpOnly: true,
-        sameSite: "lax",
-        secure: baseURL.startsWith("https://"),
-        path: "/",
-      },
+      defaultCookieAttributes: { httpOnly: true, sameSite: "lax", secure, path: "/" },
       disableCSRFCheck: false,
       disableOriginCheck: false,
       database: { generateId: () => crypto.randomUUID(), joins: false },
@@ -189,7 +178,6 @@ export function createKabiroAuth(
     secret,
     cookiePrefix: options.cookiePrefix ?? KABIRO_AUTH_COOKIE_PREFIX ?? "kabiro",
   });
-
   const sessionAccess = createSessionAccessHelpers({
     database,
     auth,
@@ -209,17 +197,10 @@ export function createKabiroAuth(
     getSession: sessionAccess.session,
     requireFresh: sessionAccess.requireFresh,
   });
-
   const policyStatus: IdentityPolicyStatus = {
     sessionDays: policy.sessionDays,
     companySignIn: Boolean(policy.provider || policy.emergencyOnly),
     emergencyOnly: Boolean(policy.emergencyOnly),
   };
-
-  return {
-    auth,
-    policy: policyStatus,
-    ...oidcMcp,
-    ...sessionAccess,
-  };
+  return { auth, policy: policyStatus, ...oidcMcp, ...sessionAccess };
 }

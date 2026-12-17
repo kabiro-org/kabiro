@@ -17,23 +17,14 @@ export const identityConfiguration = z
       .regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,127}$/)
       .default("oid"),
   })
-  .superRefine((value, context) => {
-    if (
-      value.mode === "oidc" &&
-      (!value.issuer || !value.clientID || !value.clientSecret || !value.domain)
-    )
-      context.addIssue({
+  .superRefine((v, ctx) => {
+    if (v.mode === "oidc" && (!v.issuer || !v.clientID || !v.clientSecret || !v.domain))
+      ctx.addIssue({
         code: "custom",
         message: "Company sign-in requires issuer, client ID, client secret and domain",
       });
-    if (
-      value.mode === "local" &&
-      (value.issuer || value.clientID || value.clientSecret || value.directoryToken)
-    )
-      context.addIssue({
-        code: "custom",
-        message: "Local sign-in does not use provider credentials",
-      });
+    if (v.mode === "local" && (v.issuer || v.clientID || v.clientSecret || v.directoryToken))
+      ctx.addIssue({ code: "custom", message: "Local sign-in does not use provider credentials" });
   });
 
 export const identityConfigurationWrite = z.strictObject({
@@ -41,7 +32,6 @@ export const identityConfigurationWrite = z.strictObject({
   version: nonNegInt,
   configuration: identityConfiguration,
 });
-
 export type IdentityConfiguration = z.output<typeof identityConfiguration>;
 
 export function identityMetadata(configuration: IdentityConfiguration) {
@@ -49,11 +39,9 @@ export function identityMetadata(configuration: IdentityConfiguration) {
   return { ...metadata, directoryEnabled: Boolean(directoryToken) };
 }
 
-type IdentityMode = z.output<typeof identityMode>;
-
 export type IdentityConfigurationView = {
   version: number;
-  mode: IdentityMode;
+  mode: z.output<typeof identityMode>;
   sessionDays: number;
   issuer: string | null;
   clientID: string | null;
@@ -64,20 +52,17 @@ export type IdentityConfigurationView = {
 
 export const passwordPolicy = { minLength: 12, maxLength: 128 } as const;
 
-type PasswordChangeRefusal =
-  "current-required" | "mismatch" | "too-short" | "too-long" | "unchanged";
-
-const passwordChangeMessages: Record<PasswordChangeRefusal, string> = {
+const PASSWORD_CHANGE_MESSAGES = {
   "current-required": "Enter your current password.",
   mismatch: "The new password and its confirmation differ.",
   "too-short": `The new password needs at least ${passwordPolicy.minLength} characters.`,
   "too-long": `The new password can have at most ${passwordPolicy.maxLength} characters.`,
   unchanged: "Choose a new password that differs from the current one.",
-};
+} as const;
+type PasswordChangeRefusal = keyof typeof PASSWORD_CHANGE_MESSAGES;
 
-export function passwordChangeMessage(refusal: PasswordChangeRefusal) {
-  return passwordChangeMessages[refusal];
-}
+export const passwordChangeMessage = (refusal: PasswordChangeRefusal) =>
+  PASSWORD_CHANGE_MESSAGES[refusal];
 
 export class PasswordChangeError extends Error {
   constructor(
@@ -89,7 +74,6 @@ export class PasswordChangeError extends Error {
   }
 }
 
-/** Public password rules do not depend on the authentication adapter or stored hash. */
 export function checkPasswordChange(input: {
   currentPassword: string;
   newPassword: string;
@@ -99,6 +83,5 @@ export function checkPasswordChange(input: {
   if (input.newPassword.length < passwordPolicy.minLength) return "too-short";
   if (input.newPassword.length > passwordPolicy.maxLength) return "too-long";
   if (input.newPassword !== input.confirmPassword) return "mismatch";
-  if (input.newPassword === input.currentPassword) return "unchanged";
-  return undefined;
+  return input.newPassword === input.currentPassword ? "unchanged" : undefined;
 }

@@ -14,15 +14,14 @@ export interface UserProfileSnapshot {
 
 function initialsFor(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
+  if (!parts.length) return "?";
   if (parts.length === 1) return (parts[0] ?? "?").slice(0, 2).toUpperCase();
   return `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
 }
 
 async function encodeAvatarDataURL(file: File): Promise<string> {
-  if (!/^image\/(?:png|jpeg|webp)$/i.test(file.type)) {
+  if (!/^image\/(?:png|jpeg|webp)$/i.test(file.type))
     throw new Error(t("settingsCore.profileInvalidImageType"));
-  }
   const objectURL = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -31,16 +30,23 @@ async function encodeAvatarDataURL(file: File): Promise<string> {
       candidate.onerror = () => reject(new Error(t("settingsCore.profileUnreadableImage")));
       candidate.src = objectURL;
     });
-    const size = 128;
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
+    const canvas = Object.assign(document.createElement("canvas"), { width: 128, height: 128 });
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error(t("settingsCore.profileImageProcessingUnavailable"));
-    const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
-    const sx = Math.max(0, Math.floor(((img.naturalWidth || img.width) - side) / 2));
-    const sy = Math.max(0, Math.floor(((img.naturalHeight || img.height) - side) / 2));
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    const side = Math.min(w, h);
+    ctx.drawImage(
+      img,
+      Math.max(0, Math.floor((w - side) / 2)),
+      Math.max(0, Math.floor((h - side) / 2)),
+      side,
+      side,
+      0,
+      0,
+      128,
+      128,
+    );
     const webp = canvas.toDataURL("image/webp", 0.86);
     if (webp.startsWith("data:image/webp;base64,") && webp.length <= 160_000) return webp;
     const png = canvas.toDataURL("image/png");
@@ -65,7 +71,6 @@ export function ProfileSettings(props: {
       ),
   });
   const saveAction = createSettingsAction({ fallbackError: t("settingsCore.profileSaveFailed") });
-  const saving = saveAction.busy;
   let fileInput: HTMLInputElement | undefined;
 
   async function handleFileChange(event: Event) {
@@ -84,29 +89,27 @@ export function ProfileSettings(props: {
     }
   }
 
-  async function handleSubmit(event: SubmitEvent) {
-    event.preventDefault();
-    const trimmed = form.draft.name.trim();
-    if (!trimmed) return saveAction.setError(t("settingsCore.profileNameRequired"));
-    await saveAction.run(
-      async () => {
-        const updated = await updateOwnProfile({
-          data: [{ name: trimmed, image: form.draft.image }],
-        });
-        if (!saveAction.disposed()) {
-          form.sync(updated);
-          props.onProfileSaved?.(updated);
-        }
-      },
-      { notice: t("settingsCore.profileSaved") },
-    );
-  }
-
   return (
     <form
       class="access-profile-section grid gap-3 min-w-0"
       aria-label={t("settingsCore.profileSectionAria")}
-      onSubmit={(e) => void handleSubmit(e)}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const trimmed = form.draft.name.trim();
+        if (!trimmed) return saveAction.setError(t("settingsCore.profileNameRequired"));
+        void saveAction.run(
+          async () => {
+            const updated = await updateOwnProfile({
+              data: [{ name: trimmed, image: form.draft.image }],
+            });
+            if (!saveAction.disposed()) {
+              form.sync(updated);
+              props.onProfileSaved?.(updated);
+            }
+          },
+          { notice: t("settingsCore.profileSaved") },
+        );
+      }}
     >
       <SettingsCard
         title={t("settingsCore.profileTitle")}
@@ -127,9 +130,9 @@ export function ProfileSettings(props: {
           <button
             type="submit"
             class="primary-button"
-            disabled={saving() || !form.dirty() || !form.draft.name.trim()}
+            disabled={saveAction.busy() || !form.dirty() || !form.draft.name.trim()}
           >
-            {t(saving() ? "common.saving" : "settingsCore.profileSaveButton")}
+            {t(saveAction.busy() ? "common.saving" : "settingsCore.profileSaveButton")}
           </button>
         }
       >
@@ -157,7 +160,7 @@ export function ProfileSettings(props: {
             <button
               type="button"
               class="quiet-button"
-              disabled={saving()}
+              disabled={saveAction.busy()}
               onClick={() => fileInput?.click()}
             >
               {t(
@@ -170,7 +173,7 @@ export function ProfileSettings(props: {
               <button
                 type="button"
                 class="quiet-button"
-                disabled={saving()}
+                disabled={saveAction.busy()}
                 onClick={() => {
                   form.patch({ image: null });
                   saveAction.reset();
@@ -181,7 +184,6 @@ export function ProfileSettings(props: {
             </Show>
           </div>
         </div>
-
         <label class="access-profile-field grid gap-1 max-w-[24rem]">
           <span class="text-sm font-medium text-ink-soft">
             {t("settingsCore.profileDisplayNameLabel")}
@@ -192,14 +194,13 @@ export function ProfileSettings(props: {
             maxlength={120}
             required
             value={form.draft.name}
-            disabled={saving()}
+            disabled={saveAction.busy()}
             onValueChange={(next) => {
               form.patch({ name: next });
               saveAction.reset();
             }}
           />
         </label>
-
         <Show when={saveAction.error()}>
           {(message) => (
             <p class="inline-error" role="alert">

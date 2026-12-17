@@ -47,7 +47,6 @@ const COVER_KEYS = [
 
 const libraryCoverKey = z.enum(COVER_KEYS);
 export type LibraryCoverKey = z.infer<typeof libraryCoverKey>;
-
 export const libraryCoverCatalog: readonly {
   readonly key: LibraryCoverKey;
   readonly name: string;
@@ -55,7 +54,6 @@ export const libraryCoverCatalog: readonly {
   key,
   name: `${key.charAt(0).toUpperCase()}${key.slice(1).replaceAll("-", " ")}`,
 }));
-
 export type LibraryCover = { key: LibraryCoverKey; version: number };
 
 export const libraryCoverInput = z.strictObject({
@@ -63,13 +61,11 @@ export const libraryCoverInput = z.strictObject({
   key: libraryCoverKey,
   expectedVersion: safeNonNegInt,
 });
-
 export const defaultLibraryCover = (libraryId: string): LibraryCoverKey =>
   COVER_KEYS[fnv1a32(libraryId) % COVER_KEYS.length] ?? COVER_KEYS[0];
 
 export const skillRoleInput = z.enum(["planning", "build"]);
 export type SkillRole = z.infer<typeof skillRoleInput>;
-
 export type SkillInvocationView = {
   skills: Array<{ id: string; key: string; name: string; description: string }>;
   conflicts: string[];
@@ -115,8 +111,8 @@ export const skillContentInput = z
     manualOnly: z.boolean().optional(),
     origin: z
       .strictObject({
-        repository: z.url().refine((value) => {
-          const u = new URL(value);
+        repository: z.url().refine((v) => {
+          const u = new URL(v);
           return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash;
         }, "Use a credential-free HTTPS repository URL"),
         commit: gitCommitSha,
@@ -127,12 +123,12 @@ export const skillContentInput = z
       .optional(),
     review: z.strictObject({ trigger: trimmed(1_000), adaptations: trimmed(2_000) }).optional(),
   })
-  .superRefine((value, context) => {
+  .superRefine((value, ctx) => {
     const issue = (message: string, path?: string[]) =>
-      context.addIssue({ code: "custom", message, ...(path ? { path } : {}) });
+      ctx.addIssue({ code: "custom", message, ...(path ? { path } : {}) });
     const byteLen = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj)).byteLength;
     if (byteLen(value) > 2_000_000) issue("Skill package exceeds 2000000 bytes");
-    const { files: _files, sourceSkill: _source, ...instructions } = value;
+    const { files: _f, sourceSkill: _s, ...instructions } = value;
     if (byteLen(instructions) > 100_000) issue("Skill instruction text exceeds 100000 bytes");
     if (
       value.files?.some(
@@ -156,12 +152,11 @@ export const skillContentInput = z
     if (new Set(value.references.map((r) => r.path)).size !== value.references.length)
       issue("Duplicate reference path", ["references"]);
     if (
-      value.instructions.length + value.references.reduce((s, ref) => s + ref.body.length, 0) >
+      value.instructions.length + value.references.reduce((s, r) => s + r.body.length, 0) >
       48_000
     )
       issue("Skill instructions and references exceed 48000 characters");
   });
-
 export type SkillContent = z.infer<typeof skillContentInput>;
 
 export const skillRevisionInput = z.object({
@@ -244,7 +239,7 @@ export function canonicalJSON(value: unknown): string {
     return `{${Object.entries(value)
       .filter(([, item]) => item !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJSON(item)}`)
+      .map(([k, item]) => `${JSON.stringify(k)}:${canonicalJSON(item)}`)
       .join(",")}}`;
   return JSON.stringify(value) ?? "null";
 }
@@ -284,7 +279,6 @@ export type LibraryChoice = {
   role: SkillRole;
   state: z.infer<typeof choiceState>;
 };
-
 export type SkillLibraryEntry = {
   id: string;
   scope: SkillScope;
@@ -294,7 +288,6 @@ export type SkillLibraryEntry = {
   editable: boolean;
   cover?: LibraryCover | null;
 };
-
 export type SkillLibraryView = LibraryCapabilities & {
   entries: SkillLibraryEntry[];
   choices: LibraryChoice[];
@@ -339,7 +332,6 @@ export function librarySkillsAvailable(
   }
 }
 
-// Public unicast only. The server pins the checked address on the actual TLS request.
 export function publicMCPAddress(value: string): boolean {
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
   if (v4) {
@@ -390,7 +382,7 @@ function publicMCPHost(value: string) {
 export const mcpEndpoint = z
   .url()
   .max(2048)
-  .superRefine((value, context) => {
+  .superRefine((value, ctx) => {
     const u = new URL(value);
     if (
       u.protocol !== "https:" ||
@@ -401,7 +393,7 @@ export const mcpEndpoint = z
         /token|secret|password|api.?key|authorization/i.test(k),
       )
     )
-      context.addIssue({
+      ctx.addIssue({
         code: "custom",
         message: "Use an HTTPS endpoint without credentials, secret query parameters or a fragment",
       });
@@ -417,7 +409,7 @@ export const mcpDefinition = z.strictObject({
     .array(skillRoleInput)
     .min(1)
     .max(2)
-    .refine((roles) => new Set(roles).size === roles.length),
+    .refine((r) => new Set(r).size === r.length),
 });
 
 export const mcpTool = z.strictObject({
@@ -439,9 +431,7 @@ export const mcpSaveContent = mcpDefinition.refine((d) => publicMCPHost(d.endpoi
   path: ["endpoint"],
   message: "Use a public HTTPS endpoint on port 443, not a local or private network address",
 });
-
 export const mcpSaveInput = z.strictObject({ ...librarySaveBase, content: mcpSaveContent });
-
 export const mcpChoiceInput = z.strictObject({
   ...libraryChoiceBase,
   revisionId: z.uuid(),
@@ -451,13 +441,10 @@ export const mcpChoiceInput = z.strictObject({
 export type MCPChoice = Omit<z.infer<typeof mcpChoiceInput>, "expectedVersion" | "projectId"> & {
   version: number;
 };
-
-export type MCPLibraryView = {
-  canManageSystem: boolean;
-  canManageProject: boolean;
+export type MCPLibraryView = LibraryCapabilities & {
   entries: Array<{
     id: string;
-    scope: z.infer<typeof skillScopeInput>;
+    scope: SkillScope;
     ownerId: string | null;
     projectId: string | null;
     editable: boolean;
@@ -482,7 +469,7 @@ export const mcpConnectInput = z.strictObject({
   revisionId: z.uuid(),
   expectedVersion: nonNegInt,
   token: trimmed(16000)
-    .refine((value) => !/[\r\n]/.test(value))
+    .refine((v) => !/[\r\n]/.test(v))
     .optional(),
 });
 
@@ -513,7 +500,6 @@ export const resolveMCPChoice: (
   personal?: boolean,
 ) => MCPChoice | undefined = resolveScopedChoice;
 
-// Suggestions are definitions, never pre-authorized connections or enabled defaults.
 export const recommendedMCPs: MCPDefinition[] = [
   {
     name: "Sentry",

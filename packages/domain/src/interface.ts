@@ -1,7 +1,6 @@
-/** Surface context selects the next request's existing authority, never grants approval. */
-export function assistantContext(input: { ticketChangeId: string | undefined }): "plan" | "build" {
-  return input.ticketChangeId ? "build" : "plan";
-}
+export const assistantContext = (input: {
+  ticketChangeId: string | undefined;
+}): "plan" | "build" => (input.ticketChangeId ? "build" : "plan");
 
 export const desktopBackgroundKeys = [
   "seaport-at-sunrise",
@@ -13,26 +12,20 @@ export const desktopBackgroundKeys = [
 ] as const;
 
 export type DesktopBackgroundKey = (typeof desktopBackgroundKeys)[number];
-
 export const defaultDesktopBackgroundKey: DesktopBackgroundKey = "seaport-at-sunrise";
-
-export function isDesktopBackgroundKey(value: unknown): value is DesktopBackgroundKey {
-  return typeof value === "string" && desktopBackgroundKeys.includes(value as DesktopBackgroundKey);
-}
-
-type GroupableTicket = { id: string; epicId?: string | null };
+export const isDesktopBackgroundKey = (value: unknown): value is DesktopBackgroundKey =>
+  typeof value === "string" && desktopBackgroundKeys.includes(value as DesktopBackgroundKey);
 
 type EpicLabel = { id: string; title: string; parentId?: string | null };
-
 type BoardGroup<T> =
   { kind: "ticket"; ticket: T } | { kind: "epic"; epic: EpicLabel; tickets: T[] };
 
 /** Group one stage only, preserving the first occurrence and every member's order. */
-export function boardGroups<T extends GroupableTicket>(
+export function boardGroups<T extends { id: string; epicId?: string | null }>(
   tickets: readonly T[],
   epics: readonly EpicLabel[],
 ): BoardGroup<T>[] {
-  const labels = new Map(epics.map((epic) => [epic.id, epic]));
+  const labels = new Map(epics.map((e) => [e.id, e]));
   const groups = new Map<string, Extract<BoardGroup<T>, { kind: "epic" }>>();
   const entries: BoardGroup<T>[] = [];
   for (const ticket of tickets) {
@@ -63,7 +56,6 @@ export const boardStages = [
   { id: "implementation", label: "Implementation" },
   { id: "review", label: "Review" },
 ] as const;
-
 export type BoardStage = (typeof boardStages)[number]["id"];
 
 export type TicketBoardInput = {
@@ -75,36 +67,7 @@ export type TicketBoardInput = {
   implementationState?: string | undefined;
 };
 
-const REVIEW_ATTENTION_STATES = new Set(["failed", "stopped"]);
-
-const ACTIVE_REVIEW_CHANGE_STATES = new Set(["active", "starting", "failed"]);
-
-const ACTIVE_TURN_STATES = new Set(["pending", "dispatching", "running"]);
-
-export type TicketBoardStatusCode =
-  | "delivered"
-  | "cancelled"
-  | "completed"
-  | "delivering"
-  | "cancelling"
-  | "review-needs-attention"
-  | "preparing-review"
-  | "independent-review"
-  | "change-starting"
-  | "change-failed"
-  | "needs-attention"
-  | "implementation"
-  | "implementation-paused"
-  | "stopped"
-  | "verified"
-  | "verification-failed"
-  | "verification-running"
-  | "verification-starting"
-  | "verification-pending"
-  | "requirements"
-  | "idea";
-
-export const BOARD_STATUS_LABELS: Readonly<Record<TicketBoardStatusCode, string>> = {
+export const BOARD_STATUS_LABELS = {
   delivered: "Delivered",
   cancelled: "Cancelled",
   completed: "Completed",
@@ -126,14 +89,11 @@ export const BOARD_STATUS_LABELS: Readonly<Record<TicketBoardStatusCode, string>
   "verification-pending": "Verification pending",
   requirements: "Requirements",
   idea: "Idea",
-};
+} as const;
+export type TicketBoardStatusCode = keyof typeof BOARD_STATUS_LABELS;
 
-const HISTORY_STATUS_CODES = new Set<TicketBoardStatusCode>([
-  "delivered",
-  "cancelled",
-  "completed",
-]);
-const REVIEW_STATUS_CODES = new Set<TicketBoardStatusCode>([
+const HISTORY_CODES = new Set<TicketBoardStatusCode>(["delivered", "cancelled", "completed"]);
+const REVIEW_CODES = new Set<TicketBoardStatusCode>([
   "delivering",
   "review-needs-attention",
   "preparing-review",
@@ -143,15 +103,14 @@ const REVIEW_STATUS_CODES = new Set<TicketBoardStatusCode>([
   "verification-starting",
   "verification-pending",
 ]);
-
-const TERMINAL_CHANGE_CODES: Record<string, TicketBoardStatusCode> = {
+const ACTIVE_REVIEW_CHANGES = new Set(["active", "starting", "failed"]);
+const TERMINAL_CHANGES: Record<string, TicketBoardStatusCode> = {
   delivered: "delivered",
   cancelled: "cancelled",
   delivering: "delivering",
   cancelling: "cancelling",
 };
-
-const VERIFICATION_STATUS_CODES: Record<string, TicketBoardStatusCode> = {
+const VERIFICATION_CODES: Record<string, TicketBoardStatusCode> = {
   succeeded: "verified",
   failed: "verification-failed",
   running: "verification-running",
@@ -159,11 +118,20 @@ const VERIFICATION_STATUS_CODES: Record<string, TicketBoardStatusCode> = {
   pending: "verification-pending",
 };
 
+function reviewTurnStatus(
+  input: TicketBoardInput,
+  allowPreparing: boolean,
+): TicketBoardStatusCode | undefined {
+  if (input.buildTurnPurpose !== "review" || input.buildTurnState === "completed") return undefined;
+  if (input.buildTurnState === "failed" || input.buildTurnState === "stopped")
+    return "review-needs-attention";
+  return allowPreparing && input.changeState === "starting"
+    ? "preparing-review"
+    : "independent-review";
+}
+
 function hasCurrentImplementation(input: TicketBoardInput) {
-  if (
-    input.buildTurnPurpose === "review" &&
-    ACTIVE_REVIEW_CHANGE_STATES.has(input.changeState ?? "")
-  )
+  if (input.buildTurnPurpose === "review" && ACTIVE_REVIEW_CHANGES.has(input.changeState ?? ""))
     return false;
   return (
     ["starting", "failed", "cancelling"].includes(input.changeState ?? "") ||
@@ -176,100 +144,76 @@ function hasCurrentImplementation(input: TicketBoardInput) {
   );
 }
 
-export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history" {
-  const code = ticketBoardStatusCode(input);
-  if (HISTORY_STATUS_CODES.has(code)) return "history";
-  if (REVIEW_STATUS_CODES.has(code)) return "review";
-  if (code === "requirements") return "requirements";
-  return code === "idea" ? "ideas" : "implementation";
-}
-
-function reviewTurnStatusCode(
-  input: TicketBoardInput,
-  allowPreparing: boolean,
-): TicketBoardStatusCode | undefined {
-  if (input.buildTurnPurpose !== "review" || input.buildTurnState === "completed") return undefined;
-  if (REVIEW_ATTENTION_STATES.has(input.buildTurnState ?? "")) return "review-needs-attention";
-  if (allowPreparing && input.changeState === "starting") return "preparing-review";
-  return "independent-review";
-}
-
-function implementationStatusCode(input: TicketBoardInput): TicketBoardStatusCode {
-  if (ACTIVE_TURN_STATES.has(input.buildTurnState ?? "")) return "implementation";
+function implementationStatus(input: TicketBoardInput): TicketBoardStatusCode {
+  if (["pending", "dispatching", "running"].includes(input.buildTurnState ?? ""))
+    return "implementation";
   if (input.buildTurnState === "failed" || input.implementationState === "failed")
     return "implementation-paused";
-  if (input.buildTurnState === "stopped" || input.implementationState === "stopped")
-    return "stopped";
-  return "implementation";
+  return input.buildTurnState === "stopped" || input.implementationState === "stopped"
+    ? "stopped"
+    : "implementation";
 }
 
 export function ticketBoardStatusCode(input: TicketBoardInput): TicketBoardStatusCode {
   const terminal =
-    (input.changeState && TERMINAL_CHANGE_CODES[input.changeState]) ||
+    (input.changeState && TERMINAL_CHANGES[input.changeState]) ||
     (input.ticketState === "cancelled"
       ? "cancelled"
       : input.ticketState === "done"
         ? "completed"
         : undefined);
   if (terminal) return terminal;
-  if (ACTIVE_REVIEW_CHANGE_STATES.has(input.changeState ?? "")) {
-    const activeReview = reviewTurnStatusCode(input, true);
+  if (ACTIVE_REVIEW_CHANGES.has(input.changeState ?? "")) {
+    const activeReview = reviewTurnStatus(input, true);
     if (activeReview) return activeReview;
   }
   if (input.changeState === "starting") return "change-starting";
   if (input.changeState === "failed") return "change-failed";
-  const review = reviewTurnStatusCode(input, false);
+  const review = reviewTurnStatus(input, false);
   if (review) return review;
-  if (hasCurrentImplementation(input)) return implementationStatusCode(input);
-  const verificationCode =
-    input.verificationState && VERIFICATION_STATUS_CODES[input.verificationState];
+  if (hasCurrentImplementation(input)) return implementationStatus(input);
+  const verificationCode = input.verificationState && VERIFICATION_CODES[input.verificationState];
   if (verificationCode) return verificationCode;
   if (input.changeState || input.ticketState === "in-progress") return "implementation";
   return input.ticketState === "ready" ? "requirements" : "idea";
 }
 
-export function ticketBoardStatus(input: TicketBoardInput): string {
-  return BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
+export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history" {
+  const code = ticketBoardStatusCode(input);
+  if (HISTORY_CODES.has(code)) return "history";
+  if (REVIEW_CODES.has(code)) return "review";
+  return code === "requirements" ? "requirements" : code === "idea" ? "ideas" : "implementation";
 }
 
-type DeliveryBlockReason = "promotion-failed" | "merge-unconfirmed" | "in-progress";
+export const ticketBoardStatus = (input: TicketBoardInput): string =>
+  BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
 
+type DeliveryBlockReason = "promotion-failed" | "merge-unconfirmed" | "in-progress";
 export type DeliveryBlock = { title: string; reason: DeliveryBlockReason };
 
-type DeliveryQueueChange = {
-  id: string;
-  ticketId: string;
-  mergeState?: string | null | undefined;
-  promotionState?: string | null | undefined;
-};
-
-const DELIVERY_BLOCK_PRIORITY: readonly DeliveryBlockReason[] = [
-  "promotion-failed",
-  "merge-unconfirmed",
-  "in-progress",
-];
-
-// Mirrors the Delivery claim: one Change per Project owns an unfinished merge or Staging
-// Promotion, and later approved Deliveries wait behind it. A failed merge releases the slot.
 export function deliveryBlocker(
   own: { id: string; mergeState?: string | null | undefined },
-  changes: readonly DeliveryQueueChange[],
+  changes: readonly {
+    id: string;
+    ticketId: string;
+    mergeState?: string | null | undefined;
+    promotionState?: string | null | undefined;
+  }[],
 ): { ticketId: string; reason: DeliveryBlockReason } | undefined {
   if (own.mergeState && own.mergeState !== "pending") return undefined;
   const reasons = new Map<DeliveryBlockReason, string>();
-  for (const change of changes) {
-    if (change.id === own.id || !change.mergeState || change.mergeState === "failed") continue;
-    if (change.mergeState === "succeeded" && change.promotionState === "succeeded") continue;
+  for (const c of changes) {
+    if (c.id === own.id || !c.mergeState || c.mergeState === "failed") continue;
+    if (c.mergeState === "succeeded" && c.promotionState === "succeeded") continue;
     const reason: DeliveryBlockReason =
-      change.promotionState === "failed"
+      c.promotionState === "failed"
         ? "promotion-failed"
-        : change.mergeState === "ambiguous"
+        : c.mergeState === "ambiguous"
           ? "merge-unconfirmed"
           : "in-progress";
-    // A stopped queue explains more than one that is merely busy.
-    if (!reasons.has(reason)) reasons.set(reason, change.ticketId);
+    if (!reasons.has(reason)) reasons.set(reason, c.ticketId);
   }
-  for (const reason of DELIVERY_BLOCK_PRIORITY) {
+  for (const reason of ["promotion-failed", "merge-unconfirmed", "in-progress"] as const) {
     const ticketId = reasons.get(reason);
     if (ticketId) return { ticketId, reason };
   }
@@ -277,23 +221,14 @@ export function deliveryBlocker(
 }
 
 export function deliveryCleanupProgress(cleanupError: string | undefined, cleanupPending = false) {
-  if (!cleanupError) {
+  if (!cleanupError)
     return cleanupPending
       ? "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed."
       : undefined;
-  }
-  // Promotion retains this marker until its automatic resource cleanup settles.
   return cleanupError === "Delivery cleanup pending"
     ? "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed."
     : "Delivery is complete. Resource cleanup needs attention; the delivered version is retained.";
 }
-
-type WorkspacePresenceInput = {
-  changeState?: string | undefined;
-  runtimeState?: string | undefined;
-  implementationState?: string | undefined;
-  connectionInterrupted?: boolean | undefined;
-};
 
 const CHANGE_PREFIX_LABELS: Record<string, string> = {
   delivered: "Delivered",
@@ -301,29 +236,33 @@ const CHANGE_PREFIX_LABELS: Record<string, string> = {
   cancelling: "Change cancelling",
   delivering: "Delivery in progress",
 };
-
 const RUNTIME_LABELS: Record<string, string> = {
   stopped: "Workspace stopped",
   paused: "Workspace paused",
   failed: "Workspace failed",
 };
 
-export function workspacePresence(input: WorkspacePresenceInput): string {
-  const changePrefix = input.changeState ? CHANGE_PREFIX_LABELS[input.changeState] : undefined;
-  if (changePrefix) return changePrefix;
-  const runtimeLabel = input.runtimeState ? RUNTIME_LABELS[input.runtimeState] : undefined;
-  if (runtimeLabel) return runtimeLabel;
+export function workspacePresence(input: {
+  changeState?: string | undefined;
+  runtimeState?: string | undefined;
+  implementationState?: string | undefined;
+  connectionInterrupted?: boolean | undefined;
+}): string {
+  const label =
+    (input.changeState && CHANGE_PREFIX_LABELS[input.changeState]) ||
+    (input.runtimeState && RUNTIME_LABELS[input.runtimeState]);
+  if (label) return label;
   if (
     input.connectionInterrupted &&
     (input.runtimeState === "starting" || input.runtimeState === "ready")
   )
     return "Workspace reconnecting";
-  if (input.runtimeState === "starting") return "Workspace starting";
+  if (input.runtimeState === "starting" || input.changeState === "starting")
+    return "Workspace starting";
   if (input.runtimeState === "ready")
     return input.implementationState === "working" ? "Implementation running" : "Workspace ready";
-  if (input.changeState === "starting") return "Workspace starting";
   if (input.changeState === "failed") return "Change failed";
-  if (input.implementationState && input.implementationState !== "idle")
-    return "Workspace status unavailable";
-  return "Workspace starts with implementation";
+  return input.implementationState && input.implementationState !== "idle"
+    ? "Workspace status unavailable"
+    : "Workspace starts with implementation";
 }

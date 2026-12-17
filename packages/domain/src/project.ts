@@ -23,44 +23,40 @@ export function projectCapabilities(
   };
 }
 
-const repositoryPath = trimmed(500).refine(
-  (value) => !value.startsWith("/") && !value.split("/").includes(".."),
-  { message: "Path must stay within the Project repository" },
-);
-
+const slugSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z][a-z0-9-]{1,62}$/);
 const projectInput = z.strictObject({
-  slug: z
-    .string()
-    .trim()
-    .regex(/^[a-z][a-z0-9-]{1,62}$/),
+  slug: slugSchema,
   name: trimmed(200),
   repositoryUrl: z.url(),
   defaultBranch: trimmed(200).refine((v) => !v.startsWith("-") && !v.includes("..")),
-  actorTemplatePath: repositoryPath,
+  actorTemplatePath: trimmed(500).refine(
+    (v) => !v.startsWith("/") && !v.split("/").includes(".."),
+    {
+      message: "Path must stay within the Project repository",
+    },
+  ),
 });
 
 export function createRegisterProjectInput(localRepositoryOrigin?: string) {
   return projectInput.extend({
     repositoryUrl: z.url().refine((value) => {
       if (!URL.canParse(value)) return false;
-      const url = new URL(value);
+      const u = new URL(value);
       return (
-        (url.protocol === "https:" ||
-          url.protocol === "file:" ||
-          url.origin === localRepositoryOrigin) &&
-        !url.username &&
-        !url.password
+        (u.protocol === "https:" || u.protocol === "file:" || u.origin === localRepositoryOrigin) &&
+        !u.username &&
+        !u.password
       );
     }, "Repository URL must use HTTPS, the configured local repository origin, or a local file URL without credentials"),
   });
 }
-
 const registerProjectInput = createRegisterProjectInput();
-
 export type RegisterProjectInput = z.infer<typeof registerProjectInput>;
 
 export const projectEnvironment = z.enum(["development", "main-preview"]);
-
 export type ProjectEnvironment = z.output<typeof projectEnvironment>;
 
 const RESERVED_ENV_NAMES = new Set([
@@ -75,19 +71,16 @@ const RESERVED_ENV_NAMES = new Set([
   "CDPATH",
   "ENV_SUPATH",
 ]);
-
 const variableName = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
-  .refine((name) => !/^(KABIRO_|KUBERNETES_|BAO_)/.test(name) && !RESERVED_ENV_NAMES.has(name), {
+  .refine((n) => !/^(KABIRO_|KUBERNETES_|BAO_)/.test(n) && !RESERVED_ENV_NAMES.has(n), {
     message: "This variable is reserved for infrastructure",
   });
-
 const secretValue = z
   .string()
   .max(65_536)
-  .refine((value) => !value.includes("\0"));
-
+  .refine((v) => !v.includes("\0"));
 const variableMetadata = z.strictObject({
   runtime: z.boolean(),
   verification: z.boolean(),
@@ -97,7 +90,6 @@ const variableMetadata = z.strictObject({
 export const environmentManifest = z.strictObject({
   variables: z.array(variableMetadata).max(256),
 });
-
 export type EnvironmentManifest = z.output<typeof environmentManifest>;
 
 export const environmentWrite = z
@@ -108,25 +100,21 @@ export const environmentWrite = z
       .array(variableMetadata.extend({ value: secretValue.optional() }).strict())
       .max(256),
   })
-  .superRefine((input, context) => {
-    const names = input.variables.map((item) => item.name);
-    if (new Set(names).size !== names.length)
-      context.addIssue({ code: "custom", path: ["variables"], message: "Entries must be unique" });
+  .superRefine((input, ctx) => {
+    if (new Set(input.variables.map((i) => i.name)).size !== input.variables.length)
+      ctx.addIssue({ code: "custom", path: ["variables"], message: "Entries must be unique" });
   });
-
 export type EnvironmentWrite = z.output<typeof environmentWrite>;
-
 export type EnvironmentWriteInput = z.input<typeof environmentWrite>;
 
 export const environmentBundle = z.strictObject({
   variables: z.array(variableMetadata.extend({ value: secretValue }).strict()).max(256),
 });
-
 export type EnvironmentBundle = z.output<typeof environmentBundle>;
 
-export function environmentMetadata(bundle: EnvironmentBundle): EnvironmentManifest {
-  return { variables: bundle.variables.map(({ value: _value, ...metadata }) => metadata) };
-}
+export const environmentMetadata = (bundle: EnvironmentBundle): EnvironmentManifest => ({
+  variables: bundle.variables.map(({ value: _v, ...metadata }) => metadata),
+});
 
 export function replaceEnvironment(
   input: EnvironmentWrite,
@@ -135,7 +123,7 @@ export function replaceEnvironment(
   return environmentBundle.parse({
     variables: input.variables.map((variable) => {
       const value =
-        variable.value ?? previous.variables.find((item) => item.name === variable.name)?.value;
+        variable.value ?? previous.variables.find((i) => i.name === variable.name)?.value;
       if (value === undefined) throw new Error("A new variable needs a value");
       return { ...variable, value };
     }),
@@ -149,24 +137,23 @@ export type EnvironmentSettingsView = EnvironmentManifest & {
   storeConfigured: boolean;
 };
 
-// Import literal values only. Never evaluate shell expansion or silently accept malformed lines.
 export function parseEnvironmentPaste(source: string): Array<{ name: string; value: string }> {
   if (source.length > 262_144) throw new Error("Environment paste is too large");
   const entries: Array<{ name: string; value: string }> = [];
   const lines = source.replace(/\r\n/g, "\n").split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines.at(index)?.trim();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines.at(i)?.trim();
     if (!line || line.startsWith("#")) continue;
     const match = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-    if (!match) throw new Error(`Invalid variable on line ${index + 1}`);
+    if (!match) throw new Error(`Invalid variable on line ${i + 1}`);
     const name = variableName.parse(match[1]);
     let value = match[2] ?? "";
     const quote = value[0];
     if (quote === '"' || quote === "'") {
       while (value.length < 2 || value.at(-1) !== quote) {
-        index += 1;
-        if (index >= lines.length) throw new Error("Unclosed quoted value");
-        value += `\n${lines[index]}`;
+        i += 1;
+        if (i >= lines.length) throw new Error("Unclosed quoted value");
+        value += `\n${lines[i]}`;
       }
       value = value.slice(1, -1);
     } else value = value.replace(/\s+#.*$/, "").trimEnd();
@@ -183,12 +170,10 @@ export const releaseVersion = z
     /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/,
     "Use a stable version such as 1.4.0",
   );
-
 const packageName = z
   .string()
   .regex(/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/)
   .max(100);
-
 const fileName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/);
 
 export const releaseContract = z
@@ -201,20 +186,16 @@ export const releaseContract = z
       .max(16)
       .default([]),
   })
-  .superRefine((value, context) => {
-    const names = [
-      ...value.images,
-      ...(value.chart ? [value.chart] : []),
-      ...value.files.map((file) => file.name),
-    ];
+  .superRefine((v, ctx) => {
+    const names = [...v.images, ...(v.chart ? [v.chart] : []), ...v.files.map((f) => f.name)];
     if (!names.length)
-      context.addIssue({
+      ctx.addIssue({
         code: "custom",
         message:
           "Declare at least one artifact or omit the release contract for source-only publication",
       });
     if (new Set(names).size !== names.length)
-      context.addIssue({ code: "custom", message: "Release package names must be unique" });
+      ctx.addIssue({ code: "custom", message: "Release package names must be unique" });
   });
 
 export const publishRelease = z.strictObject({
@@ -230,23 +211,7 @@ export const releaseArtifact = z.strictObject({
   digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
   filename: fileName.optional(),
 });
-
 export type ReleaseArtifact = z.output<typeof releaseArtifact>;
-
-type ReleaseView = {
-  id: string;
-  version: string;
-  commitSHA: string;
-  state: "pending" | "dispatching" | "running" | "checking" | "publishing" | "published" | "failed";
-  notes: string;
-  createdAt: string;
-  publishedAt: string | null;
-  endedAt: string | null;
-  runURL: string | null;
-  releaseURL: string | null;
-  failure: string | null;
-  artifacts: ReleaseArtifact[];
-};
 
 export const externalAccessInput = z.strictObject({
   commandID: z.uuid(),
@@ -266,7 +231,27 @@ export type ReleaseSettingsView = {
   packageOwner: string;
   contract: z.output<typeof releaseContract> | null;
   configurationError: string | null;
-  releases: ReleaseView[];
+  releases: Array<{
+    id: string;
+    version: string;
+    commitSHA: string;
+    state:
+      | "pending"
+      | "dispatching"
+      | "running"
+      | "checking"
+      | "publishing"
+      | "published"
+      | "failed";
+    notes: string;
+    createdAt: string;
+    publishedAt: string | null;
+    endedAt: string | null;
+    runURL: string | null;
+    releaseURL: string | null;
+    failure: string | null;
+    artifacts: ReleaseArtifact[];
+  }>;
   access: Array<{
     id: string;
     name: string;
@@ -298,9 +283,7 @@ export const repositoryMirrorCreate = z.strictObject({
   token: nonEmpty(4096).regex(/^[^\r\n\0]+$/),
   confirmOverwrite: z.literal(true),
 });
-
 export const repositoryMirrorCommand = z.strictObject({ commandID: z.uuid() });
-
 export const repositoryMirrorRemove = repositoryMirrorCommand.extend({
   remoteName: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
   targetURL: nonEmpty(2048),
@@ -315,17 +298,11 @@ export type RepositoryMirror = {
   lastAttempt: string | null;
   failed: boolean;
 };
-
 export type RepositoryMirrorProject = { id: string; name: string };
+export type RepositoryMirrorView = { projectID: string; mirrors: RepositoryMirror[] };
 
-export type RepositoryMirrorView = {
-  projectID: string;
-  mirrors: RepositoryMirror[];
-};
-
-const unsafeCharacters = (value: string) =>
-  [...value].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || ch === "\\");
-
+const unsafeCharacters = (v: string) =>
+  [...v].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || ch === "\\");
 const isCleanHttpsUrl = (url: URL, raw: string) =>
   url.protocol === "https:" &&
   !url.username &&
@@ -339,19 +316,17 @@ export const isStarterProjectKind = (kind: string | null | undefined): kind is "
 
 const projectSetupFields = z.strictObject({
   name: trimmedOpt(200),
-  slug: trimmedOpt(63).refine((value) => !value || /^[a-z][a-z0-9-]{1,62}$/.test(value)),
+  slug: trimmedOpt(63).refine((v) => !v || /^[a-z][a-z0-9-]{1,62}$/.test(v)),
   kind: z.enum(["starter", "import"]),
-  sourceURL: trimmedOpt(2000).refine((value) => {
-    if (!value) return true;
+  sourceURL: trimmedOpt(2000).refine((v) => {
+    if (!v) return true;
     try {
-      return isCleanHttpsUrl(new URL(value), value);
+      return isCleanHttpsUrl(new URL(v), v);
     } catch {
       return false;
     }
   }, "Use an HTTPS Git URL without credentials or query parameters."),
 });
-
-const setupImportToken = nonEmpty(8192).refine((value) => !unsafeCharacters(value));
 
 export const projectSetupCreate = projectSetupFields
   .extend({
@@ -362,22 +337,19 @@ export const projectSetupCreate = projectSetupFields
       .regex(/^[a-z][a-z0-9-]{1,62}$/, "Use 2-63 lowercase letters, numbers, or hyphens."),
     commandID: z.uuid(),
     sourceURL: projectSetupFields.shape.sourceURL.default(""),
-    importToken: setupImportToken.optional(),
+    importToken: nonEmpty(8192)
+      .refine((v) => !unsafeCharacters(v))
+      .optional(),
   })
   .strict();
 
 export const projectSetupView = z.strictObject({
   projectID: z.uuid(),
   name: trimmed(200),
-  slug: z
-    .string()
-    .trim()
-    .regex(/^[a-z][a-z0-9-]{1,62}$/),
+  slug: slugSchema,
   kind: projectSetupFields.shape.kind,
 });
-
 export type ProjectSetupFields = z.output<typeof projectSetupFields>;
-
 export type ProjectSetupView = z.output<typeof projectSetupView>;
 
 export const setupTask = z.enum([
@@ -389,7 +361,6 @@ export const setupTask = z.enum([
   "wiki",
   "main-preview",
 ]);
-
 export const setupReadiness = z.array(
   z.strictObject({
     task: setupTask,
@@ -399,9 +370,7 @@ export const setupReadiness = z.array(
     failure: z.string().nullable(),
   }),
 );
-
 export type SetupTask = z.output<typeof setupTask>;
-
 export type SetupTaskView = z.output<typeof setupReadiness>[number];
 
 export const setupFile = z.strictObject({
@@ -410,12 +379,9 @@ export const setupFile = z.strictObject({
     .regex(
       /^(?:\.kabiro\/(?:actor-template|system)\.json|\.forgejo\/workflows\/kabiro-verification\.yml|\.kabiro\/images\/[a-z][a-z0-9-]{0,62}\/Dockerfile)$/,
     ),
-  content: nonEmpty(64_000).refine(
-    (value) => new TextEncoder().encode(value).byteLength <= 64_000,
-    {
-      message: "Setup file exceeds its 64000-byte size bound",
-    },
-  ),
+  content: nonEmpty(64_000).refine((v) => new TextEncoder().encode(v).byteLength <= 64_000, {
+    message: "Setup file exceeds its 64000-byte size bound",
+  }),
 });
 
 export const setupInspectionView = z.strictObject({
@@ -425,11 +391,8 @@ export const setupInspectionView = z.strictObject({
   state: z.enum(["complete", "failed"]),
   failure: z.string().nullable(),
 });
-
 export type SetupInspectionView = z.output<typeof setupInspectionView>;
 
-// Restrict import origins, not providers. Enterprise installations can allow
-// their own HTTPS forge; embedded credentials never reach its migration API.
 export function projectImportOrigins(
   value = "https://github.com,https://gitlab.com,https://codeberg.org,https://bitbucket.org,https://dev.azure.com",
 ) {
@@ -437,7 +400,7 @@ export function projectImportOrigins(
     ...new Set(
       value
         .split(",")
-        .map((part) => part.trim())
+        .map((p) => p.trim())
         .filter(Boolean)
         .map((part) => {
           const url = new URL(part);
@@ -457,7 +420,7 @@ export function projectImportURL(value: string, allowedOrigins: readonly string[
     !isCleanHttpsUrl(url, value) ||
     !allowedOrigins.includes(url.origin) ||
     url.pathname === "/" ||
-    url.pathname.split("/").some((part) => [".", ".."].includes(decodeURIComponent(part)))
+    url.pathname.split("/").some((p) => [".", ".."].includes(decodeURIComponent(p)))
   )
     throw new Error("Use a Git URL from an approved HTTPS repository host, without credentials.");
   return url.toString();

@@ -9,20 +9,16 @@ const secretPatterns: Array<[RegExp, string]> = [
   [/(authorization["']?[ \t]*:[ \t]*["']?)(bearer|basic)[ \t]+[^\s"'\r\n}]+/gi, "$1$2 [redacted]"],
   [/\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "$1 [redacted]"],
   [/(\/\/[^/\s:@]+:)[^@\s/]+@/g, "$1[redacted]@"],
-  [/(\bx[-_]api[-_]key"?[ \t]*:[ \t]*")[^"\r\n]*(")/gi, "$1[redacted]$2"],
-  [/(\bx[-_]api[-_]key'?[ \t]*:[ \t]*')[^'\r\n]*(')/gi, "$1[redacted]$2"],
-  [/(\bx[-_]api[-_]key:[ \t]*)[^\s,;"'\r\n}]+/gi, "$1[redacted]"],
+  [/(\bx[-_]api[-_]key(["'])?[ \t]*:[ \t]*\2)[^\r\n"' ,;}]*(?=\2|$|[\s,;}])/gi, "$1[redacted]"],
+  [/(\b(?:set-)?cookie["']?[ \t]*:[ \t]*\[)[^\]\r\n]*(\])/gi, '$1"[redacted]"$2'],
   [/(\b(?:set-)?cookie"?[ \t]*:[ \t]*")[^"\r\n]*(")/gi, "$1[redacted]$2"],
   [/(\b(?:set-)?cookie'?[ \t]*:[ \t]*')[^'\r\n]*(')/gi, "$1[redacted]$2"],
-  [/(\b(?:set-)?cookie["']?[ \t]*:[ \t]*\[)[^\]\r\n]*(\])/gi, '$1"[redacted]"$2'],
   [/(\b(?:set-)?cookie:[ \t]*)(?!["'[\r\n])[^\r\n]+/gi, "$1[redacted]"],
 ];
 
 const reservedKeys = new Set(["timestamp", "level", "event", "cause"]);
 const sensitiveKeyPattern =
   /^(?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|password|secret|token|signature|kabiro[-_]?grant)$/i;
-
-type LogLevel = "info" | "warn" | "error";
 
 export type LogContext = {
   requestId?: string | null | undefined;
@@ -45,34 +41,43 @@ export type LogContext = {
 
 type SanitizedValue = string | number | boolean;
 
-function boundText(text: string, maxLength: number): string {
-  return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
-}
-
-function safeStringify(value: unknown): string {
+const boundText = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max)}…` : text;
+const safeStringify = (value: unknown) => {
   try {
     return JSON.stringify(value) ?? String(value);
   } catch {
     return String(value);
   }
-}
+};
+const redactSecrets = (text: string) =>
+  secretPatterns.reduce((acc, [pattern, repl]) => acc.replace(pattern, repl), text);
+const sanitizeText = (text: string, max = MAX_FIELD_LENGTH) =>
+  boundText(redactSecrets(text).replace(/[\r\n]+/g, " "), max);
 
-function isJsonLogFormat(): boolean {
-  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
-    ?.env;
-  return env?.["KABIRO_LOG_FORMAT"]?.trim().toLowerCase() === "json";
-}
-
-/** Redacts credentials, tokens, and sensitive header values from log text. */
-function redactSecrets(text: string): string {
-  let result = text;
-  for (const [pattern, replacement] of secretPatterns)
-    result = result.replace(pattern, replacement);
-  return result;
-}
-
-function sanitizeTextField(text: string, maxLength = MAX_FIELD_LENGTH): string {
-  return boundText(redactSecrets(text).replace(/[\r\n]+/g, " "), maxLength);
+function describeFailure(cause: unknown, depth = 0): string {
+  if (depth > 3) return "…";
+  let text: string;
+  if (cause instanceof Error) {
+    const frames = (cause.stack ?? "")
+      .split("\n")
+      .filter((line) => line.trimStart().startsWith("at "))
+      .slice(0, 4)
+      .join("\n");
+    if (/^Failed query:/i.test(cause.message)) {
+      const rawCode = (cause.cause as { code?: unknown } | undefined)?.code;
+      const code =
+        typeof rawCode === "string" && /^[A-Z0-9]{5}$/.test(rawCode) ? ` SQLSTATE ${rawCode}` : "";
+      text = `Database query failed${code}${frames ? `\n${frames}` : ""}`;
+    } else {
+      text = `${cause.name}: ${cause.message}${frames ? `\n${frames}` : ""}`;
+      if (cause.cause !== undefined)
+        text += `\ncaused by ${describeFailure(cause.cause, depth + 1)}`;
+    }
+  } else {
+    text = typeof cause === "string" ? cause : safeStringify(cause);
+  }
+  return boundText(redactSecrets(text), MAX_FAILURE_LENGTH);
 }
 
 function sanitizeFields(fields?: LogContext): Record<string, SanitizedValue> {
@@ -84,101 +89,46 @@ function sanitizeFields(fields?: LogContext): Record<string, SanitizedValue> {
     if (value === undefined || value === null) continue;
     const key = boundText(rawKey.trim().replace(/[\r\n]+/g, " "), MAX_KEY_LENGTH);
     if (!key || reservedKeys.has(key)) continue;
-    if (sensitiveKeyPattern.test(key)) {
-      sanitized[key] = "[redacted]";
-      count++;
-      continue;
-    }
-    if (typeof value === "string") {
-      sanitized[key] = sanitizeTextField(value);
-      count++;
-    } else if (typeof value === "number") {
+    if (sensitiveKeyPattern.test(key)) sanitized[key] = "[redacted]";
+    else if (typeof value === "string") sanitized[key] = sanitizeText(value);
+    else if (typeof value === "number") {
       if (!Number.isFinite(value)) continue;
       sanitized[key] = value;
-      count++;
-    } else if (typeof value === "boolean") {
-      sanitized[key] = value;
-      count++;
-    } else if (value instanceof Error) {
+    } else if (typeof value === "boolean") sanitized[key] = value;
+    else if (value instanceof Error)
       sanitized[key] = boundText(describeFailure(value).replace(/[\r\n]+/g, " "), MAX_FIELD_LENGTH);
-      count++;
-    } else {
-      sanitized[key] = sanitizeTextField(safeStringify(value));
-      count++;
-    }
+    else sanitized[key] = sanitizeText(safeStringify(value));
+    count++;
   }
   return sanitized;
 }
 
-function formatFieldValue(value: SanitizedValue): string {
-  if (typeof value !== "string") return String(value);
-  return value.length === 0 || /[\s="]/.test(value) ? JSON.stringify(value) : value;
-}
-
-function emit(level: LogLevel, line: string): void {
-  if (level === "error") console.error(line);
-  else if (level === "warn") console.warn(line);
-  else console.info(line);
-}
-
-/** A bounded, credential-free description of a failure that keeps its cause chain. */
-function describeFailure(cause: unknown, depth = 0): string {
-  if (depth > 3) return "…";
-  let text: string;
-  if (cause instanceof Error) {
-    const frames = (cause.stack ?? "")
-      .split("\n")
-      .filter((line) => line.trimStart().startsWith("at "))
-      .slice(0, 4)
-      .join("\n");
-    if (/^Failed query:/i.test(cause.message)) {
-      const code =
-        cause.cause &&
-        typeof cause.cause === "object" &&
-        "code" in cause.cause &&
-        typeof cause.cause.code === "string" &&
-        /^[A-Z0-9]{5}$/.test(cause.cause.code)
-          ? ` SQLSTATE ${cause.cause.code}`
-          : "";
-      text = `Database query failed${code}${frames ? `\n${frames}` : ""}`;
-    } else {
-      text = `${cause.name}: ${cause.message}${frames ? `\n${frames}` : ""}`;
-      if (cause.cause !== undefined)
-        text += `\ncaused by ${describeFailure(cause.cause, depth + 1)}`;
-    }
-  } else text = typeof cause === "string" ? cause : safeStringify(cause);
-  return boundText(redactSecrets(text), MAX_FAILURE_LENGTH);
-}
-
-/** Emits a bounded, credential-free structured JSON or human-readable log entry. */
-function logEvent(level: LogLevel, event: string, fields?: LogContext & { cause?: unknown }): void {
-  const safeEvent = sanitizeTextField(event, MAX_EVENT_LENGTH);
-  const sanitized = sanitizeFields(fields);
-  const causeText =
-    fields !== undefined && fields.cause !== undefined ? describeFailure(fields.cause) : undefined;
-
-  if (isJsonLogFormat()) {
-    const entry: Record<string, SanitizedValue> = {
-      timestamp: new Date().toISOString(),
-      level,
-      event: safeEvent,
-      ...sanitized,
-    };
-    if (causeText !== undefined) entry["cause"] = causeText;
-    emit(level, JSON.stringify(entry));
+export function logFailure(context: string, cause: unknown, meta?: LogContext) {
+  const safeEvent = sanitizeText(context, MAX_EVENT_LENGTH);
+  const sanitized = sanitizeFields(meta);
+  const causeText = cause !== undefined ? describeFailure(cause) : undefined;
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+    ?.env;
+  if (env?.["KABIRO_LOG_FORMAT"]?.trim().toLowerCase() === "json") {
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: "error",
+        event: safeEvent,
+        ...sanitized,
+        ...(causeText !== undefined ? { cause: causeText } : {}),
+      }),
+    );
     return;
   }
-
   const pairs = Object.entries(sanitized).map(
-    ([key, value]) => `${key}=${formatFieldValue(value)}`,
+    ([k, v]) =>
+      `${k}=${typeof v === "string" && (!v.length || /[\s="]/.test(v)) ? JSON.stringify(v) : String(v)}`,
   );
-  const header =
-    pairs.length > 0 ? `[kabiro] ${safeEvent} ${pairs.join(" ")}` : `[kabiro] ${safeEvent}`;
-  emit(level, causeText !== undefined ? `${header}: ${causeText}` : header);
-}
-
-export function logFailure(context: string, cause: unknown, meta?: LogContext) {
-  logEvent("error", context, meta ? { ...meta, cause } : { cause });
+  const header = pairs.length
+    ? `[kabiro] ${safeEvent} ${pairs.join(" ")}`
+    : `[kabiro] ${safeEvent}`;
+  console.error(causeText !== undefined ? `${header}: ${causeText}` : header);
 }
 
 /** Replacement for `.catch(() => {})` on work that must not throw but must stay visible. */

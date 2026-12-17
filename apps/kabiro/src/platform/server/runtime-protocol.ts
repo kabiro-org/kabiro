@@ -17,15 +17,15 @@ type RuntimeServices = Pick<
   | "sameRuntimeOrigin"
 >;
 
+const RUNTIME_ROUTE_RE =
+  /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/;
+
 function appAccessRequired(request: Request, url: URL, kabiroOrigin: string) {
   if (
     runtimeDocumentRequest(request) &&
     request.headers.get("sec-fetch-dest") === "document" &&
     !url.searchParams.has("kabiro-grant")
   ) {
-    // App origins deliberately do not share cookies. A human opening a link
-    // must return through the existing session and Project-authorized issuer,
-    // not inherit another App's grant or turn an API/iframe request into login.
     const access = new URL("/api/runtime-access", kabiroOrigin);
     access.searchParams.set("path", `${url.pathname}${url.search}`);
     return new Response(null, {
@@ -49,59 +49,29 @@ export function createRuntimeProtocol(services: RuntimeServices) {
     runtimeReady,
     sameRuntimeOrigin,
   } = services;
+  const hubReady = (attemptID: string) =>
+    typeof runtimeHub.ready === "function" &&
+    runtimeHub.ready(attemptID) &&
+    (typeof runtimeHub.use !== "function" || runtimeHub.use(attemptID));
 
-  function hubReadyInMemory(attemptID: string) {
-    return (
-      typeof runtimeHub.ready === "function" &&
-      runtimeHub.ready(attemptID) &&
-      (typeof runtimeHub.use !== "function" || runtimeHub.use(attemptID))
-    );
-  }
+  const ensureReady = async (request: Request, attemptID: string, accessToken: string) =>
+    hubReady(attemptID) ||
+    (runtimeDocumentRequest(request) &&
+      (await demandRuntime(attemptID, await runtimeAccess.user(accessToken)))) ||
+    (await runtimeReady(attemptID));
 
-  async function handleActivityPing(
+  async function proxyRequest(
     request: Request,
+    url: URL,
     attemptID: string,
+    appChannel: string,
+    suffix: string | undefined,
+    routeBase: string,
     accessToken: string,
+    originScoped: boolean,
   ): Promise<Response> {
-    if (!sameRuntimeOrigin(request)) return json({ error: "Runtime origin is invalid" }, 403);
-    if (hubReadyInMemory(attemptID)) return new Response(null, { status: 204 });
-    return (await demandRuntime(attemptID, await runtimeAccess.user(accessToken)))
-      ? new Response(null, { status: 204 })
-      : json({ error: "Runtime is not ready" }, 409);
-  }
-
-  async function ensureRuntimeReady(
-    request: Request,
-    attemptID: string,
-    accessToken: string,
-  ): Promise<boolean> {
-    let ready = hubReadyInMemory(attemptID);
-    if (!ready && runtimeDocumentRequest(request))
-      ready = await demandRuntime(attemptID, await runtimeAccess.user(accessToken));
-    return ready || (await runtimeReady(attemptID));
-  }
-
-  function reviewAssetResponse(request: Request, suffix: string | undefined): Response | undefined {
-    if (request.method !== "GET") return undefined;
-    if (suffix === "/__kabiro/review-bridge.js")
+    if (request.method === "GET" && suffix === "/__kabiro/review-bridge.js")
       return previewBridgeResponse(kabiroOrigin, request);
-    return undefined;
-  }
-
-  async function proxyRuntimeAppRequest(params: {
-    request: Request;
-    url: URL;
-    attemptID: string;
-    appChannel: string;
-    suffix: string | undefined;
-    routeBase: string;
-    accessToken: string;
-    originScoped: boolean;
-  }): Promise<Response> {
-    const { request, url, attemptID, appChannel, suffix, routeBase, accessToken, originScoped } =
-      params;
-    const asset = reviewAssetResponse(request, suffix);
-    if (asset) return asset;
     if (typeof runtimeAccess.has === "function" && !runtimeAccess.has(accessToken))
       throw new CommandError("forbidden", "Runtime access revoked");
     const response = await runtimeHub.request(
@@ -122,20 +92,31 @@ export function createRuntimeProtocol(services: RuntimeServices) {
     );
   }
 
+  async function handleActivity(request: Request, attemptID: string, accessToken: string) {
+    if (!sameRuntimeOrigin(request)) return json({ error: "Runtime origin is invalid" }, 403);
+    const ready =
+      hubReady(attemptID) ||
+      (await demandRuntime(attemptID, await runtimeAccess.user(accessToken)));
+    return ready
+      ? new Response(null, { status: 204 })
+      : json({ error: "Runtime is not ready" }, 409);
+  }
+
   async function handleAppRequest(
     request: Request,
     url: URL,
-    appRequest: RegExpMatchArray,
+    match: RegExpMatchArray,
   ): Promise<Response> {
-    const originApp = runtimeAppOriginRoute(kabiroOrigin, url);
-    const [, attemptID, directChannel, previewChannel, suffix] = appRequest;
+    const [, attemptID, directChannel, previewChannel, suffix] = match;
     const appChannel = previewChannel ?? directChannel;
     if (!attemptID || !appChannel) return new Response("Not found", { status: 404 });
     const isPreview = Boolean(previewChannel);
     const routeBase = isPreview
       ? `/runtime/${attemptID}/preview/${appChannel}`
       : `/runtime/${attemptID}/app`;
+    const originApp = runtimeAppOriginRoute(kabiroOrigin, url);
     const originScoped = originApp?.attemptID === attemptID && originApp.channel === appChannel;
+
     const redeemed = await runtimeAccess.redeem(
       url,
       attemptID,
@@ -147,12 +128,12 @@ export function createRuntimeProtocol(services: RuntimeServices) {
     const accessToken = await runtimeAccess.authorize(request, attemptID, "app", appChannel);
     if (!accessToken) return appAccessRequired(request, url, kabiroOrigin);
     if (suffix === "/__kabiro/activity" && request.method === "POST")
-      return handleActivityPing(request, attemptID, accessToken);
-    if (!(await ensureRuntimeReady(request, attemptID, accessToken)))
+      return handleActivity(request, attemptID, accessToken);
+    if (!(await ensureReady(request, attemptID, accessToken)))
       return json({ error: "Runtime is not ready" }, 409);
     if (isPreview && !runtimeHub.hasAppChannel(attemptID, appChannel))
       return json({ error: "Declared App is not available" }, 404);
-    return proxyRuntimeAppRequest({
+    return proxyRequest(
       request,
       url,
       attemptID,
@@ -161,17 +142,16 @@ export function createRuntimeProtocol(services: RuntimeServices) {
       routeBase,
       accessToken,
       originScoped,
-    });
+    );
   }
 
   return async (request: Request): Promise<Response> => {
     try {
       const url = kabiroRequestURL(request, kabiroOrigin);
-      const appRequest = url.pathname.match(
-        /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/,
-      );
-      if (appRequest) return await handleAppRequest(request, url, appRequest);
-      return new Response("Not found", { status: 404 });
+      const match = url.pathname.match(RUNTIME_ROUTE_RE);
+      return match
+        ? await handleAppRequest(request, url, match)
+        : new Response("Not found", { status: 404 });
     } catch (cause) {
       return previewAttachmentFailure(
         request,

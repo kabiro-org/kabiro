@@ -32,11 +32,7 @@ export type UsageEntry = z.infer<typeof entry>;
 type Database = Pick<ReturnType<typeof createDatabase>, "db"> & {
   client: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 };
-
-type UsageJournalState = {
-  seenEvents: Map<string, Set<string>>;
-  cursors: Map<string, number>;
-};
+type UsageJournalState = { seenEvents: Map<string, Set<string>>; cursors: Map<string, number> };
 
 const journalStates = new WeakMap<object, UsageJournalState>();
 
@@ -58,155 +54,131 @@ export function createUsageJournal(database: Database) {
   const { seenEvents, cursors } = getJournalState(database);
   const cursorKey = (opID: string, sessionID: string) => `${opID}\0${sessionID}`;
 
-  async function begin(
-    input: UsageOperation,
-    baselines: Array<{ sessionID: string; sequence: number }> = [],
-  ) {
-    const value = operation.parse(input);
-    for (const { sessionID, sequence } of baselines) {
-      identity.parse(sessionID);
-      nonNegSafeInt.parse(sequence);
-      cursors.set(cursorKey(value.id, sessionID), sequence);
-    }
-    await database.db
-      .insert(usageOperation)
-      .values({
-        id: value.id,
-        projectId: value.projectID,
-        userId: value.userID,
-        purpose: value.purpose,
-        engine: value.engine,
-        provider: value.provider,
-        model: value.model,
-      })
-      .onConflictDoNothing();
-  }
-
-  async function record(
-    operationID: string,
-    input: UsageEntry,
-    cursor?: { sessionID: string; sequence: number },
-  ) {
-    const value = entry.parse(input);
-    if (cursor) {
-      identity.parse(cursor.sessionID);
-      nonNegSafeInt.parse(cursor.sequence);
-    }
-    let seen = seenEvents.get(operationID);
-    if (!seen) {
-      seen = new Set();
-      seenEvents.set(operationID, seen);
-    }
-    if (seen.has(value.eventID)) return;
-    seen.add(value.eventID);
-
-    const unsee = () => {
-      seen.delete(value.eventID);
-      if (seen.size === 0) seenEvents.delete(operationID);
-    };
-    const stepDelta = value.source === "unobserved" ? 0 : 1;
-    const isUnknown = value.counters.input === null || value.counters.output === null;
-    const requireUnsettled = value.source !== "unobserved" && !cursor;
-    let updatedRows: Array<{ id: string }>;
-    try {
-      updatedRows = await database.db
-        .update(usageOperation)
-        .set({
-          steps: expression`${usageOperation.steps} + ${stepDelta}`,
-          inputTokens: expression`${usageOperation.inputTokens} + ${String(value.counters.input ?? 0)}::bigint`,
-          outputTokens: expression`${usageOperation.outputTokens} + ${String(value.counters.output ?? 0)}::bigint`,
-          cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${String(value.counters.cacheRead ?? 0)}::bigint`,
-          cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${String(value.counters.cacheWrite ?? 0)}::bigint`,
-          hasUnknown: expression`${usageOperation.hasUnknown} OR ${isUnknown}`,
-        })
-        .where(
-          requireUnsettled
-            ? and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt))
-            : eq(usageOperation.id, operationID),
-        )
-        .returning({ id: usageOperation.id });
-    } catch (cause) {
-      unsee();
-      throw cause;
-    }
-
-    if (updatedRows.length === 0) {
-      unsee();
-      return;
-    }
-
-    if (cursor) {
-      const key = cursorKey(operationID, cursor.sessionID);
-      cursors.set(key, Math.max(cursors.get(key) ?? 0, cursor.sequence));
-    }
-  }
-
-  async function closeOperation(
-    operationID: string,
-    outcome: UsageEntry["outcome"],
-    unknown = false,
-  ) {
+  const clearOpState = (operationID: string) => {
     seenEvents.delete(operationID);
-    const cursorPrefix = `${operationID}\0`;
-    for (const key of cursors.keys()) {
-      if (key.startsWith(cursorPrefix)) cursors.delete(key);
-    }
+    const prefix = `${operationID}\0`;
+    for (const key of cursors.keys()) if (key.startsWith(prefix)) cursors.delete(key);
+  };
+
+  const notifyUsage = async (projectId: string | null | undefined) => {
+    const events = [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }];
+    if (projectId) events.push({ projectId, scope: "usage" as const });
+    await notifyInvalidation(database.db, events);
+  };
+
+  async function finalize(
+    operationID: string,
+    mode: { kind: "close"; outcome: UsageEntry["outcome"]; unknown: boolean } | { kind: "unknown" },
+  ) {
+    clearOpState(operationID);
     const rows = await database.db
       .update(usageOperation)
-      .set({
-        ...(unknown ? { hasUnknown: true } : {}),
-        outcome,
-        settledAt: expression`now()`,
-      })
-      .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
+      .set(
+        mode.kind === "close"
+          ? {
+              ...(mode.unknown ? { hasUnknown: true } : {}),
+              outcome: mode.outcome,
+              settledAt: expression`now()`,
+            }
+          : {
+              hasUnknown: true,
+              outcome: expression`COALESCE(${usageOperation.outcome}, 'unknown')`,
+              settledAt: expression`COALESCE(${usageOperation.settledAt}, now())`,
+            },
+      )
+      .where(
+        mode.kind === "close"
+          ? and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt))
+          : and(
+              eq(usageOperation.id, operationID),
+              expression`(${usageOperation.settledAt} IS NULL OR NOT ${usageOperation.hasUnknown})`,
+            ),
+      )
       .returning({ projectId: usageOperation.projectId });
-    if (!rows.length) return;
-    const events = [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }];
-    if (rows[0]?.projectId) events.push({ projectId: rows[0].projectId, scope: "usage" as const });
-    await notifyInvalidation(database.db, events);
+    if (rows.length) await notifyUsage(rows[0]?.projectId);
   }
 
   return {
-    begin,
-    record,
-    settle: (operationID: string, outcome: UsageEntry["outcome"], unknown = false) =>
-      closeOperation(operationID, outcome, unknown),
-    abandon: (operationID: string) => closeOperation(operationID, "unknown", true),
-    async markUnknown(operationID: string) {
-      seenEvents.delete(operationID);
-      const cursorPrefix = `${operationID}\0`;
-      for (const key of cursors.keys()) {
-        if (key.startsWith(cursorPrefix)) cursors.delete(key);
+    async begin(
+      input: UsageOperation,
+      baselines: Array<{ sessionID: string; sequence: number }> = [],
+    ) {
+      const v = operation.parse(input);
+      for (const { sessionID, sequence } of baselines) {
+        cursors.set(cursorKey(v.id, identity.parse(sessionID)), nonNegSafeInt.parse(sequence));
       }
-      const rows = await database.db
-        .update(usageOperation)
-        .set({
-          hasUnknown: true,
-          outcome: expression`COALESCE(${usageOperation.outcome}, 'unknown')`,
-          settledAt: expression`COALESCE(${usageOperation.settledAt}, now())`,
+      await database.db
+        .insert(usageOperation)
+        .values({
+          id: v.id,
+          projectId: v.projectID,
+          userId: v.userID,
+          purpose: v.purpose,
+          engine: v.engine,
+          provider: v.provider,
+          model: v.model,
         })
-        .where(
-          and(
-            eq(usageOperation.id, operationID),
-            expression`(${usageOperation.settledAt} IS NULL OR NOT ${usageOperation.hasUnknown})`,
-          ),
-        )
-        .returning({ projectId: usageOperation.projectId });
-      if (!rows.length) return;
-      const events = [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }];
-      if (rows[0]?.projectId)
-        events.push({ projectId: rows[0].projectId, scope: "usage" as const });
-      await notifyInvalidation(database.db, events);
+        .onConflictDoNothing();
     },
+    async record(
+      operationID: string,
+      input: UsageEntry,
+      cursor?: { sessionID: string; sequence: number },
+    ) {
+      const value = entry.parse(input);
+      if (cursor) {
+        identity.parse(cursor.sessionID);
+        nonNegSafeInt.parse(cursor.sequence);
+      }
+      const seen = seenEvents.get(operationID) ?? new Set<string>();
+      if (!seenEvents.has(operationID)) seenEvents.set(operationID, seen);
+      if (seen.has(value.eventID)) return;
+      seen.add(value.eventID);
+      const unsee = () => {
+        seen.delete(value.eventID);
+        if (seen.size === 0) seenEvents.delete(operationID);
+      };
+      const stepDelta = value.source === "unobserved" ? 0 : 1;
+      const isUnknown = value.counters.input === null || value.counters.output === null;
+      let updatedRows: Array<{ id: string }>;
+      try {
+        updatedRows = await database.db
+          .update(usageOperation)
+          .set({
+            steps: expression`${usageOperation.steps} + ${stepDelta}`,
+            inputTokens: expression`${usageOperation.inputTokens} + ${String(value.counters.input ?? 0)}::bigint`,
+            outputTokens: expression`${usageOperation.outputTokens} + ${String(value.counters.output ?? 0)}::bigint`,
+            cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${String(value.counters.cacheRead ?? 0)}::bigint`,
+            cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${String(value.counters.cacheWrite ?? 0)}::bigint`,
+            hasUnknown: expression`${usageOperation.hasUnknown} OR ${isUnknown}`,
+          })
+          .where(
+            value.source !== "unobserved" && !cursor
+              ? and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt))
+              : eq(usageOperation.id, operationID),
+          )
+          .returning({ id: usageOperation.id });
+      } catch (cause) {
+        unsee();
+        throw cause;
+      }
+      if (!updatedRows.length) return unsee();
+      if (cursor) {
+        const key = cursorKey(operationID, cursor.sessionID);
+        cursors.set(key, Math.max(cursors.get(key) ?? 0, cursor.sequence));
+      }
+    },
+    settle: (operationID: string, outcome: UsageEntry["outcome"], unknown = false) =>
+      finalize(operationID, { kind: "close", outcome, unknown }),
+    abandon: (operationID: string) =>
+      finalize(operationID, { kind: "close", outcome: "unknown", unknown: true }),
+    markUnknown: (operationID: string) => finalize(operationID, { kind: "unknown" }),
     async advance(operationID: string, sessionID: string, sequence: number) {
-      identity.parse(sessionID);
-      nonNegSafeInt.parse(sequence);
-      const key = cursorKey(operationID, sessionID);
-      cursors.set(key, Math.max(cursors.get(key) ?? 0, sequence));
+      const key = cursorKey(operationID, identity.parse(sessionID));
+      cursors.set(key, Math.max(cursors.get(key) ?? 0, nonNegSafeInt.parse(sequence)));
     },
-    async cursor(operationID: string, sessionID: string) {
-      return cursors.get(cursorKey(operationID, sessionID)) ?? 0;
-    },
+    cursor: async (operationID: string, sessionID: string) =>
+      cursors.get(cursorKey(operationID, sessionID)) ?? 0,
     async prune(now = new Date()): Promise<boolean> {
       const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
       const deleted = await database.db
@@ -433,8 +405,6 @@ type SessionTreeClient = {
   };
 };
 
-const SESSION_TREE_CONCURRENCY = 4;
-
 async function collectSessionChildren(
   client: SessionTreeClient,
   parentID: string,
@@ -464,7 +434,6 @@ async function collectSessionChildren(
       if (cursors.has(cursor)) throw new Error("OpenCode repeated a Session cursor");
       cursors.add(cursor);
     }
-    if (seen.size > 1_000) throw new Error("OpenCode Session tree exceeds its observation bound");
   } while (cursor);
   return children;
 }
@@ -478,23 +447,21 @@ export async function listOpenCodeSessionTree(
   const result = [root];
   const seen = new Set(result);
   const resolveDir = () => {
-    if (!directoryPromise) {
-      directoryPromise = client.session
-        .get({ sessionID: root }, { signal: AbortSignal.timeout(5_000) })
-        .then((info) => {
-          if (info.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
-          return nativeDirectory.parse(info.location.directory);
-        });
-    }
+    directoryPromise ??= client.session
+      .get({ sessionID: root }, { signal: AbortSignal.timeout(5_000) })
+      .then((info) => {
+        if (info.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
+        return nativeDirectory.parse(info.location.directory);
+      });
     return directoryPromise;
   };
   let frontier = [root];
   while (frontier.length > 0) {
-    const levelChildren: string[][] = Array.from({ length: frontier.length }, () => []);
-    await runBounded(frontier, SESSION_TREE_CONCURRENCY, async (parentID, index) => {
-      levelChildren[index] = await collectSessionChildren(client, parentID, seen, resolveDir);
+    const levels: string[][] = Array.from({ length: frontier.length }, () => []);
+    await runBounded(frontier, 4, async (parentID, index) => {
+      levels[index] = await collectSessionChildren(client, parentID, seen, resolveDir);
     });
-    frontier = levelChildren.flat();
+    frontier = levels.flat();
     result.push(...frontier);
   }
   return result;

@@ -16,8 +16,6 @@ import {
 } from "./policy";
 import type { KabiroBetterAuth } from "./server";
 
-const administratorID = emergencyAdministratorID;
-
 type SessionPolicyInput = {
   readonly companySignIn?: boolean;
   readonly provider?: unknown;
@@ -54,31 +52,19 @@ export async function hasActivePolicySession(
   },
 ): Promise<boolean> {
   if (input.policy?.emergencyOnly && input.userId !== emergencyAdministratorID) return false;
-  if (input.requireAccountActive) {
-    const [row] = await db
-      .select({ id: authSession.id })
-      .from(authSession)
-      .innerJoin(authUser, eq(authUser.id, authSession.userId))
-      .where(
-        and(
-          activeSessionPolicyWhere(input.userId, input.policy, input.sessionId),
-          isNull(authUser.disabledAt),
-          isNull(authUser.directoryDisabledAt),
-        ),
-      )
-      .limit(1);
-    return Boolean(row);
-  }
-  const [row] = await db
-    .select({ id: authSession.id })
-    .from(authSession)
-    .where(activeSessionPolicyWhere(input.userId, input.policy, input.sessionId))
-    .limit(1);
+  const baseWhere = activeSessionPolicyWhere(input.userId, input.policy, input.sessionId);
+  const [row] = input.requireAccountActive
+    ? await db
+        .select({ id: authSession.id })
+        .from(authSession)
+        .innerJoin(authUser, eq(authUser.id, authSession.userId))
+        .where(and(baseWhere, isNull(authUser.disabledAt), isNull(authUser.directoryDisabledAt)))
+        .limit(1)
+    : await db.select({ id: authSession.id }).from(authSession).where(baseWhere).limit(1);
   return Boolean(row);
 }
 
 function authWriteFailure(cause: unknown): never {
-  // Preserve SQLSTATE for callers without Drizzle's password-bearing query parameters.
   if (cause instanceof DrizzleQueryError && cause.cause) throw cause.cause;
   throw cause;
 }
@@ -114,13 +100,13 @@ export function createSessionAccessHelpers(deps: {
   }
 
   return {
+    session: readSession,
     async requireFresh(request: Request) {
       const session = await readSession(request);
       if (!session || Date.now() - new Date(session.session.authenticatedAt).getTime() > 5 * 60_000)
         throw new Error("Sign in again before changing security settings");
       return session;
     },
-
     async bootstrap() {
       const email = (adminEmail ?? "admin@kabiro.local").toLowerCase();
       const name = adminName ?? "Local administrator";
@@ -129,14 +115,14 @@ export function createSessionAccessHelpers(deps: {
       const existing = await context.internalAdapter.findUserByEmail(email, {
         includeAccounts: true,
       });
-      if (existing && existing.user.id !== administratorID)
+      if (existing && existing.user.id !== emergencyAdministratorID)
         throw new Error("The emergency administrator email belongs to another identity");
       if (!existing) {
         await context.adapter.create({
           model: "user",
           forceAllowId: true,
           data: {
-            id: administratorID,
+            id: emergencyAdministratorID,
             email,
             emailVerified: true,
             name,
@@ -146,19 +132,17 @@ export function createSessionAccessHelpers(deps: {
           },
         });
         await context.internalAdapter.createAccount({
-          accountId: administratorID,
+          accountId: emergencyAdministratorID,
           providerId: "credential",
-          userId: administratorID,
+          userId: emergencyAdministratorID,
           password: await context.password.hash(password),
         });
       } else if (password !== developmentAdministratorPassword) {
-        // A database first started with the development password must not keep it
-        // once the installation is configured with a real one.
-        const credential = existing.accounts.find((account) => account.providerId === "credential");
+        const cred = existing.accounts.find((a) => a.providerId === "credential");
         if (
-          credential?.password &&
+          cred?.password &&
           (await context.password.verify({
-            hash: credential.password,
+            hash: cred.password,
             password: developmentAdministratorPassword,
           }))
         )
@@ -167,56 +151,41 @@ export function createSessionAccessHelpers(deps: {
             await context.password.hash(password),
           );
       }
-      const targetUserId = existing?.user.id ?? administratorID;
+      const targetUserId = existing?.user.id ?? emergencyAdministratorID;
       await db
         .update(authUser)
-        .set({
-          administratorSince: expression`COALESCE(${authUser.administratorSince}, now())`,
-        })
+        .set({ administratorSince: expression`COALESCE(${authUser.administratorSince}, now())` })
         .where(eq(authUser.id, targetUserId));
       await notifyUserInboxInvalidation(db, targetUserId, {
         includeAuth: true,
         includeShared: true,
       });
     },
-
     async createManagedUser(input: { name: string; email: string; password: string }) {
       if (policy.provider || policy.emergencyOnly)
         throw new APIError("FORBIDDEN", {
           message: "Accounts are provisioned through company sign-in",
         });
-      const context = await auth.$context;
-      const password = await context.password.hash(input.password);
+      const password = await (await auth.$context).password.hash(input.password);
       return client
         .begin(async (sql) => {
           const id = crypto.randomUUID();
-          const transaction = drizzleTransaction(sql);
-          const users = await transaction
+          const tx = drizzleTransaction(sql);
+          const [user] = await tx
             .insert(authUser)
-            .values({
-              id,
-              name: input.name,
-              email: input.email.toLowerCase(),
-              emailVerified: true,
-            })
+            .values({ id, name: input.name, email: input.email.toLowerCase(), emailVerified: true })
             .returning({ id: authUser.id, name: authUser.name, email: authUser.email });
-          await transaction.insert(authAccount).values({
+          await tx.insert(authAccount).values({
             id: crypto.randomUUID(),
             accountId: id,
             providerId: "credential",
             userId: id,
             password,
           });
-          return users[0];
+          return user;
         })
         .catch(authWriteFailure);
     },
-
-    /**
-     * Self-service password rotation. Better Auth's own /change-password stays blocked; this is the
-     * only path. Callers must already have passed the fresh-session write gate, which is checked
-     * again here against the named session. Other sessions end; the current one stays.
-     */
     async changePassword(
       userID: string,
       sessionID: string,
@@ -242,12 +211,12 @@ export function createSessionAccessHelpers(deps: {
           "unavailable",
           "Sign in again before changing protected settings.",
         );
-      const [credential] = await db
+      const [cred] = await db
         .select({ id: authAccount.id, password: authAccount.password })
         .from(authAccount)
         .where(and(eq(authAccount.userId, userID), eq(authAccount.providerId, "credential")));
       if (
-        !credential?.password ||
+        !cred?.password ||
         (session.loginMethod !== "password" && session.loginMethod !== "emergency")
       )
         throw new PasswordChangeError(
@@ -256,27 +225,22 @@ export function createSessionAccessHelpers(deps: {
         );
       const context = await auth.$context;
       if (
-        !(await context.password.verify({
-          hash: credential.password,
-          password: input.currentPassword,
-        }))
+        !(await context.password.verify({ hash: cred.password, password: input.currentPassword }))
       )
         throw new PasswordChangeError("wrong-password", "The current password is incorrect.");
       const hash = await context.password.hash(input.newPassword);
       await client
         .begin(async (sql) => {
-          const transaction = drizzleTransaction(sql);
-          await transaction
+          const tx = drizzleTransaction(sql);
+          await tx
             .update(authAccount)
             .set({ password: hash, updatedAt: expression`now()` })
-            .where(eq(authAccount.id, credential.id));
-          await transaction
+            .where(eq(authAccount.id, cred.id));
+          await tx
             .delete(authSession)
             .where(and(eq(authSession.userId, userID), ne(authSession.id, sessionID)));
         })
         .catch(authWriteFailure);
     },
-
-    session: readSession,
   };
 }

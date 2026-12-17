@@ -41,9 +41,7 @@ type AccessData = {
   readonly companySignIn: boolean;
 };
 type AccessUiState =
-  | { kind: "idle" }
-  | { kind: "add-account" }
-  | { kind: "add-member" }
+  | { kind: "idle" | "add-account" | "add-member" }
   | { kind: "remove-member"; id: string }
   | { kind: "account-action"; id: string; action: "disable" | "sessions" };
 
@@ -128,7 +126,7 @@ export function AccessSettings(props: {
     readSource: () => null,
     fetch: async ({ projectID, systemManager }, signal) => {
       const opts = signal ? { signal } : {};
-      const [memberResult, userResult, policy] = await Promise.all([
+      const [m, u, p] = await Promise.all([
         projectID
           ? getProjectMembers({ data: [projectID], ...opts })
           : Promise.resolve({ members: [] }),
@@ -137,11 +135,7 @@ export function AccessSettings(props: {
           : Promise.resolve({ users: [] }),
         getSecurityPolicy({ data: [], ...opts }),
       ]);
-      return {
-        members: memberResult.members,
-        users: userResult.users,
-        companySignIn: policy.companySignIn,
-      };
+      return { members: m.members, users: u.users, companySignIn: p.companySignIn };
     },
     fallbackError: t("settingsCore.accessLoadFailed"),
     staleCacheKey: ({ projectID, systemManager }) =>
@@ -159,7 +153,6 @@ export function AccessSettings(props: {
   const [inviteRole, setInviteRole] = createSignal("developer");
   const busy = () => settingsAction.busy() || query.loading();
   const error = () => settingsAction.error() || query.error();
-
   const act = (operation: () => Promise<void>) =>
     busy() ? Promise.resolve() : settingsAction.run(operation);
 
@@ -177,7 +170,7 @@ export function AccessSettings(props: {
   }
 
   const toggleManageProject = action(async function* (member: Member, checked: boolean) {
-    setPendingManagement((current) => ({ ...current, [member.userId]: checked }));
+    setPendingManagement((cur) => ({ ...cur, [member.userId]: checked }));
     yield setMember(member.email, member.role, checked);
   });
 

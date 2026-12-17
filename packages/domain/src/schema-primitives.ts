@@ -17,6 +17,36 @@ export const isoTimestamp = z.iso.datetime();
 export const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 export const UUID_RE = new RegExp(`^${UUID_PATTERN}$`, "i");
 
+export const commandArgv = z
+  .array(
+    nonEmpty(1_024).refine((v) => !v.includes("\0"), { message: "Command contains a null byte" }),
+  )
+  .min(1)
+  .max(32);
+
+export function parseJsonContract<T>(
+  content: string,
+  fileName: string,
+  schema: z.ZodType<T>,
+  ErrorCtor: new (message: string) => Error,
+): T {
+  if (new TextEncoder().encode(content).byteLength > 64 * 1_024)
+    throw new ErrorCtor(`${fileName} exceeds 64 KiB`);
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(content);
+  } catch {
+    throw new ErrorCtor(`${fileName} is not valid JSON`);
+  }
+  const parsed = schema.safeParse(decoded);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const location = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
+    throw new ErrorCtor(`${fileName} is invalid${location}: ${issue?.message ?? "unknown error"}`);
+  }
+  return parsed.data;
+}
+
 export function formatUuidV5(digest: Uint8Array, fixedVariant = false): string {
   const bytes = Uint8Array.from(digest.subarray(0, 16));
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;

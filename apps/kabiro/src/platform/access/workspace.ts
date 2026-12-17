@@ -18,9 +18,8 @@ type WorkspaceDb = Pick<ReturnType<typeof createDatabase>["db"], "select">;
 export type WorkspaceSQL =
   DatabaseTransaction | ReturnType<typeof createDatabase>["client"] | WorkspaceDb;
 
-function workspaceDb(target: WorkspaceSQL): WorkspaceDb {
-  return "select" in target ? target : drizzleTransaction(target);
-}
+const workspaceDb = (target: WorkspaceSQL): WorkspaceDb =>
+  "select" in target ? target : drizzleTransaction(target);
 
 export type WorkspaceAuthority = {
   projectID: string;
@@ -52,19 +51,17 @@ const liveNativeActorSql = expression`(${runtimeAttempt.actorUid} IS NOT NULL AN
 
 function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change") {
   if (mode === "none") return expression`false`;
-  if (mode === "latest") {
+  if (mode === "latest")
     return and(
       eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
       expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${developmentWorkspace.id} AND newer.generation>${runtimeAttempt.generation})`,
     );
-  }
-  if (mode === "ready") {
+  if (mode === "ready")
     return and(
       eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
       eq(runtimeAttempt.state, "ready"),
       isNull(runtimeAttempt.deletedAt),
     );
-  }
   return and(
     eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
     eq(runtimeAttempt.projectId, developmentWorkspace.projectId),
@@ -72,10 +69,7 @@ function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change
   );
 }
 
-/**
- * Single-query canonical resolver for workspace lookup, developer/owner authority,
- * optional active coding-turn write conflict check, and optional RuntimeAttempt selection.
- */
+/** Single-query resolver for workspace lookup, developer/owner authority, write conflict check, and RuntimeAttempt. */
 export async function resolveAuthorizedWorkspaceIn(
   sql: WorkspaceSQL,
   target:
@@ -88,11 +82,7 @@ export async function resolveAuthorizedWorkspaceIn(
     notFoundMessage?: string;
   } = {},
 ): Promise<AuthorizedWorkspaceRow> {
-  const userID = target.userID;
-  const attemptMode = options.attempt ?? "none";
-  const activeCodingTurnExpr = options.write
-    ? expression<boolean>`(${developmentWorkspace.changeId} IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id = ${developmentWorkspace.changeId} AND t.state IN ('pending','dispatching','running')))`
-    : expression<boolean>`false`;
+  const { userID } = target;
   const whereClause =
     "workspaceID" in target
       ? options.kind
@@ -128,7 +118,9 @@ export async function resolveAuthorizedWorkspaceIn(
       administratorSince: authUser.administratorSince,
       role: projectMembership.role,
       manageProject: projectMembership.manageProject,
-      hasActiveCodingTurn: activeCodingTurnExpr,
+      hasActiveCodingTurn: options.write
+        ? expression<boolean>`(${developmentWorkspace.changeId} IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id = ${developmentWorkspace.changeId} AND t.state IN ('pending','dispatching','running')))`
+        : expression<boolean>`false`,
       attemptID: runtimeAttempt.id,
       attemptState: runtimeAttempt.state,
       attemptFailure: runtimeAttempt.failure,
@@ -146,7 +138,7 @@ export async function resolveAuthorizedWorkspaceIn(
     )
     .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
     .leftJoin(ticket, eq(ticket.id, developmentWorkspace.ticketId))
-    .leftJoin(runtimeAttempt, attemptJoinCondition(attemptMode))
+    .leftJoin(runtimeAttempt, attemptJoinCondition(options.attempt ?? "none"))
     .where(whereClause)
     .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
@@ -171,50 +163,48 @@ export async function resolveAuthorizedWorkspaceIn(
       "Coding agent is working on this Ticket. Stop Coding before editing.",
     );
 
-  return {
-    workspaceID: row.workspaceID,
-    projectID: row.projectID,
-    projectName: row.projectName,
-    repositoryURL: row.repositoryURL,
-    defaultBranch: row.defaultBranch,
-    kind: row.kind,
-    ownerID: row.ownerID,
-    changeID: row.changeID,
-    baseSha: row.baseSha,
-    ticketTitle: row.ticketTitle,
-    available: row.available,
-    authorName: row.authorName,
-    authorEmail: row.authorEmail,
-    attemptID: row.attemptID,
-    attemptState: row.attemptState,
-    attemptFailure: row.attemptFailure,
-    attemptGeneration: row.attemptGeneration,
-    attemptReady: row.attemptReady,
-    attemptReadable: row.attemptReadable,
-    attemptBinding: row.attemptBinding,
-  };
+  const {
+    accountUserID: _a,
+    disabledAt: _d,
+    directoryDisabledAt: _dd,
+    administratorSince: _as,
+    role: _r,
+    manageProject: _mp,
+    hasActiveCodingTurn: _ct,
+    ...authorized
+  } = row;
+  return authorized;
 }
 
-/** Project membership is always the upper bound; personal Workspaces belong to their owner. */
-export async function workspaceAuthorityIn(
+const pickAuthority = ({
+  projectID,
+  kind,
+  ownerID,
+  changeID,
+}: AuthorizedWorkspaceRow): WorkspaceAuthority => ({
+  projectID,
+  kind,
+  ownerID,
+  changeID,
+});
+
+export const workspaceAuthorityIn = async (
   sql: WorkspaceSQL,
   workspaceID: string,
   userID: string,
-): Promise<WorkspaceAuthority> {
-  const row = await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID });
-  return {
-    projectID: row.projectID,
-    kind: row.kind,
-    ownerID: row.ownerID,
-    changeID: row.changeID,
-  };
-}
+) => pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }));
+
+export const workspaceWriteAuthorityIn = async (
+  sql: WorkspaceSQL,
+  workspaceID: string,
+  userID: string,
+) =>
+  pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true }));
 
 export async function lockChangeIn(sql: DatabaseTransaction, changeID: string, _lock = true) {
-  const db = drizzleTransaction(sql);
   const lockedChange = alias(change, "change");
   const lockedTicket = alias(ticket, "ticket");
-  const [locked] = await db
+  const [locked] = await drizzleTransaction(sql)
     .select({
       projectID: lockedChange.projectId,
       available: expression<boolean>`${lockedChange.state} IN ('starting','active','failed') AND ${lockedChange.cancelRequestedAt} IS NULL AND ${lockedTicket.trashedAt} IS NULL`,
@@ -227,8 +217,7 @@ export async function lockChangeIn(sql: DatabaseTransaction, changeID: string, _
 }
 
 export async function hasActiveCodingTurnIn(sql: WorkspaceSQL, changeID: string): Promise<boolean> {
-  const db = workspaceDb(sql);
-  const [activeTurn] = await db
+  const [activeTurn] = await workspaceDb(sql)
     .select({ id: agentTurn.id })
     .from(agentTurn)
     .where(
@@ -239,19 +228,4 @@ export async function hasActiveCodingTurnIn(sql: WorkspaceSQL, changeID: string)
     )
     .limit(1);
   return Boolean(activeTurn);
-}
-
-/** Human and Coding Agent do not edit the same Ticket Workspace simultaneously. */
-export async function workspaceWriteAuthorityIn(
-  sql: WorkspaceSQL,
-  workspaceID: string,
-  userID: string,
-): Promise<WorkspaceAuthority> {
-  const row = await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true });
-  return {
-    projectID: row.projectID,
-    kind: row.kind,
-    ownerID: row.ownerID,
-    changeID: row.changeID,
-  };
 }

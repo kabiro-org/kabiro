@@ -6,9 +6,8 @@ import { logFailure } from "./failure-log";
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
 
-export function json(value: unknown, status = 200, headers?: HeadersInit) {
-  return Response.json(value, headers ? { status, headers } : { status });
-}
+export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
+  Response.json(value, headers ? { status, headers } : { status });
 
 export type ClassifiedCommandFailure = {
   readonly status: number;
@@ -31,35 +30,23 @@ export function protocolFailure(
   onUnclassified?: (request: Request, cause: unknown) => Response | undefined,
 ): Response {
   const classified = classifyCommandFailure(cause);
-  if (classified && classified.status !== 422) {
+  if (classified && classified.status !== 422)
     return json(
       classified.code
         ? { error: classified.message, code: classified.code }
         : { error: classified.message },
       classified.status,
     );
-  }
   const custom = onUnclassified?.(request, cause);
   if (custom) return custom;
   if (!request.signal.aborted && !(cause instanceof DOMException && cause.name === "AbortError"))
     logFailure(`${request.method} ${new URL(request.url).pathname}`, cause);
-  if (classified) return json({ error: classified.message }, classified.status);
-  return json({ error: "Kabiro command failed" }, 500);
+  return json({ error: classified?.message ?? "Kabiro command failed" }, classified?.status ?? 500);
 }
 
 export type BoundedBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
-
-function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
-}
 
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
@@ -85,13 +72,10 @@ export async function readBoundedRequestBody(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelPromise: Promise<unknown> | undefined;
   const timedOut = Symbol("timeout");
-  const cancelReader = () => {
-    cancelPromise ??= reader.cancel().catch(() => {});
-    return cancelPromise;
-  };
+  const cancelReader = () => (cancelPromise ??= reader.cancel().catch(() => {}));
   options.signal?.addEventListener("abort", cancelReader, { once: true });
   const deadline =
-    options.timeoutMs !== undefined && options.timeoutMs > 0
+    options.timeoutMs && options.timeoutMs > 0
       ? new Promise<typeof timedOut>((resolve) => {
           timer = setTimeout(() => {
             void cancelReader();
@@ -116,7 +100,13 @@ export async function readBoundedRequestBody(
       chunks.push(next.value);
     }
     options.signal?.throwIfAborted();
-    return { ok: true, bytes: concatChunks(chunks, total) };
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, bytes };
   } finally {
     options.signal?.removeEventListener("abort", cancelReader);
     if (timer !== undefined) clearTimeout(timer);
@@ -129,14 +119,14 @@ export type BoundedJSONResult =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly status: 400 | 408 | 413; readonly error: string };
 
-const BODY_ERRORS = {
+const BODY_ERRORS: Record<
+  Extract<BoundedBodyResult, { ok: false }>["reason"],
+  Extract<BoundedJSONResult, { ok: false }>
+> = {
   "too-large": { ok: false, status: 413, error: "Request body is too large." },
   timeout: { ok: false, status: 408, error: "Request body timed out." },
   missing: { ok: false, status: 400, error: "Request body is required." },
-} as const satisfies Record<
-  Extract<BoundedBodyResult, { ok: false }>["reason"],
-  Extract<BoundedJSONResult, { ok: false }>
->;
+};
 
 export async function readBoundedJSON(
   request: Pick<Request, "headers" | "body">,
@@ -151,23 +141,12 @@ export async function readBoundedJSON(
   }
 }
 
-export function maintenanceUnavailableResponse() {
-  return json(
-    {
-      error: "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
-    },
+export const maintenanceUnavailableResponse = () =>
+  json(
+    { error: "Kabiro is being updated. Your saved work is retained. Try again after maintenance." },
     503,
     { "retry-after": "30" },
   );
-}
-
-export function requireKabiroOrigin(
-  request: Request,
-  kabiroOrigin?: string,
-  error = "Kabiro command origin is invalid",
-): Response | undefined {
-  return sameKabiroOrigin(request, kabiroOrigin) ? undefined : json({ error }, 403);
-}
 
 export type ParsedKabiroOrigin = {
   readonly origin: string;
@@ -180,33 +159,34 @@ export type ParsedKabiroOrigin = {
 };
 
 const parsedOriginCache = new Map<string, ParsedKabiroOrigin>();
-const MAX_PARSED_ORIGIN_CACHE = 32;
+const RUNTIME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const RUNTIME_APP_LABEL_RE = /^([a-f0-9]{32})(?:-(app)|(app-[a-z][a-z0-9-]{0,26}))$/;
 
 export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
   const cached = parsedOriginCache.get(kabiroOrigin);
   if (cached) return cached;
-  const configured = new URL(kabiroOrigin);
+  const c = new URL(kabiroOrigin);
   if (
-    (configured.protocol !== "http:" && configured.protocol !== "https:") ||
-    configured.username ||
-    configured.password ||
-    configured.pathname !== "/" ||
-    configured.search ||
-    configured.hash
+    (c.protocol !== "http:" && c.protocol !== "https:") ||
+    c.username ||
+    c.password ||
+    c.pathname !== "/" ||
+    c.search ||
+    c.hash
   )
     throw new Error("Kabiro public URL must be an HTTP(S) origin");
   const parsed: ParsedKabiroOrigin = {
-    origin: configured.origin,
-    protocol: configured.protocol,
-    host: configured.host,
-    hostname: configured.hostname.toLowerCase(),
-    port: configured.port,
-    runtimeSuffix: new URL(isolatedRuntimeOrigin(configured.origin, "request")).hostname.slice(
+    origin: c.origin,
+    protocol: c.protocol,
+    host: c.host,
+    hostname: c.hostname.toLowerCase(),
+    port: c.port,
+    runtimeSuffix: new URL(isolatedRuntimeOrigin(c.origin, "request")).hostname.slice(
       "request".length,
     ),
-    isHttps: configured.protocol === "https:",
+    isHttps: c.protocol === "https:",
   };
-  if (parsedOriginCache.size >= MAX_PARSED_ORIGIN_CACHE) {
+  if (parsedOriginCache.size >= 32) {
     const oldest = parsedOriginCache.keys().next().value;
     if (oldest !== undefined) parsedOriginCache.delete(oldest);
   }
@@ -214,29 +194,30 @@ export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
   return parsed;
 }
 
-const RUNTIME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const RUNTIME_APP_LABEL_RE = /^([a-f0-9]{32})(?:-(app)|(app-[a-z][a-z0-9-]{0,26}))$/;
-
-function sameKabiroOrigin(request: Request, kabiroOrigin?: string) {
+export function requireKabiroOrigin(
+  request: Request,
+  kabiroOrigin?: string,
+  error = "Kabiro command origin is invalid",
+): Response | undefined {
   const origin = request.headers.get("origin");
-  if (!origin) return false;
+  if (!origin) return json({ error }, 403);
   try {
     const expected = parseKabiroOrigin(
       kabiroOrigin ?? process.env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000",
     );
-    if (origin === expected.origin) return true;
+    if (origin === expected.origin) return undefined;
     const actual = new URL(origin);
-    if (actual.origin === expected.origin) return true;
-    const loopback = (host: string) => host === "localhost" || host === "127.0.0.1";
-    return (
-      process.env["NODE_ENV"] !== "production" &&
-      actual.protocol === expected.protocol &&
-      actual.port === expected.port &&
-      loopback(actual.hostname) &&
-      loopback(expected.hostname)
-    );
+    const loopback = (h: string) => h === "localhost" || h === "127.0.0.1";
+    const ok =
+      actual.origin === expected.origin ||
+      (process.env["NODE_ENV"] !== "production" &&
+        actual.protocol === expected.protocol &&
+        actual.port === expected.port &&
+        loopback(actual.hostname) &&
+        loopback(expected.hostname));
+    return ok ? undefined : json({ error }, 403);
   } catch {
-    return false;
+    return json({ error }, 403);
   }
 }
 
@@ -259,43 +240,26 @@ export function kabiroRequestURL(request: Request, kabiroOrigin?: string) {
   return kabiroOrigin ? normalizeRequestURL(received, parseKabiroOrigin(kabiroOrigin)) : received;
 }
 
-function matchRuntimeAppRoute(
-  configured: ParsedKabiroOrigin,
-  url: URL,
-): { attemptID: string; channel: string } | undefined {
-  if (
-    url.protocol !== configured.protocol ||
-    url.port !== configured.port ||
-    !url.hostname.endsWith(configured.runtimeSuffix)
-  )
-    return undefined;
-  const match = url.hostname.slice(0, -configured.runtimeSuffix.length).match(RUNTIME_APP_LABEL_RE);
-  const hex = match?.[1];
-  const channel = match?.[2] ?? match?.[3];
-  if (!hex || !channel) return undefined;
-  return {
-    attemptID: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
-    channel,
-  };
-}
-
 export function resolveTransportRequest(
   connectionRequest: Request,
   configured: ParsedKabiroOrigin,
-): {
-  request: Request;
-  url: URL;
-  originApp: { attemptID: string; channel: string } | undefined;
-} {
+): { request: Request; url: URL; originApp: { attemptID: string; channel: string } | undefined } {
   const url = normalizeRequestURL(new URL(connectionRequest.url), configured);
-  const originApp = matchRuntimeAppRoute(configured, url);
-  if (!originApp) return { request: connectionRequest, url, originApp: undefined };
-  const prefix = `/runtime/${originApp.attemptID}/preview/${originApp.channel}`;
+  const label =
+    url.protocol === configured.protocol &&
+    url.port === configured.port &&
+    url.hostname.endsWith(configured.runtimeSuffix)
+      ? url.hostname.slice(0, -configured.runtimeSuffix.length).match(RUNTIME_APP_LABEL_RE)
+      : null;
+  const hex = label?.[1];
+  const channel = label?.[2] ?? label?.[3];
+  if (!hex || !channel) return { request: connectionRequest, url, originApp: undefined };
+  const attemptID = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const prefix = `/runtime/${attemptID}/preview/${channel}`;
   const existing =
     url.pathname === prefix ||
     url.pathname.startsWith(`${prefix}/`) ||
-    (originApp.channel === "app" &&
-      url.pathname.startsWith(`/runtime/${originApp.attemptID}/app/`));
+    (channel === "app" && url.pathname.startsWith(`/runtime/${attemptID}/app/`));
   if (!existing) url.pathname = `${prefix}${url.pathname}`;
-  return { request: new Request(url, connectionRequest), url, originApp };
+  return { request: new Request(url, connectionRequest), url, originApp: { attemptID, channel } };
 }

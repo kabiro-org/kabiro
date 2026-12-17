@@ -2,8 +2,11 @@ import { z } from "zod";
 import { gitCommitSha, nonEmpty, safeNonNegInt, UUID_RE } from "./schema-primitives";
 
 export type DevelopmentWorkspaceKind = "personal" | "ticket";
-
 export type WorkspaceSourceState = "preparing" | "ready" | "paused" | "failed" | "stopped";
+export type DeveloperIDEState = "preparing" | "ready" | "failed" | "stopped";
+export type LocalIDEKind = "vscode" | "cursor" | "zed";
+export const DEFAULT_NATIVE_WORKSPACE_FOLDER = "/var/lib/kabiro/source/project";
+export const DEFAULT_SSH_PORT = 2222;
 
 export const workspaceCommandInput = z.strictObject({
   requestID: z.uuid(),
@@ -20,11 +23,9 @@ export const workspaceCommandRead = z.strictObject({
 });
 
 export type WorkspaceCommandInput = z.infer<typeof workspaceCommandInput>;
-
 export type WorkspaceCommandRead = z.infer<typeof workspaceCommandRead>;
 
 const gitFileEntry = z.strictObject({ path: z.string(), status: z.string().length(2) });
-
 export const personalGitStatus = z.strictObject({
   head: gitCommitSha,
   branch: z.string(),
@@ -48,8 +49,6 @@ export const personalGitStatus = z.strictObject({
     .optional(),
 });
 
-export type DeveloperIDEState = "preparing" | "ready" | "failed" | "stopped";
-
 const ALLOWED_SSH_KEY_TYPES = new Set([
   "ssh-ed25519",
   "ssh-rsa",
@@ -59,20 +58,6 @@ const ALLOWED_SSH_KEY_TYPES = new Set([
   "sk-ssh-ed25519@openssh.com",
   "sk-ecdsa-sha2-nistp256@openssh.com",
 ]);
-
-export type LocalIDEKind = "vscode" | "cursor" | "zed";
-
-export const DEFAULT_NATIVE_WORKSPACE_FOLDER = "/var/lib/kabiro/source/project";
-
-export const DEFAULT_SSH_PORT = 2222;
-
-type ParsedOpenSSHPublicKey = {
-  keyType: string;
-  keyDataBase64: string;
-  comment: string;
-  normalizedPublicKey: string;
-  wireBytes: Uint8Array;
-};
 
 export type UserSSHKeyView = {
   id: string;
@@ -122,10 +107,9 @@ export function localAgentPrompt(input: {
   return 'Use the Kabiro MCP server via projects({ action: "list" }) to inspect my accessible Kabiro Projects, Tickets, Agents, and Deploy Targets.';
 }
 
-export const workspaceSSHHostAlias = (workspaceID: string): string =>
+export const workspaceSSHHostAlias = (workspaceID: string) =>
   `kabiro-${normalizedWorkspaceUuid(workspaceID).replaceAll("-", "").slice(0, 12)}`;
-
-export const workspaceSSHUsername = (workspaceID: string): string =>
+export const workspaceSSHUsername = (workspaceID: string) =>
   `ws-${normalizedWorkspaceUuid(workspaceID)}`;
 
 export function parseWorkspaceSSHUsername(username: string): string | null {
@@ -155,20 +139,14 @@ const IDE_URL_PREFIXES: Record<LocalIDEKind, string> = {
 
 export function workspaceLocalIDEURL(
   ide: LocalIDEKind,
-  options: {
-    host: string;
-    port: number;
-    workspaceID: string;
-    remoteFolder?: string | undefined;
-  },
+  options: { host: string; port: number; workspaceID: string; remoteFolder?: string | undefined },
 ): string {
   const host = requiredSshHost(options.host);
   const user = workspaceSSHUsername(options.workspaceID);
   const port = Math.trunc(options.port);
   const authority = port === 22 ? `${user}@${host}` : `${user}@${host}:${port}`;
   const rawFolder = options.remoteFolder?.trim() || DEFAULT_NATIVE_WORKSPACE_FOLDER;
-  const folder = rawFolder.startsWith("/") ? rawFolder : `/${rawFolder}`;
-  return `${IDE_URL_PREFIXES[ide]}${authority}${folder}`;
+  return `${IDE_URL_PREFIXES[ide]}${authority}${rawFolder.startsWith("/") ? rawFolder : `/${rawFolder}`}`;
 }
 
 export function workspaceSSHConfigBlock(options: {
@@ -191,15 +169,9 @@ export function workspaceSSHConfigBlock(options: {
   ].join("\n");
 }
 
-function decodeBase64Strict(value: string): Uint8Array {
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value) || value.length % 4 !== 0)
-    throw new Error("SSH public key contains invalid base64 data");
-  return Uint8Array.from(atob(value), (ch) => ch.charCodeAt(0));
-}
-
-export function parseOpenSSHPublicKey(raw: string): ParsedOpenSSHPublicKey {
+export function parseOpenSSHPublicKey(raw: string) {
   const singleLine = raw.trim();
-  if (!singleLine || singleLine.includes("\n") || singleLine.includes("\r"))
+  if (!singleLine || /[\r\n]/.test(singleLine))
     throw new Error(
       "Paste a single-line OpenSSH public key (for example from ~/.ssh/id_ed25519.pub)",
     );
@@ -212,7 +184,9 @@ export function parseOpenSSHPublicKey(raw: string): ParsedOpenSSHPublicKey {
     throw new Error(
       `Unsupported SSH key type "${keyType}". Use ed25519, RSA, ECDSA, or FIDO/SK OpenSSH keys.`,
     );
-  const wireBytes = decodeBase64Strict(keyDataBase64);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(keyDataBase64) || keyDataBase64.length % 4 !== 0)
+    throw new Error("SSH public key contains invalid base64 data");
+  const wireBytes = Uint8Array.from(atob(keyDataBase64), (ch) => ch.charCodeAt(0));
   if (wireBytes.length < 16) throw new Error("SSH public key payload is truncated");
   const innerLen = new DataView(
     wireBytes.buffer,
@@ -233,8 +207,6 @@ export function parseOpenSSHPublicKey(raw: string): ParsedOpenSSHPublicKey {
 }
 
 export async function computeOpenSSHFingerprint(wireBytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(wireBytes));
-  let binary = "";
-  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
-  return `SHA256:${btoa(binary).replace(/=+$/, "")}`;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(wireBytes)));
+  return `SHA256:${btoa(String.fromCharCode(...digest)).replace(/=+$/, "")}`;
 }

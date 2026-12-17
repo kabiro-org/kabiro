@@ -43,11 +43,7 @@ function isIPv6UnavailableError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   if ("code" in error && typeof error.code === "string") return IPV6_UNAVAILABLE.has(error.code);
   const msg =
-    error instanceof Error
-      ? error.message
-      : "message" in error && typeof error.message === "string"
-        ? error.message
-        : "";
+    error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? "");
   return (
     !msg.includes("in use") &&
     !msg.includes("EADDRINUSE") &&
@@ -97,15 +93,17 @@ export async function stopKabiroServers(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   const drain = Promise.all(servers.map((s) => s.stop(false)));
-  const timeout = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      resolve();
-    }, drainTimeoutMs);
-    timer.unref();
-  });
   try {
-    await Promise.race([drain, timeout]);
+    await Promise.race([
+      drain,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, drainTimeoutMs);
+        timer.unref();
+      }),
+    ]);
   } catch (cause) {
     await Promise.allSettled(servers.map((s) => s.stop(true)));
     throw cause;
@@ -134,7 +132,6 @@ type KabiroTransportServices = KabiroProtocolServices &
     workspaceSSHGateway?: KabiroApplication["workspaceSSHGateway"];
   };
 
-type UpgradeResult = { handled: false } | { handled: true; response?: Response };
 type UpgradeReq = {
   request: Request;
   connectionRequest: Request;
@@ -142,17 +139,14 @@ type UpgradeReq = {
   server: Server<KabiroSocketData>;
   originApp: { attemptID: string; channel: string } | undefined;
 };
+// true = upgraded, Response = reject, undefined = not a WebSocket route
+type UpgradeOutcome = true | Response | undefined;
 
-const handled = (response?: Response): UpgradeResult =>
-  response ? { handled: true, response } : { handled: true };
-
-function finishUpgrade(
+const finishUpgrade = (
   req: UpgradeReq,
   options: { data: KabiroSocketData; headers?: Record<string, string> },
   failure: Response,
-): UpgradeResult {
-  return req.server.upgrade(req.connectionRequest, options) ? handled() : handled(failure);
-}
+): true | Response => (req.server.upgrade(req.connectionRequest, options) ? true : failure);
 
 function createWebSocketUpgradeDispatcher(
   app: KabiroTransportServices,
@@ -198,34 +192,29 @@ function createWebSocketUpgradeDispatcher(
     return { userID: session.user.id, sessionID: session.session.id };
   }
 
-  function upgradeSSH(req: UpgradeReq): UpgradeResult {
-    if (!workspaceSSHGateway)
-      return handled(json({ error: "Workspace SSH gateway is unavailable" }, 404));
+  function upgradeSSH(req: UpgradeReq): true | Response {
+    if (!workspaceSSHGateway) return json({ error: "Workspace SSH gateway is unavailable" }, 404);
     const authorized = workspaceSSHGateway.authorizeStream(req.request);
-    if (authorized instanceof Response) return handled(authorized);
+    if (authorized instanceof Response) return authorized;
     if (!req.server.upgrade(req.connectionRequest, { data: authorized })) {
       if (authorized.kind === "browser" && authorized.accessToken)
         runtimeAccess.revoke(authorized.accessToken);
-      return handled(json({ error: "Workspace SSH upgrade failed" }, 500));
+      return json({ error: "Workspace SSH upgrade failed" }, 500);
     }
-    return handled();
+    return true;
   }
 
-  async function upgradeVoiceLive(
-    req: UpgradeReq,
-    projectID: string | undefined,
-    agentID: string | undefined,
-  ): Promise<UpgradeResult> {
+  async function upgradeVoiceLive(req: UpgradeReq, projectID?: string, agentID?: string) {
     const auth = await authWS({
       request: req.request,
       originError: "Kabiro command origin is invalid",
       checkMaintenance: true,
     });
-    if (auth instanceof Response) return handled(auth);
+    if (auth instanceof Response) return auth;
     if (!agentVoiceLiveHandler || !projectID || !agentID)
-      return handled(json({ error: "Agent live voice is unavailable." }, 503));
+      return json({ error: "Agent live voice is unavailable." }, 503);
     const allowed = await agentVoiceLiveHandler.authorizeUpgrade(auth.userID, projectID, agentID);
-    if (!allowed.ok) return handled(json({ error: allowed.error }, allowed.status));
+    if (!allowed.ok) return json({ error: allowed.error }, allowed.status);
     return finishUpgrade(
       req,
       { data: { kind: "agent-voice-live", ...auth, projectID, agentID } },
@@ -233,21 +222,17 @@ function createWebSocketUpgradeDispatcher(
     );
   }
 
-  async function upgradeVnc(
-    req: UpgradeReq,
-    attemptID: string | undefined,
-  ): Promise<UpgradeResult> {
+  async function upgradeVnc(req: UpgradeReq, attemptID?: string) {
     if (!attemptID || !desktopVncHandler)
-      return handled(json({ error: "Remote desktop preview is unavailable" }, 404));
+      return json({ error: "Remote desktop preview is unavailable" }, 404);
     const auth = await authWS({
       request: req.request,
       originError: "Cross-origin WebSocket rejected",
       authFailureMessage: "Remote desktop authorization failed",
       authorize: (userID) => accessController.requireRuntime(userID, attemptID, "app"),
     });
-    if (auth instanceof Response) return handled(auth);
-    if (!(await runtimeReady(attemptID)))
-      return handled(json({ error: "Runtime is not ready" }, 409));
+    if (auth instanceof Response) return auth;
+    if (!(await runtimeReady(attemptID))) return json({ error: "Runtime is not ready" }, 409);
     const vncProto = req.request.headers
       .get("sec-websocket-protocol")
       ?.split(",")
@@ -263,24 +248,22 @@ function createWebSocketUpgradeDispatcher(
     );
   }
 
-  async function upgradeEditor(req: UpgradeReq): Promise<UpgradeResult> {
+  async function upgradeEditor(req: UpgradeReq) {
     try {
       const data = req.url.pathname.includes("/__kabiro/")
         ? await developerIDEEdge.executionSocketData(req.request)
         : await developerIDEEdge.socketData(req.request);
       return data instanceof Response
-        ? handled(data)
+        ? data
         : finishUpgrade(req, { data }, json({ error: "Editor connection failed" }, 500));
     } catch (cause) {
-      return handled(
-        cause instanceof CommandError
-          ? json({ error: cause.message }, cause.status)
-          : json({ error: "Editor connection unavailable" }, 503),
-      );
+      return cause instanceof CommandError
+        ? json({ error: cause.message }, cause.status)
+        : json({ error: "Editor connection unavailable" }, 503);
     }
   }
 
-  async function upgradeApp(req: UpgradeReq, match: RegExpMatchArray): Promise<UpgradeResult> {
+  async function upgradeApp(req: UpgradeReq, match: RegExpMatchArray) {
     const [, attemptID, directChannel, previewChannel, suffix] = match;
     const channel = previewChannel ?? directChannel;
     const accessToken =
@@ -288,11 +271,11 @@ function createWebSocketUpgradeDispatcher(
         ? await runtimeAccess.authorize(req.request, attemptID, "app", channel)
         : undefined;
     if (!attemptID || !channel || !accessToken)
-      return handled(new Response("Runtime access required", { status: 401 }));
+      return new Response("Runtime access required", { status: 401 });
     if (!(await runtimeReady(attemptID)))
-      return handled(new Response("Runtime is not ready", { status: 409 }));
+      return new Response("Runtime is not ready", { status: 409 });
     if (previewChannel && !runtimeHub.hasAppChannel(attemptID, channel))
-      return handled(new Response("Declared App is not available", { status: 404 }));
+      return new Response("Declared App is not available", { status: 404 });
     const path = `${suffix || "/"}${req.url.search}`;
     const socketCtx = appRuntimeSocketContext(
       req.request,
@@ -311,22 +294,19 @@ function createWebSocketUpgradeDispatcher(
     );
   }
 
-  async function upgradeConnector(req: UpgradeReq): Promise<UpgradeResult> {
-    const data = runtimeHub.authorize(req.request, hashConnectorToken);
-    if (!data || !(await runtimeController.authorizeConnector(req.request)))
-      return handled(new Response("Unauthorized", { status: 401 }));
-    return finishUpgrade(
-      req,
-      { data, headers: { "sec-websocket-protocol": RuntimeHub.protocol() } },
-      new Response("Upgrade failed", { status: 500 }),
-    );
-  }
-
-  return async function tryHandleWebSocketUpgrade(req: UpgradeReq): Promise<UpgradeResult> {
+  return async (req: UpgradeReq): Promise<UpgradeOutcome> => {
     const { pathname } = req.url;
-    if (pathname === "/internal/runtime-connect") return upgradeConnector(req);
-    if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-      return { handled: false };
+    if (pathname === "/internal/runtime-connect") {
+      const data = runtimeHub.authorize(req.request, hashConnectorToken);
+      if (!data || !(await runtimeController.authorizeConnector(req.request)))
+        return new Response("Unauthorized", { status: 401 });
+      return finishUpgrade(
+        req,
+        { data, headers: { "sec-websocket-protocol": RuntimeHub.protocol() } },
+        new Response("Upgrade failed", { status: 500 }),
+      );
+    }
+    if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
     if (pathname === "/internal/ssh-gateway/stream") return upgradeSSH(req);
     const voiceLive = pathname.match(AGENT_VOICE_LIVE_RE);
     if (voiceLive) return upgradeVoiceLive(req, voiceLive[1], voiceLive[2]);
@@ -334,14 +314,13 @@ function createWebSocketUpgradeDispatcher(
     if (vnc) return upgradeVnc(req, vnc[1]);
     if (developerIDEEdge.matches(pathname)) return upgradeEditor(req);
     const appSocket = pathname.match(APP_SOCKET_RE);
-    return appSocket ? upgradeApp(req, appSocket) : { handled: false };
+    return appSocket ? upgradeApp(req, appSocket) : undefined;
   };
 }
 
 function createWebSocketHandlers(
   app: KabiroTransportServices,
-  onOpen: () => void,
-  onClose: () => void,
+  counters: { activeWebSockets: number },
 ) {
   type SpecKind = "agent-voice-live" | "desktop-vnc" | "developer-editor";
   type SpecHandler = {
@@ -361,7 +340,7 @@ function createWebSocketHandlers(
   return {
     maxPayloadLength: 12 << 20,
     open(s: ServerWebSocket<KabiroSocketData>) {
-      onOpen();
+      counters.activeWebSockets++;
       if (isSpec(s.data.kind)) return spec[s.data.kind]?.open(s as never);
       if (isRevoked(s.data)) return s.close(1008, "Runtime access revoked");
       app.runtimeHub.open(s as ServerWebSocket<RuntimeSocketData>);
@@ -375,7 +354,7 @@ function createWebSocketHandlers(
       app.runtimeHub.message(s as ServerWebSocket<RuntimeSocketData>, m);
     },
     close(s: ServerWebSocket<KabiroSocketData>) {
-      onClose();
+      counters.activeWebSockets = Math.max(0, counters.activeWebSockets - 1);
       if (isSpec(s.data.kind)) return spec[s.data.kind]?.close(s as never);
       app.runtimeHub.close(s as ServerWebSocket<RuntimeSocketData>);
       if (s.data.kind === "browser" && s.data.channel === "ssh" && s.data.accessToken)
@@ -438,28 +417,20 @@ export function startKabiroTransport(app: KabiroTransportServices) {
     logFailure("Read invalidation hub failed to start", cause, { component: "transport" });
   });
   const protocols = createKabiroProtocols(app);
-  const resolvedPort = Number(kabiroPort ?? process.env["KABIRO_PORT"] ?? 3000);
   const hasHelmRelease = () => Boolean(helmRelease ?? process.env["KABIRO_HELM_RELEASE"]);
   const counters = { httpRequestsTotal: 0, httpErrorsTotal: 0, activeWebSockets: 0 };
   const tryUpgrade = createWebSocketUpgradeDispatcher(app, hasHelmRelease);
+  const protocolRoutes: ReadonlyArray<readonly [string, (req: Request) => Promise<Response>]> = [
+    ["/_server", app.serverFunctionEndpoint],
+    ["/api", protocols.api],
+    ["/runtime", protocols.runtime],
+    ["/editor", protocols.editor],
+    ["/internal", protocols.internal],
+    ["/health", protocols.health],
+    ["/hooks", protocols.hooks],
+  ];
 
-  function dispatchProtocol(pathname: string, request: Request): Promise<Response> | undefined {
-    if (pathname === "/api" || pathname.startsWith("/api/")) return protocols.api(request);
-    if (pathname === "/runtime" || pathname.startsWith("/runtime/"))
-      return protocols.runtime(request);
-    if (pathname === "/editor" || pathname.startsWith("/editor/")) return protocols.editor(request);
-    if (pathname === "/internal" || pathname.startsWith("/internal/"))
-      return protocols.internal(request);
-    if (pathname === "/health" || pathname.startsWith("/health/")) return protocols.health(request);
-    if (pathname === "/hooks" || pathname.startsWith("/hooks/")) return protocols.hooks(request);
-    return undefined;
-  }
-
-  async function tryDirectRoute(
-    req: Request,
-    connReq: Request,
-    url: URL,
-  ): Promise<Response | undefined> {
+  async function tryDirectRoute(req: Request, connReq: Request, url: URL) {
     if (req.method === "GET") {
       if (url.pathname === "/metrics")
         return isInternalMetricsRequest(connReq, parsedOrigin.hostname)
@@ -472,14 +443,15 @@ export function startKabiroTransport(app: KabiroTransportServices) {
     if (url.pathname === "/internal/ssh-gateway/authorize" && req.method === "POST") {
       if (hasHelmRelease() && (await installationInMaintenance(database)))
         return json({ error: "Kabiro is in maintenance" }, 503);
-      if (!workspaceSSHGateway) return json({ error: "Workspace SSH gateway is unavailable" }, 404);
-      return workspaceSSHGateway.authorize(req);
+      return workspaceSSHGateway
+        ? workspaceSSHGateway.authorize(req)
+        : json({ error: "Workspace SSH gateway is unavailable" }, 404);
     }
     return undefined;
   }
 
   const servers = serveKabiro<KabiroSocketData>(kabiroHost, {
-    port: resolvedPort,
+    port: Number(kabiroPort ?? process.env["KABIRO_PORT"] ?? 3000),
     maxRequestBodySize: maximumHTTPRequestBytes,
     idleTimeout: 180,
     async fetch(connectionRequest, server) {
@@ -492,7 +464,8 @@ export function startKabiroTransport(app: KabiroTransportServices) {
 
       try {
         const up = await tryUpgrade({ request, connectionRequest, url, server, originApp });
-        if (up.handled) return up.response;
+        if (up === true) return undefined;
+        if (up) return up;
       } catch (cause) {
         if (cause instanceof CommandError) return json({ error: cause.message }, cause.status);
         counters.httpErrorsTotal++;
@@ -503,23 +476,14 @@ export function startKabiroTransport(app: KabiroTransportServices) {
         return json({ error: "WebSocket upgrade failed" }, 500);
       }
 
-      const protocolResponse =
-        url.pathname === "/_server" || url.pathname.startsWith("/_server/")
-          ? app.serverFunctionEndpoint(request)
-          : (dispatchProtocol(url.pathname, request) ?? app.staticAssets(request));
-      const response = await protocolResponse;
+      const route = protocolRoutes.find(
+        ([prefix]) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`),
+      );
+      const response = await (route ? route[1](request) : app.staticAssets(request));
       if (response.status >= 500) counters.httpErrorsTotal++;
       return response;
     },
-    websocket: createWebSocketHandlers(
-      app,
-      () => {
-        counters.activeWebSockets++;
-      },
-      () => {
-        counters.activeWebSockets = Math.max(0, counters.activeWebSockets - 1);
-      },
-    ),
+    websocket: createWebSocketHandlers(app, counters),
   });
 
   const sshConfig = workspaceSSHGateway?.publicConfig();

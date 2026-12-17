@@ -8,7 +8,6 @@ import {
   AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES,
   type AgentVoiceSummary,
   type RepoKnowledgeDoc,
-  type RepoWorkflowSummary,
   type StudioAgentSummary,
   slugifyAgentName,
 } from "./project-agents";
@@ -16,14 +15,12 @@ import { parseEvalList } from "./project-agents-evals";
 
 type RepoFile = { path: string; content: string };
 
-const DOC_RE = /\.(?:md|markdown|txt|csv|json)$/i;
-
 function collectDocs(dirPath: string, files: readonly RepoFile[]): RepoKnowledgeDoc[] {
   const prefix = `${dirPath.replace(/\/+$/, "")}/`;
   return files
     .flatMap((f) => {
       const rel = f.path.startsWith(prefix) ? f.path.slice(prefix.length) : "";
-      if (!rel || rel.includes("/") || !DOC_RE.test(rel)) return [];
+      if (!rel || rel.includes("/") || !/\.(?:md|markdown|txt|csv|json)$/i.test(rel)) return [];
       const content = f.content.trim();
       return [
         {
@@ -44,12 +41,9 @@ function buildManifestAgent(
   dirty: ReadonlySet<string>,
 ): StudioAgentSummary {
   const instructionsPath = entry.instructionsPath ?? null;
-  const instructions = instructionsPath ? (fileMap.get(instructionsPath) ?? "").trim() : "";
   const knowledgeDir = entry.knowledgeDir ?? null;
   const knowledgeDocs = knowledgeDir ? collectDocs(knowledgeDir, files) : [];
   const evalsPath = entry.evalsPath ?? null;
-  const evals =
-    evalsPath && fileMap.has(evalsPath) ? parseEvalList(fileMap.get(evalsPath) ?? "") : [];
   const kPrefix = knowledgeDir ? `${knowledgeDir.replace(/\/+$/, "")}/` : "";
   const watched = [
     ".kabiro/agents.json",
@@ -78,11 +72,11 @@ function buildManifestAgent(
     model: entry.model ?? null,
     reasoningEffort: entry.reasoningEffort ?? null,
     instructionsPath,
-    instructions,
+    instructions: instructionsPath ? (fileMap.get(instructionsPath) ?? "").trim() : "",
     knowledgeDir,
     knowledgeDocs,
     evalsPath,
-    evals,
+    evals: evalsPath && fileMap.has(evalsPath) ? parseEvalList(fileMap.get(evalsPath) ?? "") : [],
     subAgents: entry.subAgents,
     capabilities: { ...entry.capabilities, toolsDeclared: true, voice },
     hasWorkspaceChanges:
@@ -111,21 +105,14 @@ export function parseStudioRepoFiles(
           : "Failed to parse .kabiro/agents.json";
     }
   }
-  const repoAgents: StudioAgentSummary[] = manifest
-    ? manifest.agents.map((entry) => buildManifestAgent(entry, files, fileMap, dirty))
-    : [];
-  const repoWorkflows: RepoWorkflowSummary[] = manifest
-    ? manifest.workflows.map((wf) => ({
-        id: wf.id,
-        name: wf.name,
-        path: wf.path,
-        sourceCode: fileMap.get(wf.path) ?? "",
-      }))
-    : [];
   return {
     hasAgentsManifest: manifest !== null,
     manifestError,
-    repoAgents,
-    repoWorkflows,
+    repoAgents: manifest
+      ? manifest.agents.map((e) => buildManifestAgent(e, files, fileMap, dirty))
+      : [],
+    repoWorkflows: manifest
+      ? manifest.workflows.map((wf) => ({ ...wf, sourceCode: fileMap.get(wf.path) ?? "" }))
+      : [],
   };
 }

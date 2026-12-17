@@ -39,84 +39,83 @@ export function createInternalProtocol(services: InternalServices) {
     kabiroOrigin,
   } = services;
 
-  async function handlePersonalGitSource(
-    request: Request,
-    commandID: string,
-    capability: string,
-  ): Promise<Response> {
-    if (!validRuntimeSourceCapability(`personal-git:${commandID}`, capability)) return notFound();
-    const target = await personalGitRepository(database, commandID);
-    if (!target) return notFound();
-    return serveRuntimeRepository(
-      request,
-      target.repository,
-      `/internal/personal-git/${commandID}/${capability}`,
-      { allowPush: target.allowPush, ...(forgeConfig ? { forgeConfig } : {}) },
-    );
-  }
-
-  async function handleRuntimeSource(
-    request: Request,
-    attemptID: string | undefined,
-    capability: string | undefined,
-  ): Promise<Response> {
-    if (!attemptID || !capability || !validRuntimeSourceCapability(attemptID, capability))
-      return notFound();
-    const repositoryUrl = await database.client
-      .begin((sql) => authorizeRuntimeSourceIn(database, sql, attemptID))
-      .catch(() => null);
-    if (!repositoryUrl) return notFound();
-    return serveRuntimeRepository(
-      request,
-      repositoryUrl.startsWith("file://")
-        ? `file://${runtimeSourcePath(attemptID)}`
-        : repositoryUrl,
-      `/internal/runtime-source/${attemptID}/${capability}`,
-      forgeConfig ? { forgeConfig } : undefined,
-    );
-  }
-
-  async function routeInternalRequest(request: Request, pathname: string): Promise<Response> {
-    const publicationCredentials = pathname.match(
+  const routes: ReadonlyArray<
+    readonly [RegExp, (req: Request, m: RegExpMatchArray) => Promise<Response>]
+  > = [
+    [
       /^\/internal\/releases\/([0-9a-f-]{36})\/credentials$/,
-    );
-    if (publicationCredentials?.[1]) {
-      return releaseController
-        .credentials(request, publicationCredentials[1])
-        .catch(() => new Response(null, { status: 503, headers: { "cache-control": "no-store" } }));
-    }
+      (req, m) =>
+        releaseController
+          .credentials(req, m[1] as string)
+          .catch(
+            () => new Response(null, { status: 503, headers: { "cache-control": "no-store" } }),
+          ),
+    ],
+    [
+      /^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/,
+      (req, m) => buildBrowserEndpoint(req, { attemptID: m[1] as string, turnID: m[2] as string }),
+    ],
+    [
+      /^\/internal\/learning\/([0-9a-f-]+)$/,
+      async (req, m) =>
+        learningMcpEndpoint ? learningMcpEndpoint.handle(req, m[1] as string) : notFound(),
+    ],
+    [
+      /^\/internal\/mcp\/([0-9a-f-]+)\/([0-9a-f-]+)$/,
+      (req, m) => mcpSourceEndpoint(req, m[1] as string, m[2] as string),
+    ],
+    [
+      /^\/internal\/model\/([0-9a-f-]+)\/v1\/(chat\/completions|responses|messages|models\/[A-Za-z0-9._-]+:(?:streamGenerateContent|generateContent))$/,
+      (req, m) => relayModel(req, m[1] as string, m[2] as string),
+    ],
+    [
+      /^\/internal\/personal-git\/([a-f0-9-]{36})\/([a-f0-9]{64})(\/.*)?$/,
+      async (req, m) => {
+        const [, id, cap] = m as [string, string, string];
+        if (!validRuntimeSourceCapability(`personal-git:${id}`, cap)) return notFound();
+        const target = await personalGitRepository(database, id);
+        return target
+          ? serveRuntimeRepository(req, target.repository, `/internal/personal-git/${id}/${cap}`, {
+              allowPush: target.allowPush,
+              ...(forgeConfig ? { forgeConfig } : {}),
+            })
+          : notFound();
+      },
+    ],
+    [
+      /^\/internal\/runtime-source\/([a-z0-9-]+)\/([0-9a-f]{64})(\/.*)?$/,
+      async (req, m) => {
+        const [, id, cap] = m as [string, string, string];
+        if (!validRuntimeSourceCapability(id, cap)) return notFound();
+        const repoUrl = await database.client
+          .begin((sql) => authorizeRuntimeSourceIn(database, sql, id))
+          .catch(() => null);
+        return repoUrl
+          ? serveRuntimeRepository(
+              req,
+              repoUrl.startsWith("file://") ? `file://${runtimeSourcePath(id)}` : repoUrl,
+              `/internal/runtime-source/${id}/${cap}`,
+              forgeConfig ? { forgeConfig } : undefined,
+            )
+          : notFound();
+      },
+    ],
+  ];
+
+  async function route(request: Request, pathname: string): Promise<Response> {
     if (pathname === "/internal/runtime-bootstrap") return runtimeBootstrapEndpoint(request);
     if (pathname === "/internal/runtime-environment/by-actor")
       return runtimeEnvironmentByActorEndpoint(request);
-    const browserTool = pathname.match(/^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/);
-    if (browserTool?.[1] && browserTool[2])
-      return buildBrowserEndpoint(request, { attemptID: browserTool[1], turnID: browserTool[2] });
-    const learningTool = pathname.match(/^\/internal\/learning\/([0-9a-f-]+)$/);
-    if (learningTool?.[1] && learningMcpEndpoint)
-      return learningMcpEndpoint.handle(request, learningTool[1]);
-    const sourceTool = pathname.match(/^\/internal\/mcp\/([0-9a-f-]+)\/([0-9a-f-]+)$/);
-    if (sourceTool?.[1] && sourceTool[2])
-      return mcpSourceEndpoint(request, sourceTool[1], sourceTool[2]);
-    const modelRelay = pathname.match(
-      /^\/internal\/model\/([0-9a-f-]+)\/v1\/(chat\/completions|responses|messages|models\/[A-Za-z0-9._-]+:(?:streamGenerateContent|generateContent))$/,
-    );
-    if (modelRelay?.[1] && modelRelay[2]) return relayModel(request, modelRelay[1], modelRelay[2]);
-    const personalGitSource = pathname.match(
-      /^\/internal\/personal-git\/([a-f0-9-]{36})\/([a-f0-9]{64})(\/.*)?$/,
-    );
-    if (personalGitSource?.[1] && personalGitSource[2])
-      return handlePersonalGitSource(request, personalGitSource[1], personalGitSource[2]);
-    const runtimeSource = pathname.match(
-      /^\/internal\/runtime-source\/([a-z0-9-]+)\/([0-9a-f]{64})(\/.*)?$/,
-    );
-    if (runtimeSource) return handleRuntimeSource(request, runtimeSource[1], runtimeSource[2]);
+    for (const [pattern, handler] of routes) {
+      const m = pathname.match(pattern);
+      if (m) return handler(request, m);
+    }
     return notFound();
   }
 
   return async (request: Request): Promise<Response> => {
     try {
-      const url = kabiroRequestURL(request, kabiroOrigin);
-      return await routeInternalRequest(request, url.pathname);
+      return await route(request, kabiroRequestURL(request, kabiroOrigin).pathname);
     } catch (cause) {
       return protocolFailure(request, cause);
     }

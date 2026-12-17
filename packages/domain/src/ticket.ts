@@ -28,11 +28,12 @@ export const moveTicketInput = z.strictObject({
   }),
 });
 
-export function canPlanTicket(current: TicketState, next: TicketState) {
-  if (current === "in-progress") return false;
-  if (current === "cancelled") return next === "inbox";
-  return next !== "in-progress";
-}
+export const canPlanTicket = (current: TicketState, next: TicketState) =>
+  current === "in-progress"
+    ? false
+    : current === "cancelled"
+      ? next === "inbox"
+      : next !== "in-progress";
 
 export const createEpicInput = z
   .strictObject({
@@ -42,7 +43,7 @@ export const createEpicInput = z
     description: z.string().max(10_000).default(""),
     parentId: z.uuid().nullable().default(null),
   })
-  .refine((value) => value.id !== value.parentId, "An Epic cannot be its own parent");
+  .refine((v) => v.id !== v.parentId, "An Epic cannot be its own parent");
 
 export const updateEpicInput = z
   .strictObject({
@@ -53,7 +54,7 @@ export const updateEpicInput = z
     description: z.string().max(10_000).optional(),
     parentId: z.uuid().nullable().optional(),
   })
-  .refine((value) => value.epicId !== value.parentId, "An Epic cannot be its own parent")
+  .refine((v) => v.epicId !== v.parentId, "An Epic cannot be its own parent")
   .refine(
     (v) => v.title !== undefined || v.description !== undefined || v.parentId !== undefined,
     "An Epic update must change a planning field",
@@ -71,17 +72,15 @@ export function epicFamilyIds(
   epicId: string,
 ) {
   const children = new Map<string, string[]>();
-  for (const epic of epics) {
-    if (epic.parentId)
-      children.set(epic.parentId, [...(children.get(epic.parentId) ?? []), epic.id]);
-  }
+  for (const e of epics)
+    if (e.parentId) children.set(e.parentId, [...(children.get(e.parentId) ?? []), e.id]);
   const family = new Set<string>();
-  const remaining = [epicId];
-  while (remaining.length) {
-    const id = remaining.pop();
+  const stack = [epicId];
+  while (stack.length) {
+    const id = stack.pop();
     if (!id || family.has(id)) continue;
     family.add(id);
-    remaining.push(...(children.get(id) ?? []));
+    stack.push(...(children.get(id) ?? []));
   }
   return family;
 }
@@ -93,14 +92,12 @@ export const ticketDependencyInput = z
     prerequisiteId: z.uuid(),
     expectedVersion: posInt,
   })
-  .refine((value) => value.ticketId !== value.prerequisiteId, "A Ticket cannot depend on itself");
-
-type TicketDependency = { ticketId: string; prerequisiteId: string };
+  .refine((v) => v.ticketId !== v.prerequisiteId, "A Ticket cannot depend on itself");
 
 export type PrerequisiteView = {
   id: string;
   title: string;
-  state: "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
+  state: TicketState;
   delivered: boolean;
 };
 
@@ -118,39 +115,28 @@ export const prerequisiteIsDelivered = (input: {
   input.promotionState === "succeeded";
 
 export function dependencyWouldCycle(
-  dependencies: readonly TicketDependency[],
+  dependencies: readonly { ticketId: string; prerequisiteId: string }[],
   ticketId: string,
   prerequisiteId: string,
 ) {
-  const prerequisites = new Map<string, string[]>();
-  for (const edge of dependencies) {
-    prerequisites.set(edge.ticketId, [
-      ...(prerequisites.get(edge.ticketId) ?? []),
-      edge.prerequisiteId,
-    ]);
-  }
+  const adj = new Map<string, string[]>();
+  for (const e of dependencies)
+    adj.set(e.ticketId, [...(adj.get(e.ticketId) ?? []), e.prerequisiteId]);
   const visited = new Set<string>();
-  const remaining = [prerequisiteId];
-  while (remaining.length) {
-    const current = remaining.pop();
-    if (current === ticketId) return true;
-    if (!current || visited.has(current)) continue;
-    visited.add(current);
-    remaining.push(...(prerequisites.get(current) ?? []));
+  const stack = [prerequisiteId];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur === ticketId) return true;
+    if (!cur || visited.has(cur)) continue;
+    visited.add(cur);
+    stack.push(...(adj.get(cur) ?? []));
   }
   return false;
 }
 
 export type AttentionCapability = "contribute" | "develop" | "manage";
+export type AttentionMember = { id: string; develop: boolean; manage: boolean };
 
-export type AttentionMember = {
-  id: string;
-  develop: boolean;
-  manage: boolean;
-};
-
-// Responsibility coordinates a Ticket. It neither grants authority nor changes
-// the admitted Agent commissioner, current writer, or decision's actual addressee.
 export function receivesAttention(input: {
   viewer: AttentionMember;
   responsible?: AttentionMember | undefined;
@@ -158,15 +144,15 @@ export function receivesAttention(input: {
   addressedTo?: string | null | undefined;
   authorID?: string | null | undefined;
 }) {
-  const eligible = (member: AttentionMember) =>
+  const eligible = (m: AttentionMember) =>
     input.capability === "contribute" ||
-    (input.capability === "develop" && (member.develop || member.id === input.authorID)) ||
-    (input.capability === "manage" && member.manage);
+    (input.capability === "develop" && (m.develop || m.id === input.authorID)) ||
+    (input.capability === "manage" && m.manage);
   if (!eligible(input.viewer)) return false;
   if (input.addressedTo) return input.viewer.id === input.addressedTo;
-  if (input.responsible && eligible(input.responsible))
-    return input.viewer.id === input.responsible.id;
-  return true;
+  return input.responsible && eligible(input.responsible)
+    ? input.viewer.id === input.responsible.id
+    : true;
 }
 
 export function mentionText(person: { id: string; name: string }) {
@@ -175,7 +161,6 @@ export function mentionText(person: { id: string; name: string }) {
 }
 
 export function mentionedPeople(body: string): string[] {
-  // Literal examples and escaped markup are not addressed messages.
   const prose = body
     .replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, "$1")
     .replace(/(`+)[\s\S]*?\1/g, "")
@@ -186,7 +171,7 @@ export function mentionedPeople(body: string): string[] {
         ...prose.matchAll(
           new RegExp(`\\[@[^\\]\\n]+\\]\\(kabiro-person:(${UUID_PATTERN})\\)`, "gi"),
         ),
-      ].flatMap((match) => (match[1] ? [match[1].toLowerCase()] : [])),
+      ].flatMap((m) => (m[1] ? [m[1].toLowerCase()] : [])),
     ),
   ];
 }

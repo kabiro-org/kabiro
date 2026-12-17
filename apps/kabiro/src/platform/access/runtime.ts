@@ -31,16 +31,13 @@ type Grant = {
   expires: number;
   mode: "embedded" | "top-level";
 };
+type StoredGrant = Grant & { verified: boolean };
 
-type StoredGrant = Grant & {
-  verified: boolean;
-};
-
-const STATIC_SUBRESOURCE_EXT_RE =
+const STATIC_EXT_RE =
   /\.(?:js|mjs|cjs|ts|tsx|jsx|css|scss|less|wasm|map|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm)$/i;
-const STATIC_SUBRESOURCE_PATH_RE =
+const STATIC_PATH_RE =
   /(?:^|\/)(?:@vite\/|@fs\/|@id\/|@react-refresh|node_modules\/|assets\/|__kabiro\/review-bridge\.js$)/;
-const SUBRESOURCE_FETCH_DESTS = new Set([
+const SUBRESOURCE_DESTS = new Set([
   "script",
   "style",
   "image",
@@ -55,16 +52,19 @@ const SUBRESOURCE_FETCH_DESTS = new Set([
 ]);
 
 function isStaticSubresourceRequest(request: Request): boolean {
-  if (request.method !== "GET" && request.method !== "HEAD") return false;
-  if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return false;
-  const fetchDest = request.headers.get("sec-fetch-dest")?.toLowerCase();
-  if (fetchDest) {
-    if (SUBRESOURCE_FETCH_DESTS.has(fetchDest)) return true;
-    if (fetchDest === "document" || fetchDest === "iframe" || fetchDest === "empty") return false;
+  if (
+    (request.method !== "GET" && request.method !== "HEAD") ||
+    request.headers.get("upgrade")?.toLowerCase() === "websocket"
+  )
+    return false;
+  const dest = request.headers.get("sec-fetch-dest")?.toLowerCase();
+  if (dest) {
+    if (SUBRESOURCE_DESTS.has(dest)) return true;
+    if (dest === "document" || dest === "iframe" || dest === "empty") return false;
   }
   try {
     const { pathname } = new URL(request.url);
-    return STATIC_SUBRESOURCE_EXT_RE.test(pathname) || STATIC_SUBRESOURCE_PATH_RE.test(pathname);
+    return STATIC_EXT_RE.test(pathname) || STATIC_PATH_RE.test(pathname);
   } catch {
     return false;
   }
@@ -73,17 +73,12 @@ function isStaticSubresourceRequest(request: Request): boolean {
 export function readGrantCookies(request: Request, cookieName: string): string[] {
   const header = request.headers.get("cookie");
   if (!header) return [];
-  const values: string[] = [];
-  for (const part of header.split(";")) {
-    const trimmed = part.trim();
-    const sep = trimmed.indexOf("=");
-    if (sep <= 0) continue;
-    if (trimmed.slice(0, sep) === cookieName) {
-      const value = trimmed.slice(sep + 1);
-      if (value) values.push(value);
-    }
-  }
-  return values;
+  const prefix = `${cookieName}=`;
+  return header
+    .split(";")
+    .map((p) => p.trim())
+    .filter((p) => p.startsWith(prefix) && p.length > prefix.length)
+    .map((p) => p.slice(prefix.length));
 }
 
 export function buildGrantRedeemResponse(options: {
@@ -95,54 +90,53 @@ export function buildGrantRedeemResponse(options: {
   clearPaths?: readonly string[] | undefined;
   noStore?: boolean | undefined;
 }): Response {
-  const attributes = options.embedded
+  const attrs = options.embedded
     ? "HttpOnly; SameSite=None; Secure; Partitioned"
     : `HttpOnly; SameSite=Lax${options.url.protocol === "https:" ? "; Secure" : ""}`;
   const headers = new Headers({
     location: options.url.toString(),
     "referrer-policy": "no-referrer",
     ...(options.noStore ? { "cache-control": "no-store" } : {}),
-    "set-cookie": `${options.cookieName}=${options.accessToken}; Path=${options.cookiePath}; ${attributes}; Max-Age=28800`,
+    "set-cookie": `${options.cookieName}=${options.accessToken}; Path=${options.cookiePath}; ${attrs}; Max-Age=28800`,
   });
   for (const path of options.clearPaths ?? [])
-    headers.append("set-cookie", `${options.cookieName}=; Path=${path}; ${attributes}; Max-Age=0`);
+    headers.append("set-cookie", `${options.cookieName}=; Path=${path}; ${attrs}; Max-Age=0`);
   return new Response(null, { status: 302, headers });
 }
 
-function matchesGrantScope<T extends Grant>(
-  grant: T | undefined,
-  attemptID: string,
-  channel: "app" | "ide",
-  appChannel: string,
-): grant is T {
-  if (!grant || grant.attemptID !== attemptID || grant.channel !== channel) return false;
-  return channel !== "app" || (grant.appChannel ?? "app") === appChannel;
-}
-
 function stripInternalAppPrefix(url: URL, attemptID: string, appChannel: string) {
-  // Transport normalizes isolated-host requests to internal runtime routes.
-  // Redemption must not send that internal prefix back to the App router.
   const prefixes = [
     `/runtime/${attemptID}/preview/${appChannel}`,
     ...(appChannel === "app" ? [`/runtime/${attemptID}/app`] : []),
   ];
-  for (const prefix of prefixes) {
-    if (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)) {
-      url.pathname = url.pathname.slice(prefix.length) || "/";
+  for (const p of prefixes) {
+    if (url.pathname === p || url.pathname.startsWith(`${p}/`)) {
+      url.pathname = url.pathname.slice(p.length) || "/";
       return;
     }
   }
 }
 
+const matchesScope = <T extends Grant>(
+  g: T | undefined,
+  attemptID: string,
+  channel: "app" | "ide",
+  appChannel: string,
+): g is T =>
+  Boolean(
+    g &&
+      g.attemptID === attemptID &&
+      g.channel === channel &&
+      (channel !== "app" || (g.appChannel ?? "app") === appChannel),
+  );
+
 export type RuntimeIdentityPolicy = {
   readonly companySignIn: boolean;
   readonly emergencyOnly: boolean;
 };
-
 export type RuntimeIdentityPolicyReader = () =>
   | Promise<RuntimeIdentityPolicy>
   | RuntimeIdentityPolicy;
-
 export interface RuntimeAccessOptions {
   now?: () => number;
   policy?: RuntimeIdentityPolicyReader;
@@ -156,22 +150,10 @@ export function createGrantCache<T extends { expires: number }>(options: {
   const grants = new Map<string, T>();
   const now = options.now ?? Date.now;
   const maxGrants = options.maxGrants ?? 4_096;
-
   const revoke = (token: string) => {
     grants.delete(token);
     options.onRevoke?.(token);
   };
-
-  function prune() {
-    const t = now();
-    for (const [token, grant] of [...grants]) if (grant.expires <= t) revoke(token);
-    while (grants.size >= maxGrants) {
-      const oldest = grants.keys().next().value;
-      if (oldest === undefined) break;
-      revoke(oldest);
-    }
-  }
-
   return {
     get: (token: string) => grants.get(token),
     has: (token: string) => {
@@ -182,7 +164,13 @@ export function createGrantCache<T extends { expires: number }>(options: {
     entries: () => [...grants],
     values: () => grants.values(),
     issue(grant: T) {
-      prune();
+      const t = now();
+      for (const [token, g] of [...grants]) if (g.expires <= t) revoke(token);
+      while (grants.size >= maxGrants) {
+        const oldest = grants.keys().next().value;
+        if (oldest === undefined) break;
+        revoke(oldest);
+      }
       const token = crypto.randomUUID();
       grants.set(token, grant);
       return token;
@@ -212,13 +200,12 @@ export function createRuntimeAccess(
     grant: Grant,
     resolvedPolicy?: RuntimeIdentityPolicy,
   ): Promise<boolean> {
-    if (grant.expires <= now()) return false;
+    if (grant.expires <= now() || (!grant.sshKeyID && !grant.sessionID)) return false;
     const currentPolicy = resolvedPolicy ?? (await options?.policy?.());
     if (currentPolicy?.emergencyOnly && grant.userID !== emergencyAdministratorID) return false;
-    if (!grant.sshKeyID && !grant.sessionID) return false;
+    const db = database.db;
     const restricted =
       Boolean(currentPolicy?.companySignIn) && grant.userID !== emergencyAdministratorID;
-    const db = database.db;
     const credentialExists = grant.sshKeyID
       ? and(
           exists(
@@ -281,9 +268,8 @@ export function createRuntimeAccess(
     if (!row) return false;
     const isAdmin = Boolean(row.administratorSince);
     const canDevelop = isAdmin || row.role === "developer";
-    if (row.workspaceKind === "personal") {
+    if (row.workspaceKind === "personal")
       return canDevelop && row.workspaceOwnerId === grant.userID;
-    }
     return grant.channel === "ide" ? canDevelop : isAdmin || row.role !== null;
   }
 
@@ -303,7 +289,7 @@ export function createRuntimeAccess(
       const currentNow = now();
       for (const token of readGrantCookies(request, "kabiro_runtime_access")) {
         const grant = cache.get(token);
-        if (!matchesGrantScope(grant, attemptID, channel, appChannel)) continue;
+        if (!matchesScope(grant, attemptID, channel, appChannel)) continue;
         if (grant.expires <= currentNow) {
           cache.revoke(token);
           continue;
@@ -327,7 +313,7 @@ export function createRuntimeAccess(
     ) {
       const token = url.searchParams.get("kabiro-grant");
       const grant = token ? cache.get(token) : undefined;
-      if (!token || !matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
+      if (!token || !matchesScope(grant, attemptID, channel, appChannel)) return undefined;
       if (!(await isGrantValid(grant)) || cache.get(token) !== grant) {
         cache.revoke(token);
         return undefined;
@@ -362,16 +348,14 @@ export function createRuntimeAccess(
     invalidateVerification() {
       for (const grant of cache.values()) grant.verified = false;
     },
-    revokeAttempt(attemptID: string) {
-      cache.revokeWhere((grant) => grant.attemptID === attemptID);
-    },
+    revokeAttempt: (attemptID: string) => cache.revokeWhere((g) => g.attemptID === attemptID),
     async revokeMember(projectID: string, userID: string) {
       const attempts = await database.db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.projectId, projectID));
-      const ids = new Set(attempts.map((attempt) => attempt.id));
-      cache.revokeWhere((grant) => grant.userID === userID && ids.has(grant.attemptID));
+      const ids = new Set(attempts.map((a) => a.id));
+      cache.revokeWhere((g) => g.userID === userID && ids.has(g.attemptID));
     },
     async sweep(): Promise<boolean> {
       if (cache.size() === 0) return false;
@@ -394,7 +378,6 @@ export function createRuntimeAccess(
 }
 
 export type PreviewProcess = { state: string; exitCode?: number };
-
 const declaredApps = z.array(z.string().regex(/^app(?:-[a-z][a-z0-9-]{0,26})?$/)).max(64);
 type ContractApp = { channel: string; label: string; port: number };
 
@@ -424,9 +407,8 @@ export function createProjectAppPreviews(
     const token = process.env["KABIRO_FORGEJO_TOKEN"];
     if (!token) throw new Error("Kabiro Forgejo is unavailable");
     const key = `${apiURL}\0${token}`;
-    if (fallbackForge?.key !== key) {
+    if (fallbackForge?.key !== key)
       fallbackForge = { key, client: createForgejoClient({ apiURL, token }) };
-    }
     return { repository, forge: fallbackForge.client };
   }
 
@@ -448,7 +430,7 @@ export function createProjectAppPreviews(
   return async (projectID: string, userID: string) => {
     const canDevelop = await access.canDevelop(userID, projectID);
     const db = database.db;
-    const nonPersonalCondition = and(
+    const nonPersonal = and(
       ne(developmentWorkspace.kind, "personal"),
       eq(change.runtimeAttemptId, runtimeAttempt.id),
       isNull(ticket.trashedAt),
@@ -505,32 +487,24 @@ export function createProjectAppPreviews(
                     eq(developmentWorkspace.kind, "personal"),
                     eq(developmentWorkspace.ownerUserId, userID),
                   ),
-                  nonPersonalCondition,
+                  nonPersonal,
                 )
-              : nonPersonalCondition,
+              : nonPersonal,
           ),
         )
         .orderBy(desc(runtimeAttempt.createdAt))
         .limit(100),
     ]);
-    const development: {
-      attemptID: string;
-      projectID: string;
-      channel: string;
-      label: string;
-      state: string;
-      port?: number;
-      process?: PreviewProcess;
-    }[] = [];
+
     const stagingRead = staging
       ? (async () => {
           let revision = staging.revision;
           if (!revision) {
             const { repository, forge } = source(staging.repositoryURL);
-            const defaultBranch = await forge.getDefaultBranchCached(repository);
+            const def = await forge.getDefaultBranchCached(repository);
             const branch =
-              defaultBranch.name === staging.defaultBranch
-                ? defaultBranch
+              def.name === staging.defaultBranch
+                ? def
                 : await forge.getBranch(repository, staging.defaultBranch);
             if (!branch) throw new Error("Project Preview source branch is unavailable");
             revision = branch.headSha;
@@ -539,8 +513,19 @@ export function createProjectAppPreviews(
         })()
       : null;
     stagingRead?.catch(() => {});
+
     const nameReads = new Map<string, ReturnType<typeof contractApps>>();
-    const grouped: (typeof development)[] = Array.from({ length: attempts.length }, () => []);
+    const grouped: Array<
+      Array<{
+        attemptID: string;
+        projectID: string;
+        channel: string;
+        label: string;
+        state: string;
+        port?: number;
+        process?: PreviewProcess;
+      }>
+    > = Array.from({ length: attempts.length }, () => []);
     await runBounded(attempts, 4, async (attempt, index) => {
       const retained = declaredApps.parse(attempt.apps);
       const visible = retained.length ? retained : channels(attempt.id);
@@ -554,27 +539,25 @@ export function createProjectAppPreviews(
       const labels = await names;
       grouped[index] = visible.map((channel) => {
         const declared = labels.find((app) => app.channel === channel);
-        const process = processes(attempt.id, channel);
+        const proc = processes(attempt.id, channel);
         return {
           attemptID: attempt.id,
           projectID,
           channel,
-          label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${
-            attempt.title ?? attempt.owner ?? "Development"
-          }`,
+          label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${attempt.title ?? attempt.owner ?? "Development"}`,
           state: attempt.state,
           ...(declared ? { port: declared.port } : {}),
-          ...(process ? { process } : {}),
+          ...(proc ? { process: proc } : {}),
         };
       });
     });
-    for (const entries of grouped) development.push(...entries);
+    const development = grouped.flat();
     if (!staging || !stagingRead) return development;
     const apps = await stagingRead;
     const usable = ["starting", "ready", "paused"].includes(staging.state ?? "");
     return [
       ...apps.map(({ channel, label, port }) => {
-        const process =
+        const proc =
           usable && staging.attemptID ? processes(staging.attemptID, channel) : undefined;
         return {
           ...(usable && staging.attemptID ? { attemptID: staging.attemptID } : {}),
@@ -583,7 +566,7 @@ export function createProjectAppPreviews(
           label: `Staging · ${label}`,
           state: staging.state ?? "not-started",
           port,
-          ...(process ? { process } : {}),
+          ...(proc ? { process: proc } : {}),
         };
       }),
       ...development,

@@ -41,14 +41,159 @@ type LifecycleServices = Pick<
     >
   >;
 
-type LaneSpec = readonly [
-  delay: number,
-  tasks: readonly (readonly [failure: string, run: () => Promise<unknown>, everyMs?: number])[],
-  options?: BackgroundJobOptions,
-];
+type LaneTask = readonly [failure: string, run: () => Promise<unknown>, everyMs?: number];
+type LaneSpec = readonly [delay: number, tasks: readonly LaneTask[], maxIdleDelayMs?: number];
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const MAX_IDLE_BACKOFF_MS = 60_000;
+
+function isActiveSweepOutcome(outcome: unknown): boolean {
+  if (outcome === true) return true;
+  if (typeof outcome === "number") return Number.isFinite(outcome) && outcome > 0;
+  if (Array.isArray(outcome)) return outcome.length > 0;
+  if (outcome && typeof outcome === "object") {
+    if ("active" in outcome && typeof outcome.active === "boolean") return outcome.active;
+    return Object.values(outcome).some((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
+  }
+  return false;
+}
+
+// One process owns these observations; skipped ticks are never queued, and idle sweeps back off smoothly.
+function createLaneScheduler(ready: () => Promise<boolean>) {
+  const cancelTimers = new Set<() => void>();
+  const running = new Set<Promise<void>>();
+  const triggers: Array<() => void> = [];
+  let stopping = false;
+  let isReady = false;
+  let closing: Promise<void> | undefined;
+
+  async function checkReady() {
+    if (stopping) return false;
+    if (isReady) return true;
+    const ok = await ready();
+    if (!stopping && ok) isReady = true;
+    return !stopping && ok;
+  }
+
+  function scheduleLane([delay, tasks, maxIdleDelayMs]: LaneSpec) {
+    const baseDelay = Math.max(1, delay);
+    const maxIdleDelay = Math.max(baseDelay, maxIdleDelayMs ?? MAX_IDLE_BACKOFF_MS);
+    const lastRunAt = new Map<number, number>();
+    let active = false;
+    let idleStreak = 0;
+    let currentDelay = baseDelay;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const clear = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    cancelTimers.add(clear);
+
+    const scheduleNext = (waitMs: number) => {
+      clear();
+      if (stopping) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        run();
+      }, waitMs);
+      timer.unref();
+    };
+
+    const runTasks = async () => {
+      let activeOrFailed = false;
+      const now = Date.now();
+      for (let i = 0; i < tasks.length; i++) {
+        if (stopping) return activeOrFailed;
+        const [failure, op, everyMs] = tasks[i] as LaneTask;
+        const prev = lastRunAt.get(i);
+        if (everyMs !== undefined) {
+          if (prev !== undefined && now - prev < everyMs) continue;
+          lastRunAt.set(i, now);
+        }
+        try {
+          if (isActiveSweepOutcome(await op())) activeOrFailed = true;
+        } catch (cause) {
+          activeOrFailed = true;
+          logFailure(failure, cause);
+        }
+      }
+      return activeOrFailed;
+    };
+
+    const run = () => {
+      if (stopping || active) return;
+      clear();
+      active = true;
+      let ran = false;
+      let activeOrFailed = false;
+      const task = Promise.resolve()
+        .then(async () => {
+          if (!(await checkReady())) return;
+          ran = true;
+          activeOrFailed = await runTasks();
+        })
+        .catch((cause) => {
+          activeOrFailed = true;
+          logFailure("Background job lane failed", cause);
+        })
+        .finally(() => {
+          active = false;
+          running.delete(task);
+          if (stopping) return;
+          if (!ran) return scheduleNext(baseDelay);
+          idleStreak = activeOrFailed ? 0 : idleStreak + 1;
+          currentDelay = activeOrFailed
+            ? baseDelay
+            : idleStreak > 1
+              ? Math.min(maxIdleDelay, currentDelay * 2)
+              : baseDelay;
+          scheduleNext(currentDelay);
+        });
+      running.add(task);
+    };
+
+    triggers.push(() => {
+      idleStreak = 0;
+      currentDelay = baseDelay;
+      run();
+    });
+    run();
+  }
+
+  const probe = () => {
+    if (stopping || isReady) return stopProbe();
+    void checkReady().then((ok) => {
+      if (!ok || stopping) return;
+      stopProbe();
+      for (const trigger of triggers) trigger();
+    });
+  };
+  const readyProbe = setInterval(probe, 250);
+  const stopProbe = () => {
+    clearInterval(readyProbe);
+    cancelTimers.delete(stopProbe);
+  };
+  readyProbe.unref();
+  cancelTimers.add(stopProbe);
+  probe();
+
+  return {
+    scheduleLane,
+    close() {
+      if (closing) return closing;
+      stopping = true;
+      for (const cancel of cancelTimers) cancel();
+      cancelTimers.clear();
+      triggers.length = 0;
+      closing = Promise.all([...running]).then(() => {});
+      return closing;
+    },
+  };
+}
 
 export function startKabiroLifecycle(
   app: LifecycleServices,
@@ -56,7 +201,7 @@ export function startKabiroLifecycle(
 ) {
   let stopping = false;
   let activated = false;
-  const jobs = createBackgroundJobs(async () => {
+  const scheduler = createLaneScheduler(async () => {
     if (stopping || !(await dispatchReady()) || stopping) return false;
     if (!activated) {
       activated = true;
@@ -66,8 +211,7 @@ export function startKabiroLifecycle(
     return true;
   });
 
-  // Consolidate periodic work into 4 non-overlapping lanes instead of spawning
-  // dozens of independent timers competing for the PostgreSQL pool.
+  // 4 non-overlapping lanes avoid spawning dozens of independent timers competing for PostgreSQL.
   const lanes: readonly LaneSpec[] = [
     [
       5_000,
@@ -78,7 +222,7 @@ export function startKabiroLifecycle(
           async () => (await app.agentController?.dispatchReadyPending()) ?? false,
         ],
       ],
-      { maxIdleDelayMs: 30_000 },
+      30_000,
     ],
     [
       10_000,
@@ -139,30 +283,16 @@ export function startKabiroLifecycle(
       ],
     ],
   ];
-
-  for (const [delay, entries, options] of lanes) {
-    jobs.lane(
-      delay,
-      entries.map(([failure, run, everyMs]) => ({
-        failure,
-        run,
-        ...(everyMs !== undefined ? { everyMs } : {}),
-      })),
-      true,
-      options,
-    );
-  }
+  for (const lane of lanes) scheduler.scheduleLane(lane);
 
   let closing: Promise<void> | undefined;
   return () => {
     stopping = true;
     closing ??= (async () => {
-      // Stop admitting ticks synchronously, then abort and join owned work.
-      // An irreversible Delivery already in flight is observed, never replayed.
+      // Stop admitting ticks synchronously, drain native pause/resume ops, then join owned work.
       await Promise.all([
-        // A restart during Pause or Resume leaves that outcome unconfirmed; wait for it first.
         drainNativeOperations(100_000),
-        jobs.close(),
+        scheduler.close(),
         app.workspaceCommands.close(),
         app.workspaceSSHGateway?.close(),
         app.workspaceSubmission.close(),
@@ -186,192 +316,7 @@ export function startKabiroLifecycle(
   };
 }
 
-const MAX_IDLE_BACKOFF_MS = 60_000;
-
-type BackgroundJobOptions = {
-  readonly maxIdleDelayMs?: number;
-};
-
-type LaneTask = {
-  readonly failure: string;
-  readonly run: () => Promise<unknown>;
-  readonly everyMs?: number;
-};
-
-function isActiveSweepOutcome(outcome: unknown): boolean {
-  if (outcome === true) return true;
-  if (typeof outcome === "number") return Number.isFinite(outcome) && outcome > 0;
-  if (Array.isArray(outcome)) return outcome.length > 0;
-  if (outcome && typeof outcome === "object") {
-    if ("active" in outcome && typeof outcome.active === "boolean") return outcome.active;
-    return Object.values(outcome).some((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
-  }
-  return false;
-}
-
-// One process owns these observations. Skipped ticks are not queued or replayed.
-// Clean idle sweeps back off smoothly up to maxIdleDelayMs (default 60s) and snap
-// immediately back to the fast base cadence on active work or failures.
-function createBackgroundJobs(ready: () => Promise<boolean> = async () => true) {
-  const cancelTimers = new Set<() => void>();
-  const running = new Set<Promise<void>>();
-  const immediateRunners = new Set<() => void>();
-  let stopping = false;
-  let closing: Promise<void> | undefined;
-  let isReady = false;
-
-  async function checkReady() {
-    if (stopping) return false;
-    if (isReady) return true;
-    const ok = await ready();
-    if (stopping) return false;
-    if (ok) isReady = true;
-    return ok;
-  }
-
-  function every(
-    failure: string,
-    operation: () => Promise<unknown>,
-    delay: number,
-    immediate = false,
-    options?: BackgroundJobOptions,
-  ): void {
-    const baseDelay = Math.max(1, delay);
-    const maxIdleDelay = Math.max(baseDelay, options?.maxIdleDelayMs ?? MAX_IDLE_BACKOFF_MS);
-    let active = false;
-    let idleStreak = 0;
-    let currentDelay = baseDelay;
-    let scheduledTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const clearScheduled = () => {
-      if (scheduledTimer === undefined) return;
-      clearTimeout(scheduledTimer);
-      scheduledTimer = undefined;
-    };
-    cancelTimers.add(clearScheduled);
-
-    const scheduleNext = (waitMs: number) => {
-      clearScheduled();
-      if (stopping) return;
-      scheduledTimer = setTimeout(() => {
-        scheduledTimer = undefined;
-        run();
-      }, waitMs);
-      scheduledTimer.unref();
-    };
-
-    const run = () => {
-      if (stopping || active) return;
-      clearScheduled();
-      active = true;
-      let ran = false;
-      let hadError = false;
-      let foundWork = false;
-      const task = Promise.resolve()
-        .then(async () => {
-          if (stopping || !(await checkReady()) || stopping) return;
-          ran = true;
-          foundWork = isActiveSweepOutcome(await operation());
-        })
-        .catch((cause) => {
-          hadError = true;
-          logFailure(failure, cause);
-        })
-        .finally(() => {
-          active = false;
-          running.delete(task);
-          if (stopping) return;
-          if (!ran) return scheduleNext(baseDelay);
-          if (hadError || foundWork) {
-            idleStreak = 0;
-            currentDelay = baseDelay;
-          } else {
-            idleStreak += 1;
-            currentDelay = idleStreak > 1 ? Math.min(maxIdleDelay, currentDelay * 2) : baseDelay;
-          }
-          scheduleNext(currentDelay);
-        });
-      running.add(task);
-    };
-
-    if (immediate) {
-      immediateRunners.add(() => {
-        idleStreak = 0;
-        currentDelay = baseDelay;
-        run();
-      });
-      run();
-    } else {
-      scheduleNext(baseDelay);
-    }
-  }
-
-  function lane(
-    delay: number,
-    tasks: readonly LaneTask[],
-    immediate = false,
-    options?: BackgroundJobOptions,
-  ): void {
-    const lastRunAt = new WeakMap<LaneTask, number>();
-    every(
-      "Background job lane failed",
-      async () => {
-        const now = Date.now();
-        let activeOrFailed = false;
-        for (const task of tasks) {
-          if (stopping) return activeOrFailed;
-          if (task.everyMs !== undefined) {
-            const previous = lastRunAt.get(task);
-            if (previous !== undefined && now - previous < task.everyMs) continue;
-            lastRunAt.set(task, now);
-          }
-          try {
-            if (isActiveSweepOutcome(await task.run())) activeOrFailed = true;
-          } catch (cause) {
-            activeOrFailed = true;
-            logFailure(task.failure, cause);
-          }
-        }
-        return activeOrFailed;
-      },
-      delay,
-      immediate,
-      options,
-    );
-  }
-
-  const probeReady = () => {
-    if (stopping || isReady) return clearReadyProbe();
-    void checkReady().then((ok) => {
-      if (!ok || stopping) return;
-      clearReadyProbe();
-      for (const trigger of immediateRunners) trigger();
-    });
-  };
-  const readyProbe = setInterval(probeReady, 250);
-  const clearReadyProbe = () => {
-    clearInterval(readyProbe);
-    cancelTimers.delete(clearReadyProbe);
-  };
-  readyProbe.unref();
-  cancelTimers.add(clearReadyProbe);
-  probeReady();
-
-  function close() {
-    if (closing) return closing;
-    stopping = true;
-    for (const cancel of cancelTimers) cancel();
-    cancelTimers.clear();
-    immediateRunners.clear();
-    closing = Promise.all([...running]).then(() => {});
-    return closing;
-  }
-
-  return { every, lane, close };
-}
-
-// A listening process and a completed bootstrap marker precede Kubernetes
-// endpoint publication. Cold Actors must not call an unrouted public origin.
+// Cold Actors must not call an unrouted public origin before Kubernetes endpoint publication.
 export function createStartupDispatchGate(input: {
   required: boolean;
   origin: string;
@@ -393,7 +338,7 @@ export function createStartupDispatchGate(input: {
   let ready = false;
   let waiting = false;
   let pending: Promise<boolean> | undefined;
-  async function observe() {
+  const observe = async () => {
     const response = await fetch(new URL("/health/ready?installation=complete", origin), {
       ...(ca ? { tls: { ca } } : {}),
       redirect: "error",
@@ -411,7 +356,7 @@ export function createStartupDispatchGate(input: {
       console.info("Kabiro background work is waiting for its public HTTPS startup route");
     }
     return ready;
-  }
+  };
   return () => {
     if (ready) return Promise.resolve(true);
     pending ??= observe().finally(() => {

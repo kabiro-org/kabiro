@@ -9,26 +9,7 @@ import {
 import { CommandError } from "../../shared/command-error";
 
 const MAX_SSH_KEYS_PER_USER = 25;
-
 export type { UserSSHKeyView };
-
-function toView(row: {
-  id: string;
-  title: string;
-  keyType: string;
-  fingerprint: string;
-  createdAt: Date;
-  lastUsedAt: Date | null;
-}): UserSSHKeyView {
-  return {
-    id: row.id,
-    title: row.title,
-    keyType: row.keyType,
-    fingerprint: row.fingerprint,
-    createdAt: row.createdAt.toISOString(),
-    lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
-  };
-}
 
 export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
   return {
@@ -45,7 +26,11 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         .from(userSSHKey)
         .where(eq(userSSHKey.userId, userID))
         .orderBy(desc(userSSHKey.createdAt));
-      return rows.map(toView);
+      return rows.map((r) => ({
+        ...r,
+        createdAt: r.createdAt.toISOString(),
+        lastUsedAt: r.lastUsedAt ? r.lastUsedAt.toISOString() : null,
+      }));
     },
 
     async add(
@@ -62,47 +47,40 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         );
       }
       const fingerprint = await computeOpenSSHFingerprint(parsed.wireBytes);
-      const rawTitle = (input.title?.trim() || parsed.comment || parsed.keyType).slice(0, 80);
-
+      const title = (input.title?.trim() || parsed.comment || parsed.keyType).slice(0, 80);
       const existing = await this.list(userID);
-      if (existing.some((item) => item.fingerprint === fingerprint)) {
+      if (existing.some((item) => item.fingerprint === fingerprint))
         throw new CommandError("conflict", "This SSH public key is already added to your account.");
-      }
-      if (existing.length >= MAX_SSH_KEYS_PER_USER) {
+      if (existing.length >= MAX_SSH_KEYS_PER_USER)
         throw new CommandError(
           "invalid",
           `You can store up to ${MAX_SSH_KEYS_PER_USER} SSH keys. Remove an unused key first.`,
         );
-      }
-
-      const keyWithSameFingerprint = await database.db
+      const [duplicate] = await database.db
         .select({ id: userSSHKey.id })
         .from(userSSHKey)
         .where(eq(userSSHKey.fingerprint, fingerprint))
         .limit(1);
-      if (keyWithSameFingerprint.length > 0) {
+      if (duplicate)
         throw new CommandError(
           "conflict",
           "This SSH public key is already registered on another account.",
         );
-      }
-
       const id = crypto.randomUUID();
       const now = new Date();
       await database.db.insert(userSSHKey).values({
         id,
         userId: userID,
-        title: rawTitle,
+        title,
         keyType: parsed.keyType,
         publicKey: parsed.normalizedPublicKey,
         fingerprint,
         lastUsedAt: null,
         createdAt: now,
       });
-
       return {
         id,
-        title: rawTitle,
+        title,
         keyType: parsed.keyType,
         fingerprint,
         createdAt: now.toISOString(),
@@ -115,9 +93,7 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         .delete(userSSHKey)
         .where(and(eq(userSSHKey.id, keyID), eq(userSSHKey.userId, userID)))
         .returning({ id: userSSHKey.id });
-      if (deleted.length === 0) {
-        throw new CommandError("not-found", "SSH key not found.");
-      }
+      if (!deleted.length) throw new CommandError("not-found", "SSH key not found.");
       return { removed: true };
     },
 
@@ -126,28 +102,18 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
     ): Promise<{ userID: string; keyID: string } | null> {
       const trimmed = fingerprint.trim();
       if (!trimmed.startsWith("SHA256:")) return null;
-      const rows = await database.db
-        .select({
-          id: userSSHKey.id,
-          userId: userSSHKey.userId,
-        })
+      const [row] = await database.db
+        .select({ id: userSSHKey.id, userId: userSSHKey.userId })
         .from(userSSHKey)
         .innerJoin(authUser, eq(authUser.id, userSSHKey.userId))
         .where(eq(userSSHKey.fingerprint, trimmed))
         .limit(1);
-      const row = rows[0];
       if (!row) return null;
-
-      // Best-effort lastUsedAt update; never block SSH login on telemetry write.
-      const now = new Date();
       void database.db
         .update(userSSHKey)
-        .set({
-          lastUsedAt: now,
-        })
+        .set({ lastUsedAt: new Date() })
         .where(eq(userSSHKey.id, row.id))
         .catch(() => {});
-
       return { userID: row.userId, keyID: row.id };
     },
   };

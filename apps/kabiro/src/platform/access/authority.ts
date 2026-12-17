@@ -13,15 +13,12 @@ import { CommandError } from "../../shared/command-error";
 
 type AuthorityDb = Pick<ReturnType<typeof createDatabase>["db"], "select">;
 type AuthoritySQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"] | AuthorityDb;
-
-function authorityDb(target: AuthoritySQL): AuthorityDb {
-  return "select" in target ? target : drizzleTransaction(target);
-}
+const authorityDb = (target: AuthoritySQL): AuthorityDb =>
+  "select" in target ? target : drizzleTransaction(target);
 
 export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string) {
   const [account] = await authorityDb(sql)
     .select({
-      id: authUser.id,
       disabledAt: authUser.disabledAt,
       directoryDisabledAt: authUser.directoryDisabledAt,
       administratorSince: authUser.administratorSince,
@@ -38,8 +35,8 @@ export async function requireSystemManagerIn(
   userID: string,
   message = "System Manager access required",
 ) {
-  const { systemManager } = await requireActiveAccountIn(sql, userID);
-  if (!systemManager) throw new CommandError("forbidden", message);
+  if (!(await requireActiveAccountIn(sql, userID)).systemManager)
+    throw new CommandError("forbidden", message);
 }
 
 export async function projectAccessIn(

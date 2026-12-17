@@ -25,23 +25,17 @@ const changeAgentCommandInput = z.strictObject({
   commandId: z.uuid(),
   contextId: z.uuid().optional(),
 });
-
 export const changeAgentStartInput = changeAgentCommandInput
   .extend({ codingReasoning: codingReasoningInput.optional() })
   .strict();
-
 export const changeAgentPromptInput = changeAgentCommandInput
   .extend({ text: trimmed(8_000), contextId: z.uuid().optional() })
   .strict();
-
-// Internal check/reviewer feedback may contain several bounded findings.
-// Human chat retains its smaller input bound.
 export const changeAgentRepairInput = changeAgentCommandInput
   .extend({ text: trimmed(20_000) })
   .strict();
 
 const commandFields = { commandId: z.uuid(), projectId: z.uuid(), createdBy: z.uuid() };
-
 const projectFields = {
   ...commandFields,
   conversationId: z.uuid(),
@@ -49,7 +43,6 @@ const projectFields = {
   space: nonTicketConversationSpaceInput.optional(),
   contextId: z.uuid().optional(),
 };
-
 const changeFields = {
   ...commandFields,
   conversationId: z.uuid().nullable(),
@@ -84,7 +77,6 @@ export const agentTurnCommandInput = z.discriminatedUnion("kind", [
   z.strictObject({ ...changeFields, kind: z.literal("change-repair"), text: trimmed(20_000) }),
   z.strictObject({ ...changeFields, kind: z.literal("change-review"), reviewId: z.uuid() }),
 ]);
-
 export type AgentTurnCommand = z.infer<typeof agentTurnCommandInput>;
 
 const commonAuthorityFields = {
@@ -102,8 +94,6 @@ export const agentTurnAuthorityInput = z.discriminatedUnion("mode", [
   }),
   z.strictObject({
     mode: z.literal("build"),
-    // Older immutable records may have no version. They remain readable,
-    // but cannot authorize a versioned Conversation's execution.
     conversationVersion: safePosInt.nullable().default(null),
     requirementRevisionId: z.uuid(),
     ...commonAuthorityFields,
@@ -118,7 +108,6 @@ export const agentTurnAuthorityInput = z.discriminatedUnion("mode", [
       .optional(),
   }),
 ]);
-
 export type AgentTurnAuthority = z.infer<typeof agentTurnAuthorityInput>;
 
 export function assertAgentTurnAuthority(
@@ -139,9 +128,7 @@ export function assertAgentTurnAuthority(
 }
 
 const uid = z.string().regex(/^[0-9]{1,12}_[0-9]{1,12}$/);
-
 const appName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
-
 const emptyArgs = z.strictObject({});
 
 export const buildBrowserCallInput = z.discriminatedUnion("name", [
@@ -191,7 +178,6 @@ export const buildBrowserCallInput = z.discriminatedUnion("name", [
     }),
   }),
 ]);
-
 export type BuildBrowserCall = z.infer<typeof buildBrowserCallInput>;
 
 export function buildBrowserInstructions(turnID: string) {
@@ -219,7 +205,6 @@ export const buildBrowserResultInput = z.strictObject({
       headCommit: sha1Hex,
       workingTreeModified: z.boolean(),
       observedAt: isoTimestamp,
-      // Stable position in the published recording's presentation timeline, not elapsed wall time.
       recordingTimeMs: nonNegInt.optional(),
       page: nonEmpty(2_048).optional(),
     })
@@ -237,11 +222,8 @@ export const buildBrowserResultInput = z.strictObject({
     )
     .max(16),
 });
-
 export type BuildBrowserResult = z.infer<typeof buildBrowserResultInput>;
 
-// The facade's names and schemas are fixed Kabiro authority, never an MCP
-// registry supplied by a Project, developer, Skill or agent.
 export const buildBrowserToolCatalogue = buildToolCatalogue(buildBrowserCallInput, {
   browser_open: "Open a declared development App by name and relative path. No arbitrary URLs.",
   browser_snapshot: "Read bounded DOM text and element UIDs from the current declared App.",
@@ -317,7 +299,6 @@ export const desktopCallInput = z.discriminatedUnion("name", [
     }),
   }),
 ]);
-
 export type DesktopCall = z.infer<typeof desktopCallInput>;
 
 export const desktopToolCatalogue = buildToolCatalogue(desktopCallInput, {
@@ -337,7 +318,6 @@ export const desktopToolCatalogue = buildToolCatalogue(desktopCallInput, {
 });
 
 const checkStatus = z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]);
-
 const verificationReceiptInput = z.strictObject({
   commit: gitCommitSha,
   runId: posInt,
@@ -368,7 +348,6 @@ const verificationReceiptInput = z.strictObject({
     })
     .nullable(),
 });
-
 export type VerificationReceipt = z.infer<typeof verificationReceiptInput>;
 
 export function verificationChangeScope(
@@ -376,45 +355,40 @@ export function verificationChangeScope(
   before: readonly { path: string; sha: string }[],
   after: readonly { path: string; sha: string }[],
 ): NonNullable<VerificationReceipt["changes"]> {
-  const previous = new Map(before.map((file) => [file.path, file.sha]));
-  const current = new Map(after.map((file) => [file.path, file.sha]));
-  const changed = [...new Set([...previous.keys(), ...current.keys()])].filter(
-    (path) => previous.get(path) !== current.get(path),
+  const prev = new Map(before.map((f) => [f.path, f.sha]));
+  const curr = new Map(after.map((f) => [f.path, f.sha]));
+  const changed = [...new Set([...prev.keys(), ...curr.keys()])].filter(
+    (p) => prev.get(p) !== curr.get(p),
   );
-  const test = (path: string) =>
-    /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)|(?:\.test|\.spec)\.|_test\.go$/i.test(path);
+  const isTest = (p: string) =>
+    /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)|(?:\.test|\.spec)\.|_test\.go$/i.test(p);
   return {
     baseCommit,
-    tests: changed.some(test),
-    ci: changed.some((path) =>
+    tests: changed.some(isTest),
+    ci: changed.some((p) =>
       /(?:^|\/)(?:\.forgejo|\.github|\.circleci|ci)(?:\/|$)|(?:^|\/)(?:package\.json|(?:playwright|vite)\.config\.[^/]+|tsconfig(?:\.[^/]+)?\.json|biome\.json|mise\.toml|bun\.lock|go\.(?:mod|sum)|\.gitlab-ci\.yml|Jenkinsfile)$|(?:^|\/)scripts\/testing\//i.test(
-        path,
+        p,
       ),
     ),
-    removedTests: changed.some((path) => test(path) && !current.has(path)),
+    removedTests: changed.some((p) => isTest(p) && !curr.has(p)),
   };
 }
 
 export function verificationReviewReasons(value: unknown, commit: string): string[] {
   const parsed = verificationReceiptInput.safeParse(value);
   if (!parsed.success || parsed.data.commit !== commit) return ["missing-verification-evidence"];
-  const receipt = parsed.data;
+  const r = parsed.data;
   const reasons: string[] = [];
-  if (!receipt.complete || !receipt.changes) reasons.push("incomplete-verification-evidence");
-  if (receipt.status !== "success") reasons.push("verification-not-successful");
-  if (
-    receipt.jobs.some(
-      (job) => job.status === "skipped" || job.steps.some((step) => step.status === "skipped"),
-    )
-  )
+  if (!r.complete || !r.changes) reasons.push("incomplete-verification-evidence");
+  if (r.status !== "success") reasons.push("verification-not-successful");
+  if (r.jobs.some((j) => j.status === "skipped" || j.steps.some((s) => s.status === "skipped")))
     reasons.push("skipped-checks");
-  if (receipt.jobs.some((job) => job.attempt > 1)) reasons.push("retried-checks");
-  if (receipt.changes?.tests) reasons.push("test-changes");
-  if (receipt.changes?.ci) reasons.push("ci-changes");
+  if (r.jobs.some((j) => j.attempt > 1)) reasons.push("retried-checks");
+  if (r.changes?.tests) reasons.push("test-changes");
+  if (r.changes?.ci) reasons.push("ci-changes");
   return reasons;
 }
 
-// Compact observations survive recovery. Full logs remain in the forge.
 export const verificationDiagnosisInput = z.strictObject({
   kind: z.enum([
     "check-failed",
@@ -425,8 +399,6 @@ export const verificationDiagnosisInput = z.strictObject({
     "pending",
   ]),
   summary: nonEmpty(1_000),
-  // A queued job whose recorded runtime ended before execution needs a
-  // deliberate retry of that exact, cleaned-up attempt, not code correction.
   runtimeAttemptId: z.uuid().optional(),
   jobs: z
     .array(
@@ -441,7 +413,6 @@ export const verificationDiagnosisInput = z.strictObject({
     )
     .max(8),
 });
-
 export type VerificationDiagnosis = z.infer<typeof verificationDiagnosisInput>;
 
 export const verificationToolCallInput = z.strictObject({

@@ -203,11 +203,11 @@ function SSHKeysSettings(props: { userKey: string }) {
   const action = createSettingsAction();
   const error = () => action.error() || query.error();
 
-  async function saveKey(event: SubmitEvent) {
+  const saveKey = (event: SubmitEvent) => {
     event.preventDefault();
     const rawKey = draft.publicKey.trim();
     if (!rawKey) return;
-    await action.run(
+    void action.run(
       async () => {
         const saved = await addSSHKey({
           data: [{ title: draft.title.trim() || undefined, publicKey: rawKey }],
@@ -217,16 +217,7 @@ function SSHKeysSettings(props: { userKey: string }) {
       },
       { fallbackError: t("settingsCore.sshKeysSaveFailed") },
     );
-  }
-
-  const deleteKey = (keyID: string) =>
-    action.run(
-      async () => {
-        await removeSSHKey({ data: [keyID] });
-        query.mutate(keys().filter((item) => item.id !== keyID));
-      },
-      { fallbackError: t("settingsCore.sshKeysRemoveFailed") },
-    );
+  };
 
   return (
     <SettingsCard
@@ -257,7 +248,7 @@ function SSHKeysSettings(props: { userKey: string }) {
         <Show when={draft.adding}>
           <form
             class="grid gap-3 rounded-md border border-line-subtle bg-metadata/40 p-3.5"
-            onSubmit={(event) => void saveKey(event)}
+            onSubmit={saveKey}
           >
             <SettingsField
               for="ssh-key-title"
@@ -339,7 +330,15 @@ function SSHKeysSettings(props: { userKey: string }) {
                     type="button"
                     class="quiet-button text-xs"
                     disabled={action.busy()}
-                    onClick={() => void deleteKey(item.id)}
+                    onClick={() =>
+                      void action.run(
+                        async () => {
+                          await removeSSHKey({ data: [item.id] });
+                          query.mutate(keys().filter((k) => k.id !== item.id));
+                        },
+                        { fallbackError: t("settingsCore.sshKeysRemoveFailed") },
+                      )
+                    }
                   >
                     {t("common.remove")}
                   </button>
@@ -371,11 +370,11 @@ export function SecuritySettings(props: {
     readSource: () => null,
     fetch: async (_scope, signal) => {
       const opts = signal ? { signal } : {};
-      const [policy, passwordState] = await Promise.all([
+      const [policy, pw] = await Promise.all([
         getSecurityPolicy({ data: [], ...opts }),
         getPasswordChangeState({ data: [], ...opts }),
       ]);
-      return { policy, canChangePassword: passwordState.available };
+      return { policy, canChangePassword: pw.available };
     },
     fallbackError: t("settingsCore.securityLoadFailed"),
     staleCacheKey: (key) => `security:overview:${key}`,
@@ -383,25 +382,6 @@ export function SecuritySettings(props: {
   const sessionAction = createSettingsAction();
   const [confirm, setConfirm] = createSignal(false);
   const [fresh, setFresh] = createSignal(true);
-
-  const endAll = () =>
-    sessionAction.run(
-      async () => {
-        await endOwnSessions({ data: [] });
-        location.reload();
-      },
-      { fallbackError: t("settingsCore.securityEndSessionsFailed") },
-    );
-  const signOut = () =>
-    sessionAction.run(
-      async () => {
-        const destination = await getSignOutDestination({ data: [] });
-        await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
-        if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
-        else location.reload();
-      },
-      { fallbackError: t("settingsCore.securitySignOutFailed") },
-    );
 
   return (
     <section
@@ -480,7 +460,19 @@ export function SecuritySettings(props: {
                 type="button"
                 class="quiet-button"
                 disabled={sessionAction.busy()}
-                onClick={() => void signOut()}
+                onClick={() =>
+                  void sessionAction.run(
+                    async () => {
+                      const destination = await getSignOutDestination({ data: [] });
+                      await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", {
+                        method: "POST",
+                      });
+                      if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
+                      else location.reload();
+                    },
+                    { fallbackError: t("settingsCore.securitySignOutFailed") },
+                  )
+                }
               >
                 {t("settingsCore.securitySignOutHere")}
               </button>
@@ -502,7 +494,15 @@ export function SecuritySettings(props: {
                   confirmLabel={t("settingsCore.securityConfirmSignOutEverywhere")}
                   disabled={sessionAction.busy()}
                   onCancel={() => setConfirm(false)}
-                  onConfirm={() => void endAll()}
+                  onConfirm={() =>
+                    void sessionAction.run(
+                      async () => {
+                        await endOwnSessions({ data: [] });
+                        location.reload();
+                      },
+                      { fallbackError: t("settingsCore.securityEndSessionsFailed") },
+                    )
+                  }
                 />
               </Show>
             </div>
@@ -556,15 +556,13 @@ function IdentitySettings() {
             draft.showDirectory),
       ),
   });
-
   const action = createSettingsAction({ fallbackError: t("settingsCore.identityUpdateFailed") });
   const busy = () => action.busy() || query.loading();
   const error = () => action.error() || query.error();
-
-  function commitView(view: IdentityConfigView) {
+  const commitView = (view: IdentityConfigView) => {
     query.mutate(view);
     form.sync(view);
-  }
+  };
 
   async function save(formElement: HTMLFormElement) {
     const values = new FormData(formElement);

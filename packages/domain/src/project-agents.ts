@@ -3,7 +3,6 @@ import type { AgentRuntimeAdapter } from "./agents-contract";
 import { IGNORED_REPO_PATH, nonEmpty, trimmed, trimmedOpt } from "./schema-primitives";
 
 export type AgentReasoningEffort = "minimal" | "low" | "medium" | "high";
-
 export const AGENT_STUDIO_MAX_KNOWLEDGE_DOCS = 20;
 export const AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES = 150_000;
 
@@ -46,12 +45,7 @@ export const EMPTY_AGENT_CAPABILITIES: AgentCapabilitiesSummary = {
   workflows: [],
 };
 
-export type RepoKnowledgeDoc = {
-  name: string;
-  path: string;
-  content: string;
-  bytes: number;
-};
+export type RepoKnowledgeDoc = { name: string; path: string; content: string; bytes: number };
 
 export const agentEvalChecksSchema = z.object({
   expectedTools: z.array(trimmed(100)).max(12).optional(),
@@ -65,7 +59,6 @@ export const agentEvalChecksSchema = z.object({
   maxLatencyMs: z.number().int().min(100).max(300_000).optional(),
   expectBlocked: z.boolean().optional(),
 });
-
 export type AgentEvalChecks = z.infer<typeof agentEvalChecksSchema>;
 
 export type AgentEvalCase = {
@@ -90,18 +83,7 @@ export type AgentEvalResultView = {
   lastRunAt: string | null;
 };
 
-export type AgentEvalView = AgentEvalCase & {
-  projectId: string;
-  agentSlug: string;
-  evalKey: string;
-  lastStatus: "pending" | "pass" | "fail";
-  lastScore: number | null;
-  lastOutput: string | null;
-  lastReason: string | null;
-  lastDurationMs: number | null;
-  lastTools: string[];
-  lastRunAt: string | null;
-};
+export type AgentEvalView = AgentEvalCase & AgentEvalResultView & { projectId: string };
 
 type SerializableJsonValue =
   | string
@@ -147,12 +129,7 @@ export type ProjectAgentRunView = {
   createdAt: string;
 };
 
-export type RepoWorkflowSummary = {
-  id: string;
-  name: string;
-  path: string;
-  sourceCode: string;
-};
+export type RepoWorkflowSummary = { id: string; name: string; path: string; sourceCode: string };
 
 export type StudioAgentSummary = {
   slug: string;
@@ -202,18 +179,12 @@ export type ContentWriteOutcome = {
   prUrl?: string | undefined;
 };
 
-// --- Command Input Schemas ---
-
-const agentSlugInput = z
+export const studioAgentSlugInput = z
   .string()
   .trim()
   .regex(/^[a-z0-9][a-z0-9-]{0,79}$/, "Invalid agent slug");
 
-export const studioAgentSlugInput = agentSlugInput;
-
-export const studioSaveInstructionsInput = z.strictObject({
-  instructions: z.string().max(50_000),
-});
+export const studioSaveInstructionsInput = z.strictObject({ instructions: z.string().max(50_000) });
 
 export const studioKnowledgeUploadInput = z.strictObject({
   fileName: trimmed(180),
@@ -230,7 +201,6 @@ export const studioEvalUpsertInput = z.strictObject({
   expected: trimmed(4_000),
   checks: agentEvalChecksSchema.optional(),
 });
-
 export type StudioEvalUpsert = z.input<typeof studioEvalUpsertInput>;
 
 export const studioEvalBatchUpsertInput = z.array(studioEvalUpsertInput).min(1).max(100);
@@ -242,14 +212,12 @@ export const studioScaffoldAgentInput = z.strictObject({
   targetFolder: trimmedOpt(160).optional(),
   model: trimmedOpt(160).optional(),
 });
-
 export type StudioScaffoldAgent = z.input<typeof studioScaffoldAgentInput>;
 
 const projectAgentChatMessageInput = z.object({
   role: z.enum(["user", "assistant"]),
   content: z.string().max(40_000),
 });
-
 export type ProjectAgentChatMessage = z.infer<typeof projectAgentChatMessageInput>;
 
 export const projectAgentChatRequestInput = z.strictObject({
@@ -257,10 +225,7 @@ export const projectAgentChatRequestInput = z.strictObject({
   message: trimmed(20_000),
   history: z.array(projectAgentChatMessageInput).max(40).default([]),
 });
-
 export type ProjectAgentChatRequest = z.input<typeof projectAgentChatRequestInput>;
-
-// --- Pure Helpers ---
 
 function slugify(name: string, maxLen: number, fallback: string, stripExt = false): string {
   let base = name
@@ -276,18 +241,13 @@ function slugify(name: string, maxLen: number, fallback: string, stripExt = fals
   );
 }
 
-export const slugifyAgentName = (name: string): string => slugify(name, 60, "agent");
-
-export const safeFileSlug = (name: string, fallback: string): string =>
-  slugify(name, 50, fallback, true);
-
-export const projectAgentSuggestionBranch = (slugOrName: string): string =>
+export const slugifyAgentName = (name: string) => slugify(name, 60, "agent");
+export const safeFileSlug = (name: string, fallback: string) => slugify(name, 50, fallback, true);
+export const projectAgentSuggestionBranch = (slugOrName: string) =>
   `kabiro/agent-${slugifyAgentName(slugOrName)}`;
-
-export const isAgentsManifestPath = (path: string): boolean =>
+export const isAgentsManifestPath = (path: string) =>
   path === ".kabiro/agents.json" || path === ".kabiro/system.json";
-
-export const isAgentStudioRepoPath = (path: string): boolean => isAgentsManifestPath(path);
+export const isAgentStudioRepoPath = isAgentsManifestPath;
 
 export function discoverRepoTargetFolders(paths: readonly string[]): string[] {
   const folders = new Set<string>();

@@ -96,7 +96,6 @@ export async function wireProductAndServices({
   const { kabiroOrigin } = config;
   const { apiURL, owner, transportOrigin, publicOrigin } = config.forge;
   const { accessController, forgeClient, forgeAccess, mcpConnections } = platform;
-
   const protectChange = async (changeID: string, writers: readonly string[], msg: string) => {
     if (!forgeAccess) throw new CommandError("unavailable", msg);
     await forgeAccess.protectChange(changeID, writers);
@@ -127,8 +126,8 @@ export async function wireProductAndServices({
   const changeController = createChangeController(
     database,
     runtime.runtimeController,
-    (changeID) => agentController.dispatchPending(changeID),
-    (changeID) => protectChange(changeID, [owner], "Forge protection is not configured"),
+    (id) => agentController.dispatchPending(id),
+    (id) => protectChange(id, [owner], "Forge protection is not configured"),
     forgeClient,
   );
   await Promise.all([
@@ -141,7 +140,7 @@ export async function wireProductAndServices({
     database,
     runtime.runtimeController,
     agentController,
-    (changeID) => protectChange(changeID, [], "Forge branch retirement is not configured"),
+    (id) => protectChange(id, [], "Forge branch retirement is not configured"),
     { client: forgeClient, owner },
     createChangeIntegration(
       database,
@@ -192,8 +191,7 @@ export async function wireProductAndServices({
     database,
     runtimeSecret,
     kabiroOrigin,
-    (projectID) =>
-      void monitoringWorker?.project(projectID).catch(reportFailure("Monitoring project run")),
+    (id) => void monitoringWorker?.project(id).catch(reportFailure("Monitoring project run")),
   );
   monitoringWorker = createMonitoringWorker(database, {
     mcp: mcpConnections,
@@ -204,7 +202,6 @@ export async function wireProductAndServices({
     modelAllowedOrigins: config.modelAllowedOrigins,
     prepare: clarifyProjectInput,
   });
-  const monitoringRoutes = createMonitoringRoutes(monitoringController);
   await monitoringWorker.recover();
 
   const orchestratorTriggers = createOrchestratorTriggerRouter({
@@ -259,13 +256,13 @@ export async function wireProductAndServices({
     },
     hook: async (projectID) => {
       await wikiSourceUpdates.ensure(projectID);
-      const row = await loadProject(projectID);
-      const cur = row.knowledgeState?.["sourceUpdate"];
+      const ks = (await loadProject(projectID)).knowledgeState;
+      const cur = ks?.["sourceUpdate"];
       const latest =
         cur && typeof cur === "object" && !Array.isArray(cur)
           ? (cur as { state?: string })
-          : Array.isArray(row.knowledgeState?.["sourceUpdates"])
-            ? (row.knowledgeState["sourceUpdates"] as Array<{ state?: string }>).at(-1)
+          : Array.isArray(ks?.["sourceUpdates"])
+            ? (ks["sourceUpdates"] as Array<{ state?: string }>).at(-1)
             : undefined;
       if (latest?.state !== "ready") throw new Error("Repository hook needs retry");
     },
@@ -342,11 +339,10 @@ export async function wireProductAndServices({
     runtimeHub: runtime.runtimeHub,
     environmentSecrets: platform.environmentSecrets,
   });
-  const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
   const agentVoiceLiveHandler = createAgentVoiceLiveHandler({
     runtimeHub: runtime.runtimeHub,
-    resolveVoiceTarget: (userID, projectID, slug) =>
-      projectAgentsController.resolveVoiceTarget(userID, projectID, slug),
+    resolveVoiceTarget: (uid, pid, slug) =>
+      projectAgentsController.resolveVoiceTarget(uid, pid, slug),
   });
   const systemTopologyController = createSystemTopologyController({
     database,
@@ -374,7 +370,6 @@ export async function wireProductAndServices({
   const planningService = createPlanningService(database, accessController);
   const monitoringService = createMonitoringService(monitoringController);
 
-  const voiceRoutes = createVoiceRoutes({ config: config.voiceTranscription });
   const sweepVoiceStreams = async (): Promise<boolean> => {
     let checked = 0;
     await agentVoiceLiveHandler.sweep(async (d) => {
@@ -386,68 +381,25 @@ export async function wireProductAndServices({
     });
     return checked > 0;
   };
-  refs.bindVoiceRevocation((uid) => {
-    agentVoiceLiveHandler.revokeUser(uid);
-  });
+  refs.bindVoiceRevocation((uid) => agentVoiceLiveHandler.revokeUser(uid));
   refs.onSessionInvalidation(async () => void (await sweepVoiceStreams()));
 
-  const externalMCP = createExternalKabiroMCP({
-    database,
-    kabiroAuth: platform.kabiroAuth,
-    kabiroOrigin,
-    workspaceSources: runtime.workspaceSources,
-    workspaceCommands: runtime.workspaceCommands,
-    runtimeController: runtime.runtimeController,
-    workspaceSubmission: runtime.workspaceSubmission,
-    runtimeHub: runtime.runtimeHub,
-    projects: projectService,
-    planning: planningService,
-    studio: projectAgentsController,
-    topology: systemTopologyController,
-    monitoring: monitoringService,
-    releases: runtime.releaseController,
-    tickets: ticketService,
-    setup: {
-      ...setupService,
-      async listRepoPaths(_userID: string, projectID: string): Promise<string[]> {
-        const [row] = await database.db
-          .select({ repositoryUrl: projectTable.repositoryUrl })
-          .from(projectTable)
-          .where(eq(projectTable.id, projectID))
-          .limit(1);
-        const repository = row?.repositoryUrl ? forgeRepositoryFromURL(row.repositoryUrl) : null;
-        if (!repository) return [];
-        const branch = await forgeClient.getDefaultBranch(repository);
-        return (await forgeClient.listFiles(repository, branch.headSha)).map((e) => e.path);
-      },
-    },
-  });
-  const repositoryMirrors = createRepositoryMirrorController({
-    database,
-    forge: forgeClient,
-    apiURL,
-    publicURL: publicOrigin,
-    owner,
-    allowedOrigins: config.gitImportOrigins,
-    access: accessController,
-  });
-
   const buildDir = kabiroBuildDirectory();
-  const bootstrapService = createBootstrapService({
-    policy: () => platform.kabiroAuth.policy,
-    forgeOrigins: { browser: publicOrigin, transport: transportOrigin },
-    modelAvailability: async () =>
-      config.fallbackModelConfigured ||
-      Boolean(await readRoleConnectionReference(database.db, "build")),
-    readInitialPlanning: createInitialPlanningReader(planningService),
-  });
   const serverFunctions: typeof import("../../start-server") = await import(
     pathToFileURL(resolve(buildDir, "server/entry.js")).href
   );
   const contextDeps = {
     session: platform.requireSession,
     services: {
-      repositoryMirrors,
+      repositoryMirrors: createRepositoryMirrorController({
+        database,
+        forge: forgeClient,
+        apiURL,
+        publicURL: publicOrigin,
+        owner,
+        allowedOrigins: config.gitImportOrigins,
+        access: accessController,
+      }),
       learning: platform.learningService,
       inbox: createInboxService(database),
       planning: planningService,
@@ -479,7 +431,14 @@ export async function wireProductAndServices({
       access: runtime.accessService,
       sshKeys: runtime.userSSHKeys,
       sshGateway: runtime.workspaceSSHGateway,
-      bootstrap: bootstrapService,
+      bootstrap: createBootstrapService({
+        policy: () => platform.kabiroAuth.policy,
+        forgeOrigins: { browser: publicOrigin, transport: transportOrigin },
+        modelAvailability: async () =>
+          config.fallbackModelConfigured ||
+          Boolean(await readRoleConnectionReference(database.db, "build")),
+        readInitialPlanning: createInitialPlanningReader(planningService),
+      }),
       setup: setupService,
       skills: platform.skillService,
       mcp: createMCPService(mcpConnections),
@@ -506,22 +465,7 @@ export async function wireProductAndServices({
     requireFresh: (req: Request) => platform.kabiroAuth.requireFresh(req),
   };
   const buildKabiroContext = createKabiroContextBuilder(contextDeps);
-  const serverFunctionEndpoint = createServerFunctionEndpoint({
-    origin: kabiroOrigin,
-    ...contextDeps,
-    handle: async (req, opts) => serverFunctions.default.fetch(req, opts),
-    publicFunctionIDs: serverFunctions.publicFunctionIDs,
-    functionIDs: serverFunctions.functionIDs,
-  });
   const clientDir = resolve(buildDir, "client");
-  const staticAssets = createStaticAssets(
-    clientDir,
-    async (req) =>
-      serverFunctions.default.fetch(req, {
-        context: { kabiro: await buildKabiroContext(req) },
-      }),
-    { kabiroOrigin, pageHint: createPageHint(clientDir) },
-  );
 
   return {
     ticketDocuments,
@@ -533,17 +477,58 @@ export async function wireProductAndServices({
     projectAgentController,
     monitoringController,
     monitoringWorker,
-    monitoringRoutes,
+    monitoringRoutes: createMonitoringRoutes(monitoringController),
     wikiSourceUpdates,
     setupReadiness,
     setupInspection,
     projectService,
-    externalMCP,
-    projectAgentRoutes,
+    externalMCP: createExternalKabiroMCP({
+      database,
+      kabiroAuth: platform.kabiroAuth,
+      kabiroOrigin,
+      workspaceSources: runtime.workspaceSources,
+      workspaceCommands: runtime.workspaceCommands,
+      runtimeController: runtime.runtimeController,
+      workspaceSubmission: runtime.workspaceSubmission,
+      runtimeHub: runtime.runtimeHub,
+      projects: projectService,
+      planning: planningService,
+      studio: projectAgentsController,
+      topology: systemTopologyController,
+      monitoring: monitoringService,
+      releases: runtime.releaseController,
+      tickets: ticketService,
+      setup: {
+        ...setupService,
+        async listRepoPaths(_userID: string, projectID: string): Promise<string[]> {
+          const [row] = await database.db
+            .select({ repositoryUrl: projectTable.repositoryUrl })
+            .from(projectTable)
+            .where(eq(projectTable.id, projectID))
+            .limit(1);
+          const repository = row?.repositoryUrl ? forgeRepositoryFromURL(row.repositoryUrl) : null;
+          if (!repository) return [];
+          const branch = await forgeClient.getDefaultBranch(repository);
+          return (await forgeClient.listFiles(repository, branch.headSha)).map((e) => e.path);
+        },
+      },
+    }),
+    projectAgentRoutes: createProjectAgentRoutes(projectAgentsController),
     agentVoiceLiveHandler,
-    serverFunctionEndpoint,
-    staticAssets,
-    voiceRoutes,
+    serverFunctionEndpoint: createServerFunctionEndpoint({
+      origin: kabiroOrigin,
+      ...contextDeps,
+      handle: async (req, opts) => serverFunctions.default.fetch(req, opts),
+      publicFunctionIDs: serverFunctions.publicFunctionIDs,
+      functionIDs: serverFunctions.functionIDs,
+    }),
+    staticAssets: createStaticAssets(
+      clientDir,
+      async (req) =>
+        serverFunctions.default.fetch(req, { context: { kabiro: await buildKabiroContext(req) } }),
+      { kabiroOrigin, pageHint: createPageHint(clientDir) },
+    ),
+    voiceRoutes: createVoiceRoutes({ config: config.voiceTranscription }),
     sweepVoiceStreams,
   };
 }

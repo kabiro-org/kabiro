@@ -30,12 +30,16 @@ export function resolveActorEgressRules(options: {
   openRegistryEgress?: boolean | undefined;
   isolated?: boolean | undefined;
 }): Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }> {
-  const extraHosts = (options.egressHosts ?? []).filter((host) => host !== options.connectorHost);
-  const httpsHosts =
-    options.openRegistryEgress === true && !options.isolated
-      ? [...new Set([...extraHosts, ...DEV_PACKAGE_REGISTRY_EGRESS_HOSTS])]
-      : [...new Set(extraHosts)];
-  if (options.connectorPort === 443) {
+  const extraHosts = (options.egressHosts ?? []).filter((h) => h !== options.connectorHost);
+  const httpsHosts = [
+    ...new Set([
+      ...extraHosts,
+      ...(options.openRegistryEgress === true && !options.isolated
+        ? DEV_PACKAGE_REGISTRY_EGRESS_HOSTS
+        : []),
+    ]),
+  ];
+  if (options.connectorPort === 443)
     return [
       {
         tlsPassthrough: {
@@ -44,19 +48,17 @@ export function resolveActorEgressRules(options: {
         },
       },
     ];
-  }
-  const rules: Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }> = [
+  return [
     {
       tlsPassthrough: {
         hostnames: [options.connectorHost],
         ports: { numbers: [options.connectorPort] },
       },
     },
+    ...(httpsHosts.length
+      ? [{ tlsPassthrough: { hostnames: httpsHosts, ports: { numbers: [443] } } }]
+      : []),
   ];
-  if (httpsHosts.length > 0) {
-    rules.push({ tlsPassthrough: { hostnames: httpsHosts, ports: { numbers: [443] } } });
-  }
-  return rules;
 }
 
 const isPlainUrl = (url: URL, protocol: string | readonly string[], expectedPath?: string) =>
@@ -67,8 +69,6 @@ const isPlainUrl = (url: URL, protocol: string | readonly string[], expectedPath
   !url.hash &&
   (expectedPath === undefined || url.pathname === expectedPath);
 
-// Actor callbacks use their immutable native Connector origin. The control
-// plane's private HTTP backchannel is neither reachable nor admitted there.
 export function substrateKabiroURL(path: string, binding: unknown) {
   const { connectorURL } = z.object({ connectorURL: z.url() }).parse(binding);
   const url = new URL(connectorURL);
@@ -87,12 +87,8 @@ export function substrateKabiroURL(path: string, binding: unknown) {
   return callback.href;
 }
 
-function isLoopbackLocalhostHost(hostname: string) {
-  return hostname === "localhost" || hostname.endsWith(".localhost");
-}
+const isLoopbackLocalhost = (h: string) => h === "localhost" || h.endsWith(".localhost");
 
-// Native Actors may reach only the immutable Connector binding's admitted TLS
-// destinations. Never translate Git to a legacy internal HTTP Service or host.
 export function substrateRepositoryCloneURL(
   repositoryURL: string,
   binding: unknown,
@@ -102,9 +98,8 @@ export function substrateRepositoryCloneURL(
     .object({ connectorURL: z.url(), egressHosts: z.array(z.string()).default([]) })
     .parse(binding);
   const publicURL = environment["KABIRO_FORGEJO_PUBLIC_URL"];
-  const actorURL = environment["KABIRO_FORGEJO_ACTOR_URL"];
+  const cloneOrigin = environment["KABIRO_FORGEJO_ACTOR_URL"] || publicURL;
   const apiURL = environment["KABIRO_FORGEJO_API_URL"];
-  const cloneOrigin = actorURL || publicURL;
   if (!cloneOrigin || !apiURL)
     throw new Error("Native Git requires the configured Forge HTTPS origin");
   const connector = new URL(native.connectorURL);
@@ -113,8 +108,8 @@ export function substrateRepositoryCloneURL(
   if (
     !isPlainUrl(connector, "wss:", "/internal/runtime-connect") ||
     !isPlainUrl(forge, "https:", "/") ||
-    isLoopbackLocalhostHost(connector.hostname) ||
-    isLoopbackLocalhostHost(forge.hostname) ||
+    isLoopbackLocalhost(connector.hostname) ||
+    isLoopbackLocalhost(forge.hostname) ||
     Number(forge.port || 443) !== Number(connector.port || 443) ||
     ![connector.hostname, ...native.egressHosts].includes(forge.hostname)
   )
@@ -129,7 +124,7 @@ export function substrateRepositoryCloneURL(
     !isPlainUrl(repository, ["http:", "https:"]) ||
     !admittedRepoOrigins.includes(repository.origin) ||
     parts.length !== 2 ||
-    parts.some((part) => !part || part === "." || part === ".." || /[/\\\0]/.test(part))
+    parts.some((p) => !p || p === "." || p === ".." || /[/\\\0]/.test(p))
   )
     throw new Error("Native Git repository is outside the configured Forge");
   const destination = new URL(forge.origin);
@@ -147,19 +142,18 @@ export class RuntimeParentOperationError extends Error {
   }
 }
 
-function assertPositiveGeneration(generation: number) {
-  if (!Number.isSafeInteger(generation) || generation < 1)
-    throw new Error("Generation must be positive");
-}
+const assertPositiveGen = (g: number) => {
+  if (!Number.isSafeInteger(g) || g < 1) throw new Error("Generation must be positive");
+};
 
 function hmacToken(secret: string, payload: string, generation?: number) {
   if (!secret) throw new Error("Runtime connector secret is required");
-  if (generation !== undefined) assertPositiveGeneration(generation);
+  if (generation !== undefined) assertPositiveGen(generation);
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
 export function runtimeIdentity(projectID: string, generation: number) {
-  assertPositiveGeneration(generation);
+  assertPositiveGen(generation);
   return {
     attemptID: formatUuidV5(createHash("sha256").update(`${projectID}:${generation}`).digest()),
   };
@@ -167,25 +161,31 @@ export function runtimeIdentity(projectID: string, generation: number) {
 
 export const hashConnectorToken = (token: string) =>
   createHash("sha256").update(token).digest("hex");
-
 export const runtimePublicationToken = (secret: string, publicationID: string) =>
   hmacToken(secret, `kabiro-publication:${publicationID}`);
 
 export function runtimeConnectorTokens(secret: string, attemptID: string, generation: number) {
-  const derive = (role: "parent" | "child") =>
-    hmacToken(secret, `kabiro-runtime-connector-v1:${attemptID}:${generation}:${role}`, generation);
-  return { parent: derive("parent"), child: derive("child") };
+  return {
+    parent: hmacToken(
+      secret,
+      `kabiro-runtime-connector-v1:${attemptID}:${generation}:parent`,
+      generation,
+    ),
+    child: hmacToken(
+      secret,
+      `kabiro-runtime-connector-v1:${attemptID}:${generation}:child`,
+      generation,
+    ),
+  };
 }
 
 export function runtimeProjectParentBootstrapToken(secret: string, projectID: string) {
-  if (!secret) throw new Error("Runtime connector secret is required");
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
     throw new Error("Invalid native Project identity");
   return hmacToken(secret, `kabiro-project-parent-v2:${projectID}`);
 }
 
 export function runtimeProjectEntryTokenV2(secret: string, projectID: string, container: string) {
-  if (!secret) throw new Error("Runtime connector secret is required");
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
     throw new Error("Invalid native Project identity");
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(container))
@@ -195,12 +195,9 @@ export function runtimeProjectEntryTokenV2(secret: string, projectID: string, co
 
 export const runtimeModelToken = (secret: string, attemptID: string, generation: number) =>
   hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`, generation);
-
 export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation: number) =>
   hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`, generation);
-
 export const runtimeLearningMcpToken = (secret: string, attemptID: string, generation: number) =>
   hmacToken(secret, `kabiro-learning-mcp-v1:${attemptID}:${generation}`, generation);
 
-/** One bounded window for a native Sandbox lifecycle step, shared by every observer of it. */
 export const nativeLifecycleWindowMS = 420_000;

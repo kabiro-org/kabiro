@@ -16,7 +16,7 @@ export function monthLocalBounds(month: string): { startLocal: string; endLocal:
 
 type DB = ReturnType<typeof createDatabase>["client"];
 
-function buildAvailableMonths(currentMonth: string, count = 13): string[] {
+function buildAvailableMonths(currentMonth: string, selectedMonth: string, count = 13): string[] {
   let [year, month] = currentMonth.split("-").map(Number) as [number, number];
   const months: string[] = [];
   for (let i = 0; i < count; i++) {
@@ -26,72 +26,11 @@ function buildAvailableMonths(currentMonth: string, count = 13): string[] {
       year -= 1;
     }
   }
-  return months;
-}
-
-async function queryMonthSummary(
-  client: DB,
-  input: {
-    projectID: string | null;
-    actorID: string;
-    manager: boolean;
-    timezone: string;
-    month: string;
-  },
-): Promise<UsageSummaryRow[]> {
-  const { startLocal, endLocal } = monthLocalBounds(input.month);
-  const [bounds] = await client<Array<{ starts: Date | string; ends: Date | string }>>`
-    SELECT (${startLocal}::timestamp) AT TIME ZONE ${input.timezone} AS starts,
-           (${endLocal}::timestamp) AT TIME ZONE ${input.timezone} AS ends`;
-  const starts = bounds?.starts ? new Date(bounds.starts) : new Date();
-  const ends = bounds?.ends ? new Date(bounds.ends) : new Date();
-
-  const db = drizzleTransaction(client);
-  const conditions = [
-    gte(usageOperation.createdAt, starts),
-    lt(usageOperation.createdAt, ends),
-    ne(usageOperation.purpose, "probe"),
-  ];
-  if (input.projectID) conditions.push(eq(usageOperation.projectId, input.projectID));
-  if (!input.manager) conditions.push(eq(usageOperation.userId, input.actorID));
-
-  return db
-    .select({
-      provider: usageOperation.provider,
-      model: usageOperation.model,
-      purpose: usageOperation.purpose,
-      steps: query<number>`coalesce(sum(${usageOperation.steps}), 0)::int`,
-      input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
-      output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
-      cacheRead: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
-      cacheWrite: query<string>`coalesce(sum(${usageOperation.cacheWriteTokens}), 0)::text`,
-    })
-    .from(usageOperation)
-    .where(and(...conditions))
-    .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
-    .orderBy(asc(usageOperation.purpose), asc(usageOperation.provider), asc(usageOperation.model));
-}
-
-function sumTotalTokens(summary: readonly UsageSummaryRow[]) {
-  let input = 0n;
-  let output = 0n;
-  let cacheRead = 0n;
-  let cacheWrite = 0n;
-  let steps = 0;
-  for (const row of summary) {
-    input += BigInt(row.input);
-    output += BigInt(row.output);
-    cacheRead += BigInt(row.cacheRead);
-    cacheWrite += BigInt(row.cacheWrite);
-    steps += row.steps;
+  if (!months.includes(selectedMonth)) {
+    months.push(selectedMonth);
+    months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
   }
-  return {
-    input: input.toString(),
-    output: output.toString(),
-    cacheRead: cacheRead.toString(),
-    cacheWrite: cacheWrite.toString(),
-    steps,
-  };
+  return months;
 }
 
 export async function readUsageSettingsView(input: {
@@ -109,26 +48,57 @@ export async function readUsageSettingsView(input: {
     SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth"`;
   const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
   const selectedMonth = requestedMonth ?? currentMonth;
-  const summary = await queryMonthSummary(client, {
-    projectID,
-    actorID,
-    manager: rights.manager,
-    timezone: policy.timezone,
-    month: selectedMonth,
-  });
+  const { startLocal, endLocal } = monthLocalBounds(selectedMonth);
+  const [bounds] = await client<Array<{ starts: Date | string; ends: Date | string }>>`
+    SELECT (${startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts,
+           (${endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`;
+  const starts = bounds?.starts ? new Date(bounds.starts) : new Date();
+  const ends = bounds?.ends ? new Date(bounds.ends) : new Date();
 
-  const availableMonths = buildAvailableMonths(currentMonth);
-  if (!availableMonths.includes(selectedMonth)) {
-    availableMonths.push(selectedMonth);
-    availableMonths.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+  const conditions = [
+    gte(usageOperation.createdAt, starts),
+    lt(usageOperation.createdAt, ends),
+    ne(usageOperation.purpose, "probe"),
+    ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
+    ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
+  ];
+  const summary: UsageSummaryRow[] = await drizzleTransaction(client)
+    .select({
+      provider: usageOperation.provider,
+      model: usageOperation.model,
+      purpose: usageOperation.purpose,
+      steps: query<number>`coalesce(sum(${usageOperation.steps}), 0)::int`,
+      input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
+      output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
+      cacheRead: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
+      cacheWrite: query<string>`coalesce(sum(${usageOperation.cacheWriteTokens}), 0)::text`,
+    })
+    .from(usageOperation)
+    .where(and(...conditions))
+    .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
+    .orderBy(asc(usageOperation.purpose), asc(usageOperation.provider), asc(usageOperation.model));
+
+  let [inTok, outTok, readTok, writeTok, steps] = [0n, 0n, 0n, 0n, 0];
+  for (const r of summary) {
+    inTok += BigInt(r.input);
+    outTok += BigInt(r.output);
+    readTok += BigInt(r.cacheRead);
+    writeTok += BigInt(r.cacheWrite);
+    steps += r.steps;
   }
 
   return {
     selectedMonth,
     currentMonth,
-    availableMonths,
+    availableMonths: buildAvailableMonths(currentMonth, selectedMonth),
     isCurrentMonth: selectedMonth === currentMonth,
-    totalTokens: sumTotalTokens(summary),
+    totalTokens: {
+      input: inTok.toString(),
+      output: outTok.toString(),
+      cacheRead: readTok.toString(),
+      cacheWrite: writeTok.toString(),
+      steps,
+    },
     kabiro: policy.kabiro,
     project: policy.project,
     effective: policy.effective,

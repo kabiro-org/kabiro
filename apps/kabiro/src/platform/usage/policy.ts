@@ -20,7 +20,7 @@ import { CommandError } from "../../shared/command-error";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 import { readUsageSettingsView } from "./policy-views";
 
-const EXECUTION_POLICY_SETTING_KEY = "execution_policy";
+const EXECUTION_POLICY_KEY = "execution_policy";
 
 type GlobalExecutionPolicyPayload = {
   version: number;
@@ -30,12 +30,14 @@ type GlobalExecutionPolicyPayload = {
   updatedAt: string;
 };
 type UsageSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
+export type ComputeResources = { cpuMilli: number; memoryMiB: number };
+export type ComputeAllocation = ComputeResources & { sandboxes: number };
 
 async function authorizeUsageScopeIn(
   sql: UsageSQL,
   actorID: string,
   projectID: string | null,
-  options: { manage?: boolean } = {},
+  manage = false,
 ) {
   const { systemManager } = await requireActiveAccountIn(sql, actorID);
   if (!projectID) {
@@ -43,10 +45,8 @@ async function authorizeUsageScopeIn(
       throw new CommandError("forbidden", "Kabiro usage requires System management");
     return { systemManager: true, manager: true };
   }
-  const access = await projectAccessIn(sql, actorID, projectID, {
-    systemManager,
-  });
-  if (options.manage && !access.manage)
+  const access = await projectAccessIn(sql, actorID, projectID, { systemManager });
+  if (manage && !access.manage)
     throw new CommandError("forbidden", "Project management is required");
   return { systemManager, manager: access.manage };
 }
@@ -57,7 +57,7 @@ export async function policyIn(sql: UsageSQL, projectID: string | null) {
     db
       .select({ payload: installationSetting.payload })
       .from(installationSetting)
-      .where(eq(installationSetting.key, EXECUTION_POLICY_SETTING_KEY)),
+      .where(eq(installationSetting.key, EXECUTION_POLICY_KEY)),
     projectID
       ? db
           .select({ executionPolicy: projectTable.executionPolicy })
@@ -76,17 +76,6 @@ export async function policyIn(sql: UsageSQL, projectID: string | null) {
     timezone: typeof kp?.timezone === "string" && kp.timezone.length > 0 ? kp.timezone : "UTC",
     version: Number(projectID ? (pr?.version ?? 0) : (kp?.version ?? 0)),
   };
-}
-
-export type ComputeResources = { cpuMilli: number; memoryMiB: number };
-export type ComputeAllocation = ComputeResources & { sandboxes: number };
-
-export async function computeAllocationIn(
-  sql: UsageSQL,
-  projectID: string | null,
-): Promise<ComputeAllocation> {
-  const allocations = await computeScopedAllocationsIn(sql, projectID);
-  return projectID ? allocations.project : allocations.kabiro;
 }
 
 export async function computeScopedAllocationsIn(
@@ -117,15 +106,13 @@ export async function computeScopedAllocationsIn(
         coalesce((session.native->>'reservedCpuMilli')::int,(session.native->>'cpuMilli')::int) AS cpu,
         coalesce((session.native->>'reservedMemoryMiB')::int,(session.native->>'memoryMiB')::int) AS memory
       FROM kabiro.browser_session session
-      WHERE session.native IS NOT NULL
-        AND (session.native->>'actorDeletedAt') IS NULL
+      WHERE session.native IS NOT NULL AND (session.native->>'actorDeletedAt') IS NULL
       UNION ALL
       SELECT attempt.project_id,
         coalesce((attempt.preview_desktop->>'reservedCpuMilli')::int,(attempt.preview_desktop->>'cpuMilli')::int) AS cpu,
         coalesce((attempt.preview_desktop->>'reservedMemoryMiB')::int,(attempt.preview_desktop->>'memoryMiB')::int) AS memory
       FROM kabiro.runtime_attempt attempt
-      WHERE attempt.preview_desktop IS NOT NULL
-        AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
+      WHERE attempt.preview_desktop IS NOT NULL AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
     )
     SELECT
       count(*)::int AS "kabiroSandboxes",
@@ -150,15 +137,10 @@ export async function computeScopedAllocationsIn(
   };
 }
 
-function notifyUsageInvalidationIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  projectID: string | null,
-) {
-  return notifyInvalidation(db, [
-    { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "usage" },
-    ...(projectID ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),
-  ]);
-}
+export const computeAllocationIn = async (sql: UsageSQL, projectID: string | null) => {
+  const allocations = await computeScopedAllocationsIn(sql, projectID);
+  return projectID ? allocations.project : allocations.kabiro;
+};
 
 async function persistExecutionPolicyIn(
   db: ReturnType<typeof drizzleTransaction>,
@@ -201,12 +183,7 @@ async function persistExecutionPolicyIn(
   };
   const [updated] = await db
     .insert(installationSetting)
-    .values({
-      key: EXECUTION_POLICY_SETTING_KEY,
-      state: "ready",
-      payload,
-      updatedBy: input.actorID,
-    })
+    .values({ key: EXECUTION_POLICY_KEY, state: "ready", payload, updatedBy: input.actorID })
     .onConflictDoUpdate({
       target: installationSetting.key,
       set: { state: "ready", payload, updatedBy: input.actorID, updatedAt: query`now()` },
@@ -217,32 +194,22 @@ async function persistExecutionPolicyIn(
 }
 
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
-  const authorize = (
-    sql: UsageSQL,
-    actorID: string,
-    projectID: string | null,
-    manage: boolean,
-    _lock = false,
-  ) => authorizeUsageScopeIn(sql, actorID, projectID, { manage });
-
-  async function readView(
+  const readView = async (
     actorID: string,
     projectID: string | null,
     rights: { systemManager: boolean; manager: boolean },
     policy: Awaited<ReturnType<typeof policyIn>>,
     month?: string,
-  ): Promise<UsageSettingsView> {
-    const allocation = await computeAllocationIn(database.client, projectID);
-    return readUsageSettingsView({
+  ): Promise<UsageSettingsView> =>
+    readUsageSettingsView({
       client: database.client,
       actorID,
       projectID,
       rights,
       policy,
       month,
-      allocation,
+      allocation: await computeAllocationIn(database.client, projectID),
     });
-  }
 
   return {
     async get(
@@ -252,7 +219,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
     ): Promise<UsageSettingsView> {
       const normalizedMonth = month ? usageMonth.parse(month) : undefined;
       const [rights, policy] = await Promise.all([
-        authorize(database.client, actorID, projectID, false, false),
+        authorizeUsageScopeIn(database.client, actorID, projectID),
         policyIn(database.client, projectID),
       ]);
       return readView(actorID, projectID, rights, policy, normalizedMonth);
@@ -260,7 +227,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
     async set(actorID: string, projectID: string | null, raw: unknown): Promise<UsageSettingsView> {
       const input = executionPolicyCommand.parse(raw);
       const saved = await database.client.begin(async (sql) => {
-        const rights = await authorize(sql, actorID, projectID, true, true);
+        const rights = await authorizeUsageScopeIn(sql, actorID, projectID, true);
         const db = drizzleTransaction(sql);
         const current = await policyIn(sql, projectID);
         if (current.version !== input.version)
@@ -273,15 +240,17 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             "forbidden",
             "Project settings may only tighten Kabiro restrictions",
           );
-        const timezone = projectID ? null : (input.timezone ?? current.timezone);
         await persistExecutionPolicyIn(db, {
           projectID,
           actorID,
           expectedVersion: current.version,
           policy: input.policy,
-          timezone: timezone ?? current.timezone,
+          timezone: projectID ? current.timezone : (input.timezone ?? current.timezone),
         });
-        await notifyUsageInvalidationIn(db, projectID);
+        await notifyInvalidation(db, [
+          { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "usage" },
+          ...(projectID ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),
+        ]);
         return { rights, policy: await policyIn(sql, projectID) };
       });
       return readView(actorID, projectID, saved.rights, saved.policy);
