@@ -24,8 +24,6 @@ type WorkspaceAgentExecutionResult =
       inputTokens: number | null;
       outputTokens: number | null;
       steps: ProjectAgentRunStep[];
-      sourcesCount?: number | undefined;
-      blocked?: boolean | undefined;
     }
   | {
       executed: false;

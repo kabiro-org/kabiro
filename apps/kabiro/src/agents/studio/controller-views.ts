@@ -226,8 +226,8 @@ export async function executeAgentTurn(
       onStep: input.stream?.onStep,
     });
     if (wsRes.executed) {
-      const { executed: _, runtimeKind: __, sourcesCount, blocked, ...execution } = wsRes;
-      return { execution, sourcesCount, blocked };
+      const { executed: _, runtimeKind: __, ...execution } = wsRes;
+      return { execution };
     }
     throw new CommandError(
       wsRes.reason === "workspace-unavailable" ? "unavailable" : "conflict",
@@ -254,7 +254,7 @@ export async function executeAgentTurn(
     ...(input.stream?.onDelta ? { onDelta: input.stream.onDelta } : {}),
     ...(input.stream?.onStep ? { onStep: input.stream.onStep } : {}),
   });
-  return { execution, sourcesCount: undefined, blocked: undefined };
+  return { execution };
 }
 
 export async function recordAgentRun(

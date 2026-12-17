@@ -221,8 +221,6 @@ async function runMultiTurnMessages(
   let totalOutputTokens: number | null = null;
   let lastOutput = "";
   let lastModelId = input.judgeModelId ?? input.agent.model ?? "workspace-adapter";
-  let totalSourcesCount: number | undefined;
-  let anyBlocked: boolean | undefined;
 
   for (const prompt of input.messages) {
     const turn = await executeAgentTurn(ctx, {
@@ -245,9 +243,6 @@ async function runMultiTurnMessages(
     if (turn.execution.outputTokens !== null)
       totalOutputTokens = (totalOutputTokens ?? 0) + turn.execution.outputTokens;
     allSteps.push(...turn.execution.steps);
-    if (typeof turn.sourcesCount === "number")
-      totalSourcesCount = (totalSourcesCount ?? 0) + turn.sourcesCount;
-    if (typeof turn.blocked === "boolean") anyBlocked = Boolean(anyBlocked) || turn.blocked;
     history.push({ role: "user", content: prompt }, { role: "assistant", content: lastOutput });
   }
 
@@ -257,8 +252,6 @@ async function runMultiTurnMessages(
     totalInputTokens,
     totalOutputTokens,
     lastModelId,
-    totalSourcesCount,
-    anyBlocked,
     fullTranscript:
       input.messages.length > 1
         ? history
@@ -304,20 +297,12 @@ async function runSingleEvalCase(
       totalInputTokens,
       totalOutputTokens,
       lastModelId,
-      totalSourcesCount,
-      anyBlocked,
       fullTranscript,
       allAssistantOutput,
     } = trace;
     const invokedTools = allSteps.filter((s) => s.kind === "tool").map((s) => s.name);
     const deterministicFailures = evaluateDeterministicChecks(
-      {
-        outputText: allAssistantOutput,
-        tools: invokedTools,
-        sourcesCount: totalSourcesCount,
-        durationMs: totalDurationMs,
-        blocked: anyBlocked,
-      },
+      { outputText: allAssistantOutput, tools: invokedTools, durationMs: totalDurationMs },
       testCase.checks,
     );
     const needsLlmJudge =
