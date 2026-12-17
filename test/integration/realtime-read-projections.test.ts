@@ -176,7 +176,8 @@ test(
         clear();
 
         await db.client.begin(async (tx) => {
-          await tx`INSERT INTO kabiro.inbox_receipt(user_id,item_id,seen_event_id,archived) VALUES(${user},${`ticket:${ticket}`},'evt-1',false)`;
+          await tx`INSERT INTO kabiro.inbox_item(id,user_id,item_key,kind,event_id,project_id,ticket_id,title,preview,target)
+            VALUES(${uid()},${user},${`ticket:${ticket}`},'conversation','evt-1',${project},${ticket},'Update','','ticket')`;
           await notifyUserInboxInvalidation(tx, user);
         });
         expect(await waitForInvalidation(userEvents, (e) => e.scope === "inbox")).toBeDefined();

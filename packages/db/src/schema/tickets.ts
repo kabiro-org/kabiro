@@ -35,14 +35,6 @@ export type TicketFollowUpSource = {
   revisionId: string;
 };
 
-type TicketResponsibilityEvent = {
-  id: string;
-  actorId: string;
-  userId: string | null;
-  expectedVersion: number;
-  createdAt: string;
-};
-
 export const epic = kabiroSchema.table(
   "epic",
   {
@@ -189,7 +181,6 @@ export const ticket = kabiroSchema.table(
       .default({})
       .notNull(),
     followUpSource: jsonb("follow_up_source").$type<TicketFollowUpSource | null>(),
-    responsibilityEvent: jsonb("responsibility_event").$type<TicketResponsibilityEvent | null>(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").on(t.projectId, t.epicId),
@@ -202,9 +193,6 @@ export const ticket = kabiroSchema.table(
       .where(
         sql`${t.trashedAt} IS NULL AND ${t.convertedToEpicId} IS NULL AND ${t.state} NOT IN ('done'::text, 'cancelled'::text)`,
       ),
-    index("ticket_responsibility_user_idx")
-      .on(sql`((${t.responsibilityEvent} ->> 'userId'::text))`)
-      .where(sql`${t.responsibilityEvent} IS NOT NULL`),
     index("ticket_research_idx").using(
       "gin",
       sql`research_vector(title, description) tsvector_ops`,
@@ -255,18 +243,38 @@ export const ticketDependency = kabiroSchema.table(
   ],
 );
 
-export const inboxReceipt = kabiroSchema.table(
-  "inbox_receipt",
+export const inboxItem = kabiroSchema.table(
+  "inbox_item",
   {
+    id: uuid("id").primaryKey().notNull(),
     userId: uuid("user_id")
       .notNull()
       .references(() => authUser.id, { onDelete: "cascade" }),
-    itemId: text("item_id").notNull(),
-    seenEventId: text("seen_event_id"),
+    itemKey: text("item_key").notNull(),
+    kind: text("kind").notNull(),
+    eventId: text("event_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    preview: text("preview").default("").notNull(),
+    target: text("target")
+      .$type<"ticket" | "conversation" | "coding" | "review" | "inputs">()
+      .notNull(),
+    targetId: text("target_id"),
+    contextId: text("context_id"),
+    needsAction: boolean("needs_action").default(false).notNull(),
+    unread: boolean("unread").default(true).notNull(),
     archived: boolean("archived").default(false).notNull(),
+    updates: integer("updates").default(1).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    primaryKey({ columns: [t.userId, t.itemId], name: "inbox_receipt_pkey" }),
+    unique("inbox_item_user_key_unique").on(t.userId, t.itemKey),
+    index("inbox_item_user_updated_idx").on(t.userId, t.updatedAt),
+    index("inbox_item_project_idx").on(t.projectId),
+    index("inbox_item_ticket_idx").on(t.ticketId),
   ],
 );

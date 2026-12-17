@@ -2,6 +2,7 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { resolveInboxItemsIn, upsertInboxItemsIn } from "#db/inbox";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   agentTurn,
@@ -225,6 +226,7 @@ export async function appendConversationEntry(
     .from(conversationEntry)
     .where(eq(conversationEntry.conversationId, conversationID));
   const devOnly = entry.payload?.["visibility"] === "developer";
+  const mentioned = mentionedPeople(entry.body);
   const [created] = await db
     .insert(conversationEntry)
     .values({
@@ -241,7 +243,7 @@ export async function appendConversationEntry(
       inReplyToEntryId: entry.inReplyToEntryId,
       requirementRevisionId: entry.requirementRevisionId,
       createdBy: entry.createdBy ?? null,
-      mentionedUserIds: mentionedPeople(entry.body),
+      mentionedUserIds: mentioned,
     })
     .returning(entryFields);
   if (!created) throw new Error("Conversation Entry could not be created");
@@ -254,6 +256,41 @@ export async function appendConversationEntry(
       content: entry.body,
       shared: conv.ticketId !== null,
     });
+    const mentionRecipients = mentioned.filter((uid) => uid !== entry.createdBy);
+    if (mentionRecipients.length) {
+      await upsertInboxItemsIn(db, {
+        userIds: mentionRecipients,
+        itemKey: `conversation-mention:${conversationID}:${entry.contextId ?? "main"}`,
+        kind: "conversation-mention",
+        eventId: created.id,
+        projectId: conv.projectId,
+        ticketId: conv.ticketId,
+        title: "Mentioned you in conversation",
+        preview: entry.body,
+        target: "conversation",
+        targetId: conversationID,
+        contextId: entry.contextId ?? null,
+        needsAction: false,
+      });
+    }
+    if (entry.kind === "question") {
+      await upsertInboxItemsIn(db, {
+        userIds: [conv.createdBy],
+        itemKey: `question:${created.id}`,
+        kind: "question",
+        eventId: created.id,
+        projectId: conv.projectId,
+        ticketId: conv.ticketId,
+        title: "Answer the Agent’s question",
+        preview: entry.body,
+        target: "conversation",
+        targetId: conversationID,
+        contextId: entry.contextId ?? null,
+        needsAction: true,
+      });
+    } else if (entry.kind === "answer" && entry.inReplyToEntryId) {
+      await resolveInboxItemsIn(db, { itemKey: `question:${entry.inReplyToEntryId}` });
+    }
     const audience = conv.ticketId === null ? conv.createdBy : devOnly ? "developer" : "shared";
     await notifyConversationInvalidation(transaction, conv, audience);
   }

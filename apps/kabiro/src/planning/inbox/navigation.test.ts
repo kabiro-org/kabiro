@@ -1,12 +1,10 @@
 import { expect, test } from "bun:test";
-import type { InboxDatabase } from "./attention-sources";
 import {
   type InboxItem,
   type InboxQueue,
   inboxSectionItems,
   nextInboxQueueItem,
 } from "./contracts";
-import { createInboxService } from "./service";
 
 const item = (id: string, values: Partial<InboxItem> = {}): InboxItem => ({
   id,
@@ -76,44 +74,4 @@ test("next Inbox item respects the original section and Project without acknowle
   const before = JSON.stringify(items);
   expect(nextInboxQueueItem(queue, items)?.id).toBe("read");
   expect(JSON.stringify(items)).toBe(before);
-});
-
-const USER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-const USER_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-
-test("createInboxService deduplicates concurrent list calls per user", async () => {
-  const client = {};
-  let scopeQueries = 0;
-  let gate: PromiseWithResolvers<void> | undefined;
-  const database = {
-    client,
-    db: {
-      async execute() {
-        scopeQueries++;
-        if (gate) await gate.promise;
-        return [
-          { disabled: false, projectId: null, projectName: null, develop: null, manage: null },
-        ];
-      },
-    },
-  } as unknown as InboxDatabase;
-
-  const svc = createInboxService(database);
-  gate = Promise.withResolvers();
-  const concurrent = Promise.all([svc.list(USER_A), svc.list(USER_A), svc.list(USER_A)]);
-  const otherUser = svc.list(USER_B);
-  await Promise.resolve();
-  expect(scopeQueries).toBe(2);
-  gate.resolve();
-  gate = undefined;
-  const [r1, r2, r3] = await concurrent;
-  await otherUser;
-  expect([r1, r2, r3]).toEqual([
-    { items: [], count: 0 },
-    { items: [], count: 0 },
-    { items: [], count: 0 },
-  ]);
-
-  await svc.list(USER_A);
-  expect(scopeQueries).toBe(3);
 });

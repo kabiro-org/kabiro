@@ -230,13 +230,26 @@ CREATE TABLE "kabiro"."epic" (
 	CONSTRAINT "epic_not_own_parent" CHECK ("parent_id" IS DISTINCT FROM "id")
 );
 
-CREATE TABLE "kabiro"."inbox_receipt" (
-	"user_id" uuid,
-	"item_id" text,
-	"seen_event_id" text,
+CREATE TABLE "kabiro"."inbox_item" (
+	"id" uuid PRIMARY KEY,
+	"user_id" uuid NOT NULL,
+	"item_key" text NOT NULL,
+	"kind" text NOT NULL,
+	"event_id" text NOT NULL,
+	"project_id" uuid NOT NULL,
+	"ticket_id" uuid,
+	"title" text NOT NULL,
+	"preview" text DEFAULT '' NOT NULL,
+	"target" text NOT NULL,
+	"target_id" text,
+	"context_id" text,
+	"needs_action" boolean DEFAULT false NOT NULL,
+	"unread" boolean DEFAULT true NOT NULL,
 	"archived" boolean DEFAULT false NOT NULL,
+	"updates" integer DEFAULT 1 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "inbox_receipt_pkey" PRIMARY KEY("user_id","item_id")
+	CONSTRAINT "inbox_item_user_key_unique" UNIQUE("user_id","item_key")
 );
 
 CREATE TABLE "kabiro"."installation_setting" (
@@ -675,8 +688,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"requirement_approved_by" uuid,
 	"requirement_approved_at" timestamp with time zone,
 	"follower_overrides" jsonb DEFAULT '{}' NOT NULL,
-	"follow_up_source" jsonb,
-	"responsibility_event" jsonb
+	"follow_up_source" jsonb
 );
 
 CREATE TABLE "kabiro"."ticket_conversation" (
@@ -831,6 +843,9 @@ CREATE INDEX "epic_research_idx" ON "kabiro"."epic" USING gin (research_vector(t
 CREATE INDEX "epic_title_trgm_idx" ON "kabiro"."epic" USING gin (lower(title) gin_trgm_ops);
 CREATE UNIQUE INDEX "epic_confirmation_command_uidx" ON "kabiro"."epic" ((("confirmation" ->> 'commandId'::text))) WHERE "confirmation" IS NOT NULL;
 CREATE UNIQUE INDEX "epic_confirmation_proposal_uidx" ON "kabiro"."epic" ((("confirmation" ->> 'proposalEntryId'::text))) WHERE "confirmation" IS NOT NULL;
+CREATE INDEX "inbox_item_user_updated_idx" ON "kabiro"."inbox_item" ("user_id","updated_at");
+CREATE INDEX "inbox_item_project_idx" ON "kabiro"."inbox_item" ("project_id");
+CREATE INDEX "inbox_item_ticket_idx" ON "kabiro"."inbox_item" ("ticket_id");
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
@@ -888,7 +903,6 @@ CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
 CREATE INDEX "ticket_active_board_idx" ON "kabiro"."ticket" ("project_id","updated_at","id") WHERE "trashed_at" IS NULL AND "converted_to_epic_id" IS NULL AND "state" NOT IN ('done'::text, 'cancelled'::text);
-CREATE INDEX "ticket_responsibility_user_idx" ON "kabiro"."ticket" ((("responsibility_event" ->> 'userId'::text))) WHERE "responsibility_event" IS NOT NULL;
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description) tsvector_ops);
 CREATE INDEX "ticket_title_trgm_idx" ON "kabiro"."ticket" USING gin (lower(title) gin_trgm_ops);
 CREATE INDEX "ticket_conversation_project_ticket_idx" ON "kabiro"."ticket_conversation" ("project_id") WHERE "ticket_id" IS NOT NULL;
@@ -943,7 +957,9 @@ ALTER TABLE "kabiro"."development_workspace" ADD CONSTRAINT "development_workspa
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "kabiro"."epic"("id");
-ALTER TABLE "kabiro"."inbox_receipt" ADD CONSTRAINT "inbox_receipt_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."inbox_item" ADD CONSTRAINT "inbox_item_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."inbox_item" ADD CONSTRAINT "inbox_item_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."inbox_item" ADD CONSTRAINT "inbox_item_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."installation_setting" ADD CONSTRAINT "installation_setting_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
@@ -1028,5 +1044,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'a73d126924c6e05fdccbbcd965e232dec7ef518a0e997954f09f9b37e3b894f3');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'6e2e04698f82dfb7024bd942fea87ce335525e42b32cd9e9a516ca32415a2738');
 COMMIT;
