@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type {
+  LibraryCoverKey,
   SkillContent,
   SkillLibraryEntry,
   SkillLibraryView,
@@ -26,6 +27,7 @@ import {
   localizedLibraryRole,
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
+import { LibraryCoverPicker } from "../../app/ui/library-cover-picker";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import {
@@ -34,6 +36,7 @@ import {
   previewRepositorySkill,
   previewSkillImport,
   saveSkillChoice,
+  saveSkillCover,
 } from "../../platform/server-functions/agents";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
@@ -88,6 +91,7 @@ function SkillDetail(props: {
   ) => void;
   onClose: () => void;
   onEdit: (entry: SkillLibraryEntry) => void;
+  onSaveCover: (entry: SkillLibraryEntry, key: LibraryCoverKey) => Promise<boolean>;
   onCheckSource: (entry: SkillLibraryEntry) => void;
   onHeading: (el: HTMLHeadingElement) => void;
 }) {
@@ -101,7 +105,7 @@ function SkillDetail(props: {
       variant="skill"
       ariaLabel={t("settingsOps.skillsDetailAria")}
       actionsLabel={t("settingsOps.skillsActionsAria")}
-      coverSrc={skillCover(props.entry.id)}
+      coverSrc={skillCover(props.entry.id, props.entry.coverKey)}
       title={rev().content.name}
       description={rev().content.description}
       origin={
@@ -142,6 +146,14 @@ function SkillDetail(props: {
         </>
       }
     >
+      <Show when={props.entry.editable}>
+        <LibraryCoverPicker
+          kind="skill"
+          coverKey={props.entry.coverKey}
+          busy={props.busy}
+          onSave={(key) => props.onSaveCover(props.entry, key)}
+        />
+      </Show>
       <section class="skill-reading mx-auto w-full max-w-[65ch] [&>h4]:text-lg">
         <h4>{t("common.instructions")}</h4>
         <MarkdownReader
@@ -669,7 +681,7 @@ export function SkillLibrary(props: {
                   <LibraryCoverCard
                     variant="skill"
                     id={`skill-open-${entry.id}`}
-                    src={skillCover(entry.id)}
+                    src={skillCover(entry.id, entry.coverKey)}
                     title={entry.current.content.name}
                     description={skillSummary(entry.current.content)}
                     pressed={selectedId() === entry.id}
@@ -694,6 +706,14 @@ export function SkillLibrary(props: {
                     onChoose={choose}
                     onClose={closeSkill}
                     onEdit={edit}
+                    onSaveCover={async (item, key) =>
+                      Boolean(
+                        await mutate(
+                          () => saveSkillCover({ data: [{ libraryId: item.id, key }] }),
+                          "Cover updated.",
+                        ),
+                      )
+                    }
                     onCheckSource={checkSource}
                     onHeading={(el) => {
                       detailHeading = el;

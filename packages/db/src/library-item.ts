@@ -1,5 +1,10 @@
 import { and, asc, eq, sql as expression, isNotNull, ne, or, type SQL } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  type DbExecutor,
+  drizzleTransaction,
+} from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { authUser, type LibraryChoiceRecord, libraryItem } from "#db/schema";
 import {
@@ -290,4 +295,37 @@ export async function saveLibraryChoiceIn(
   if (!updated && p.expectedVersion !== undefined)
     p.fail("conflict", "The MCP choice changed. Reload before saving");
   return { saved: true, updated };
+}
+
+export async function saveLibraryCoverIn(
+  db: DbExecutor,
+  p: {
+    kind: LibraryKind;
+    libraryId: string;
+    key: string;
+    fail: LibraryItemFailure;
+    authorize: (item: {
+      scope: SkillScope;
+      ownerId: string | null;
+      projectId: string | null;
+    }) => Promise<void>;
+  },
+) {
+  const [item] = await db
+    .select({
+      scope: libraryItem.scope,
+      ownerId: libraryItem.ownerId,
+      projectId: libraryItem.projectId,
+    })
+    .from(libraryItem)
+    .where(libraryItemWhere(p.kind, p.libraryId));
+  if (!item) p.fail("not-found", p.kind === "skill" ? "Skill not found" : "MCP server not found");
+  await p.authorize(item);
+  const [updated] = await db
+    .update(libraryItem)
+    .set({ coverKey: p.key })
+    .where(libraryItemWhere(p.kind, p.libraryId))
+    .returning(libraryInvalidationReturning);
+  if (p.kind === "mcp") await notifyMCPItemInvalidationIn(db, updated);
+  return { coverKey: p.key };
 }

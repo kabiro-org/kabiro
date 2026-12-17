@@ -232,6 +232,17 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   inboxMoveToActivityAria: "Zu Aktivitäten verschieben: {{ title }}",
   inboxArchiveAria: "Archivieren: {{ title }}",
 
+  // Library cover picker
+  coverSaveFailed:
+    "Deine Cover-Auswahl bleibt erhalten. Versuche es erneut oder lade die Bibliothek neu, falls sie sich geändert hat.",
+  coverAppearance: "Cover-Darstellung",
+  coverChange: "Cover ändern",
+  coverSelection: "Cover-Auswahl",
+  coverChoose: "Cover auswählen",
+  coverSelected: "{{ name }} ausgewählt",
+  coverSelectHint: "Wähle eine Illustration aus.",
+  coverSave: "Cover speichern",
+
   // On-demand repository audit
   learningRepoAuditTitle: "Repository-Audit",
   learningRepoAuditDesc:

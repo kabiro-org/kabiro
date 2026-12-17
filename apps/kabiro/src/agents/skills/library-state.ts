@@ -1,5 +1,7 @@
 import {
   type LibraryChoice,
+  type LibraryCoverKey,
+  libraryCoverURL,
   resolveLibraryChoice,
   type SkillContent,
   type SkillLibraryEntry,
@@ -49,8 +51,10 @@ const summaries: Readonly<Record<string, [original: string, short: string]>> = {
   ],
 };
 
-export const skillCover = (libraryId: string) =>
-  `/art/skills/${covers[libraryId] ?? "personal-fallback"}.webp`;
+export const skillCover = (libraryId: string, coverKey?: LibraryCoverKey | null) =>
+  coverKey
+    ? libraryCoverURL(coverKey, "skill")
+    : `/art/skills/${covers[libraryId] ?? "personal-fallback"}.webp`;
 
 export function skillSummary(content: Pick<SkillContent, "key" | "description">) {
   const summary = summaries[content.key];

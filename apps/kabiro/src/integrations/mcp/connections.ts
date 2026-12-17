@@ -6,6 +6,7 @@ import { drizzleTransaction } from "#db/client";
 import { updateMCPItemIn } from "#db/library-item";
 import { libraryItem } from "#db/schema";
 import {
+  libraryCoverInput,
   type MCPAssignment,
   type MCPTool,
   mcpChoiceInput,
@@ -291,6 +292,8 @@ export function createMCPService(
       library.save(parseMCPCommand(input, mcpSaveInput), userID),
     choose: (userID: string, input: z.input<typeof mcpChoiceInput>) =>
       library.choose(parseMCPCommand(input, mcpChoiceInput), userID),
+    saveCover: (userID: string, input: z.input<typeof libraryCoverInput>) =>
+      library.saveCover(parseMCPCommand(input, libraryCoverInput), userID),
     connect: (userID: string, id: string, input: z.input<typeof mcpConnectInput>) =>
       connections.connect(id, userID, parseMCPCommand(input, mcpConnectInput)),
     review: (userID: string, id: string, input: z.input<typeof mcpReviewInput>) =>

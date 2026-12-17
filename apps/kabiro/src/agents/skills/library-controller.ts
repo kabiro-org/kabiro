@@ -2,11 +2,17 @@ import { createHash } from "node:crypto";
 import { and, eq, exists, sql as expression, inArray, isNotNull, or } from "drizzle-orm";
 import { parse } from "yaml";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  type DbExecutor,
+  drizzleTransaction,
+} from "#db/client";
 import {
   type LibraryItemFailure,
   listVisibleLibraryItemsIn,
   saveLibraryChoiceIn,
+  saveLibraryCoverIn,
   upsertLibraryCurrentRevisionIn,
   visibleLibraryChoices,
 } from "#db/library-item";
@@ -17,7 +23,9 @@ import {
   canManageLibraryScope,
   type LibraryCapabilities,
   libraryChoiceKey,
+  libraryCoverInput,
   NIL_UUID,
+  parseLibraryCoverKey,
   resolveLibraryChoice,
   type SkillContent,
   type SkillLibraryView,
@@ -58,7 +66,7 @@ export const parseSkillRevisionRow = (row: {
   skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) });
 
 async function skillCapabilitiesIn(
-  sql: DatabaseTransaction,
+  sql: DatabaseTransaction | DbExecutor,
   userId: string,
   projectId?: string,
 ): Promise<LibraryCapabilities> {
@@ -72,7 +80,7 @@ async function skillCapabilitiesIn(
 }
 
 async function authorizeSkillScopeIn(
-  sql: DatabaseTransaction,
+  sql: DatabaseTransaction | DbExecutor,
   userId: string,
   scope: SkillScope,
   projectId?: string,
@@ -157,6 +165,7 @@ async function viewSkillLibraryIn(
             ownerId: library.ownerId,
             projectId: library.projectId,
             editable: canEditLibraryEntry(library, userId, access),
+            coverKey: parseLibraryCoverKey(library.coverKey),
             current: parseSkillRevisionRow({
               id: library.currentRevisionId,
               revision: library.latestRevision,
@@ -310,6 +319,25 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
     chooseIn: chooseSkillIn,
     choose: (value: unknown, userId: string, projectId?: string) =>
       database.client.begin((sql) => chooseSkillIn(sql, value, userId, projectId)),
+    saveCover: (value: unknown, userId: string) => {
+      const input = libraryCoverInput.parse(value);
+      return database.db.transaction((tx) =>
+        saveLibraryCoverIn(tx, {
+          kind: "skill",
+          libraryId: input.libraryId,
+          key: input.key,
+          fail,
+          async authorize(item) {
+            if (item.scope === "personal") {
+              if (item.ownerId !== userId) throw new CommandError("not-found", "Skill not found");
+              await requireActiveAccountIn(tx, userId);
+            } else {
+              await authorizeSkillScopeIn(tx, userId, item.scope, item.projectId ?? undefined);
+            }
+          },
+        }),
+      );
+    },
     inspect: (revisionId: string, userId: string, projectId?: string) =>
       database.client.begin((sql) => inspectSkillRevisionIn(sql, revisionId, userId, projectId)),
   };

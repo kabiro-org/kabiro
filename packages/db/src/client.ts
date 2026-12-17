@@ -75,9 +75,9 @@ function resolveMaxConnections(options?: number | { max?: number | undefined }):
   return 25;
 }
 
-export type Database = ReturnType<typeof createDatabase>;
-export type DrizzleDb = Database["db"];
-export type DrizzleTransaction = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
+type Database = ReturnType<typeof createDatabase>;
+type DrizzleDb = Database["db"];
+type DrizzleTransaction = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
 export type DbExecutor = DrizzleDb | DrizzleTransaction;
 
 export function createDatabase(options?: number | { max?: number | undefined }) {

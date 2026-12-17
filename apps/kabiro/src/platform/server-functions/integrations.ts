@@ -7,6 +7,7 @@ import {
   repositoryMirrorRemove,
 } from "#domain/project";
 import {
+  libraryCoverInput,
   mcpChoiceInput,
   mcpConnectInput,
   mcpReviewInput,
@@ -37,6 +38,11 @@ export const saveMCPChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(mcpChoiceInput))
   .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.choose(kabiro.actorID, input));
+
+export const saveMCPCover = createServerFn({ method: "POST" })
+  .middleware([writeMiddleware])
+  .validator(zodArgs(libraryCoverInput))
+  .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.saveCover(kabiro.actorID, input));
 
 export const connectMCP = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])

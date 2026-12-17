@@ -299,6 +299,7 @@ CREATE TABLE "kabiro"."library_item" (
 	"scope" text NOT NULL,
 	"owner_id" uuid,
 	"project_id" uuid,
+	"cover_key" text,
 	"latest_revision" bigint DEFAULT 0 NOT NULL,
 	"current_revision_id" uuid,
 	"current_content" jsonb,
@@ -1044,5 +1045,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'6e2e04698f82dfb7024bd942fea87ce335525e42b32cd9e9a516ca32415a2738');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'cf7d9ca769fd214788dfddd4b0d1c7be54225096e16d42bc47bbf5370589c443');
 COMMIT;

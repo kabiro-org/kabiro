@@ -30,6 +30,7 @@ export const libraryItem = kabiroSchema.table(
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     ownerId: uuid("owner_id").references(() => authUser.id),
     projectId: uuid("project_id").references(() => project.id),
+    coverKey: text("cover_key"),
     latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
     currentRevisionId: uuid("current_revision_id"),
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),

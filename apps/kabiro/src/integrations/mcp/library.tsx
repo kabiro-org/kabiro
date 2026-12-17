@@ -642,7 +642,7 @@ export function MCPLibrary(props: {
                   <LibraryCoverCard
                     variant="mcp"
                     id={`mcp-open-${item().id}`}
-                    src={cover(item().current.content.provider)}
+                    src={cover(item().current.content.provider, item().coverKey)}
                     title={item().current.content.name}
                     subtitle={endpointHost(item().current.content.endpoint)}
                     description={item().current.content.description}

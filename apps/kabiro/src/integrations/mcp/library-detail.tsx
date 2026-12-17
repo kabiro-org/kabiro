@@ -16,12 +16,14 @@ import {
   localizedLibraryRole,
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
+import { LibraryCoverPicker } from "../../app/ui/library-cover-picker";
 import {
   connectMCP,
   disconnectMCP,
   grantMCPProject,
   reviewMCPAccess,
   saveMCPChoice,
+  saveMCPCover,
 } from "../../platform/server-functions/integrations";
 import {
   cover,
@@ -149,7 +151,7 @@ export function MCPLibraryDetail(props: {
       variant="mcp"
       ariaLabel={t("settingsOps.mcpDetailAria")}
       actionsLabel={t("settingsOps.mcpActionsAria")}
-      coverSrc={cover(latest().content.provider)}
+      coverSrc={cover(latest().content.provider, props.item.coverKey)}
       title={latest().content.name}
       description={latest().content.description}
       origin={t("settingsOps.mcpDetailOrigin", {
@@ -163,6 +165,19 @@ export function MCPLibraryDetail(props: {
       editDisabled={props.busy || props.setupBlocked || props.hasDraft}
       onEdit={() => props.onEdit(latest().content, props.item)}
     >
+      <Show when={props.item.editable}>
+        <LibraryCoverPicker
+          kind="mcp"
+          coverKey={props.item.coverKey}
+          busy={props.busy}
+          onSave={(key) =>
+            props.mutate(
+              () => saveMCPCover({ data: [{ libraryId: props.item.id, key }] }),
+              "Cover updated.",
+            )
+          }
+        />
+      </Show>
       <section
         class="mcp-connection mx-auto mt-6 grid w-full max-w-[65ch] gap-3"
         aria-label={t("settingsOps.mcpConnectionAria")}

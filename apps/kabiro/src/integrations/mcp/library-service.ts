@@ -6,6 +6,7 @@ import {
   listVisibleLibraryItemsIn,
   notifyMCPItemInvalidationIn,
   saveLibraryChoiceIn,
+  saveLibraryCoverIn,
   updateMCPItemIn,
   upsertLibraryCurrentRevisionIn,
   visibleLibraryChoices,
@@ -19,6 +20,7 @@ import {
 import {
   canEditLibraryEntry,
   canManageLibraryScope,
+  libraryCoverInput,
   type MCPAssignment,
   type MCPLibraryView,
   type MCPRole,
@@ -26,9 +28,10 @@ import {
   mcpChoiceInput,
   mcpDefinition,
   mcpSaveInput,
+  parseLibraryCoverKey,
   resolveMCPChoice,
 } from "#domain/skills-and-mcp";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
   authorizeIn,
@@ -83,6 +86,7 @@ async function viewMCPLibraryIn(
         ownerId: entry.ownerId,
         projectId: entry.projectId,
         editable,
+        coverKey: parseLibraryCoverKey(entry.coverKey),
         current,
         connection:
           hasConn && visible && entry.connectionState && entry.connectionRevisionId
@@ -203,6 +207,29 @@ export function createMCPLibrary(database: MCPDatabase) {
         await notifyMCPItemInvalidationIn(sql, result.updated);
         return { saved: true };
       });
+    },
+    saveCover: async (value: unknown, userId: string) => {
+      const input = libraryCoverInput.parse(value);
+      return database.db.transaction((tx) =>
+        saveLibraryCoverIn(tx, {
+          kind: "mcp",
+          libraryId: input.libraryId,
+          key: input.key,
+          fail,
+          async authorize(item) {
+            const { systemManager } = await requireActiveAccountIn(tx, userId);
+            if (item.scope === "personal") {
+              if (item.ownerId !== userId)
+                throw new CommandError("forbidden", "Personal MCP management requires ownership");
+            } else if (item.scope === "system") {
+              if (!systemManager)
+                throw new CommandError("forbidden", "Kabiro administrator access required");
+            } else if (item.projectId) {
+              await projectAuthorityIn(tx, userId, item.projectId, true, { systemManager });
+            }
+          },
+        }),
+      );
     },
     async review(id: string, userId: string, selected: Array<{ name: string; digest: string }>) {
       await database.client.begin(async (sql) => {
