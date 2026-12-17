@@ -3,6 +3,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gte,
   inArray,
   isNotNull,
@@ -14,7 +15,7 @@ import {
   or,
   sql as typedSQL,
 } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   candidateReview,
@@ -37,11 +38,14 @@ import {
   learningCase,
   sampleLearningCase,
 } from "#domain/learning";
-import { learningEnabledIn, notifyLearningInvalidation } from "./support";
+import {
+  type LearningDatabase,
+  type LearningDrizzle,
+  learningEnabledIn,
+  notifyLearningInvalidation,
+} from "./support";
 
 export type LearningSourceCursor = { at: string; id: string };
-type LearningDatabase = ReturnType<typeof createDatabase>;
-type LearningDrizzle = ReturnType<typeof drizzleTransaction>;
 type SourceOp = {
   id: string;
   projectId: string;
@@ -56,10 +60,12 @@ type TurnRow = typeof agentTurn.$inferSelect;
 type Rec = Record<string, unknown>;
 
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const asStr = (v: unknown, fb = "") => (typeof v === "string" ? v : fb);
+const asStr = (v: unknown) => (typeof v === "string" ? v : "");
 const asOptStr = (v: unknown) => (typeof v === "string" ? v : null);
 const asRec = (v: unknown): Rec =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {};
+const strList = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 const pick = (r: Rec, keys: readonly string[]): Rec =>
   Object.fromEntries(keys.map((k) => [k, r[k]]));
 const meta = (op: SourceOp, patch: Partial<Meta> = {}): Meta => ({
@@ -138,63 +144,14 @@ function createCollector() {
 }
 type Collector = ReturnType<typeof createCollector>;
 
-const hasBlockingFinding = (result: unknown) =>
-  Array.isArray(asRec(result)["findings"]) &&
-  (asRec(result)["findings"] as unknown[]).some((e) => asRec(e)["severity"] === "blocking");
-
-async function collectBuildFeedback(
-  db: LearningDrizzle,
-  turn: TurnRow,
-  turnMeta: Rec,
-  sha: string | null,
-  c: Collector,
-) {
-  const batchIds = Array.isArray(turnMeta["reviewFeedbackBatch"])
-    ? (turnMeta["reviewFeedbackBatch"] as unknown[])
-        .map((e) => asOptStr(asRec(e)["id"]))
-        .filter((v): v is string => Boolean(v && uuidRe.test(v)))
-    : [];
-  const preds = [
-    ...(batchIds.length ? [inArray(reviewFeedback.id, batchIds)] : []),
-    ...(sha && turn.changeId
-      ? [and(eq(reviewFeedback.changeId, turn.changeId), eq(reviewFeedback.commitSha, sha))]
-      : []),
-  ];
-  if (!preds.length) return;
-  const rows = await db
-    .select({ commit: reviewFeedback.commitSha, messages: reviewFeedback.messages })
-    .from(reviewFeedback)
-    .where(or(...preds));
-  const msgs = rows
-    .flatMap((r) =>
-      (Array.isArray(r.messages) ? r.messages : []).map((m) => ({
-        id: asStr(asRec(m)["id"]),
-        body: asStr(asRec(m)["body"]),
-        commit: r.commit,
-        at: asStr(asRec(m)["createdAt"]),
-      })),
-    )
-    .filter((m) => Boolean(m.id))
-    .sort((a, b) => a.at.localeCompare(b.at))
-    .slice(0, 4);
-  for (const item of msgs)
-    c.add(
-      `feedback:${item.id}`,
-      "feedback",
-      { id: item.id, body: item.body, commit: item.commit },
-      2_000,
-    );
-  if (msgs.length) c.reason("human-review-feedback");
-}
-
 async function collectBuildEvidence(
   db: LearningDrizzle,
   op: SourceOp,
   turn: TurnRow,
   authority: Rec,
+  turnMeta: Rec,
   c: Collector,
 ) {
-  const turnMeta = asRec(turn.meta);
   const sha = asOptStr(turnMeta["committedSha"]);
   if (sha && turn.changeId) {
     const [chk] = await db
@@ -228,7 +185,10 @@ async function collectBuildEvidence(
         "artifact",
         {
           commit: sha,
-          ...pick(chk as unknown as Rec, ["id", "state", "summary", "completedAt"]),
+          id: chk.id,
+          state: chk.state,
+          summary: chk.summary,
+          completedAt: chk.completedAt,
           diagnosis: diag,
         },
         12_000,
@@ -242,85 +202,66 @@ async function collectBuildEvidence(
   } else c.reason("missing-verification-evidence");
 
   const reqId = asOptStr(authority["requirementRevisionId"]);
-  if (reqId && uuidRe.test(reqId)) {
-    const [req] = await db
-      .select({ content: ticketRevision.canonicalContent })
-      .from(ticketRevision)
-      .where(and(eq(ticketRevision.id, reqId), eq(ticketRevision.kind, "requirement")));
-    if (req) c.add(`requirements:${reqId}`, "task", req.content, 3_000);
-  }
-  await collectBuildFeedback(db, turn, turnMeta, sha, c);
+  const batchIds = Array.isArray(turnMeta["reviewFeedbackBatch"])
+    ? (turnMeta["reviewFeedbackBatch"] as unknown[])
+        .map((e) => asOptStr(asRec(e)["id"]))
+        .filter((v): v is string => Boolean(v && uuidRe.test(v)))
+    : [];
+  const fbPreds = [
+    ...(batchIds.length ? [inArray(reviewFeedback.id, batchIds)] : []),
+    ...(sha && turn.changeId
+      ? [and(eq(reviewFeedback.changeId, turn.changeId), eq(reviewFeedback.commitSha, sha))]
+      : []),
+  ];
+  const [reqRows, fbRows] = await Promise.all([
+    reqId && uuidRe.test(reqId)
+      ? db
+          .select({ content: ticketRevision.canonicalContent })
+          .from(ticketRevision)
+          .where(and(eq(ticketRevision.id, reqId), eq(ticketRevision.kind, "requirement")))
+      : [],
+    fbPreds.length
+      ? db
+          .select({ commit: reviewFeedback.commitSha, messages: reviewFeedback.messages })
+          .from(reviewFeedback)
+          .where(or(...fbPreds))
+      : [],
+  ]);
+  if (reqRows[0]) c.add(`requirements:${reqId}`, "task", reqRows[0].content, 3_000);
+
+  const msgs = fbRows
+    .flatMap((r) =>
+      (Array.isArray(r.messages) ? r.messages : []).map((m) => ({
+        id: asStr(asRec(m)["id"]),
+        body: asStr(asRec(m)["body"]),
+        commit: r.commit,
+        at: asStr(asRec(m)["createdAt"]),
+      })),
+    )
+    .filter((m) => Boolean(m.id))
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .slice(0, 4);
+  for (const item of msgs)
+    c.add(
+      `feedback:${item.id}`,
+      "feedback",
+      { id: item.id, body: item.body, commit: item.commit },
+      2_000,
+    );
+  if (msgs.length) c.reason("human-review-feedback");
   return true;
 }
 
-async function collectTurnConversation(
-  db: LearningDrizzle,
-  turn: TurnRow,
-  input: Rec,
-  c: Collector,
-) {
-  if (!turn.conversationId) return;
-  const qId = asOptStr(input["questionEntryId"]);
-  if (qId && uuidRe.test(qId)) {
-    const [q] = await db
-      .select({ body: conversationEntry.body, payload: conversationEntry.payload })
-      .from(conversationEntry)
-      .where(
-        and(
-          eq(conversationEntry.id, qId),
-          eq(conversationEntry.conversationId, turn.conversationId),
-        ),
-      );
-    if (q) c.add(`question:${qId}`, "task", q, 3_000);
-  }
-  const entries = await db
-    .select()
-    .from(conversationEntry)
-    .where(
-      and(
-        eq(conversationEntry.conversationId, turn.conversationId),
-        inArray(conversationEntry.actor, ["project-agent", "change-agent"]),
-        gte(conversationEntry.createdAt, turn.createdAt),
-        lte(conversationEntry.createdAt, turn.updatedAt),
-        eq(
-          typedSQL<string>`coalesce(${conversationEntry.payload}->>'contextId','')`,
-          String(input["contextId"] ?? ""),
-        ),
-      ),
-    )
-    .orderBy(asc(conversationEntry.ordinal))
-    .limit(3);
-  for (const e of entries)
-    c.add(
-      `entry:${e.id}`,
-      "outcome",
-      {
-        body: e.body,
-        citations: e.citations,
-        requirement: e.payload["requirement"],
-        design: e.payload["technicalDesignRevisionId"],
-      },
-      2_000,
-    );
-}
-
-async function collectTurnSkills(db: LearningDrizzle, rawIds: unknown, c: Collector) {
-  const ids = Array.isArray(rawIds) ? rawIds.filter((v): v is string => typeof v === "string") : [];
-  if (!ids.length) return;
-  const skills = await db
-    .select()
-    .from(libraryItem)
-    .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.currentRevisionId, ids)))
-    .orderBy(asc(libraryItem.currentRevisionId))
-    .limit(6);
+function recordTurnSkills(skills: (typeof libraryItem.$inferSelect)[], c: Collector) {
   for (const s of skills) {
     if (!s.currentRevisionId || s.scope === "personal") continue;
     const content: Rec = {
       ...pick(asRec(s.currentContent), ["key", "name", "description", "roles", "instructions"]),
       omitted: "Bundled references and executable resources are not copied into this review.",
     };
+    const evId = `skill:${s.currentRevisionId}`;
     c.add(
-      `skill:${s.currentRevisionId}`,
+      evId,
       "configuration",
       {
         id: s.currentRevisionId,
@@ -341,7 +282,7 @@ async function collectTurnSkills(db: LearningDrizzle, rawIds: unknown, c: Collec
           version: s.latestRevision,
           field,
         },
-        `skill:${s.currentRevisionId}`,
+        evId,
         content[field],
       );
   }
@@ -378,14 +319,100 @@ async function collectTurnEvidence(
     1_000,
   );
   c.add(`turn:${turn.id}:summary`, "outcome", turn.outcomeSummary);
-  await collectTurnConversation(db, turn, input, c);
 
-  const [design] = await db
-    .select()
-    .from(ticketRevision)
-    .where(and(eq(ticketRevision.kind, "technical_design"), eq(ticketRevision.turnId, turn.id)))
-    .orderBy(asc(ticketRevision.ordinal))
-    .limit(1);
+  if (
+    authority["mode"] === "build" &&
+    !(await collectBuildEvidence(db, op, turn, authority, turnMeta, c))
+  )
+    return null;
+
+  const qId = asOptStr(input["questionEntryId"]);
+  const sha = asOptStr(turnMeta["committedSha"]);
+  const skillIds = strList(turnMeta["loadedSkillRevisionIds"]);
+
+  const [qRows, convEntries, [design], reviews, skills] = await Promise.all([
+    turn.conversationId && qId && uuidRe.test(qId)
+      ? db
+          .select({ body: conversationEntry.body, payload: conversationEntry.payload })
+          .from(conversationEntry)
+          .where(
+            and(
+              eq(conversationEntry.id, qId),
+              eq(conversationEntry.conversationId, turn.conversationId),
+            ),
+          )
+      : [],
+    turn.conversationId
+      ? db
+          .select()
+          .from(conversationEntry)
+          .where(
+            and(
+              eq(conversationEntry.conversationId, turn.conversationId),
+              inArray(conversationEntry.actor, ["project-agent", "change-agent"]),
+              gte(conversationEntry.createdAt, turn.createdAt),
+              lte(conversationEntry.createdAt, turn.updatedAt),
+              eq(
+                typedSQL<string>`coalesce(${conversationEntry.payload}->>'contextId','')`,
+                String(input["contextId"] ?? ""),
+              ),
+            ),
+          )
+          .orderBy(asc(conversationEntry.ordinal))
+          .limit(3)
+      : [],
+    db
+      .select()
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.kind, "technical_design"), eq(ticketRevision.turnId, turn.id)))
+      .orderBy(asc(ticketRevision.ordinal))
+      .limit(1),
+    db
+      .select()
+      .from(candidateReview)
+      .where(
+        and(
+          or(
+            eq(candidateReview.turnId, turn.id),
+            ...(sha && turn.changeId
+              ? [
+                  and(
+                    eq(candidateReview.changeId, turn.changeId),
+                    eq(candidateReview.commitSha, sha),
+                  ),
+                ]
+              : []),
+          ),
+          isNotNull(candidateReview.completedAt),
+        ),
+      )
+      .orderBy(asc(candidateReview.ordinal))
+      .limit(2),
+    skillIds.length
+      ? db
+          .select()
+          .from(libraryItem)
+          .where(
+            and(eq(libraryItem.kind, "skill"), inArray(libraryItem.currentRevisionId, skillIds)),
+          )
+          .orderBy(asc(libraryItem.currentRevisionId))
+          .limit(6)
+      : [],
+  ]);
+
+  if (qRows[0]) c.add(`question:${qId}`, "task", qRows[0], 3_000);
+  for (const e of convEntries)
+    c.add(
+      `entry:${e.id}`,
+      "outcome",
+      {
+        body: e.body,
+        citations: e.citations,
+        requirement: e.payload["requirement"],
+        design: e.payload["technicalDesignRevisionId"],
+      },
+      2_000,
+    );
   if (design)
     c.add(
       `technical-design:${design.id}`,
@@ -398,24 +425,12 @@ async function collectTurnEvidence(
       },
       6_000,
     );
-  if (authority["mode"] === "build" && !(await collectBuildEvidence(db, op, turn, authority, c)))
-    return null;
-
-  const sha = asOptStr(turnMeta["committedSha"]);
-  const revFilter = or(
-    eq(candidateReview.turnId, turn.id),
-    ...(sha && turn.changeId
-      ? [and(eq(candidateReview.changeId, turn.changeId), eq(candidateReview.commitSha, sha))]
-      : []),
-  );
-  const reviews = await db
-    .select()
-    .from(candidateReview)
-    .where(and(revFilter, isNotNull(candidateReview.completedAt)))
-    .orderBy(asc(candidateReview.ordinal))
-    .limit(2);
   for (const r of reviews) {
-    if (r.state === "changes-requested" || hasBlockingFinding(r.result))
+    const findings = asRec(r.result)["findings"];
+    if (
+      r.state === "changes-requested" ||
+      (Array.isArray(findings) && findings.some((e) => asRec(e)["severity"] === "blocking"))
+    )
       c.reason("candidate-review-changes-requested");
     c.add(
       `candidate-review:${r.id}`,
@@ -431,7 +446,7 @@ async function collectTurnEvidence(
       6_000,
     );
   }
-  await collectTurnSkills(db, turnMeta["loadedSkillRevisionIds"], c);
+  recordTurnSkills(skills, c);
   const artifacts = (
     Array.isArray(turnMeta["learningArtifacts"]) ? turnMeta["learningArtifacts"] : []
   ) as Array<{ ordinal: number; reference: string; body: string; truncated: boolean }>;
@@ -446,79 +461,138 @@ async function collectTurnEvidence(
   return meta(op, { activity: String(input["kind"] ?? op.purpose) });
 }
 
-function extractGeneration(state: Rec | null | undefined): Rec | null {
-  const item = state?.["generation"];
-  return item && typeof item === "object" && !Array.isArray(item) ? (item as Rec) : null;
-}
-
-async function queryDueWikiOps(db: LearningDrizzle) {
-  const projects = await db
-    .select({ id: project.id, knowledgeState: project.knowledgeState })
-    .from(project)
+async function collectMonitoringEvidence(
+  db: LearningDrizzle,
+  op: SourceOp,
+  incidentId: string,
+  c: Collector,
+): Promise<Meta | null> {
+  const [row] = await db
+    .select({ inc: monitoringIncident, hook: monitoringHook })
+    .from(monitoringIncident)
+    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
     .where(
       and(
-        typedSQL`COALESCE((${project.learningPolicy}->'project'->>'enabled')::boolean, true) <> false`,
-        typedSQL`jsonb_typeof(${project.knowledgeState}->'generation')='object' AND (${project.knowledgeState}->'generation'->>'completedAt')::timestamptz > now()-interval '3 days'`,
+        eq(monitoringIncident.id, incidentId),
+        eq(monitoringIncident.projectId, op.projectId),
+        isNotNull(monitoringIncident.settledAt),
       ),
     );
-  const cutoff = Date.now() - 3 * 86_400_000;
-  const cands = projects
-    .flatMap((row) => {
-      const e = extractGeneration(row.knowledgeState);
-      if (!e) return [];
-      const [genId, completedAt] = [asOptStr(e["id"]), asOptStr(e["completedAt"])];
-      const ms = completedAt ? Date.parse(completedAt) : Number.NaN;
-      return !genId || !completedAt || Number.isNaN(ms) || ms <= cutoff
-        ? []
-        : [
-            {
-              id: `wiki:${genId}`,
-              projectId: row.id,
-              userId: asOptStr(e["createdBy"]),
-              settledAt: new Date(ms),
-              cursorAt: completedAt,
-            },
-          ];
-    })
-    .sort((a, b) => a.settledAt.getTime() - b.settledAt.getTime() || a.id.localeCompare(b.id));
-  if (!cands.length) return [];
-  const ids = [...new Set(cands.map((c) => c.id))];
-  const baseId = (col: typeof savedCase.id | typeof usageOperation.id) =>
-    typedSQL<string>`split_part(${col}, ':', 1) || ':' || split_part(${col}, ':', 2)`;
-  const [existing, usage] = await Promise.all([
-    db
-      .select({ baseId: baseId(savedCase.id) })
-      .from(savedCase)
-      .where(and(like(savedCase.id, "wiki:%"), inArray(baseId(savedCase.id), ids))),
-    db
-      .select({ projectId: usageOperation.projectId, baseId: baseId(usageOperation.id) })
-      .from(usageOperation)
-      .where(
-        and(
-          eq(usageOperation.purpose, "wiki"),
-          inArray(usageOperation.projectId, [...new Set(cands.map((c) => c.projectId))]),
-          isNotNull(usageOperation.settledAt),
-          like(usageOperation.id, "wiki:%:%"),
-          inArray(baseId(usageOperation.id), ids),
-        ),
+  if (!row) return null;
+  const { inc, hook } = row;
+  const m = asRec(inc.meta);
+  const instructions = asOptStr(asRec(m["policySnapshot"])["instructions"]) ?? hook.instructions;
+  c.reason("monitoring-incident");
+  c.add(`input:${incidentId}:task`, "task", { title: inc.title, instructions });
+  c.add(
+    `input:${incidentId}:outcome`,
+    "outcome",
+    { state: inc.state, diagnosis: m["diagnosis"] ?? null, reason: inc.reason },
+    8_000,
+  );
+  c.add(`input:${incidentId}:configuration`, "configuration", {
+    policyId: inc.policyId,
+    payloadDigest: asOptStr(m["payloadDigest"]),
+    ...pick(asRec(m["skillAssignment"]), ["revisionIds", "requiredRevisionIds", "codeAccess"]),
+    omitted: "Raw webhook context and private admission context are not shared work evidence.",
+  });
+  if (hook.policyId === inc.policyId)
+    c.editable(
+      {
+        kind: "input",
+        id: hook.id,
+        revisionId: inc.policyId,
+        version: hook.version,
+        field: "instructions",
+      },
+      `input:${incidentId}:task`,
+      instructions,
+    );
+  return meta(op, { activity: "input" });
+}
+
+async function collectWikiEvidence(
+  db: LearningDrizzle,
+  op: SourceOp,
+  generationId: string,
+  c: Collector,
+): Promise<Meta | null> {
+  const [proj] = await db
+    .select({ knowledgeState: project.knowledgeState })
+    .from(project)
+    .where(eq(project.id, op.projectId));
+  const found = asRec(proj?.knowledgeState?.["generation"]);
+  const completedAt = asOptStr(found["completedAt"]);
+  if (found["id"] !== generationId || !completedAt) return null;
+  const gen = {
+    state: asStr(found["state"]),
+    commit: asStr(found["sourceCommitSha"]),
+    failure: asOptStr(found["failure"]),
+    pages: typeof found["pageCount"] === "number" ? found["pageCount"] : null,
+    conflicts: typeof found["conflictCount"] === "number" ? found["conflictCount"] : null,
+  };
+  if (gen.state !== "succeeded") c.reason("wiki-generation-failed");
+  c.add(`wiki:${generationId}:outcome`, "outcome", gen);
+
+  const revIds = strList(found["revisionIds"]);
+  const filter = revIds.length
+    ? inArray(knowledgePage.currentRevisionId, revIds)
+    : gen.commit
+      ? eq(knowledgePage.sourceCommitSha, gen.commit)
+      : undefined;
+  const revs = await db
+    .select()
+    .from(knowledgePage)
+    .where(
+      and(
+        eq(knowledgePage.projectId, op.projectId),
+        isNotNull(knowledgePage.currentRevisionId),
+        filter,
       ),
-  ]);
-  const [exSet, setSet] = [
-    new Set(existing.map((r) => r.baseId)),
-    new Set(usage.map((r) => `${r.projectId}:${r.baseId}`)),
-  ];
-  return cands
-    .filter((c) => !exSet.has(c.id) && setSet.has(`${c.projectId}:${c.id}`))
-    .slice(0, 20)
-    .map((c) => ({
-      ...c,
-      purpose: "wiki",
-      outcome: "completed" as SourceOp["outcome"],
-      wiki: true,
-    }));
+    )
+    .orderBy(asc(knowledgePage.currentRevisionId))
+    .limit(3);
+  for (const r of revs) {
+    if (!r.currentRevisionId) continue;
+    const evId = `knowledge:${r.currentRevisionId}`;
+    c.add(
+      evId,
+      "artifact",
+      {
+        id: r.currentRevisionId,
+        title: r.title,
+        body: r.currentBody,
+        commit: r.sourceCommitSha,
+        pageId: r.state === "active" ? r.id : null,
+        version: r.state === "active" ? r.version : null,
+      },
+      5_000,
+    );
+    if (r.state === "active" && r.version)
+      c.editable(
+        {
+          kind: "knowledge",
+          id: r.id,
+          revisionId: r.currentRevisionId,
+          version: r.version,
+          field: "body",
+        },
+        evId,
+        r.currentBody,
+      );
+  }
+  return meta(op, {
+    outcome: gen.state === "succeeded" ? "completed" : "failed",
+    settledAt: new Date(completedAt),
+  });
 }
 
 async function queryDueOps(db: LearningDrizzle, cursor: LearningSourceCursor | null) {
+  const baseId = (col: typeof savedCase.id | typeof usageOperation.id) =>
+    typedSQL<string>`split_part(${col}, ':', 1) || ':' || split_part(${col}, ':', 2)`;
+  const wikiBase = typedSQL<string>`'wiki:' || (${project.knowledgeState}->'generation'->>'id')`;
+  const wikiAt = typedSQL<Date>`(${project.knowledgeState}->'generation'->>'completedAt')::timestamptz`;
+
   const [usageRows, wikiRows] = await Promise.all([
     db
       .select({
@@ -563,144 +637,60 @@ async function queryDueOps(db: LearningDrizzle, cursor: LearningSourceCursor | n
       )
       .orderBy(asc(usageOperation.settledAt), asc(usageOperation.id))
       .limit(100),
-    queryDueWikiOps(db),
+    db
+      .select({
+        id: wikiBase.as("id"),
+        projectId: project.id,
+        userId: typedSQL<string | null>`${project.knowledgeState}->'generation'->>'createdBy'`.as(
+          "userId",
+        ),
+        settledAt: wikiAt.as("settledAt"),
+        cursorAt: typedSQL<string>`${project.knowledgeState}->'generation'->>'completedAt'`.as(
+          "cursorAt",
+        ),
+      })
+      .from(project)
+      .where(
+        and(
+          typedSQL`COALESCE((${project.learningPolicy}->'project'->>'enabled')::boolean, true) <> false`,
+          typedSQL`jsonb_typeof(${project.knowledgeState}->'generation')='object' AND (${project.knowledgeState}->'generation'->>'id') IS NOT NULL AND (${project.knowledgeState}->'generation'->>'completedAt')::timestamptz > now()-interval '3 days'`,
+          notExists(
+            db
+              .select({ id: savedCase.id })
+              .from(savedCase)
+              .where(and(like(savedCase.id, "wiki:%"), eq(baseId(savedCase.id), wikiBase))),
+          ),
+          exists(
+            db
+              .select({ id: usageOperation.id })
+              .from(usageOperation)
+              .where(
+                and(
+                  eq(usageOperation.purpose, "wiki"),
+                  eq(usageOperation.projectId, project.id),
+                  isNotNull(usageOperation.settledAt),
+                  like(usageOperation.id, "wiki:%:%"),
+                  eq(baseId(usageOperation.id), wikiBase),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(asc(wikiAt), asc(wikiBase))
+      .limit(20),
   ]);
-  return [...usageRows, ...wikiRows].sort(
+
+  const mappedWiki = wikiRows.map((c) => ({
+    ...c,
+    settledAt: new Date(c.settledAt),
+    purpose: "wiki",
+    outcome: "completed" as SourceOp["outcome"],
+    wiki: true,
+  }));
+  return [...usageRows, ...mappedWiki].sort(
     (a, b) =>
       (a.settledAt?.getTime() ?? 0) - (b.settledAt?.getTime() ?? 0) || a.id.localeCompare(b.id),
   );
-}
-
-async function collectMonitoringEvidence(
-  db: LearningDrizzle,
-  op: SourceOp,
-  incidentId: string,
-  c: Collector,
-): Promise<Meta | null> {
-  const [row] = await db
-    .select({ inc: monitoringIncident, hook: monitoringHook })
-    .from(monitoringIncident)
-    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
-    .where(
-      and(
-        eq(monitoringIncident.id, incidentId),
-        eq(monitoringIncident.projectId, op.projectId),
-        isNotNull(monitoringIncident.settledAt),
-      ),
-    );
-  if (!row) return null;
-  const { inc, hook } = row;
-  const m = asRec(inc.meta);
-  const instructions =
-    typeof asRec(m["policySnapshot"])["instructions"] === "string"
-      ? (asRec(m["policySnapshot"])["instructions"] as string)
-      : hook.instructions;
-  c.reason("monitoring-incident");
-  c.add(`input:${incidentId}:task`, "task", { title: inc.title, instructions });
-  c.add(
-    `input:${incidentId}:outcome`,
-    "outcome",
-    { state: inc.state, diagnosis: m["diagnosis"] ?? null, reason: inc.reason },
-    8_000,
-  );
-  c.add(`input:${incidentId}:configuration`, "configuration", {
-    policyId: inc.policyId,
-    payloadDigest: asOptStr(m["payloadDigest"]),
-    ...pick(asRec(m["skillAssignment"]), ["revisionIds", "requiredRevisionIds", "codeAccess"]),
-    omitted: "Raw webhook context and private admission context are not shared work evidence.",
-  });
-  if (hook.policyId === inc.policyId)
-    c.editable(
-      {
-        kind: "input",
-        id: hook.id,
-        revisionId: inc.policyId,
-        version: hook.version,
-        field: "instructions",
-      },
-      `input:${incidentId}:task`,
-      instructions,
-    );
-  return meta(op, { activity: "input" });
-}
-
-async function collectWikiEvidence(
-  db: LearningDrizzle,
-  op: SourceOp,
-  generationId: string,
-  c: Collector,
-): Promise<Meta | null> {
-  const [proj] = await db
-    .select({ knowledgeState: project.knowledgeState })
-    .from(project)
-    .where(eq(project.id, op.projectId));
-  const found = extractGeneration(proj?.knowledgeState);
-  if (!found || found["id"] !== generationId || typeof found["completedAt"] !== "string")
-    return null;
-  const gen = {
-    state: asStr(found["state"]),
-    commit: asStr(found["sourceCommitSha"]),
-    failure: asOptStr(found["failure"]),
-    pages: typeof found["pageCount"] === "number" ? found["pageCount"] : null,
-    conflicts: typeof found["conflictCount"] === "number" ? found["conflictCount"] : null,
-  };
-  if (gen.state !== "succeeded") c.reason("wiki-generation-failed");
-  c.add(`wiki:${generationId}:outcome`, "outcome", gen);
-  const revIds = Array.isArray(found["revisionIds"])
-    ? found["revisionIds"].filter((v): v is string => typeof v === "string")
-    : [];
-  const revSet = new Set(revIds);
-  const filters = [
-    ...(gen.commit ? [eq(knowledgePage.sourceCommitSha, gen.commit)] : []),
-    ...(revIds.length ? [inArray(knowledgePage.currentRevisionId, revIds)] : []),
-  ];
-  const pages = await db
-    .select()
-    .from(knowledgePage)
-    .where(
-      and(eq(knowledgePage.projectId, op.projectId), filters.length ? or(...filters) : undefined),
-    );
-  const revs = pages
-    .filter(
-      (p): p is typeof p & { currentRevisionId: string } =>
-        Boolean(p.currentRevisionId) &&
-        (revSet.size > 0
-          ? revSet.has(p.currentRevisionId as string)
-          : p.sourceCommitSha === gen.commit),
-    )
-    .sort((a, b) => a.currentRevisionId.localeCompare(b.currentRevisionId))
-    .slice(0, 3);
-  for (const r of revs) {
-    c.add(
-      `knowledge:${r.currentRevisionId}`,
-      "artifact",
-      {
-        id: r.currentRevisionId,
-        title: r.title,
-        body: r.currentBody,
-        commit: r.sourceCommitSha,
-        pageId: r.state === "active" ? r.id : null,
-        version: r.state === "active" ? r.version : null,
-      },
-      5_000,
-    );
-    if (r.state === "active" && r.version)
-      c.editable(
-        {
-          kind: "knowledge",
-          id: r.id,
-          revisionId: r.currentRevisionId,
-          version: r.version,
-          field: "body",
-        },
-        `knowledge:${r.currentRevisionId}`,
-        r.currentBody,
-      );
-  }
-  return meta(op, {
-    outcome: gen.state === "succeeded" ? "completed" : "failed",
-    settledAt: new Date(found["completedAt"]),
-  });
 }
 
 const collectors = {
@@ -711,9 +701,7 @@ const collectors = {
 
 async function processOperation(database: LearningDatabase, op: SourceOp) {
   const c = createCollector();
-  const sep = op.id.indexOf(":");
-  const [prefix, sourceId] =
-    sep === -1 ? ["", ""] : [op.id.slice(0, sep), op.id.slice(sep + 1).split(":")[0] ?? ""];
+  const [prefix = "", sourceId = ""] = op.id.includes(":") ? op.id.split(":") : [];
   let m: Meta | null;
   if (uuidRe.test(sourceId) && prefix in collectors) {
     m = await collectors[prefix as keyof typeof collectors](
@@ -731,6 +719,7 @@ async function processOperation(database: LearningDatabase, op: SourceOp) {
     m = meta(op);
   }
   if (!m) return false;
+
   const snapshot = c.finalize(op, m);
   const selected =
     sampleLearningCase(snapshot.id, snapshot.outcome, snapshot.reviewReasons) &&
@@ -742,7 +731,6 @@ async function processOperation(database: LearningDatabase, op: SourceOp) {
     snapshot.evidence = [];
     snapshot.targets = [];
   }
-  const stored = snapshot;
   return database.client.begin(async (sql) => {
     if (!(await learningEnabledIn(sql, snapshot.projectId))) return false;
     const rows = await drizzleTransaction(sql)
@@ -754,7 +742,7 @@ async function processOperation(database: LearningDatabase, op: SourceOp) {
         activity: snapshot.activity,
         outcome: snapshot.outcome,
         settledAt: new Date(snapshot.settledAt),
-        snapshot: stored,
+        snapshot,
         selected,
       })
       .onConflictDoNothing()

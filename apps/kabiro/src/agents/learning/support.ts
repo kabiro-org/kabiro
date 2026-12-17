@@ -1,5 +1,4 @@
 import { and, asc, desc, eq, gt, isNull, type SQL, sql as typedSQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import type { Sql, TransactionSql } from "postgres";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { type InvalidationTarget, notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
@@ -24,10 +23,9 @@ import {
 } from "../../platform/access/authority";
 import { requireSetupReady } from "../../platform/setup/execution-gate";
 import { CommandError } from "../../shared/command-error";
-import { createKeyedQueue } from "../../shared/singleflight";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
-export type LearningRights = { manager: boolean; developer: boolean };
+export type LearningDrizzle = ReturnType<typeof drizzleTransaction>;
 export type LearningAccess = Pick<
   ReturnType<typeof createAccessController>,
   "requireSystemManager"
@@ -57,18 +55,18 @@ const semanticPredicates = new Set([
   "The learning agent finished without calling learning_report",
 ]);
 
-export function notifyLearningInvalidation(
+export const toIso = (d: Date | string) => new Date(d).toISOString();
+export const toIsoOrNull = (d: Date | string | null | undefined) => (d ? toIso(d) : null);
+
+export const notifyLearningInvalidation = (
   target: InvalidationTarget,
   projectId: string,
-  options?: { readonly includeSystemUsage?: boolean },
-) {
-  return notifyInvalidation(target, [
+  includeSystemUsage = false,
+) =>
+  notifyInvalidation(target, [
     { projectId, scope: "agents" },
-    ...(options?.includeSystemUsage
-      ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }]
-      : []),
+    ...(includeSystemUsage ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),
   ]);
-}
 
 export const learningRejectionReason = (cause: unknown, genericReason: string) =>
   cause instanceof LearningResultRejected && semanticPredicates.has(cause.message)
@@ -80,22 +78,18 @@ export async function resolveLearningRights(
   userId: string,
   projectId: string | null,
   providedAccess?: LearningAccess,
-): Promise<LearningRights> {
+) {
   if (!projectId) {
-    const access = providedAccess ?? createAccessController(database);
-    await access.requireSystemManager(userId);
+    await (providedAccess ?? createAccessController(database)).requireSystemManager(userId);
     return { manager: true, developer: true };
   }
-  const capabilities = await projectAccessIn(database.db, userId, projectId);
-  if (!capabilities.develop && !capabilities.manage)
+  const caps = await projectAccessIn(database.db, userId, projectId);
+  if (!caps.develop && !caps.manage)
     throw new CommandError(
       "forbidden",
       "Project developer or manager access is required for Learning.",
     );
-  return {
-    manager: capabilities.manage,
-    developer: capabilities.develop,
-  };
+  return { manager: caps.manage, developer: caps.develop };
 }
 
 export async function learningAuthorityIn(
@@ -104,14 +98,11 @@ export async function learningAuthorityIn(
   projectId: string,
   requireDevelop = false,
 ) {
-  if (requireDevelop) {
-    await projectDevelopmentAuthorityIn(sql, actorId, projectId);
-    return;
-  }
   try {
     await projectDevelopmentAuthorityIn(sql, actorId, projectId);
   } catch (cause) {
-    if (!(cause instanceof CommandError) || cause.code !== "forbidden") throw cause;
+    if (requireDevelop || !(cause instanceof CommandError) || cause.code !== "forbidden")
+      throw cause;
     await projectAuthorityIn(sql, actorId, projectId, true);
   }
 }
@@ -133,45 +124,22 @@ export const eligiblePendingCasePredicate = (projectId: string) =>
     isNull(caseRecord.batchId),
   );
 
-const lockedProposal = alias(proposalRecord, "proposal");
-
-const proposalWithReviewQuery = (
-  db: ReturnType<typeof drizzleTransaction>,
-  where: (proposal: typeof lockedProposal) => SQL | undefined,
-) =>
+export const readProposalsWithReview = (db: LearningDrizzle, where: SQL | undefined) =>
   db
     .select({
-      proposalId: lockedProposal.id,
-      reviewId: lockedProposal.reviewId,
-      content: lockedProposal.content,
-      state: lockedProposal.state,
+      proposalId: proposalRecord.id,
+      reviewId: proposalRecord.reviewId,
+      content: proposalRecord.content,
+      state: proposalRecord.state,
       projectId: learningReview.projectId,
     })
-    .from(lockedProposal)
-    .innerJoin(learningReview, eq(learningReview.id, lockedProposal.reviewId))
-    .where(where(lockedProposal));
-
-export const readProposalsWithReview = (
-  db: ReturnType<typeof drizzleTransaction>,
-  where: (proposal: typeof lockedProposal) => SQL | undefined,
-) =>
-  proposalWithReviewQuery(db, where).orderBy(
-    desc(learningReview.createdAt),
-    lockedProposal.ordinal,
-  );
-
-export const readProposalWithReview = async (
-  db: ReturnType<typeof drizzleTransaction>,
-  where: (proposal: typeof lockedProposal) => SQL | undefined,
-) => (await readProposalsWithReview(db, where))[0];
-
-const learningProjectQueues = createKeyedQueue();
-
-export const serializeLearningProject = <T>(projectId: string, run: () => Promise<T>) =>
-  learningProjectQueues.run(projectId, run);
+    .from(proposalRecord)
+    .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
+    .where(where)
+    .orderBy(desc(learningReview.createdAt), proposalRecord.ordinal);
 
 export async function hasRunningReview(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: LearningDrizzle,
   projectId: string,
   kind?: LearningKind,
 ) {
@@ -223,8 +191,8 @@ export async function retainLearningArtifactsIn(
       .where(eq(agentTurn.id, turn.id));
 }
 
-export function pendingReviewRequests(sql: Sql | TransactionSql, projectId: string | null = null) {
-  return drizzleTransaction(sql)
+export const pendingReviewRequests = (sql: Sql | TransactionSql, projectId: string | null = null) =>
+  drizzleTransaction(sql)
     .select({
       id: learningReview.id,
       actorId: learningReview.reviewerId,
@@ -246,4 +214,3 @@ export function pendingReviewRequests(sql: Sql | TransactionSql, projectId: stri
     )
     .orderBy(asc(learningReview.createdAt))
     .limit(8);
-}

@@ -27,13 +27,11 @@ import {
   hasRunningReview,
   type LearningAccess,
   type LearningDatabase,
+  type LearningDrizzle,
   learningAuthorityIn,
   learningEnabledIn,
-  readProposalsWithReview,
-  readProposalWithReview,
   notifyLearningInvalidation,
-  pendingReviewRequests,
-  serializeLearningProject,
+  readProposalsWithReview,
 } from "./support";
 import { loadLearningView } from "./view-query";
 
@@ -66,86 +64,88 @@ async function setLearningPolicy(database: LearningDatabase, userId: string, raw
   });
 }
 
-async function countEligibleWorkCasesIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  projectId: string,
-  requestedCases: number | undefined,
-) {
-  const limit = requestedCases ?? learningBatchSize;
-  const limited = db
-    .select({ id: caseRecord.id })
-    .from(caseRecord)
-    .where(eligiblePendingCasePredicate(projectId))
-    .limit(limit)
-    .as("limited");
-  const [eligible] = await db.select({ count: count() }).from(limited);
-  if (!eligible?.count)
-    throw new CommandError("conflict", "No selected case is waiting for a review.");
-  return Math.min(eligible.count, limit);
-}
-
 async function requestReviewNow(database: LearningDatabase, userId: string, raw: unknown) {
   const input = learningReviewNowCommand.parse(raw);
   const label = input.kind === "repo-audit" ? "A repository audit" : "A review of this work";
-  return serializeLearningProject(input.projectId, () =>
-    database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      await learningAuthorityIn(sql, userId, input.projectId);
-      await requireSetupReady(sql, input.projectId);
-      if (!(await learningEnabledIn(sql, input.projectId)))
-        throw new CommandError("forbidden", "Learning is paused. Resume it to start a review.");
-      await db
-        .delete(learningReview)
-        .where(
-          and(
-            eq(learningReview.projectId, input.projectId),
-            eq(learningReview.kind, input.kind),
-            eq(learningReview.state, "requested"),
-            lte(
-              learningReview.createdAt,
-              typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`,
-            ),
+  return database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    await learningAuthorityIn(sql, userId, input.projectId);
+    await requireSetupReady(sql, input.projectId);
+    if (!(await learningEnabledIn(sql, input.projectId)))
+      throw new CommandError("forbidden", "Learning is paused. Resume it to start a review.");
+
+    await db
+      .delete(learningReview)
+      .where(
+        and(
+          eq(learningReview.projectId, input.projectId),
+          eq(learningReview.kind, input.kind),
+          eq(learningReview.state, "requested"),
+          lte(
+            learningReview.createdAt,
+            typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`,
           ),
-        );
-      if (await hasRunningReview(db, input.projectId, input.kind))
-        throw new CommandError("conflict", `${label} is already running.`);
-      const pending = await pendingReviewRequests(sql, input.projectId);
-      if (pending.some((item) => item.kind === input.kind))
-        throw new CommandError("conflict", `${label} is already requested.`);
+        ),
+      );
 
-      const scheduledCases =
-        input.kind === "work"
-          ? await countEligibleWorkCasesIn(db, input.projectId, input.cases)
-          : 0;
+    const [active] = await db
+      .select({ state: learningReview.state })
+      .from(learningReview)
+      .where(
+        and(
+          eq(learningReview.projectId, input.projectId),
+          eq(learningReview.kind, input.kind),
+          inArray(learningReview.state, ["running", "requested"]),
+        ),
+      )
+      .limit(1);
+    if (active)
+      throw new CommandError(
+        "conflict",
+        `${label} is already ${active.state === "running" ? "running" : "requested"}.`,
+      );
 
-      const [inserted] = await db
-        .insert(learningReview)
-        .values({
-          id: crypto.randomUUID(),
-          projectId: input.projectId,
-          kind: input.kind,
-          reviewerId: userId,
-          rubric: "",
-          modelId: "",
-          state: "requested",
-          requestedCases: scheduledCases || null,
-          input: [],
-          ownerToken: crypto.randomUUID(),
-          ownerExpiresAt: typedSQL`now()`,
-        })
-        .onConflictDoNothing()
-        .returning({ id: learningReview.id });
-      if (!inserted)
-        throw new CommandError(
-          "conflict",
-          (await hasRunningReview(db, input.projectId, input.kind))
-            ? `${label} is already running.`
-            : `${label} is already requested.`,
-        );
-      await notifyLearningInvalidation(db, input.projectId);
-      return { kind: input.kind, cases: scheduledCases };
-    }),
-  );
+    let scheduledCases = 0;
+    if (input.kind === "work") {
+      const limit = input.cases ?? learningBatchSize;
+      const limited = db
+        .select({ id: caseRecord.id })
+        .from(caseRecord)
+        .where(eligiblePendingCasePredicate(input.projectId))
+        .limit(limit)
+        .as("limited");
+      const [eligible] = await db.select({ count: count() }).from(limited);
+      if (!eligible?.count)
+        throw new CommandError("conflict", "No selected case is waiting for a review.");
+      scheduledCases = Math.min(eligible.count, limit);
+    }
+
+    const id = crypto.randomUUID();
+    const [inserted] = await db
+      .insert(learningReview)
+      .values({
+        id,
+        projectId: input.projectId,
+        kind: input.kind,
+        reviewerId: userId,
+        rubric: "",
+        modelId: "",
+        state: "requested",
+        requestedCases: scheduledCases || null,
+        input: [],
+        ownerToken: id,
+        ownerExpiresAt: typedSQL`now()`,
+      })
+      .onConflictDoNothing()
+      .returning({ id: learningReview.id });
+    if (!inserted)
+      throw new CommandError(
+        "conflict",
+        `${label} is already ${(await hasRunningReview(db, input.projectId, input.kind)) ? "running" : "requested"}.`,
+      );
+    await notifyLearningInvalidation(db, input.projectId);
+    return { kind: input.kind, cases: scheduledCases };
+  });
 }
 
 function buildProposalsTicketSpec(contents: readonly LearningProposal[]) {
@@ -157,24 +157,25 @@ function buildProposalsTicketSpec(contents: readonly LearningProposal[]) {
         ? `Enforce ${contents.length} repository guardrails: ${contents[0]?.title ?? "guardrails"}`
         : `Learning improvements (${contents.length}): ${contents[0]?.title ?? "updates"}`;
 
-  const sections = contents.map((item, idx) => {
-    const heading = contents.length > 1 ? `## ${idx + 1}. ${item.title} (${item.target})\n` : "";
-    const editNote = item.edit
-      ? `\n\n### Settings edit\nReview and apply in the owning settings (not a repository code change).\nTarget: \`${JSON.stringify(item.edit.target)}\`\n\n#### Before\n${item.edit.before}\n\n#### After\n${item.edit.after}`
-      : "";
-    return `${heading}${item.change}\n\n### Expected effect\n${item.expectedEffect}\n\n### Validation\n${item.validation}${editNote}`;
-  });
+  const description = contents
+    .map((item, idx) => {
+      const heading = contents.length > 1 ? `## ${idx + 1}. ${item.title} (${item.target})\n` : "";
+      const editNote = item.edit
+        ? `\n\n### Settings edit\nReview and apply in the owning settings (not a repository code change).\nTarget: \`${JSON.stringify(item.edit.target)}\`\n\n#### Before\n${item.edit.before}\n\n#### After\n${item.edit.after}`
+        : "";
+      return `${heading}${item.change}\n\n### Expected effect\n${item.expectedEffect}\n\n### Validation\n${item.validation}${editNote}`;
+    })
+    .join("\n\n---\n\n");
 
-  const guardrailCriteria = hasGuardrail
-    ? [
-        "Implement each guardrail in the repository's existing idiomatic linter, analyzer, or check toolchain wired into the standard repository check command.",
-        "Add automated unit/contract tests proving both true positive (the defect pattern fails) and false positive (the canonical replacement and legitimate cases pass).",
-        "Fix existing violations in the repository or add an explicit baseline/ratchet with a stale-entry check so removed exceptions cannot rot.",
-        "Include the canonical replacement pattern in each diagnostic message, and add at most 1–2 concise lines in AGENTS.md if helpful for future agents.",
-      ]
-    : [];
   const acceptanceCriteria = [
-    ...guardrailCriteria,
+    ...(hasGuardrail
+      ? [
+          "Implement each guardrail in the repository's existing idiomatic linter, analyzer, or check toolchain wired into the standard repository check command.",
+          "Add automated unit/contract tests proving both true positive (the defect pattern fails) and false positive (the canonical replacement and legitimate cases pass).",
+          "Fix existing violations in the repository or add an explicit baseline/ratchet with a stale-entry check so removed exceptions cannot rot.",
+          "Include the canonical replacement pattern in each diagnostic message, and add at most 1–2 concise lines in AGENTS.md if helpful for future agents.",
+        ]
+      : []),
     ...contents.map((item) => item.validation),
   ].slice(0, 16);
 
@@ -195,13 +196,13 @@ function buildProposalsTicketSpec(contents: readonly LearningProposal[]) {
 
   return {
     title: title.slice(0, 200),
-    description: sections.join("\n\n---\n\n"),
+    description,
     canonical: canonicalRequirementContent({ summary, acceptanceCriteria, nonGoals }),
   };
 }
 
 async function createProposalsTicket(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: LearningDrizzle,
   projectId: string,
   contents: readonly LearningProposal[],
   userId: string,
@@ -217,10 +218,7 @@ async function createProposalsTicket(
     createdBy: userId,
     authoring: {
       requirement: { id: crypto.randomUUID(), canonicalContent: spec.canonical },
-      document: {
-        id: crypto.randomUUID(),
-        authorKind: "ai",
-      },
+      document: { id: crypto.randomUUID(), authorKind: "ai" },
     },
   });
   await db.insert(ticketConversation).values({
@@ -243,66 +241,49 @@ async function decideLearningProposal(
   raw: unknown,
 ): Promise<{ ticketId: string | null }> {
   const input = learningDecisionCommand.parse(raw);
-
-  if (input.decision === "create-ticket") {
-    const uniqueIds = [...new Set(input.proposalIds)];
-    return database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const locked = await readProposalsWithReview(db, (row) => inArray(row.id, uniqueIds));
-      if (locked.length !== uniqueIds.length)
-        throw new CommandError("not-found", "One or more selected improvements were not found");
-      const projectId = locked[0]?.projectId;
-      if (!projectId) throw new CommandError("not-found", "Improvement not found");
-      if (locked.some((item) => item.projectId !== projectId))
-        throw new CommandError("conflict", "Bundled improvements must belong to the same project.");
-      await learningAuthorityIn(sql, userId, projectId);
-      if (locked.some((item) => item.state !== "proposed"))
-        throw new CommandError(
-          "conflict",
-          "One or more selected improvements already have a decision.",
-        );
-      const contents = locked.map((item) => learningProposal.parse(item.content));
-      const ticketId = await createProposalsTicket(db, projectId, contents, userId);
-      const updated = await db
-        .update(proposalRecord)
-        .set({
-          state: "ticket-created",
-          decidedBy: userId,
-          decidedAt: typedSQL`now()`,
-          ticketId,
-        })
-        .where(and(inArray(proposalRecord.id, uniqueIds), eq(proposalRecord.state, "proposed")))
-        .returning({ id: proposalRecord.id });
-      if (updated.length !== uniqueIds.length)
-        throw new CommandError(
-          "conflict",
-          "One or more selected improvements already have a decision.",
-        );
-      await notifyLearningInvalidation(db, projectId);
-      return { ticketId };
-    });
-  }
+  const isTicket = input.decision === "create-ticket";
+  const ids = isTicket ? [...new Set(input.proposalIds)] : [input.proposalId];
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const proposal = await readProposalWithReview(db, (row) => eq(row.id, input.proposalId));
-    if (!proposal) throw new CommandError("not-found", "Improvement not found");
-    await learningAuthorityIn(sql, userId, proposal.projectId);
-    if (proposal.state !== "proposed")
-      throw new CommandError("conflict", "This improvement already has a decision");
-    const [updated] = await db
+    const rows = await readProposalsWithReview(db, inArray(proposalRecord.id, ids));
+    const projectId = rows[0]?.projectId;
+    if (!projectId || rows.length !== ids.length)
+      throw new CommandError(
+        "not-found",
+        isTicket ? "One or more selected improvements were not found" : "Improvement not found",
+      );
+    if (rows.some((item) => item.projectId !== projectId))
+      throw new CommandError("conflict", "Bundled improvements must belong to the same project.");
+    await learningAuthorityIn(sql, userId, projectId);
+    const conflictMsg = isTicket
+      ? "One or more selected improvements already have a decision."
+      : "This improvement already has a decision";
+    if (rows.some((item) => item.state !== "proposed"))
+      throw new CommandError("conflict", conflictMsg);
+
+    const ticketId = isTicket
+      ? await createProposalsTicket(
+          db,
+          projectId,
+          rows.map((item) => learningProposal.parse(item.content)),
+          userId,
+        )
+      : null;
+
+    const updated = await db
       .update(proposalRecord)
       .set({
-        state: "dismissed",
+        state: isTicket ? "ticket-created" : "dismissed",
         decidedBy: userId,
         decidedAt: typedSQL`now()`,
-        ticketId: null,
+        ticketId,
       })
-      .where(and(eq(proposalRecord.id, input.proposalId), eq(proposalRecord.state, "proposed")))
+      .where(and(inArray(proposalRecord.id, ids), eq(proposalRecord.state, "proposed")))
       .returning({ id: proposalRecord.id });
-    if (!updated) throw new CommandError("conflict", "This improvement already has a decision");
-    await notifyLearningInvalidation(db, proposal.projectId);
-    return { ticketId: null };
+    if (updated.length !== ids.length) throw new CommandError("conflict", conflictMsg);
+    await notifyLearningInvalidation(db, projectId);
+    return { ticketId };
   });
 }
 

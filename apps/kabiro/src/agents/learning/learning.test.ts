@@ -12,27 +12,32 @@ import {
 import { learningRejectionReason } from "./support";
 
 const must = <T>(v: T | undefined) => fixtureValue(v, "fixture");
-
-function mcpPost(url: string, body: unknown, headers: Record<string, string> = {}) {
-  return new Request(url, {
+const jsonResp = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const mcpPost = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+  new Request(url, {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
-}
+const reportCall = (id: number, args: unknown) => ({
+  jsonrpc: "2.0",
+  id,
+  method: "tools/call",
+  params: { name: "learning_report", arguments: args },
+});
 
 describe("OpenCode learning runner & MCP endpoint", () => {
   test("authenticates learning_report MCP, returns actionable error on invalid payload, and resolves on valid report", async () => {
     const secret = "test-learning-mcp-secret";
     const attemptID = "10000000-0000-4000-8000-000000000099";
-    const generation = 1;
-    const token = runtimeLearningMcpToken(secret, attemptID, generation);
+    const token = runtimeLearningMcpToken(secret, attemptID, 1);
     const endpoint = createLearningMcpEndpoint(secret);
     const cases = sampleWorkCases();
-    const reportPromise = endpoint.register(attemptID, generation, "work", cases);
+    const reportPromise = endpoint.register(attemptID, 1, "work", cases);
     const url = `https://kabiro.internal/internal/learning/${attemptID}`;
+    const auth = { authorization: `Bearer ${token}` };
 
-    // Rejects browser Origin and bad/missing token
     expect(
       (await endpoint.handle(mcpPost(url, {}, { origin: "https://evil.example" }), attemptID))
         .status,
@@ -42,22 +47,9 @@ describe("OpenCode learning runner & MCP endpoint", () => {
         .status,
     ).toBe(401);
 
-    // Invalid evidence returns isError: true so OpenCode can fix and retry in-session
     const badResult = sampleWorkResult(cases);
     must(badResult.cases[0]).evidenceIds = ["invented:id"];
-    const badResp = await endpoint.handle(
-      mcpPost(
-        url,
-        {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "learning_report", arguments: badResult },
-        },
-        { authorization: `Bearer ${token}` },
-      ),
-      attemptID,
-    );
+    const badResp = await endpoint.handle(mcpPost(url, reportCall(1, badResult), auth), attemptID);
     expect(badResp.status).toBe(200);
     const badJson = (await badResp.json()) as {
       result?: { isError?: boolean; content?: Array<{ text?: string }> };
@@ -66,21 +58,8 @@ describe("OpenCode learning runner & MCP endpoint", () => {
     expect(badJson.result?.content?.[0]?.text).toContain("unobserved evidence");
     expect(endpoint.getResult(attemptID)).toBeNull();
 
-    // Valid report resolves reportPromise and stores result
     const validResult = sampleWorkResult(cases);
-    const okResp = await endpoint.handle(
-      mcpPost(
-        url,
-        {
-          jsonrpc: "2.0",
-          id: 2,
-          method: "tools/call",
-          params: { name: "learning_report", arguments: validResult },
-        },
-        { authorization: `Bearer ${token}` },
-      ),
-      attemptID,
-    );
+    const okResp = await endpoint.handle(mcpPost(url, reportCall(2, validResult), auth), attemptID);
     expect(okResp.status).toBe(200);
     expect(await reportPromise).toEqual(validResult);
     expect(endpoint.getResult(attemptID)).toEqual(validResult);
@@ -89,11 +68,10 @@ describe("OpenCode learning runner & MCP endpoint", () => {
   });
 
   test("prompt builders include polyglot enforcement ladder, git delta anchor, and dedup ledger", () => {
-    const cases = sampleWorkCases();
     const prior = [
       { title: "Already dismissed rule", target: "guardrail", state: "dismissed", decidedAt: null },
     ];
-    const workPrompt = buildWorkReviewPrompt(cases, prior, "abc1234567890");
+    const workPrompt = buildWorkReviewPrompt(sampleWorkCases(), prior, "abc1234567890");
     expect(workPrompt).toContain('Target "guardrail"');
     expect(workPrompt).toContain("Already dismissed rule");
     expect(workPrompt).toContain("kabiro_learning_learning_report");
@@ -121,27 +99,19 @@ describe("OpenCode learning runner & MCP endpoint", () => {
     const secret = "test-learning-runner-secret";
     const attemptID = "10000000-0000-4000-8000-000000000077";
     const reviewId = "10000000-0000-4000-8000-000000000088";
-    const projectId = "10000000-0000-4000-8000-000000000001";
+    const sessionKey = `ses_kabiro_learning_${reviewId.replaceAll("-", "")}`;
     const validResult = { cases: [], findings: [], proposals: [] };
-    const jsonResp = (body: unknown, status = 200) =>
-      new Response(JSON.stringify(body), {
-        status,
-        headers: { "content-type": "application/json" },
-      });
 
     const runScenario = (onActive: () => Promise<Response> | Response) => {
       const mcp = createLearningMcpEndpoint(secret);
-      const fakeDatabase = {
-        db: {
-          select: () => ({
-            from: () => ({
-              where: async () => [{ state: "ready", failure: null }],
-            }),
-          }),
-        },
-      } as unknown as Parameters<typeof createOpenCodeLearningRunner>[0]["database"];
       const runner = createOpenCodeLearningRunner({
-        database: fakeDatabase,
+        database: {
+          db: {
+            select: () => ({
+              from: () => ({ where: async () => [{ state: "ready", failure: null }] }),
+            }),
+          },
+        } as unknown as Parameters<typeof createOpenCodeLearningRunner>[0]["database"],
         runtime: {
           startLearning: async () => ({ id: attemptID, generation: 1, state: "ready" }),
           stop: async () => {},
@@ -149,22 +119,21 @@ describe("OpenCode learning runner & MCP endpoint", () => {
         hub: {
           connected: () => true,
           waitForUpdate: async () => {},
-          request: async (_id, _channel, req, path) => {
-            const pathname = new URL(`http://opencode.runtime${path ?? ""}`).pathname;
-            if (pathname === "/api/model") return jsonResp({ data: [{ id: "m1" }] });
-            if (pathname === "/api/location")
+          request: async (_id, _ch, req, path) => {
+            const p = new URL(`http://opencode.runtime${path ?? ""}`).pathname;
+            if (p === "/api/model") return jsonResp({ data: [{ id: "m1" }] });
+            if (p === "/api/location")
               return jsonResp({ directory: "/workspace", project: { directory: "/workspace" } });
-            if (pathname === "/api/experimental/mcp/kabiro_learning" && req.method === "PUT")
+            if (p === "/api/experimental/mcp/kabiro_learning" && req.method === "PUT")
               return new Response(null, { status: 204 });
-            if (pathname === "/api/mcp")
+            if (p === "/api/mcp")
               return jsonResp({
                 data: [{ name: "kabiro_learning", status: { status: "connected" } }],
               });
-            if (pathname === "/api/session" && req.method === "POST")
-              return jsonResp({ id: `ses_kabiro_learning_${reviewId.replaceAll("-", "")}` });
-            if (pathname.endsWith("/prompt") && req.method === "POST") return jsonResp({});
-            if (pathname === "/api/session/active") return await onActive();
-            throw new Error(`Unexpected OpenCode request: ${req.method} ${pathname}`);
+            if (p === "/api/session" && req.method === "POST") return jsonResp({ id: sessionKey });
+            if (p.endsWith("/prompt") && req.method === "POST") return jsonResp({});
+            if (p === "/api/session/active") return await onActive();
+            throw new Error(`Unexpected OpenCode request: ${req.method} ${p}`);
           },
         },
         mcp,
@@ -181,7 +150,7 @@ describe("OpenCode learning runner & MCP endpoint", () => {
         run: () =>
           runner({
             reviewId,
-            projectId,
+            projectId: "10000000-0000-4000-8000-000000000001",
             actorId: "10000000-0000-4000-8000-000000000002",
             kind: "repo-audit",
             commitSha: "abc1234567890",
@@ -201,11 +170,18 @@ describe("OpenCode learning runner & MCP endpoint", () => {
       };
     };
 
-    // 1. Multiple ticks + transient probe failure recovery: abort listeners never accumulate and report resolves cleanly
     let probeCount = 0;
-    const listenerCounts = new Map<AbortSignal, { added: number; removed: number }>();
-    const origAdd = AbortSignal.prototype.addEventListener;
-    const origRemove = AbortSignal.prototype.removeEventListener;
+    const counts = new Map<AbortSignal, { added: number; removed: number }>();
+    const [origAdd, origRemove] = [
+      AbortSignal.prototype.addEventListener,
+      AbortSignal.prototype.removeEventListener,
+    ];
+    const bump = (sig: AbortSignal, field: "added" | "removed", type: string) => {
+      if (type !== "abort") return;
+      const entry = counts.get(sig) ?? { added: 0, removed: 0 };
+      entry[field] += 1;
+      counts.set(sig, entry);
+    };
     const { mcp, run } = runScenario(async () => {
       probeCount += 1;
       if (probeCount === 2) throw new Error("transient network blip");
@@ -214,51 +190,32 @@ describe("OpenCode learning runner & MCP endpoint", () => {
         await mcp.handle(
           mcpPost(
             `https://kabiro.internal/internal/learning/${attemptID}`,
-            {
-              jsonrpc: "2.0",
-              id: 1,
-              method: "tools/call",
-              params: { name: "learning_report", arguments: validResult },
-            },
+            reportCall(1, validResult),
             { authorization: `Bearer ${token}` },
           ),
           attemptID,
         );
       }
-      return jsonResp({
-        data:
-          probeCount >= 5
-            ? {}
-            : { [`ses_kabiro_learning_${reviewId.replaceAll("-", "")}`]: { type: "running" } },
-      });
+      return jsonResp({ data: probeCount >= 5 ? {} : { [sessionKey]: { type: "running" } } });
     });
     AbortSignal.prototype.addEventListener = function (
       this: AbortSignal,
       ...args: Parameters<AbortSignal["addEventListener"]>
     ) {
-      if (args[0] === "abort") {
-        const entry = listenerCounts.get(this) ?? { added: 0, removed: 0 };
-        entry.added += 1;
-        listenerCounts.set(this, entry);
-      }
+      bump(this, "added", args[0]);
       return origAdd.apply(this, args);
     };
     AbortSignal.prototype.removeEventListener = function (
       this: AbortSignal,
       ...args: Parameters<AbortSignal["removeEventListener"]>
     ) {
-      if (args[0] === "abort") {
-        const entry = listenerCounts.get(this) ?? { added: 0, removed: 0 };
-        entry.removed += 1;
-        listenerCounts.set(this, entry);
-      }
+      bump(this, "removed", args[0]);
       return origRemove.apply(this, args);
     };
     try {
-      const result = await run();
-      expect(result).toEqual(validResult);
+      expect(await run()).toEqual(validResult);
       expect(probeCount).toBeGreaterThanOrEqual(4);
-      const pollSignal = [...listenerCounts.values()].find((entry) => entry.added >= 4);
+      const pollSignal = [...counts.values()].find((entry) => entry.added >= 4);
       expect(pollSignal).toBeDefined();
       expect(pollSignal?.removed).toBe(pollSignal?.added);
     } finally {
@@ -266,22 +223,22 @@ describe("OpenCode learning runner & MCP endpoint", () => {
       AbortSignal.prototype.removeEventListener = origRemove;
     }
 
-    // 2. Three consecutive probe failures fail fast instead of spinning until timeout
     let failCount = 0;
-    const crashing = runScenario(() => {
-      failCount += 1;
-      throw new Error("connection refused");
-    });
-    await expect(crashing.run()).rejects.toThrow(/unreachable/i);
+    await expect(
+      runScenario(() => {
+        failCount += 1;
+        throw new Error("connection refused");
+      }).run(),
+    ).rejects.toThrow(/unreachable/i);
     expect(failCount).toBe(3);
 
-    // 3. Terminal 404 fails immediately on first probe
     let notFoundCount = 0;
-    const notFound = runScenario(() => {
-      notFoundCount += 1;
-      return jsonResp({ error: "session not found" }, 404);
-    });
-    await expect(notFound.run()).rejects.toThrow(/unreachable/i);
+    await expect(
+      runScenario(() => {
+        notFoundCount += 1;
+        return jsonResp({ error: "session not found" }, 404);
+      }).run(),
+    ).rejects.toThrow(/unreachable/i);
     expect(notFoundCount).toBe(1);
   });
 });

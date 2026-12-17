@@ -19,6 +19,7 @@ import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
+  Btn,
   focusElementById,
   formatCountPlural,
   type LearningDecision,
@@ -27,6 +28,7 @@ import {
   LearningInfoDialog,
   PendingProposalsCard,
   ProposalEvidenceDialog,
+  SettingsRow,
   WORK_NOTE_CLASS,
   waitingDate,
 } from "./learning-proposals";
@@ -155,13 +157,6 @@ function resolveInspectTargetId(
 }
 
 function RepoAuditCard(p: { view: LearningView; busy: boolean; onAuditNow: () => void }) {
-  const lastLabel = () =>
-    p.view.lastAuditAt && p.view.lastAuditCommitSha
-      ? t("knowledge.learningRepoAuditLast", {
-          date: formatDateTime(p.view.lastAuditAt),
-          commit: p.view.lastAuditCommitSha.slice(0, 8),
-        })
-      : t("knowledge.learningRepoAuditNever");
   return (
     <SettingsCard
       title={t("knowledge.learningRepoAuditTitle")}
@@ -169,30 +164,42 @@ function RepoAuditCard(p: { view: LearningView; busy: boolean; onAuditNow: () =>
       footerHint={<span>{t("knowledge.learningRepoAuditCadence")}</span>}
     >
       <div class="settings-rows">
-        <div class="settings-row">
-          <div class="settings-row-copy">
-            <strong>
-              {t("knowledge.learningRepoAuditStatus", {
-                count: formatNumber(p.view.mergedSinceLastAudit),
-              })}
-            </strong>
-            <small>{lastLabel()}</small>
-            <Show when={p.view.auditRunning || p.view.auditRequestedAt}>
-              <small role="status" data-repo-audit-state>
-                {p.view.auditRunning
-                  ? t("knowledge.learningRepoAuditRunning")
-                  : t("knowledge.learningRepoAuditRequestedStatus", {
-                      clock: waitingDate(p.view.auditRequestedAt ?? ""),
-                    })}
+        <SettingsRow
+          copy={
+            <>
+              <strong>
+                {t("knowledge.learningRepoAuditStatus", {
+                  count: formatNumber(p.view.mergedSinceLastAudit),
+                })}
+              </strong>
+              <small>
+                {p.view.lastAuditAt && p.view.lastAuditCommitSha
+                  ? t("knowledge.learningRepoAuditLast", {
+                      date: formatDateTime(p.view.lastAuditAt),
+                      commit: p.view.lastAuditCommitSha.slice(0, 8),
+                    })
+                  : t("knowledge.learningRepoAuditNever")}
               </small>
-            </Show>
-          </div>
-          <Show
-            when={
-              p.view.canManage && p.view.enabled && !p.view.auditRunning && !p.view.auditRequestedAt
-            }
-          >
-            <div class="settings-row-control">
+              <Show when={p.view.auditRunning || p.view.auditRequestedAt}>
+                <small role="status" data-repo-audit-state>
+                  {p.view.auditRunning
+                    ? t("knowledge.learningRepoAuditRunning")
+                    : t("knowledge.learningRepoAuditRequestedStatus", {
+                        clock: waitingDate(p.view.auditRequestedAt ?? ""),
+                      })}
+                </small>
+              </Show>
+            </>
+          }
+          control={
+            <Show
+              when={
+                p.view.canManage &&
+                p.view.enabled &&
+                !p.view.auditRunning &&
+                !p.view.auditRequestedAt
+              }
+            >
               <button
                 type="button"
                 class="quiet-button"
@@ -202,9 +209,9 @@ function RepoAuditCard(p: { view: LearningView; busy: boolean; onAuditNow: () =>
               >
                 {t("knowledge.learningRepoAuditNow")}
               </button>
-            </div>
-          </Show>
-        </div>
+            </Show>
+          }
+        />
       </div>
     </SettingsCard>
   );
@@ -217,57 +224,64 @@ function PolicyCard(p: {
   onMethod: () => void;
   onHistory: () => void;
 }) {
-  const counts = () =>
-    t("knowledge.learningPolicyCounts", {
-      observed: formatNumber(sum(p.view.days, "observed")),
-      selected: formatNumber(sum(p.view.days, "selected")),
-      reviewed: formatNumber(sum(p.view.days, "reviewed")),
-    });
   return (
     <SettingsCard
       title={t("knowledge.learningPolicyTitle")}
       titleId="work-learning-title"
       description={t("knowledge.learningPolicyDesc")}
-      footerHint={<span>{counts()}</span>}
+      footerHint={
+        <span>
+          {t("knowledge.learningPolicyCounts", {
+            observed: formatNumber(sum(p.view.days, "observed")),
+            selected: formatNumber(sum(p.view.days, "selected")),
+            reviewed: formatNumber(sum(p.view.days, "reviewed")),
+          })}
+        </span>
+      }
       footer={
         <>
-          <button type="button" class="quiet-button" onClick={p.onMethod}>
-            {t("knowledge.learningHowReviewsWork")}
-          </button>
-          <button type="button" class="quiet-button" onClick={p.onHistory}>
-            {t("knowledge.learningHistoryEvidenceCount", {
+          <Btn label={t("knowledge.learningHowReviewsWork")} onClick={p.onMethod} />
+          <Btn
+            label={t("knowledge.learningHistoryEvidenceCount", {
               count: formatNumber(p.view.reviews.length),
             })}
-          </button>
+            onClick={p.onHistory}
+          />
         </>
       }
     >
       <div class="settings-rows">
-        <div class="settings-row">
-          <div class="settings-row-copy">
-            <span class="work-learning-inline inline-flex items-center gap-2">
-              <span
-                class="work-state-dot size-[7px] rounded-pill bg-ink-faint data-[enabled=true]:bg-success"
-                data-enabled={p.view.enabled ? "true" : "false"}
-              />
-              <strong>
-                {t(p.view.enabled ? "knowledge.learningAutoReviewOn" : "knowledge.learningPaused")}
-              </strong>
-            </span>
-            <small>{t("knowledge.learningBatchCadenceHint")}</small>
-          </div>
-          <Show when={p.view.canManage}>
-            <div class="settings-row-control">
-              <button type="button" class="quiet-button" disabled={p.busy} onClick={p.onToggle}>
-                {t(
+        <SettingsRow
+          copy={
+            <>
+              <span class="work-learning-inline inline-flex items-center gap-2">
+                <span
+                  class="work-state-dot size-[7px] rounded-pill bg-ink-faint data-[enabled=true]:bg-success"
+                  data-enabled={p.view.enabled ? "true" : "false"}
+                />
+                <strong>
+                  {t(
+                    p.view.enabled ? "knowledge.learningAutoReviewOn" : "knowledge.learningPaused",
+                  )}
+                </strong>
+              </span>
+              <small>{t("knowledge.learningBatchCadenceHint")}</small>
+            </>
+          }
+          control={
+            <Show when={p.view.canManage}>
+              <Btn
+                label={t(
                   p.view.enabled
                     ? "knowledge.learningPauseAction"
                     : "knowledge.learningResumeAction",
                 )}
-              </button>
-            </div>
-          </Show>
-        </div>
+                disabled={p.busy}
+                onClick={p.onToggle}
+              />
+            </Show>
+          }
+        />
       </div>
     </SettingsCard>
   );
@@ -290,9 +304,7 @@ export function LearningSettings(props: {
   ]);
   const [ui, setUi] = createStore({
     preferredScope: undefined as Scope | undefined,
-    dismissedErrorKey: "",
-    dismissedQueryError: "",
-    actionToken: undefined as symbol | undefined,
+    dismissedError: "",
     historyOpen: false,
     methodOpen: false,
     evidenceProposalId: undefined as string | undefined,
@@ -315,10 +327,6 @@ export function LearningSettings(props: {
     scope: selectedScope(),
     projectId: activeProjectID() ?? null,
   }));
-  const scopeToken = createMemo(() => {
-    scopeKey();
-    return Symbol();
-  });
 
   const action = createSettingsAction({ fallbackError: t("knowledge.learningCommandUnconfirmed") });
   const query = createLiveQuery<LearningView, Target>({
@@ -340,28 +348,22 @@ export function LearningSettings(props: {
         : t("knowledge.learningLoadFailed"),
     onSuccess: () => {
       action.clearError();
-      setField("dismissedQueryError", "");
+      setField("dismissedError", "");
     },
   });
 
   const view = query.data;
-  const actionError = () => (ui.actionToken === scopeToken() ? action.error() : "");
-  const actionNotice = () => (ui.actionToken === scopeToken() ? action.notice() : "");
   const error = () =>
-    actionError() ||
-    (query.error() &&
-    !(ui.dismissedErrorKey === scopeKey() && query.error() === ui.dismissedQueryError)
-      ? query.error()
-      : "");
+    action.error() || (query.error() && query.error() !== ui.dismissedError ? query.error() : "");
 
   const badge = () => {
-    const cur = view();
     if (selectedScope() === "system")
       return {
         label: t("knowledge.learningScopeTabSystem"),
         tone: "system" as const,
         detail: t("knowledge.learningAuthoritySystemDetail"),
       };
+    const cur = view();
     if (!cur)
       return {
         label: t("common.loading"),
@@ -383,44 +385,33 @@ export function LearningSettings(props: {
 
   const reload = () => {
     action.clearError();
-    setField("dismissedQueryError", "");
+    setField("dismissedError", "");
     void query.reload();
   };
 
-  async function command(
-    run: (commandId: string) => Promise<unknown>,
-    opts?: { focus?: (res: unknown) => string | undefined; saved?: string },
-  ) {
-    const token = scopeToken();
-    setUi((s) => {
-      s.actionToken = token;
-      s.dismissedQueryError = "";
-    });
-    const res = await action.run(
+  const command = (run: (commandId: string) => Promise<unknown>, saved?: string) => {
+    const startScope = scopeKey();
+    setField("dismissedError", "");
+    void action.run(
       async () => {
         const value = await run(crypto.randomUUID());
-        if (scopeToken() === token) await query.reload();
+        if (scopeKey() === startScope) await query.reload();
         return value;
       },
-      { notice: opts?.saved ?? t("common.saved"), isCurrent: () => scopeToken() === token },
+      { notice: saved ?? t("common.saved"), isCurrent: () => scopeKey() === startScope },
     );
-    if (res.ok && scopeToken() === token && !action.disposed()) {
-      const id = opts?.focus?.(res.value);
-      if (id) focusElementById(id, "nearest");
-    }
-  }
+  };
 
   const projectCmd = (
     run: (base: { commandId: string; projectId: string }) => Promise<unknown>,
     saved?: string,
   ) => {
     const projectId = activeProjectID();
-    if (projectId)
-      void command((commandId) => run({ commandId, projectId }), saved ? { saved } : undefined);
+    if (projectId) command((commandId) => run({ commandId, projectId }), saved);
   };
 
   const onDecide = (d: LearningDecision) =>
-    void command((commandId) =>
+    command((commandId) =>
       decideLearning({
         data: [
           d.decision === "create-ticket"
@@ -429,15 +420,6 @@ export function LearningSettings(props: {
         ],
       }),
     );
-
-  const dismissError = () => {
-    if (actionError()) action.clearError();
-    else
-      setUi((s) => {
-        s.dismissedErrorKey = scopeKey();
-        s.dismissedQueryError = query.error();
-      });
-  };
 
   return (
     <div class="work-settings grid min-w-0 gap-4">
@@ -450,6 +432,7 @@ export function LearningSettings(props: {
             onChange={(next) => {
               setUi((s) => {
                 s.preferredScope = next;
+                s.dismissedError = "";
                 s.historyOpen = false;
                 s.methodOpen = false;
                 s.evidenceProposalId = undefined;
@@ -474,20 +457,26 @@ export function LearningSettings(props: {
         >
           <span class="min-w-0 flex-1">{error()}</span>
           <div class="flex flex-wrap items-center gap-3">
-            <button type="button" class="text-button" onClick={reload}>
-              {t("knowledge.learningRefreshObservations")}
-            </button>
-            <Show when={Boolean(actionError()) || Boolean(view())}>
-              <button type="button" class="text-button" onClick={dismissError}>
-                {t("common.dismiss")}
-              </button>
+            <Btn
+              variant="text"
+              label={t("knowledge.learningRefreshObservations")}
+              onClick={reload}
+            />
+            <Show when={Boolean(action.error()) || Boolean(view())}>
+              <Btn
+                variant="text"
+                label={t("common.dismiss")}
+                onClick={() =>
+                  action.error() ? action.clearError() : setField("dismissedError", query.error())
+                }
+              />
             </Show>
           </div>
         </div>
       </Show>
-      <Show when={actionNotice()}>
+      <Show when={action.notice()}>
         <p class={WORK_NOTE_CLASS} role="status">
-          {actionNotice()}
+          {action.notice()}
         </p>
       </Show>
       <Show
@@ -593,14 +582,12 @@ export function LearningSettings(props: {
                 title={t("knowledge.learningWorkQualityCost")}
                 description={t("knowledge.learningWorkSummaryShared")}
                 actions={
-                  <button
-                    type="button"
-                    class="quiet-button work-refresh justify-self-start"
+                  <Btn
+                    class="work-refresh justify-self-start"
+                    label={t("knowledge.learningRefreshObservations")}
                     disabled={action.busy() || query.loading()}
                     onClick={reload}
-                  >
-                    {t("knowledge.learningRefreshObservations")}
-                  </button>
+                  />
                 }
               >
                 <div class="grid gap-3">

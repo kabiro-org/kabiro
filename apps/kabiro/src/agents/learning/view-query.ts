@@ -6,7 +6,6 @@ import {
   eq,
   gte,
   inArray,
-  isNull,
   ne,
   notInArray,
   type SQL,
@@ -29,14 +28,16 @@ import {
 } from "#domain/learning";
 import { loadRepoAuditSummary } from "./runner";
 import {
+  eligiblePendingCasePredicate,
   isProjectRuntimeReadyIn,
   type LearningAccess,
   type LearningDatabase,
+  type LearningDrizzle,
   pendingReviewRequests,
   resolveLearningRights,
+  toIso,
+  toIsoOrNull,
 } from "./support";
-
-type ViewDrizzle = ReturnType<typeof drizzleTransaction>;
 
 const reviewFields = {
   id: learningReview.id,
@@ -52,16 +53,14 @@ const reviewFields = {
   cases: learningReview.input,
 };
 
-const toIso = (value: Date | string) => new Date(value).toISOString();
-const toIsoOrNull = (value: Date | string | null) => (value ? toIso(value) : null);
-const n0 = (expr: SQL) => typedSQL<number>`coalesce(${expr},0)`;
+const col0 = (col: unknown) => typedSQL<number>`coalesce(${col},0)`;
 const cnt = (filter?: SQL) =>
   filter
     ? typedSQL<number>`count(*) FILTER(WHERE ${filter})::int`
     : typedSQL<number>`count(*)::int`;
 const utcDay = (col: unknown) => typedSQL<string>`(${col} AT TIME ZONE 'UTC')::date`;
 
-const selectReviews = (db: ViewDrizzle, where: SQL | undefined, limit?: number) => {
+const selectReviews = (db: LearningDrizzle, where: SQL | undefined, limit?: number) => {
   const q = db
     .select(reviewFields)
     .from(learningReview)
@@ -71,7 +70,7 @@ const selectReviews = (db: ViewDrizzle, where: SQL | undefined, limit?: number) 
 };
 
 async function loadQueueStatus(
-  db: ViewDrizzle,
+  db: LearningDrizzle,
   database: LearningDatabase,
   projectId: string | null,
 ) {
@@ -89,20 +88,14 @@ async function loadQueueStatus(
       mergedSinceLastAudit: 0,
     };
 
-  const [[waiting], runningRows, requests, auditSummary, runtimeReady] = await Promise.all([
+  const [[waiting], runningRows, requests, audit, runtimeReady] = await Promise.all([
     db
       .select({
         count: count(),
         since: typedSQL`min(${caseRecord.settledAt})`.mapWith(caseRecord.settledAt),
       })
       .from(caseRecord)
-      .where(
-        and(
-          eq(caseRecord.projectId, projectId),
-          eq(caseRecord.selected, true),
-          isNull(caseRecord.batchId),
-        ),
-      ),
+      .where(eligiblePendingCasePredicate(projectId)),
     db
       .select({ kind: learningReview.kind })
       .from(learningReview)
@@ -112,23 +105,23 @@ async function loadQueueStatus(
     isProjectRuntimeReadyIn(database.client, projectId),
   ]);
 
-  const workReq = requests.find((item) => item.kind === "work");
-  const auditReq = requests.find((item) => item.kind === "repo-audit");
+  const reqAt = (kind: "work" | "repo-audit") =>
+    toIsoOrNull(requests.find((item) => item.kind === kind)?.requestedAt);
   return {
     runtimeReady,
     waiting: waiting?.count ?? 0,
     waitingSince: waiting?.count && waiting.since ? toIso(waiting.since) : null,
     reviewRunning: runningRows.some((r) => r.kind === "work"),
-    reviewRequestedAt: workReq ? toIso(workReq.requestedAt) : null,
+    reviewRequestedAt: reqAt("work"),
     auditRunning: runningRows.some((r) => r.kind === "repo-audit"),
-    auditRequestedAt: auditReq ? toIso(auditReq.requestedAt) : null,
-    lastAuditAt: auditSummary.lastAuditAt,
-    lastAuditCommitSha: auditSummary.lastAuditCommitSha,
-    mergedSinceLastAudit: auditSummary.mergedSinceLastAudit,
+    auditRequestedAt: reqAt("repo-audit"),
+    lastAuditAt: audit.lastAuditAt,
+    lastAuditCommitSha: audit.lastAuditCommitSha,
+    mergedSinceLastAudit: audit.mergedSinceLastAudit,
   };
 }
 
-async function loadDailyMetrics(db: ViewDrizzle, projectId: string | null) {
+function loadDailyMetrics(db: LearningDrizzle, projectId: string | null) {
   const start = typedSQL`((now() AT TIME ZONE 'UTC')::date-27) AT TIME ZONE 'UTC'`;
   const [opDay, costDay, caseDay] = [
     utcDay(usageOperation.settledAt),
@@ -215,7 +208,6 @@ async function loadDailyMetrics(db: ViewDrizzle, projectId: string | null) {
       .where(and(gte(caseRecord.settledAt, start), caseScope))
       .groupBy(caseDay),
   );
-  const col0 = (col: unknown) => n0(typedSQL`${col}`);
   const dayEq = (cte: { day: unknown }) => typedSQL`${cte.day} = ${d.day}`;
   return db
     .with(d, o, c, v)
@@ -280,33 +272,14 @@ export async function loadLearningView(
       : [],
   ]);
 
-  const knownReviewIds = new Set(initialReviews.map((r) => r.id));
+  const knownIds = new Set(initialReviews.map((r) => r.id));
   const missingIds = [...new Set(proposals.map((p) => p.reviewId))].filter(
-    (id) => !knownReviewIds.has(id),
+    (id) => !knownIds.has(id),
   );
   const extraReviews =
     projectId && missingIds.length
       ? await selectReviews(db, and(inArray(learningReview.id, missingIds), reviewWhere))
       : [];
-
-  const proposalViews = proposals.map((row) => ({
-    ...row,
-    content: learningProposal.parse(row.content),
-  }));
-
-  const resolvedReviews = [...initialReviews, ...extraReviews].map((row) => ({
-    ...row,
-    state: row.state === "requested" ? ("running" as const) : row.state,
-    kind: row.kind,
-    commitSha: row.commitSha ?? null,
-    result: row.result ? learningResult.parse(row.result) : null,
-    cases:
-      Array.isArray(row.cases) && row.cases.length === 0
-        ? []
-        : z.array(learningCase).parse(row.cases),
-    createdAt: toIso(row.createdAt),
-    completedAt: toIsoOrNull(row.completedAt),
-  }));
 
   const policy = policyRow?.learningPolicy?.["project"];
   return {
@@ -317,7 +290,18 @@ export async function loadLearningView(
     version: policy?.version ?? 0,
     days: [...days],
     ...queue,
-    reviews: resolvedReviews,
-    proposals: proposalViews,
+    reviews: [...initialReviews, ...extraReviews].map((row) => ({
+      ...row,
+      state: row.state === "requested" ? ("running" as const) : row.state,
+      commitSha: row.commitSha ?? null,
+      result: row.result ? learningResult.parse(row.result) : null,
+      cases:
+        Array.isArray(row.cases) && row.cases.length === 0
+          ? []
+          : z.array(learningCase).parse(row.cases),
+      createdAt: toIso(row.createdAt),
+      completedAt: toIsoOrNull(row.completedAt),
+    })),
+    proposals: proposals.map((row) => ({ ...row, content: learningProposal.parse(row.content) })),
   };
 }
