@@ -494,8 +494,7 @@ export async function wireRuntime({
       await sweepDesktopVnc();
     },
     revokeAccount: revokeAccountAccess,
-    onRevocationEnqueued: (userID) =>
-      userID ? accessRevocation.drainUser(userID) : accessRevocation.wake(),
+    onRevocationEnqueued: (userID) => (userID ? accessRevocation.drainUser(userID) : undefined),
     forgeOrigin: forgeAccess ? publicOrigin : undefined,
     mcpAuthorization: kabiroAuth,
   });
@@ -553,7 +552,7 @@ export async function wireRuntime({
       identity: kabiroAuth,
       forgeOrigin: publicOrigin,
       discoveryURL,
-      reconcile: async () => void (await accessRevocation.drain()),
+      reconcile: () => accessRevocation.reconcileForgeAccounts(),
     }),
     accessService,
     observeRecoveredRuntimes,

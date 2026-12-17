@@ -5,43 +5,20 @@ import {
   authUser,
   change,
   developmentWorkspace,
-  installationSetting,
   projectMembership,
   runtimeAttempt,
 } from "#db/schema";
 import { runBounded } from "../../shared/run-bounded";
-import { reportFailure } from "../server/failure-log";
 
 type Database = ReturnType<typeof createDatabase>;
 
-type AccountRevokeContext = {
-  periodic?: boolean;
-  skipRuntimeSweep?: boolean;
-};
-
-type AccountRevoker = ((
-  userID: string,
-  disabled: boolean,
-  context?: AccountRevokeContext,
-) => Promise<void>) & {
-  sweepRuntime?: () => Promise<unknown>;
+type AccountRevoker = ((userID: string, disabled: boolean) => Promise<void>) & {
   reconcileForge?: (userID: string) => Promise<unknown>;
 };
 
-const timestampKey = (value: Date | string | null | undefined) =>
-  value instanceof Date ? String(value.getTime()) : String(value ?? "");
-
-const disabledStamp = (
-  disabledAt: Date | string | null | undefined,
-  directoryDisabledAt: Date | string | null | undefined,
-) => `${timestampKey(disabledAt)}:${timestampKey(directoryDisabledAt)}`;
-
-// Direct post-commit revocation (`drainUser`) plus idempotent periodic disabled-account reconciliation (`drain`).
+// Direct post-commit revocation (`drainUser`) plus on-demand Forge account sync when Forge connects.
 export function createAccessRevocation(database: Database, revoke: AccountRevoker) {
-  let running: Promise<boolean> | undefined;
   let closed = false;
-  const drainedDisabled = new Map<string, string>();
-  let reconciledForgeStamp: string | undefined;
 
   async function drainUser(userID: string): Promise<boolean> {
     if (closed) return false;
@@ -54,37 +31,13 @@ export function createAccessRevocation(database: Database, revoke: AccountRevoke
       .where(eq(authUser.id, userID))
       .limit(1);
     if (!row) return false;
-    const disabled = Boolean(row.disabledAt || row.directoryDisabledAt);
-    await revoke(userID, disabled);
-    if (disabled) {
-      drainedDisabled.set(userID, disabledStamp(row.disabledAt, row.directoryDisabledAt));
-    } else {
-      drainedDisabled.delete(userID);
-    }
+    await revoke(userID, Boolean(row.disabledAt || row.directoryDisabledAt));
     return true;
   }
 
-  async function readForgeReadyStamp(): Promise<string | undefined> {
-    if (!revoke.reconcileForge) return undefined;
-    const [forgeReady] = await database.db
-      .select({ updatedAt: installationSetting.updatedAt })
-      .from(installationSetting)
-      .where(
-        and(
-          eq(installationSetting.key, "forge_connection"),
-          eq(installationSetting.state, "ready"),
-        ),
-      );
-    return forgeReady ? timestampKey(forgeReady.updatedAt) : undefined;
-  }
-
-  async function reconcileActiveForgeAccounts(forgeStamp: string): Promise<{
-    performed: boolean;
-    firstFailure?: unknown;
-    hasFailure: boolean;
-  }> {
+  async function reconcileForgeAccounts(): Promise<void> {
     const reconcileForge = revoke.reconcileForge;
-    if (!reconcileForge) return { performed: false, hasFailure: false };
+    if (closed || !reconcileForge) return;
     const activeForgeUsers = await database.db
       .select({ userId: authUser.id })
       .from(authUser)
@@ -109,106 +62,17 @@ export function createAccessRevocation(database: Database, revoke: AccountRevoke
         ),
       )
       .orderBy(asc(authUser.id));
-    let performed = false;
-    let firstFailure: unknown;
-    let hasFailure = false;
     await runBounded(activeForgeUsers, 4, async (row) => {
-      if (closed) return;
-      performed = true;
-      try {
-        await reconcileForge(row.userId);
-      } catch (cause) {
-        if (!hasFailure) {
-          firstFailure = cause;
-          hasFailure = true;
-        }
-      }
+      if (!closed) await reconcileForge(row.userId);
     });
-    if (!hasFailure && !closed) reconciledForgeStamp = forgeStamp;
-    return { performed, firstFailure, hasFailure };
   }
 
-  async function reconcileDisabledAccounts(
-    pending: readonly {
-      userId: string;
-      disabledAt: Date | null;
-      directoryDisabledAt: Date | null;
-    }[],
-  ): Promise<{ performed: boolean; firstFailure?: unknown; hasFailure: boolean }> {
-    if (pending.length === 0) return { performed: false, hasFailure: false };
-    await revoke.sweepRuntime?.();
-    let performed = false;
-    let firstFailure: unknown;
-    let hasFailure = false;
-    await runBounded(pending, 4, async (row) => {
-      if (closed) return;
-      performed = true;
-      try {
-        await revoke(row.userId, true, { periodic: true, skipRuntimeSweep: true });
-        drainedDisabled.set(row.userId, disabledStamp(row.disabledAt, row.directoryDisabledAt));
-      } catch (cause) {
-        if (!hasFailure) {
-          firstFailure = cause;
-          hasFailure = true;
-        }
-      }
-    });
-    return { performed, firstFailure, hasFailure };
-  }
-
-  function drain(): Promise<boolean> {
-    if (closed) return Promise.resolve(false);
-    if (running) return running;
-    running = (async () => {
-      try {
-        const rows = await database.db
-          .select({
-            userId: authUser.id,
-            disabledAt: authUser.disabledAt,
-            directoryDisabledAt: authUser.directoryDisabledAt,
-          })
-          .from(authUser)
-          .where(or(isNotNull(authUser.disabledAt), isNotNull(authUser.directoryDisabledAt)))
-          .orderBy(asc(authUser.id));
-        const activeDisabledIDs = new Set(rows.map((row) => row.userId));
-        for (const userID of drainedDisabled.keys()) {
-          if (!activeDisabledIDs.has(userID)) drainedDisabled.delete(userID);
-        }
-        const pending = rows.filter(
-          (row) =>
-            drainedDisabled.get(row.userId) !==
-            disabledStamp(row.disabledAt, row.directoryDisabledAt),
-        );
-        const forgeStamp = await readForgeReadyStamp();
-        const needForgeReconcile = Boolean(forgeStamp) && forgeStamp !== reconciledForgeStamp;
-        if (pending.length === 0 && !needForgeReconcile) return false;
-
-        const disabledResult = await reconcileDisabledAccounts(pending);
-        const forgeResult =
-          needForgeReconcile && forgeStamp
-            ? await reconcileActiveForgeAccounts(forgeStamp)
-            : { performed: false, hasFailure: false };
-        if (disabledResult.hasFailure) throw disabledResult.firstFailure;
-        if (forgeResult.hasFailure) throw forgeResult.firstFailure;
-        return disabledResult.performed || forgeResult.performed;
-      } finally {
-        running = undefined;
-      }
-    })();
-    return running;
-  }
-
-  const reportPending = reportFailure("Access revocation remains pending");
   return {
-    drain,
     drainUser,
-    wake: () => void drain().catch(reportPending),
-    async start() {
-      await drain().catch(reportPending);
-    },
-    async close() {
+    reconcileForgeAccounts,
+    close() {
       closed = true;
-      await running?.catch(() => {});
+      return Promise.resolve();
     },
   };
 }
@@ -275,11 +139,11 @@ export function createAccountRevocation(options: {
   stopAgent: (changeID: string) => Promise<unknown>;
   reconcileForge: (userID: string) => Promise<unknown>;
 }): AccountRevoker {
-  const revoke: AccountRevoker = async (userID, disabled, context) => {
-    if (!context?.skipRuntimeSweep) await options.sweepRuntime();
+  const revoke: AccountRevoker = async (userID, disabled) => {
+    await options.sweepRuntime();
     await options.reconcileEditor(userID);
     await options.reconcileSources(userID);
-    if (disabled || !context?.periodic) await options.revokeRealtime?.(userID);
+    await options.revokeRealtime?.(userID);
     const db = options.database.db;
     const [admin] = disabled
       ? []
@@ -291,7 +155,6 @@ export function createAccountRevocation(options: {
       await stopRevokedUserWork(db, userID, disabled, options.stopRuntime, options.stopAgent);
     await options.reconcileForge(userID);
   };
-  revoke.sweepRuntime = options.sweepRuntime;
   revoke.reconcileForge = options.reconcileForge;
   return revoke;
 }

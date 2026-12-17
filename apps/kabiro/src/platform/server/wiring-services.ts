@@ -205,7 +205,7 @@ export async function wireProductAndServices({
     prepare: clarifyProjectInput,
   });
   const monitoringRoutes = createMonitoringRoutes(monitoringController);
-  await Promise.all([monitoringWorker.recover(), runtime.accessRevocation.start()]);
+  await monitoringWorker.recover();
 
   const orchestratorTriggers = createOrchestratorTriggerRouter({
     database,

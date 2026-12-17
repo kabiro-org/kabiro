@@ -68,17 +68,14 @@ export async function quarantineExpiredProjectTurn(
 
 type MaintenanceCache = {
   isListening: () => boolean;
-  epoch: number;
-  cachedEpoch: number;
-  value: boolean;
-  inFlight?: { epoch: number; promise: Promise<boolean> } | undefined;
+  value: boolean | undefined;
 };
 
 const maintenanceCaches = new WeakMap<Database, MaintenanceCache>();
 
 function invalidateMaintenanceCache(database: Database): void {
   const entry = maintenanceCaches.get(database);
-  if (entry) entry.epoch++;
+  if (entry) entry.value = undefined;
 }
 
 export function wireMaintenanceInvalidation(
@@ -89,18 +86,13 @@ export function wireMaintenanceInvalidation(
     onListenReconnect(listener: () => void): () => void;
   },
 ): () => void {
-  const entry: MaintenanceCache = {
-    isListening: () => hub.isListening(),
-    epoch: 0,
-    cachedEpoch: -1,
-    value: false,
-  };
+  const entry: MaintenanceCache = { isListening: () => hub.isListening(), value: undefined };
   maintenanceCaches.set(database, entry);
-  const bump = () => {
-    entry.epoch++;
+  const clear = () => {
+    entry.value = undefined;
   };
-  const offSetting = hub.onSettingChange(INSTALLATION_MAINTENANCE_KEY, bump);
-  const offReconnect = hub.onListenReconnect(bump);
+  const offSetting = hub.onSettingChange(INSTALLATION_MAINTENANCE_KEY, clear);
+  const offReconnect = hub.onListenReconnect(clear);
   return () => {
     offSetting();
     offReconnect();
@@ -120,22 +112,10 @@ async function readMaintenanceState(database: Database): Promise<boolean> {
 export async function installationInMaintenance(database: Database) {
   const entry = maintenanceCaches.get(database);
   if (!entry?.isListening()) return readMaintenanceState(database);
-  if (entry.cachedEpoch === entry.epoch) return entry.value;
-  const targetEpoch = entry.epoch;
-  if (entry.inFlight && entry.inFlight.epoch === targetEpoch) return entry.inFlight.promise;
-  const promise = readMaintenanceState(database)
-    .then((value) => {
-      if (entry.isListening() && entry.epoch === targetEpoch) {
-        entry.value = value;
-        entry.cachedEpoch = targetEpoch;
-      }
-      return value;
-    })
-    .finally(() => {
-      if (entry.inFlight?.promise === promise) entry.inFlight = undefined;
-    });
-  entry.inFlight = { epoch: targetEpoch, promise };
-  return promise;
+  if (entry.value !== undefined) return entry.value;
+  const value = await readMaintenanceState(database);
+  if (entry.isListening()) entry.value = value;
+  return value;
 }
 
 export async function beginInstallationMaintenance(database: Database) {

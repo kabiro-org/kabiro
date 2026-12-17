@@ -803,7 +803,7 @@ describe("internal and health protocols", () => {
       expect(sBob.events).toHaveLength(0);
       expect(authorityLoads).toBe(3);
 
-      // Membership removal: { kind: "auth" } followed immediately in same tick by projectA event.
+      // Membership change: { kind: "auth" } closes alice's stream immediately so no projectA event leaks.
       authorities.set(alice, { active: true, systemManager: false, projects: new Map() });
       onNotify?.(JSON.stringify({ kind: "auth", userId: alice }));
       onNotify?.(
@@ -815,27 +815,26 @@ describe("internal and health protocols", () => {
         }),
       );
       await Bun.sleep(15);
-      expect(authorityLoads).toBe(4);
+      expect(sAlice.isClosed()).toBe(true);
       expect(sAlice.events).toHaveLength(5);
       expect(sAdmin.events).toHaveLength(6);
 
-      // Account disablement via { kind: "auth" } closes bob's stream.
+      // Account disablement via { kind: "auth" } closes bob's stream immediately.
       authorities.set(bob, { active: false, systemManager: false, projects: new Map() });
       onNotify?.(JSON.stringify({ kind: "auth", userId: bob }));
       await Bun.sleep(15);
       expect(sBob.isClosed()).toBe(true);
-      expect(authorityLoads).toBe(5);
 
       // Setting notifications dispatch only to matching key listeners.
       onNotify?.(JSON.stringify({ kind: "setting", key: "maintenance" }));
       expect(settingEvents).toEqual(["maintenance"]);
 
-      // LISTEN reconnect triggers onListenReconnect and refreshes remaining connected users (alice + admin).
+      // LISTEN reconnect triggers onListenReconnect and closes remaining streams for clean reconnect.
       const beforeReconnect = reconnects;
       onListen?.();
       await Bun.sleep(15);
       expect(reconnects).toBe(beforeReconnect + 1);
-      expect(authorityLoads).toBe(7);
+      expect(sAdmin.isClosed()).toBe(true);
     } finally {
       offMaint();
       offIdentity();

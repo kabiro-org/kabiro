@@ -90,36 +90,7 @@ test(
 );
 
 test(
-  "failed native reconciliation does not block other accounts or server startup",
-  () =>
-    withTestDb(async (db) => {
-      const [failedID, healthyID] = [uid(), uid()];
-      const laterIDs: string[] = Array.from({ length: 65 }, uid);
-      const reconciled = new Set<string>();
-      const observer = createAccessRevocation(db, async (id) => {
-        if (id === failedID) throw new Error("Owned invalid forge mapping");
-        reconciled.add(id);
-      });
-      try {
-        const ids = [failedID, healthyID, ...laterIDs];
-        await db.client.begin(async (tx) => {
-          await tx`INSERT INTO auth."user"(id,name,email) SELECT id::uuid,'Owned reconciliation',id||'@company.test' FROM unnest(${ids}::text[]) id`;
-          await tx`UPDATE auth."user" SET disabled_at=now() WHERE id=ANY(${ids}::uuid[])`;
-        });
-        await observer.start();
-        expect(reconciled.has(failedID)).toBe(false);
-        expect(reconciled.has(healthyID)).toBe(true);
-        expect(laterIDs.filter((id) => reconciled.has(id)).length).toBe(65);
-        await expect(observer.drain()).rejects.toThrow("Owned invalid forge mapping");
-      } finally {
-        await observer.close();
-      }
-    }),
-  30_000,
-);
-
-test(
-  "native directory disablement and account disablement trigger direct and periodic revocation",
+  "directory disablement and account disablement trigger direct revocation",
   () =>
     withTestDb(async (db) => {
       let observer: ReturnType<typeof createAccessRevocation> | undefined;
@@ -138,7 +109,7 @@ test(
         revokeMember: async () => {},
         revokeAccount: async () => {},
         onRevocationEnqueued: (targetUserID) =>
-          targetUserID ? void observer?.drainUser(targetUserID) : observer?.wake(),
+          targetUserID ? void observer?.drainUser(targetUserID) : undefined,
         forgeOrigin: undefined,
       });
       try {
@@ -150,25 +121,13 @@ test(
           0,
         );
         const calls: Array<{ id: string; disabled: boolean }> = [];
-        let lost = true;
-        observer = createAccessRevocation(db, async (id, disabled) => {
-          if (id === userID) calls.push({ id, disabled });
-          if (id === userID && lost) {
-            lost = false;
-            throw new Error("Owned lost revocation acknowledgement");
-          }
-        });
-        await expect(observer.drain()).rejects.toThrow("lost revocation");
-        await observer.close();
         observer = createAccessRevocation(db, async (id, disabled) => {
           if (id === userID) calls.push({ id, disabled });
           if (id === userID && disabled) await reconcileDirectoryAccess(db.db, id, true);
         });
-        expect(await observer.drain()).toBe(true);
-        // Active accounts are skipped by periodic drain; explicit drainUser reconciles re-enabled accounts.
-        expect(await observer.drain()).toBe(false);
         expect(await observer.drainUser(userID)).toBe(true);
-        expect(calls.map((c) => c.disabled)).toEqual([true, true, false]);
+        expect(await observer.drainUser(userID)).toBe(true);
+        expect(calls.map((c) => c.disabled)).toEqual([true, false]);
         await accessService.setAccountAccess(adminID, userID, true);
         await eventually(
           async () => calls.at(-1)?.disabled,
@@ -184,7 +143,7 @@ test(
 );
 
 test(
-  "new Projects and membership changes reconcile System Managers explicitly while periodic drain stays idle",
+  "new Projects and membership changes reconcile System Managers explicitly",
   () =>
     withTestDb(async (db) => {
       const managerID = await seedUser(db.client, { name: "Owned manager", admin: true });
@@ -210,8 +169,6 @@ test(
       const calls: string[] = [];
       const observer = createAccessRevocation(db, async (id) => void calls.push(id));
       try {
-        expect(await observer.drain()).toBe(false);
-        expect(calls).toEqual([]);
         await observer.drainUser(managerID);
         await observer.drainUser(otherManagerID);
       } finally {

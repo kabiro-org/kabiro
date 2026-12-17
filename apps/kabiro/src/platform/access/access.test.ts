@@ -236,23 +236,12 @@ describe("access profile contracts", () => {
     },
   );
 
-  test("periodic access revocation drains only disabled accounts once, backs off when idle, and preserves explicit drainUser", async () => {
+  test("direct access revocation drains the target user across runtime, realtime, and Forge", async () => {
     const activeUser = "11111111-1111-4111-8111-111111111111";
-    const disabledA = "22222222-2222-4222-8222-222222222222";
-    const disabledB = "33333333-3333-4333-8333-333333333333";
-    let disabledRows: Array<{
-      userId: string;
-      disabledAt: Date | null;
-      directoryDisabledAt: Date | null;
-    }> = [];
     const lookupRows = new Map<
       string,
       { disabledAt: Date | null; directoryDisabledAt: Date | null }
-    >([
-      [activeUser, { disabledAt: null, directoryDisabledAt: null }],
-      [disabledA, { disabledAt: new Date(1_000), directoryDisabledAt: null }],
-      [disabledB, { disabledAt: null, directoryDisabledAt: new Date(2_000) }],
-    ]);
+    >([[activeUser, { disabledAt: null, directoryDisabledAt: null }]]);
 
     const database = {
       db: {
@@ -269,7 +258,6 @@ describe("access profile contracts", () => {
                   return Object.assign(
                     Promise.resolve("userID" in fields ? [{ userID: activeUser }] : []),
                     {
-                      orderBy: async () => disabledRows,
                       limit: async () => {
                         const row = lookupRows.get(activeUser);
                         return row ? [row] : [];
@@ -318,32 +306,8 @@ describe("access profile contracts", () => {
     });
     const revocation = createAccessRevocation(database, accountRevoker);
 
-    // Idle when no accounts are disabled.
-    expect(await revocation.drain()).toBe(false);
-    expect(sweepRuntimeCalls).toBe(0);
-    expect(realtimeRevoked).toEqual([]);
-    expect(forgeReconciled).toEqual([]);
-
-    // Periodic drain runs sweepRuntime once for N disabled accounts and backs off on repeat.
-    disabledRows = [
-      { userId: disabledA, disabledAt: new Date(1_000), directoryDisabledAt: null },
-      { userId: disabledB, disabledAt: null, directoryDisabledAt: new Date(2_000) },
-    ];
-    expect(await revocation.drain()).toBe(true);
-    expect(sweepRuntimeCalls).toBe(1);
-    expect(realtimeRevoked.sort()).toEqual([disabledA, disabledB]);
-    expect(forgeReconciled.sort()).toEqual([disabledA, disabledB]);
-
-    expect(await revocation.drain()).toBe(false);
-    expect(sweepRuntimeCalls).toBe(1);
-    expect(forgeReconciled).toHaveLength(2);
-
-    // Periodic mode does not disconnect active users' realtime; explicit drainUser does.
-    await accountRevoker(activeUser, false, { periodic: true, skipRuntimeSweep: true });
-    expect(realtimeRevoked).not.toContain(activeUser);
-
     expect(await revocation.drainUser(activeUser)).toBe(true);
-    expect(sweepRuntimeCalls).toBe(2);
+    expect(sweepRuntimeCalls).toBe(1);
     expect(realtimeRevoked).toContain(activeUser);
     expect(forgeReconciled).toContain(activeUser);
   });

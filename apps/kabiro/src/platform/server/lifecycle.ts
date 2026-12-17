@@ -99,7 +99,6 @@ export function startKabiroLifecycle(
           "Idle compute reconciliation failed",
           async () => (await app.idleCompute.sweep?.()) ?? false,
         ],
-        ["Access revocation remains pending", () => app.accessRevocation.drain()],
         ["Editor access refresh failed", () => app.developerIDEEdge.sweep()],
         ["Runtime access refresh failed", () => app.runtimeAccess.sweep(), MINUTE],
         [
