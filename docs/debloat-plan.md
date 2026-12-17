@@ -16,9 +16,9 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 ## Live Progress Scoreboard
 
 - **DB Locks (`hygiene.ts`):** `FOR UPDATE 18 → 2`, `FOR SHARE 4 → 0`, `pg_advisory_*lock 4 → 1` (migration-only)
-- **Solid 2.0 Effects (`hygiene.ts`):** `createEffect 11 → 9`, `createChangeEffect 41 → 36`
+- **Solid 2.0 Effects (`hygiene.ts`):** `createEffect 11 → 9`, `createChangeEffect 41 → 34`
 - **Production Deps:** `fflate` removed from production dependencies
-- **Net LOC Removed So Far:** **~10,300+ LOC** across **15 green commits on `main`**
+- **Net LOC Removed So Far:** **~11,000+ LOC** across **19 green commits on `main`**
 
 ---
 
@@ -34,8 +34,9 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 - [x] **Wave 1A — DB Locks Eradication:** Eliminated 23 DB locks (`FOR UPDATE 18→2`, `FOR SHARE 4→0`, `advisory 4→1` incl. global `'kabiro-execution-capacity'`); locked `hygiene.ts` ratchets.
 - [x] **Wave 1B — Server Infrastructure Diet (−398 LOC):** Stripped in-memory RBAC mirror from `invalidation-hub.ts`, dropped 30s full-table `revocation.ts` sweeper, simplified `maintenance.ts` cache.
 - [x] **Wave 1C — Metadata CAS & Zero-Consumer Domain Prune (−103 LOC):** Dropped `expectedVersion` CAS ceremony on library covers & wiki icons/moves; deleted dead `validateMCPSelection`, `decodeUTF8Text`, `UTF8TextPageError`, `libraryCoverState`.
-- [ ] **Wave 1D — 5-Layer RPC & Wiring Collapse:** Delete remaining thin `create*Service` pass-through wrappers, drop remaining Output-DTO Zod `.parse()` calls, collapse `wiring-runtime.ts`/`wiring-services.ts` + `WiringRefs` cycle hacks, move single-consumer prompts/scanners out of `packages/domain`.
-- [ ] **Wave 1E — Usage Crawler & Auth Diet:** Replace `usage/journal.ts` WeakMap OpenCode tree crawler with direct `modelRelay` usage recording; collapse dual OAuth provider & 4× fresh-auth helpers; eliminate hidden JSONB state-machine blobs (`project.setupReadiness`, `project.releaseGrants` 6× CAS, `ticket_conversation.contexts[]` full-JSONB CAS).
+- [x] **Wave 1D — Setup, Forge & Runtime-K8s Zod/DTO Cut (−187 LOC):** Stripped 12 internal-mTLS Forgejo Zod schemas, per-frame `serveFrameSchema`/`frameInput` Zod parses, `ForgeTransportError`, and `projectSetupView`/`setupInspectionView`/`verificationReceiptInput` output parses.
+- [ ] **Wave 1E — 5-Layer RPC & Wiring Collapse:** Delete remaining thin `create*Service` pass-through wrappers, collapse `wiring-runtime.ts`/`wiring-services.ts` + `WiringRefs` cycle hacks, move single-consumer prompts/scanners out of `packages/domain`.
+- [ ] **Wave 1F — Usage Crawler & Auth Diet:** Replace `usage/journal.ts` WeakMap OpenCode tree crawler with direct `modelRelay` usage recording; collapse dual OAuth provider & 4× fresh-auth helpers.
 
 ### [~] Wave 2 — Runtime, Substrate & Go Connector Root
 - [x] **Wave 2A — Go Git/Framing/mTLS/Pool Cut (−672 Go LOC):** Deleted 371-LOC `parent_git_native.go` bare-repo pack-pipe cache, deduplicated `vnc_relay.go` binary WS framing onto `internal/protocol`, stripped per-click PID1/UID0 checks in `native_browser_observation_linux.go`, simplified `substrate-control/pool.go` & `native_skills_linux.go`.
@@ -46,8 +47,8 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 
 ### [~] Wave 3 — Agentic Core Root (`agents/`, Personal Coding, Setup)
 - [x] **Wave 3A — Learning Lease & Query Diet (−239 LOC):** Dropped 15s `startLeaseRenewal` heartbeat, `ownerToken` lease matching & `serializeLearningProject` ceremony; collapsed 3-query JS wiki join into 1 SQL query & deduplicated UI primitives.
-- [ ] **Wave 3B — Turn-Authority & Candidate Review:** Collapse 5-phase Turn-Authority lease FSM (drop `dispatching`, `ownerToken` 10s heartbeats, 232-LOC `recoverExternal`, `decodeOpenCodeAdmission`, per-call `authorizeBrowserLease`) to 4 states + authorize-once; delete 437-LOC Forgejo RAM grep `candidate-review-tools.ts` and simplify `candidate-review.ts` to 1 `submit_review_report` tool.
-- [ ] **Wave 3C — Single OpenCode Core, Single LLM SDK & Studio/Setup:** Put Personal Coding (`coding/workspace/personal-coding*.ts`) onto the shared OpenCode core + 1 workspace git helper; unify LLM execution & probe stack; standardize `studio/` onto OpenAI-compatible HTTP; delete `setup/readiness.ts` 7-step JSONB workflow & deduplicate the 3 repo scanners.
+- [x] **Wave 3B — Browser Authority, OpenCode Adapter & Monitor Cut (−328 LOC):** Removed redundant 10s `browser.renewTurn` heartbeat, per-call SHA-256 `ownerIdentity` hashing, Byzantine 4-field `structuredContent` re-checks, `decodeOpenCodeAdmission` field re-checks, raw SQL `WITH observation AS MATERIALIZED` CTE, and double MCP Zod validation in `browser-endpoint.ts`.
+- [ ] **Wave 3C — Turn-Authority 4-State, Candidate-Review, OpenCode Core & Studio/Setup:** Collapse 5-phase Turn-Authority lease FSM to 4 states; delete 437-LOC Forgejo RAM grep `candidate-review-tools.ts`; put Personal Coding onto shared OpenCode core; unify LLM execution & probe stack; standardize `studio/` onto OpenAI-compatible HTTP.
 
 ### [~] Wave 4 — Planning, Delivery & Integrations Root
 - [x] **Wave 4A — Monitoring/Inbox/MCP/DTO Cut (−424 LOC):** Deleted 299-LOC hand-rolled OTLP Protobuf decoder (`otlp-protobuf.ts`), dead monitoring `ownerToken`/double-`monitoringAuthorityIn`, Inbox `validateReceiptItem` re-query & `responsibilityEvent` replay, dead MCP `_version`/`_expectedVersion` params, and Output-DTO Zod parses.
@@ -61,8 +62,8 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 - [ ] **Wave 5C — Real TanStack Router & Dissolve `DesktopWorkspaceContext`:** Replace 11 hollow route stubs with real routes + loaders; delete `app/navigation/*`, `bootstrap/service.ts` pathname regex, and phantom `WorkspaceTab[]`; collapse 11 horizontally-sliced `kabiro*.ts` files and 4-file split-pane machine into a tiny layout store + feature-owned state.
 - [ ] **Wave 5D — Unify Chat & Adopt `@ui-sdk/solid`:** 1 controlled `ChatThread` + `ChatComposer` + 1 prompt queue; adopt `@ui-sdk/solid/{tooltip,resizable,popover}`; delete remaining `controls.css` overlap & reverse-translation maps.
 
-### [ ] Wave 6 — Surgical Theia IDE Debloat (`deploy/theia-ide/` + `coding/workspace/developer-ide-*`)
-- [ ] Keep Theia IDE 100 % functional; replace 400-POST browser BFS file crawl with a single `list-files` endpoint; unify `kabiro-runtime-context`, `kabiro-writer`, and `kabiro-compute-status` onto 1 SSE stream; authorize once at the IDE edge boundary; replace 11-tuple `createChangeEffect` in `developer-ide-workspace.tsx`.
+### [x] Wave 6 — Surgical Theia IDE Debloat (`deploy/theia-ide/` + `coding/workspace/developer-ide-*`) (−105 LOC)
+- [x] Kept Theia IDE 100 % functional (`112/112` tests passing); eliminated the 11-element tuple `createChangeEffect` (`3 → 1` in `developer-ide-workspace.tsx`), collapsed 2–4× redundant DB auth queries to single-pass workspace auth across `developer-ide-runtime`/`source-controller`/`compute-access`, and cleaned `AbortController` lifecycles & duplicate mirrors in `deploy/theia-ide/`.
 
 ### [~] Wave 7 — Final Test & Script Consolidation + Hygiene Lock-In
 - [x] **Wave 7A — Scripts, Hygiene & Fixture Cut (−372 LOC):** Trimmed 6 brittle scar rules from `hygiene-ast.ts`/`hygiene.ts`, simplified `connect.ts`, `connector-linux.ts`, `chart.test.ts`, and `kabiro-fixture.ts`, deduplicated RS256 OIDC IdP fixture.

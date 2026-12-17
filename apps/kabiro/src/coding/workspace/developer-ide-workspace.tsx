@@ -68,6 +68,8 @@ export function DeveloperIDEWorkspace(props: {
   let frameReloadNonce = 0;
   let lastSentThemeKey: string | undefined;
   let lastFocusedLogID: string | undefined;
+  let lastSourceRefreshKey: string | undefined;
+  let selectionTimer: ReturnType<typeof setTimeout> | undefined;
 
   const themeSyncKey = (theme: "light" | "dark", palette: IDEThemePalette) =>
     `${theme}|${palette.accent ?? ""}|${palette.surfaceRGB ?? ""}`;
@@ -96,7 +98,10 @@ export function DeveloperIDEWorkspace(props: {
       return source;
     },
     fallbackError: "Workspace files are unavailable.",
-    onSuccess: () => setSourceActionError(""),
+    onSuccess: (source) => {
+      setSourceActionError("");
+      refreshRuntimeIfSourceChanged(source);
+    },
   });
 
   const readSurfacePalette = (): IDEThemePalette => {
@@ -140,7 +145,7 @@ export function DeveloperIDEWorkspace(props: {
     const data = sourceQuery.data();
     return data && data.workspaceID === props.workspaceID ? data : undefined;
   };
-  const sourceStatus = () => classifyWorkspaceSource(currentSource());
+  const sourceStatus = createMemo(() => classifyWorkspaceSource(currentSource()));
   const availableSource = () => (sourceStatus().available ? props.workspaceID : undefined);
   const sourceState = () => sourceStatus().state;
   const fileError = () =>
@@ -168,6 +173,38 @@ export function DeveloperIDEWorkspace(props: {
     if (origin) frame?.contentWindow?.postMessage(payload, origin);
   };
 
+  const refreshRuntimeIfSourceChanged = (source: WorkspaceSourceView) => {
+    const status = classifyWorkspaceSource(source);
+    const key = `${source.workspaceID}:${status.state ?? ""}:${status.available}`;
+    if (key === lastSourceRefreshKey) return;
+    const hadKey = lastSourceRefreshKey !== undefined;
+    lastSourceRefreshKey = key;
+    if (hadKey && untrack(ready) && untrack(selected) === source.workspaceID)
+      postToFrame({ type: "kabiro:refresh-runtime" }, untrack(editorOrigin));
+  };
+
+  const pushTheme = () => {
+    if (!untrack(() => props.allowed) || !untrack(ready)) return;
+    const origin = untrack(editorOrigin);
+    if (!origin) return;
+    const theme = untrack(resolvedTheme);
+    queueMicrotask(() => {
+      const palette = readSurfacePalette();
+      const key = themeSyncKey(theme, palette);
+      if (key === lastSentThemeKey) return;
+      lastSentThemeKey = key;
+      postToFrame(
+        {
+          type: "kabiro:set-theme",
+          theme,
+          ...(palette.accent ? { accent: palette.accent } : {}),
+          ...(palette.surfaceRGB ? { surfaceRGB: palette.surfaceRGB } : {}),
+        },
+        origin,
+      );
+    });
+  };
+
   const reloadFrame = (workspaceID = untrack(() => props.workspaceID)) => {
     if (!frame || !attached()) return;
     const next = ++frameReloadNonce;
@@ -182,16 +219,6 @@ export function DeveloperIDEWorkspace(props: {
   const preparation = selectedSourcePreparation(async (projectID) => {
     await ensurePersonalSource({ signal: AbortSignal.timeout(15_000), data: [projectID] });
   });
-
-  createChangeEffect(
-    () => [props.projectID, props.workspaceID, props.allowed, props.preparingSelection] as const,
-    ([projectID, workspaceID, allowed, preparingSelection], prev) => {
-      if (!prev || prev[1] !== workspaceID || prev[2] !== allowed) session.abort("sourceRecovery");
-      if (!projectID || !allowed) session.abort("frameReload");
-      if (projectID && workspaceID) preparation.markPrepared(projectID);
-      preparation.select(allowed && !preparingSelection && !workspaceID ? projectID : undefined);
-    },
-  );
 
   async function recoverWorkspaceSource(workspaceID: string) {
     if (!props.allowed || sourceRecovering()) return;
@@ -208,6 +235,7 @@ export function DeveloperIDEWorkspace(props: {
           "The file access check returned a different Workspace. Nothing was selected.",
         );
       sourceQuery.mutate(source);
+      refreshRuntimeIfSourceChanged(source);
     } catch (cause) {
       if (cancel.signal.aborted) return;
       setSourceActionError(
@@ -243,154 +271,87 @@ export function DeveloperIDEWorkspace(props: {
     }
   }
 
-  // Lean reactive workspace selection: send once immediately, and fall back to a single stall timeout.
-  createChangeEffect(
-    () =>
-      [
-        props.workspaceID,
-        props.allowed,
-        availableSource(),
-        selected(),
-        ready(),
-        editorOrigin(),
-      ] as const,
-    ([workspaceID, allowed, sourceID, selectedID, editorReady, origin]) => {
-      const setStalled = (stalled: boolean) =>
-        setEditorPhase((p) =>
-          p.kind === "ready" && Boolean(p.selectionStalled) !== stalled
-            ? { ...p, selectionStalled: stalled }
-            : p,
-        );
-      setStalled(false);
-      if (
-        !allowed ||
-        !editorReady ||
-        !workspaceID ||
-        sourceID !== workspaceID ||
-        selectedID === workspaceID ||
-        !origin
-      )
-        return;
-      postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
-      const timer = setTimeout(() => {
-        if (!selected() && frame && attached() && frameReloadNonce === 0) {
-          setEditorPhase({ kind: "loading-frame", slow: false, reconnecting: false });
-          reloadFrame(workspaceID);
-          return;
-        }
-        postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
-        setStalled(true);
-      }, 6_000);
-      return () => clearTimeout(timer);
-    },
+  const pendingSelection = createMemo(() => {
+    const workspaceID = props.workspaceID;
+    const origin = editorOrigin();
+    return props.allowed &&
+      ready() &&
+      workspaceID &&
+      availableSource() === workspaceID &&
+      selected() !== workspaceID &&
+      origin
+      ? `${workspaceID}|${origin}`
+      : "";
+  });
+  const [selectionStalled, setSelectionStalled] = createSignal(() => {
+    pendingSelection();
+    return false;
+  });
+  const pendingFocusLogs = createMemo(() =>
+    props.focusServiceLogs && props.allowed && props.active && ready() && editorOrigin()
+      ? props.focusServiceLogs
+      : undefined,
   );
+  const pendingNavigation = createMemo(() => {
+    const target = props.navigation;
+    return target &&
+      props.allowed &&
+      props.active &&
+      ready() &&
+      target.workspaceID === props.workspaceID &&
+      selected() === props.workspaceID &&
+      editorOrigin()
+      ? target
+      : undefined;
+  });
 
-  const pushTheme = (
-    allowed: boolean,
-    editorReady: boolean,
-    origin: string | undefined,
-    theme: "light" | "dark",
-  ) => {
-    if (!allowed || !editorReady || !origin) return;
-    queueMicrotask(() => {
-      const palette = readSurfacePalette();
-      const key = themeSyncKey(theme, palette);
-      if (key === lastSentThemeKey) return;
-      lastSentThemeKey = key;
-      postToFrame(
-        {
-          type: "kabiro:set-theme",
-          theme,
-          ...(palette.accent ? { accent: palette.accent } : {}),
-          ...(palette.surfaceRGB ? { surfaceRGB: palette.surfaceRGB } : {}),
-        },
-        origin,
-      );
-    });
-  };
-
-  // Push theme preferences, runtime refreshes, service-log focus, and activity navigation.
+  // Dispatch workspace preparation, selection (+ single stall fallback), log focus, and navigation.
   createChangeEffect(
-    () =>
-      [
-        props.allowed,
-        ready(),
-        editorOrigin(),
-        resolvedTheme(),
-        props.active,
-        selected(),
-        sourceState(),
-        sourceStatus().available,
-        props.focusServiceLogs,
-        props.navigation,
-        props.workspaceID,
-      ] as const,
-    (
-      [
-        allowed,
-        editorReady,
-        origin,
-        theme,
-        active,
-        selectedID,
-        state,
-        avail,
-        focusLogs,
-        target,
-        workspaceID,
-      ],
-      prev,
-    ) => {
-      if (
-        !prev ||
-        prev[0] !== allowed ||
-        prev[1] !== editorReady ||
-        prev[2] !== origin ||
-        prev[3] !== theme ||
-        prev[4] !== active
-      )
-        pushTheme(allowed, editorReady, origin, theme);
-      if (
-        prev &&
-        selectedID &&
-        editorReady &&
-        origin &&
-        (prev[5] !== selectedID ||
-          prev[6] !== state ||
-          prev[7] !== avail ||
-          prev[1] !== editorReady ||
-          prev[2] !== origin)
-      )
-        postToFrame({ type: "kabiro:refresh-runtime" }, origin);
-      if (
-        focusLogs &&
-        allowed &&
-        active &&
-        editorReady &&
-        origin &&
-        lastFocusedLogID !== focusLogs.id
-      ) {
-        lastFocusedLogID = focusLogs.id;
-        postToFrame(
-          {
-            type: "kabiro:focus-service-logs",
-            ...(focusLogs.process ? { process: focusLogs.process } : {}),
-          },
-          origin,
-        );
-        props.onFocusServiceLogsHandled?.(focusLogs.id);
+    () => ({
+      sourceScope: sourceScope(),
+      preparedProject: props.projectID && props.workspaceID ? props.projectID : undefined,
+      prepTarget:
+        props.allowed && !props.preparingSelection && !props.workspaceID
+          ? props.projectID
+          : undefined,
+      selection: pendingSelection(),
+      focusLogs: pendingFocusLogs(),
+      navigation: pendingNavigation(),
+    }),
+    (next, prev) => {
+      if (prev && prev.sourceScope !== next.sourceScope) session.abort("sourceRecovery");
+      if (next.preparedProject) preparation.markPrepared(next.preparedProject);
+      preparation.select(next.prepTarget);
+      if (next.selection !== prev?.selection) {
+        clearTimeout(selectionTimer);
+        selectionTimer = undefined;
+        if (next.selection) {
+          const [workspaceID, origin] = next.selection.split("|");
+          if (workspaceID && origin) {
+            postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
+            selectionTimer = setTimeout(() => {
+              selectionTimer = undefined;
+              if (!selected() && frame && attached() && frameReloadNonce === 0) {
+                setEditorPhase({ kind: "loading-frame", slow: false, reconnecting: false });
+                reloadFrame(workspaceID);
+                return;
+              }
+              postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
+              setSelectionStalled(true);
+            }, 6_000);
+          }
+        }
       }
-      if (
-        target &&
-        allowed &&
-        active &&
-        editorReady &&
-        target.workspaceID === workspaceID &&
-        selectedID === workspaceID &&
-        origin &&
-        session.markNavigationSent(target.id)
-      )
-        postToFrame({ ...target, type: "kabiro:open-activity" }, origin);
+      if (next.focusLogs && lastFocusedLogID !== next.focusLogs.id) {
+        lastFocusedLogID = next.focusLogs.id;
+        postToFrame({
+          type: "kabiro:focus-service-logs",
+          ...(next.focusLogs.process ? { process: next.focusLogs.process } : {}),
+        });
+        props.onFocusServiceLogsHandled?.(next.focusLogs.id);
+      }
+      if (next.navigation && session.markNavigationSent(next.navigation.id))
+        postToFrame({ ...next.navigation, type: "kabiro:open-activity" });
     },
   );
 
@@ -407,7 +368,7 @@ export function DeveloperIDEWorkspace(props: {
         onNavigationOutcome: (id, error) => props.onNavigationOutcome?.(id, error),
         onActiveFile: (workspaceID, path) => props.onActiveFile?.(workspaceID, path),
         onSubmitTicket: (workspaceID) => props.onSubmitTicket?.(workspaceID),
-        onReady: () =>
+        onReady: () => {
           setEditorPhase((p) =>
             p.kind === "idle"
               ? p
@@ -415,11 +376,17 @@ export function DeveloperIDEWorkspace(props: {
                   kind: "ready",
                   selectedWorkspaceID: p.kind === "ready" ? p.selectedWorkspaceID : undefined,
                 },
-          ),
-        onWorkspaceSelected: (id) =>
-          setEditorPhase((p) =>
-            p.kind === "ready" ? { ...p, selectedWorkspaceID: id, selectionStalled: false } : p,
-          ),
+          );
+          pushTheme();
+        },
+        onWorkspaceSelected: (id) => {
+          setEditorPhase((p) => (p.kind === "ready" ? { ...p, selectedWorkspaceID: id } : p));
+          if (id) {
+            const status = sourceStatus();
+            lastSourceRefreshKey = `${id}:${status.state ?? ""}:${status.available}`;
+            postToFrame({ type: "kabiro:refresh-runtime" });
+          }
+        },
       });
     };
     window.addEventListener("message", receive);
@@ -427,15 +394,7 @@ export function DeveloperIDEWorkspace(props: {
     if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
       const bgHost =
         container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
-      observer = new MutationObserver(() => {
-        if (untrack(() => props.active))
-          pushTheme(
-            untrack(() => props.allowed),
-            untrack(ready),
-            untrack(editorOrigin),
-            untrack(resolvedTheme),
-          );
-      });
+      observer = new MutationObserver(pushTheme);
       observer.observe(bgHost, { attributes: true, attributeFilter: ["data-background"] });
       observer.observe(document.documentElement, {
         attributes: true,
@@ -443,6 +402,7 @@ export function DeveloperIDEWorkspace(props: {
       });
     }
     return () => {
+      clearTimeout(selectionTimer);
       observer?.disconnect();
       window.removeEventListener("message", receive);
       preparation.close();
@@ -460,14 +420,7 @@ export function DeveloperIDEWorkspace(props: {
       setEditorPhase((p) => (p.kind === "loading-frame" ? { ...p, reconnecting: false } : p));
       if (!ready()) reloadFrame();
     }, 1_500);
-    cancel.signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        session.clearIfCurrent("frameReload", cancel);
-      },
-      { once: true },
-    );
+    cancel.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   };
 
   const isEditorSlow = () => editorPhase().kind === "loading-frame" && frameWaited() >= 30_000;
@@ -475,10 +428,7 @@ export function DeveloperIDEWorkspace(props: {
     const p = editorPhase();
     return p.kind === "loading-frame" ? { ...p, slow: frameWaited() >= 30_000 } : p;
   };
-  const isSelectionStalled = () => {
-    const p = editorPhase();
-    return p.kind === "ready" && Boolean(p.selectionStalled);
-  };
+  const isSelectionStalled = () => ready() && selectionStalled();
   const ideOverlayActive = () => !ready() || !props.workspaceID || selected() !== props.workspaceID;
   const ideOverlayMounted = createSettledMount(ideOverlayActive);
 

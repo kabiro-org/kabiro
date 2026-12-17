@@ -8,12 +8,10 @@ import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-ba
 import { inject, injectable } from "@theia/core/shared/inversify";
 import {
   computeLifecycleAction,
-  type KabiroRuntimeState,
   kabiroProcessHub,
   kabiroRuntimeContext,
   openKabiroPreview,
   processLabel,
-  type RuntimeProcess,
   readyRuntime,
 } from "./kabiro-runtime-context";
 import { KabiroRuntimeContribution } from "./kabiro-runtime-widget";
@@ -36,8 +34,6 @@ type ActionPick = QuickPickItem & { run: () => void };
 @injectable()
 export class KabiroComputeStatusContribution implements FrontendApplicationContribution {
   #subs: Array<{ dispose(): void }> = [];
-  #state: KabiroRuntimeState | undefined;
-  #processes: readonly RuntimeProcess[] = [];
 
   constructor(
     @inject(StatusBar) private readonly statusBar: StatusBar,
@@ -47,16 +43,11 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
   ) {}
 
   onDidInitializeLayout(): void {
+    const render = () => this.#renderStatusBar();
     this.#subs = [
-      kabiroRuntimeContext.subscribe((state) => {
-        this.#state = state;
-        this.#renderStatusBar();
-      }),
-      kabiroWriteContext.subscribe(() => this.#renderStatusBar()),
-      kabiroProcessHub.subscribe((processes) => {
-        this.#processes = processes;
-        this.#renderStatusBar();
-      }),
+      kabiroRuntimeContext.subscribe(render),
+      kabiroWriteContext.subscribe(render),
+      kabiroProcessHub.subscribe(render),
     ];
   }
 
@@ -66,18 +57,24 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
     void this.statusBar.removeElement(STATUS_BAR_ID);
   }
 
+  #apps() {
+    return kabiroProcessHub.processes.filter((p) => p.name !== "setup");
+  }
+
   #renderStatusBar() {
-    const state = this.#state;
+    const state = kabiroRuntimeContext.value;
     if (!state) {
       void this.statusBar.removeElement(STATUS_BAR_ID);
       return;
     }
-    const apps = this.#processes.filter((p) => p.name !== "setup");
+    const apps = this.#apps();
     const running = apps.filter((p) => p.state === "running").length;
     const failed = apps.filter((p) => p.state === "failed").length;
 
-    let text = "$(vm-running) Workspace";
-    let tooltip = "Workspace compute controls";
+    let [text, tooltip]: readonly [string, string] = STATE_STATUS_COPY[state.state] ?? [
+      "$(vm-running) Workspace",
+      "Workspace compute controls",
+    ];
     if (state.state === "ready") {
       if (failed > 0) {
         text = `$(warning) Workspace · ${failed} failed`;
@@ -86,9 +83,6 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
         text = `$(vm-running) Workspace · ${running} ${running === 1 ? "app" : "apps"}`;
         tooltip = "Workspace is running. Click for compute and service controls.";
       }
-    } else {
-      const entry = STATE_STATUS_COPY[state.state];
-      if (entry) [text, tooltip] = entry;
     }
 
     void this.statusBar.setElement(STATUS_BAR_ID, {
@@ -104,7 +98,7 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
   }
 
   async #openPicker() {
-    const state = this.#state;
+    const state = kabiroRuntimeContext.value;
     if (!state) return;
     const runtime = readyRuntime(state);
     const canWrite = kabiroWriteContext.allows(state.workspaceID);
@@ -115,7 +109,7 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
     if (runtime) {
       const openConsole = (after: () => void) => () =>
         void this.consoleContribution.openView({ activate: true, reveal: true }).then(after);
-      const apps = this.#processes.filter((p) => p.name !== "setup");
+      const apps = this.#apps();
       if (canWrite) {
         pick(
           "terminal",
@@ -139,17 +133,18 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
       if (apps.length > 0) {
         items.push({ type: "separator", label: "Services" });
         for (const p of apps) {
+          const label = processLabel(p);
           pick(
             p.state === "failed" ? "error" : "output",
-            `${processLabel(p)} · logs`,
+            `${label} · logs`,
             openConsole(() => kabiroProcessHub.focusService(p.name)),
             p.state === "running" ? "Running" : p.state,
           );
           if (p.state === "running")
             pick(
               "link-external",
-              `Open ${processLabel(p)} preview`,
-              () => void openKabiroPreview(runtime, p.name, processLabel(p)),
+              `Open ${label} preview`,
+              () => void openKabiroPreview(runtime, p.name, label),
             );
         }
       }

@@ -338,7 +338,7 @@ export const desktopToolCatalogue = buildToolCatalogue(desktopCallInput, {
 
 const checkStatus = z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]);
 
-export const verificationReceiptInput = z.strictObject({
+const verificationReceiptInput = z.strictObject({
   commit: gitCommitSha,
   runId: posInt,
   workflow: z.literal("kabiro-verification.yml"),

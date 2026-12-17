@@ -92,4 +92,8 @@ export class AgentFollowGate<T> {
   get waiting() {
     return this.#pending !== undefined;
   }
+
+  quietRemaining() {
+    return Math.max(0, this.quietMs - (this.now() - this.#lastInteraction));
+  }
 }

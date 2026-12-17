@@ -76,7 +76,7 @@ export function createReconnectTimer(options: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
   const cancel = () => {
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
     timer = undefined;
   };
   return {
@@ -101,6 +101,20 @@ export function createReconnectTimer(options: {
   };
 }
 
+function isValidRuntimeState(val: unknown, workspaceID: string): val is KabiroRuntimeState {
+  if (!val || typeof val !== "object") return false;
+  const v = val as Record<string, unknown>;
+  return (
+    v["workspaceID"] === workspaceID &&
+    typeof v["state"] === "string" &&
+    "attemptID" in v &&
+    (v["attemptID"] === null ||
+      (typeof v["attemptID"] === "string" && UUID.test(v["attemptID"]))) &&
+    "failure" in v &&
+    (v["failure"] === null || typeof v["failure"] === "string")
+  );
+}
+
 export class KabiroRuntimeContext {
   readonly #listeners = new Set<(state: KabiroRuntimeState | undefined) => void>();
   readonly #prepareTimer: ReturnType<typeof createReconnectTimer>;
@@ -108,6 +122,7 @@ export class KabiroRuntimeContext {
   #selection = 0;
   #cancel: AbortController | undefined;
   #observing = false;
+  #pausing = false;
   #writable = false;
   #lastActivity = -Infinity;
   #preparationFailure: string | undefined;
@@ -172,11 +187,7 @@ export class KabiroRuntimeContext {
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/activity`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          signal: this.#cancel?.signal ?? null,
-        },
+        { method: "POST", credentials: "same-origin", signal: this.#cancel?.signal ?? null },
       );
       if (res.status === 409 && this.#value?.workspaceID === cur.workspaceID) await this.observe();
     } catch {}
@@ -192,7 +203,6 @@ export class KabiroRuntimeContext {
       this.#observing = false;
     }
   }
-  #pausing = false;
   async prepare() {
     const cur = this.#value;
     if (
@@ -207,14 +217,7 @@ export class KabiroRuntimeContext {
     const signal = this.#resetCancel();
     this.#preparationFailure = undefined;
     this.#set({ ...cur, state: "starting", failure: null });
-    try {
-      await this.#request(cur.workspaceID, selection, signal, true);
-    } catch (cause) {
-      if (!signal.aborted && selection === this.#selection)
-        this.#preparationFailure =
-          cause instanceof Error ? cause.message : "Workspace preparation is unconfirmed";
-      this.#fail(cur.workspaceID, selection, signal, cause);
-    }
+    await this.#fetch(cur.workspaceID, selection, signal, true);
   }
   async pause() {
     const cur = this.#value;
@@ -232,11 +235,7 @@ export class KabiroRuntimeContext {
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/pause`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          signal,
-        },
+        { method: "POST", credentials: "same-origin", signal },
       );
       const r = (await res.json().catch(() => null)) as { state?: unknown } | null;
       if (!res.ok || !r || typeof r !== "object" || typeof r.state !== "string")
@@ -269,66 +268,49 @@ export class KabiroRuntimeContext {
       });
     else this.#prepareTimer.reset();
   }
-  async #fetch(workspaceID: string, selection: number, signal: AbortSignal) {
+  async #fetch(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {
     try {
-      await this.#request(workspaceID, selection, signal);
-    } catch (cause) {
-      this.#fail(workspaceID, selection, signal, cause);
-    }
-  }
-  async #request(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {
-    const res = await this.fetcher(
-      `${kabiroWorkspaceRuntimePath(workspaceID, this.href())}${prepare ? "/ensure" : ""}`,
-      {
-        method: prepare ? "POST" : "GET",
-        credentials: "same-origin",
-        cache: "no-store",
-        signal,
-      },
-    );
-    const val: unknown = await res.json().catch(() => null);
-    const v = val as Record<string, unknown> | null;
-    if (!res.ok)
-      throw new Error(
-        v && typeof v === "object" && typeof v["error"] === "string"
-          ? v["error"]
-          : "Workspace compute is unavailable",
+      const res = await this.fetcher(
+        `${kabiroWorkspaceRuntimePath(workspaceID, this.href())}${prepare ? "/ensure" : ""}`,
+        {
+          method: prepare ? "POST" : "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+          signal,
+        },
       );
-    if (
-      !v ||
-      typeof v !== "object" ||
-      v["workspaceID"] !== workspaceID ||
-      typeof v["state"] !== "string" ||
-      !("attemptID" in v) ||
-      (v["attemptID"] !== null &&
-        (typeof v["attemptID"] !== "string" || !UUID.test(v["attemptID"]))) ||
-      !("failure" in v) ||
-      (v["failure"] !== null && typeof v["failure"] !== "string")
-    )
-      throw new Error("Workspace compute context is invalid");
-    if (signal.aborted || selection !== this.#selection) return;
-    const observed = val as KabiroRuntimeState;
-    const keepFailure =
-      Boolean(this.#preparationFailure) &&
-      !observed.failure &&
-      ["stopped", "paused", "starting"].includes(observed.state);
-    if (!keepFailure) this.#preparationFailure = undefined;
-    const next =
-      keepFailure && this.#preparationFailure
-        ? { ...observed, state: "failed", failure: this.#preparationFailure }
-        : observed;
-    this.#set(next);
-    this.#syncStandaloneRefresh(next, selection, signal);
-  }
-  #fail(workspaceID: string, selection: number, signal: AbortSignal, cause: unknown) {
-    if (signal.aborted || selection !== this.#selection) return;
-    this.#prepareTimer.reset();
-    this.#set({
-      workspaceID,
-      attemptID: null,
-      state: "failed",
-      failure: cause instanceof Error ? cause.message : "Workspace compute is unavailable",
-    });
+      const val: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        const err = (val as { error?: unknown } | null)?.error;
+        throw new Error(typeof err === "string" ? err : "Workspace compute is unavailable");
+      }
+      if (!isValidRuntimeState(val, workspaceID))
+        throw new Error("Workspace compute context is invalid");
+      if (signal.aborted || selection !== this.#selection) return;
+      const keepFailure =
+        Boolean(this.#preparationFailure) &&
+        !val.failure &&
+        ["stopped", "paused", "starting"].includes(val.state);
+      if (!keepFailure) this.#preparationFailure = undefined;
+      const next =
+        keepFailure && this.#preparationFailure
+          ? { ...val, state: "failed", failure: this.#preparationFailure }
+          : val;
+      this.#set(next);
+      this.#syncStandaloneRefresh(next, selection, signal);
+    } catch (cause) {
+      if (signal.aborted || selection !== this.#selection) return;
+      if (prepare)
+        this.#preparationFailure =
+          cause instanceof Error ? cause.message : "Workspace preparation is unconfirmed";
+      this.#prepareTimer.reset();
+      this.#set({
+        workspaceID,
+        attemptID: null,
+        state: "failed",
+        failure: cause instanceof Error ? cause.message : "Workspace compute is unavailable",
+      });
+    }
   }
   #set(value: KabiroRuntimeState) {
     if (

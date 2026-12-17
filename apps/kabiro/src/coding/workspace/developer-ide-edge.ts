@@ -168,15 +168,14 @@ function formatUpstreamResponse(
 async function proxyEditorUpstream(input: {
   request: Request;
   url: URL;
-  editors: ReturnType<typeof createDeveloperIDEController>;
-  endpoint?: string | undefined;
+  endpoint: string;
   kabiroOrigin: string;
   userID: string;
   suffix: string;
   signal: AbortSignal;
   initialDocument: boolean;
 }): Promise<{ kind: "direct" | "track"; response: Response }> {
-  const { request, url, userID, suffix, kabiroOrigin } = input;
+  const { request, url, userID, suffix, kabiroOrigin, endpoint: origin } = input;
   const application =
     (request.method === "GET" || request.method === "HEAD") && isEditorApplicationFile(suffix);
   const headers = new Headers();
@@ -200,7 +199,6 @@ async function proxyEditorUpstream(input: {
       ? await boundedSourceBody(request, input.signal)
       : undefined;
 
-  const origin = input.endpoint ?? (await input.editors.connection(userID));
   const target = new URL(`${suffix}${url.search}`, origin);
   if (target.origin !== origin)
     return { kind: "direct", response: json({ error: "Editor path is invalid" }, 400) };
@@ -380,7 +378,6 @@ export function createDeveloperIDEEdge(
       userID: parsed.userID,
       suffix: parsed.suffix,
       endpoint: authorized.endpoint,
-      editors,
       kabiroOrigin,
       signal,
       initialDocument,
@@ -454,8 +451,7 @@ export function createDeveloperIDEEdge(
       if (!auth.ok) return auth.response;
       const { url, userID, suffix } = auth.parsed;
       if (suffix !== "/socket.io/") return json({ error: "Editor socket is unavailable" }, 404);
-      const origin = auth.authorized.endpoint ?? (await editors.connection(userID));
-      const target = new URL(`${suffix}${url.search}`, origin);
+      const target = new URL(`${suffix}${url.search}`, auth.authorized.endpoint);
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
       const connectionToken = theiaConnectionToken(request.headers);
       return {

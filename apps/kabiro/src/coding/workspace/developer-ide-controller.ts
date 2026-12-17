@@ -71,7 +71,7 @@ export function createDeveloperIDEController(database: Database, configuredURL?:
   return {
     async ensure(projectID: string, userID: string): Promise<DeveloperIDEView> {
       const endpoint = resolveDeveloperIDEOrigin(configuredURL);
-      await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
+      await projectDevelopmentAuthorityIn(database.client, userID, projectID);
       return sharedView(endpoint);
     },
     async get(userID: string): Promise<DeveloperIDEView> {

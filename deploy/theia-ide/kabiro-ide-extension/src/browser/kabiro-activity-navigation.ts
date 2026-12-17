@@ -1,6 +1,5 @@
 import type { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
 import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-bar/status-bar";
-import type { Disposable } from "@theia/core/lib/common/disposable";
 import type { Resource, ResourceResolver } from "@theia/core/lib/common/resource";
 import URI from "@theia/core/lib/common/uri";
 import { inject, injectable } from "@theia/core/shared/inversify";
@@ -20,6 +19,7 @@ import { kabiroWriteContext } from "./kabiro-write-context";
 
 const FOLLOW_QUIET_MS = 4_000;
 const FOLLOW_COALESCE_MS = 500;
+const INTERACTION_EVENTS = ["keydown", "wheel", "pointerdown", "touchmove"] as const;
 
 @injectable()
 export class KabiroActivityNavigation implements FrontendApplicationContribution, ResourceResolver {
@@ -30,10 +30,9 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
     FOLLOW_QUIET_MS,
   );
   #followTimer: ReturnType<typeof setTimeout> | undefined;
-  #lastInteractionAt = Number.NEGATIVE_INFINITY;
+  #lifecycle: AbortController | undefined;
   #disposed = false;
-  #workspaceSubscription: Disposable | undefined;
-  #writeSubscription: { dispose(): void } | undefined;
+  #subscriptions: Array<{ dispose(): void }> = [];
   #followActiveWorkspace: string | undefined;
   #sawWriterAgentActive = false;
   #highlight:
@@ -53,49 +52,51 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
   onDidInitializeLayout() {
     this.#disposed = false;
     this.#gate.setFollowing(this.#storedFollowing());
-    for (const type of ["keydown", "wheel", "pointerdown", "touchmove"])
-      document.addEventListener(type, this.#interaction, { capture: true, passive: true });
-    this.#workspaceSubscription = this.workspaces.onWorkspaceChanged(() => {
-      const workspaceID = this.#currentWorkspaceID();
-      if (this.#followActiveWorkspace && this.#followActiveWorkspace !== workspaceID) {
-        this.#followActiveWorkspace = undefined;
-        this.#sawWriterAgentActive = false;
-      }
-      this.#followStatus();
-    });
-    this.#writeSubscription = kabiroWriteContext.subscribe(() => {
-      const workspaceID = this.#currentWorkspaceID();
-      if (!workspaceID) {
-        this.#followActiveWorkspace = undefined;
-        this.#sawWriterAgentActive = false;
-      } else if (kabiroWriteContext.agentActiveFor(workspaceID)) {
-        this.#sawWriterAgentActive = true;
-      } else if (this.#sawWriterAgentActive || kabiroWriteContext.allows(workspaceID)) {
-        this.#sawWriterAgentActive = false;
-        if (this.#followActiveWorkspace === workspaceID) this.#followActiveWorkspace = undefined;
-      }
-      this.#followStatus();
-    });
+    this.#lifecycle?.abort();
+    this.#lifecycle = new AbortController();
+    const { signal } = this.#lifecycle;
+    const onInteract = () => {
+      this.#gate.interact();
+      if (this.#gate.waiting) this.#scheduleCatchUp(true);
+    };
+    for (const type of INTERACTION_EVENTS)
+      document.addEventListener(type, onInteract, { capture: true, passive: true, signal });
+    this.#subscriptions = [
+      this.workspaces.onWorkspaceChanged(() => {
+        if (
+          this.#followActiveWorkspace &&
+          this.#followActiveWorkspace !== this.#currentWorkspaceID()
+        )
+          this.#resetFollow();
+        this.#followStatus();
+      }),
+      kabiroWriteContext.subscribe(() => {
+        const workspaceID = this.#currentWorkspaceID();
+        if (!workspaceID) this.#resetFollow();
+        else if (kabiroWriteContext.agentActiveFor(workspaceID)) this.#sawWriterAgentActive = true;
+        else if (this.#sawWriterAgentActive || kabiroWriteContext.allows(workspaceID)) {
+          this.#sawWriterAgentActive = false;
+          if (this.#followActiveWorkspace === workspaceID) this.#followActiveWorkspace = undefined;
+        }
+        this.#followStatus();
+      }),
+    ];
     this.#followStatus();
   }
-  readonly #interaction = () => {
-    this.#lastInteractionAt = performance.now();
-    this.#gate.interact();
-    if (this.#gate.waiting) this.#scheduleCatchUp(true);
-  };
+  #resetFollow() {
+    this.#followActiveWorkspace = undefined;
+    this.#sawWriterAgentActive = false;
+  }
   #clearFollowTimer() {
-    if (this.#followTimer === undefined) return;
     clearTimeout(this.#followTimer);
     this.#followTimer = undefined;
   }
   #scheduleCatchUp(reschedule = false) {
-    if (this.#disposed || !this.#gate.waiting || !this.#gate.following) {
-      this.#clearFollowTimer();
-      return;
-    }
+    if (this.#disposed || !this.#gate.waiting || !this.#gate.following)
+      return this.#clearFollowTimer();
     if (this.#followTimer !== undefined && !reschedule) return;
     this.#clearFollowTimer();
-    const quietRemaining = FOLLOW_QUIET_MS - (performance.now() - this.#lastInteractionAt);
+    const quietRemaining = this.#gate.quietRemaining();
     const delayMS = quietRemaining > 0 ? Math.ceil(quietRemaining) + 50 : FOLLOW_COALESCE_MS;
     this.#followTimer = setTimeout(() => {
       this.#followTimer = undefined;
@@ -106,11 +107,17 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
     const resource = this.workspaces.workspace?.resource;
     return resource?.scheme === workspaceScheme ? resource.authority : undefined;
   }
+  #isCurrentWorkspace(workspaceID: string) {
+    return (
+      this.workspaces.workspace?.resource.toString() === `${workspaceScheme}://${workspaceID}/`
+    );
+  }
   #hasActiveAgent(): boolean {
     const workspaceID = this.#currentWorkspaceID();
-    if (!workspaceID) return false;
-    return (
-      kabiroWriteContext.agentActiveFor(workspaceID) || this.#followActiveWorkspace === workspaceID
+    return Boolean(
+      workspaceID &&
+        (kabiroWriteContext.agentActiveFor(workspaceID) ||
+          this.#followActiveWorkspace === workspaceID),
     );
   }
   #storedFollowing() {
@@ -156,9 +163,7 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
   async #catchUp() {
     if (this.#disposed) return;
     const target = this.#gate.take();
-    if (target) {
-      await this.#follow(target);
-    }
+    if (target) await this.#follow(target);
     if (this.#gate.waiting) this.#scheduleCatchUp(true);
   }
   async #follow(target: ActivityNavigationMessage) {
@@ -166,17 +171,17 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       const resource = new URI(`${workspaceScheme}://${target.workspaceID}/`).resolve(target.path);
       workspaceResource(resource);
       const widget = await this.editors.open(resource, { mode: "reveal" });
-      const line = target.line;
-      if (!line) return;
+      if (!target.line) return;
       const editor = widget.editor;
       // The file watch brings the agent's new text in a moment later than the tool result.
       await new Promise((resolve) => setTimeout(resolve, 600));
+      if (this.#disposed) return;
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (editor instanceof MonacoEditor)
         editor.getControl().updateOptions({ smoothScrolling: !reduced });
       const range = {
-        start: { line: line - 1, character: 0 },
-        end: { line: line - 1, character: 0 },
+        start: { line: target.line - 1, character: 0 },
+        end: { line: target.line - 1, character: 0 },
       };
       editor.revealRange(range, { at: "centerIfOutsideViewport" });
       this.#clearHighlight();
@@ -204,33 +209,33 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       // The editor was already closed.
     }
   }
+  #ack(target: ActivityNavigationMessage, origin: string, error?: string) {
+    window.parent.postMessage(
+      {
+        type: "kabiro:activity-opened",
+        id: target.id,
+        workspaceID: target.workspaceID,
+        ...(error ? { error } : {}),
+      },
+      origin,
+    );
+  }
   #receive(data: unknown, origin: string) {
     const target = activityNavigationMessage(data);
     if (!target) return;
     if (target.kind === "follow") {
-      if (
-        this.workspaces.workspace?.resource.toString() ===
-        `${workspaceScheme}://${target.workspaceID}/`
-      ) {
+      if (this.#isCurrentWorkspace(target.workspaceID)) {
         this.#followActiveWorkspace = target.workspaceID;
         this.#gate.offer(target);
         this.#scheduleCatchUp();
         this.#followStatus();
       }
       // Kabiro only needs to know the target arrived. It never waits on the editor to follow.
-      window.parent.postMessage(
-        { type: "kabiro:activity-opened", id: target.id, workspaceID: target.workspaceID },
-        origin,
-      );
-      return;
+      return this.#ack(target, origin);
     }
     // Selection is acknowledged by Kabiro before it sends a navigation target.
     // A late target never selects another Workspace or opens a file in the current one.
-    if (
-      this.workspaces.workspace?.resource.toString() !==
-      `${workspaceScheme}://${target.workspaceID}/`
-    )
-      return;
+    if (!this.#isCurrentWorkspace(target.workspaceID)) return;
     void this.open(target, origin);
   }
   async open(target: ActivityNavigationMessage, origin: string) {
@@ -258,20 +263,12 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
         }
       }
       await this.editors.open(resource, { mode: "activate" });
-      window.parent.postMessage(
-        { type: "kabiro:activity-opened", id: target.id, workspaceID: target.workspaceID },
-        origin,
-      );
+      this.#ack(target, origin);
     } catch {
-      window.parent.postMessage(
-        {
-          type: "kabiro:activity-opened",
-          id: target.id,
-          workspaceID: target.workspaceID,
-          error:
-            "This file or recorded diff could not be opened. Existing files and buffers are unchanged.",
-        },
+      this.#ack(
+        target,
         origin,
+        "This file or recorded diff could not be opened. Existing files and buffers are unchanged.",
       );
     }
   }
@@ -290,13 +287,12 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
   onStop() {
     this.#disposed = true;
     this.#unbindParentMessages?.();
-    for (const type of ["keydown", "wheel", "pointerdown", "touchmove"])
-      document.removeEventListener(type, this.#interaction, { capture: true });
+    this.#lifecycle?.abort();
+    this.#lifecycle = undefined;
     this.#clearFollowTimer();
-    this.#workspaceSubscription?.dispose();
-    this.#writeSubscription?.dispose();
-    this.#followActiveWorkspace = undefined;
-    this.#sawWriterAgentActive = false;
+    for (const sub of this.#subscriptions) sub.dispose();
+    this.#subscriptions = [];
+    this.#resetFollow();
     this.#clearHighlight();
     void this.statusBar.removeElement("kabiro-agent-follow");
     this.#snapshots.clear();

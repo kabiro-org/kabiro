@@ -3,6 +3,7 @@ import type { createDatabase } from "#db/client";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import type { createRuntimeAccess } from "../../platform/access/runtime";
 import {
+  type AuthorizedWorkspaceRow,
   hasActiveCodingTurnIn,
   resolveAuthorizedWorkspaceIn,
   workspaceWriteAuthorityIn,
@@ -30,16 +31,13 @@ export function createWorkspaceLifecycle(
   return {
     async start(userID: string, input: StartInput): Promise<unknown> {
       if (input.workspaceID) {
-        const wsID = input.workspaceID;
-        const access = await database.client.begin((tx) =>
-          workspaceWriteAuthorityIn(tx, wsID, userID),
-        );
+        const access = await workspaceWriteAuthorityIn(database.client, input.workspaceID, userID);
         return access.changeID
           ? runtimes.startPersisted(access.changeID, userID)
-          : runtimes.start(access.projectID, userID, wsID);
+          : runtimes.start(access.projectID, userID, input.workspaceID);
       }
       const projectID = input.projectID ?? "";
-      await database.client.begin((tx) => projectDevelopmentAuthorityIn(tx, userID, projectID));
+      await projectDevelopmentAuthorityIn(database.client, userID, projectID);
       return runtimes.start(projectID, userID);
     },
 
@@ -66,6 +64,7 @@ const showSchema = z.strictObject({
   path: z.string().min(1).max(4096),
   ref: z.string().min(1).max(128).optional(),
 });
+const pauseBodySchema = z.strictObject({ requestID: z.uuid().optional() });
 
 export function createDeveloperIDERuntime(
   database: ReturnType<typeof createDatabase>,
@@ -83,7 +82,6 @@ export function createDeveloperIDERuntime(
   access: ReturnType<typeof createRuntimeAccess>,
 ) {
   const git = createPersonalGit(database, hub);
-  const lifecycle = createWorkspaceLifecycle(database, runtimes);
   const terminalGrants = new Map<
     string,
     { editorToken: string; attemptID: string; token: string }
@@ -91,7 +89,10 @@ export function createDeveloperIDERuntime(
 
   function toContext(
     workspaceID: string,
-    row: Awaited<ReturnType<typeof resolveAuthorizedWorkspaceIn>>,
+    row: Pick<
+      AuthorizedWorkspaceRow,
+      "available" | "kind" | "attemptID" | "attemptState" | "attemptFailure"
+    >,
   ) {
     if (!row.available) {
       return {
@@ -114,19 +115,24 @@ export function createDeveloperIDERuntime(
     };
   }
 
-  async function context(workspaceID: string, userID: string) {
+  async function context(workspaceID: string, userID: string, write = false) {
     return toContext(
       workspaceID,
       await resolveAuthorizedWorkspaceIn(
         database.client,
         { workspaceID, userID },
-        { attempt: "active-change" },
+        { write, attempt: "active-change" },
       ),
     );
   }
 
-  async function exactAttempt(workspaceID: string, attemptID: string, userID: string) {
-    const current = await context(workspaceID, userID);
+  async function exactAttempt(
+    workspaceID: string,
+    attemptID: string,
+    userID: string,
+    write = false,
+  ) {
+    const current = await context(workspaceID, userID, write);
     if (current.attemptID !== attemptID || current.state !== "ready" || !hub.connected(attemptID))
       throw new CommandError(
         "conflict",
@@ -162,7 +168,6 @@ export function createDeveloperIDERuntime(
 
   async function handleGit(wsID: string, action: string, req: Request, userID: string) {
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    await resolveAuthorizedWorkspaceIn(database.client, { workspaceID: wsID, userID });
     if (action === "status") return json(await git.read(wsID, userID));
     const body = await readBody(req);
     if (!body.ok) return body.response;
@@ -192,13 +197,18 @@ export function createDeveloperIDERuntime(
     return json({ state, canWrite });
   }
 
-  async function handlePause(wsID: string, req: Request, userID: string) {
+  async function handlePause(source: AuthorizedWorkspaceRow, req: Request) {
     if (req.body !== null) {
       const body = await readBody(req);
       if (!body.ok) return body.response;
-      z.strictObject({ requestID: z.uuid().optional() }).parse(body.value);
+      pauseBodySchema.parse(body.value);
     }
-    return json(await lifecycle.pause(userID, { workspaceID: wsID }), 202);
+    if (!source.attemptID)
+      throw new CommandError("not-found", "No execution exists for this Workspace");
+    return json(
+      (await runtimes.pause(source.attemptID)) ?? (await runtimes.get(source.attemptID)),
+      202,
+    );
   }
 
   async function handleSelection(
@@ -212,31 +222,34 @@ export function createDeveloperIDERuntime(
         ? json(await context(wsID, userID))
         : new Response(null, { status: 405 });
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    if (sub === "pause") {
-      const source = await resolveAuthorizedWorkspaceIn(database.client, {
-        workspaceID: wsID,
-        userID,
-      });
-      if (!source.available)
-        throw new CommandError("conflict", "This implementation is no longer active");
-      return handlePause(wsID, req, userID);
-    }
     const source = await resolveAuthorizedWorkspaceIn(
       database.client,
       { workspaceID: wsID, userID },
-      { write: true, attempt: sub === "activity" ? "active-change" : "none" },
+      { write: true, attempt: sub === "ensure" ? "none" : "active-change" },
     );
     if (!source.available)
       throw new CommandError("conflict", "This implementation is no longer active");
+    if (sub === "pause") return handlePause(source, req);
     if (sub === "activity") {
       const current = toContext(wsID, source);
       if (!current.attemptID || current.state !== "ready" || !hub.use(current.attemptID))
         throw new CommandError("conflict", "Workspace compute is not running");
       return new Response(null, { status: 204 });
     }
-    if (source.changeID) await runtimes.startPersisted(source.changeID, userID);
-    else await runtimes.start(source.projectID, userID, wsID);
-    return json(await context(wsID, userID), 202);
+    const started = source.changeID
+      ? await runtimes.startPersisted(source.changeID, userID)
+      : await runtimes.start(source.projectID, userID, wsID);
+    return json(
+      started
+        ? toContext(wsID, {
+            ...source,
+            attemptID: started.id,
+            attemptState: started.state,
+            attemptFailure: started.failure,
+          })
+        : await context(wsID, userID),
+      202,
+    );
   }
 
   async function handleOperation(
@@ -247,23 +260,26 @@ export function createDeveloperIDERuntime(
     const [, wsID, attemptID, resource, process, action, terminalID] = op;
     if (!wsID || !attemptID) return new Response(null, { status: 404 });
     const userID = authorized.grant.userID;
-    await exactAttempt(wsID, attemptID, userID);
-    if (resource === "processes/events" && req.method === "GET")
+    if (resource === "processes/events" && req.method === "GET") {
+      await exactAttempt(wsID, attemptID, userID);
       return hub.processEvents.subscribe(
         attemptID,
         await executionToken(authorized, attemptID),
         req.signal,
       );
-    if (resource === "processes" && req.method === "GET")
+    }
+    if (resource === "processes" && req.method === "GET") {
+      await exactAttempt(wsID, attemptID, userID);
       return json(await runtimes.processOutput(attemptID));
+    }
     if (process && action && req.method === "POST") {
-      await database.client.begin((tx) => workspaceWriteAuthorityIn(tx, wsID, userID));
+      await exactAttempt(wsID, attemptID, userID, true);
       return json(
         await runtimes.processAction(attemptID, process, action as "start" | "stop" | "restart"),
       );
     }
     if (terminalID && req.method === "DELETE") {
-      await database.client.begin((tx) => workspaceWriteAuthorityIn(tx, wsID, userID));
+      await exactAttempt(wsID, attemptID, userID, true);
       return json(await runtimes.closeTerminal(attemptID, terminalID));
     }
     return new Response(null, { status: 405 });
@@ -296,10 +312,7 @@ export function createDeveloperIDERuntime(
       );
       if (!m?.[1] || !m[2] || (!m[3] && !m[4])) return undefined;
       const [, wsID, attemptID, terminalID, language] = m;
-      await exactAttempt(wsID, attemptID, authorized.grant.userID);
-      await database.client.begin((tx) =>
-        workspaceWriteAuthorityIn(tx, wsID, authorized.grant.userID),
-      );
+      await exactAttempt(wsID, attemptID, authorized.grant.userID, true);
       return {
         kind: "browser",
         attemptID,

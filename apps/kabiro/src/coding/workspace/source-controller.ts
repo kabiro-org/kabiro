@@ -6,6 +6,7 @@ import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/dige
 import type { WorkspaceSourceState } from "#domain/workspace";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import {
+  type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
   workspaceAuthorityIn,
 } from "../../platform/access/workspace";
@@ -21,7 +22,6 @@ import {
 } from "./source-cache";
 
 type SourceDatabase = ReturnType<typeof createDatabase>;
-type SourceSQL = SourceDatabase["client"] | DatabaseTransaction;
 
 export interface SourceWorkspaceView {
   readonly workspaceID: string;
@@ -38,11 +38,9 @@ async function ensureWorkspaceRecord(
   database: SourceDatabase,
   userID: string,
   selection: { projectID: string } | { changeID: string },
-): Promise<string> {
+  workspaceID: string,
+): Promise<void> {
   const personal = "projectID" in selection;
-  const workspaceID = personal
-    ? personalWorkspaceIdentity(selection.projectID, userID).workspaceID
-    : ticketWorkspaceIdentity(selection.changeID).workspaceID;
 
   const readIn = async (tx: DatabaseTransaction) => {
     const db = drizzleTransaction(tx);
@@ -50,10 +48,7 @@ async function ensureWorkspaceRecord(
       .select({ id: developmentWorkspace.id })
       .from(developmentWorkspace)
       .where(eq(developmentWorkspace.id, workspaceID));
-    if (workspace) {
-      await workspaceAuthorityIn(tx, workspaceID, userID);
-      return { existing: true as const };
-    }
+    if (workspace) return { existing: true as const };
     const sourceChange = alias(change, "source_change");
     const [approved] = personal
       ? []
@@ -88,17 +83,12 @@ async function ensureWorkspaceRecord(
   };
 
   const current = await database.client.begin(readIn);
-  if (current.existing) return workspaceID;
+  if (current.existing) return;
 
   const existingInFlight = workspaceEnsureInFlight.get(workspaceID);
   if (existingInFlight) {
     await existingInFlight;
-    await workspaceAuthorityIn(
-      database.client as unknown as DatabaseTransaction,
-      workspaceID,
-      userID,
-    );
-    return workspaceID;
+    return;
   }
 
   const inflight = (async () => {
@@ -125,7 +115,6 @@ async function ensureWorkspaceRecord(
           createdBy: userID,
         })
         .onConflictDoNothing();
-      await workspaceAuthorityIn(tx, workspaceID, userID);
     });
   })().finally(() => {
     if (workspaceEnsureInFlight.get(workspaceID) === inflight)
@@ -133,46 +122,6 @@ async function ensureWorkspaceRecord(
   });
   workspaceEnsureInFlight.set(workspaceID, inflight);
   await inflight;
-  return workspaceID;
-}
-
-type NativeSourceRow = {
-  workspaceID: string;
-  projectName: string;
-  kind: string;
-  ticketTitle: string | null;
-  attemptID: string | null;
-  runtimeState: string | null;
-  generation: string | null;
-  ready: boolean;
-  readable: boolean;
-};
-
-async function readAuthorizedNativeSourceRow(
-  workspaceID: string,
-  userID: string,
-  mutation: boolean,
-  sql: SourceSQL,
-): Promise<{ projectID: string; current: NativeSourceRow }> {
-  const row = await resolveAuthorizedWorkspaceIn(
-    sql,
-    { workspaceID, userID },
-    { write: mutation, attempt: "latest" },
-  );
-  return {
-    projectID: row.projectID,
-    current: {
-      workspaceID: row.workspaceID,
-      projectName: row.projectName,
-      kind: row.kind,
-      ticketTitle: row.ticketTitle,
-      attemptID: row.attemptID,
-      runtimeState: row.attemptState,
-      generation: row.attemptGeneration,
-      ready: row.attemptReady,
-      readable: row.attemptReadable,
-    },
-  };
 }
 
 // Native Substrate Actors are the sole owners of workspace files.
@@ -201,20 +150,13 @@ export function createWorkspaceSourceController(
     if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
   };
 
-  async function ensure(workspaceID: string, userID: string): Promise<SourceWorkspaceView> {
-    assertOpen();
-    const { current } = await readAuthorizedNativeSourceRow(
-      workspaceID,
-      userID,
-      false,
-      database.client,
-    );
+  function toSourceView(current: AuthorizedWorkspaceRow): SourceWorkspaceView {
     const ready = Boolean(
-      current.readable && current.attemptID && hub.sourceConnected(current.attemptID),
+      current.attemptReadable && current.attemptID && hub.sourceConnected(current.attemptID),
     );
-    const preparing = isRuntimePreparingState(current.runtimeState);
+    const preparing = isRuntimePreparingState(current.attemptState);
     const paused =
-      !current.attemptID || current.runtimeState === "paused" || current.runtimeState === "stopped";
+      !current.attemptID || current.attemptState === "paused" || current.attemptState === "stopped";
     return {
       workspaceID: current.workspaceID,
       label:
@@ -223,7 +165,7 @@ export function createWorkspaceSourceController(
           : `Ticket · ${current.ticketTitle ?? current.projectName}`,
       state: ready ? "ready" : paused ? "paused" : "preparing",
       serviceID: `source-${current.workspaceID.replaceAll("-", "")}`,
-      epoch: Number(current.generation ?? 1),
+      epoch: Number(current.attemptGeneration ?? 1),
       failure:
         ready || preparing || paused
           ? null
@@ -231,12 +173,52 @@ export function createWorkspaceSourceController(
     };
   }
 
+  async function ensure(workspaceID: string, userID: string): Promise<SourceWorkspaceView> {
+    assertOpen();
+    return toSourceView(
+      await resolveAuthorizedWorkspaceIn(
+        database.client,
+        { workspaceID, userID },
+        { attempt: "latest" },
+      ),
+    );
+  }
+
+  async function ensureSelection(
+    userID: string,
+    selection: { projectID: string } | { changeID: string },
+  ): Promise<SourceWorkspaceView> {
+    assertOpen();
+    const workspaceID =
+      "projectID" in selection
+        ? personalWorkspaceIdentity(selection.projectID, userID).workspaceID
+        : ticketWorkspaceIdentity(selection.changeID).workspaceID;
+    try {
+      return toSourceView(
+        await resolveAuthorizedWorkspaceIn(
+          database.client,
+          { workspaceID, userID },
+          { attempt: "latest" },
+        ),
+      );
+    } catch (cause) {
+      if (
+        !(cause instanceof CommandError) ||
+        cause.code !== "not-found" ||
+        cause.message !== "Workspace not found"
+      )
+        throw cause;
+    }
+    await ensureWorkspaceRecord(database, userID, selection, workspaceID);
+    return ensure(workspaceID, userID);
+  }
+
   function assertTargetReady(
-    current: NativeSourceRow | null,
+    current: AuthorizedWorkspaceRow,
     resumedAttemptID: string | undefined,
     mutation: boolean,
   ): string {
-    if (!current?.attemptID)
+    if (!current.attemptID)
       throw new CommandError(
         "unavailable",
         "Native Source is not initialized; compute was not started",
@@ -246,18 +228,18 @@ export function createWorkspaceSourceController(
         "conflict",
         "Workspace compute changed during file access. Your editor buffer was retained.",
       );
-    const connected = current.readable && hub.sourceConnected(current.attemptID);
+    const connected = current.attemptReadable && hub.sourceConnected(current.attemptID);
     if (!mutation) {
       if (!connected)
         throw new CommandError("unavailable", "Actor Source is not ready; compute was not started");
       return current.attemptID;
     }
-    if (isRuntimeAsleepState(current.runtimeState))
+    if (isRuntimeAsleepState(current.attemptState))
       throw new CommandError(
         "unavailable",
         "Compute is not resumed. Keep your editor buffer and retry after it settles.",
       );
-    if (resumedAttemptID && (!current.readable || !hub.sourceConnected(resumedAttemptID)))
+    if (resumedAttemptID && (!current.attemptReadable || !hub.sourceConnected(resumedAttemptID)))
       throw new CommandError(
         "conflict",
         "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer.",
@@ -270,12 +252,14 @@ export function createWorkspaceSourceController(
     return current.attemptID;
   }
 
-  function classifyWakeKind(current: NativeSourceRow): "paused" | "stopped" | "starting" | "ready" {
-    if (current.runtimeState === "paused") return "paused";
-    if (!current.attemptID || current.runtimeState === "stopped") return "stopped";
+  function classifyWakeKind(
+    current: AuthorizedWorkspaceRow,
+  ): "paused" | "stopped" | "starting" | "ready" {
+    if (current.attemptState === "paused") return "paused";
+    if (!current.attemptID || current.attemptState === "stopped") return "stopped";
     if (
-      current.runtimeState === "starting" &&
-      (!current.readable || !hub.sourceConnected(current.attemptID))
+      current.attemptState === "starting" &&
+      (!current.attemptReadable || !hub.sourceConnected(current.attemptID))
     )
       return "starting";
     return "ready";
@@ -291,13 +275,12 @@ export function createWorkspaceSourceController(
   }) {
     const { workspaceID, userID, operation, mutation, wakeCompute, controller } = input;
     controller.signal.throwIfAborted();
-    let resolved = await readAuthorizedNativeSourceRow(
-      workspaceID,
-      userID,
-      mutation,
+    let current = await resolveAuthorizedWorkspaceIn(
       database.client,
+      { workspaceID, userID },
+      { write: mutation, attempt: "latest" },
     );
-    const wakeKind = classifyWakeKind(resolved.current);
+    const wakeKind = classifyWakeKind(current);
     let resumedAttemptID: string | undefined;
     if (
       operation !== "events" &&
@@ -320,30 +303,27 @@ export function createWorkspaceSourceController(
       pendingWakes.add(controller);
       try {
         const woken = await options.wakeForAccess(workspaceID, userID, controller.signal, mutation);
-        resumedAttemptID = woken ?? resolved.current.attemptID ?? undefined;
+        resumedAttemptID = woken ?? current.attemptID ?? undefined;
       } finally {
         pendingWakes.delete(controller);
       }
       assertOpen(controller);
-      resolved = await readAuthorizedNativeSourceRow(
-        workspaceID,
-        userID,
-        mutation,
+      current = await resolveAuthorizedWorkspaceIn(
         database.client,
+        { workspaceID, userID },
+        { write: mutation, attempt: "latest" },
       );
     }
-    const attemptID = assertTargetReady(resolved.current, resumedAttemptID, mutation);
+    const attemptID = assertTargetReady(current, resumedAttemptID, mutation);
     assertOpen(controller);
-    return { projectID: resolved.projectID, attemptID };
+    return { projectID: current.projectID, attemptID };
   }
 
   return {
     ensure,
     get: ensure,
-    ensurePersonal: async (projectID: string, userID: string) =>
-      ensure(await ensureWorkspaceRecord(database, userID, { projectID }), userID),
-    ensureChange: async (changeID: string, userID: string) =>
-      ensure(await ensureWorkspaceRecord(database, userID, { changeID }), userID),
+    ensurePersonal: (projectID: string, userID: string) => ensureSelection(userID, { projectID }),
+    ensureChange: (changeID: string, userID: string) => ensureSelection(userID, { changeID }),
     async forward(
       workspaceID: string,
       userID: string,
@@ -414,11 +394,7 @@ export function createWorkspaceSourceController(
         if (stream.userID !== userID) continue;
         if (!allowed.has(stream.workspaceID)) {
           try {
-            await workspaceAuthorityIn(
-              database.client as unknown as DatabaseTransaction,
-              stream.workspaceID,
-              userID,
-            );
+            await workspaceAuthorityIn(database.client, stream.workspaceID, userID);
             allowed.set(stream.workspaceID, true);
           } catch (cause) {
             if (

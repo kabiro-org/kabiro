@@ -2,7 +2,7 @@ import { desc, eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
+import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { type createRuntimeController, ensureAttemptReady, type RuntimeHub } from "../runtime/api";
 
@@ -19,13 +19,9 @@ function authorizeWorkspace(
   userID: string,
   workspaceID: string,
   write = false,
-  _lockRead = false,
+  attempt: "none" | "latest" = "none",
 ) {
-  return database.client.begin((sql) =>
-    write
-      ? workspaceWriteAuthorityIn(sql, workspaceID, userID)
-      : workspaceAuthorityIn(sql, workspaceID, userID),
-  );
+  return resolveAuthorizedWorkspaceIn(database.client, { workspaceID, userID }, { write, attempt });
 }
 
 export function pruneMap<K, V>(
@@ -81,10 +77,6 @@ function latestWorkspaceAttempt(database: ReturnType<typeof createDatabase>, wor
     .limit(1)
     .then(([row]) => row);
 }
-
-const attemptNeedsWake = (attempt: { state: string; computeWait: string | null }) =>
-  attempt.state === "paused" ||
-  (attempt.state === "starting" && attempt.computeWait === "compute-capacity");
 
 const isAttemptReadyForAccess = (
   hub: Pick<RuntimeHub, "ready" | "sourceConnected">,
@@ -198,7 +190,7 @@ export function createWorkspaceComputeAccess(
       await runtime.resumeForSource(attemptID, userID);
       return;
     }
-    await authorizeWorkspace(database, userID, workspaceID, true);
+    if (!write) await authorizeWorkspace(database, userID, workspaceID, true);
     signal?.throwIfAborted();
     if (access.changeID) await runtime.startPersisted(access.changeID, userID);
     else await runtime.start(access.projectID, userID, workspaceID);
@@ -213,10 +205,10 @@ export function createWorkspaceComputeAccess(
     sourceOnly = false,
   ) => {
     signal?.throwIfAborted();
-    const authorize = () => authorizeWorkspace(database, userID, workspaceID, write, true);
-    const access = await authorize();
-    const attempt = await latestWorkspaceAttempt(database, workspaceID);
-    if (expectedAttemptID && attempt?.id !== expectedAttemptID)
+    const access = await authorizeWorkspace(database, userID, workspaceID, write, "latest");
+    const attemptID = access.attemptID;
+    const attemptState = access.attemptState;
+    if (expectedAttemptID && attemptID !== expectedAttemptID)
       throw new CommandError(
         "conflict",
         "Execution handle belongs to a different Runtime Attempt. It cannot wake replacement compute.",
@@ -224,27 +216,29 @@ export function createWorkspaceComputeAccess(
     if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
     signal?.throwIfAborted();
 
-    if (sourceOnly && !expectedAttemptID && (!attempt || attempt.state === "stopped")) {
-      const attemptID = await startSourceOnlyAttempt(workspaceID, userID, write, access, signal);
-      await authorize();
+    if (sourceOnly && !expectedAttemptID && (!attemptID || attemptState === "stopped")) {
+      const startedID = await startSourceOnlyAttempt(workspaceID, userID, write, access, signal);
       signal?.throwIfAborted();
-      return attemptID;
+      return startedID;
     }
-    if (!attempt || UNUSABLE_ATTEMPT_STATES.has(attempt.state))
+    if (!attemptID || !attemptState || UNUSABLE_ATTEMPT_STATES.has(attemptState))
       throw new CommandError(
         "conflict",
         "Start this Workspace explicitly before accessing compute",
       );
-    const needsWake = attemptNeedsWake(attempt);
-    if (!needsWake && isAttemptReadyForAccess(hub, attempt.id, attempt.state, sourceOnly))
-      return attempt.id;
+    const needsWake =
+      attemptState === "paused" ||
+      (attemptState === "starting" &&
+        !isAttemptReadyForAccess(hub, attemptID, attemptState, sourceOnly) &&
+        (await latestWorkspaceAttempt(database, workspaceID))?.computeWait === "compute-capacity");
+    if (!needsWake && isAttemptReadyForAccess(hub, attemptID, attemptState, sourceOnly))
+      return attemptID;
     if (needsWake)
-      await wakeExistingAttempt(workspaceID, userID, write, sourceOnly, access, attempt.id, signal);
+      await wakeExistingAttempt(workspaceID, userID, write, sourceOnly, access, attemptID, signal);
     signal?.throwIfAborted();
-    await waitForAttemptReady(workspaceID, attempt.id, sourceOnly, signal);
-    await authorize();
+    await waitForAttemptReady(workspaceID, attemptID, sourceOnly, signal);
     signal?.throwIfAborted();
-    return attempt.id;
+    return attemptID;
   };
 }
 

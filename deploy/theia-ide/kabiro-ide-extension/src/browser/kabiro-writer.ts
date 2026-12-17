@@ -32,7 +32,8 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
   #workspaceID: string | undefined;
   #runtimeState: string | undefined;
   #busy = false;
-  #cleanups: Array<() => void> = [];
+  #lifecycle: AbortController | undefined;
+  #disposables: Array<() => void> = [];
   #abort = new AbortController();
 
   readonly #refresh = () => {
@@ -40,28 +41,24 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
     void this.#read();
     void kabiroRuntimeContext.observe();
   };
-  readonly #refreshVisible = () => {
-    if (document.visibilityState === "visible") this.#refresh();
-  };
 
   constructor(@inject(StatusBar) private readonly statusBar: StatusBar) {}
 
   onDidInitializeLayout() {
-    const opts = { passive: true, capture: true };
+    this.#lifecycle?.abort();
+    this.#lifecycle = new AbortController();
+    const { signal } = this.#lifecycle;
     const onUse = (e: Event) => {
       if (e.isTrusted && !document.hidden) void kabiroRuntimeContext.use();
     };
-    for (const ev of ACTIVITY_EVENTS) document.addEventListener(ev, onUse, opts);
-    document.addEventListener("visibilitychange", this.#refreshVisible);
-    window.addEventListener("focus", this.#refreshVisible);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") this.#refresh();
+    };
+    for (const ev of ACTIVITY_EVENTS)
+      document.addEventListener(ev, onUse, { passive: true, capture: true, signal });
+    document.addEventListener("visibilitychange", onVisible, { signal });
+    window.addEventListener("focus", onVisible, { signal });
 
-    const unbindParent = listenKabiroParentMessages(
-      (data) => {
-        const type = (data as { type?: unknown } | null)?.type;
-        if (type === "kabiro:refresh-writer" || type === "kabiro:refresh-runtime") this.#refresh();
-      },
-      { bufferEarly: true },
-    );
     const sub = kabiroRuntimeContext.subscribe((state) => {
       if (state?.workspaceID === this.#workspaceID) {
         if (state?.state !== this.#runtimeState) {
@@ -79,13 +76,15 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
       void this.#read();
     });
 
-    this.#cleanups = [
-      () => {
-        for (const ev of ACTIVITY_EVENTS) document.removeEventListener(ev, onUse, opts);
-      },
-      () => document.removeEventListener("visibilitychange", this.#refreshVisible),
-      () => window.removeEventListener("focus", this.#refreshVisible),
-      unbindParent,
+    this.#disposables = [
+      listenKabiroParentMessages(
+        (data) => {
+          const type = (data as { type?: unknown } | null)?.type;
+          if (type === "kabiro:refresh-writer" || type === "kabiro:refresh-runtime")
+            this.#refresh();
+        },
+        { bufferEarly: true },
+      ),
       () => sub.dispose(),
     ];
   }
@@ -138,9 +137,11 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
   }
 
   onStop() {
+    this.#lifecycle?.abort();
+    this.#lifecycle = undefined;
     this.#abort.abort();
-    for (const fn of this.#cleanups) fn();
-    this.#cleanups = [];
+    for (const fn of this.#disposables) fn();
+    this.#disposables = [];
     void this.statusBar.removeElement(STATUS_BAR_ID);
   }
 }

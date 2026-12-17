@@ -31,11 +31,7 @@ export const SHARED_EDITOR_URL = "/api/developer-ide/access?embed=1";
 export type EditorPhase =
   | { kind: "idle" }
   | { kind: "loading-frame"; slow: boolean; reconnecting: boolean }
-  | {
-      kind: "ready";
-      selectedWorkspaceID?: string | undefined;
-      selectionStalled?: boolean | undefined;
-    };
+  | { kind: "ready"; selectedWorkspaceID?: string | undefined };
 
 export function developmentPreviewMessage(value: unknown): DevelopmentPreviewMessage | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -65,21 +61,19 @@ export function selectedSourcePreparation(
   let selected: string | undefined;
   let pending: string | undefined;
   let inFlight: string | undefined;
-  let running = false;
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const prepared = new Set<string>();
   const clearTimer = () => {
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
     timer = undefined;
   };
   const drain = async () => {
     timer = undefined;
-    if (running || closed || !pending) return;
+    if (inFlight || closed || !pending) return;
     const projectID = pending;
     pending = undefined;
     if (prepared.has(projectID)) return;
-    running = true;
     inFlight = projectID;
     try {
       await ensure(projectID);
@@ -88,7 +82,6 @@ export function selectedSourcePreparation(
       /* Explicit IDE opening remains the retryable command path. */
     } finally {
       inFlight = undefined;
-      running = false;
       if (!closed && pending && pending === selected && !prepared.has(pending)) schedule();
     }
   };
@@ -106,7 +99,7 @@ export function selectedSourcePreparation(
         return;
       }
       pending = projectID;
-      if (!running) schedule();
+      if (!inFlight) schedule();
     },
     markPrepared(projectID: string) {
       if (closed) return;
@@ -173,31 +166,26 @@ export type DeveloperIDESession = {
 };
 
 export function createDeveloperIDESession(): DeveloperIDESession {
-  const slots: Record<AbortSlot, AbortController | undefined> = {
-    sourceRecovery: undefined,
-    frameReload: undefined,
-  };
+  const slots = new Map<AbortSlot, AbortController>();
   let sentNavigation: string | undefined;
   return {
     start(slot) {
       const controller = new AbortController();
-      slots[slot] = controller;
+      slots.set(slot, controller);
       return controller;
     },
     abort(slot) {
-      slots[slot]?.abort();
-      slots[slot] = undefined;
+      slots.get(slot)?.abort();
+      slots.delete(slot);
     },
     clearIfCurrent(slot, controller) {
-      if (slots[slot] !== controller) return false;
-      slots[slot] = undefined;
+      if (slots.get(slot) !== controller) return false;
+      slots.delete(slot);
       return true;
     },
     abortAll() {
-      for (const slot of ["sourceRecovery", "frameReload"] as const) {
-        slots[slot]?.abort();
-        slots[slot] = undefined;
-      }
+      for (const controller of slots.values()) controller.abort();
+      slots.clear();
     },
     markNavigationSent(id) {
       if (sentNavigation === id) return false;
@@ -257,37 +245,37 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
   )
     return options.onPreview(preview);
   const m = message as Record<string, unknown>;
-  if (m["type"] === "kabiro:ide-ready") {
-    options.session.resetNavigation();
-    options.session.abort("frameReload");
-    options.onReady();
-  } else if (
-    m["type"] === "kabiro:workspace-selected" &&
-    m["workspaceID"] === options.workspaceID
-  ) {
-    options.onWorkspaceSelected(options.workspaceID);
-  } else if (
-    m["type"] === "kabiro:activity-opened" &&
-    options.navigation &&
-    m["id"] === options.navigation.id &&
-    m["workspaceID"] === options.navigation.workspaceID
-  ) {
-    options.onNavigationOutcome?.(
-      options.navigation.id,
-      typeof m["error"] === "string" ? m["error"].slice(0, 500) : undefined,
-    );
-  } else if (
-    m["type"] === "kabiro:active-file" &&
-    typeof m["workspaceID"] === "string" &&
-    m["workspaceID"] === options.workspaceID
-  ) {
-    const path = typeof m["path"] === "string" && m["path"].length <= 4096 ? m["path"] : undefined;
-    options.onActiveFile?.(m["workspaceID"], path);
-  } else if (
-    m["type"] === "kabiro:submit-ticket" &&
-    typeof m["workspaceID"] === "string" &&
-    m["workspaceID"] === options.workspaceID
-  ) {
-    options.onSubmitTicket?.(m["workspaceID"]);
+  switch (m["type"]) {
+    case "kabiro:ide-ready":
+      options.session.resetNavigation();
+      options.session.abort("frameReload");
+      options.onReady();
+      return;
+    case "kabiro:workspace-selected":
+      if (m["workspaceID"] === options.workspaceID)
+        options.onWorkspaceSelected(options.workspaceID);
+      return;
+    case "kabiro:activity-opened":
+      if (
+        options.navigation &&
+        m["id"] === options.navigation.id &&
+        m["workspaceID"] === options.navigation.workspaceID
+      )
+        options.onNavigationOutcome?.(
+          options.navigation.id,
+          typeof m["error"] === "string" ? m["error"].slice(0, 500) : undefined,
+        );
+      return;
+    case "kabiro:active-file":
+      if (typeof m["workspaceID"] === "string" && m["workspaceID"] === options.workspaceID)
+        options.onActiveFile?.(
+          m["workspaceID"],
+          typeof m["path"] === "string" && m["path"].length <= 4096 ? m["path"] : undefined,
+        );
+      return;
+    case "kabiro:submit-ticket":
+      if (typeof m["workspaceID"] === "string" && m["workspaceID"] === options.workspaceID)
+        options.onSubmitTicket?.(m["workspaceID"]);
+      return;
   }
 }
