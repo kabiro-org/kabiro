@@ -13,9 +13,9 @@ import {
   activityNavigationMessage,
 } from "./kabiro-activity-message";
 import { listenKabiroParentMessages } from "./kabiro-parent-context";
+import { kabiroRuntimeContext } from "./kabiro-runtime-context";
 import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
 import type { KabiroWorkspaceSelection } from "./kabiro-workspace-selection";
-import { kabiroWriteContext } from "./kabiro-write-context";
 
 const FOLLOW_QUIET_MS = 4_000;
 const FOLLOW_COALESCE_MS = 500;
@@ -70,11 +70,12 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
           this.#resetFollow();
         this.#followStatus();
       }),
-      kabiroWriteContext.subscribe(() => {
+      kabiroRuntimeContext.subscribe(() => {
         const workspaceID = this.#currentWorkspaceID();
         if (!workspaceID) this.#resetFollow();
-        else if (kabiroWriteContext.agentActiveFor(workspaceID)) this.#sawWriterAgentActive = true;
-        else if (this.#sawWriterAgentActive || kabiroWriteContext.allows(workspaceID)) {
+        else if (kabiroRuntimeContext.agentActiveFor(workspaceID))
+          this.#sawWriterAgentActive = true;
+        else if (this.#sawWriterAgentActive || kabiroRuntimeContext.allowsWrite(workspaceID)) {
           this.#sawWriterAgentActive = false;
           if (this.#followActiveWorkspace === workspaceID) this.#followActiveWorkspace = undefined;
         }
@@ -116,7 +117,7 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
     const workspaceID = this.#currentWorkspaceID();
     return Boolean(
       workspaceID &&
-        (kabiroWriteContext.agentActiveFor(workspaceID) ||
+        (kabiroRuntimeContext.agentActiveFor(workspaceID) ||
           this.#followActiveWorkspace === workspaceID),
     );
   }

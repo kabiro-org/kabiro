@@ -6,7 +6,6 @@ import { codicon, consoleRow, el, iconBtn, mountInlineRename } from "./kabiro-do
 import * as rtCtx from "./kabiro-runtime-context";
 import * as term from "./kabiro-terminal-widget";
 import type { KabiroThemeMode } from "./kabiro-theme";
-import { kabiroWriteContext } from "./kabiro-write-context";
 
 export const kabiroRuntimeWidgetID = "kabiro-runtime";
 type Ref = rtCtx.KabiroRuntimeReference;
@@ -92,10 +91,14 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
     this.node.append(this.#header, el("div", "kabiro-console-body", this.#stage, this.#sidebar));
     rtCtx.kabiroProcessHub.attach(this);
     this.#subs = [
-      rtCtx.kabiroRuntimeContext.subscribe((s) => this.#onRuntime(rtCtx.readyRuntime(s))),
-      kabiroWriteContext.subscribe(() => {
-        this.#dropViews((v) => !kabiroWriteContext.allows(v.runtime.workspaceID));
-        if (this.#termID && this.#rt && !kabiroWriteContext.allows(this.#rt.workspaceID)) {
+      rtCtx.kabiroRuntimeContext.subscribe((s) => {
+        this.#onRuntime(rtCtx.readyRuntime(s));
+        this.#dropViews((v) => !rtCtx.kabiroRuntimeContext.allowsWrite(v.runtime.workspaceID));
+        if (
+          this.#termID &&
+          this.#rt &&
+          !rtCtx.kabiroRuntimeContext.allowsWrite(this.#rt.workspaceID)
+        ) {
           this.#termID = undefined;
           this.#svcName = this.#defaultSvc();
         }
@@ -179,7 +182,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
   }
 
   openOrCreateTerminal() {
-    if (!this.#rt || !kabiroWriteContext.allows(this.#rt.workspaceID)) return;
+    if (!this.#rt || !rtCtx.kabiroRuntimeContext.allowsWrite(this.#rt.workspaceID)) return;
     if (!this.#terms[0]) return this.#createTerminal();
     this.#selectTerminal(this.#terms[0].id);
   }
@@ -277,7 +280,11 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
   }
 
   #createTerminal() {
-    if (!this.#rt || this.#terms.length >= 8 || !kabiroWriteContext.allows(this.#rt.workspaceID))
+    if (
+      !this.#rt ||
+      this.#terms.length >= 8 ||
+      !rtCtx.kabiroRuntimeContext.allowsWrite(this.#rt.workspaceID)
+    )
       return;
     const t = term.nextStoredTerminal(this.#terms);
     this.#terms = [...this.#terms, t];
@@ -389,7 +396,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
       .find(([, v]) => Boolean(v));
     if (!this.#rt) return this.#renderUnavailable();
     const rt = this.#rt;
-    const canWrite = kabiroWriteContext.allows(rt.workspaceID);
+    const canWrite = rtCtx.kabiroRuntimeContext.allowsWrite(rt.workspaceID);
     const tid = this.#termID;
     const sel = this.#selectedSvc();
     const curTerm = tid ? this.#terms.find((t) => t.id === tid) : undefined;
@@ -529,7 +536,10 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
     this.#output.textContent = rtCtx.runtimePreparationCopy(state);
     this.#output.setAttribute("aria-live", "polite");
     if (!state || !rtCtx.UNAVAILABLE_RUNTIME_STATES.has(state.state)) return;
-    const a = rtCtx.computeLifecycleAction(state, kabiroWriteContext.allows(state.workspaceID));
+    const a = rtCtx.computeLifecycleAction(
+      state,
+      rtCtx.kabiroRuntimeContext.allowsWrite(state.workspaceID),
+    );
     this.#statusBanner.append(
       el(
         "button",

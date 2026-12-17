@@ -1,5 +1,19 @@
 import { authorizedKabiroOrigin } from "./kabiro-parent-context";
-import { type KabiroWriterState, kabiroWriteContext } from "./kabiro-write-context";
+
+export type KabiroWriterState = "human" | "agent" | "unavailable";
+
+interface KabiroWriterStatus {
+  readonly state: KabiroWriterState;
+  readonly canWrite: boolean;
+}
+
+/** Display label for workspace editing status. Never grants authority or replaces canWrite. */
+export function kabiroWriterLabel(value: KabiroWriterStatus): string {
+  if (value.state === "unavailable") return "Workspace unavailable";
+  if (value.state === "agent") return "Agent working · Observation mode";
+  if (value.canWrite) return "You are editing";
+  return "Read-only · Observation mode";
+}
 
 export interface KabiroRuntimeReference {
   readonly workspaceID: string;
@@ -179,8 +193,11 @@ export class KabiroRuntimeContext {
     if (this.#value?.workspaceID === rt.workspaceID && this.#value.attemptID === rt.attemptID)
       void this.observe();
   }
-  setWritable(workspaceID: string, allowed: boolean) {
-    if (workspaceID === this.#value?.workspaceID) this.#writable = allowed;
+  allowsWrite(workspaceID: string) {
+    return this.#value?.workspaceID === workspaceID && this.#writable;
+  }
+  agentActiveFor(workspaceID: string) {
+    return this.#value?.workspaceID === workspaceID && this.#value.writerState === "agent";
   }
   async use() {
     const cur = this.#value;
@@ -323,12 +340,8 @@ export class KabiroRuntimeContext {
     }
   }
   #set(value: KabiroRuntimeState) {
-    if (value.workspaceID !== this.#value?.workspaceID)
-      kabiroWriteContext.select(value.workspaceID);
-    if (typeof value.canWrite === "boolean") {
-      this.#writable = value.canWrite;
-      kabiroWriteContext.confirm(value.workspaceID, value.canWrite, value.writerState === "agent");
-    }
+    if (value.workspaceID !== this.#value?.workspaceID) this.#writable = false;
+    if (typeof value.canWrite === "boolean") this.#writable = value.canWrite;
     if (
       this.#value?.workspaceID === value.workspaceID &&
       this.#value.attemptID === value.attemptID &&

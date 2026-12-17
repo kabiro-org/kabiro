@@ -11,7 +11,6 @@ import type { MessageConnection } from "#kabiro-jsonrpc";
 import * as conn from "./kabiro-language-connection";
 import * as rtCtx from "./kabiro-runtime-context";
 import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
-import { kabiroWriteContext } from "./kabiro-write-context";
 
 const CMD_ID = "kabiro.language-tools";
 const STATUS_ID = "kabiro-language-tools";
@@ -189,7 +188,6 @@ export class KabiroLanguageTools
         }
         this.#reconcile();
       }),
-      kabiroWriteContext.subscribe(() => this.#reconcile()),
       monaco.editor.onDidCreateModel((m) => this.#watch(m)),
       ...this.#registerProviders(),
     ]);
@@ -415,7 +413,7 @@ export class KabiroLanguageTools
   #reconcile() {
     const rt = rtCtx.readyRuntime(rtCtx.kabiroRuntimeContext.value);
     const ws = this.#workspaceID;
-    const allowed = Boolean(ws && kabiroWriteContext.allows(ws));
+    const allowed = Boolean(ws && rtCtx.kabiroRuntimeContext.allowsWrite(ws));
     if (rt && ws && rt.workspaceID === ws && allowed && !this.#manuallyDisabled.has(ws))
       this.#enabled.add(ws);
     if (!rt || !ws || rt.workspaceID !== ws || !allowed || !this.#enabled.has(ws)) {
@@ -609,7 +607,7 @@ export class KabiroLanguageTools
     }
     const name = lang === "python" ? "Python" : "TypeScript";
     const peer = this.#peers.get(lang);
-    const allowed = kabiroWriteContext.allows(this.#workspaceID);
+    const allowed = rtCtx.kabiroRuntimeContext.allowsWrite(this.#workspaceID);
     const failure = this.#failures.get(lang) ?? rtCtx.kabiroRuntimeContext.value?.failure;
     const working = this.#busy || Boolean(peer && !peer.ready);
     const text = peer?.ready

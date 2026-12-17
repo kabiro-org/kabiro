@@ -97,6 +97,8 @@ test("quiet observation follows external compute transitions without waking comp
         attemptID: state === "ready" ? runtime.attemptID : null,
         state,
         failure: null,
+        writerState: "human",
+        canWrite: true,
       });
     },
   );
@@ -105,10 +107,10 @@ test("quiet observation follows external compute transitions without waking comp
     if (v) states.push(v.state);
   });
   context.select(runtime.workspaceID);
-  context.setWritable(other, true);
-  context.setWritable(runtime.workspaceID, false);
+  expect(context.allowsWrite(other)).toBe(false);
+  expect(context.allowsWrite(runtime.workspaceID)).toBe(false);
   await Bun.sleep(0);
-  context.setWritable(runtime.workspaceID, true);
+  expect(context.allowsWrite(runtime.workspaceID)).toBe(true);
   await context.observe();
   await context.use();
   expect(states).toEqual(["loading", "stopped"]);
@@ -120,7 +122,6 @@ test("quiet observation follows external compute transitions without waking comp
   // After external stop, authority changes and typing never auto-start compute.
   state = "stopped";
   await context.observe();
-  context.setWritable(runtime.workspaceID, true);
   await context.use();
   expect(context.value?.state).toBe("stopped");
   expect(calls.filter((m) => m === "POST")).toHaveLength(0);
@@ -139,11 +140,16 @@ test("Source activity never wakes paused compute; 409 refreshes and explicit pre
       calls.push(`${init?.method ?? "GET"}:${action}`);
       if (action === "activity") return new Response(null, { status: 409 });
       if (init?.method === "POST") state = "ready";
-      return Response.json({ ...runtime, state, failure: null });
+      return Response.json({
+        ...runtime,
+        state,
+        failure: null,
+        writerState: "human",
+        canWrite: true,
+      });
     },
   );
   context.select(runtime.workspaceID);
-  context.setWritable(runtime.workspaceID, true);
   await Bun.sleep(0);
   state = "paused";
   await context.observe();
@@ -167,11 +173,16 @@ test("failed explicit preparation stays visible and is never repeated by observa
     async (_input, init) => {
       calls.push(init?.method ?? "GET");
       if (init?.method === "POST") throw new Error("Original Start outcome is unconfirmed");
-      return Response.json({ ...runtime, state: "stopped", failure: null });
+      return Response.json({
+        ...runtime,
+        state: "stopped",
+        failure: null,
+        writerState: "human",
+        canWrite: true,
+      });
     },
   );
   context.select(runtime.workspaceID);
-  context.setWritable(runtime.workspaceID, true);
   await Bun.sleep(0);
   await context.prepare();
   expect(context.value?.state).toBe("failed");
@@ -227,11 +238,16 @@ test("capacity-wait 503 on ensure stays visible across starting observations unt
         serverState = "ready";
         return Response.json({ ...runtime, state: "ready", failure: null }, { status: 202 });
       }
-      return Response.json({ ...runtime, state: serverState, failure: null });
+      return Response.json({
+        ...runtime,
+        state: serverState,
+        failure: null,
+        writerState: "human",
+        canWrite: true,
+      });
     },
   );
   context.select(runtime.workspaceID);
-  context.setWritable(runtime.workspaceID, true);
   await Bun.sleep(0);
   await context.prepare();
   expect(context.value).toMatchObject({ state: "failed", failure: capacityError });
@@ -287,6 +303,7 @@ test("Pause shows pending immediately, recovers after a lost response, and block
   const pending = Promise.withResolvers<Response>();
   const calls: Array<{ path: string; method: string }> = [];
   let state = "ready";
+  let canWrite = false;
   let failPause = false;
   const context = new KabiroRuntimeContext(
     () => base,
@@ -303,6 +320,8 @@ test("Pause shows pending immediately, recovers after a lost response, and block
         workspaceID: path.includes(other) ? other : runtime.workspaceID,
         state,
         failure: null,
+        writerState: "human",
+        canWrite,
       });
     },
   );
@@ -312,7 +331,8 @@ test("Pause shows pending immediately, recovers after a lost response, and block
   await context.pause();
   expect(calls.filter((c) => c.path.endsWith("/pause"))).toHaveLength(0);
   // Lost Pause surfaces failed and allows retry.
-  context.setWritable(runtime.workspaceID, true);
+  canWrite = true;
+  await context.observe();
   failPause = true;
   await context.pause();
   expect(context.value).toMatchObject({ ...runtime, state: "failed" });
@@ -339,12 +359,13 @@ test("Pause shows pending immediately, recovers after a lost response, and block
         workspaceID: String(input).includes(other) ? other : runtime.workspaceID,
         state: "ready",
         failure: null,
+        writerState: "human",
+        canWrite: true,
       });
     },
   );
   racer.select(runtime.workspaceID);
   await Bun.sleep(0);
-  racer.setWritable(runtime.workspaceID, true);
   const inFlight = racer.pause();
   racer.select(other);
   await Bun.sleep(0);

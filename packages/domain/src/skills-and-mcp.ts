@@ -444,32 +444,26 @@ export const mcpReviewInput = z.strictObject({
     .max(256),
 });
 
-export const mcpGrantInput = z
-  .object({
-    projectId: z.uuid(),
-    enabled: z.boolean(),
-    expectedVersion: nonNegInt,
-  })
-  .strict();
+export const mcpGrantInput = z.strictObject({
+  projectId: z.uuid(),
+  enabled: z.boolean(),
+  expectedVersion: nonNegInt,
+});
 
-export const skillImportInput = z
-  .object({
-    files: z
-      .array(
-        z
-          .object({
-            path: z.string(),
-            body: z.string(),
-            encoding: z.enum(["utf8", "base64"]),
-            executable: z.boolean().optional(),
-          })
-          .strict(),
-      )
-      .min(1)
-      .max(65),
-    origin: skillContentInput.shape.origin.optional(),
-  })
-  .strict();
+export const skillImportInput = z.strictObject({
+  files: z
+    .array(
+      z.strictObject({
+        path: z.string(),
+        body: z.string(),
+        encoding: z.enum(["utf8", "base64"]),
+        executable: z.boolean().optional(),
+      }),
+    )
+    .min(1)
+    .max(65),
+  origin: skillContentInput.shape.origin.optional(),
+});
 
 export type MCPDefinition = z.infer<typeof mcpDefinition>;
 export type MCPTool = z.infer<typeof mcpTool>;

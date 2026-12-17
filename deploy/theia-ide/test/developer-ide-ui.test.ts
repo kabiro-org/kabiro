@@ -11,10 +11,7 @@ import {
   activityNavigationMessage,
 } from "../kabiro-ide-extension/src/browser/kabiro-activity-message";
 import { KabiroWorkspaceFileSearch } from "../kabiro-ide-extension/src/browser/kabiro-workspace-file-search";
-import {
-  KabiroWriteContext,
-  kabiroWriterLabel,
-} from "../kabiro-ide-extension/src/browser/kabiro-write-context";
+import { kabiroWriterLabel } from "../kabiro-ide-extension/src/browser/kabiro-runtime-context";
 import type { StatusBarEntry } from "../node_modules/@theia/core/lib/browser/status-bar/status-bar";
 import URI from "../node_modules/@theia/core/lib/common/uri";
 import { FileStat } from "../node_modules/@theia/filesystem/lib/common/files";
@@ -88,30 +85,6 @@ describe("developer IDE file search", () => {
       "kabiro-workspace://ws-1/src/index.ts",
       "kabiro-workspace://ws-1/src/invoice-export.ts",
     ]);
-  });
-});
-
-describe("developer IDE write context", () => {
-  test("Theia process controls fail closed and ignore stale Workspace writer responses", () => {
-    const context = new KabiroWriteContext();
-    let updates = 0;
-    const subscription = context.subscribe(() => updates++);
-    expect(context.allows("first")).toBe(false);
-    context.select("first");
-    context.confirm("first", true);
-    expect(context.allows("first")).toBe(true);
-    context.select("second");
-    context.confirm("first", true);
-    expect(context.allows("first")).toBe(false);
-    expect(context.allows("second")).toBe(false);
-    context.confirm("second", true);
-    expect(context.allows("second")).toBe(true);
-    context.confirm("second", false);
-    expect(context.allows("second")).toBe(false);
-    expect(updates).toBe(5);
-    subscription.dispose();
-    context.select(undefined);
-    expect(updates).toBe(5);
   });
 });
 

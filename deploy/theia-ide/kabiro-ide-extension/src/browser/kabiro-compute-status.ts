@@ -11,12 +11,12 @@ import {
   computeLifecycleAction,
   kabiroProcessHub,
   kabiroRuntimeContext,
+  kabiroWriterLabel,
   openKabiroPreview,
   processLabel,
   readyRuntime,
 } from "./kabiro-runtime-context";
 import { KabiroRuntimeContribution } from "./kabiro-runtime-widget";
-import { kabiroWriteContext, kabiroWriterLabel } from "./kabiro-write-context";
 
 const STATUS_BAR_ID = "kabiro-compute-corner";
 const WRITER_STATUS_BAR_ID = "kabiro-writing";
@@ -71,7 +71,6 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
     );
     this.#subs = [
       kabiroRuntimeContext.subscribe(render),
-      kabiroWriteContext.subscribe(render),
       kabiroProcessHub.subscribe(render),
       { dispose: stopParent },
     ];
@@ -142,7 +141,7 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
     const state = kabiroRuntimeContext.value;
     if (!state) return;
     const runtime = readyRuntime(state);
-    const canWrite = kabiroWriteContext.allows(state.workspaceID);
+    const canWrite = kabiroRuntimeContext.allowsWrite(state.workspaceID);
     const items: Array<ActionPick | QuickPickSeparator> = [];
     const pick = (icon: string, label: string, run: () => void, description?: string) =>
       items.push({ label: `$(${icon}) ${label}`, ...(description ? { description } : {}), run });

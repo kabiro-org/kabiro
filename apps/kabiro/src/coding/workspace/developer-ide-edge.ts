@@ -29,21 +29,16 @@ function theiaConnectionToken(headers: Headers) {
   return tok && THEIA_TOKEN_RE.test(tok) ? tok : undefined;
 }
 
-function scopeTheiaConnectionCookie(response: Response, runtimePath: string) {
-  const tok = response.headers
-    .get("set-cookie")
-    ?.match(/(?:^|,\s*)theia-connection-token=([^;]+)/)?.[1];
-  if (!tok || !THEIA_TOKEN_RE.test(tok)) return response;
-  const headers = new Headers(response.headers);
-  headers.set(
-    "set-cookie",
-    `theia-connection-token=${tok}; Path=${runtimePath}; HttpOnly; SameSite=None; Secure; Partitioned`,
-  );
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+function scopeTheiaConnectionCookie(headers: Headers, runtimePath: string): string | undefined {
+  const rawCookies = headers.getSetCookie();
+  const candidates = rawCookies.length ? rawCookies : [headers.get("set-cookie") ?? ""];
+  for (const header of candidates) {
+    const tok = header.match(/(?:^|,\s*)theia-connection-token=([^;,\s]+)/)?.[1];
+    if (tok && THEIA_TOKEN_RE.test(tok)) {
+      return `theia-connection-token=${tok}; Path=${runtimePath}; HttpOnly; SameSite=None; Secure; Partitioned`;
+    }
+  }
+  return undefined;
 }
 
 export interface DeveloperIDEGrant {
@@ -176,17 +171,8 @@ function formatUpstreamResponse(
     );
   }
   const formatted = new Response(upstream.body, { status: upstream.status, headers: outgoing });
-  if (
-    upstream.headers
-      .get("set-cookie")
-      ?.match(/(?:^|,\s*)theia-connection-token=([A-Za-z0-9._~-]{1,256})(?:;|$)/)
-  ) {
-    const scoped = scopeTheiaConnectionCookie(
-      new Response(null, { headers: upstream.headers }),
-      developerIDEPath(userID),
-    ).headers.get("set-cookie");
-    if (scoped) formatted.headers.set("set-cookie", scoped);
-  }
+  const scoped = scopeTheiaConnectionCookie(upstream.headers, developerIDEPath(userID));
+  if (scoped) formatted.headers.set("set-cookie", scoped);
   return formatted;
 }
 

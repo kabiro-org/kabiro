@@ -324,7 +324,7 @@ export async function wireRuntime({
       ? hasActivePolicySession(database.db, {
           userId: userID,
           sessionId: sessionID,
-          policy: await identityPolicy(),
+          policy: identityPolicy(),
           requireAccountActive: true,
         })
       : false;

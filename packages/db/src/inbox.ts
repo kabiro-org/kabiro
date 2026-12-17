@@ -2,8 +2,6 @@ import { and, eq, sql } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { inboxItem } from "#db/schema";
 
-type InboxDb = DbExecutor;
-
 export type InboxItemWrite = {
   userIds: readonly string[];
   itemKey: string;
@@ -19,7 +17,7 @@ export type InboxItemWrite = {
   needsAction: boolean;
 };
 
-export async function upsertInboxItemsIn(db: InboxDb, input: InboxItemWrite): Promise<void> {
+export async function upsertInboxItemsIn(db: DbExecutor, input: InboxItemWrite): Promise<void> {
   const uniqueUsers = [...new Set(input.userIds)].filter(Boolean);
   if (!uniqueUsers.length) return;
   const preview = (input.preview ?? "").slice(0, 500);
@@ -65,7 +63,7 @@ export async function upsertInboxItemsIn(db: InboxDb, input: InboxItemWrite): Pr
 }
 
 export async function resolveInboxItemsIn(
-  db: InboxDb,
+  db: DbExecutor,
   filter: { itemKey?: string; ticketId?: string; userId?: string },
 ): Promise<void> {
   const clauses = [

@@ -4,7 +4,6 @@ import { RuntimeParentOperationError } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { agentActivityStream } from "./service";
 import { classifyBrowserFailure } from "./browser-controller-session";
 import {
   browserMcpResult,
@@ -13,7 +12,7 @@ import {
 } from "./browser-endpoint";
 import type { ActivityEvent, AgentView } from "./contracts";
 import { observeAgentStream } from "./observe-stream";
-import { createAgentService } from "./service";
+import { agentActivityStream, createAgentService } from "./service";
 
 function mkStream(coalesceMS = 0) {
   let notify = () => {};

@@ -15,7 +15,6 @@ import * as git from "./kabiro-git-client";
 import { authorizedKabiroOrigin } from "./kabiro-parent-context";
 import * as rtCtx from "./kabiro-runtime-context";
 import { workspaceScheme } from "./kabiro-workspace-files";
-import { kabiroWriteContext } from "./kabiro-write-context";
 
 export const kabiroGitScheme = "kabiro-git";
 type DiffGroup = "staged" | "working" | "ticket-base";
@@ -408,8 +407,8 @@ export class KabiroScmContribution
     const rt = rtCtx.readyRuntime(this.#runtime);
     const st = this.#provider?.status;
     if (!rt || !st || this.#busy) return undefined;
-    if (!kabiroWriteContext.allows(rt.workspaceID)) {
-      const agent = kabiroWriteContext.agentActiveFor(rt.workspaceID);
+    if (!rtCtx.kabiroRuntimeContext.allowsWrite(rt.workspaceID)) {
+      const agent = rtCtx.kabiroRuntimeContext.agentActiveFor(rt.workspaceID);
       void this.msg.warn(
         agent
           ? "The coding agent is currently editing. Wait for it to finish before making Git changes."
