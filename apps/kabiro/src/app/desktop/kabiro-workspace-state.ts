@@ -119,7 +119,6 @@ export function createKabiroWorkspaceSignals(
   queries: PrimaryDesktopQueries,
   hooks?: {
     onProjectChange?: (projectID: string | undefined) => void;
-    onChatTargetChange?: () => void;
   },
 ) {
   const write =
@@ -152,7 +151,7 @@ export function createKabiroWorkspaceSignals(
     selectedTicketID: () => state.selectedTicketID,
     setSelectedTicketID: write("selectedTicketID"),
     chatTarget: () => state.chatTarget,
-    setChatTarget: write("chatTarget", hooks?.onChatTargetChange),
+    setChatTarget: write("chatTarget"),
     chatHistory: () => state.chatHistory,
     setChatHistory: write("chatHistory"),
     crossProjectReturn: () => state.crossProjectReturn,
@@ -394,12 +393,14 @@ export function createKabiroWorkspaceControllers(
 
   async function revealOpenedInboxItem(item: InboxItem, convTarget: boolean, signal: AbortSignal) {
     routeInboxTarget(item, convTarget);
+    await Promise.resolve();
     if (signal.aborted || signals.selectedProjectID() !== item.projectId) return;
     if (convTarget) await reads.refreshConversation(item.projectId, item.ticketId ?? undefined);
     else if (item.target === "review") patchInbox({ feedbackID: item.targetId ?? undefined });
     if (item.ticketId && item.target !== "inputs") await reads.refreshTicketDetail(item.ticketId);
     if (signal.aborted) return;
     windowState.setWorkspaceFocusTarget(undefined);
+    await Promise.resolve();
     if (signal.aborted) return;
     await revealInboxSource(inboxSourceSelector(item), signal);
     if (item.unread) await inbox.mark(item, "read");
@@ -413,6 +414,7 @@ export function createKabiroWorkspaceControllers(
       workspaceActions.selectProject(item.projectId, true, false);
       const switching = new AbortController();
       inboxNavigation = switching;
+      await Promise.resolve();
       if (switching.signal.aborted || signals.selectedProjectID() !== item.projectId) return;
     }
     const nav = new AbortController();

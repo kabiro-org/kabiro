@@ -20,6 +20,7 @@ import {
   writeCachedDesktopBackground,
 } from "./artworks";
 import {
+  type ChatTarget,
   closePane as closeLayoutPane,
   createInitialDesktopLayout,
   type DesktopLayoutState,
@@ -156,10 +157,13 @@ export interface KabiroWindowStateDependencies {
   currentWorkspaceState: Accessor<ProjectWorkspaceState | undefined>;
   selectedProjectID: Accessor<string | undefined>;
   selectedProject: Accessor<DesktopProject | undefined>;
+  chatTarget?: Accessor<ChatTarget> | undefined;
   canManageProject: () => boolean;
   saveDesktopBackground: (projectId: string, key: DesktopBackgroundKey) => Promise<unknown>;
   setError: Setter<string>;
-  onChatOpenChange?: ((open: boolean) => void) | undefined;
+  onPersistDesktopState?:
+    | ((pid: string, chatOpen: boolean, activeThreadTicketId: string | null) => void)
+    | undefined;
 }
 
 export function createKabiroWindowState(dependencies: KabiroWindowStateDependencies) {
@@ -217,13 +221,12 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   }
 
   function updateLayout(updater: (cur: DesktopLayoutState) => DesktopLayoutState) {
-    let [restore, closed, chatChanged] = [false, false, false];
+    let [restore, closed] = [false, false];
     let committed = untrack(layoutState);
     setLayoutState((prev) => {
       const next = updater(prev);
       committed = next;
       if (next === prev) return prev;
-      chatChanged = (prev.primary === "chat") !== (next.primary === "chat");
       closed = !next.workspaceVisible;
       restore =
         !next.workspaceVisible &&
@@ -235,7 +238,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     });
     if (closed) setWorkspaceFocusTarget(undefined);
     if (restore) restoreOpenerFocus(workspaceOpener, workspaceVisible);
-    if (chatChanged) dependencies.onChatOpenChange?.(committed.primary === "chat");
     return committed;
   }
 
@@ -326,21 +328,26 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
       const tab = workspaceVisible() ? activeWorkspaceTab() : undefined;
       const titleKey = tab ? LOCALIZED_TAB_TITLES[tab.view] : undefined;
       const project = dependencies.selectedProject();
+      const target = dependencies.chatTarget?.();
       return [
         titleKey ? t(titleKey) : (tab?.label ?? ""),
         project?.name ?? "",
         project?.id ?? "",
         project?.desktopBackgroundKey ?? "",
         desktopBackgroundKey(),
+        dependencies.selectedProjectID() ?? "",
+        agentOpen(),
+        target?.kind === "ticket" ? target.ticketID : null,
       ] as const;
     },
-    ([tab, projectName, projectID, savedKey, activeKey]) => {
+    ([tab, projectName, projectID, savedKey, activeKey, selectedID, chatOpen, threadTicketID]) => {
       if (typeof document !== "undefined") {
         document.title = [tab, projectName, "Kabiro"].filter(Boolean).join(" · ");
         if (activeKey) document.documentElement.dataset["background"] = activeKey;
       }
       if (savedKey)
         writeCachedDesktopBackground(savedKey as DesktopBackgroundKey, projectID || undefined);
+      if (selectedID) dependencies.onPersistDesktopState?.(selectedID, chatOpen, threadTicketID);
     },
   );
 

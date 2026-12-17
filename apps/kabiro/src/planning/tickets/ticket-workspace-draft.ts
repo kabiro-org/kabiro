@@ -384,7 +384,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     scheduleAutosave,
     keepMyDraft: () => {
       rebaseOnSaved("dirty");
-      void saveChanges();
+      queueMicrotask(() => void saveChanges());
     },
     useSavedVersion: () => {
       autosave.cancel();
@@ -411,6 +411,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
           },
         ),
       });
+      await Promise.resolve();
       if (ownsEditor()) await saveChanges();
     },
   };

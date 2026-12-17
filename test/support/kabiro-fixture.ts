@@ -4,7 +4,7 @@ import { createDatabase } from "#db/client";
 export async function signIn(page: Page) {
   const email = process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local";
   const password = process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password";
-  await page.goto("/");
+  await page.goto("/", { waitUntil: "networkidle" });
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -58,6 +58,9 @@ export async function deleteKabiroProject(
       await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id = NULL, approved_technical_design_revision_id = NULL, requirement_approved_by = NULL, requirement_approved_at = NULL WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.verification WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
+      await tx`DELETE FROM kabiro.development_workspace WHERE project_id = ${projectID}`;
+      await tx`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
+      await tx`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
       for (const table of PROJECT_CHILD_TABLES)
         await tx`DELETE FROM kabiro.${tx(table)} WHERE project_id = ${projectID}`;

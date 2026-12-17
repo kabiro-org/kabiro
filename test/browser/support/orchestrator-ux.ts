@@ -61,6 +61,14 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
         })}::text::jsonb
       )
     `;
+    await sql`
+      INSERT INTO kabiro.inbox_item(id, user_id, item_key, kind, event_id, project_id, ticket_id, title, preview, target, target_id, needs_action, unread)
+      VALUES (
+        ${crypto.randomUUID()}, ${userID}, ${`question:${questionEntryID}`}, 'question', ${questionEntryID},
+        ${projectID}, ${questionTicketID}, 'Clarify billing flow', 'When should invoices generate?',
+        'conversation', ${questionEntryID}, true, true
+      )
+    `;
     const reqBody = JSON.stringify({
       summary: "Apply warm dark surface tokens.",
       acceptanceCriteria: ["Surface contrast >= 4.5"],

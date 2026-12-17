@@ -61,6 +61,7 @@ export function createDesktopSpaceActions(
     }));
 
   async function refreshConversationAndFocus(projectID: string, exactTicket?: string | null) {
+    await Promise.resolve();
     if (signals.selectedProjectID() !== projectID) return;
     const expected = exactTicket === null ? signals.assistantTicketID() : exactTicket;
     if (exactTicket !== null && signals.assistantTicketID() !== expected) return;
@@ -114,9 +115,9 @@ export function createDesktopSpaceActions(
 
   async function selectChatTarget(
     next: ChatTarget,
-    options?: { recordHistory?: boolean; openDock?: boolean },
+    options?: { recordHistory?: boolean; openDock?: boolean; projectID?: string },
   ) {
-    const projectID = signals.selectedProjectID();
+    const projectID = options?.projectID ?? signals.selectedProjectID();
     const from = untrack(signals.chatTarget);
     if (next.kind === "orchestrator") {
       signals.setChatHistory([]);
@@ -249,7 +250,11 @@ export function createDesktopSpaceActions(
       if (cross) {
         signals.setCrossProjectReturn(undefined);
         workspaceActions.selectProject(cross.projectID);
-        return selectChatTarget(cross.target, { recordHistory: false, openDock: true });
+        return selectChatTarget(cross.target, {
+          recordHistory: false,
+          openDock: true,
+          projectID: cross.projectID,
+        });
       }
       await selectChatTarget({ kind: "orchestrator" }, { recordHistory: false });
     },

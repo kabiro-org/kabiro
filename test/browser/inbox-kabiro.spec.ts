@@ -62,6 +62,9 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
             VALUES(${questionID},${conversationID},1,'question','project-agent','plan',
               ${`Which customer flow for Project ${index + 1}?`},
               ${JSON.stringify({ question: { type: "free-text", prompt: `Which customer flow for Project ${index + 1}?`, placeholder: "Describe the customer flow" } })}::text::jsonb)`;
+          await database.client`INSERT INTO kabiro.inbox_item(id,user_id,item_key,kind,event_id,project_id,ticket_id,title,preview,target,target_id,needs_action,unread)
+            VALUES(${crypto.randomUUID()},${administrator.id},${`question:${questionID}`},'question',${questionID},${projectID},${ticketID},
+              ${`Clarify invoice flow ${index + 1}`},${`Which customer flow for Project ${index + 1}?`},'conversation',${questionID},true,true)`;
           await notifyInvalidation(database.db, [
             { projectId: projectID, scope: "inbox" },
             { projectId: projectID, scope: "conversation" },

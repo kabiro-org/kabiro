@@ -398,15 +398,6 @@ function buildDesktopContext(
   });
   let hydratedProjectID: string | undefined;
   let hydratingDesktopState = false;
-  const persistDesktopState = () => {
-    const pid = untrack(signals.selectedProjectID);
-    if (lifecycle.disposed || hydratingDesktopState || !pid || hydratedProjectID !== pid) return;
-    const target = untrack(signals.chatTarget);
-    writeStoredDesktopState(userID, pid, {
-      chatOpen: untrack(windowState.agentOpen),
-      activeThreadTicketId: target.kind === "ticket" ? target.ticketID : null,
-    });
-  };
   const hydrateProjectDesktopState = (pid: string | undefined) => {
     if (lifecycle.disposed) return;
     if (!pid) {
@@ -432,7 +423,6 @@ function buildDesktopContext(
   };
   const signals = createKabiroWorkspaceSignals(storePair, primaryQueries, {
     onProjectChange: hydrateProjectDesktopState,
-    onChatTargetChange: persistDesktopState,
   });
 
   const [userProfile, setUserProfile] = createSignal<UserProfileSnapshot>({
@@ -469,11 +459,15 @@ function buildDesktopContext(
     selectedProjectID: signals.selectedProjectID,
     selectedProject: () =>
       planning.projects.data()?.find((p) => p.id === signals.selectedProjectID()),
+    chatTarget: signals.chatTarget,
     canManageProject: permissions.canManageProject,
     saveDesktopBackground: (projectId, desktopBackgroundKey) =>
       optimisticSetProjectBackground(planning.projectsQuery, { projectId, desktopBackgroundKey }),
     setError,
-    onChatOpenChange: persistDesktopState,
+    onPersistDesktopState(pid, chatOpen, activeThreadTicketId) {
+      if (lifecycle.disposed || hydratingDesktopState || hydratedProjectID !== pid) return;
+      writeStoredDesktopState(userID, pid, { chatOpen, activeThreadTicketId });
+    },
   });
 
   const trashScope = () => {

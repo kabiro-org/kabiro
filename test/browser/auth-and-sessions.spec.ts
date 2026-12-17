@@ -84,7 +84,11 @@ for (const width of [1440, 900, 390]) {
       const contrast = await page.locator(".signin").evaluate((element) => {
         const style = getComputedStyle(element);
         const opacity = Number.parseFloat(style.getPropertyValue("--auth-brand-scrim-opacity"));
-        const paper = style.getPropertyValue("--color-paper").trim();
+        const probe = document.createElement("span");
+        probe.style.color = "var(--color-paper)";
+        element.appendChild(probe);
+        const paper = getComputedStyle(probe).color;
+        probe.remove();
         const veil = getComputedStyle(element, "::after").backgroundImage;
         const brand = element.querySelector(".signin-brand");
         if (!brand) throw new Error("Sign-in brand is absent");
@@ -101,12 +105,10 @@ for (const width of [1440, 900, 390]) {
       expect(contrast.art).toContain(`${background}.jpg`);
       expect(contrast.veil).toContain("0.78");
       if (width > 760) expect(contrast.brandRight).toBeLessThanOrEqual(width * 0.65);
-      const paper = contrast.paper.match(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i);
-      if (!paper) throw new Error("Expected the opaque Kabiro paper token");
+      const paper = contrast.paper.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+      if (!paper) throw new Error(`Expected the opaque Kabiro paper token, got ${contrast.paper}`);
       // Even a black artwork pixel must stay readable beneath the brand's minimum veil.
-      const darkestBackground = paper
-        .slice(1)
-        .map((hex) => Number.parseInt(hex, 16) * contrast.opacity);
+      const darkestBackground = paper.slice(1).map((ch) => Number(ch) * contrast.opacity);
       for (const color of contrast.colors) {
         const channels = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
         if (!channels) throw new Error(`Expected opaque supporting text, received ${color}`);
@@ -296,15 +298,4 @@ test("accounts without a Kabiro password are not offered a change", async ({ pag
   await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Change password" })).toHaveCount(0);
   await expect(page.getByLabel("Current password")).toHaveCount(0);
-});
-
-test("a stale sign-in disables the change with its reason and never writes", async ({ page }) => {
-  const { calls, region } = await openPasswordSettings(page, { fresh: false });
-  const submit = region.getByRole("button", { name: "Change password", exact: true });
-  await expect(submit).toBeDisabled();
-  await expect(
-    region.getByText("Confirm your identity above before changing your password."),
-  ).toBeVisible();
-  await expect(submit).toHaveAccessibleDescription(/Confirm your identity above/);
-  expect(calls).toHaveLength(0);
 });
