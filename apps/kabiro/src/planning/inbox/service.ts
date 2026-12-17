@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { upsertInboxItemsIn } from "#db/inbox";
 import {
   notifyInvalidation,
@@ -26,16 +26,15 @@ const memberCapabilities = {
   manage: sql<boolean>`${projectMembership.manageProject} OR ${authUser.administratorSince} IS NOT NULL`,
 };
 
-const peopleIn = (tx: DatabaseTransaction, projectID: string): Promise<AttentionPerson[]> =>
-  drizzleTransaction(tx)
+const peopleIn = (db: DbExecutor, projectID: string): Promise<AttentionPerson[]> =>
+  db
     .select({ id: authUser.id, name: authUser.name, ...memberCapabilities })
     .from(projectMembership)
     .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
     .where(and(eq(projectMembership.projectId, projectID), isNull(authUser.disabledAt)))
     .orderBy(sql`lower(${authUser.name})`, authUser.id);
 
-async function readTicketAttentionIn(tx: DatabaseTransaction, userID: string, ticketID: string) {
-  const db = drizzleTransaction(tx);
+async function readTicketAttentionIn(db: DbExecutor, userID: string, ticketID: string) {
   const [found] = await db
     .select({
       id: ticket.id,
@@ -51,8 +50,8 @@ async function readTicketAttentionIn(tx: DatabaseTransaction, userID: string, ti
       and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
     );
   if (!found) throw new CommandError("not-found", "Ticket not found");
-  await projectAuthorityIn(tx, userID, found.projectId);
-  const people = await peopleIn(tx, found.projectId);
+  await projectAuthorityIn(db, userID, found.projectId);
+  const people = await peopleIn(db, found.projectId);
   const override = found.followerOverrides[userID];
   const following =
     override !== undefined
@@ -70,12 +69,7 @@ async function readTicketAttentionIn(tx: DatabaseTransaction, userID: string, ti
   };
 }
 
-const setTicketFollowIn = (
-  db: ReturnType<typeof drizzleTransaction>,
-  ticketID: string,
-  userID: string,
-  following: boolean,
-) =>
+const setTicketFollowIn = (db: DbExecutor, ticketID: string, userID: string, following: boolean) =>
   db
     .update(ticket)
     .set({
@@ -162,20 +156,21 @@ export function createInboxService(database: InboxDatabase) {
   return {
     list: (userID: string) => listInbox(database, userID),
     people: (userID: string, projectID: string) =>
-      database.client.begin(async (tx) => {
+      database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID);
         return peopleIn(tx, projectID);
       }),
     ticket: (userID: string, ticketID: string) =>
-      database.client.begin(async (tx) => (await readTicketAttentionIn(tx, userID, ticketID)).view),
+      database.db.transaction(
+        async (tx) => (await readTicketAttentionIn(tx, userID, ticketID)).view,
+      ),
     responsibility: (
       userID: string,
       ticketID: string,
       input: z.output<typeof responsibilityInput>,
     ) =>
-      database.client.begin(async (tx) => {
-        const db = drizzleTransaction(tx);
-        const current = await readTicketAttentionIn(tx, userID, ticketID);
+      database.db.transaction(async (db) => {
+        const current = await readTicketAttentionIn(db, userID, ticketID);
         if (input.responsibleId && !current.view.people.some((p) => p.id === input.responsibleId))
           throw new CommandError("conflict", "Choose an active member of this Project.");
         const [updated] = await db
@@ -210,11 +205,11 @@ export function createInboxService(database: InboxDatabase) {
               targetId: ticketID,
               needsAction: false,
             });
-            await notifyUserInboxInvalidation(tx, input.responsibleId);
+            await notifyUserInboxInvalidation(db, input.responsibleId);
           }
         }
         await notifyInvalidation(
-          tx,
+          db,
           ticketInvalidationEvents({
             projectId: current.projectID,
             ticketId: ticketID,
@@ -222,17 +217,12 @@ export function createInboxService(database: InboxDatabase) {
             conversation: true,
           }),
         );
-        return (await readTicketAttentionIn(tx, userID, ticketID)).view;
+        return (await readTicketAttentionIn(db, userID, ticketID)).view;
       }),
     follow: (userID: string, ticketID: string, following: boolean) =>
-      database.client.begin(async (tx) => {
+      database.db.transaction(async (tx) => {
         const current = await readTicketAttentionIn(tx, userID, ticketID);
-        const [updated] = await setTicketFollowIn(
-          drizzleTransaction(tx),
-          ticketID,
-          userID,
-          following,
-        );
+        const [updated] = await setTicketFollowIn(tx, ticketID, userID, following);
         if (!updated) throw new CommandError("not-found", "Ticket not found");
         await notifyInvalidation(
           tx,
@@ -241,9 +231,8 @@ export function createInboxService(database: InboxDatabase) {
         return { ...current.view, following };
       }),
     receipt: (userID: string, input: z.output<typeof inboxReceiptInput>) =>
-      database.client.begin(async (tx) => {
-        await requireActiveAccountIn(tx, userID);
-        const db = drizzleTransaction(tx);
+      database.db.transaction(async (db) => {
+        await requireActiveAccountIn(db, userID);
         const [row] = await db
           .select({ id: inboxItem.id, needsAction: inboxItem.needsAction })
           .from(inboxItem)
@@ -263,7 +252,7 @@ export function createInboxService(database: InboxDatabase) {
             updatedAt: sql`now()`,
           })
           .where(eq(inboxItem.id, row.id));
-        await notifyUserInboxInvalidation(tx, userID);
+        await notifyUserInboxInvalidation(db, userID);
       }),
   };
 }

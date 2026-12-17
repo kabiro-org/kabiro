@@ -1,7 +1,7 @@
 import { and, eq, exists, isNotNull, isNull, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import type { KabiroAuth } from "#auth/server";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
   authUser,
   change as changeTable,
@@ -205,7 +205,7 @@ export function createForgeIdentityRoutes(options: {
     await access.requireSystemManager(userID);
     const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
     if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
-    const db = drizzleTransaction(options.database.client);
+    const db = options.database.db;
 
     if (path.endsWith("/client")) {
       const input = z

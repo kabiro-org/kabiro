@@ -1,6 +1,5 @@
 import { APIError } from "better-auth";
 import { and, DrizzleQueryError, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
 import { authAccount, authSession, authUser } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
@@ -76,7 +75,7 @@ export function createSessionAccessHelpers(deps: {
   adminPassword: string | undefined;
 }) {
   const { database, auth, policy, adminEmail, adminName, adminPassword } = deps;
-  const { client, db } = database;
+  const { db } = database;
 
   async function readSession(request: Request) {
     const resolved = await deferSessionAccessCheck.run(true, () =>
@@ -158,10 +157,9 @@ export function createSessionAccessHelpers(deps: {
           message: "Accounts are provisioned through company sign-in",
         });
       const password = await (await auth.$context).password.hash(input.password);
-      return client
-        .begin(async (sql) => {
+      return db
+        .transaction(async (tx) => {
           const id = crypto.randomUUID();
-          const tx = drizzleTransaction(sql);
           const [user] = await tx
             .insert(authUser)
             .values({ id, name: input.name, email: input.email.toLowerCase(), emailVerified: true })
@@ -220,9 +218,8 @@ export function createSessionAccessHelpers(deps: {
       )
         throw new PasswordChangeError("wrong-password", "The current password is incorrect.");
       const hash = await context.password.hash(input.newPassword);
-      await client
-        .begin(async (sql) => {
-          const tx = drizzleTransaction(sql);
+      await db
+        .transaction(async (tx) => {
           await tx
             .update(authAccount)
             .set({ password: hash, updatedAt: expression`now()` })

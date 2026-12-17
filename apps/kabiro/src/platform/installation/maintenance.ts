@@ -1,5 +1,5 @@
 import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { agentTurn, installationSetting } from "#db/schema";
 import { createKeyedQueue } from "../../shared/singleflight";
@@ -112,8 +112,8 @@ export async function installationInMaintenance(database: Database) {
 }
 
 export async function beginInstallationMaintenance(database: Database) {
-  await database.client.begin(async (sql) => {
-    const [state] = await drizzleTransaction(sql)
+  await database.db.transaction(async (tx) => {
+    const [state] = await tx
       .update(installationSetting)
       .set({
         state: "enabled",
@@ -123,7 +123,7 @@ export async function beginInstallationMaintenance(database: Database) {
       .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY))
       .returning({ key: installationSetting.key });
     if (!state) throw new Error("Installation maintenance state is unavailable");
-    const [work] = await sql<{ active: boolean }[]>`
+    const [work] = await tx.execute<{ active: boolean }>(expression`
       SELECT
         EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE state IN ('pending','dispatching','running'))
         OR EXISTS(
@@ -134,12 +134,12 @@ export async function beginInstallationMaintenance(database: Database) {
           SELECT 1 FROM kabiro.project p
           WHERE p.setup_state->'inspection'->>'state' IN ('inspecting','confirming')
         )
-        AS active`;
+        AS active`);
     if (work?.active)
       throw new Error(
         "Finish or explicitly stop active and unresolved work before upgrading. The running installation was not changed.",
       );
-    await notifyInvalidation(drizzleTransaction(sql), { kind: "setting", key: "maintenance" });
+    await notifyInvalidation(tx, { kind: "setting", key: "maintenance" });
   });
   invalidateMaintenanceCache(database);
 }

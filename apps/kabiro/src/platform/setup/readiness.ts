@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { and, eq, sql as expression } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
 import type { SetupTask } from "#domain/project";
@@ -110,7 +110,7 @@ export function createSetupReadiness(input: {
   validateActorTemplate?(projectID: string): Promise<void>;
   access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
 }) {
-  const { client: sql, db } = input.database;
+  const { db } = input.database;
   const access = input.access ?? createAccessController(input.database);
   const active = new Map<string, Promise<void>>();
   let stopping = false;
@@ -132,8 +132,7 @@ export function createSetupReadiness(input: {
   };
 
   async function seedTasks(projectID: string, userID: string): Promise<ReadinessMap> {
-    return sql.begin(async (transaction) => {
-      const tx = drizzleTransaction(transaction);
+    return db.transaction(async (tx) => {
       const current = await readReadiness(projectID, tx);
       if (!current) return {};
       const now = new Date().toISOString();
@@ -151,7 +150,7 @@ export function createSetupReadiness(input: {
           setupReadiness: expression`COALESCE(${project.setupReadiness}, '{}'::jsonb) || ${JSON.stringify(current)}::text::jsonb`,
         })
         .where(eq(project.id, projectID));
-      await notifyLifecycle(projectID, transaction);
+      await notifyLifecycle(projectID, tx);
       return current;
     });
   }
@@ -163,8 +162,7 @@ export function createSetupReadiness(input: {
       existing: ProjectSetupReadinessEntry | undefined,
     ) => { next: ProjectSetupReadinessEntry; result: T } | null,
   ): Promise<T | undefined> {
-    return sql.begin(async (transaction) => {
-      const tx = drizzleTransaction(transaction);
+    return db.transaction(async (tx) => {
       const current = await readReadiness(projectID, tx);
       if (!current) return undefined;
       const existing = current[name];
@@ -181,7 +179,7 @@ export function createSetupReadiness(input: {
         .where(and(eq(project.id, projectID), stateGuard))
         .returning({ id: project.id });
       if (!saved) return undefined;
-      await notifyLifecycle(projectID, transaction);
+      await notifyLifecycle(projectID, tx);
       return planned.result;
     });
   }
@@ -407,9 +405,8 @@ export function createSetupReadiness(input: {
   }
 
   async function observeWikiRetry(projectID: string, userID: string, generationID: string) {
-    await sql.begin(async (transaction) => {
-      const tx = drizzleTransaction(transaction);
-      await projectAuthorityIn(transaction, userID, projectID);
+    await db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID);
       const [row] = await tx
         .select({ setupReadiness: project.setupReadiness, knowledgeState: project.knowledgeState })
         .from(project)
@@ -438,7 +435,7 @@ export function createSetupReadiness(input: {
           ),
         )
         .returning({ id: project.id });
-      if (updated) await notifyLifecycle(projectID, transaction);
+      if (updated) await notifyLifecycle(projectID, tx);
     });
   }
 

@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import type { KabiroAuth } from "#auth/server";
-import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import {
   membershipInvalidationEvents,
   notifyInvalidation,
@@ -27,7 +27,7 @@ type Membership = { userId: string; role: ProjectRole; manageProject: boolean };
 type MembershipSetting = { email: string; role: ProjectRole; manageProject: boolean };
 
 async function lockAccountAccess(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   userID: string,
   mode: "update" | "no key update" = "no key update",
 ) {
@@ -41,7 +41,7 @@ async function lockAccountAccess(
 }
 
 async function ensureOtherProjectManagerIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   projectID: string,
   excludeUserID: string,
 ) {
@@ -66,8 +66,7 @@ async function ensureOtherProjectManagerIn(
 }
 
 async function writeMembershipIn(
-  sql: Parameters<typeof notifyInvalidation>[0],
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   projectID: string,
   actorID: string,
   targetID: string,
@@ -80,7 +79,7 @@ async function writeMembershipIn(
       .where(
         and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, targetID)),
       );
-    if (previous) await notifyInvalidation(sql, membershipInvalidationEvents(projectID, targetID));
+    if (previous) await notifyInvalidation(db, membershipInvalidationEvents(projectID, targetID));
     return null;
   }
   const [saved] = await db
@@ -108,7 +107,7 @@ async function writeMembershipIn(
     });
   if (!saved) throw new CommandError("conflict", "Project membership was not saved");
   if (!previous || previous.role !== saved.role || previous.manageProject !== saved.manageProject)
-    await notifyInvalidation(sql, membershipInvalidationEvents(projectID, targetID));
+    await notifyInvalidation(db, membershipInvalidationEvents(projectID, targetID));
   return saved;
 }
 
@@ -119,9 +118,8 @@ export function createMembershipCommands(database: Database) {
       actorID: string;
       target: MembershipSetting | { userID: string };
     }): Promise<Membership | null> {
-      return database.client.begin(async (sql) => {
-        await projectAuthorityIn(sql, input.actorID, input.projectID, true);
-        const db = drizzleTransaction(sql);
+      return database.db.transaction(async (db) => {
+        await projectAuthorityIn(db, input.actorID, input.projectID, true);
         const [target] = await db
           .select({ id: authUser.id })
           .from(authUser)
@@ -146,7 +144,7 @@ export function createMembershipCommands(database: Database) {
           );
         const setting = "email" in input.target ? input.target : null;
         if (setting) {
-          await requireActiveAccountIn(sql, target.id);
+          await requireActiveAccountIn(db, target.id);
           if (
             target.id === input.actorID &&
             setting.role === "developer" &&
@@ -159,15 +157,7 @@ export function createMembershipCommands(database: Database) {
         }
         if (previous?.manageProject && !setting?.manageProject)
           await ensureOtherProjectManagerIn(db, input.projectID, target.id);
-        return writeMembershipIn(
-          sql,
-          db,
-          input.projectID,
-          input.actorID,
-          target.id,
-          previous,
-          setting,
-        );
+        return writeMembershipIn(db, input.projectID, input.actorID, target.id, previous, setting);
       });
     },
   };
@@ -187,10 +177,9 @@ export function createAccessService(options: {
   const memberships = createMembershipCommands(database);
 
   const endSessions = async (actorID: string, userID: string, requireManager: boolean) => {
-    await database.client.begin(async (sql) => {
-      if (requireManager) await requireSystemManagerIn(sql, actorID);
-      else await requireActiveAccountIn(sql, actorID);
-      const db = drizzleTransaction(sql);
+    await database.db.transaction(async (db) => {
+      if (requireManager) await requireSystemManagerIn(db, actorID);
+      else await requireActiveAccountIn(db, actorID);
       await lockAccountAccess(db, userID);
       await db.delete(authSession).where(eq(authSession.userId, userID));
     });
@@ -308,9 +297,8 @@ export function createAccessService(options: {
       }
     },
     async setAccountAccess(actorID: string, userID: string, disabled: boolean) {
-      const enqueued = await database.client.begin(async (sql) => {
-        await requireSystemManagerIn(sql, actorID);
-        const db = drizzleTransaction(sql);
+      const enqueued = await database.db.transaction(async (db) => {
+        await requireSystemManagerIn(db, actorID);
         if (disabled && (actorID === userID || userID === emergencyAdministratorID))
           throw new CommandError(
             "conflict",
@@ -360,7 +348,7 @@ export function createAccessService(options: {
         if (disabled) await db.delete(authSession).where(eq(authSession.userId, userID));
         const changed = disabled || previous.disabledAt !== null;
         if (changed)
-          await notifyUserInboxInvalidation(sql, userID, {
+          await notifyUserInboxInvalidation(db, userID, {
             includeAuth: true,
             includeShared: true,
           });
