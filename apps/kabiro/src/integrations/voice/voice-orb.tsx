@@ -1,6 +1,5 @@
 import { bindLayer } from "@ui-sdk/core";
 import { createSignal, onSettled, Show, untrack } from "solid-js";
-import type { OrbPalette } from "../../agents/studio/agent-orb";
 import { t } from "../../app/i18n/client";
 import { focusableMenuElements } from "../../app/ui/popover";
 import type { DuplexAudioEngine } from "./duplex-audio";
@@ -8,7 +7,13 @@ import { prefersReducedMotion, tryIgnore } from "./voice-audio-worklet";
 
 type OrbState = "connecting" | "listening" | "speaking" | "error";
 
-type OrbColors = Pick<OrbPalette, "base" | "deep" | "swirlA" | "swirlB" | "rgb">;
+type OrbColors = {
+  base: string;
+  deep: string;
+  swirlA: string;
+  swirlB: string;
+  rgb: string;
+};
 
 const LOGICAL_SIZE = 200;
 const DEFAULT_PALETTE: OrbColors = {
@@ -109,7 +114,7 @@ function trapModalTab(dialogEl: HTMLElement | undefined, event: KeyboardEvent) {
 
 export function AgentVoiceOrb(props: {
   agentName: string;
-  palette?: OrbPalette | undefined;
+  palette?: OrbColors | undefined;
   wsUrl: string;
   audio: DuplexAudioEngine;
   onAudioEvent: {

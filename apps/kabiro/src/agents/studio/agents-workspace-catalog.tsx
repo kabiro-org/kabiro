@@ -206,9 +206,7 @@ export function AgentsCatalogHome(props: {
                       <Show when={agent.runtime}>
                         {(rt) => (
                           <span class="hidden flex-none rounded-pill border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-muted lg:inline">
-                            {rt().kind === "http"
-                              ? `HTTP · ${(rt() as { app: string }).app}`
-                              : "CLI"}
+                            {`HTTP · ${rt().app}`}
                           </span>
                         )}
                       </Show>

@@ -17,7 +17,6 @@ import {
 type WorkspaceAgentExecutionResult =
   | {
       executed: true;
-      runtimeKind: "http";
       outputText: string;
       modelId: string;
       durationMs: number;
@@ -27,12 +26,7 @@ type WorkspaceAgentExecutionResult =
     }
   | {
       executed: false;
-      reason?:
-        | "compile-error"
-        | "not-found"
-        | "adapter-error"
-        | "workspace-unavailable"
-        | undefined;
+      reason?: "adapter-error" | "workspace-unavailable" | undefined;
       error?: string | undefined;
     };
 
@@ -55,13 +49,11 @@ export type WorkspaceAgentExecutor = {
     modelId?: string | undefined;
     runtime?: AgentRuntimeAdapter | undefined;
     systemContract?: SystemContract | null | undefined;
-    sessionId?: string | undefined;
     preferTarget?: "personal" | "staging" | undefined;
     message: string;
     history: readonly ProjectAgentChatMessage[];
     signal?: AbortSignal | undefined;
     onDelta?: ((text: string) => void) | undefined;
-    onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
   }): Promise<WorkspaceAgentExecutionResult>;
   runEvalCommand(input: {
     userID: string;
@@ -212,7 +204,6 @@ function createCommandWaiter(
 type CommandOutputState = {
   stdout: string;
   stderr: string;
-  lineBuf: string;
   stdoutOffset: number;
   stderrOffset: number;
 };
@@ -220,19 +211,9 @@ type CommandOutputState = {
 function applyCommandOutputPage(
   state: CommandOutputState,
   page: Awaited<ReturnType<ReturnType<typeof createWorkspaceCommands>["read"]>>,
-  onStdoutLine: ((line: string) => void) | undefined,
 ): boolean {
-  if (page.stdout) {
+  if (page.stdout)
     state.stdout = appendBoundedTail(state.stdout, page.stdout, MAX_CAPTURED_STDOUT_BYTES);
-    if (onStdoutLine) {
-      let rest = state.lineBuf + page.stdout;
-      for (let nl = rest.indexOf("\n"); nl !== -1; nl = rest.indexOf("\n")) {
-        onStdoutLine(rest.slice(0, nl).trim());
-        rest = rest.slice(nl + 1);
-      }
-      state.lineBuf = rest.slice(-64_000);
-    }
-  }
   if (page.stderr)
     state.stderr = appendBoundedTail(state.stderr, page.stderr, MAX_CAPTURED_STDERR_BYTES);
   if ("stdoutNext" in page && typeof page.stdoutNext === "number")
@@ -250,19 +231,11 @@ async function waitForWorkspaceCommand(input: {
   commandID: string;
   timeoutMs: number;
   start: () => Promise<void>;
-  onStdoutLine?: ((line: string) => void) | undefined;
   signal?: AbortSignal | undefined;
 }): Promise<WorkspaceCommandOutcome> {
-  const { workspaceCommands, attemptID, userID, commandID, timeoutMs, onStdoutLine, signal } =
-    input;
+  const { workspaceCommands, attemptID, userID, commandID, timeoutMs, signal } = input;
   const waiter = createCommandWaiter(input.onCommandState, attemptID, commandID, signal);
-  const state: CommandOutputState = {
-    stdout: "",
-    stderr: "",
-    lineBuf: "",
-    stdoutOffset: 0,
-    stderrOffset: 0,
-  };
+  const state: CommandOutputState = { stdout: "", stderr: "", stdoutOffset: 0, stderrOffset: 0 };
   const fail = async (
     failureReason: "aborted" | "read-error" | "timeout",
     suffix: string,
@@ -279,7 +252,7 @@ async function waitForWorkspaceCommand(input: {
   try {
     await input.start();
     const deadline = Date.now() + timeoutMs;
-    const eventDriven = Boolean(input.onCommandState) && !onStdoutLine;
+    const eventDriven = Boolean(input.onCommandState);
     let idlePolls = 0;
     while (Date.now() < deadline) {
       if (eventDriven && !waiter.isTerminal())
@@ -293,11 +266,9 @@ async function waitForWorkspaceCommand(input: {
           "read-error",
           `\nFailed to read workspace command output${page.error ? `: ${page.error}` : "."}`,
         );
-      idlePolls = applyCommandOutputPage(state, page, onStdoutLine) ? 0 : idlePolls + 1;
-      if (TERMINAL_STATES.has(page.state)) {
-        if (onStdoutLine && state.lineBuf.trim()) onStdoutLine(state.lineBuf.trim());
+      idlePolls = applyCommandOutputPage(state, page) ? 0 : idlePolls + 1;
+      if (TERMINAL_STATES.has(page.state))
         return { stdout: state.stdout, stderr: state.stderr, exitCode: page.exitCode ?? null };
-      }
       if (!eventDriven) {
         const delayMs = STREAM_BACKOFF_MS[Math.min(idlePolls, STREAM_BACKOFF_MS.length - 1)] ?? 500;
         await waiter.wait(Math.min(delayMs, deadline - Date.now()));
@@ -388,7 +359,6 @@ type AdapterAccumulator = {
   modelId: string;
   inputTokens: number | null;
   outputTokens: number | null;
-  error?: string | undefined;
 };
 
 type StreamCallbacks = { onDelta?: ((text: string) => void) | undefined };
@@ -463,6 +433,8 @@ function applyOpenAiJsonPayload(
   acc: AdapterAccumulator,
   callbacks: StreamCallbacks,
 ): boolean {
+  const errMsg = (payload?.["error"] as { message?: unknown } | undefined)?.message;
+  if (typeof errMsg === "string" && errMsg.trim()) throw new Error(errMsg.trim());
   const choices = Array.isArray(payload?.["choices"])
     ? (payload["choices"] as Array<{ message?: { content?: unknown } }>)
     : [];
@@ -483,19 +455,15 @@ function applyOpenAiJsonPayload(
 const toAdapterExecutionResult = (
   acc: AdapterAccumulator,
   startedAt: number,
-): WorkspaceAgentExecutionResult =>
-  acc.error
-    ? { executed: false, reason: "adapter-error", error: acc.error }
-    : {
-        executed: true,
-        runtimeKind: "http",
-        outputText: acc.outputText.trim(),
-        modelId: acc.modelId,
-        durationMs: Math.max(1, Date.now() - startedAt),
-        inputTokens: acc.inputTokens,
-        outputTokens: acc.outputTokens,
-        steps: [],
-      };
+): WorkspaceAgentExecutionResult => ({
+  executed: true,
+  outputText: acc.outputText.trim(),
+  modelId: acc.modelId,
+  durationMs: Math.max(1, Date.now() - startedAt),
+  inputTokens: acc.inputTokens,
+  outputTokens: acc.outputTokens,
+  steps: [],
+});
 
 export function createWorkspaceAgentExecutor(dependencies: {
   database: ReturnType<typeof createDatabase>;
@@ -639,7 +607,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
         }),
         runtime.chatPath,
       );
-      return parseHttpAdapterResponse(response, runtime.app, startedAt, input);
+      return await parseHttpAdapterResponse(response, runtime.app, startedAt, input);
     } catch (cause) {
       return {
         executed: false,

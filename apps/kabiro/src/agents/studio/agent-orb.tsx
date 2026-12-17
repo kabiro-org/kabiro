@@ -1,16 +1,5 @@
 import { createMemo } from "solid-js";
 
-export type OrbPalette = {
-  base: string;
-  deep: string;
-  swirlA: string;
-  swirlB: string;
-  rgb: string;
-  glow: string;
-  rim: string;
-  shadow: string;
-};
-
 const PALETTES = [
   ["#4a827d", "#1d4543", "#98cdc6", "#e4f2eb", "29, 69, 67"],
   ["#9c643c", "#522e15", "#d49f77", "#f2dfc9", "82, 46, 21"],

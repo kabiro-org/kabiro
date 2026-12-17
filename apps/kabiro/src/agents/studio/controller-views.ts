@@ -189,7 +189,6 @@ export async function executeAgentTurn(
     projectID: string;
     agent: StudioAgentSummary;
     systemContract?: SystemContract | null | undefined;
-    sessionId?: string | undefined;
     preferTarget?: "personal" | "staging" | undefined;
     message: string;
     history: readonly ProjectAgentChatMessage[];
@@ -217,16 +216,14 @@ export async function executeAgentTurn(
       modelId: input.agent.model ?? undefined,
       runtime: input.agent.runtime,
       systemContract: input.systemContract,
-      sessionId: input.sessionId,
       preferTarget: input.preferTarget,
       message: input.message,
       history: input.agent.capabilities.memory ? input.history : [],
       signal: input.stream?.signal,
       onDelta: input.stream?.onDelta,
-      onStep: input.stream?.onStep,
     });
     if (wsRes.executed) {
-      const { executed: _, runtimeKind: __, ...execution } = wsRes;
+      const { executed: _, ...execution } = wsRes;
       return { execution };
     }
     throw new CommandError(

@@ -109,7 +109,6 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
           projectID,
           agent,
           systemContract,
-          sessionId: input.threadId,
           message: input.message,
           history: input.history,
           stream,
@@ -207,7 +206,6 @@ async function runMultiTurnMessages(
     projectID: string;
     agent: StudioAgentSummary;
     systemContract: SystemContract | null;
-    sessionId: string;
     messages: readonly string[];
     judgeModelId?: string | undefined;
     judgeConnection?: ResolvedModelConnection | undefined;
@@ -228,7 +226,6 @@ async function runMultiTurnMessages(
       projectID: input.projectID,
       agent: input.agent,
       systemContract: input.systemContract,
-      sessionId: input.sessionId,
       message: prompt,
       history,
       modelId: input.judgeModelId,
@@ -278,7 +275,6 @@ async function runSingleEvalCase(
     input;
   const startedAt = Date.now();
   const messages = [testCase.prompt, ...(testCase.followUps ?? [])];
-  const sessionId = `eval-${agent.slug}-${testCase.id}-${crypto.randomUUID().slice(0, 8)}`;
 
   try {
     const trace = await runMultiTurnMessages(ctx, {
@@ -286,7 +282,6 @@ async function runSingleEvalCase(
       projectID,
       agent,
       systemContract,
-      sessionId,
       messages,
       judgeModelId,
       judgeConnection,
