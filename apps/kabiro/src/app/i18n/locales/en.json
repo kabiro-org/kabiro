@@ -403,7 +403,6 @@
   "desktop.agentsOtelConnectDesc": "Create an Input hook in Settings → Monitoring and point OTEL_EXPORTER_OTLP_ENDPOINT to it to compare versions and turn production traces into tests.",
   "desktop.agentsOtelConnectTitle": "Connect production traces (OpenTelemetry)",
   "desktop.agentsPlaygroundAppStoppedBadge": "App stopped ({{ app }}) · Prompt-only",
-  "desktop.agentsPlaygroundCliBadge": "Live CLI · Workspace",
   "desktop.agentsPlaygroundComposerHint": "Test playground · runs against your repository agent",
   "desktop.agentsPlaygroundHttpBadge": "Live HTTP · {{ app }}",
   "desktop.agentsPlaygroundPausedBadge": "Workspace paused · Prompt-only",

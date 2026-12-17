@@ -20,12 +20,6 @@ import {
 import { generateStarterAgentScaffold, validateAgentRoot } from "./project-agents-files";
 import { parseStudioRepoFiles } from "./project-agents-repo";
 
-const cmdManifest = (command: string[]) =>
-  JSON.stringify({
-    version: 1,
-    agents: [{ id: "a", name: "A", runtime: { kind: "command", command } }],
-  });
-
 describe("project agents domain contracts", () => {
   test("slugify, repo path detection, target discovery, path safety, and agent root validation", () => {
     expect(slugifyAgentName("Customer Support (DE)!")).toBe("customer-support-de");
@@ -85,7 +79,7 @@ describe("project agents domain contracts", () => {
           {
             id: "travel-specialist",
             name: "Travel Specialist",
-            runtime: { kind: "command", command: ["uv", "run", "python", "travel_cli.py"] },
+            runtime: { kind: "http", app: "api", chatPath: "/v1/chat/completions" },
           },
         ],
         workflows: [
@@ -98,7 +92,7 @@ describe("project agents domain contracts", () => {
       reasoningEffort: "minimal",
       runtime: { kind: "http" },
     });
-    expect(parsed.agents[1]?.runtime?.kind).toBe("command");
+    expect(parsed.agents[1]?.runtime?.kind).toBe("http");
     expect(parsed.workflows[0]?.id).toBe("router-flow");
 
     const first = upsertAgentsManifestEntry(undefined, {
@@ -134,13 +128,6 @@ describe("project agents domain contracts", () => {
     ];
     for (const raw of badManifests)
       expect(() => parseAgentsContract(raw)).toThrow(AgentsContractError);
-    for (const cmd of "python3 travel_cli.py -c cfg.json|node scripts/a.mjs -p 3000|bun run evals/run.ts -e dev"
-      .split("|")
-      .map((s) => s.split(" ")))
-      expect(parseAgentsContract(cmdManifest(cmd)).agents[0]?.runtime).toEqual({
-        kind: "command",
-        command: cmd,
-      });
   });
 
   test("parses .kabiro/agents.json agents, workflows, and surfaces manifest errors cleanly", () => {

@@ -382,12 +382,6 @@ function PlaygroundSandboxBar() {
             label: t("desktop.agentsPlaygroundAppStoppedBadge", { app: rt.app }),
           };
     }
-    if (dp.workspaceAwake && rt?.kind === "command")
-      return {
-        pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
-        dot: "bg-[var(--color-success)]",
-        label: t("desktop.agentsPlaygroundCliBadge"),
-      };
     if (!dp.workspaceAwake && rt)
       return {
         pill: "border-line-subtle bg-card text-ink-muted",

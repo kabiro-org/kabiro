@@ -18,7 +18,6 @@ export function AgentCoreSection() {
   const runtimeLabel = () => {
     const rt = dp.agent.runtime;
     if (rt?.kind === "http") return `HTTP · ${rt.app}${rt.chatPath}`;
-    if (rt?.kind === "command") return `CLI · ${rt.command.slice(0, 2).join(" ")}`;
     return ".kabiro/agents.json";
   };
 

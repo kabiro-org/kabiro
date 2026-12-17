@@ -52,22 +52,18 @@ const optionalEnvVar = (msg: string) =>
     .refine((v) => !v || SAFE_ENV_VAR.test(v), msg)
     .optional();
 
-const agentRuntimeAdapterSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("http"),
-    app: z
-      .string()
-      .regex(/^[a-z][a-z0-9-]{0,26}$/, "App id must match a declared .kabiro/system.json app"),
-    chatPath: httpPath,
-    protocol: z.enum(["kabiro", "openai"]).optional(),
-    voiceWsPath: httpPath.optional(),
-    authHeaderEnv: optionalEnvVar("authHeaderEnv must be UPPER_SNAKE_CASE"),
-    authHeaderName: trimmedOpt(80)
-      .refine((v) => !v || isSafeAuthHeaderName(v), "Unsafe or invalid authHeaderName")
-      .optional(),
-  }),
-  z.strictObject({ kind: z.literal("command"), command: commandArgv }),
-]);
+const agentRuntimeAdapterSchema = z.strictObject({
+  kind: z.literal("http"),
+  app: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,26}$/, "App id must match a declared .kabiro/system.json app"),
+  chatPath: httpPath,
+  voiceWsPath: httpPath.optional(),
+  authHeaderEnv: optionalEnvVar("authHeaderEnv must be UPPER_SNAKE_CASE"),
+  authHeaderName: trimmedOpt(80)
+    .refine((v) => !v || isSafeAuthHeaderName(v), "Unsafe or invalid authHeaderName")
+    .optional(),
+});
 export type AgentRuntimeAdapter = z.output<typeof agentRuntimeAdapterSchema>;
 
 const manifestCapabilitiesSchema = z
