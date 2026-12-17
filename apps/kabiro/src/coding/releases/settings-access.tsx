@@ -5,7 +5,6 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import { CopyButton } from "../../app/ui/feedback";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import { focusDecision, type ReleaseDialog, type ReleaseSettingsState } from "./settings-state";
 
 const BTN = {
@@ -339,7 +338,6 @@ export function ReleaseAccessPanel(props: {
           },
         ]}
       />
-      <FreshAuthentication active={props.active} />
       <Show when={!props.data.configured}>
         <p class={RELEASE_NOTE}>{t("settingsOps.releaseMachineAccessUnconfigured")}</p>
       </Show>

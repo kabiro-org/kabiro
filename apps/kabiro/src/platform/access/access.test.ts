@@ -9,8 +9,6 @@ import {
   wireMaintenanceInvalidation,
 } from "../installation/maintenance";
 import { createReadInvalidationHub, getReadInvalidationHub } from "../server/invalidation-hub";
-import type { KabiroServices } from "../server-functions/context";
-import { createServerFunctionEndpoint } from "../server-functions/endpoint";
 import { ownProfileInput } from "./commands";
 import { sessionSchema } from "./contracts";
 import { createIdentityConfiguration } from "./identity-configuration";
@@ -178,63 +176,6 @@ describe("access profile contracts", () => {
     expect(await installationInMaintenance(database)).toBe(false);
     expect(selectCalls).toBe(3);
   });
-
-  test.each([
-    {
-      name: "fresh session within 5 minutes skips requireFresh",
-      ageMs: 60_000,
-      expectedFresh: true,
-      expectedWriteStatus: 200,
-    },
-    {
-      name: "stale session older than 5 minutes rejects fresh write without requireFresh",
-      ageMs: 6 * 60_000,
-      expectedFresh: false,
-      expectedWriteStatus: 403,
-    },
-  ])(
-    "server function endpoint checks freshness from session.authenticatedAt: $name",
-    async ({ ageMs, expectedFresh, expectedWriteStatus }) => {
-      let requireFreshCalls = 0;
-      const authenticatedAt = new Date(Date.now() - ageMs);
-      const endpoint = createServerFunctionEndpoint({
-        origin: "https://kabiro.test",
-        services: {} as KabiroServices,
-        session: async () => ({
-          user: { id: "user-1" },
-          session: { id: "sess-1", authenticatedAt },
-        }),
-        maintenance: async () => false,
-        requireFresh: async () => {
-          requireFreshCalls++;
-        },
-        async handle(_request, { context: { kabiro } }) {
-          const fresh = await kabiro.isFresh();
-          const freshUntilMs = (kabiro as { freshUntilMs?: number | null }).freshUntilMs;
-          const write = await kabiro.run(async () => {
-            await kabiro.beforeWrite(true);
-            return "ok";
-          });
-          return Response.json({ fresh, freshUntilMs, write });
-        },
-      });
-      const res = await endpoint(
-        new Request("https://kabiro.test/_server/data/test", {
-          method: "POST",
-          headers: { origin: "https://kabiro.test" },
-        }),
-      );
-      const body = (await res.json()) as {
-        fresh: boolean;
-        freshUntilMs: number | null;
-        write: { ok: boolean; status?: number };
-      };
-      expect(requireFreshCalls).toBe(0);
-      expect(body.fresh).toBe(expectedFresh);
-      expect(body.freshUntilMs).toBe(authenticatedAt.getTime() + 5 * 60_000);
-      expect(body.write.ok ? 200 : body.write.status).toBe(expectedWriteStatus);
-    },
-  );
 
   test("direct access revocation drains the target user across runtime, realtime, and Forge", async () => {
     const activeUser = "11111111-1111-4111-8111-111111111111";

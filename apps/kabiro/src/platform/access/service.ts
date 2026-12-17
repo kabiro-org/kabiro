@@ -217,27 +217,6 @@ export function createAccessService(options: {
     async policy() {
       return { ...identity.policy };
     },
-    async authentication(
-      userID: string,
-      fresh: boolean,
-      freshUntilMs?: number | null,
-    ): Promise<{
-      fresh: boolean;
-      freshUntilMs?: number | null;
-      email: string;
-      companySignIn: boolean;
-    }> {
-      const [person] = await database.db
-        .select({ email: authUser.email })
-        .from(authUser)
-        .where(eq(authUser.id, userID));
-      return {
-        fresh,
-        freshUntilMs: fresh ? (freshUntilMs ?? null) : null,
-        email: person?.email ?? "",
-        companySignIn: identity.policy.companySignIn && userID !== emergencyAdministratorID,
-      };
-    },
     async passwordChange(userID: string) {
       const [credential] = await database.db
         .select({ id: authAccount.id })

@@ -38,14 +38,13 @@ import {
   removeSSHKey,
   saveIdentityConfiguration,
 } from "../server-functions/platform";
-import { FreshAuthentication } from "./fresh-authentication";
 import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 
 type PasswordChangeState =
   | { readonly kind: "closed" | "done" | "open" | "submitting" }
   | { readonly kind: "error"; readonly message: string };
 
-function PasswordChange(props: { fresh: boolean }) {
+function PasswordChange() {
   const [state, setState] = createSignal<PasswordChangeState>({ kind: "closed" });
   const open = () => state().kind !== "closed" && state().kind !== "done";
   const busy = () => state().kind === "submitting";
@@ -53,7 +52,6 @@ function PasswordChange(props: { fresh: boolean }) {
     const cur = state();
     return cur.kind === "error" ? cur.message : "";
   };
-  const reasonID = "password-change-reason";
   const policyVars = { min: passwordPolicy.minLength, max: passwordPolicy.maxLength };
 
   async function submit(form: HTMLFormElement) {
@@ -88,17 +86,13 @@ function PasswordChange(props: { fresh: boolean }) {
               {t("settingsCore.passwordChangeTitle")}
             </h3>
             <small>{t("settingsCore.passwordChangeHint", policyVars)}</small>
-            <Show when={!props.fresh}>
-              <small id={reasonID}>{t("settingsCore.passwordChangeReauthRequired")}</small>
-            </Show>
           </div>
           <div class="settings-row-control">
             <Show when={!open()}>
               <button
                 type="button"
                 class="quiet-button"
-                disabled={busy() || !props.fresh}
-                aria-describedby={props.fresh ? undefined : reasonID}
+                disabled={busy()}
                 onClick={() => setState({ kind: "open" })}
               >
                 {t("settingsCore.passwordChangeTitle")}
@@ -113,7 +107,7 @@ function PasswordChange(props: { fresh: boolean }) {
             novalidate
             onSubmit={(event) => {
               event.preventDefault();
-              if (props.fresh && !busy()) void submit(event.currentTarget);
+              if (!busy()) void submit(event.currentTarget);
             }}
           >
             <p class="m-0 text-xs text-ink-muted">
@@ -165,11 +159,7 @@ function PasswordChange(props: { fresh: boolean }) {
               >
                 {t("common.cancel")}
               </button>
-              <button
-                type="submit"
-                class="primary-button justify-self-start"
-                disabled={busy() || !props.fresh}
-              >
+              <button type="submit" class="primary-button justify-self-start" disabled={busy()}>
                 {t(
                   busy()
                     ? "settingsCore.passwordChangingButton"
@@ -381,7 +371,6 @@ export function SecuritySettings(props: {
   });
   const sessionAction = createSettingsAction();
   const [confirm, setConfirm] = createSignal(false);
-  const [fresh, setFresh] = createSignal(true);
 
   return (
     <section
@@ -390,7 +379,6 @@ export function SecuritySettings(props: {
         props.company ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity",
       )}
     >
-      <FreshAuthentication beforeCompanySignIn={props.beforeCompanySignIn} onFresh={setFresh} />
       <Show when={!props.company && props.profile}>
         {(profile) => <ProfileSettings profile={profile()} onProfileSaved={props.onProfileSaved} />}
       </Show>
@@ -446,7 +434,7 @@ export function SecuritySettings(props: {
         <IdentitySettings />
       </Show>
       <Show when={!props.company && overview.data()?.canChangePassword}>
-        <PasswordChange fresh={fresh()} />
+        <PasswordChange />
       </Show>
       <Show when={!props.company}>
         <SSHKeysSettings userKey={userKey()} />

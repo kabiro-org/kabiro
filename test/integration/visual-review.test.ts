@@ -90,7 +90,6 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
           } as KabiroServices,
           session: async () => ({ user: { id: f.userID } }),
           maintenance: async () => false,
-          requireFresh: async () => {},
         },
         undefined,
         "Review command result",

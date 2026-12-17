@@ -186,26 +186,6 @@ export const hasControlledInputOnInput = (s: string) =>
     ([t = ""]) => /\bonInput\s*=/.test(t) && !/\bonValueChange\s*=/.test(t),
   );
 
-const FRESH_AUTH_FNS = new Set(
-  "saveModelConnection addSSHKey removeSSHKey saveIdentityConfiguration saveProjectMember createAccount createReleaseAccess rotateReleaseAccess".split(
-    " ",
-  ),
-);
-
-export const findFreshWriteAuthViolations = astRule(
-  (_, s) => [...FRESH_AUTH_FNS].some((n) => s.includes(n)),
-  ({ file, syntax, push }) => {
-    for (const d of topLevelDecls(syntax))
-      if (
-        FRESH_AUTH_FNS.has(d.name.text) &&
-        !/\bfreshWriteMiddleware\b/.test(d.initializer?.getText(syntax) ?? "")
-      )
-        push(
-          `sensitive server function ${d.name.text} must use freshWriteMiddleware instead of writeMiddleware: ${file}`,
-        );
-  },
-);
-
 export function findGoPrivilegeHardeningViolations(file: string, source: string): string[] {
   const clean = stripComments(source);
   const found: string[] = [];

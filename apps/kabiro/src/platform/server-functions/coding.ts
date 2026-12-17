@@ -21,7 +21,7 @@ import {
   personalCodingShipInput,
   personalCodingViewInput,
 } from "../../coding/workspace/personal-coding";
-import { freshWriteMiddleware, idArg, twoIdArgs, writeMiddleware, zodArgs } from "./context";
+import { idArg, twoIdArgs, writeMiddleware, zodArgs } from "./context";
 
 const codingFilePath = z.string().min(1).max(500);
 const personalViewTuple = z.tuple([z.uuid(), personalCodingViewInput.optional()]);
@@ -300,21 +300,21 @@ export const reconcileProjectRelease = createServerFn({ method: "POST" })
   );
 
 export const createReleaseAccess = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), externalAccessInput))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
     kabiro.releases.createAccess(kabiro.actorID, projectID, input),
   );
 
 export const revokeReleaseAccess = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(twoIdArgs)
   .handler(({ data: [projectID, id], context: { kabiro } }) =>
     kabiro.releases.revokeAccess(kabiro.actorID, projectID, id),
   );
 
 export const rotateReleaseAccess = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), z.uuid(), z.uuid()))
   .handler(({ data: [projectID, id, commandID], context: { kabiro } }) =>
     kabiro.releases.rotateAccess(kabiro.actorID, projectID, id, commandID),

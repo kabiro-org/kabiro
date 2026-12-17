@@ -303,60 +303,12 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	CONSTRAINT "knowledge_page_not_own_parent" CHECK ("parent_id" IS DISTINCT FROM "id")
 );
 
-CREATE TABLE "kabiro"."learning_case" (
-	"id" text PRIMARY KEY,
-	"project_id" uuid NOT NULL,
-	"reviewer_id" uuid NOT NULL,
-	"activity" text NOT NULL,
-	"outcome" text NOT NULL,
-	"settled_at" timestamp with time zone NOT NULL,
-	"snapshot" jsonb NOT NULL,
-	"selected" boolean NOT NULL,
-	"batch_id" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
-);
-
-CREATE TABLE "kabiro"."learning_proposal" (
-	"id" uuid PRIMARY KEY,
-	"review_id" uuid NOT NULL,
-	"ordinal" integer NOT NULL,
-	"content" jsonb NOT NULL,
-	"state" text DEFAULT 'proposed' NOT NULL,
-	"decided_by" uuid,
-	"decided_at" timestamp with time zone,
-	"ticket_id" uuid,
-	CONSTRAINT "learning_proposal_review_id_ordinal_key" UNIQUE("review_id","ordinal")
-);
-
-CREATE TABLE "kabiro"."learning_review" (
-	"id" uuid PRIMARY KEY,
-	"project_id" uuid NOT NULL,
-	"kind" text DEFAULT 'work' NOT NULL,
-	"commit_sha" text,
-	"reviewer_id" uuid NOT NULL,
-	"rubric" text NOT NULL,
-	"model_id" text NOT NULL,
-	"model_connection" jsonb,
-	"state" text NOT NULL,
-	"requested_cases" integer,
-	"input" jsonb NOT NULL,
-	"result" jsonb,
-	"reason" text,
-	"owner_token" uuid NOT NULL,
-	"owner_expires_at" timestamp with time zone NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"completed_at" timestamp with time zone
-);
-
 CREATE TABLE "kabiro"."library_item" (
 	"id" uuid PRIMARY KEY,
 	"kind" text NOT NULL,
 	"scope" text NOT NULL,
 	"owner_id" uuid,
 	"project_id" uuid,
-	"cover_key" text,
-	"cover_version" bigint,
-	"cover_updated_by" uuid,
 	"latest_revision" bigint DEFAULT 0 NOT NULL,
 	"current_revision_id" uuid,
 	"current_content" jsonb,
@@ -566,7 +518,6 @@ CREATE TABLE "kabiro"."project" (
 	"otel_topology" jsonb,
 	"delivery_queue_change_id" uuid CONSTRAINT "project_delivery_queue_change_id_key" UNIQUE,
 	"staging_preview" jsonb,
-	"learning_policy" jsonb,
 	"setup_readiness" jsonb DEFAULT '{}' NOT NULL,
 	"setup_state" jsonb DEFAULT '{}' NOT NULL,
 	"knowledge_state" jsonb DEFAULT '{}' NOT NULL,
@@ -718,7 +669,7 @@ CREATE TABLE "kabiro"."runtime_attempt" (
         ("workspace_id" IS NOT NULL AND "isolated_kind" IS NULL AND "verification_id" IS NULL AND "isolated_owner_id" IS NULL)
         OR ("workspace_id" IS NULL AND "change_id" IS NULL AND (
           ("isolated_kind" = 'verification'::text AND "verification_id" IS NOT NULL AND "isolated_owner_id" IS NULL)
-          OR ("isolated_kind" = ANY (ARRAY['staging'::text, 'publication'::text, 'learning'::text]) AND "verification_id" IS NULL AND "isolated_owner_id" IS NOT NULL)
+          OR ("isolated_kind" = ANY (ARRAY['staging'::text, 'publication'::text]) AND "verification_id" IS NULL AND "isolated_owner_id" IS NOT NULL)
         ))
       ) IS TRUE),
 	CONSTRAINT "runtime_attempt_meta_object_check" CHECK (jsonb_typeof("meta") = 'object'::text)
@@ -1036,9 +987,6 @@ CREATE UNIQUE INDEX "epic_confirmation_proposal_uidx" ON "kabiro"."epic" ((("con
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
-CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" ("project_id","settled_at") WHERE "selected";
-CREATE INDEX "learning_review_project_created_idx" ON "kabiro"."learning_review" ("project_id","created_at");
-CREATE UNIQUE INDEX "learning_review_project_kind_active_idx" ON "kabiro"."learning_review" ("project_id","kind") WHERE "state" IN ('requested', 'running');
 CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" ("kind","project_id");
 CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" ("kind","owner_id");
 CREATE INDEX "library_item_current_revision_idx" ON "kabiro"."library_item" ("current_revision_id");
@@ -1173,17 +1121,8 @@ ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_created_by_
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_project" FOREIGN KEY ("project_id","parent_id") REFERENCES "kabiro"."knowledge_page"("project_id","id");
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
-ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_batch_fk" FOREIGN KEY ("batch_id") REFERENCES "kabiro"."learning_review"("id");
-ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_reviewer_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_decided_by_fkey" FOREIGN KEY ("decided_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_review_id_fkey" FOREIGN KEY ("review_id") REFERENCES "kabiro"."learning_review"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
-ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_reviewer_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
-ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_cover_updated_by_fkey" FOREIGN KEY ("cover_updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_current_created_by_fkey" FOREIGN KEY ("current_created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_authorized_by_fkey" FOREIGN KEY ("authorized_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
@@ -1270,5 +1209,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_fk" FOR
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'0768c5520869cfce20b8b2afbe6383a9236c66e7784a84854127c652f49bc6f1');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5fb9714c89f3f9fd9edccae80649a15d4258fab236f41faab8f5794f708f7e8b');
 COMMIT;

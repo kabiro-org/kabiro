@@ -10,7 +10,6 @@ export * from "./schema/conversations";
 export * from "./schema/delivery";
 export * from "./schema/installation";
 export * from "./schema/knowledge";
-export * from "./schema/learning";
 export * from "./schema/models";
 export * from "./schema/monitoring";
 export * from "./schema/namespaces";

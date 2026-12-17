@@ -27,8 +27,6 @@ type FunctionHandler = (
   },
 ) => Promise<Response>;
 
-const FRESH_SESSION_WINDOW_MS = 5 * 60_000;
-
 export type KabiroSession = {
   user: { id: string };
   session?: { id: string; authenticatedAt?: Date | string | null };
@@ -39,7 +37,6 @@ export type KabiroContextBuilderDependencies = {
   session(request: Request): Promise<KabiroSession>;
   services: KabiroServices;
   maintenance(): Promise<boolean>;
-  requireFresh(request: Request): Promise<unknown>;
 };
 
 const NO_STORE = { "cache-control": "no-store" } as const;
@@ -50,23 +47,8 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
     resolved?: { session: KabiroSession },
   ): Promise<KabiroFunctionContext> => {
     const session = resolved ? resolved.session : await dependencies.session(request);
-    const authenticatedAt = session?.session?.authenticatedAt;
-    const authenticatedAtMs =
-      authenticatedAt != null ? new Date(authenticatedAt).getTime() : undefined;
-    const freshUntilMs =
-      authenticatedAtMs !== undefined && Number.isFinite(authenticatedAtMs)
-        ? authenticatedAtMs + FRESH_SESSION_WINDOW_MS
-        : null;
-    const isFresh = async () => {
-      if (authenticatedAt != null) return freshUntilMs !== null && Date.now() <= freshUntilMs;
-      return dependencies.requireFresh(request).then(
-        () => true,
-        () => false,
-      );
-    };
     return {
       ...dependencies.services,
-      freshUntilMs,
       get actorID() {
         if (!session) throw new CommandError("forbidden", "Authentication required");
         return session.user.id;
@@ -84,16 +66,13 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
           throw new CommandError("forbidden", "Session access ended");
       },
       run,
-      isFresh,
-      async beforeWrite(fresh) {
+      async beforeWrite() {
         if (!session) throw new CommandError("forbidden", "Authentication required");
         if (await dependencies.maintenance())
           throw new CommandError(
             "unavailable",
             "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
           );
-        if (fresh && !(await isFresh()))
-          throw new CommandError("forbidden", "Sign in again before changing protected settings");
       },
     };
   };

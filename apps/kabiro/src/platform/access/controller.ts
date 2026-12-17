@@ -42,7 +42,7 @@ export function createAccessController(database: Database) {
       .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
       .where(eq(runtimeAttempt.id, attemptID));
     const row = rows[0];
-    if (!row || row.isolatedKind === "learning") {
+    if (!row) {
       throw new CommandError("not-found", "Runtime not found");
     }
     if (row.kind === "personal" && row.workspaceID) {

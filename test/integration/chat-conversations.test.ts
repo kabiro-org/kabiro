@@ -369,7 +369,6 @@ describe("chat skill invocations", () => {
         } as KabiroServices,
         session: async () => ({ user: { id: owned.userID } }),
         maintenance: async () => false,
-        requireFresh: async () => {},
       });
       const [revisionID, libraryID] = [crypto.randomUUID(), crypto.randomUUID()];
       const [admin] = await owned.database.client<{ id: string }[]>`

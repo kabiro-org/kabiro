@@ -174,13 +174,7 @@ async function authorizeRelayRuntime(
     })
     .from(runtimeAttempt)
     .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")));
-  if (
-    !runtime ||
-    (runtime.changeId === null &&
-      runtime.workspaceId === null &&
-      runtime.isolatedKind !== "learning")
-  )
-    return null;
+  if (!runtime || (runtime.changeId === null && runtime.workspaceId === null)) return null;
   const token = runtimeModelToken(secret, attemptID, Number(runtime.generation));
   return timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) ||
     timingSafeEqualString(request.headers.get("x-api-key"), token)

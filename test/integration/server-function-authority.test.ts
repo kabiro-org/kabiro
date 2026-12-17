@@ -8,21 +8,15 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
-test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod validation, and actor binding", async () => {
+test("compiled server functions enforce auth, maintenance, Zod validation, and actor binding", async () => {
   const [origin, actorID, projectID, targetID] = ["https://kabiro.test", uid(), uid(), uid()];
   let authenticated = true;
-  let fresh = false;
   let maintenance = false;
   const effects: Array<{ method: string; args: unknown[] }> = [];
   const observe = (method: string, args: unknown[]) => void effects.push({ method, args });
 
   const services = {
     access: {
-      authentication: async (actor, current) => ({
-        fresh: current,
-        email: `${actor}@fixture.test`,
-        companySignIn: false,
-      }),
       createUser: async (...args) => {
         observe("create", args);
         return { id: targetID, name: "Owned account", email: "owned@fixture.test" };
@@ -51,17 +45,14 @@ test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod valid
     services: services as unknown as KabiroServices,
     session: async () => (authenticated ? { user: { id: actorID } } : null),
     maintenance: async () => maintenance,
-    requireFresh: async () => {
-      if (!fresh) throw new Error("Stale fixture session");
-    },
   });
   const call = async (name: string, args: unknown[]) =>
     decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, args)));
 
   // Read succeeds with authenticated actor
-  expect(await call("getAuthenticationState", [])).toMatchObject({
+  expect(await call("getPlanningProjects", [])).toMatchObject({
     ok: true,
-    value: { fresh: false },
+    value: { projects: [], memberships: [] },
   });
 
   const account = {
@@ -70,16 +61,11 @@ test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod valid
     password: "owned-not-a-real-secret",
   };
 
-  // Fresh write rejects stale session (403)
-  expect(await call("createAccount", [account])).toMatchObject({ ok: false, status: 403 });
-  expect(effects).toEqual([]);
-
   // Maintenance mode blocks writes (503)
-  fresh = true;
   maintenance = true;
   expect(await call("createAccount", [account])).toMatchObject({ ok: false, status: 503 });
   expect(await call("trashTicket", [targetID])).toMatchObject({ ok: false, status: 503 });
-  expect(effects).toEqual([]);
+  expect(effects.filter((e) => e.method !== "list-projects")).toEqual([]);
 
   // Zod validator rejects forged/malformed args (400)
   maintenance = false;
@@ -90,7 +76,7 @@ test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod valid
   ] as Array<[string, unknown[]]>) {
     expect(await call(name, args)).toMatchObject({ ok: false, status: 400 });
   }
-  expect(effects).toEqual([]);
+  expect(effects.filter((e) => e.method !== "list-projects")).toEqual([]);
 
   // Valid writes bind authenticated actor
   expect(await call("createAccount", [account])).toMatchObject({ ok: true });
@@ -98,7 +84,11 @@ test("compiled server functions enforce auth, Fresh Auth, maintenance, Zod valid
     await call("saveProjectMember", [projectID, { email: account.email, role: "developer" }]),
   ).toMatchObject({ ok: true });
   expect(await call("trashTicket", [targetID])).toMatchObject({ ok: true });
-  expect(effects.map((e) => e.args[0])).toEqual([actorID, actorID, actorID]);
+  expect(effects.filter((e) => e.method !== "list-projects").map((e) => e.args[0])).toEqual([
+    actorID,
+    actorID,
+    actorID,
+  ]);
 
   // Unauthenticated session rejected (401)
   authenticated = false;
@@ -114,7 +104,6 @@ test("compiled endpoint rejects cross-origin CSRF POSTs and maps CommandError st
     origin,
     session: async () => ({ user: { id: actor } }),
     maintenance: async () => false,
-    requireFresh: async () => {},
     services: {
       tickets: {
         trash: async () => {

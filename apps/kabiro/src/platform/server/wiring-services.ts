@@ -462,7 +462,6 @@ export async function wireProductAndServices({
     },
     maintenance: () =>
       config.helmRelease ? installationInMaintenance(database) : Promise.resolve(false),
-    requireFresh: (req: Request) => platform.kabiroAuth.requireFresh(req),
   };
   const buildKabiroContext = createKabiroContextBuilder(contextDeps);
   const clientDir = resolve(buildDir, "client");

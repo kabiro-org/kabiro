@@ -67,11 +67,9 @@ export type KabiroFunctionContext = KabiroServices & {
   sessionID: string;
   systemManager?: boolean;
   signal: AbortSignal;
-  freshUntilMs?: number | null;
   assertSession(): Promise<void>;
   readBootstrap(route?: BootstrapRouteContext): Promise<Bootstrap>;
-  isFresh(): Promise<boolean>;
-  beforeWrite(fresh: boolean): Promise<void>;
+  beforeWrite(): Promise<void>;
   run<T>(execute: () => Promise<T>): Promise<ServerResult<T>>;
 };
 
@@ -96,15 +94,7 @@ function requireKabiroContext(context: unknown): KabiroFunctionContext {
 export const writeMiddleware = createMiddleware({ type: "function" }).server(
   async ({ context, next }) => {
     const kabiro = requireKabiroContext(context);
-    await kabiro.beforeWrite(false);
-    return next({ context: { kabiro } });
-  },
-);
-
-export const freshWriteMiddleware = createMiddleware({ type: "function" }).server(
-  async ({ context, next }) => {
-    const kabiro = requireKabiroContext(context);
-    await kabiro.beforeWrite(true);
+    await kabiro.beforeWrite();
     return next({ context: { kabiro } });
   },
 );

@@ -19,7 +19,6 @@ import {
   SettingsErrorBanner,
   SettingsField,
 } from "../../app/ui/settings-controls";
-import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import {
   adoptDeploymentModelConnection,
   getModelConnections,
@@ -36,7 +35,6 @@ import {
   describeRoleAccessStatus,
   formatConnectionSaveError,
   initialRoleDraft,
-  isFreshAuthRequiredError,
   type ModelRole,
   modelProbeExplanation,
   type RoleDraftState,
@@ -287,9 +285,6 @@ export function ModelConnectionSettings(props: {
   const [state, setState] = createStore({
     draft: null as ConnectionDraft | null,
     probing: null as { role: ModelRole; abort: AbortController } | null,
-    fresh: true,
-    reauthKey: 1,
-    needsFreshAuth: false,
     resetDrafts: 0,
   });
   const patchState = (partial: Partial<typeof state>) =>
@@ -321,8 +316,6 @@ export function ModelConnectionSettings(props: {
         apiKey: "",
         endpoint: target?.endpoint ?? "",
       },
-      fresh: true,
-      needsFreshAuth: false,
     });
     action.reset();
   }
@@ -331,7 +324,6 @@ export function ModelConnectionSettings(props: {
     event.preventDefault();
     const cur = state.draft;
     if (disabled() || !cur) return;
-    patchState({ needsFreshAuth: false });
     const res = await action.run(
       async () => {
         await saveModelConnection({
@@ -351,8 +343,6 @@ export function ModelConnectionSettings(props: {
       {
         notice: "saved",
         onError(cause) {
-          if (isFreshAuthRequiredError(cause))
-            patchState({ fresh: false, needsFreshAuth: true, reauthKey: state.reauthKey + 1 });
           action.setError(formatConnectionSaveError(cause));
         },
       },
@@ -511,20 +501,6 @@ export function ModelConnectionSettings(props: {
               <Show when={props.active !== false ? state.draft : null}>
                 {(form) => (
                   <div class="mt-3 grid gap-3">
-                    <Show when={state.reauthKey} keyed>
-                      {(_key) => (
-                        <FreshAuthentication
-                          active={props.active !== false}
-                          onFresh={(nextFresh) => {
-                            patchState({ fresh: nextFresh });
-                            if (nextFresh && state.needsFreshAuth) {
-                              patchState({ needsFreshAuth: false });
-                              action.clearError();
-                            }
-                          }}
-                        />
-                      )}
-                    </Show>
                     <form
                       class="grid gap-3 rounded-md border border-line-subtle p-4"
                       onSubmit={(e) => void saveConnection(e)}
@@ -587,7 +563,7 @@ export function ModelConnectionSettings(props: {
                           disabled={action.busy()}
                           onClick={() => {
                             action.clearError();
-                            patchState({ needsFreshAuth: false, draft: null });
+                            patchState({ draft: null });
                           }}
                         >
                           {t("common.cancel")}
@@ -595,7 +571,7 @@ export function ModelConnectionSettings(props: {
                         <button
                           type="submit"
                           class="primary-button"
-                          disabled={disabled() || !state.fresh || !form().apiKey.trim()}
+                          disabled={disabled() || !form().apiKey.trim()}
                         >
                           {t(action.busy() ? "common.saving" : "common.saveConnection")}
                         </button>

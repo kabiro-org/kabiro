@@ -214,8 +214,6 @@ function checkSingleAppFile(
   violations.push(...ast.findUnsafeTokenCompareViolations(file, source));
   violations.push(...ast.findSandboxedCspImgBeaconViolations(file, source));
   violations.push(...ast.findControllerModuleMutableCollectionViolations(file, source, syntax));
-  if (file.startsWith("apps/kabiro/src/platform/server-functions/"))
-    violations.push(...ast.findFreshWriteAuthViolations(file, source, syntax));
   if (
     !file.startsWith("apps/kabiro/src/app/realtime/") &&
     /\bfunction\s+createReadChannel\s*\(/.test(clean)

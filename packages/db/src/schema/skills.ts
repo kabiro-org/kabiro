@@ -41,9 +41,6 @@ export const libraryItem = kabiroSchema.table(
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     ownerId: uuid("owner_id"),
     projectId: uuid("project_id"),
-    coverKey: text("cover_key"),
-    coverVersion: bigint("cover_version", { mode: "number" }),
-    coverUpdatedBy: uuid("cover_updated_by"),
     latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
     currentRevisionId: uuid("current_revision_id"),
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
@@ -91,11 +88,6 @@ export const libraryItem = kabiroSchema.table(
       columns: [table.projectId],
       foreignColumns: [project.id],
       name: "library_item_project_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.coverUpdatedBy],
-      foreignColumns: [authUser.id],
-      name: "library_item_cover_updated_by_fkey",
     }),
     foreignKey({
       columns: [table.currentCreatedBy],

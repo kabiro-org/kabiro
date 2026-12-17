@@ -133,7 +133,6 @@ fTest(
         services: { attachments: store } as unknown as KabiroServices,
         session,
         maintenance: async () => false,
-        requireFresh: async () => {},
       },
       f.userID,
       "Owned Attachment function result",

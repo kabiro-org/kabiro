@@ -32,16 +32,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   accessEnableAccount: "Konto aktivieren",
   accessDisableAccount: "Konto deaktivieren",
 
-  // Access — fresh authentication
-  reauthUnavailable:
-    "Identitätsbestätigung ist nicht verfügbar. Lade die Seite neu, bevor du Sicherheitseinstellungen änderst.",
-  reauthSignInFailed: "Anmeldung fehlgeschlagen",
-  reauthTitle: "Identität bestätigen",
-  reauthDescription:
-    "Melde dich erneut an, bevor du Sicherheitseinstellungen änderst. Deine Arbeit und Agents laufen weiter.",
-  reauthConfirmButton: "Identität bestätigen",
-  reauthCompanyButton: "Mit Unternehmenskonto fortfahren",
-
   // Access — identity / company sign-in settings
   identityUpdateFailed: "Anmeldung konnte nicht aktualisiert werden",
   identityActivated: "Anmeldekonfiguration aktiviert. Hintergrund-Agents laufen weiter.",
@@ -80,7 +70,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   passwordChangeTitle: "Passwort ändern",
   passwordChangeHint:
     "{{ min }}–{{ max }} Zeichen. Andere Browser-Sitzungen werden abgemeldet; Agents laufen weiter.",
-  passwordChangeReauthRequired: "Bestätige oben deine Identität, bevor du dein Passwort änderst.",
   passwordChangeDone:
     "Passwort geändert. Andere Browser-Sitzungen wurden abgemeldet. Verwende beim nächsten Anmelden das neue Passwort.",
   passwordChangeDialogSubtitle: "Wähle ein Passwort mit {{ min }} bis {{ max }} Zeichen.",

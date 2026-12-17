@@ -28,7 +28,6 @@ describe("server function endpoint", () => {
           ? { user: { id: fixtureValue(r.headers.get("cookie"), "cookie") } }
           : null,
       maintenance: async () => false,
-      requireFresh: async () => {},
       async handle(r, { context }) {
         handled++;
         if (context.kabiro.actorID === "one") await Bun.sleep(5);
@@ -49,20 +48,16 @@ describe("server function endpoint", () => {
     expect(handled).toBe(2);
 
     let maintenance = false;
-    let fresh = true;
     let effects = 0;
     const writeEp = createServerFunctionEndpoint({
       origin,
       services,
       session: async () => ({ user: { id: "actor" } }),
       maintenance: async () => maintenance,
-      requireFresh: async () => {
-        if (!fresh) throw new Error("stale session");
-      },
       async handle(_r, { context: { kabiro } }) {
         return Response.json(
           await kabiro.run(async () => {
-            await kabiro.beforeWrite(true);
+            await kabiro.beforeWrite();
             effects++;
             throw new CommandError("conflict", "Original command changed input");
           }),
@@ -71,11 +66,8 @@ describe("server function endpoint", () => {
     });
     maintenance = true;
     expect(await (await writeEp(req())).json()).toMatchObject({ ok: false, status: 503 });
-    maintenance = false;
-    fresh = false;
-    expect(await (await writeEp(req())).json()).toMatchObject({ ok: false, status: 403 });
     expect(effects).toBe(0);
-    fresh = true;
+    maintenance = false;
     expect(await (await writeEp(req())).json()).toEqual({
       ok: false,
       status: 409,
@@ -88,7 +80,6 @@ describe("server function endpoint", () => {
       services,
       session: async () => ({ user: { id: "actor" } }),
       maintenance: async () => false,
-      requireFresh: async () => {},
       handle: async (_r, { context }) =>
         Response.json(await context.kabiro.run(async () => z.uuid().parse("bad"))),
     });
@@ -106,7 +97,6 @@ describe("server function endpoint", () => {
       services,
       session: async () => (actor ? { user: { id: actor } } : null),
       maintenance: async () => false,
-      requireFresh: async () => {},
       async handle(_r, { context }) {
         assertSession = context.kabiro.assertSession;
         classify = context.kabiro.run;
@@ -128,14 +118,11 @@ describe("server function endpoint", () => {
       publicFunctionIDs: new Set(["getBootstrap-fixture"]),
       session: async () => null,
       maintenance: async () => false,
-      requireFresh: async () => {
-        throw new Error("Anonymous requests cannot confirm identity");
-      },
       async handle(input, { context: { kabiro } }) {
         anonCalls++;
         return Response.json(
           await kabiro.run(async () => {
-            if (input.headers.get("x-owned-probe") === "write") await kabiro.beforeWrite(false);
+            if (input.headers.get("x-owned-probe") === "write") await kabiro.beforeWrite();
             return kabiro.actorID;
           }),
         );
@@ -174,13 +161,12 @@ describe("server function endpoint", () => {
       session: async (r) =>
         r.headers.get("cookie") === "owned-session" ? { user: { id: "owner" } } : null,
       maintenance: async () => false,
-      requireFresh: async () => {},
       functionIDs: new Set([lifecycleID, readID]),
       async handle(input, { context: { kabiro } }) {
         const lifecycle = new URL(input.url).pathname.endsWith(lifecycleID);
         if (lifecycle) {
           z.uuid().parse((await input.json()).attemptID);
-          await kabiro.beforeWrite(false);
+          await kabiro.beforeWrite();
           effects++;
         }
         await Bun.sleep(2100);

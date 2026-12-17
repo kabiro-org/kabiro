@@ -9,13 +9,7 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import type { getModelConnections } from "../../platform/server-functions/agents";
 import { plainErrorMessage } from "../../shared/command-error";
 
-const FRESH_AUTH_ERROR = "Sign in again before changing protected settings";
-
-export const isFreshAuthRequiredError = (cause: unknown): boolean =>
-  cause instanceof Error && cause.message.includes(FRESH_AUTH_ERROR);
-
 export function formatConnectionSaveError(cause: unknown): string {
-  if (isFreshAuthRequiredError(cause)) return t("settingsCore.reauthDescription");
   return cause instanceof Error
     ? plainErrorMessage(cause.message)
     : t("settingsCore.modelsSaveConnectionFailed");

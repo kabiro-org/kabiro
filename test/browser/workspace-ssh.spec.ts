@@ -59,7 +59,6 @@ async function interceptFunctions(
           session: { id: "owned-browser-session" },
         }),
         maintenance: async () => false,
-        requireFresh: async () => {},
       });
     }
     const headers = new Headers(req.headers());

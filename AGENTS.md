@@ -19,7 +19,7 @@ These instructions govern Kabiro development (admitted Project agents use `deplo
 
 ## Solid 2.0 & TanStack Solid Start
 
-- **Server functions & SSR**: Import `createServerFn`, `createMiddleware`, `createStart`, and `useServerFn` from `@tanstack/solid-start` (never `@tanstack/solid-router`). Compose `writeMiddleware` / `freshWriteMiddleware` from `apps/kabiro/src/platform/server-functions/context.ts` and validate every boundary input with Zod `.validator(...)`. Bootstrap initial session/installation data in the root route SSR `loader` (`apps/kabiro/src/routes/__root.tsx`) and hydrate the interactive desktop behind `<ClientOnly>`.
+- **Server functions & SSR**: Import `createServerFn`, `createMiddleware`, `createStart`, and `useServerFn` from `@tanstack/solid-start` (never `@tanstack/solid-router`). Compose `writeMiddleware` from `apps/kabiro/src/platform/server-functions/context.ts` and validate every boundary input with Zod `.validator(...)`. Bootstrap initial session/installation data in the root route SSR `loader` (`apps/kabiro/src/routes/__root.tsx`) and hydrate the interactive desktop behind `<ClientOnly>`.
 - **Solid 2.0 reactivity & UI**: Import DOM/SSR helpers from `@solidjs/web` and core/store APIs from `solid-js` (never removed 1.x subpaths `solid-js/{web,store,h,html,universal}` or removed exports `onMount`, `Suspense`, `ErrorBoundary`, `Index`, `mergeProps`, `splitProps`). Prefer `onSettled` (returning cleanup) over one-shot `createEffect`, `createChangeEffect` for value-transition reactions, default-less `createContext<T>()` for mandatory contexts, `<Loading>` and `<Errored fallback={(err, retry) => ...}>` reading `err()` as an accessor, and `<Repeat>` or keyed `<For>` for lists.
 
 ## Workflow & verification

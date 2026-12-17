@@ -616,17 +616,11 @@ test("connectionLabel, catalogue upsert, role access status, and save error form
   expect(up?.connections.map((c) => c.version)).toEqual([4]);
 
   const errCases = [
-    [
-      new Error("Sign in again before changing protected settings"),
-      true,
-      t("settingsCore.reauthDescription"),
-    ],
-    [new Error("Model endpoint must use HTTPS"), false, "Model endpoint must use HTTPS"],
-    ["unexpected", false, t("settingsCore.modelsSaveConnectionFailed")],
+    [new Error("Model endpoint must use HTTPS"), "Model endpoint must use HTTPS"],
+    ["unexpected", t("settingsCore.modelsSaveConnectionFailed")],
   ] as const;
-  for (const [c, fresh, exp] of errCases) {
-    const got = [cs.isFreshAuthRequiredError(c), cs.formatConnectionSaveError(c)];
-    expect(got).toEqual([fresh, exp]);
+  for (const [c, exp] of errCases) {
+    expect(cs.formatConnectionSaveError(c)).toBe(exp);
   }
 });
 

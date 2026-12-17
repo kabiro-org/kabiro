@@ -11,14 +11,7 @@ import {
   ownProfileInput,
   passwordChangeInput,
 } from "../access/commands";
-import {
-  freshWriteMiddleware,
-  idArg,
-  noArgs,
-  twoIdArgs,
-  writeMiddleware,
-  zodArgs,
-} from "./context";
+import { idArg, noArgs, twoIdArgs, writeMiddleware, zodArgs } from "./context";
 
 // --- Bootstrap ---
 
@@ -126,25 +119,12 @@ export const getSecurityPolicy = createServerFn({ method: "POST" })
   .validator(noArgs)
   .handler(({ context: { kabiro } }) => kabiro.access.policy());
 
-export const getAuthenticationState = createServerFn({ method: "POST" })
-  .validator(noArgs)
-  .handler(async ({ context: { kabiro } }) => {
-    const fresh = await kabiro.isFresh();
-    const rawFreshUntilMs = kabiro.freshUntilMs;
-    const freshUntilMs =
-      fresh && typeof rawFreshUntilMs === "number" && Number.isFinite(rawFreshUntilMs)
-        ? rawFreshUntilMs
-        : null;
-    const state = await kabiro.access.authentication(kabiro.actorID, fresh, freshUntilMs);
-    return { ...state, freshUntilMs: state.freshUntilMs ?? freshUntilMs };
-  });
-
 export const getPasswordChangeState = createServerFn({ method: "POST" })
   .validator(noArgs)
   .handler(({ context: { kabiro } }) => kabiro.access.passwordChange(kabiro.actorID));
 
 export const changeOwnPassword = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(passwordChangeInput))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.access.changePassword(kabiro.actorID, kabiro.sessionID, input),
@@ -162,7 +142,7 @@ export const getSignOutDestination = createServerFn({ method: "POST" })
   .handler(({ context: { kabiro } }) => kabiro.access.signOutDestination());
 
 export const endOwnSessions = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(noArgs)
   .handler(({ context: { kabiro } }) => kabiro.access.endOwnSessions(kabiro.actorID));
 
@@ -171,21 +151,21 @@ export const getAccounts = createServerFn({ method: "POST" })
   .handler(({ context: { kabiro } }) => kabiro.access.users(kabiro.actorID));
 
 export const createAccount = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(managedUserInput))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.access.createUser(kabiro.actorID, input),
   );
 
 export const setAccountAccess = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), z.boolean()))
   .handler(({ data: [userID, disabled], context: { kabiro } }) =>
     kabiro.access.setAccountAccess(kabiro.actorID, userID, disabled),
   );
 
 export const endAccountSessions = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(idArg)
   .handler(({ data: [userID], context: { kabiro } }) =>
     kabiro.access.endAccountSessions(kabiro.actorID, userID),
@@ -198,14 +178,14 @@ export const getProjectMembers = createServerFn({ method: "POST" })
   );
 
 export const saveProjectMember = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), memberInput))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
     kabiro.access.setMember(kabiro.actorID, projectID, input),
   );
 
 export const removeProjectMember = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(twoIdArgs)
   .handler(({ data: [projectID, userID], context: { kabiro } }) =>
     kabiro.access.removeMember(kabiro.actorID, projectID, userID),
@@ -216,7 +196,7 @@ export const getIdentityConfiguration = createServerFn({ method: "POST" })
   .handler(({ context: { kabiro } }) => kabiro.access.identityConfiguration(kabiro.actorID));
 
 export const saveIdentityConfiguration = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(identityConfigurationWrite))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.access.saveIdentity(kabiro.actorID, input),
@@ -235,7 +215,7 @@ export const listSSHKeys = createServerFn({ method: "POST" })
   });
 
 export const addSSHKey = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(addSSHKeyInput))
   .handler(async ({ data: [input], context: { kabiro } }) => {
     if (!kabiro.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");
@@ -243,7 +223,7 @@ export const addSSHKey = createServerFn({ method: "POST" })
   });
 
 export const removeSSHKey = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(idArg)
   .handler(async ({ data: [keyID], context: { kabiro } }) => {
     if (!kabiro.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");

@@ -29,16 +29,6 @@ export const settingsCoreEn = {
   accessEnableAccount: "Enable account",
   accessDisableAccount: "Disable account",
 
-  // Access — fresh authentication
-  reauthUnavailable:
-    "Identity confirmation is unavailable. Reload before changing security settings.",
-  reauthSignInFailed: "Sign-in failed",
-  reauthTitle: "Confirm your identity",
-  reauthDescription:
-    "Sign in again before changing security settings. Your work and Agents keep running.",
-  reauthConfirmButton: "Confirm identity",
-  reauthCompanyButton: "Continue with company account",
-
   // Access — identity / company sign-in settings
   identityUpdateFailed: "Could not update sign-in",
   identityActivated: "Sign-in configuration activated. Background Agents continue.",
@@ -73,7 +63,6 @@ export const settingsCoreEn = {
   passwordChangeTitle: "Change password",
   passwordChangeHint:
     "{{ min }}–{{ max }} characters. Other browser sessions sign out; Agents keep running.",
-  passwordChangeReauthRequired: "Confirm your identity above before changing your password.",
   passwordChangeDone:
     "Password changed. Other browser sessions were signed out. Use the new password next time you sign in.",
   passwordChangeDialogSubtitle: "Choose a password of {{ min }} to {{ max }} characters.",

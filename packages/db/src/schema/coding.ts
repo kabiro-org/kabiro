@@ -36,7 +36,6 @@ type AgentTurnMeta = {
   attachmentContexts?:
     | Record<string, unknown>
     | { $blob: "s3"; key: string; sha256: string; bytes: number; encoding: "gzip" };
-  learningArtifacts?: unknown[];
   codingPromptText?: string | null;
   codingBootstrap?: boolean | null;
   codingSessionTitle?: string | null;

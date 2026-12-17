@@ -20,7 +20,7 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { developmentWorkspace } from "./workspace";
 
-type IsolatedRuntimeKind = "staging" | "verification" | "publication" | "learning";
+type IsolatedRuntimeKind = "staging" | "verification" | "publication";
 
 export type RuntimeAttemptState = "starting" | "ready" | "paused" | "stopped" | "failed";
 
@@ -193,7 +193,7 @@ export const runtimeAttempt = kabiroSchema.table(
         (${table.workspaceId} IS NOT NULL AND ${table.isolatedKind} IS NULL AND ${table.verificationId} IS NULL AND ${table.isolatedOwnerId} IS NULL)
         OR (${table.workspaceId} IS NULL AND ${table.changeId} IS NULL AND (
           (${table.isolatedKind} = 'verification'::text AND ${table.verificationId} IS NOT NULL AND ${table.isolatedOwnerId} IS NULL)
-          OR (${table.isolatedKind} = ANY (ARRAY['staging'::text, 'publication'::text, 'learning'::text]) AND ${table.verificationId} IS NULL AND ${table.isolatedOwnerId} IS NOT NULL)
+          OR (${table.isolatedKind} = ANY (ARRAY['staging'::text, 'publication'::text]) AND ${table.verificationId} IS NULL AND ${table.isolatedOwnerId} IS NOT NULL)
         ))
       ) IS TRUE`,
     ),

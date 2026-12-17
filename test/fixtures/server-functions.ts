@@ -155,7 +155,6 @@ export async function mockKabiroFunctions(
         session: { id: "owned-browser-session" },
       }),
       maintenance: async () => false,
-      requireFresh: async () => {},
     });
     network = Bun.serve({
       hostname: "127.0.0.1",
@@ -237,7 +236,6 @@ export async function mockKabiroFunctions(
         session: { id: "owned-browser-session" },
       }),
       maintenance: async () => false,
-      requireFresh: async () => {},
       handle: async (request, options) => entry.default.fetch(request, options),
       publicFunctionIDs: entry.publicFunctionIDs,
     });

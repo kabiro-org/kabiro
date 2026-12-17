@@ -31,7 +31,6 @@ import {
   setAccountAccess,
 } from "../server-functions/platform";
 import { memberInput } from "./commands";
-import { FreshAuthentication } from "./fresh-authentication";
 
 type Member = Awaited<ReturnType<typeof getProjectMembers>>["members"][number];
 type AccessScope = { readonly projectID: string | undefined; readonly systemManager: boolean };
@@ -187,7 +186,6 @@ export function AccessSettings(props: {
         class="model-settings-body access-settings-body grid gap-5"
         aria-busy={busy() ? "true" : "false"}
       >
-        <FreshAuthentication beforeCompanySignIn={props.beforeCompanySignIn} />
         <Show when={props.systemManager && !props.project}>
           <section
             class="settings-section"

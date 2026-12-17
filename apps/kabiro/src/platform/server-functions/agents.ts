@@ -33,7 +33,7 @@ import {
   conversationStopInput,
 } from "../../agents/orchestrator/commands";
 import { repositorySkillImportInput, skillImportInput } from "../../agents/skills/commands";
-import { freshWriteMiddleware, idArg, noArgs, writeMiddleware, zodArgs } from "./context";
+import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
 
 // --- Coding Agent ---
 
@@ -179,7 +179,7 @@ export const getModelConnections = createServerFn({ method: "POST" })
   .handler(({ context: { kabiro } }) => kabiro.models.catalogue(kabiro.actorID));
 
 export const saveModelConnection = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(modelConnectionWrite))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.models.saveConnection(kabiro.actorID, input),
