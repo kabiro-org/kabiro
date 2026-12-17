@@ -53,7 +53,7 @@ export function kabiroForgeIssuer(
             ctx.path === "/mcp/register" ||
             ctx.path === "/token",
           handler: createAuthMiddleware(async (ctx) => {
-            if (policy.emergencyOnly || ctx.path === "/token" || BLOCKED_OAUTH_PATHS.has(ctx.path))
+            if (ctx.path === "/token" || BLOCKED_OAUTH_PATHS.has(ctx.path))
               throw new APIError("NOT_FOUND");
             if (ctx.path.startsWith("/admin/oauth2/")) {
               if (ctx.request) throw new APIError("NOT_FOUND");
@@ -98,13 +98,7 @@ export function kabiroForgeIssuer(
     generateClientId: () => forgeClientID,
     generateClientSecret: () => forgeClientSecret(signingKey),
     clientPrivileges: async ({ user, session, action }) => {
-      if (
-        !user ||
-        !session ||
-        action !== "create" ||
-        Date.now() - issuerSession.parse(session).authenticatedAt.getTime() > 300_000
-      )
-        return false;
+      if (!user || !session || action !== "create") return false;
       const [manager] =
         await database.client`SELECT id FROM auth."user" WHERE id=${user.id} AND administrator_since IS NOT NULL`;
       return Boolean(manager);
@@ -115,10 +109,7 @@ export function kabiroForgeIssuer(
       if (scopes.some((s) => kabiroMCPScopes.some((a) => a === s))) {
         if (!user) throw new APIError("FORBIDDEN", { message: "User authentication is required" });
         await developer(user.id);
-        if (
-          policy.emergencyOnly ||
-          !(await hasActivePolicySession(database.db, { userId: user.id, policy }))
-        )
+        if (!(await hasActivePolicySession(database.db, { userId: user.id, policy })))
           throw new APIError("UNAUTHORIZED", { message: "Company sign-in must be revalidated" });
       }
       return {};

@@ -27,7 +27,6 @@ export const betterAuthSchema = {
   session: auth.authSession,
   account: auth.authAccount,
   verification: auth.authVerification,
-  ssoProvider: auth.ssoProvider,
   oauthClient: auth.oauthClient,
   oauthResource: auth.oauthResource,
   oauthClientResource: auth.oauthClientResource,

@@ -1,5 +1,6 @@
 import { and, eq, exists, isNotNull, isNull, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
+import type { KabiroAuth } from "#auth/server";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   authUser,
@@ -13,7 +14,6 @@ import { createKeyedQueue } from "../../shared/singleflight";
 import { reportFailure } from "../server/failure-log";
 import { json, readBoundedJSON } from "../server/http";
 import { createAccessController } from "./controller";
-import type { createIdentityConfiguration } from "./identity-configuration";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -191,9 +191,7 @@ export function createForgeAccessReconciliation(options: {
 
 export function createForgeIdentityRoutes(options: {
   database: Database;
-  identity: Pick<ReturnType<typeof createIdentityConfiguration>, "ensureForgeClient"> & {
-    requireFresh: (request: Request) => Promise<unknown>;
-  };
+  identity: Pick<KabiroAuth, "ensureForgeClient">;
   forgeOrigin: string;
   discoveryURL: string;
   reconcile: () => Promise<void>;
@@ -205,7 +203,6 @@ export function createForgeIdentityRoutes(options: {
       return undefined;
     if (request.method !== "POST") return new Response(null, { status: 405 });
     await access.requireSystemManager(userID);
-    await options.identity.requireFresh(request);
     const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
     if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
     const db = drizzleTransaction(options.database.client);

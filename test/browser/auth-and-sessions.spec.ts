@@ -161,7 +161,7 @@ async function openPasswordSettings(
   await mockKabiroFunctions(page, {
     workspaces: unavailableWorkspaceMocks("Password fixture owns no runtime"),
     access: {
-      policy: async () => ({ companySignIn: false, emergencyOnly: false, sessionDays: 7 }),
+      policy: async () => ({ companySignIn: false, sessionDays: 7 }),
       passwordChange: async () => ({ available: options.available ?? true }),
       changePassword: async (_actor, _session, input) => {
         calls.push(input);

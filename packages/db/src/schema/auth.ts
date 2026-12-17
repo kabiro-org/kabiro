@@ -373,25 +373,3 @@ export const oauthConsent = authSchema.table(
     }),
   ],
 );
-
-export const ssoProvider = authSchema.table(
-  "ssoProvider",
-  {
-    id: text("id").primaryKey().notNull(),
-    issuer: text("issuer").notNull(),
-    oidcConfig: text("oidcConfig"),
-    samlConfig: text("samlConfig"),
-    userId: uuid("userId"),
-    providerId: text("providerId").notNull(),
-    organizationId: text("organizationId"),
-    domain: text("domain").notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "ssoProvider_userId_fkey",
-    }),
-    unique("ssoProvider_providerId_key").on(table.providerId),
-  ],
-);

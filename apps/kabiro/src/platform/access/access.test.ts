@@ -11,7 +11,6 @@ import {
 import { createReadInvalidationHub, getReadInvalidationHub } from "../server/invalidation-hub";
 import { ownProfileInput } from "./commands";
 import { sessionSchema } from "./contracts";
-import { createIdentityConfiguration } from "./identity-configuration";
 import { createAccessRevocation, createAccountRevocation } from "./revocation";
 import { createProjectAppPreviews, createRuntimeAccess } from "./runtime";
 
@@ -252,14 +251,11 @@ describe("access profile contracts", () => {
     expect(forgeReconciled).toContain(activeUser);
   });
 
-  test("maintenance and identity_configuration caches serve zero DB queries when LISTEN hub is active and refresh on setting/reconnect events", async () => {
+  test("maintenance cache serves zero DB queries when LISTEN hub is active and refreshes on setting/reconnect events", async () => {
     let onNotify: ((payload: string) => void) | undefined;
     let onListen: (() => void) | undefined;
     let maintenanceSelects = 0;
-    let identitySelects = 0;
     let currentMaintenance: "enabled" | "disabled" = "disabled";
-    const identityVersion = 0;
-    let selectToggle: "maintenance" | "identity" = "maintenance";
     const database = {
       client: {
         async listen(_channel: string, notify: (payload: string) => void, listen?: () => void) {
@@ -274,32 +270,8 @@ describe("access profile contracts", () => {
           return {
             from(table: unknown) {
               if (table !== installationSetting) return { where: async () => [] };
-              if (selectToggle === "maintenance") {
-                maintenanceSelects++;
-                return { where: async () => [{ state: currentMaintenance }] };
-              }
-              identitySelects++;
-              return {
-                where: async () =>
-                  identityVersion === 0
-                    ? []
-                    : [
-                        {
-                          payload: {
-                            version: identityVersion,
-                            setupId: "00000000-0000-4000-8000-000000000001",
-                            secretKey: "identity/test",
-                            metadata: {
-                              mode: "local",
-                              sessionDays: 7,
-                              directoryEnabled: false,
-                            },
-                            activatedBy: "u",
-                            activatedAt: new Date().toISOString(),
-                          },
-                        },
-                      ],
-              };
+              maintenanceSelects++;
+              return { where: async () => [{ state: currentMaintenance }] };
             },
           };
         },
@@ -318,19 +290,6 @@ describe("access profile contracts", () => {
     const hub = createReadInvalidationHub(database);
     expect(getReadInvalidationHub(database)).toBe(hub);
     const unwireMaintenance = wireMaintenanceInvalidation(database, hub);
-    const identity = createIdentityConfiguration(
-      database,
-      "secret-key",
-      {
-        configured: false,
-        read: async () => undefined,
-        create: async () => {},
-      },
-      [],
-      { isCacheBacked: () => hub.isListening() },
-    );
-    const offIdSetting = hub.onSettingChange("identity_configuration", () => identity.invalidate());
-    const offIdReconnect = hub.onListenReconnect(() => identity.invalidate());
 
     try {
       // Before hub.start(), cache is not active: reads hit DB every time.
@@ -364,25 +323,7 @@ describe("access profile contracts", () => {
       onListen?.();
       expect(await installationInMaintenance(database)).toBe(true);
       expect(maintenanceSelects).toBe(6);
-
-      // Identity configuration also serves from memory when hub is listening.
-      selectToggle = "identity";
-      await identity.currentPolicy();
-      await identity.currentPolicy();
-      await identity.currentPolicy();
-      expect(identitySelects).toBe(1);
-
-      onNotify?.(JSON.stringify({ kind: "setting", key: "identity_configuration" }));
-      await identity.currentPolicy();
-      await identity.currentPolicy();
-      expect(identitySelects).toBe(2);
-
-      onListen?.();
-      await identity.currentPolicy();
-      expect(identitySelects).toBe(3);
     } finally {
-      offIdSetting();
-      offIdReconnect();
       unwireMaintenance();
       await hub.close();
       expect(getReadInvalidationHub(database)).toBeUndefined();

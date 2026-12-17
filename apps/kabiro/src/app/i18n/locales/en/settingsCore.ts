@@ -30,28 +30,7 @@ export const settingsCoreEn = {
   accessDisableAccount: "Disable account",
 
   // Access — identity / company sign-in settings
-  identityUpdateFailed: "Could not update sign-in",
-  identityActivated: "Sign-in configuration activated. Background Agents continue.",
-  identitySectionAria: "Kabiro sign-in configuration",
-  identityNote:
-    "One identity provider for this installation. No project membership is granted by signing in.",
-  identityMethodLabel: "Sign-in method",
   identityMethodLocal: "Managed Kabiro accounts",
-  identityMethodOidc: "Company OIDC / Microsoft Entra ID",
-  identityIssuerLabel: "Issuer URL",
-  identityIssuerHint: "Entra: use the tenant-specific issuer, never common or organizations.",
-  identityClientIdLabel: "Client ID",
-  identityClientSecretLabel: "Client secret",
-  identityClientSecretPlaceholder: "Leave blank to keep existing secret",
-  identityClientSecretHint: "Encrypted at rest. Never shown after saving.",
-  identityDomainLabel: "Company domain",
-  identityDomainPlaceholder: "company.com",
-  identityCallbackLabel: "Callback:",
-  identitySessionDurationLabel: "Browser session duration",
-  identitySessionDurationHint: "Days, renewed by activity. Company sign-in is revalidated daily.",
-  identitySaveButton: "Save sign-in setup",
-  identityStoreNotConfigured: "Secret storage must be configured before saving sign-in settings.",
-  identityReloadButton: "Reload sign-in settings",
 
   // Access — password change
   passwordChangeFailed: "The password could not be changed.",

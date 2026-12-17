@@ -58,7 +58,7 @@ import { createAttachmentTools } from "../../planning/attachments/tools";
 import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/controller";
 import { createForgeAccessReconciliation, createForgeIdentityRoutes } from "../access/forge";
-import { createIdentityConfiguration } from "../access/identity-configuration";
+import { createKabiroAuth } from "#auth/server";
 import { createAccessRevocation, createAccountRevocation } from "../access/revocation";
 import { createProjectAppPreviews, createRuntimeAccess } from "../access/runtime";
 import { createAccessService } from "../access/service";
@@ -123,19 +123,10 @@ export async function wirePlatform({
   const { apiURL, owner, token, adminToken, transportOrigin, publicOrigin } = config.forge;
   const forgeClient = createForgejoClient({ apiURL, token });
   const hub = getReadInvalidationHub(database);
-  const kabiroAuth = createIdentityConfiguration(
-    database,
-    runtimeSecret,
-    undefined,
-    [...config.identityAllowedOrigins],
-    {
-      onSessionsInvalidated: () => refs?.onSessionsInvalidated(),
-      ...(hub ? { isCacheBacked: () => hub.isListening() } : {}),
-    },
-  );
+  const kabiroAuth = createKabiroAuth(database, undefined, {
+    onSessionsInvalidated: () => refs?.onSessionsInvalidated(),
+  });
   if (hub) {
-    hub.onSettingChange("identity_configuration", () => kabiroAuth.invalidate());
-    hub.onListenReconnect(() => kabiroAuth.invalidate());
     wireMaintenanceInvalidation(database, hub);
   }
   await kabiroAuth.bootstrap();

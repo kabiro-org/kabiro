@@ -18,20 +18,9 @@ export function createOidcMcpHelpers(deps: {
   secret: string;
   internalIssuer: URL | undefined;
   backchannel: URL | undefined;
-  getSession: (request: Request) => Promise<unknown | null>;
-  requireFresh: (request: Request) => Promise<{ user: { id: string } }>;
+  getSession: (request: Request) => Promise<{ user: { id: string } } | null>;
 }) {
-  const {
-    database,
-    auth,
-    policy,
-    baseURL,
-    secret,
-    internalIssuer,
-    backchannel,
-    getSession,
-    requireFresh,
-  } = deps;
+  const { database, auth, policy, baseURL, secret, internalIssuer, backchannel, getSession } = deps;
   const { db } = database;
   const resourceActions = oauthProviderResourceClient(auth).getActions();
 
@@ -81,7 +70,6 @@ export function createOidcMcpHelpers(deps: {
         resource_name: "Kabiro workspaces",
       }),
     async mcpSession(request: Request) {
-      if (policy.emergencyOnly) throw new APIError("UNAUTHORIZED");
       const payload = await resourceActions.verifyAccessTokenRequest(request, {
         verifyOptions: { audience: kabiroMCPResource(baseURL) },
         requiredScopes: ["kabiro:read"],
@@ -145,7 +133,8 @@ export function createOidcMcpHelpers(deps: {
       };
     },
     async ensureForgeClient(headers: Headers, redirectURI: string) {
-      const session = await requireFresh(new Request(baseURL, { headers }));
+      const session = await getSession(new Request(baseURL, { headers }));
+      if (!session) throw new APIError("UNAUTHORIZED");
       const [manager] = await db
         .select({ userID: authUser.id })
         .from(authUser)

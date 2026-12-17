@@ -31,7 +31,6 @@ export type ServerConfig = {
     readonly publicOrigin: string;
     readonly discoveryURL: string;
   };
-  readonly identityAllowedOrigins: readonly string[];
   readonly modelAllowedOrigins: readonly string[];
   readonly gitImportOrigins: ReturnType<typeof projectImportOrigins>;
   readonly wiki: { readonly receiverURL: string; readonly webhookSecret?: string };
@@ -102,10 +101,6 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
         env["KABIRO_FORGE_DISCOVERY_URL"] ??
         `${kabiroOrigin}/api/auth/.well-known/openid-configuration`,
     },
-    identityAllowedOrigins: [
-      "https://login.microsoftonline.com",
-      ...parseCommaList(env["KABIRO_IDENTITY_ALLOWED_ORIGINS"]),
-    ],
     modelAllowedOrigins: parseCommaList(env["KABIRO_MODEL_ALLOWED_ORIGINS"]),
     gitImportOrigins: projectImportOrigins(env["KABIRO_GIT_IMPORT_ORIGINS"]),
     wiki: {

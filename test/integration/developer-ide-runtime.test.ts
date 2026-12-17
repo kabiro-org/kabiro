@@ -26,9 +26,8 @@ import {
 import { substrateFixture } from "../fixtures/substrate";
 
 type SessionKind = "none" | "password" | "sso-fresh" | "sso-stale";
-const pol = (companySignIn: boolean, emergencyOnly = false): RuntimeIdentityPolicy => ({
+const pol = (companySignIn: boolean): RuntimeIdentityPolicy => ({
   companySignIn,
-  emergencyOnly,
 });
 
 async function seedAuthSession(sql: SqlExecutor, userID: string, kind: SessionKind) {
@@ -204,14 +203,13 @@ describe("Developer IDE controller, edge ingress, and SSH identity policy", () =
       ["regular fresh SSO under companySignIn", "regular", "sso-fresh", pol(true), 200, true],
       ["regular stale SSO under companySignIn", "regular", "sso-stale", pol(true), 401, false],
       [
-        "regular fresh SSO under emergencyOnly",
-        "regular",
-        "sso-fresh",
-        pol(true, true),
-        403,
-        false,
+        "emergency admin password under companySignIn",
+        "emergency",
+        "password",
+        pol(true),
+        200,
+        true,
       ],
-      ["emergency admin under emergencyOnly", "emergency", "password", pol(true, true), 200, true],
     ] as const)(
       "ssh-gateway & runtimeAccess: %s",
       async (_label, actor, session, policy, gatewayStatus, grantAllowed) => {

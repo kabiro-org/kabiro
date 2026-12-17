@@ -1,7 +1,6 @@
 import { getRequestEvent } from "@solidjs/web";
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { identityConfigurationWrite } from "#domain/identity";
 import { projectSetupCreate, setupTask } from "#domain/project";
 import { executionPolicyCommand, type UsageSettingsView, usageMonth } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
@@ -189,17 +188,6 @@ export const removeProjectMember = createServerFn({ method: "POST" })
   .validator(twoIdArgs)
   .handler(({ data: [projectID, userID], context: { kabiro } }) =>
     kabiro.access.removeMember(kabiro.actorID, projectID, userID),
-  );
-
-export const getIdentityConfiguration = createServerFn({ method: "POST" })
-  .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.access.identityConfiguration(kabiro.actorID));
-
-export const saveIdentityConfiguration = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(identityConfigurationWrite))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.access.saveIdentity(kabiro.actorID, input),
   );
 
 const addSSHKeyInput = z.object({

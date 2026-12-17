@@ -132,7 +132,6 @@ const matchesScope = <T extends Grant>(
 
 export type RuntimeIdentityPolicy = {
   readonly companySignIn: boolean;
-  readonly emergencyOnly: boolean;
 };
 export type RuntimeIdentityPolicyReader = () =>
   | Promise<RuntimeIdentityPolicy>
@@ -202,7 +201,6 @@ export function createRuntimeAccess(
   ): Promise<boolean> {
     if (grant.expires <= now() || (!grant.sshKeyID && !grant.sessionID)) return false;
     const currentPolicy = resolvedPolicy ?? (await options?.policy?.());
-    if (currentPolicy?.emergencyOnly && grant.userID !== emergencyAdministratorID) return false;
     const db = database.db;
     const restricted =
       Boolean(currentPolicy?.companySignIn) && grant.userID !== emergencyAdministratorID;

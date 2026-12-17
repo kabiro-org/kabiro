@@ -676,17 +676,6 @@ CREATE TABLE "kabiro"."schema_migration" (
 	"source_digest" text NOT NULL
 );
 
-CREATE TABLE "auth"."ssoProvider" (
-	"id" text PRIMARY KEY,
-	"issuer" text NOT NULL,
-	"oidcConfig" text,
-	"samlConfig" text,
-	"userId" uuid,
-	"providerId" text NOT NULL CONSTRAINT "ssoProvider_providerId_key" UNIQUE,
-	"organizationId" text,
-	"domain" text NOT NULL
-);
-
 CREATE TABLE "kabiro"."ticket" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
@@ -1045,7 +1034,6 @@ ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_project_i
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_verification_id_fkey" FOREIGN KEY ("verification_id") REFERENCES "kabiro"."verification"("id");
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_workspace_change_fk" FOREIGN KEY ("workspace_id","change_id") REFERENCES "kabiro"."development_workspace"("id","change_id");
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_workspace_project_fk" FOREIGN KEY ("workspace_id","project_id") REFERENCES "kabiro"."development_workspace"("id","project_id");
-ALTER TABLE "auth"."ssoProvider" ADD CONSTRAINT "ssoProvider_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_converted_to_epic_id_fkey" FOREIGN KEY ("converted_to_epic_id") REFERENCES "kabiro"."epic"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_epic_id_project_id_fkey" FOREIGN KEY ("epic_id","project_id") REFERENCES "kabiro"."epic"("id","project_id");
@@ -1079,5 +1067,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_fk" FOR
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'d1dc5a79087f239096ecaecd9dd7748e06b1a624042cbde5f15fe526b774f8be');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5642276901215f08a53efe62062c7af6b63cd4b0b14feee07223c4f34e036c9f');
 COMMIT;

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { KabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
 import type { implementationInput } from "#domain/change";
 import type { publishRelease, ReleaseSettingsView } from "#domain/project";
@@ -14,7 +15,6 @@ import {
 } from "../../coding/workspace/api";
 import type { createPlanningService } from "../../planning/board/service";
 import type { createProjectService } from "../../planning/projects/service";
-import type { createIdentityConfiguration } from "../../platform/access/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
@@ -23,7 +23,7 @@ import { registerWorkspaceControlTools } from "./external-workspaces";
 
 export type ExternalMCPServices = {
   database: ReturnType<typeof createDatabase>;
-  kabiroAuth: ReturnType<typeof createIdentityConfiguration>;
+  kabiroAuth: KabiroAuth;
   kabiroOrigin: string;
   workspaceSources?: ReturnType<typeof createWorkspaceSourceController>;
   workspaceCommands?: ReturnType<typeof createWorkspaceCommands>;

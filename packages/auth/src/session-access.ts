@@ -19,7 +19,6 @@ import type { KabiroBetterAuth } from "./server";
 type SessionPolicyInput = {
   readonly companySignIn?: boolean;
   readonly provider?: unknown;
-  readonly emergencyOnly?: boolean;
 };
 
 export function activeSessionPolicyWhere(
@@ -51,7 +50,6 @@ export async function hasActivePolicySession(
     requireAccountActive?: boolean;
   },
 ): Promise<boolean> {
-  if (input.policy?.emergencyOnly && input.userId !== emergencyAdministratorID) return false;
   const baseWhere = activeSessionPolicyWhere(input.userId, input.policy, input.sessionId);
   const [row] = input.requireAccountActive
     ? await db
@@ -100,12 +98,6 @@ export function createSessionAccessHelpers(deps: {
 
   return {
     session: readSession,
-    async requireFresh(request: Request) {
-      const session = await readSession(request);
-      if (!session || Date.now() - new Date(session.session.authenticatedAt).getTime() > 5 * 60_000)
-        throw new Error("Sign in again before changing security settings");
-      return session;
-    },
     async bootstrap() {
       const email = (adminEmail ?? "admin@kabiro.local").toLowerCase();
       const name = adminName ?? "Local administrator";
@@ -161,7 +153,7 @@ export function createSessionAccessHelpers(deps: {
       });
     },
     async createManagedUser(input: { name: string; email: string; password: string }) {
-      if (policy.provider || policy.emergencyOnly)
+      if (policy.provider)
         throw new APIError("FORBIDDEN", {
           message: "Accounts are provisioned through company sign-in",
         });

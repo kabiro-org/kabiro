@@ -24,13 +24,48 @@ export const emergencyAdministratorID = "01994a7d-0000-7000-8000-000000000001";
 export type IdentityPolicy = {
   sessionDays: number;
   provider?: NonNullable<SSOOptions["defaultSSO"]>[number];
-  emergencyOnly?: boolean;
 };
 export type IdentityPolicyStatus = {
   readonly sessionDays: number;
   readonly companySignIn: boolean;
-  readonly emergencyOnly: boolean;
 };
+
+export function identityPolicyFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): IdentityPolicy {
+  const rawDays = env["KABIRO_SESSION_DAYS"]?.trim();
+  const sessionDays = rawDays ? Number(rawDays) : 7;
+  if (!Number.isInteger(sessionDays) || sessionDays < 1 || sessionDays > 30) {
+    throw new Error("KABIRO_SESSION_DAYS must be an integer between 1 and 30");
+  }
+  const issuer = env["KABIRO_OIDC_ISSUER"]?.trim();
+  const clientId = env["KABIRO_OIDC_CLIENT_ID"]?.trim();
+  const clientSecret = env["KABIRO_OIDC_CLIENT_SECRET"]?.trim();
+  const domain = env["KABIRO_OIDC_DOMAIN"]?.trim();
+  const anySet = Boolean(issuer || clientId || clientSecret || domain);
+  if (!anySet) return { sessionDays };
+  if (!issuer || !clientId || !clientSecret || !domain) {
+    throw new Error(
+      "OIDC sign-in requires KABIRO_OIDC_ISSUER, KABIRO_OIDC_CLIENT_ID, KABIRO_OIDC_CLIENT_SECRET, and KABIRO_OIDC_DOMAIN",
+    );
+  }
+  const base = issuer.replace(/\/$/, "");
+  return {
+    sessionDays,
+    provider: {
+      providerId: "company",
+      domain,
+      oidcConfig: {
+        issuer: base,
+        discoveryEndpoint: `${base}/.well-known/openid-configuration`,
+        pkce: true,
+        clientId,
+        clientSecret,
+        scopes: ["openid", "profile", "email"],
+      },
+    },
+  };
+}
 
 export async function requireAccountAccess(database: DBTransactionAdapter, userId: string) {
   const access = await database.findOne<{
@@ -70,7 +105,6 @@ export function isSessionPolicyDisallowed(
   policy: IdentityPolicy,
 ): boolean {
   if (session.loginMethod === "identity-test") return true;
-  if (policy.emergencyOnly && userId !== emergencyAdministratorID) return true;
   if (policy.provider && session.loginMethod === "password" && userId !== emergencyAdministratorID)
     return true;
   return (

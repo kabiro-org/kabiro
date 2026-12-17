@@ -2,6 +2,7 @@ import { and, asc, eq, isNotNull, isNull, ne, notExists, sql as query } from "dr
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
+import type { KabiroAuth } from "#auth/server";
 import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
 import {
   membershipInvalidationEvents,
@@ -20,7 +21,6 @@ import type {
   passwordChangeInput,
 } from "./commands";
 import { createAccessController } from "./controller";
-import type { createIdentityConfiguration } from "./identity-configuration";
 
 type Database = ReturnType<typeof createDatabase>;
 type Membership = { userId: string; role: ProjectRole; manageProject: boolean };
@@ -175,15 +175,12 @@ export function createMembershipCommands(database: Database) {
 
 export function createAccessService(options: {
   database: Database;
-  identity: Pick<
-    ReturnType<typeof createIdentityConfiguration>,
-    "policy" | "createManagedUser" | "changePassword" | "view" | "save"
-  >;
+  identity: Pick<KabiroAuth, "policy" | "createManagedUser" | "changePassword">;
   revokeMember(projectID: string, userID: string): Promise<void>;
   revokeAccount(userID: string, disabled: boolean): Promise<void>;
   onRevocationEnqueued?: (userID?: string) => unknown;
   forgeOrigin: string | undefined;
-  mcpAuthorization?: Pick<ReturnType<typeof createIdentityConfiguration>, "mcpConsentDetails">;
+  mcpAuthorization?: Pick<KabiroAuth, "mcpConsentDetails">;
 }) {
   const { database, identity } = options;
   const access = createAccessController(database);
@@ -398,8 +395,5 @@ export function createAccessService(options: {
       await memberships.change({ projectID, actorID: userID, target: { userID: targetID } });
       await enqueueMemberRevocation(projectID, targetID);
     },
-    identityConfiguration: (userID: string) => identity.view(userID),
-    saveIdentity: (userID: string, input: Parameters<typeof identity.save>[1]) =>
-      identity.save(userID, input),
   };
 }

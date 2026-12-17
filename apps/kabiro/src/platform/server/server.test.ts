@@ -130,7 +130,6 @@ describe("readServerConfig & createWiringRefs", () => {
         publicOrigin: "http://127.0.0.1:3001",
         discoveryURL: "http://127.0.0.1:3000/api/auth/.well-known/openid-configuration",
       },
-      identityAllowedOrigins: ["https://login.microsoftonline.com"],
       modelAllowedOrigins: [],
       wiki: { receiverURL: "http://127.0.0.1:3000" },
       fallbackModelConfigured: false,
@@ -165,7 +164,6 @@ describe("readServerConfig & createWiringRefs", () => {
         KABIRO_BASE_URL: "https://kabiro.example.com/subpath",
         KABIRO_FORGEJO_PUBLIC_URL: "https://git.example.com/org",
         KABIRO_FORGEJO_ADMIN_TOKEN: "admin-tok",
-        KABIRO_IDENTITY_ALLOWED_ORIGINS: " https://idp.a.test , , https://idp.b.test ",
         KABIRO_MODEL_ALLOWED_ORIGINS: "https://models.local",
         KABIRO_WIKI_WEBHOOK_URL: "https://hooks.example.com",
         KABIRO_WIKI_WEBHOOK_SECRET: "hook-secret",
@@ -177,11 +175,6 @@ describe("readServerConfig & createWiringRefs", () => {
     ).toMatchObject({
       kabiroOrigin: "https://kabiro.example.com",
       forge: { publicOrigin: "https://git.example.com", adminToken: "admin-tok" },
-      identityAllowedOrigins: [
-        "https://login.microsoftonline.com",
-        "https://idp.a.test",
-        "https://idp.b.test",
-      ],
       modelAllowedOrigins: ["https://models.local"],
       wiki: { receiverURL: "https://hooks.example.com", webhookSecret: "hook-secret" },
       fallbackModelConfigured: true,

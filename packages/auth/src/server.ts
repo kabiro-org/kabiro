@@ -11,6 +11,7 @@ import {
   type IdentityPolicy,
   type IdentityPolicyStatus,
   identityPolicy,
+  identityPolicyFromEnv,
   passwordPolicy,
   requireAccountAccess,
   resolveIdentity,
@@ -79,11 +80,7 @@ function createBetterAuthInstance(params: {
               session.userId,
             );
             const ssoLogin = context.path.startsWith("/sso/callback/");
-            if (
-              (policy.provider || policy.emergencyOnly) &&
-              !ssoLogin &&
-              session.userId !== emergencyAdministratorID
-            )
+            if (policy.provider && !ssoLogin && session.userId !== emergencyAdministratorID)
               throw new APIError("FORBIDDEN", { message: "Use company sign-in" });
             return {
               data: {
@@ -130,8 +127,11 @@ export type KabiroBetterAuth = ReturnType<typeof createBetterAuthInstance>;
 
 export function createKabiroAuth(
   database: AuthDatabase,
-  policy: IdentityPolicy = { sessionDays: 7 },
-  options: { cookiePrefix?: string } = {},
+  policy: IdentityPolicy = identityPolicyFromEnv(),
+  options: {
+    cookiePrefix?: string;
+    onSessionsInvalidated?: () => void | Promise<void>;
+  } = {},
 ) {
   const {
     KABIRO_ADMIN_EMAIL,
@@ -185,12 +185,34 @@ export function createKabiroAuth(
     internalIssuer,
     backchannel,
     getSession: sessionAccess.session,
-    requireFresh: sessionAccess.requireFresh,
   });
   const policyStatus: IdentityPolicyStatus = {
     sessionDays: policy.sessionDays,
-    companySignIn: Boolean(policy.provider || policy.emergencyOnly),
-    emergencyOnly: Boolean(policy.emergencyOnly),
+    companySignIn: Boolean(policy.provider),
   };
-  return { auth, policy: policyStatus, ...oidcMcp, ...sessionAccess };
+  return {
+    auth,
+    policy: policyStatus,
+    currentPolicy: async () => policyStatus,
+    async handler(request: Request) {
+      const response = await auth.handler(request);
+      if (
+        new URL(request.url).pathname === "/api/auth/sign-out" &&
+        request.method === "POST" &&
+        response.status >= 200 &&
+        response.status < 300
+      ) {
+        try {
+          await options.onSessionsInvalidated?.();
+        } catch {
+          // Listener failure must not break sign-out response.
+        }
+      }
+      return response;
+    },
+    ...oidcMcp,
+    ...sessionAccess,
+  };
 }
+
+export type KabiroAuth = ReturnType<typeof createKabiroAuth>;

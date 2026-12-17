@@ -154,11 +154,6 @@ export function createWorkspaceSSHGateway(services: {
   async function checkIdentityPolicy(userID: string): Promise<Response | null> {
     const currentPolicy = await services.policy?.();
     if (!currentPolicy || userID === emergencyAdministratorID) return null;
-    if (currentPolicy.emergencyOnly)
-      return json(
-        { error: "Company sign-in is temporarily unavailable; SSH access is paused." },
-        403,
-      );
     if (
       currentPolicy.companySignIn &&
       !(await hasActivePolicySession(services.database.db, {

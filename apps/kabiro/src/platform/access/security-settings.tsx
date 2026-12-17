@@ -1,10 +1,5 @@
-import { createMemo, createSignal, createStore, For, Show } from "solid-js";
-import {
-  checkPasswordChange,
-  identityConfiguration,
-  passwordChangeMessage,
-  passwordPolicy,
-} from "#domain/identity";
+import { createSignal, createStore, For, Show } from "solid-js";
+import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
 import type { UserSSHKeyView } from "#domain/workspace";
 import {
   isLocalePreference,
@@ -16,7 +11,6 @@ import { createLiveQuery } from "../../app/realtime/reads";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
-  createSettingsDraftStore,
   SettingsCard,
   SettingsCardSkeleton,
   SettingsConfirmInline,
@@ -29,13 +23,11 @@ import {
   addSSHKey,
   changeOwnPassword,
   endOwnSessions,
-  getIdentityConfiguration,
   getPasswordChangeState,
   getSecurityPolicy,
   getSignOutDestination,
   listSSHKeys,
   removeSSHKey,
-  saveIdentityConfiguration,
 } from "../server-functions/platform";
 import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 
@@ -345,7 +337,6 @@ type SecurityOverview = {
   readonly policy: Awaited<ReturnType<typeof getSecurityPolicy>>;
   readonly canChangePassword: boolean;
 };
-type IdentityConfigView = Awaited<ReturnType<typeof getIdentityConfiguration>>;
 
 export function SecuritySettings(props: {
   company: boolean;
@@ -355,7 +346,7 @@ export function SecuritySettings(props: {
 }) {
   const userKey = () => props.profile?.id ?? "current";
   const overview = createLiveQuery<SecurityOverview, string>({
-    scope: createMemo(() => (props.company ? undefined : userKey())),
+    scope: userKey,
     readSource: () => null,
     fetch: async (_scope, signal) => {
       const opts = signal ? { signal } : {};
@@ -406,31 +397,24 @@ export function SecuritySettings(props: {
           </div>
         </SettingsCard>
       </Show>
-      <Show
-        when={props.company}
-        fallback={
-          <Show when={overview.data()?.policy} fallback={<SettingsCardSkeleton rows={1} />}>
-            {(value) => (
-              <SettingsCard
-                title={t("settingsCore.securitySignInTitle")}
-                description={t("settingsCore.securitySignInDescription")}
-              >
-                <p class="model-settings-note">
-                  {t("settingsCore.securityPolicySummary", {
-                    method: t(
-                      value().companySignIn
-                        ? "settingsCore.securityCompanySso"
-                        : "settingsCore.identityMethodLocal",
-                    ),
-                    days: value().sessionDays,
-                  })}
-                </p>
-              </SettingsCard>
-            )}
-          </Show>
-        }
-      >
-        <IdentitySettings />
+      <Show when={overview.data()?.policy} fallback={<SettingsCardSkeleton rows={1} />}>
+        {(value) => (
+          <SettingsCard
+            title={t("settingsCore.securitySignInTitle")}
+            description={t("settingsCore.securitySignInDescription")}
+          >
+            <p class="model-settings-note">
+              {t("settingsCore.securityPolicySummary", {
+                method: t(
+                  value().companySignIn
+                    ? "settingsCore.securityCompanySso"
+                    : "settingsCore.identityMethodLocal",
+                ),
+                days: value().sessionDays,
+              })}
+            </p>
+          </SettingsCard>
+        )}
       </Show>
       <Show when={!props.company && overview.data()?.canChangePassword}>
         <PasswordChange />
@@ -508,216 +492,6 @@ export function SecuritySettings(props: {
           </p>
         </Show>
       </Show>
-    </section>
-  );
-}
-
-const browserOrigin = () => (typeof location === "undefined" ? "" : location.origin);
-
-function IdentitySettings() {
-  const query = createLiveQuery<IdentityConfigView, "system">({
-    scope: () => "system",
-    readSource: () => null,
-    fetch: (_scope, signal) =>
-      getIdentityConfiguration({ data: [], ...(signal ? { signal } : {}) }),
-    fallbackError: t("settingsCore.identityUpdateFailed"),
-    staleCacheKey: () => "security:identity",
-  });
-  const current = query.data;
-  const form = createSettingsDraftStore({
-    source: current,
-    toDraft: (view) => ({
-      mode: (view?.mode ?? "local") as string,
-      issuer: view?.issuer ?? "",
-      days: view?.sessionDays ?? 7,
-      formEdited: false,
-    }),
-    isDirty: (draft, saved) =>
-      Boolean(
-        saved &&
-          (draft.formEdited ||
-            draft.mode !== saved.mode ||
-            draft.days !== saved.sessionDays ||
-            draft.issuer !== (saved.issuer ?? "")),
-      ),
-  });
-  const action = createSettingsAction({ fallbackError: t("settingsCore.identityUpdateFailed") });
-  const busy = () => action.busy() || query.loading();
-  const error = () => action.error() || query.error();
-  const commitView = (view: IdentityConfigView) => {
-    query.mutate(view);
-    form.sync(view);
-  };
-
-  async function save(formElement: HTMLFormElement) {
-    const values = new FormData(formElement);
-    const configuration = identityConfiguration.parse({
-      mode: form.draft.mode,
-      sessionDays: form.draft.days,
-      ...(form.draft.mode === "oidc"
-        ? {
-            issuer: form.draft.issuer,
-            clientID: values.get("clientID"),
-            clientSecret: values.get("clientSecret"),
-            domain: values.get("domain"),
-          }
-        : {}),
-    });
-    const result = await saveIdentityConfiguration({
-      data: [{ commandID: crypto.randomUUID(), version: current()?.version ?? 0, configuration }],
-    });
-    commitView(result);
-    for (const field of formElement.querySelectorAll<HTMLInputElement>('input[type="password"]'))
-      field.value = "";
-    return t("settingsCore.identityActivated");
-  }
-
-  return (
-    <section aria-label={t("settingsCore.identitySectionAria")} class="grid gap-4">
-      <Show when={current()}>
-        {(value) => (
-          <SettingsCard
-            title={t("settingsCore.identityMethodLabel")}
-            description={t("settingsCore.identityNote")}
-          >
-            <form
-              class="grid gap-3 min-w-0"
-              onInput={() => form.patch({ formEdited: true })}
-              onSubmit={(event) => {
-                event.preventDefault();
-                const el = event.currentTarget;
-                if (!busy()) void action.run(() => save(el), { notice: (msg) => msg });
-              }}
-            >
-              <div class="control-field">
-                <span class="text-sm font-medium">{t("settingsCore.identityMethodLabel")}</span>
-                <ChoiceSelect
-                  aria-label={t("settingsCore.identityMethodLabel")}
-                  value={form.draft.mode}
-                  disabled={busy()}
-                  options={[
-                    { value: "local", label: t("settingsCore.identityMethodLocal") },
-                    { value: "oidc", label: t("settingsCore.identityMethodOidc") },
-                  ]}
-                  onChange={(mode) => form.patch({ mode })}
-                />
-              </div>
-              <Show when={form.draft.mode === "oidc"}>
-                <SettingsField
-                  for="identity-issuer"
-                  label={t("settingsCore.identityIssuerLabel")}
-                  hint={t("settingsCore.identityIssuerHint")}
-                >
-                  <Input
-                    id="identity-issuer"
-                    name="issuer"
-                    type="url"
-                    value={form.draft.issuer}
-                    required
-                    disabled={busy()}
-                    placeholder="https://login.microsoftonline.com/tenant-id/v2.0"
-                    onValueChange={(issuer) => form.patch({ issuer })}
-                  />
-                </SettingsField>
-                <SettingsField
-                  for="identity-client-id"
-                  label={t("settingsCore.identityClientIdLabel")}
-                >
-                  <Input
-                    id="identity-client-id"
-                    name="clientID"
-                    defaultValue={value().clientID ?? ""}
-                    required
-                    disabled={busy()}
-                    autocomplete="off"
-                  />
-                </SettingsField>
-                <SettingsField
-                  for="identity-client-secret"
-                  label={t("settingsCore.identityClientSecretLabel")}
-                  hint={t("settingsCore.identityClientSecretHint")}
-                >
-                  <Input
-                    id="identity-client-secret"
-                    name="clientSecret"
-                    type="password"
-                    required={value().mode !== "oidc"}
-                    minlength={16}
-                    disabled={busy()}
-                    placeholder={
-                      value().mode === "oidc"
-                        ? t("settingsCore.identityClientSecretPlaceholder")
-                        : ""
-                    }
-                    autocomplete="new-password"
-                  />
-                </SettingsField>
-                <SettingsField for="identity-domain" label={t("settingsCore.identityDomainLabel")}>
-                  <Input
-                    id="identity-domain"
-                    name="domain"
-                    defaultValue={value().domain ?? ""}
-                    required
-                    disabled={busy()}
-                    placeholder={t("settingsCore.identityDomainPlaceholder")}
-                  />
-                </SettingsField>
-                <p class="model-settings-note">
-                  {t("settingsCore.identityCallbackLabel")}{" "}
-                  <code class="wrap-anywhere">{browserOrigin()}/api/auth/sso/callback/company</code>
-                </p>
-              </Show>
-              <SettingsField
-                for="identity-session-days"
-                label={t("settingsCore.identitySessionDurationLabel")}
-                hint={t("settingsCore.identitySessionDurationHint")}
-              >
-                <Input
-                  id="identity-session-days"
-                  name="sessionDays"
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={String(form.draft.days)}
-                  onValueChange={(next) => form.patch({ days: Number(next) })}
-                  disabled={busy()}
-                />
-              </SettingsField>
-              <div class="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-line-subtle">
-                <Show when={!value().storeConfigured}>
-                  <p class="model-settings-note me-auto">
-                    {t("settingsCore.identityStoreNotConfigured")}
-                  </p>
-                </Show>
-                <button
-                  type="submit"
-                  class="primary-button"
-                  disabled={busy() || !value().storeConfigured || !form.dirty()}
-                >
-                  {t(busy() ? "common.saving" : "settingsCore.identitySaveButton")}
-                </button>
-              </div>
-            </form>
-          </SettingsCard>
-        )}
-      </Show>
-      <Show when={action.notice()}>
-        <p role="status" class="model-settings-note">
-          {action.notice()}
-        </p>
-      </Show>
-      <SettingsErrorBanner
-        error={error()}
-        retryLabel={t("settingsCore.identityReloadButton")}
-        disabled={busy()}
-        onRetry={() => {
-          action.reset();
-          void query.reload().then(() => {
-            const freshView = query.data();
-            if (freshView && !query.error()) commitView(freshView);
-          });
-        }}
-      />
     </section>
   );
 }

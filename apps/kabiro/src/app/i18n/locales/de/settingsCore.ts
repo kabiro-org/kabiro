@@ -33,32 +33,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   accessDisableAccount: "Konto deaktivieren",
 
   // Access — identity / company sign-in settings
-  identityUpdateFailed: "Anmeldung konnte nicht aktualisiert werden",
-  identityActivated: "Anmeldekonfiguration aktiviert. Hintergrund-Agents laufen weiter.",
-  identitySectionAria: "Kabiro-Anmeldekonfiguration",
-  identityNote:
-    "Ein Identity-Provider für diese Installation. Die Anmeldung vergibt keine Projektmitgliedschaft.",
-  identityMethodLabel: "Anmeldemethode",
   identityMethodLocal: "Verwaltete Kabiro-Konten",
-  identityMethodOidc: "Unternehmens-OIDC / Microsoft Entra ID",
-  identityIssuerLabel: "Issuer-URL",
-  identityIssuerHint:
-    "Entra: Verwende den mandantenspezifischen Issuer, niemals common oder organizations.",
-  identityClientIdLabel: "Client ID",
-  identityClientSecretLabel: "Client Secret",
-  identityClientSecretPlaceholder: "Leer lassen, um bestehendes Secret beizubehalten",
-  identityClientSecretHint:
-    "Verschlüsselt gespeichert. Wird nach dem Speichern nicht mehr angezeigt.",
-  identityDomainLabel: "Unternehmensdomain",
-  identityDomainPlaceholder: "company.com",
-  identityCallbackLabel: "Callback:",
-  identitySessionDurationLabel: "Browser-Sitzungsdauer",
-  identitySessionDurationHint:
-    "Tage, wird bei Aktivität verlängert. Unternehmens-Anmeldungen werden täglich neu geprüft.",
-  identitySaveButton: "Anmelde-Setup speichern",
-  identityStoreNotConfigured:
-    "Der Secret-Speicher muss eingerichtet sein, bevor Anmeldeeinstellungen gespeichert werden können.",
-  identityReloadButton: "Anmeldeeinstellungen neu laden",
 
   // Access — password change
   passwordChangeFailed: "Das Passwort konnte nicht geändert werden.",

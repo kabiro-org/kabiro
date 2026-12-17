@@ -137,22 +137,6 @@ describe("password policy and session rules", () => {
       true,
     ],
     [
-      "rejects non-emergency sessions during emergencyOnly recovery",
-      "sso",
-      0,
-      regularUserId,
-      { sessionDays: 7, emergencyOnly: true },
-      true,
-    ],
-    [
-      "allows emergency administrator during emergencyOnly recovery",
-      "emergency",
-      0,
-      adminId,
-      { sessionDays: 7, emergencyOnly: true },
-      false,
-    ],
-    [
       "rejects non-emergency password sessions when company SSO provider is active",
       "password",
       0,

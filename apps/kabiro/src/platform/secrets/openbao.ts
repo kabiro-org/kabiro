@@ -63,7 +63,7 @@ function createCachedFile<T>(
 }
 
 // One concrete KV transport shared by the authorized Kabiro secret consumers over internal mTLS.
-export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
+function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
   const configured = Boolean(input.address && input.tokenFile);
   const address = input.address ? new URL(input.address) : undefined;
   if (
