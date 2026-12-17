@@ -1,7 +1,6 @@
 import {
   type Accessor,
   createContext,
-  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -380,11 +379,13 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
       clearError();
     });
     if (initial) {
-      const serialized = createMemo(() => JSON.stringify(source()));
-      createEffect(serialized, (val) => {
-        clearError();
-        if (val !== "null") trigger();
-      });
+      createChangeEffect(
+        () => JSON.stringify(source()),
+        (val) => {
+          clearError();
+          if (val !== "null") trigger();
+        },
+      );
     }
     return clearError;
   };

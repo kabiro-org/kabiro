@@ -88,7 +88,7 @@ describe("deterministic setup configuration validation", () => {
 
     expect(() =>
       validateConfiguration([
-        { path: templatePath, content: JSON.stringify(nativeTemplate("${SECRET}")) },
+        { path: templatePath, content: JSON.stringify(nativeTemplate(`$\u007BSECRET}`)) },
       ]),
     ).toThrow("interpolation is not supported");
 
@@ -436,7 +436,7 @@ describe("starter template catalog", () => {
       const proposal = proposeRepositorySetup({ filePaths, existingFiles, imageOverrides });
       expect(proposal.stackLabel).toBe(expectLabel);
       const workflow = proposal.files.find((f) => f.path === workflowPath)?.content ?? "";
-      expect(workflow).toContain("working-directory: ${{ env.KABIRO_CHECKOUT_ROOT }}");
+      expect(workflow).toContain("working-directory: $" + "{{ env.KABIRO_CHECKOUT_ROOT }}");
       if (expectSubCommand) {
         const sys = JSON.parse(
           proposal.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}",

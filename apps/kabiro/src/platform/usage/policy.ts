@@ -93,8 +93,8 @@ export async function computeScopedAllocationsIn(
   }>(query`
     WITH allocations AS (
       SELECT attempt.project_id,
-        coalesce((attempt.meta#>>'{bindingIntent,resources,cpuMilli}')::int,1500) AS cpu,
-        coalesce((attempt.meta#>>'{bindingIntent,resources,memoryMiB}')::int,1024) AS memory
+        attempt.cpu_milli AS cpu,
+        attempt.memory_mib AS memory
       FROM kabiro.runtime_attempt attempt
       WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
         AND attempt.state <> 'paused'

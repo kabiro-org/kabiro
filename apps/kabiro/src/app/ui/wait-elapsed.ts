@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
+import { createChangeEffect } from "../../shared/change-effect";
 
 // Whole milliseconds spent in the current wait. A new value from `waiting`
 // restarts the count; a falsy value ends it. Ticks only repaint the reading.
@@ -13,7 +14,7 @@ export function createWaitElapsed(
     const value = key();
     return value ? resolveOrigin(value) : undefined;
   });
-  createEffect(started, (origin) => {
+  createChangeEffect(started, (origin) => {
     if (origin === undefined) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), intervalMilliseconds);

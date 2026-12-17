@@ -528,7 +528,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     let owned: AgentTurnRecord | null = null;
     try {
       owned = await claim();
-      if (!owned || owned.authority.mode !== "build" || !("changeId" in owned.command)) {
+      if (owned?.authority.mode !== "build" || !("changeId" in owned.command)) {
         options?.onUnclaimed?.();
         return;
       }

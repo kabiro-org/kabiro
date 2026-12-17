@@ -316,7 +316,8 @@ export function createSubstrateExecution(
       provisionIntent?: unknown;
     },
   ) {
-    await admitComputeIn(tx, fields.pid, substrateResourceReservation(config));
+    const resources = substrateResourceReservation(config);
+    await admitComputeIn(tx, fields.pid, resources);
     if (fields.changeId) await assertUntrashedChangeTicketIn(tx, fields.changeId);
     const environmentIntent = buildEnvironmentIntent();
     const metaJson = JSON.stringify({
@@ -332,7 +333,9 @@ export function createSubstrateExecution(
     const [promoted] = await tx.execute<{ id: string }>(expression`
       UPDATE kabiro.runtime_attempt
       SET state='starting', atespace=${atespace}, declared_apps=${appsJson}::text::jsonb,
-          revision=${fields.revision}, created_by=${fields.userID}, meta=${metaJson}::text::jsonb,
+          revision=${fields.revision}, created_by=${fields.userID},
+          cpu_milli=${resources.cpuMilli}, memory_mib=${resources.memoryMiB},
+          meta=${metaJson}::text::jsonb,
           provision_intent=COALESCE(provision_intent, ${provisionJson}::text::jsonb), updated_at=now()
       WHERE id=${attemptID} AND project_id=${fields.pid} AND generation=${config.generation} AND atespace IS NULL
       RETURNING id`);
@@ -341,11 +344,13 @@ export function createSubstrateExecution(
       await tx.execute(expression`
         INSERT INTO kabiro.runtime_attempt(
           id, project_id, workspace_id, verification_id, isolated_owner_id, isolated_kind,
-          change_id, declared_apps, generation, revision, state, created_by, atespace, meta, provision_intent)
+          change_id, declared_apps, generation, revision, state, created_by, atespace,
+          cpu_milli, memory_mib, meta, provision_intent)
         VALUES(
           ${attemptID}, ${fields.pid}, ${workspaceID ?? null}, ${verificationID ?? null}, ${isolated?.isolatedID ?? null},
           ${isoKind}, ${fields.changeId}, ${appsJson}::text::jsonb, ${config.generation}, ${fields.revision},
-          'starting', ${fields.userID}, ${atespace}, ${metaJson}::text::jsonb, ${provisionJson}::text::jsonb)`);
+          'starting', ${fields.userID}, ${atespace},
+          ${resources.cpuMilli}, ${resources.memoryMiB}, ${metaJson}::text::jsonb, ${provisionJson}::text::jsonb)`);
     }
     await notifyRuntimeAttemptById(tx, attemptID);
   }

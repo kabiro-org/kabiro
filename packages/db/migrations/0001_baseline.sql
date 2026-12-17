@@ -722,6 +722,8 @@ CREATE TABLE "kabiro"."runtime_attempt" (
 	"app_ready_at" jsonb DEFAULT '{}' NOT NULL,
 	"atespace" text,
 	"actor_uid" uuid CONSTRAINT "runtime_attempt_actor_uid_key" UNIQUE,
+	"cpu_milli" integer DEFAULT 1500 NOT NULL,
+	"memory_mib" integer DEFAULT 1024 NOT NULL,
 	"deleted_at" timestamp with time zone,
 	"observation" jsonb,
 	"meta" jsonb DEFAULT '{}' NOT NULL,
@@ -1153,5 +1155,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'10fd21270f345a96fc6bd35d364b8cecb43547db23847bb317f91a4d6c366e06');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'ece798c4154b1fb30c075561fc1154203f4a4021019f203c5682eaa88b180e43');
 COMMIT;

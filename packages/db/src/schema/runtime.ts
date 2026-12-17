@@ -99,6 +99,8 @@ export const runtimeAttempt = kabiroSchema.table(
     appReadyAt: jsonb("app_ready_at").default({}).notNull(),
     atespace: text("atespace"),
     actorUid: uuid("actor_uid"),
+    cpuMilli: integer("cpu_milli").default(1500).notNull(),
+    memoryMiB: integer("memory_mib").default(1024).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     observation: jsonb("observation").$type<RuntimeActorObservation | null>(),
     meta: jsonb("meta").$type<RuntimeAttemptMeta>().default({}).notNull(),
