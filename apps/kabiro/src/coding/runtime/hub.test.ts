@@ -5,8 +5,6 @@ import {
   RuntimeHub,
   type RuntimeSocketData,
   scopeAppCookies,
-  scopeTheiaConnectionCookie,
-  theiaConnectionToken,
 } from "./hub";
 import {
   decodeBinaryFrame,
@@ -501,15 +499,6 @@ test("header, cookie, and binary frame helpers preserve security boundaries", ()
   expect(scoped.headers.getSetCookie()).toEqual([
     `a=1; Path=/runtime/${AID}/app; SameSite=None; Secure; Partitioned`,
   ]);
-
-  const theiaRes = scopeTheiaConnectionCookie(
-    new Response(null, { headers: { "set-cookie": "theia-connection-token=tok_1; Path=/" } }),
-    "/editor/u/1/",
-  );
-  expect(theiaRes.headers.get("set-cookie")).toContain("Path=/editor/u/1/; HttpOnly");
-  expect(theiaConnectionToken(new Headers({ cookie: "theia-connection-token=tok_1" }))).toBe(
-    "tok_1",
-  );
 
   const encoded = encodeBinaryWebSocketMessage("s1", 2, Uint8Array.from([1, 2, 3]));
   expect(decodeBinaryFrame(encoded)).toEqual({

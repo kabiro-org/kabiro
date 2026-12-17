@@ -18,8 +18,6 @@ export {
   type RuntimeHub,
   RuntimeParentOperationError,
   type RuntimeSocketData,
-  scopeTheiaConnectionCookie,
-  theiaConnectionToken,
 } from "./hub";
 export { authorizeRuntimeSourceIn } from "./substrate";
 export {

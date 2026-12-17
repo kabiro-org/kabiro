@@ -193,7 +193,6 @@ export function createKabiroAuth(
   return {
     auth,
     policy: policyStatus,
-    currentPolicy: async () => policyStatus,
     async handler(request: Request) {
       const response = await auth.handler(request);
       if (

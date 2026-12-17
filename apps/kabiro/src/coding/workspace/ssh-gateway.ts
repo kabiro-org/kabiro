@@ -152,7 +152,7 @@ export function createWorkspaceSSHGateway(services: {
     timingSafeEqualString(request.headers.get(GATEWAY_SECRET_HEADER), gatewaySecret);
 
   async function checkIdentityPolicy(userID: string): Promise<Response | null> {
-    const currentPolicy = await services.policy?.();
+    const currentPolicy = services.policy?.();
     if (!currentPolicy || userID === emergencyAdministratorID) return null;
     if (
       currentPolicy.companySignIn &&

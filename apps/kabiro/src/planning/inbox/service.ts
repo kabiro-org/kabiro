@@ -15,7 +15,7 @@ import type {
   InboxItem,
   InboxItemKind,
   InboxView,
-  inboxReceiptInput,
+  inboxStateInput,
   responsibilityInput,
 } from "./contracts";
 
@@ -230,7 +230,7 @@ export function createInboxService(database: InboxDatabase) {
         );
         return { ...current.view, following };
       }),
-    receipt: (userID: string, input: z.output<typeof inboxReceiptInput>) =>
+    setState: (userID: string, input: z.output<typeof inboxStateInput>) =>
       database.db.transaction(async (db) => {
         await requireActiveAccountIn(db, userID);
         const [row] = await db

@@ -324,16 +324,6 @@ export function appRuntimeSocketContext(request: Request, path: string, originSc
   };
 }
 
-export function theiaConnectionToken(headers: Headers) {
-  const tok = headers
-    .get("cookie")
-    ?.split(";")
-    .map((p) => p.trim())
-    .find((p) => p.startsWith("theia-connection-token="))
-    ?.slice(23);
-  return tok && tok.length <= 256 && COOKIE_NAME.test(tok) ? tok : undefined;
-}
-
 export function scopeAppCookies(response: Response, path: string, originScoped = false) {
   if (!SCOPED_APP_PATH.test(path)) throw new Error("App cookie path is not scoped");
   const headers = new Headers(response.headers);
@@ -359,19 +349,6 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
       ].join("; "),
     );
   }
-  return withHeaders(response, headers);
-}
-
-export function scopeTheiaConnectionCookie(response: Response, runtimePath: string) {
-  const tok = response.headers
-    .get("set-cookie")
-    ?.match(/(?:^|,\s*)theia-connection-token=([^;]+)/)?.[1];
-  if (!tok || !/^[A-Za-z0-9._~-]{1,256}$/.test(tok)) return response;
-  const headers = new Headers(response.headers);
-  headers.set(
-    "set-cookie",
-    `theia-connection-token=${tok}; Path=${runtimePath}; HttpOnly; SameSite=None; Secure; Partitioned`,
-  );
   return withHeaders(response, headers);
 }
 

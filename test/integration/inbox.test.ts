@@ -35,7 +35,7 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     });
 
     // Receipts toggle read / unread / archive on activity items
-    await svc.receipt(colleague, {
+    await svc.setState(colleague, {
       itemId: `responsibility:${o.ticketID}`,
       eventId: respItem?.eventId ?? "",
       action: "read",
@@ -43,7 +43,7 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     expect((await svc.list(colleague)).items.find((i) => i.id === respItem?.id)?.unread).toBe(
       false,
     );
-    await svc.receipt(colleague, {
+    await svc.setState(colleague, {
       itemId: `responsibility:${o.ticketID}`,
       eventId: respItem?.eventId ?? "",
       action: "archive",
@@ -88,7 +88,7 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     const qItem = (await svc.list(o.userID)).items.find((i) => i.id === `question:${question.id}`);
     expect(qItem).toMatchObject({ kind: "question", needsAction: true });
     await expect(
-      svc.receipt(o.userID, {
+      svc.setState(o.userID, {
         itemId: `question:${question.id}`,
         eventId: question.id,
         action: "archive",

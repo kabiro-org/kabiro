@@ -11,15 +11,40 @@ import {
 import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
-import {
-  scopeRuntimeEmbedding,
-  scopeTheiaConnectionCookie,
-  theiaConnectionToken,
-} from "../runtime/api";
+import { scopeRuntimeEmbedding } from "../runtime/api";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
 import { boundedSourceBody, linkAbortSignal, trackStreamingResponse } from "./source-cache";
 import type { createWorkspaceSourceController } from "./source-controller";
+
+const THEIA_TOKEN_RE = /^[A-Za-z0-9._~-]{1,256}$/;
+
+function theiaConnectionToken(headers: Headers) {
+  const tok = headers
+    .get("cookie")
+    ?.split(";")
+    .map((p) => p.trim())
+    .find((p) => p.startsWith("theia-connection-token="))
+    ?.slice(23);
+  return tok && THEIA_TOKEN_RE.test(tok) ? tok : undefined;
+}
+
+function scopeTheiaConnectionCookie(response: Response, runtimePath: string) {
+  const tok = response.headers
+    .get("set-cookie")
+    ?.match(/(?:^|,\s*)theia-connection-token=([^;]+)/)?.[1];
+  if (!tok || !THEIA_TOKEN_RE.test(tok)) return response;
+  const headers = new Headers(response.headers);
+  headers.set(
+    "set-cookie",
+    `theia-connection-token=${tok}; Path=${runtimePath}; HttpOnly; SameSite=None; Secure; Partitioned`,
+  );
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 export interface DeveloperIDEGrant {
   readonly userID: string;
@@ -271,7 +296,7 @@ export function createDeveloperIDEEdge(
     return hasActivePolicySession(database.db, {
       userId: grant.userID,
       sessionId: grant.sessionID,
-      policy: await options?.policy?.(),
+      policy: options?.policy?.(),
     });
   }
 

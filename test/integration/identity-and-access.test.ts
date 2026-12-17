@@ -379,7 +379,7 @@ test("env-configured OIDC authenticates company SSO and sign-out fires onSession
           fetch: (request) => auth.handler(request),
         });
         try {
-          expect(await auth.currentPolicy()).toEqual({ sessionDays: 14, companySignIn: true });
+          expect(auth.policy).toEqual({ sessionDays: 14, companySignIn: true });
           const normal = await fetch(`${fixture.base}/api/auth/sign-in/sso`, {
             method: "POST",
             headers: { origin: fixture.base, "content-type": "application/json" },

@@ -23,8 +23,6 @@ export {
   RuntimeParentOperationError,
   type RuntimeSocketData,
   scopeAppCookies,
-  scopeTheiaConnectionCookie,
-  theiaConnectionToken,
 } from "./hub-frames";
 
 export type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";

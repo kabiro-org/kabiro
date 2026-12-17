@@ -66,7 +66,7 @@ export const responsibilityInput = z
   })
   .strict();
 
-export const inboxReceiptInput = z
+export const inboxStateInput = z
   .object({
     itemId: z.string().min(1).max(200),
     eventId: z.string().min(1).max(200),

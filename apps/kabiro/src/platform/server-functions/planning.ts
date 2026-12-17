@@ -22,7 +22,7 @@ import {
   ticketDependencyInput,
   updateEpicInput,
 } from "../../planning/board/contracts";
-import { inboxReceiptInput, responsibilityInput } from "../../planning/inbox/contracts";
+import { inboxStateInput, responsibilityInput } from "../../planning/inbox/contracts";
 import { idArg, noArgs, twoIdArgs, writeMiddleware, zodArgs } from "./context";
 
 const expectedVersion = z.number().int().positive();
@@ -89,8 +89,10 @@ export const setTicketFollowing = createServerFn({ method: "POST" })
 
 export const markInboxItem = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(inboxReceiptInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.inbox.receipt(kabiro.actorID, input));
+  .validator(zodArgs(inboxStateInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.inbox.setState(kabiro.actorID, input),
+  );
 
 // Knowledge & repository documents
 

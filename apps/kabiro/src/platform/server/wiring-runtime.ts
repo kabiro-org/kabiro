@@ -282,7 +282,7 @@ export async function wireRuntime({
   );
   buildBrowserControllerRef = buildBrowserController;
 
-  const identityPolicy = () => kabiroAuth.currentPolicy();
+  const identityPolicy = () => kabiroAuth.policy;
   const runtimeAccess = createRuntimeAccess(database, (t) => runtimeHub.revokeAccess(t), {
     policy: identityPolicy,
   });

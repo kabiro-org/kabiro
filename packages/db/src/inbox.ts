@@ -1,8 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { inboxItem } from "#db/schema";
 
-type InboxDb = Pick<ReturnType<typeof createDatabase>["db"], "insert" | "delete" | "update">;
+type InboxDb = DbExecutor;
 
 export type InboxItemWrite = {
   userIds: readonly string[];
