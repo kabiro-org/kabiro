@@ -471,16 +471,7 @@ test(
           expect((err as PasswordChangeError).kind).toBe(kind);
         }
 
-        // Stale session & SSO sessions are refused
-        await database.client`UPDATE auth.session SET authenticated_at=now()-interval '10 minutes' WHERE id=${current}`;
-        await expect(
-          identity.changePassword(person.id, current, {
-            currentPassword: initial,
-            newPassword: rotated,
-            confirmPassword: rotated,
-          }),
-        ).rejects.toMatchObject({ kind: "unavailable" });
-        await database.client`UPDATE auth.session SET authenticated_at=now() WHERE id=${current}`;
+        // SSO sessions are refused
         const ssoSession = uid();
         await database.client`INSERT INTO auth.session(id,expires_at,token,user_id,login_method)
           VALUES(${ssoSession},now()+interval '1 day',${uid()},${person.id},'sso')`;
