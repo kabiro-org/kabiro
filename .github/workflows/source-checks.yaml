@@ -35,23 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
-        with:
-          version: 2026.10.3
-      - name: Read the Go toolchain pin
-        id: tools
-        run: |
-          set -euo pipefail
-          go="$(mise exec -- bun -e 'console.log((await Bun.file("upstream.json").json()).go.version)')"
-          printf 'go=%s\n' "$go" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version: ${{ steps.tools.outputs.go }}
-          cache-dependency-path: |
-            services/runtime-connector/go.sum
-            services/substrate-control/go.sum
-      - name: Install locked dependencies
-        run: mise exec -- bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-kabiro
       - name: Check documentation
         run: mise exec -- bun run check:docs
       - name: Check database schema drift
@@ -67,19 +51,7 @@ jobs:
       - name: Build production web bundle
         run: mise exec -- bun run build
       - name: Lint and validate Helm chart against Kubernetes schemas
-        run: |
-          set -euo pipefail
-          zeros="$(printf '0%.0s' {1..64})"
-          chart=(deploy/helm/kabiro --namespace kabiro
-            --values deploy/helm/kabiro/values.local.yaml
-            --set "image=ghcr.io/example/kabiro@sha256:$zeros"
-            --set "developerIDE.image=ghcr.io/example/developer-ide@sha256:$zeros"
-            --set forgejoPublicURL=https://git.kabiro.test
-            --set substrate.workspaceConfigurationSecret=native-workspaces
-            --set substrate.provisionerTokenSecret=native-provisioner)
-          mise exec -- helm lint "${chart[@]}"
-          mise exec -- helm template kabiro "${chart[@]}" \
-            | mise exec -- kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0
+        run: bash scripts/kubernetes/lint-chart.sh
       - name: Run unit tests
         run: mise exec -- bun run test:unit
       - name: Check runtime Connector (host)
