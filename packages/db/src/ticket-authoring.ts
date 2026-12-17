@@ -24,7 +24,7 @@ type DocumentAuthor = {
 
 /** Write immutable authoring snapshots after the caller checks authority, scope and revision bases. */
 export async function appendTicketAuthoringIn(
-  db: Pick<Database, "insert" | "select" | "execute">,
+  db: Pick<Database, "insert" | "select" | "update" | "execute">,
   input: {
     projectId?: string;
     ticketId: string;
@@ -120,7 +120,7 @@ export async function appendTicketAuthoringIn(
 
 /** Initial Ticket authoring only. Callers retain command replay, provenance and approval decisions. */
 export async function insertInitialTicketIn(
-  db: Pick<Database, "insert" | "select" | "execute">,
+  db: Pick<Database, "insert" | "select" | "update" | "execute">,
   input: {
     id: string;
     projectId: string;
@@ -197,7 +197,7 @@ export async function insertInitialTicketIn(
 
 /** The authoritative create command shared by planning sync and Kabiro MCP. */
 export async function createPlanningTicketIn(
-  db: Pick<Database, "insert" | "select" | "execute">,
+  db: Pick<Database, "insert" | "select" | "update" | "execute">,
   userID: string,
   value: unknown,
 ) {

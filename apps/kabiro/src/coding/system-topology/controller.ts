@@ -228,7 +228,7 @@ export function createSystemTopologyController(dependencies: {
               id: monitoringIncident.id,
               title: monitoringIncident.title,
               status: monitoringIncident.state,
-              context: sql<string>`coalesce(${monitoringIncident.meta}->>'context', '')`,
+              context: sql<string>`coalesce(${monitoringIncident.context}, '')`,
               ticketId: monitoringIncident.ticketId,
               createdAt: monitoringIncident.lastSeenAt,
             })

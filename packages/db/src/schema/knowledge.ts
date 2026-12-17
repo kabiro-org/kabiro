@@ -22,7 +22,9 @@ export const knowledgePage = kabiroSchema.table(
   "knowledge_page",
   {
     id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
     slug: text("slug").notNull(),
     title: text("title").notNull(),
     state: text("state").$type<KnowledgePageState>().default("active").notNull(),
@@ -35,8 +37,10 @@ export const knowledgePage = kabiroSchema.table(
       .$type<Array<{ path: string; commitSha: string }>>()
       .default([])
       .notNull(),
-    createdBy: uuid("created_by").notNull(),
-    updatedBy: uuid("updated_by"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => authUser.id),
+    updatedBy: uuid("updated_by").references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     parentId: uuid("parent_id"),
@@ -46,41 +50,19 @@ export const knowledgePage = kabiroSchema.table(
       .default("knowledge")
       .notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("knowledge_page_parent_order").using(
-      "btree",
-      table.projectId.asc().nullsLast(),
-      table.parentId.asc().nullsLast(),
-      table.sortOrder.asc().nullsLast(),
-      table.id.asc().nullsLast(),
-    ),
+  (t): PgTableExtraConfigValue[] => [
+    index("knowledge_page_parent_order").on(t.projectId, t.parentId, t.sortOrder, t.id),
     index("knowledge_research_idx").using(
       "gin",
       sql`research_vector(title, current_body) tsvector_ops`,
     ),
     index("knowledge_title_trgm_idx").using("gin", sql`lower(title) gin_trgm_ops`),
     foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "knowledge_page_created_by_fkey",
+      columns: [t.parentId],
+      foreignColumns: [knowledgePage.id],
+      name: "knowledge_page_parent_id_fkey",
     }),
-    foreignKey({
-      columns: [table.updatedBy],
-      foreignColumns: [authUser.id],
-      name: "knowledge_page_updated_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.projectId, table.parentId],
-      foreignColumns: [knowledgePage.projectId, knowledgePage.id],
-      name: "knowledge_page_parent_project",
-    }),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "knowledge_page_project_id_fkey",
-    }),
-    unique("knowledge_page_project_identity").on(table.projectId, table.id),
-    unique("knowledge_page_project_id_slug_key").on(table.projectId, table.slug),
-    check("knowledge_page_not_own_parent", sql`${table.parentId} IS DISTINCT FROM ${table.id}`),
+    unique("knowledge_page_project_id_slug_key").on(t.projectId, t.slug),
+    check("knowledge_page_not_own_parent", sql`${t.parentId} IS DISTINCT FROM ${t.id}`),
   ],
 );

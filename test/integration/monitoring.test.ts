@@ -166,9 +166,9 @@ describe("monitoring sweep", () => {
               enabled: true,
             });
             for (const event of [1, 2])
-              await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,meta)
-                SELECT ${crypto.randomUUID()},id,project_id,policy_id,version,${monitoringDigest(String(event))},'Owned sweep','queued',
-                  ${JSON.stringify({ payloadDigest: monitoringDigest("owned-payload"), context: "Owned controlled context" })}::text::jsonb
+              await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,fingerprint,title,state,payload_digest,context)
+                SELECT ${crypto.randomUUID()},id,project_id,${monitoringDigest(String(event))},'Owned sweep','queued',
+                  ${monitoringDigest("owned-payload")},'Owned controlled context'
                 FROM kabiro.monitoring_hook WHERE id=${hookId}`;
             return id;
           };
@@ -293,10 +293,10 @@ describe("monitoring webhooks", () => {
           id,kind,scope,project_id,latest_revision,current_revision_id,current_content,
           current_content_digest,current_created_by,current_created_at,
           connection_revision_id,connection_state,connection_version,
-          credential_epoch,tools,allowed_tools,authorized_by)
+          tools,allowed_tools,authorized_by)
         VALUES(${connection},'mcp','project',${project},1,${revision},
           ${JSON.stringify(rev.content)}::text::jsonb,${rev.contentDigest},${manager},now(),
-          ${revision},'ready',2,${crypto.randomUUID()},${JSON.stringify([tool])}::text::jsonb,
+          ${revision},'ready',2,${JSON.stringify([tool])}::text::jsonb,
           ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::text::jsonb,${manager})`;
 
       const input = {

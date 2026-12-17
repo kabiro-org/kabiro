@@ -1,11 +1,9 @@
 import { sql } from "drizzle-orm";
 import {
   doublePrecision,
-  foreignKey,
   index,
   integer,
   jsonb,
-  type PgTableExtraConfigValue,
   text,
   timestamp,
   unique,
@@ -20,7 +18,9 @@ export const projectAgentEvalResult = kabiroSchema.table(
   "project_agent_eval_result",
   {
     id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
     agentSlug: text("agent_slug").notNull(),
     evalKey: text("eval_key").notNull(),
     lastStatus: text("last_status")
@@ -35,14 +35,9 @@ export const projectAgentEvalResult = kabiroSchema.table(
     lastRunAt: timestamp("last_run_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    unique("project_agent_eval_result_key").on(table.projectId, table.agentSlug, table.evalKey),
-    index("project_agent_eval_result_project_slug_idx").on(table.projectId, table.agentSlug),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "project_agent_eval_result_project_id_fkey",
-    }).onDelete("cascade"),
+  (t) => [
+    unique("project_agent_eval_result_key").on(t.projectId, t.agentSlug, t.evalKey),
+    index("project_agent_eval_result_project_slug_idx").on(t.projectId, t.agentSlug),
   ],
 );
 
@@ -50,7 +45,9 @@ export const projectAgentRun = kabiroSchema.table(
   "project_agent_run",
   {
     id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
     agentSlug: text("agent_slug").notNull(),
     threadId: text("thread_id"),
     source: text("source").$type<"studio" | "production">().default("studio").notNull(),
@@ -69,33 +66,15 @@ export const projectAgentRun = kabiroSchema.table(
     inputTokens: integer("input_tokens"),
     outputTokens: integer("output_tokens"),
     steps: jsonb("steps").$type<ProjectAgentRunStep[]>().default([]).notNull(),
-    createdBy: uuid("created_by"),
+    createdBy: uuid("created_by").references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("project_agent_run_project_slug_created_idx").on(
-      table.projectId,
-      table.agentSlug,
-      table.createdAt,
-    ),
-    index("project_agent_run_project_source_created_idx").on(
-      table.projectId,
-      table.source,
-      table.createdAt,
-    ),
-    index("project_agent_run_trace_idx").on(table.projectId, table.traceId),
+  (t) => [
+    index("project_agent_run_project_slug_created_idx").on(t.projectId, t.agentSlug, t.createdAt),
+    index("project_agent_run_project_source_created_idx").on(t.projectId, t.source, t.createdAt),
+    index("project_agent_run_trace_idx").on(t.projectId, t.traceId),
     index("project_agent_run_source_created_idx")
-      .using("btree", table.createdAt.asc().nullsLast())
-      .where(sql`${table.source} = 'production'::text`),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "project_agent_run_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "project_agent_run_created_by_fkey",
-    }),
+      .on(t.createdAt)
+      .where(sql`${t.source} = 'production'::text`),
   ],
 );

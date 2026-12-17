@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  check,
   foreignKey,
   index,
   jsonb,
@@ -54,11 +53,17 @@ export const agentTurn = kabiroSchema.table(
   {
     id: uuid("id").primaryKey().notNull(),
     commandId: uuid("command_id").notNull(),
-    projectId: uuid("project_id").notNull(),
-    ticketId: uuid("ticket_id"),
-    conversationId: uuid("conversation_id"),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "cascade" }),
+    conversationId: uuid("conversation_id").references(() => ticketConversation.id, {
+      onDelete: "cascade",
+    }),
     changeId: uuid("change_id"),
-    createdBy: uuid("created_by").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => authUser.id),
     input: jsonb("input").notNull(),
     authority: jsonb("authority").notNull(),
     state: text("state").$type<AgentTurnState>().default("pending").notNull(),
@@ -71,75 +76,38 @@ export const agentTurn = kabiroSchema.table(
     mentionedUserIds: uuid("mentioned_user_ids").array().default(sql`'{}'::uuid[]`).notNull(),
     meta: jsonb("meta").$type<AgentTurnMeta>().default({}).notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("agent_turn_change_id_idx").using(
-      "btree",
-      table.changeId.asc().nullsLast(),
-      table.createdAt.desc().nullsFirst(),
-      table.id.desc().nullsFirst(),
-    ),
-    index("agent_turn_conversation_id_idx").using("btree", table.conversationId.asc().nullsLast()),
-    index("agent_turn_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
-    index("agent_turn_project_state_idx").on(table.projectId, table.state),
-    index("agent_turn_project_created_by_idx").on(table.projectId, table.createdBy),
-    index("agent_turn_mentioned_user_ids_idx").using("gin", table.mentionedUserIds),
+  (t): PgTableExtraConfigValue[] => [
+    index("agent_turn_change_id_idx").on(t.changeId, t.createdAt, t.id),
+    index("agent_turn_conversation_id_idx").on(t.conversationId),
+    index("agent_turn_ticket_id_idx").on(t.ticketId),
+    index("agent_turn_project_state_idx").on(t.projectId, t.state),
+    index("agent_turn_project_created_by_idx").on(t.projectId, t.createdBy),
+    index("agent_turn_mentioned_user_ids_idx").using("gin", t.mentionedUserIds),
     index("agent_turn_coding_runtime_attempt_idx")
-      .on(table.codingRuntimeAttemptId)
-      .where(sql`${table.codingRuntimeAttemptId} IS NOT NULL`),
+      .on(t.codingRuntimeAttemptId)
+      .where(sql`${t.codingRuntimeAttemptId} IS NOT NULL`),
     uniqueIndex("agent_turn_active_boundary_uidx")
-      .using(
-        "btree",
-        table.projectId.asc().nullsLast(),
-        sql`(
-CASE
-    WHEN ${table.changeId} IS NULL AND (${table.input} ->> 'contextId'::text) IS NOT NULL THEN 'context:'::text || (${table.input} ->> 'contextId'::text)
-    ELSE COALESCE(${table.ticketId}::text, 'draft:'::text || ${table.createdBy}::text)
-END) text_ops`,
+      .on(
+        t.projectId,
+        sql`(CASE WHEN ${t.changeId} IS NULL AND (${t.input} ->> 'contextId'::text) IS NOT NULL THEN 'context:'::text || (${t.input} ->> 'contextId'::text) ELSE COALESCE(${t.ticketId}::text, 'draft:'::text || ${t.createdBy}::text) END)`,
       )
-      .where(
-        sql`(${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]))`,
-      ),
+      .where(sql`${t.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text])`),
     uniqueIndex("agent_turn_unresolved_change_boundary_uidx")
-      .using("btree", table.projectId.asc().nullsLast(), table.ticketId.asc().nullsLast())
+      .on(t.projectId, t.ticketId)
       .where(
-        sql`((${table.changeId} IS NOT NULL) AND (${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text])))`,
+        sql`${t.changeId} IS NOT NULL AND ${t.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text])`,
       ),
     foreignKey({
-      columns: [table.changeId],
+      columns: [t.changeId],
       foreignColumns: [change.id],
       name: "agent_turn_change_id_fkey",
     }).onDelete("cascade"),
     foreignKey({
-      columns: [table.codingRuntimeAttemptId, table.changeId],
-      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
-      name: "agent_turn_coding_runtime_attempt_id_change_id_fkey",
+      columns: [t.codingRuntimeAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "agent_turn_coding_runtime_attempt_id_fkey",
     }),
-    foreignKey({
-      columns: [table.conversationId],
-      foreignColumns: [ticketConversation.id],
-      name: "agent_turn_conversation_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "agent_turn_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "agent_turn_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.ticketId],
-      foreignColumns: [ticket.id],
-      name: "agent_turn_ticket_id_fkey",
-    }).onDelete("cascade"),
-    unique("agent_turn_coding_prompt_id_key").on(table.codingPromptId),
-    unique("agent_turn_command_id_key").on(table.commandId),
-    check(
-      "agent_turn_authority_check",
-      sql`(jsonb_typeof(${table.authority}) = 'object'::text) AND (${table.authority} ? 'mode'::text) AND (octet_length((${table.authority})::text) <= 2000)`,
-    ),
-    check("agent_turn_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
+    unique("agent_turn_coding_prompt_id_key").on(t.codingPromptId),
+    unique("agent_turn_command_id_key").on(t.commandId),
   ],
 );

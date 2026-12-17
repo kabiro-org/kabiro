@@ -1,11 +1,11 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { asc, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { attachment, attachmentReference } from "#db/schema";
+import { attachment } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 
 export type AttachmentBindingDB = Pick<
   ReturnType<typeof createDatabase>["db"],
-  "select" | "insert"
+  "select" | "update"
 >;
 
 export type AttachmentReferenceKind =
@@ -39,52 +39,24 @@ export async function bindAttachmentReferencesIn(
       projectId: attachment.projectId,
       state: attachment.state,
       ownerId: attachment.ownerId,
+      shared: attachment.shared,
     })
     .from(attachment)
     .where(inArray(attachment.id, ids))
     .orderBy(asc(attachment.id));
   const byId = new Map(assets.map((a) => [a.id, a]));
-  const needSharedCheck = ids.filter((id) => {
-    const a = byId.get(id);
-    return (
-      a && a.projectId === input.projectId && a.state === "ready" && a.ownerId !== input.actorId
-    );
-  });
-  const sharedIds = new Set(
-    needSharedCheck.length
-      ? (
-          await db
-            .select({ attachmentId: attachmentReference.attachmentId })
-            .from(attachmentReference)
-            .where(
-              and(
-                inArray(attachmentReference.attachmentId, needSharedCheck),
-                eq(attachmentReference.shared, true),
-              ),
-            )
-        ).map((r) => r.attachmentId)
-      : [],
-  );
   for (const id of ids) {
     const asset = byId.get(id);
     if (
       !asset ||
       asset.projectId !== input.projectId ||
       asset.state !== "ready" ||
-      (asset.ownerId !== input.actorId && !sharedIds.has(asset.id))
+      (asset.ownerId !== input.actorId && !asset.shared)
     ) {
       throw new AttachmentContextError();
     }
   }
-  await db
-    .insert(attachmentReference)
-    .values(
-      ids.map((attachmentId) => ({
-        attachmentId,
-        kind: input.kind,
-        referenceId: input.referenceId,
-        shared: input.shared,
-      })),
-    )
-    .onConflictDoNothing();
+  if (input.shared) {
+    await db.update(attachment).set({ shared: true }).where(inArray(attachment.id, ids));
+  }
 }

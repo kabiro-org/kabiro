@@ -56,7 +56,6 @@ async function loadAuthenticatedHookIn(db: DrizzleTx, id: string, presented: str
   const [hook] = await db
     .select({
       projectId: monitoringHook.projectId,
-      policyId: monitoringHook.policyId,
       version: monitoringHook.version,
       digest: monitoringHook.secretDigest,
       enabled: monitoringHook.enabled,
@@ -164,13 +163,6 @@ async function ingestIncidentSignals(
 
   let accepted = 0;
   if (toUpsert.length > 0) {
-    const policySnapshot = {
-      delegatedBy: hook.delegatedBy,
-      instructions: hook.instructions,
-      captureOtelPayloads: hook.captureOtelPayloads,
-      sourceIds: hook.sourceAssignments.map((s) => s.connectionId),
-      sourceAssignments: hook.sourceAssignments,
-    };
     const rows = await db
       .insert(monitoringIncident)
       .values(
@@ -178,17 +170,12 @@ async function ingestIncidentSignals(
           id: crypto.randomUUID(),
           hookId,
           projectId: hook.projectId,
-          policyId: hook.policyId,
-          hookVersion: hook.version,
           fingerprint: signal.fingerprint,
           title: signal.title,
           reference: signal.reference,
           occurrences,
-          meta: {
-            policySnapshot,
-            payloadDigest,
-            context: signal.context,
-          },
+          payloadDigest,
+          context: signal.context,
         })),
       )
       .onConflictDoUpdate({
@@ -287,7 +274,6 @@ async function upsertMonitoringHookIn(
     fields: {
       name: string;
       enabled: boolean;
-      policyId: string;
       delegatedBy: string;
       instructions: string | null;
       captureOtelPayloads: boolean;
@@ -378,7 +364,6 @@ export function createMonitoringController(
             enabled: monitoringHook.enabled,
             captureOtelPayloads: monitoringHook.captureOtelPayloads,
             delegatedBy: monitoringHook.delegatedBy,
-            policyId: monitoringHook.policyId,
             sourceAssignments: monitoringHook.sourceAssignments,
             instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
           })
@@ -458,7 +443,6 @@ export function createMonitoringController(
           fields: {
             name: input.name,
             enabled: input.enabled,
-            policyId: crypto.randomUUID(),
             delegatedBy: userId,
             instructions: input.instructions,
             captureOtelPayloads: input.captureOtelPayloads,

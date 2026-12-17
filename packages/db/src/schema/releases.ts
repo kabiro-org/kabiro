@@ -1,10 +1,8 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  foreignKey,
   index,
   jsonb,
-  type PgTableExtraConfigValue,
   text,
   timestamp,
   unique,
@@ -19,7 +17,9 @@ export const projectRelease = kabiroSchema.table(
   "project_release",
   {
     id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
     commandId: uuid("command_id").notNull(),
     version: text("version").notNull(),
     commitSha: text("commit_sha").notNull(),
@@ -31,7 +31,9 @@ export const projectRelease = kabiroSchema.table(
       >()
       .default("pending")
       .notNull(),
-    createdBy: uuid("created_by").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     endedAt: timestamp("ended_at", { withTimezone: true }),
@@ -42,32 +44,17 @@ export const projectRelease = kabiroSchema.table(
     attempt: jsonb("attempt").$type<Record<string, unknown> | null>(),
     failure: text("failure"),
   },
-  (table): PgTableExtraConfigValue[] => [
+  (t) => [
     uniqueIndex("project_release_one_active")
-      .using("btree", table.projectId.asc().nullsLast())
+      .on(t.projectId)
       .where(
-        sql`((${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text])) AND (${table.endedAt} IS NULL))`,
+        sql`${t.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text]) AND ${t.endedAt} IS NULL`,
       ),
     index("project_release_active_attempt_idx")
-      .on(table.id)
-      .where(sql`${table.attempt} IS NOT NULL AND (${table.attempt}->>'completedAt') IS NULL`),
-    index("project_release_project_published_idx").using(
-      "btree",
-      table.projectId.asc().nullsLast(),
-      table.publishedAt.desc().nullsFirst(),
-      table.id.desc().nullsFirst(),
-    ),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "project_release_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "project_release_project_id_fkey",
-    }),
-    unique("project_release_project_id_version_key").on(table.projectId, table.version),
-    unique("project_release_command_id_key").on(table.commandId),
+      .on(t.id)
+      .where(sql`${t.attempt} IS NOT NULL AND (${t.attempt}->>'completedAt') IS NULL`),
+    index("project_release_project_published_idx").on(t.projectId, t.publishedAt, t.id),
+    unique("project_release_project_id_version_key").on(t.projectId, t.version),
+    unique("project_release_command_id_key").on(t.commandId),
   ],
 );

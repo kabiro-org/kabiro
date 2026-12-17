@@ -465,8 +465,6 @@ export async function fixture(
               () =>
                 sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`,
               () => sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`,
-              () =>
-                sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`,
               () => sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`,
               () =>
                 sql`UPDATE kabiro.library_item SET choices=COALESCE((SELECT jsonb_object_agg(k,v) FROM jsonb_each(choices) AS e(k,v) WHERE v->>'contextId' IS DISTINCT FROM ${projectID}::text AND v->>'createdBy' IS DISTINCT FROM ${userID}::text),'{}'::jsonb) WHERE choices<>'{}'::jsonb`,

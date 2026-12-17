@@ -2,10 +2,8 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
-  foreignKey,
   index,
   jsonb,
-  type PgTableExtraConfigValue,
   primaryKey,
   text,
   timestamp,
@@ -98,7 +96,9 @@ export const project = kabiroSchema.table(
     repositoryUrl: text("repository_url").notNull(),
     defaultBranch: text("default_branch").notNull(),
     actorTemplatePath: text("actor_template_path").notNull(),
-    createdBy: uuid("created_by").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     desktopBackgroundKey: text("desktop_background_key")
@@ -121,17 +121,12 @@ export const project = kabiroSchema.table(
     executionPolicy: jsonb("execution_policy").$type<ProjectExecutionPolicyRecord | null>(),
     environments: jsonb("environments").$type<ProjectEnvironmentsMap>().default({}).notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "project_created_by_fkey",
-    }),
-    unique("project_slug_key").on(table.slug),
-    unique("project_delivery_queue_change_id_key").on(table.deliveryQueueChangeId),
+  (t) => [
+    unique("project_slug_key").on(t.slug),
+    unique("project_delivery_queue_change_id_key").on(t.deliveryQueueChangeId),
     check(
       "project_actor_template_path_check",
-      sql`(${table.actorTemplatePath} <> ''::text) AND (${table.actorTemplatePath} !~ '(^/|(^|/)\\.\\.(/|$))'::text)`,
+      sql`(${t.actorTemplatePath} <> ''::text) AND (${t.actorTemplatePath} !~ '(^/|(^|/)\\.\\.(/|$))'::text)`,
     ),
   ],
 );
@@ -139,34 +134,21 @@ export const project = kabiroSchema.table(
 export const projectMembership = kabiroSchema.table(
   "project_membership",
   {
-    projectId: uuid("project_id").notNull(),
-    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => authUser.id, { onDelete: "cascade" }),
     role: text("role").$type<"developer" | "product-contributor">().notNull(),
-    updatedBy: uuid("updated_by").notNull(),
+    updatedBy: uuid("updated_by")
+      .notNull()
+      .references(() => authUser.id),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     manageProject: boolean("manage_project").default(false).notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("project_membership_user_idx").using(
-      "btree",
-      table.userId.asc().nullsLast(),
-      table.projectId.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "project_membership_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.updatedBy],
-      foreignColumns: [authUser.id],
-      name: "project_membership_updated_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "project_membership_user_id_fkey",
-    }).onDelete("cascade"),
-    primaryKey({ columns: [table.projectId, table.userId], name: "project_membership_pkey" }),
+  (t) => [
+    primaryKey({ columns: [t.projectId, t.userId], name: "project_membership_pkey" }),
+    index("project_membership_user_idx").on(t.userId, t.projectId),
   ],
 );

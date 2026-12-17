@@ -56,7 +56,6 @@ export type MonitoringView = {
     connectionIds: string[];
     sourceIds: string[];
     delegatedBy: string;
-    policyId: string;
   }>;
   incidents: Array<{
     id: string;

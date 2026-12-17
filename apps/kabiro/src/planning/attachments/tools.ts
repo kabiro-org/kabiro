@@ -1,6 +1,6 @@
-import { and, asc, eq, sql as query } from "drizzle-orm";
+import { and, asc, eq, inArray, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, attachment, attachmentReference } from "#db/schema";
+import { agentTurn, attachment } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   attachmentIDs,
@@ -11,6 +11,7 @@ import { CommandError } from "../../shared/command-error";
 import { createAttachmentStore, readableAttachmentIn } from "./store";
 import {
   type AttachmentRow,
+  admitTurnAttachmentIn,
   formatAttachmentContext,
   requireReadyProjectAttachmentIn,
 } from "./store-context";
@@ -58,10 +59,7 @@ export function createAttachmentTools(
           const asset = await readableAttachmentIn(sql, scope.createdBy, id);
           if (asset.projectId !== scope.projectId || asset.state !== "ready")
             throw new CommandError("not-found", "Source attachment is unavailable.");
-          await db
-            .insert(attachmentReference)
-            .values({ attachmentId: id, kind: "turn", referenceId: turnID, shared: false })
-            .onConflictDoNothing();
+          await admitTurnAttachmentIn(db, id, turnID, false);
         }
       });
       if (!valid) throw new CommandError("forbidden", "Source attachment authority changed.");
@@ -84,6 +82,9 @@ export function createAttachmentTools(
           const [turnRow] = await db
             .select({
               input: agentTurn.input,
+              admittedAttachmentIds: query<
+                string[]
+              >`COALESCE(${agentTurn.meta}->'admittedAttachmentIds', '[]'::jsonb)`,
               attachmentContexts: query<Record<
                 string,
                 string
@@ -95,29 +96,30 @@ export function createAttachmentTools(
           if (!scope)
             throw new CommandError("forbidden", "Attachment access no longer owns this task.");
           rawContexts = turnRow?.attachmentContexts ?? null;
-          rows = await db
-            .select({
-              id: attachment.id,
-              name: attachment.name,
-              mediaType: attachment.mediaType,
-              sha256: attachment.sha256,
-              pages: query<number>`jsonb_array_length(${attachment.objects})-1`,
-              textContent: attachment.textContent,
-              textCharacters: attachment.textCharacters,
-            })
-            .from(attachment)
-            .innerJoin(attachmentReference, eq(attachmentReference.attachmentId, attachment.id))
-            .where(
-              and(
-                eq(attachmentReference.kind, "turn"),
-                eq(attachmentReference.referenceId, turnID),
-                eq(attachment.projectId, scope.projectId),
-                eq(attachment.state, "ready"),
-              ),
-            )
-            .orderBy(asc(attachment.createdAt), asc(attachment.id))
-            .limit(41)
-            .offset(call.arguments.offset);
+          const admittedIds = turnRow?.admittedAttachmentIds ?? [];
+          rows = admittedIds.length
+            ? await db
+                .select({
+                  id: attachment.id,
+                  name: attachment.name,
+                  mediaType: attachment.mediaType,
+                  sha256: attachment.sha256,
+                  pages: query<number>`jsonb_array_length(${attachment.objects})-1`,
+                  textContent: attachment.textContent,
+                  textCharacters: attachment.textCharacters,
+                })
+                .from(attachment)
+                .where(
+                  and(
+                    inArray(attachment.id, admittedIds),
+                    eq(attachment.projectId, scope.projectId),
+                    eq(attachment.state, "ready"),
+                  ),
+                )
+                .orderBy(asc(attachment.createdAt), asc(attachment.id))
+                .limit(41)
+                .offset(call.arguments.offset)
+            : [];
         });
         if (!valid)
           throw new CommandError("forbidden", "Attachment access no longer owns this task.");
@@ -148,23 +150,18 @@ export function createAttachmentTools(
       const valid = await turns.validateExecution(turnID, async (sql) => {
         const db = drizzleTransaction(sql);
         const [turnRow] = await db
-          .select({ input: agentTurn.input })
+          .select({
+            input: agentTurn.input,
+            admittedAttachmentIds: query<
+              string[]
+            >`COALESCE(${agentTurn.meta}->'admittedAttachmentIds', '[]'::jsonb)`,
+          })
           .from(agentTurn)
           .where(eq(agentTurn.id, turnID));
         const scope = parseTurnCommandScope(turnRow?.input);
         if (!scope)
           throw new CommandError("forbidden", "Attachment access no longer owns this task.");
-        const [reference] = await db
-          .select({ attachmentId: attachmentReference.attachmentId })
-          .from(attachmentReference)
-          .where(
-            and(
-              eq(attachmentReference.kind, "turn"),
-              eq(attachmentReference.referenceId, turnID),
-              eq(attachmentReference.attachmentId, call.arguments.id),
-            ),
-          );
-        if (!reference)
+        if (!turnRow?.admittedAttachmentIds?.includes(call.arguments.id))
           throw new CommandError("not-found", "This file is not admitted for this task.");
         asset = await requireReadyProjectAttachmentIn(
           sql,

@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   type LibraryItemFailure,
@@ -26,7 +26,6 @@ import {
   mcpChoiceInput,
   mcpDefinition,
   mcpSaveInput,
-  NIL_UUID,
   resolveMCPChoice,
 } from "#domain/skills-and-mcp";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -242,10 +241,7 @@ export function createMCPLibrary(database: MCPDatabase) {
           );
         await projectAuthorityIn(sql, userId, projectId, true);
         const [conn] = await db
-          .select({
-            state: libraryItem.connectionState,
-            credentialEpoch: libraryItem.credentialEpoch,
-          })
+          .select({ state: libraryItem.connectionState })
           .from(libraryItem)
           .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)));
         if (!conn?.state) throw new CommandError("not-found", "MCP connection not found");
@@ -255,7 +251,6 @@ export function createMCPLibrary(database: MCPDatabase) {
             "Connect this MCP server before granting Project access",
           );
         const payload: MCPProjectGrantRecord = {
-          credentialEpoch: conn.credentialEpoch ?? NIL_UUID,
           grantedBy: userId,
           grantedAt: new Date().toISOString(),
         };
@@ -268,12 +263,7 @@ export function createMCPLibrary(database: MCPDatabase) {
               : expression`${libraryItem.projectGrants} - ${projectId}::text`,
           },
           enabled
-            ? and(
-                eq(libraryItem.connectionState, "ready"),
-                conn.credentialEpoch !== null
-                  ? eq(libraryItem.credentialEpoch, conn.credentialEpoch)
-                  : isNull(libraryItem.credentialEpoch),
-              )
+            ? eq(libraryItem.connectionState, "ready")
             : isNotNull(libraryItem.connectionState),
           [projectId],
         );
@@ -320,7 +310,6 @@ export function createMCPLibrary(database: MCPDatabase) {
         const payload = {
           turnId,
           connectionId: full.id,
-          credentialEpoch: full.credentialEpoch,
           revisionId: full.revisionId,
           policyVersion: full.version,
           required: choice.state === "required",
@@ -350,7 +339,6 @@ export function createMCPLibrary(database: MCPDatabase) {
           const rawAllowed = payload["allowedTools"];
           return {
             connectionId,
-            credentialEpoch: String(payload["credentialEpoch"] ?? ""),
             revisionId: String(payload["revisionId"] ?? ""),
             policyVersion: Number(payload["policyVersion"] ?? 0),
             tools: Array.isArray(rawAllowed)

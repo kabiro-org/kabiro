@@ -409,7 +409,7 @@ test(
         expect(outsiderEvents.filter((e) => e.scope === "sources")).toEqual([]);
         clear();
         await database.client.begin(async (tx) => {
-          await tx`UPDATE kabiro.library_item SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('credentialEpoch',${uid()}::text,'grantedBy',${fixture.userId}::text,'grantedAt',now()::text)) WHERE id=${personalSource.id}`;
+          await tx`UPDATE kabiro.library_item SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('grantedBy',${fixture.userId}::text,'grantedAt',now()::text)) WHERE id=${personalSource.id}`;
           await notifyInvalidation(
             tx,
             mcpSourceInvalidationEvents({

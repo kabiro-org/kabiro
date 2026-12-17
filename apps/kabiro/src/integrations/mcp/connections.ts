@@ -85,7 +85,6 @@ async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string,
         tools: [],
         allowedTools: [],
         authorizedBy: userId,
-        credentialEpoch: input.commandId,
         connectionUpdatedAt: expression<Date>`now()`,
       });
       return revision.content.authentication;

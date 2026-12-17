@@ -2,9 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   check,
-  foreignKey,
   jsonb,
-  type PgTableExtraConfigValue,
   primaryKey,
   text,
   timestamp,
@@ -22,41 +20,26 @@ export const modelSettings = kabiroSchema.table(
       .$type<"default" | "project" | "personal" | "role_connection" | "connection">()
       .notNull(),
     scopeKey: text("scope_key").notNull(),
-    projectId: uuid("project_id"),
-    userId: uuid("user_id"),
+    projectId: uuid("project_id").references(() => project.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => authUser.id, { onDelete: "cascade" }),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     settings: jsonb("settings").$type<Record<string, unknown>>().default({}).notNull(),
     connectionId: uuid("connection_id"),
     connectionVersion: bigint("connection_version", { mode: "number" }),
-    updatedBy: uuid("updated_by"),
+    updatedBy: uuid("updated_by").references(() => authUser.id),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({ columns: [table.scopeType, table.scopeKey], name: "model_settings_pkey" }),
+  (t) => [
+    primaryKey({ columns: [t.scopeType, t.scopeKey], name: "model_settings_pkey" }),
     uniqueIndex("model_settings_connection_version_idx")
-      .on(table.connectionId, table.connectionVersion)
-      .where(sql`${table.scopeType} = 'connection'::text`),
+      .on(t.connectionId, t.connectionVersion)
+      .where(sql`${t.scopeType} = 'connection'::text`),
     uniqueIndex("model_settings_connection_secret_key_idx")
-      .on(sql`(${table.settings}->>'secretKey')`)
-      .where(sql`${table.scopeType} = 'connection'::text`),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "model_settings_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "model_settings_user_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.updatedBy],
-      foreignColumns: [authUser.id],
-      name: "model_settings_updated_by_fkey",
-    }),
+      .on(sql`(${t.settings}->>'secretKey')`)
+      .where(sql`${t.scopeType} = 'connection'::text`),
     check(
       "model_settings_connection_pair_check",
-      sql`(${table.connectionId} IS NULL) = (${table.connectionVersion} IS NULL)`,
+      sql`(${t.connectionId} IS NULL) = (${t.connectionVersion} IS NULL)`,
     ),
   ],
 );

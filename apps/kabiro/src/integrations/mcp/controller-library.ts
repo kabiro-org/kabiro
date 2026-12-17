@@ -32,7 +32,6 @@ export type MCPConnection = {
   state: "authorizing" | "ready" | "reconnect" | "revoked";
   version: number;
   secretKey: string | null;
-  credentialEpoch: string;
   tools: MCPTool[];
   allowedTools: Array<{ name: string; digest: string }>;
   authorizedBy: string;
@@ -86,7 +85,6 @@ export async function connectionIn(sql: DatabaseTransaction, id: string): Promis
       state: libraryItem.connectionState,
       version: libraryItem.connectionVersion,
       secretKey: libraryItem.secretKey,
-      credentialEpoch: libraryItem.credentialEpoch,
       tools: libraryItem.tools,
       allowedTools: libraryItem.allowedTools,
       authorizedBy: libraryItem.authorizedBy,
@@ -100,7 +98,6 @@ export async function connectionIn(sql: DatabaseTransaction, id: string): Promis
     ...conn,
     revisionId: conn.revisionId,
     state: conn.state,
-    credentialEpoch: conn.credentialEpoch ?? "",
     authorizedBy: conn.authorizedBy,
     tools: normalizeMCPTools(conn.tools),
     allowedTools: Array.isArray(conn.allowedTools)

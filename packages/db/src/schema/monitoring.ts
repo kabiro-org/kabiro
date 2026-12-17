@@ -2,11 +2,8 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
-  check,
-  foreignKey,
   index,
   jsonb,
-  type PgTableExtraConfigValue,
   text,
   timestamp,
   unique,
@@ -19,61 +16,37 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
-export type MonitoringPolicySnapshot = {
-  delegatedBy: string;
-  instructions: string | null;
-  captureOtelPayloads: boolean;
-  sourceIds: string[];
-  sourceAssignments: MCPAssignment[];
-};
-
 export const monitoringHook = kabiroSchema.table(
   "monitoring_hook",
   {
     id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    version: bigint("version", { mode: "number" }).notNull(),
-    enabled: boolean("enabled").notNull(),
+    version: bigint("version", { mode: "number" }).default(1).notNull(),
+    enabled: boolean("enabled").default(true).notNull(),
     secretDigest: text("secret_digest").notNull(),
-    policyId: uuid("policy_id").notNull(),
-    delegatedBy: uuid("delegated_by").notNull(),
+    delegatedBy: uuid("delegated_by")
+      .notNull()
+      .references(() => authUser.id),
     instructions: text("instructions"),
     captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
     sourceAssignments: jsonb("source_assignments").$type<MCPAssignment[]>().default([]).notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("monitoring_hook_project_idx").on(table.projectId),
-    foreignKey({
-      columns: [table.delegatedBy],
-      foreignColumns: [authUser.id],
-      name: "monitoring_hook_delegated_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "monitoring_hook_project_id_fkey",
-    }),
-  ],
+  (t) => [index("monitoring_hook_project_idx").on(t.projectId)],
 );
-
-type MonitoringIncidentMeta = {
-  policySnapshot?: Record<string, unknown> | null;
-  payloadDigest?: string | null;
-  context?: string | null;
-  diagnosis?: Record<string, unknown> | null;
-  modelConnection?: Record<string, unknown> | null;
-  skillAssignment?: Record<string, unknown> | null;
-};
 
 export const monitoringIncident = kabiroSchema.table(
   "monitoring_incident",
   {
     id: uuid("id").primaryKey().notNull(),
-    hookId: uuid("hook_id").notNull(),
-    projectId: uuid("project_id").notNull(),
-    policyId: uuid("policy_id").notNull(),
-    hookVersion: bigint("hook_version", { mode: "number" }).notNull(),
+    hookId: uuid("hook_id")
+      .notNull()
+      .references(() => monitoringHook.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
     fingerprint: text("fingerprint").notNull(),
     title: text("title").notNull(),
     reference: text("reference"),
@@ -91,48 +64,26 @@ export const monitoringIncident = kabiroSchema.table(
       .notNull(),
     reason: text("reason"),
     modelId: text("model_id"),
-    ticketId: uuid("ticket_id"),
+    ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "set null" }),
+    payloadDigest: text("payload_digest"),
+    context: text("context"),
+    diagnosis: jsonb("diagnosis").$type<Record<string, unknown> | null>(),
+    modelConnection: jsonb("model_connection").$type<Record<string, unknown> | null>(),
+    skillAssignment: jsonb("skill_assignment").$type<Record<string, unknown> | null>(),
     receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     settledAt: timestamp("settled_at", { withTimezone: true }),
-    meta: jsonb("meta").$type<MonitoringIncidentMeta>().default({}).notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("monitoring_incident_project_seen_idx").on(table.projectId, table.lastSeenAt),
+  (t) => [
+    index("monitoring_incident_project_seen_idx").on(t.projectId, t.lastSeenAt),
     index("monitoring_pending")
-      .using(
-        "btree",
-        table.projectId.asc().nullsLast(),
-        table.receivedAt.asc().nullsLast(),
-        table.id.asc().nullsLast(),
-      )
-      .where(sql`(${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text]))`),
-    uniqueIndex("monitoring_ticket")
-      .using("btree", table.ticketId.asc().nullsLast())
-      .where(sql`(${table.ticketId} IS NOT NULL)`),
+      .on(t.projectId, t.receivedAt, t.id)
+      .where(sql`${t.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text])`),
+    uniqueIndex("monitoring_ticket").on(t.ticketId).where(sql`${t.ticketId} IS NOT NULL`),
     uniqueIndex("monitoring_incident_project_diagnosing_idx")
-      .using("btree", table.projectId.asc().nullsLast())
-      .where(sql`(${table.state} = 'diagnosing'::text)`),
-    foreignKey({
-      columns: [table.hookId],
-      foreignColumns: [monitoringHook.id],
-      name: "monitoring_incident_hook_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "monitoring_incident_project_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.ticketId],
-      foreignColumns: [ticket.id],
-      name: "monitoring_incident_ticket_id_fkey",
-    }),
-    unique("monitoring_incident_hook_id_fingerprint_key").on(table.hookId, table.fingerprint),
-    check(
-      "monitoring_incident_meta_object_check",
-      sql`jsonb_typeof(${table.meta}) = 'object'::text`,
-    ),
+      .on(t.projectId)
+      .where(sql`${t.state} = 'diagnosing'::text`),
+    unique("monitoring_incident_hook_id_fingerprint_key").on(t.hookId, t.fingerprint),
   ],
 );

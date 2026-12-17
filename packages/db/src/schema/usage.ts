@@ -1,15 +1,5 @@
 import { sql } from "drizzle-orm";
-import {
-  bigint,
-  boolean,
-  foreignKey,
-  index,
-  integer,
-  type PgTableExtraConfigValue,
-  text,
-  timestamp,
-  uuid,
-} from "drizzle-orm/pg-core";
+import { bigint, boolean, index, integer, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { UsagePurpose } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -19,8 +9,8 @@ export const usageOperation = kabiroSchema.table(
   "usage_operation",
   {
     id: text("id").primaryKey().notNull(),
-    projectId: uuid("project_id"),
-    userId: uuid("user_id"),
+    projectId: uuid("project_id").references(() => project.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => authUser.id),
     purpose: text("purpose").$type<UsagePurpose>().notNull(),
     engine: text("engine").$type<"opencode" | "ai-sdk">().notNull(),
     provider: text("provider").notNull(),
@@ -35,27 +25,9 @@ export const usageOperation = kabiroSchema.table(
     settledAt: timestamp("settled_at", { withTimezone: true }),
     outcome: text("outcome").$type<"completed" | "failed" | "interrupted" | "unknown">(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("usage_operation_scope_time_idx").using(
-      "btree",
-      table.projectId.asc().nullsLast(),
-      table.createdAt.asc().nullsLast(),
-    ),
-    index("usage_operation_user_time_idx").using(
-      "btree",
-      table.userId.asc().nullsLast(),
-      table.createdAt.asc().nullsLast(),
-    ),
-    index("usage_operation_created_at_idx").using("btree", table.createdAt.asc().nullsLast()),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "usage_operation_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "usage_operation_user_id_fkey",
-    }),
+  (t) => [
+    index("usage_operation_scope_time_idx").on(t.projectId, t.createdAt),
+    index("usage_operation_user_time_idx").on(t.userId, t.createdAt),
+    index("usage_operation_created_at_idx").on(t.createdAt),
   ],
 );

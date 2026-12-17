@@ -245,12 +245,11 @@ test("Delivery, review supersession and blocked Inputs use the actual decision c
 
     const mgrID = await h.addUser("product-contributor", "Contributor with management", true);
     const hookID = crypto.randomUUID(),
-      policyID = crypto.randomUUID(),
       incID = crypto.randomUUID();
-    await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions)
-      VALUES(${hookID},${o.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${mgrID},'Clarify the received product request.')`;
-    await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,reason,meta)
-      VALUES(${incID},${hookID},${o.projectID},${policyID},1,${"d".repeat(64)},'Owned request','blocked','Connected source needs authorization.',${JSON.stringify({ payloadDigest: "e".repeat(64), context: "Retained request" })}::text::jsonb)`;
+    await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,delegated_by,instructions)
+      VALUES(${hookID},${o.projectID},'Owned Input',1,false,${"c".repeat(64)},${mgrID},'Clarify the received product request.')`;
+    await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,fingerprint,title,state,reason,payload_digest,context)
+      VALUES(${incID},${hookID},${o.projectID},${"d".repeat(64)},'Owned request','blocked','Connected source needs authorization.',${"e".repeat(64)},'Retained request')`;
     expect(await h.find(mgrID, `input:${incID}`)).toMatchObject({
       target: "inputs",
       needsAction: false,

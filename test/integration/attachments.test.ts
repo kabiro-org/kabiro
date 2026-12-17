@@ -170,15 +170,14 @@ fTest(
           kind: "ticket",
           referenceId: target,
           content,
-          shared: false,
+          shared: ids.length > 0,
         }),
       );
-      const rows = await x.sql<{ id: string }[]>`
-      SELECT attachment_id AS id FROM kabiro.attachment_reference WHERE reference_id=${target}`;
-      expect(
-        rows.map((r) => r.id),
-        content,
-      ).toEqual(ids);
+      if (ids.length > 0) {
+        const rows = await x.sql<{ shared: boolean }[]>`
+          SELECT shared FROM kabiro.attachment WHERE id=${input.id}`;
+        expect(rows[0]?.shared, content).toBe(true);
+      }
     }
     const pending = x.mk("pending.txt", bytes);
     await store.begin(f.userID, pending);

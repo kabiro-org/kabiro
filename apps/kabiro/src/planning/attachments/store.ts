@@ -1,20 +1,7 @@
-import {
-  and,
-  asc,
-  eq,
-  exists,
-  sql as expression,
-  gt,
-  inArray,
-  isNull,
-  lt,
-  ne,
-  not,
-  or,
-} from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, lt, ne } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { attachment, attachmentReference, installationSetting } from "#db/schema";
+import { attachment, installationSetting } from "#db/schema";
 import { attachmentIDs, attachmentInput } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -95,13 +82,9 @@ export async function processAttachment(
   }
 }
 
-const activeUploadWhere = (id: string, token: string, checkExpiry = true) =>
-  and(
-    eq(attachment.id, id),
-    eq(attachment.state, "uploading"),
-    eq(attachment.uploadToken, token),
-    checkExpiry ? gt(attachment.uploadExpiresAt, expression`clock_timestamp()`) : undefined,
-  );
+const activeUploads = new Set<string>();
+const uploadingWhere = (id: string) =>
+  and(eq(attachment.id, id), eq(attachment.state, "uploading"));
 
 const storageIdCache = new WeakMap<AttachmentDatabase, Promise<string>>();
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
@@ -175,7 +158,6 @@ async function uploadAttachmentData(
   id: string,
   data: Uint8Array,
 ) {
-  const token = crypto.randomUUID();
   let uploadDigest: string | undefined;
   const row = await database.client.begin(async (sql) => {
     const r = await readableAttachmentIn(sql, userID, id, true);
@@ -192,27 +174,24 @@ async function uploadAttachmentData(
         "The upload does not match its recorded size and content hash.",
       );
     if (r.state === "ready") return r;
-    const [claimed] = await drizzleTransaction(sql)
-      .update(attachment)
-      .set({
-        state: "uploading",
-        failure: null,
-        uploadToken: token,
-        uploadExpiresAt: expression`now()+interval '90 seconds'`,
-      })
-      .where(
-        and(
-          eq(attachment.id, id),
-          inArray(attachment.state, ["uploading", "failed"]),
-          or(isNull(attachment.uploadToken), lt(attachment.uploadExpiresAt, expression`now()`)),
-        ),
-      )
-      .returning({ id: attachment.id });
-    if (!claimed)
+    if (activeUploads.has(id))
       throw new CommandError(
         "conflict",
         "This file is already being processed. Check its status before retrying.",
       );
+    activeUploads.add(id);
+    const [claimed] = await drizzleTransaction(sql)
+      .update(attachment)
+      .set({ state: "uploading", failure: null })
+      .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
+      .returning({ id: attachment.id });
+    if (!claimed) {
+      activeUploads.delete(id);
+      throw new CommandError(
+        "conflict",
+        "This file is already being processed. Check its status before retrying.",
+      );
+    }
     return r;
   });
   if (row.state === "ready") return attachmentSummaryFromRow(row);
@@ -243,9 +222,8 @@ async function uploadAttachmentData(
           objects: manifest,
           textContent: converted.text,
           textCharacters: converted.text.length,
-          uploadExpiresAt: expression`clock_timestamp()+interval '90 seconds'`,
         })
-        .where(activeUploadWhere(id, token))
+        .where(uploadingWhere(id))
         .returning({ id: attachment.id });
       if (!updated) throw new CommandError("conflict", "This upload no longer owns publication.");
     });
@@ -258,13 +236,8 @@ async function uploadAttachmentData(
       await projectAuthorityIn(sql, userID, row.projectId);
       const [published] = await drizzleTransaction(sql)
         .update(attachment)
-        .set({
-          state: "ready",
-          completedAt: expression`now()`,
-          uploadToken: null,
-          uploadExpiresAt: null,
-        })
-        .where(activeUploadWhere(id, token))
+        .set({ state: "ready", completedAt: expression`now()` })
+        .where(uploadingWhere(id))
         .returning({ id: attachment.id });
       if (!published)
         throw new CommandError("conflict", "Attachment publication is no longer current.");
@@ -281,10 +254,12 @@ async function uploadAttachmentData(
           : "File storage or processing is unavailable. Your document was not published. Retry the upload explicitly.";
     await database.db
       .update(attachment)
-      .set({ state: "failed", failure: message, uploadToken: null, uploadExpiresAt: null })
-      .where(activeUploadWhere(id, token, false));
+      .set({ state: "failed", failure: message })
+      .where(uploadingWhere(id));
     if (cause instanceof CommandError) throw cause;
     throw new CommandError("conflict", message);
+  } finally {
+    activeUploads.delete(id);
   }
 }
 
@@ -385,31 +360,20 @@ async function sweepUnreferencedAttachments(
     .where(
       and(
         inArray(attachment.state, ["uploading", "failed", "ready", "deleting"]),
+        eq(attachment.shared, false),
         lt(attachment.createdAt, expression`now()-interval '1 day'`),
-        or(isNull(attachment.uploadExpiresAt), lt(attachment.uploadExpiresAt, expression`now()`)),
-        not(
-          exists(
-            database.db
-              .select({ id: attachmentReference.attachmentId })
-              .from(attachmentReference)
-              .where(eq(attachmentReference.attachmentId, attachment.id)),
-          ),
-        ),
       ),
     )
     .orderBy(asc(attachment.createdAt), asc(attachment.id))
     .limit(100);
   let swept = false;
   for (const c of candidates) {
+    if (activeUploads.has(c.id)) continue;
     const [row] = await database.db
       .update(attachment)
       .set({ state: "deleting" })
       .where(
-        and(
-          eq(attachment.id, c.id),
-          ne(attachment.state, "deleted"),
-          expression`NOT EXISTS (SELECT 1 FROM kabiro.attachment_reference WHERE attachment_id = ${attachment.id})`,
-        ),
+        and(eq(attachment.id, c.id), ne(attachment.state, "deleted"), eq(attachment.shared, false)),
       )
       .returning({ objects: attachmentFields.objects });
     if (!row) continue;

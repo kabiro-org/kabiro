@@ -67,7 +67,7 @@ export const incidentColumns = {
   projectId: monitoringIncident.projectId,
   title: monitoringIncident.title,
   reference: monitoringIncident.reference,
-  context: query<string>`coalesce(${monitoringIncident.meta}->>'context', '')`,
+  context: query<string>`coalesce(${monitoringIncident.context}, '')`,
 };
 
 export const monitoringUsageId = (id: string) => `monitoring:${id}`;
@@ -277,10 +277,8 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             state: "diagnosing",
             startedAt: query<Date>`now()`,
             modelId,
-            meta: query`${monitoringIncident.meta} || jsonb_build_object(
-              'modelConnection', ${JSON.stringify(reference ?? null)}::text::jsonb,
-              'skillAssignment', ${JSON.stringify(skillAssignment)}::text::jsonb
-            )`,
+            modelConnection: (reference ?? null) as Record<string, unknown> | null,
+            skillAssignment: skillAssignment as Record<string, unknown>,
           })
           .where(
             and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
@@ -314,7 +312,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       if (!current)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
       const settledBase = {
-        meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::text::jsonb)`,
+        diagnosis: result as unknown as Record<string, unknown>,
         settledAt: query<Date>`now()`,
       };
       if (result.outcome !== "fix" && result.outcome !== "ticket") {

@@ -17,7 +17,7 @@ import { agentTurn } from "./coding";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
-import { ticket } from "./tickets";
+import { ticket, ticketRevision } from "./tickets";
 
 export type ChangeAgentState =
   "starting" | "working" | "waiting" | "stopped" | "failed" | "committed";
@@ -56,11 +56,7 @@ type ChangeMeta = {
   committedAt?: string | null;
   commitSource?: "agent" | "workspace" | "integration" | null;
   integrationConflictBaseSha?: string | null;
-  pullRequest?: {
-    number: number;
-    url: string;
-    state: "succeeded";
-  } | null;
+  pullRequest?: { number: number; url: string; state: "succeeded" } | null;
   merge?: {
     id: string;
     approvalId: string;
@@ -100,16 +96,24 @@ export const change = kabiroSchema.table(
   "change",
   {
     id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
-    ticketId: uuid("ticket_id").notNull(),
-    approvedRequirementRevisionId: uuid("approved_requirement_revision_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id),
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => ticket.id),
+    approvedRequirementRevisionId: uuid("approved_requirement_revision_id")
+      .notNull()
+      .references(() => ticketRevision.id),
     branchName: text("branch_name").notNull(),
     baseSha: text("base_sha").notNull(),
     headSha: text("head_sha"),
     integrationBaseSha: text("integration_base_sha"),
     state: text("state").$type<ChangeState>().notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
-    createdBy: uuid("created_by").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     cancelRequestedAt: timestamp("cancel_requested_at", { withTimezone: true }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
@@ -118,80 +122,47 @@ export const change = kabiroSchema.table(
     sessionRuntimeAttemptId: uuid("session_runtime_attempt_id"),
     opencodeSessionId: text("opencode_session_id"),
     sessionState: text("session_state").$type<ChangeAgentState>(),
-    sessionCreatedBy: uuid("session_created_by"),
+    sessionCreatedBy: uuid("session_created_by").references(() => authUser.id),
     sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
     sessionActiveTurnId: uuid("session_active_turn_id"),
     meta: jsonb("meta").$type<ChangeMeta>().default({}).notNull(),
     deliveryApproval: jsonb("delivery_approval").$type<DeliveryApprovalRecord | null>(),
     stagingPromotion: jsonb("staging_promotion").$type<StagingPromotionRecord | null>(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("change_project_created_idx").on(table.projectId, table.createdAt),
-    index("change_project_state_idx").on(table.projectId, table.state),
-    index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
+  (t): PgTableExtraConfigValue[] => [
+    index("change_project_created_idx").on(t.projectId, t.createdAt),
+    index("change_project_state_idx").on(t.projectId, t.state),
+    index("change_ticket_id_idx").on(t.ticketId),
     index("change_reconcilable_idx")
-      .on(table.createdAt, table.id)
+      .on(t.createdAt, t.id)
       .where(
-        sql`${table.headSha} IS NOT NULL AND ${table.state} NOT IN ('delivered'::text, 'cancelled'::text)`,
+        sql`${t.headSha} IS NOT NULL AND ${t.state} NOT IN ('delivered'::text, 'cancelled'::text)`,
       ),
     uniqueIndex("change_one_active_per_ticket")
-      .using("btree", table.ticketId.asc().nullsLast())
-      .where(
-        sql`(${table.state} = ANY (ARRAY['starting'::text, 'active'::text, 'cancelling'::text]))`,
-      ),
+      .on(t.ticketId)
+      .where(sql`${t.state} = ANY (ARRAY['starting'::text, 'active'::text, 'cancelling'::text])`),
     uniqueIndex("change_opencode_session_uidx")
-      .using("btree", table.opencodeSessionId.asc().nullsLast())
-      .where(sql`(${table.opencodeSessionId} IS NOT NULL)`),
+      .on(t.opencodeSessionId)
+      .where(sql`${t.opencodeSessionId} IS NOT NULL`),
     foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "change_created_by_fkey",
+      columns: [t.runtimeAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "change_runtime_attempt_id_fkey",
     }),
     foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "change_project_id_fkey",
+      columns: [t.sessionRuntimeAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "change_session_runtime_attempt_id_fkey",
     }),
     foreignKey({
-      columns: [table.approvedRequirementRevisionId, table.ticketId],
-      foreignColumns: [ticket.approvedRequirementRevisionId, ticket.id],
-      name: "change_approved_requirement_revision_id_ticket_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.runtimeAttemptId, table.id],
-      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
-      name: "change_runtime_attempt_fk",
-    }),
-    foreignKey({
-      columns: [table.ticketId, table.projectId],
-      foreignColumns: [ticket.id, ticket.projectId],
-      name: "change_ticket_id_project_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.sessionActiveTurnId],
+      columns: [t.sessionActiveTurnId],
       foreignColumns: [agentTurn.id],
       name: "change_session_active_turn_id_fkey",
     }),
-    foreignKey({
-      columns: [table.sessionCreatedBy],
-      foreignColumns: [authUser.id],
-      name: "change_session_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.sessionRuntimeAttemptId, table.id],
-      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
-      name: "change_session_runtime_change_fk",
-    }),
-    unique("change_id_project_id_key").on(table.id, table.projectId),
-    unique("change_id_ticket_id_key").on(table.id, table.ticketId),
-    unique("change_project_id_branch_name_key").on(table.projectId, table.branchName),
-    unique("change_approved_requirement_revision_id_key").on(table.approvedRequirementRevisionId),
-    unique("change_runtime_attempt_id_key").on(table.runtimeAttemptId),
-    check(
-      "change_branch_name_check",
-      sql`${table.branchName} ~ '^kabiro/change-[0-9a-f]{12}$'::text`,
-    ),
-    check("change_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
+    unique("change_project_id_branch_name_key").on(t.projectId, t.branchName),
+    unique("change_approved_requirement_revision_id_key").on(t.approvedRequirementRevisionId),
+    unique("change_runtime_attempt_id_key").on(t.runtimeAttemptId),
+    check("change_branch_name_check", sql`${t.branchName} ~ '^kabiro/change-[0-9a-f]{12}$'::text`),
   ],
 );
 
@@ -209,7 +180,9 @@ export const verification = kabiroSchema.table(
   "verification",
   {
     id: uuid("id").primaryKey().notNull(),
-    changeId: uuid("change_id").notNull(),
+    changeId: uuid("change_id")
+      .notNull()
+      .references(() => change.id),
     commitSha: text("commit_sha").notNull(),
     pullRequestNumber: bigint("pull_request_number", { mode: "number" }).notNull(),
     actionRunId: bigint("action_run_id", { mode: "number" }),
@@ -217,40 +190,26 @@ export const verification = kabiroSchema.table(
     runtimeAttemptId: uuid("runtime_attempt_id"),
     state: text("state").$type<VerificationState>().default("pending").notNull(),
     summary: text("summary"),
-    createdBy: uuid("created_by").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     meta: jsonb("meta").$type<VerificationMeta>().default({}).notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
+  (t): PgTableExtraConfigValue[] => [
     uniqueIndex("verification_one_active_per_change")
-      .using("btree", table.changeId.asc().nullsLast())
+      .on(t.changeId)
       .where(
-        sql`(${table.state} = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]))`,
+        sql`${t.state} = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text])`,
       ),
     foreignKey({
-      columns: [table.changeId],
-      foreignColumns: [change.id],
-      name: "verification_change_id_fkey",
+      columns: [t.runtimeAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "verification_runtime_attempt_id_fkey",
     }),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "verification_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.runtimeAttemptId, table.id],
-      foreignColumns: [runtimeAttempt.id, runtimeAttempt.verificationId],
-      name: "verification_runtime_fk",
-    }),
-    unique("verification_id_change_id_commit_sha_key").on(
-      table.id,
-      table.changeId,
-      table.commitSha,
-    ),
-    unique("verification_change_id_commit_sha_key").on(table.changeId, table.commitSha),
-    unique("verification_runtime_attempt_id_key").on(table.runtimeAttemptId),
-    check("verification_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
+    unique("verification_change_id_commit_sha_key").on(t.changeId, t.commitSha),
+    unique("verification_runtime_attempt_id_key").on(t.runtimeAttemptId),
   ],
 );

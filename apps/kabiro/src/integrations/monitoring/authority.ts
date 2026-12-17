@@ -1,12 +1,7 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  libraryItem,
-  type MonitoringPolicySnapshot,
-  monitoringHook,
-  monitoringIncident,
-} from "#db/schema";
+import { libraryItem, monitoringHook, monitoringIncident } from "#db/schema";
 import { defaultInputInstructions } from "#domain/monitoring";
 import { type MCPAssignment, type MCPTool, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -17,7 +12,6 @@ type Database = ReturnType<typeof createDatabase>;
 export type MonitoringAuthority = {
   id: string;
   projectId: string;
-  policyId: string;
   userId: string;
   assignments: MCPAssignment[];
   sourceIds: string[];
@@ -82,7 +76,6 @@ async function resolveSharedAssignmentIn(
   }
   return {
     connectionId,
-    credentialEpoch: connection.credentialEpoch,
     revisionId: connection.revisionId,
     policyVersion: connection.version,
     tools: filterAllowedByName(connection.tools, connection.allowedTools),
@@ -135,20 +128,13 @@ export async function inputTicketAssignmentsIn(
   userId: string,
 ) {
   const [policy] = await drizzleTransaction(sql)
-    .select({
-      policySnapshot: query<MonitoringPolicySnapshot | null>`${monitoringIncident.meta}->'policySnapshot'`,
-      sourceAssignments: monitoringHook.sourceAssignments,
-    })
+    .select({ sourceAssignments: monitoringHook.sourceAssignments })
     .from(monitoringIncident)
     .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
     .where(
       and(eq(monitoringIncident.ticketId, ticketId), eq(monitoringIncident.projectId, projectId)),
     );
-  const retained = policy
-    ? retainedInputAssignments({
-        sourceAssignments: policy.policySnapshot?.sourceAssignments ?? policy.sourceAssignments,
-      })
-    : [];
+  const retained = policy ? retainedInputAssignments(policy) : [];
   if (!retained.length) return [];
   const library = createMCPLibrary(database);
   return Promise.all(
@@ -168,13 +154,9 @@ export async function monitoringAuthorityIn(
     .select({
       id: monitoringIncident.id,
       projectId: monitoringIncident.projectId,
-      policyId: monitoringIncident.policyId,
-      hookVersion: monitoringIncident.hookVersion,
       hookId: hook.id,
       hookProjectId: hook.projectId,
       hookEnabled: hook.enabled,
-      hookCurrentVersion: hook.version,
-      hookPolicyId: hook.policyId,
       userId: hook.delegatedBy,
       sourceAssignments: hook.sourceAssignments,
       instructions: query<string>`coalesce(${hook.instructions},${defaultInputInstructions})`,
@@ -188,14 +170,7 @@ export async function monitoringAuthorityIn(
       ),
     );
   if (!row) throw new CommandError("not-found", "Monitoring incident not found");
-  if (
-    !row.hookId ||
-    row.hookProjectId !== row.projectId ||
-    !row.hookEnabled ||
-    row.hookCurrentVersion !== row.hookVersion ||
-    row.hookPolicyId !== row.policyId ||
-    !row.userId
-  ) {
+  if (!row.hookId || row.hookProjectId !== row.projectId || !row.hookEnabled || !row.userId) {
     throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
   }
   await manageMonitoringIn(sql, row.userId, row.projectId);
@@ -216,7 +191,6 @@ export async function monitoringAuthorityIn(
   return {
     id: row.id,
     projectId: row.projectId,
-    policyId: row.policyId,
     userId: row.userId,
     sourceIds: assignments.filter((s) => s.required).map((s) => s.connectionId),
     instructions: row.instructions,

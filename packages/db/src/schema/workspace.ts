@@ -7,7 +7,6 @@ import {
   type PgTableExtraConfigValue,
   text,
   timestamp,
-  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -23,62 +22,34 @@ export const developmentWorkspace = kabiroSchema.table(
   "development_workspace",
   {
     id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id),
     kind: text("kind").$type<DevelopmentWorkspaceKind>().notNull(),
-    ownerUserId: uuid("owner_user_id"),
-    ticketId: uuid("ticket_id"),
-    changeId: uuid("change_id"),
+    ownerUserId: uuid("owner_user_id").references(() => authUser.id),
+    ticketId: uuid("ticket_id").references(() => ticket.id),
+    changeId: uuid("change_id").references(() => change.id),
     sourceBranch: text("source_branch").notNull(),
     sourceRevision: text("source_revision").notNull(),
-    createdBy: uuid("created_by").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
+  (t): PgTableExtraConfigValue[] => [
     uniqueIndex("development_workspace_one_per_ticket")
-      .using("btree", table.ticketId.asc().nullsLast())
-      .where(sql`(${table.kind} = 'ticket'::text)`),
+      .on(t.ticketId)
+      .where(sql`${t.kind} = 'ticket'::text`),
     uniqueIndex("development_workspace_one_personal_per_user_project")
-      .using("btree", table.projectId.asc().nullsLast(), table.ownerUserId.asc().nullsLast())
-      .where(sql`(${table.kind} = 'personal'::text)`),
+      .on(t.projectId, t.ownerUserId)
+      .where(sql`${t.kind} = 'personal'::text`),
     index("development_workspace_personal_owner_idx")
-      .on(table.ownerUserId)
-      .where(sql`${table.kind} = 'personal'::text`),
-    foreignKey({
-      columns: [table.changeId, table.projectId],
-      foreignColumns: [change.id, change.projectId],
-      name: "development_workspace_change_id_project_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.changeId, table.ticketId],
-      foreignColumns: [change.id, change.ticketId],
-      name: "development_workspace_change_id_ticket_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "development_workspace_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.ownerUserId],
-      foreignColumns: [authUser.id],
-      name: "development_workspace_owner_user_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "development_workspace_project_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.ticketId, table.projectId],
-      foreignColumns: [ticket.id, ticket.projectId],
-      name: "development_workspace_ticket_id_project_id_fkey",
-    }),
-    unique("development_workspace_id_change_id_key").on(table.id, table.changeId),
-    unique("development_workspace_id_project_id_key").on(table.id, table.projectId),
+      .on(t.ownerUserId)
+      .where(sql`${t.kind} = 'personal'::text`),
     check(
-      "development_workspace_check",
-      sql`((${table.kind} = 'personal'::text) AND (${table.ownerUserId} IS NOT NULL) AND (${table.ticketId} IS NULL) AND (${table.changeId} IS NULL)) OR ((${table.kind} = 'ticket'::text) AND (${table.ownerUserId} IS NULL) AND (${table.ticketId} IS NOT NULL) AND (${table.changeId} IS NOT NULL))`,
+      "development_workspace_kind_check",
+      sql`((${t.kind} = 'personal'::text) AND (${t.ownerUserId} IS NOT NULL) AND (${t.ticketId} IS NULL) AND (${t.changeId} IS NULL)) OR ((${t.kind} = 'ticket'::text) AND (${t.ownerUserId} IS NULL) AND (${t.ticketId} IS NOT NULL) AND (${t.changeId} IS NOT NULL))`,
     ),
   ],
 );
@@ -87,7 +58,9 @@ export const workspaceCodingSession = kabiroSchema.table(
   "workspace_coding_session",
   {
     id: uuid("id").primaryKey().notNull(),
-    workspaceId: uuid("workspace_id").notNull(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => developmentWorkspace.id, { onDelete: "cascade" }),
     space: text("space").$type<"ide" | "system" | "agents">().default("ide").notNull(),
     title: text("title").default("").notNull(),
     runtimeAttemptId: uuid("runtime_attempt_id"),
@@ -106,20 +79,10 @@ export const workspaceCodingSession = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table): PgTableExtraConfigValue[] => [
-    index("workspace_coding_session_workspace_space_idx").using(
-      "btree",
-      table.workspaceId.asc().nullsLast(),
-      table.space.asc().nullsLast(),
-      table.updatedAt.desc().nullsLast(),
-    ),
+  (t): PgTableExtraConfigValue[] => [
+    index("workspace_coding_session_workspace_space_idx").on(t.workspaceId, t.space, t.updatedAt),
     foreignKey({
-      columns: [table.workspaceId],
-      foreignColumns: [developmentWorkspace.id],
-      name: "workspace_coding_session_workspace_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.runtimeAttemptId],
+      columns: [t.runtimeAttemptId],
       foreignColumns: [runtimeAttempt.id],
       name: "workspace_coding_session_runtime_attempt_id_fkey",
     }).onDelete("set null"),

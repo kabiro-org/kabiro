@@ -15,7 +15,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   agentTurn,
   attachment,
-  attachmentReference,
   change,
   conversationEntry,
   ticket,
@@ -49,6 +48,7 @@ export const attachmentFields = {
   projectId: attachment.projectId,
   ownerId: attachment.ownerId,
   draftId: attachment.draftId,
+  shared: attachment.shared,
   name: attachment.name,
   mediaType: attachment.mediaType,
   bytes: attachment.byteLength,
@@ -101,15 +101,8 @@ export async function readableAttachmentIn(
   await projectAuthorityIn(sql, userID, row.projectId);
   if (row.state === "deleted" || row.state === "deleting")
     throw new CommandError("not-found", "Attachment not found");
-  if (row.ownerId !== userID) {
-    const [shared] = await db
-      .select({ attachmentId: attachmentReference.attachmentId })
-      .from(attachmentReference)
-      .where(
-        and(eq(attachmentReference.attachmentId, parsedId), eq(attachmentReference.shared, true)),
-      )
-      .limit(1);
-    if (!shared) throw new CommandError("not-found", "Attachment not found");
+  if (row.ownerId !== userID && !row.shared) {
+    throw new CommandError("not-found", "Attachment not found");
   }
   return row;
 }
@@ -133,16 +126,22 @@ export const readVerifiedAttachmentBytes = (
   object: StoredAttachmentObject,
 ) => objects.read(object.key);
 
-const insertTurnRefIn = (
+export async function admitTurnAttachmentIn(
   db: AttachmentDrizzle,
   attachmentId: string,
   turnId: string,
   shared: boolean,
-) =>
-  db
-    .insert(attachmentReference)
-    .values({ attachmentId, kind: "turn", referenceId: turnId, shared })
-    .onConflictDoNothing();
+) {
+  if (shared) {
+    await db.update(attachment).set({ shared: true }).where(eq(attachment.id, attachmentId));
+  }
+  await db
+    .update(agentTurn)
+    .set({
+      meta: expression`jsonb_set(COALESCE(${agentTurn.meta}, '{}'::jsonb), ARRAY['admittedAttachmentIds'], CASE WHEN COALESCE(${agentTurn.meta}->'admittedAttachmentIds', '[]'::jsonb) @> to_jsonb(${attachmentId}::text) THEN COALESCE(${agentTurn.meta}->'admittedAttachmentIds', '[]'::jsonb) ELSE COALESCE(${agentTurn.meta}->'admittedAttachmentIds', '[]'::jsonb) || to_jsonb(${attachmentId}::text) END, true)`,
+    })
+    .where(eq(agentTurn.id, turnId));
+}
 
 async function recordTurnContextIn(
   db: AttachmentDrizzle,
@@ -387,7 +386,7 @@ export async function freezeAttachmentContextIn(
       pages: Math.max(0, asset.objects.length - 1),
       textCharacters: asset.textCharacters ?? asset.text.length,
     });
-    await insertTurnRefIn(db, id, record.id, sharedInput && currentIDs.includes(id));
+    await admitTurnAttachmentIn(db, id, record.id, sharedInput && currentIDs.includes(id));
   }
   const [current] = currentIDs.length
     ? await db
@@ -447,7 +446,7 @@ export async function freezeFeedbackAttachmentsIn(
       "conflict",
       "A feedback attachment is not ready in this Project.",
     );
-    await insertTurnRefIn(db, id, turnID, false);
+    await admitTurnAttachmentIn(db, id, turnID, false);
   }
   await recordTurnContextIn(db, turnID, "feedback", content, true);
 }

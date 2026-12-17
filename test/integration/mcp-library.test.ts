@@ -200,7 +200,6 @@ describe("mcp library", () => {
 
         const asgn: MCPAssignment = {
           connectionId: libId,
-          credentialEpoch: full.credentialEpoch,
           revisionId: revId,
           policyVersion: full.version + 1,
           tools: [read],
@@ -440,7 +439,6 @@ describe("mcp cancellation", () => {
           const assignment: MCPAssignment = {
             connectionId: id,
             revisionId,
-            credentialEpoch: full.credentialEpoch,
             policyVersion: full.version + 1,
             tools: [tool],
             required: true,
@@ -643,7 +641,6 @@ describe("mcp oauth", () => {
           connections.call(
             {
               connectionId: id,
-              credentialEpoch: connection.credentialEpoch,
               revisionId,
               policyVersion: connection.version + 1,
               tools: [tool],
