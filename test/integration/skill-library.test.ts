@@ -534,7 +534,6 @@ describe("skill planning", () => {
           ],
         });
         expect(observed).not.toHaveProperty("authority");
-        expect(observed).not.toHaveProperty("ownerToken");
         expect(JSON.stringify(observed)).not.toContain(requirementsInterviewSkill.instructions);
         expect(observed?.usage).toMatchObject({
           source: "ai-sdk-provider",
@@ -768,8 +767,8 @@ describe("skill planning", () => {
             expect(nextIntent.skillManifest).toEqual(firstIntent.skillManifest);
             expect(nextIntent.skills).toEqual(firstIntent.skills);
             const owner = await turns.claimPending(next.turn.id);
-            if (!owner?.ownerToken) throw new Error("Owned next turn missing");
-            await turns.failPending(owner.id, owner.ownerToken, "Owned frozen Skill assertion");
+            if (!owner) throw new Error("Owned next turn missing");
+            await turns.failPending(owner.id, "Owned frozen Skill assertion");
             const replID = uid();
             await saveSys(skills, replID, 1, {
               ...content,

@@ -134,9 +134,7 @@ export function createCandidateReviewController(
 
   async function authorized<T>(
     turnID: string,
-    _ownerToken: string,
     use: (sql: DatabaseTransaction, scope: ReviewScope) => Promise<T>,
-    _lock = true,
   ) {
     return database.client.begin(async (sql) => {
       const [row] = await sql<ReviewScope[]>`
@@ -163,8 +161,8 @@ export function createCandidateReviewController(
     });
   }
 
-  async function record(turnID: string, ownerToken: string, observation: Record<string, unknown>) {
-    await authorized(turnID, ownerToken, async (sql, scope) => {
+  async function record(turnID: string, observation: Record<string, unknown>) {
+    await authorized(turnID, async (sql, scope) => {
       if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
       const db = drizzleTransaction(sql);
       const [reviewRow] = await db
@@ -192,10 +190,9 @@ export function createCandidateReviewController(
 
   async function mutateScenario(
     turnID: string,
-    ownerToken: string,
     call: Extract<ReviewCall, { name: "review_scenario" | "review_scenario_result" }>,
   ) {
-    await authorized(turnID, ownerToken, async (sql, current) => {
+    await authorized(turnID, async (sql, current) => {
       if (current.result) throw new CommandError("conflict", "Review report is already recorded");
       const db = drizzleTransaction(sql);
       const scenarios = await loadMutableReviewScenariosIn(db, current.id);
@@ -321,7 +318,6 @@ export function createCandidateReviewController(
 
   async function submitReviewReport(
     turnID: string,
-    ownerToken: string,
     scope: ReviewScope,
     inventory: Awaited<ReturnType<typeof sourceReader.inventories>>,
     result: CandidateReviewResult,
@@ -339,7 +335,7 @@ export function createCandidateReviewController(
       ? (await sourceReader.revisionFiles(scope, inventory, "previous")).files
       : inventory.base;
     const uiRequired = computeReviewUiRequired(scope, before, inventory.candidate);
-    await authorized(turnID, ownerToken, async (sql, current) => {
+    await authorized(turnID, async (sql, current) => {
       const decodedEvidence = Array.isArray(current.evidence)
         ? (current.evidence as ReviewRowArray)
         : [];
@@ -356,7 +352,6 @@ export function createCandidateReviewController(
 
     async observeBrowser(
       turnID: string,
-      ownerToken: string,
       call: BuildBrowserCall,
       requestID: string | number,
       result: BuildBrowserResult,
@@ -376,7 +371,7 @@ export function createCandidateReviewController(
       }
       const image = result.content.find((part) => part.type === "image");
       const evidenceId = `browser:${typeof requestID}:${requestID}`;
-      await record(turnID, ownerToken, {
+      await record(turnID, {
         id: evidenceId,
         kind: "browser",
         call: call.name,
@@ -400,24 +395,23 @@ export function createCandidateReviewController(
 
     async call(
       turnID: string,
-      ownerToken: string,
       raw: unknown,
       requestID: string | number,
     ): Promise<BuildBrowserResult> {
       const call = candidateReviewCallInput.parse(raw);
       if (call.name === "review_scenario" || call.name === "review_scenario_result") {
-        await mutateScenario(turnID, ownerToken, call);
+        await mutateScenario(turnID, call);
         return formatReviewTextResult(
           "Case recorded. Continue with the actual observations; do not replay App actions.",
         );
       }
-      const scope = await authorized(turnID, ownerToken, async (_sql, current) => current, false);
+      const scope = await authorized(turnID, async (_sql, current) => current);
       if (scope.result && call.name !== "review_report") {
         throw new CommandError("conflict", "Review report is already recorded");
       }
       const inventory = await sourceReader.inventories(scope);
       if (call.name === "review_report") {
-        await submitReviewReport(turnID, ownerToken, scope, inventory, call.arguments);
+        await submitReviewReport(turnID, scope, inventory, call.arguments);
         return formatReviewTextResult(
           "Review report recorded. End with a brief ordinary summary. Kabiro still requires native settlement, exact checks and human Delivery approval.",
         );
@@ -429,7 +423,7 @@ export function createCandidateReviewController(
         sourceReader,
       );
       const evidenceId = `source:${typeof requestID}:${requestID}`;
-      await record(turnID, ownerToken, { ...observation, id: evidenceId, commit: scope.commitSHA });
+      await record(turnID, { ...observation, id: evidenceId, commit: scope.commitSHA });
       return formatReviewTextResult({
         evidenceId,
         ...(typeof output === "object" && output ? output : { text: output }),

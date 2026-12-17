@@ -93,14 +93,13 @@ export function createBuildBrowserController(
 
   async function dispatch(
     session: BrowserSession,
-    ownerToken: string,
     action: BrowserAction,
     call?: BrowserOperationCall,
     signal?: AbortSignal,
     authorizedExpiresAt?: string,
   ) {
     signal?.throwIfAborted();
-    const exp = authorizedExpiresAt ?? (await authorizeBrowserLease(database, session, ownerToken));
+    const exp = authorizedExpiresAt ?? (await authorizeBrowserLease(database, session));
     if (!exp) throw new CommandError("conflict", "Browser Build authority changed before dispatch");
     if (action === "browser-call" && call?.name === "browser_open") {
       await native.prepare(session, signal);
@@ -108,7 +107,7 @@ export function createBuildBrowserController(
     return native.operation(session, buildBrowserOperationPayload(session, action, exp, call));
   }
 
-  async function beginRecording(session: BrowserSession, ownerToken: string) {
+  async function beginRecording(session: BrowserSession) {
     let id: string | undefined;
     try {
       const [review] = await database.db
@@ -142,7 +141,7 @@ export function createBuildBrowserController(
       if (intent?.state !== "intended") return;
       id = intent.id;
       await notifyChangeById(database.db, intent.changeId);
-      const output = await dispatch(session, ownerToken, "browser-recording-start");
+      const output = await dispatch(session, "browser-recording-start");
       const started = z
         .object({ startedAt: z.iso.datetime() })
         .parse(JSON.parse(output.data ?? ""));
@@ -163,11 +162,7 @@ export function createBuildBrowserController(
     }
   }
 
-  async function finishRecording(
-    session: BrowserSession,
-    ownerToken: string,
-    signal?: AbortSignal,
-  ) {
+  async function finishRecording(session: BrowserSession, signal?: AbortSignal) {
     const [recording] = await database.db
       .select({ id: reviewMedia.id })
       .from(reviewMedia)
@@ -186,13 +181,7 @@ export function createBuildBrowserController(
       let manifest: z.infer<typeof recordingManifestInput>;
       for (let wait = 50; ; wait = Math.min(wait * 2, 250)) {
         const startedAt = Date.now();
-        const output = await dispatch(
-          session,
-          ownerToken,
-          "browser-recording-finish",
-          undefined,
-          finishSignal,
-        );
+        const output = await dispatch(session, "browser-recording-finish", undefined, finishSignal);
         const value: unknown = JSON.parse(output.data ?? "");
         if (
           !(
@@ -316,7 +305,6 @@ export function createBuildBrowserController(
 
   async function executeCall(
     session: BrowserSession,
-    ownerToken: string,
     input: unknown,
     requestID: string | number,
     signal?: AbortSignal,
@@ -339,14 +327,7 @@ export function createBuildBrowserController(
       );
     claimCallSlot(session, requestID);
     try {
-      const output = await dispatch(
-        session,
-        ownerToken,
-        "browser-call",
-        call,
-        signal,
-        authorizedExpiresAt,
-      );
+      const output = await dispatch(session, "browser-call", call, signal, authorizedExpiresAt);
       signal?.throwIfAborted();
       if (!output.data) throw new CommandError("conflict", "Browser result unavailable");
       const parsed = buildBrowserResultInput.safeParse(JSON.parse(output.data));
@@ -380,7 +361,7 @@ export function createBuildBrowserController(
         .where(and(eq(browserSession.id, session.id), ne(browserSession.state, "closed")))
         .returning({ id: browserSession.id });
       if (updated) await notifyRuntimeAttemptById(database.db, session.attemptID);
-      if (call.name === "browser_open") await beginRecording(session, ownerToken);
+      if (call.name === "browser_open") await beginRecording(session);
       return { ...result, structuredContent: inspection };
     } catch (cause) {
       reportFailure("browser.execute-call")(cause);
@@ -394,8 +375,7 @@ export function createBuildBrowserController(
   }
 
   return {
-    prepare: (turnID: string, ownerToken: string) =>
-      prepareBrowserSession(secret, turns, turnID, ownerToken),
+    prepare: (turnID: string) => prepareBrowserSession(secret, turns, turnID),
     authorize: (
       id: string,
       authorization: string | null,
@@ -424,14 +404,12 @@ export function createBuildBrowserController(
     call: executeCall,
     async callDesktop(
       session: BrowserSession,
-      ownerToken: string,
       input: DesktopCall,
       signal?: AbortSignal,
       authorizedExpiresAt?: string,
     ): Promise<BuildBrowserResult> {
       const output = await dispatch(
         session,
-        ownerToken,
         "desktop-call",
         desktopCallInput.parse(input),
         signal,
@@ -440,27 +418,20 @@ export function createBuildBrowserController(
       return { content: [{ type: "text", text: (output.data ?? "{}").slice(0, 32_768) }] };
     },
     finishRecording,
-    async finishTurnRecording(turnID: string, ownerToken: string, signal?: AbortSignal) {
+    async finishTurnRecording(turnID: string, signal?: AbortSignal) {
       try {
         const [latest] = await database.db
           .select(browserSessionColumns)
           .from(browserSession)
           .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
-          .where(
-            and(
-              eq(browserSession.turnId, turnID),
-              eq(agentTurn.ownerToken, ownerToken),
-              eq(browserSession.state, "active"),
-            ),
-          )
+          .where(and(eq(browserSession.turnId, turnID), eq(browserSession.state, "active")))
           .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
           .limit(1);
-        if (latest) await finishRecording(toBrowserSession(latest), ownerToken, signal);
+        if (latest) await finishRecording(toBrowserSession(latest), signal);
       } catch {
         // Media failure must not change the QA verdict or block exact cleanup.
       }
     },
-    async renewTurn(_turnID: string, _ownerToken: string) {},
     async closeTurn(turnID: string) {
       await interruptRecordings(
         { kind: "turn", turnID },

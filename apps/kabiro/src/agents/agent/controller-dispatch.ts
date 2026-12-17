@@ -32,12 +32,10 @@ import {
   type ExecuteTurn,
   type MonitorTurn,
   markSessionFailedIn,
-  type RenewExecution,
   type RuntimeController,
   readAgentRow,
   readCurrentChange,
   recordNativeSkillLoads,
-  withExecutionRenewal,
 } from "./controller-types";
 import { bounded, readableError } from "./native-errors";
 import {
@@ -70,7 +68,6 @@ export type AgentDispatchDeps = {
   archives: AgentSessionArchives;
   candidates?: AgentCandidates;
   activity: AgentActivity;
-  renewExecution: RenewExecution;
   monitor: MonitorTurn;
   isMonitoring(turnID: string): boolean;
 };
@@ -81,7 +78,6 @@ type TurnContext = {
   changeID: string;
   userID: string;
   turnID: string;
-  ownerToken: string;
 };
 
 type DispatchFlags = { dispatched: boolean; promptSubmitted: boolean };
@@ -103,7 +99,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     usageJournal,
     archives,
     activity,
-    renewExecution,
     monitor,
     isMonitoring,
   } = deps;
@@ -175,8 +170,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     return row ?? null;
   }
 
-  async function releaseForComputeWait(turnID: string, ownerToken: string, reason: string) {
-    await turns.releasePending(turnID, ownerToken);
+  function releaseForComputeWait(turnID: string, reason: string) {
+    turns.releasePending(turnID);
     if (reason === "compute-capacity") scheduleCapacityRetry(turnID);
     else clearCapacityRetry(turnID);
     return null;
@@ -246,13 +241,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         .set({
           codingRuntimeAttemptId: expression`CASE WHEN ${agentTurn.codingPromptId} IS NOT NULL AND ${agentTurn.codingRuntimeAttemptId} IS NULL THEN ${attemptID}::uuid ELSE ${agentTurn.codingRuntimeAttemptId} END`,
         })
-        .where(
-          and(
-            eq(agentTurn.id, ctx.turnID),
-            eq(agentTurn.state, "pending"),
-            eq(agentTurn.ownerToken, ctx.ownerToken),
-          ),
-        )
+        .where(and(eq(agentTurn.id, ctx.turnID), eq(agentTurn.state, "pending")))
         .returning({ id: agentTurn.id });
       if (!active) return false;
       const implSessionID = isReview ? null : ctx.intent.sessionID;
@@ -288,7 +277,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     cause: unknown,
     options?: { dispatchFlags?: DispatchFlags },
   ) {
-    if (activity.isClosed() || !owned?.ownerToken || !("changeId" in owned.command)) return;
+    if (activity.isClosed() || !owned || !("changeId" in owned.command)) return;
     const changeID = owned.command.changeId;
     const summary = bounded(readableError(cause), 2_000);
     const flags = options?.dispatchFlags;
@@ -309,16 +298,9 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       );
     const changed =
       !flags || flags.dispatched
-        ? await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn)
-        : (await turns.failPending(turnID, owned.ownerToken, summary, markFailedIn)) ||
-          (await turns.settle(
-            turnID,
-            owned.ownerToken,
-            "failed",
-            summary,
-            undefined,
-            markFailedIn,
-          ));
+        ? await turns.settle(turnID, "failed", summary, undefined, markFailedIn)
+        : (await turns.failPending(turnID, summary, markFailedIn)) ||
+          (await turns.settle(turnID, "failed", summary, undefined, markFailedIn));
     if (
       !changed ||
       !flags ||
@@ -383,7 +365,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     turnSignal.throwIfAborted();
     const initial = await readCurrentChange(database, ctx.changeID);
     if (initial.changeState === "starting" && !initial.runtimeAttemptID) {
-      await turns.releasePending(ctx.turnID, ctx.ownerToken);
+      turns.releasePending(ctx.turnID);
       clearCapacityRetry(ctx.turnID);
       return null;
     }
@@ -402,10 +384,9 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       clearCapacityRetry(ctx.turnID);
       return null;
     }
-    if (capacityWaiting)
-      return releaseForComputeWait(ctx.turnID, ctx.ownerToken, "compute-capacity");
+    if (capacityWaiting) return releaseForComputeWait(ctx.turnID, "compute-capacity");
     const wait = await readAttemptComputeWait(attemptID);
-    if (wait?.reason) return releaseForComputeWait(ctx.turnID, ctx.ownerToken, wait.reason);
+    if (wait?.reason) return releaseForComputeWait(ctx.turnID, wait.reason);
     clearCapacityRetry(ctx.turnID);
     return { attemptID, current };
   }
@@ -417,7 +398,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     flags: DispatchFlags,
     turnSignal: AbortSignal,
   ) {
-    const { owned, intent, changeID, userID, turnID, ownerToken } = ctx;
+    const { owned, intent, changeID, userID, turnID } = ctx;
     if (owned.authority.mode !== "build") return;
     const { skillRevisionIds, review: reviewAuthority, modelId } = owned.authority;
     const readyChange = await awaitReadyChange(
@@ -441,7 +422,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       }).then(() => readOpenCodeWorkspace(client)),
       reviewAuthority ? Promise.resolve() : installNativeSkills(attemptID, intent),
     ]);
-    if (!(await turns.beginDispatch(turnID, ownerToken))) {
+    if (!(await turns.beginDispatch(turnID))) {
       throw new CommandError("conflict", "Build authority changed before dispatch");
     }
     flags.dispatched = true;
@@ -485,7 +466,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       changeID,
       attemptID,
       turnID,
-      ownerToken,
       isReview: Boolean(reviewAuthority),
       afterConfirm: async () => {
         await Promise.all([
@@ -496,7 +476,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     });
     flags.promptSubmitted = true;
     await promptRecordedOpenCodeInput(client, intent, true);
-    const running = await turns.markRunning(turnID, ownerToken, async (sql) => {
+    const running = await turns.markRunning(turnID, async (sql) => {
       const db = drizzleTransaction(sql);
       const [row] = await db
         .update(changeTable)
@@ -529,7 +509,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     if (!running) {
       throw new CommandError("conflict", "Build authority changed after prompt acceptance");
     }
-    await monitor(changeID, userID, owned.id, ownerToken, {
+    await monitor(changeID, userID, owned.id, {
       promptID: intent.promptID,
       sessionID: intent.sessionID,
       signal: turnSignal,
@@ -551,11 +531,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     let owned: AgentTurnRecord | null = null;
     try {
       owned = await claim();
-      if (
-        !owned?.ownerToken ||
-        owned.authority.mode !== "build" ||
-        !("changeId" in owned.command)
-      ) {
+      if (!owned || owned.authority.mode !== "build" || !("changeId" in owned.command)) {
         options?.onUnclaimed?.();
         return;
       }
@@ -566,11 +542,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         changeID: owned.command.changeId,
         userID: owned.command.createdBy,
         turnID,
-        ownerToken: owned.ownerToken,
       };
-      await withExecutionRenewal(activity, renewExecution, turnID, owned.ownerToken, (signal) =>
-        run(ctx, signal),
-      );
+      await run(ctx, activity.signal);
     } catch (cause) {
       options?.onError?.();
       await failTurnSession(turnID, owned, cause, options);
@@ -607,13 +580,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     const liveTurn = database.db
       .select({ id: agentTurn.id })
       .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.id, ctx.turnID),
-          eq(agentTurn.state, "running"),
-          eq(agentTurn.ownerToken, ctx.ownerToken),
-        ),
-      );
+      .where(and(eq(agentTurn.id, ctx.turnID), eq(agentTurn.state, "running")));
     const rows = await database.db
       .update(changeTable)
       .set(workingChangeSet(ctx.intent.promptID))
@@ -641,7 +608,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     state: { queueWakeRequested: boolean },
     turnSignal: AbortSignal,
   ): Promise<"continue" | "sleep" | "done"> {
-    const { intent, changeID, userID, turnID, ownerToken } = ctx;
+    const { intent, changeID, userID, turnID } = ctx;
     await recordNativeSkillLoads(database, turnID, intent.promptID, messages.data);
     const input = messages.data.find((m) => m.type === "user" && m.id === intent.promptID);
     if (!input) {
@@ -664,7 +631,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       );
     }
     if (await restoreWorkingSession(ctx, attemptID)) {
-      await monitor(changeID, userID, turnID, ownerToken, { signal: turnSignal });
+      await monitor(changeID, userID, turnID, { signal: turnSignal });
     }
     return "done";
   }
@@ -730,7 +697,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           changeID: ctx.changeID,
           attemptID,
           turnID: ctx.turnID,
-          ownerToken: ctx.ownerToken,
           isReview: Boolean(ctx.owned.authority.review),
           afterConfirm: () => usageJournal.drain(ctx.turnID, client, ctx.intent.sessionID),
         });
@@ -853,7 +819,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
               AND prepared.change_id=change.id AND prepared.project_id=change.project_id
             WHERE change.id=turn.change_id AND prepared.state IN ('ready','paused','stopped')
           )))
-          AND (turn.owner_token IS NULL OR turn.owner_expires_at<=clock_timestamp())
         ORDER BY turn.created_at LIMIT 16`;
       for (const turn of pending) activity.run(execute(turn.id));
       return pending.length > 0;

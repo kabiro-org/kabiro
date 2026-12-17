@@ -188,10 +188,10 @@ test(
       });
       await idle.sweep();
       expect(claims).toBe(0);
-      await database.client`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE command_id=${commandId}`;
+      await database.client`UPDATE kabiro.agent_turn SET state='dispatching' WHERE command_id=${commandId}`;
       await idle.sweep();
       expect(claims).toBe(0);
-      await database.client`UPDATE kabiro.agent_turn SET state='running',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE command_id=${commandId}`;
+      await database.client`UPDATE kabiro.agent_turn SET state='running' WHERE command_id=${commandId}`;
       await idle.sweep();
       expect(claims).toBe(0);
       const [attempt] = await database.client<

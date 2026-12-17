@@ -80,7 +80,7 @@ export function createVerificationTools(
         );
       return bound ? verificationToolCatalogue : [];
     },
-    async call(turnID: string, _token: string, raw: unknown): Promise<BuildBrowserResult> {
+    async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const { arguments: args } = verificationToolCallInput.parse(raw);
       const current = await scope(turnID);
       const diagnosis = verificationDiagnosisInput.parse(current.diagnosis);

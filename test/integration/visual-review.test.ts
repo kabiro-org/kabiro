@@ -129,7 +129,7 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
         ]),
       );
       const turnId = fixtureValue(sent.turnId, "sent.turnId");
-      const lease = await claimAndDispatchTurn(f.database, turnId, {
+      await claimAndDispatchTurn(f.database, turnId, {
         onPrep: async (id) => {
           await f.database
             .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${id}`;
@@ -138,14 +138,14 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
         },
       });
       expect(await controller.tools(turnId)).toHaveLength(3);
-      const readRes = await controller.call(turnId, lease.ownerToken, {
+      const readRes = await controller.call(turnId, {
         name: "feedback_read",
         arguments: { feedbackId },
       });
       expect(readRes.content[0]?.type === "text" && readRes.content[0].text).toContain(
         "empty state",
       );
-      await controller.call(turnId, lease.ownerToken, {
+      await controller.call(turnId, {
         name: "feedback_implemented",
         arguments: { feedbackId },
       });
@@ -224,16 +224,11 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
       const actions = wireRecordingHub(f, webmHeader);
       const browser = createBuildBrowserController(f.database, f.hub, "owned-secret", media);
       const active = await f.activeReview();
-      const grant = await browser.prepare(active.id, active.ownerToken);
+      const grant = await browser.prepare(active.id);
       const auth = await browser.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
       if (!auth) throw new Error("Missing browser auth");
-      await browser.call(
-        auth.session,
-        active.ownerToken,
-        { name: "browser_open", arguments: { app: "app" } },
-        1,
-      );
-      await browser.finishTurnRecording(active.id, active.ownerToken);
+      await browser.call(auth.session, { name: "browser_open", arguments: { app: "app" } }, 1);
+      await browser.finishTurnRecording(active.id);
       await browser.closeTurn(active.id);
       expect(actions).toContain("browser-recording-start");
       expect(actions).toContain("browser-recording-finish");

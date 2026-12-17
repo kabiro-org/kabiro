@@ -26,8 +26,6 @@ CREATE TABLE "kabiro"."agent_turn" (
 	"input" jsonb NOT NULL,
 	"authority" jsonb NOT NULL,
 	"state" text DEFAULT 'pending' NOT NULL,
-	"owner_token" uuid,
-	"owner_expires_at" timestamp with time zone,
 	"outcome_summary" text,
 	"coding_session_id" text,
 	"coding_prompt_id" text CONSTRAINT "agent_turn_coding_prompt_id_key" UNIQUE,
@@ -370,8 +368,6 @@ CREATE TABLE "kabiro"."monitoring_incident" (
 	"state" text DEFAULT 'queued' NOT NULL,
 	"reason" text,
 	"model_id" text,
-	"owner_token" uuid,
-	"owner_expires_at" timestamp with time zone,
 	"ticket_id" uuid,
 	"received_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -848,7 +844,6 @@ CASE
     WHEN "change_id" IS NULL AND ("input" ->> 'contextId'::text) IS NOT NULL THEN 'context:'::text || ("input" ->> 'contextId'::text)
     ELSE COALESCE("ticket_id"::text, 'draft:'::text || "created_by"::text)
 END) text_ops) WHERE ("state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]));
-CREATE INDEX "agent_turn_recovery_idx" ON "kabiro"."agent_turn" ("state","owner_expires_at") WHERE ("state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]));
 CREATE UNIQUE INDEX "agent_turn_unresolved_change_boundary_uidx" ON "kabiro"."agent_turn" ("project_id","ticket_id") WHERE (("change_id" IS NOT NULL) AND ("state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text])));
 CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" ("project_id","state");
 CREATE INDEX "attachment_sweep_idx" ON "kabiro"."attachment" ("created_at","id") WHERE "state" <> 'deleted'::text;
@@ -1084,5 +1079,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_fk" FOR
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'f716332586437f7c2183abf2085f5aee7b2b15769486c755d1442652295a8a32');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'d1dc5a79087f239096ecaecd9dd7748e06b1a624042cbde5f15fe526b774f8be');
 COMMIT;

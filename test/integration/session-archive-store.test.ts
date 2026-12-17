@@ -122,8 +122,7 @@ test(
             requirementRevisionId: approval.revision,
           },
         );
-        if (!(await turns.claimPending(turn.id))?.ownerToken)
-          throw new Error("Owned turn lease missing");
+        if (!(await turns.claimPending(turn.id))) throw new Error("Owned turn claim missing");
         const sessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
         const promptID = `msg_owned_${turn.id.replaceAll("-", "")}`;
         await f.database.client.begin(async (sql) => {
@@ -132,7 +131,7 @@ test(
           await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Owned checkpoint','codingBootstrap',true,'codingSessionTitle','Owned retained transcript','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
           await sql`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${turn.id}`;
-          await sql`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
+          await sql`UPDATE kabiro.agent_turn SET state='completed' WHERE id=${turn.id}`;
         });
         let listCalls = 0;
         const client = createOpenCodeClient(async (request, path) => {

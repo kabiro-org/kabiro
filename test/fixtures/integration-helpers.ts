@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import type postgres from "postgres";
 import type { TicketState } from "#db/schema";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
 import type { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
 import type {
   createReadInvalidationHub,
@@ -447,20 +446,18 @@ export async function withTestDb<T>(
 export async function claimAndDispatchTurn(
   db: TestDb,
   turnId: string,
-  opts: { leaseMs?: number | undefined; onPrep?: ((id: string) => Promise<void>) | undefined } = {},
+  opts: { onPrep?: ((id: string) => Promise<void>) | undefined } = {},
 ) {
   const { createAgentTurnStore } = await import("../../apps/kabiro/src/agents/turn-authority/api");
   const turns = createAgentTurnStore(db);
-  const owner = await turns.claimPending(turnId, opts.leaseMs);
-  if (!owner?.ownerToken) throw new Error("Owned turn lease missing");
+  const owner = await turns.claimPending(turnId);
+  if (!owner) throw new Error("Owned turn missing");
   if (opts.onPrep) await opts.onPrep(owner.id);
-  if (!(await turns.beginDispatch(owner.id, owner.ownerToken)))
-    throw new Error("Owned turn dispatch failed");
+  if (!(await turns.beginDispatch(owner.id))) throw new Error("Owned turn dispatch failed");
   return {
     id: owner.id,
-    ownerToken: owner.ownerToken,
     turns,
-    record: owner as AgentTurnRecord & { ownerToken: string },
+    record: owner,
   };
 }
 

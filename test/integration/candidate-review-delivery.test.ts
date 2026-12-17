@@ -120,7 +120,7 @@ async function setupDelivery(f: ReviewFixture) {
 
   async function complete(result: ReturnType<typeof candidateReviewResultInput.parse>) {
     const turn = await f.activeReview();
-    await f.turns.settle(turn.id, turn.ownerToken, "completed", result.summary, async (tx) => {
+    await f.turns.settle(turn.id, "completed", result.summary, async (tx) => {
       await tx`UPDATE kabiro.candidate_review SET state=${result.verdict}, result=${JSON.stringify(result)}::text::jsonb, completed_at=now() WHERE id=${f.reviewID}`;
       await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
     });
@@ -259,7 +259,6 @@ describe("Candidate review source tools and Verification diagnostics", () => {
         const turn = await f.activeReview();
         const readResult = await reviewCtl.call(
           turn.id,
-          turn.ownerToken,
           {
             name: "review_read",
             arguments: { path: "src/app.ts", revision: "candidate", startLine: 1, lines: 20 },
@@ -269,7 +268,6 @@ describe("Candidate review source tools and Verification diagnostics", () => {
         expect(JSON.stringify(readResult.content)).toContain("a + b");
         const baseResult = await reviewCtl.call(
           turn.id,
-          turn.ownerToken,
           {
             name: "review_read",
             arguments: { path: "src/app.ts", revision: "base", startLine: 1, lines: 20 },
@@ -295,7 +293,7 @@ describe("Candidate review source tools and Verification diagnostics", () => {
         const reviewTurn = await f.activeReview();
         expect(await tools.tools(reviewTurn.id)).toEqual([]);
         await expect(
-          tools.call(reviewTurn.id, reviewTurn.ownerToken, {
+          tools.call(reviewTurn.id, {
             name: "verification_read",
             arguments: {
               verificationId: f.verificationID,
@@ -307,16 +305,10 @@ describe("Candidate review source tools and Verification diagnostics", () => {
           }),
         ).rejects.toMatchObject({ code: "forbidden" });
 
-        await f.turns.settle(
-          reviewTurn.id,
-          reviewTurn.ownerToken,
-          "completed",
-          "Review finished",
-          async (tx) => {
-            await tx`UPDATE kabiro.candidate_review SET state='incomplete', completed_at=now() WHERE id=${f.reviewID}`;
-            await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
-          },
-        );
+        await f.turns.settle(reviewTurn.id, "completed", "Review finished", async (tx) => {
+          await tx`UPDATE kabiro.candidate_review SET state='incomplete', completed_at=now() WHERE id=${f.reviewID}`;
+          await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+        });
         const failedVerificationID = uid();
         const failedCommit = sha("e");
         const diag = checkFailedDiagnosis("Validation job failed");
@@ -334,12 +326,12 @@ describe("Candidate review source tools and Verification diagnostics", () => {
           },
         );
         const repairTurn = await f.turns.claimPending(repair.turn.id);
-        if (!repairTurn?.ownerToken) throw new Error("Missing repair lease");
+        if (!repairTurn) throw new Error("Missing repair turn");
         await sql`UPDATE kabiro.change SET session_active_turn_id=${repairTurn.id} WHERE id=${f.changeID}`;
         expect((await tools.tools(repairTurn.id)).map((t) => t.name)).toEqual([
           "verification_read",
         ]);
-        const result = await tools.call(repairTurn.id, repairTurn.ownerToken, {
+        const result = await tools.call(repairTurn.id, {
           name: "verification_read",
           arguments: {
             verificationId: failedVerificationID,
@@ -351,7 +343,7 @@ describe("Candidate review source tools and Verification diagnostics", () => {
         });
         expect(JSON.stringify(result.content)).toContain("Expected 200, received 500");
         await expect(
-          tools.call(repairTurn.id, repairTurn.ownerToken, {
+          tools.call(repairTurn.id, {
             name: "verification_read",
             arguments: {
               verificationId: failedVerificationID,

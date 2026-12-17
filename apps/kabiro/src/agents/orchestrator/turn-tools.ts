@@ -191,7 +191,6 @@ export function createTurnObservationState(
 export async function assembleTurnTools(
   deps: ProjectTurnExecutionDeps,
   owner: AgentTurnRecord,
-  token: string,
   command: ProjectTurnCommand,
   signal: AbortSignal,
   authorizeExecution: () => Promise<void>,
@@ -222,7 +221,6 @@ export async function assembleTurnTools(
     if (result.attachments?.length) {
       await attachmentTools.discover(
         owner.id,
-        token,
         result.attachments.map((aid) => attachmentURL(aid)).join("\n"),
       );
     }
@@ -235,7 +233,6 @@ export async function assembleTurnTools(
       connectKabiroMCP({
         database,
         turn: owner,
-        ownerToken: token,
         signal,
         authorize: authorizeExecution,
         canDevelop: () => access.canDevelop(command.createdBy, command.projectId),
@@ -276,7 +273,7 @@ export async function assembleTurnTools(
       kabiroTools: [...mcpClient.tools, ...studioTools],
       attachmentContext,
       attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
-        const result = await attachmentTools.call(owner.id, token, call);
+        const result = await attachmentTools.call(owner.id, call);
         if (call.name === "attachment_read") {
           state.projectSources.add(`attachment:${call.arguments.id}`);
         }

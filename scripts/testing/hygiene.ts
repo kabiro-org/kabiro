@@ -270,6 +270,18 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
       violations.push(
         `sql.unsafe() is forbidden in production code (use parameterized SQL): ${file}`,
       );
+    if (/\b(?:ownerToken|ownerExpiresAt|owner_token|owner_expires_at)\b/.test(clean))
+      violations.push(
+        `distributed ownerToken/ownerExpiresAt lease machinery is forbidden in production code: ${file}`,
+      );
+    if (
+      (file.startsWith("packages/forge/src/") ||
+        file === "apps/kabiro/src/platform/secrets/openbao.ts") &&
+      /from\s+["']zod["']/.test(clean)
+    )
+      violations.push(
+        `Zod response validation is forbidden over trusted internal mTLS control planes: ${file}`,
+      );
     forUpdates +=
       clean.match(/FOR\s+(?:NO\s+KEY\s+)?UPDATE|\.for\(\s*"(?:no key )?update"/g)?.length ?? 0;
     forShares += clean.match(/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/g)?.length ?? 0;

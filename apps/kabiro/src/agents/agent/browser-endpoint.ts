@@ -67,7 +67,6 @@ type BrowserEndpointController = Pick<
   Partial<Pick<ReturnType<typeof createBuildBrowserController>, "finishRecording">> & {
     callDesktop?: (
       session: Parameters<ReturnType<typeof createBuildBrowserController>["call"]>[0],
-      ownerToken: string,
       call: DesktopCall,
       signal?: AbortSignal,
       authorizedExpiresAt?: string,
@@ -184,41 +183,39 @@ export function createBuildBrowserEndpoint(
     const callDesktop = controller.callDesktop;
     return new Map<string, ToolRoute>([
       ...routeGroup(buildBrowserToolCatalogue, buildBrowserCallInput, async (call, rpcID, s) => {
-        const { session, ownerToken, expiresAt } = s.authorized;
+        const { session, expiresAt } = s.authorized;
         if (session.state === "closed")
           throw new CommandError("forbidden", "No active Build browser authority");
-        const result = await controller.call(session, ownerToken, call, rpcID, s.signal, expiresAt);
-        await review?.observeBrowser(session.turnID, ownerToken, call, rpcID, result);
+        const result = await controller.call(session, call, rpcID, s.signal, expiresAt);
+        await review?.observeBrowser(session.turnID, call, rpcID, result);
         return browserMcpResult(result);
       }),
       ...(callDesktop && review
         ? routeGroup(desktopToolCatalogue, desktopCallInput, async (call, _rpcID, s) => {
-            const { session, ownerToken, expiresAt } = s.authorized;
+            const { session, expiresAt } = s.authorized;
             if (session.state === "closed")
               throw new CommandError("forbidden", "No active Build browser authority");
-            return browserMcpResult(
-              await callDesktop(session, ownerToken, call, s.signal, expiresAt),
-            );
+            return browserMcpResult(await callDesktop(session, call, s.signal, expiresAt));
           })
         : []),
       ...(review
         ? routeGroup(reviewTools, candidateReviewCallInput, (call, rpcID, s) =>
-            review.call(s.authorized.session.turnID, s.authorized.ownerToken, call, rpcID),
+            review.call(s.authorized.session.turnID, call, rpcID),
           )
         : []),
       ...(feedback
         ? routeGroup(feedbackTools, feedbackToolCallInput, (call, _rpcID, s) =>
-            feedback.call(s.authorized.session.turnID, s.authorized.ownerToken, call),
+            feedback.call(s.authorized.session.turnID, call),
           )
         : []),
       ...(attachments
         ? routeGroup(attachments.tools(), attachmentToolCallInput, (call, _rpcID, s) =>
-            attachments.call(s.authorized.session.turnID, s.authorized.ownerToken, call),
+            attachments.call(s.authorized.session.turnID, call),
           )
         : []),
       ...(verification
         ? routeGroup(verificationTools, verificationToolCallInput, (call, _rpcID, s) =>
-            verification.call(s.authorized.session.turnID, s.authorized.ownerToken, call),
+            verification.call(s.authorized.session.turnID, call),
           )
         : []),
     ]);

@@ -23,7 +23,6 @@ import {
 } from "../conversations/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { installationPlanningConnection } from "../models/resolver";
-import { startLeaseRenewal } from "../turn-authority/api";
 import { generateProjectResponse } from "./adapter";
 import {
   filterVisibleEntries,
@@ -98,7 +97,6 @@ async function tryAdvanceInterviewRound(
   turns: ReturnType<typeof createAgentTurnStore>,
   onDispatchStarted: (turnID: string) => void,
   owner: AgentTurnRecord,
-  token: string,
   command: ProjectTurnCommand,
   conversationID: string,
   history: ConversationEntry[],
@@ -117,12 +115,11 @@ async function tryAdvanceInterviewRound(
   ) {
     return false;
   }
-  if (!(await turns.beginDispatch(owner.id, token))) {
+  if (!(await turns.beginDispatch(owner.id))) {
     throw new CommandError("conflict", "Interview authority changed");
   }
   const settled = await turns.settle(
     owner.id,
-    token,
     "completed",
     "Answer saved. Next question ready.",
     async (tx) => {
@@ -166,7 +163,6 @@ type PreparedTurnContext = {
 async function prepareTurnExecutionContext(
   deps: ProjectTurnExecutionDeps,
   owner: AgentTurnRecord,
-  token: string,
   command: ProjectTurnCommand,
   conversationID: string,
 ): Promise<PreparedTurnContext | null> {
@@ -195,7 +191,6 @@ async function prepareTurnExecutionContext(
         turns,
         deps.onDispatchStarted,
         owner,
-        token,
         command,
         conversationID,
         history,
@@ -237,7 +232,6 @@ async function prepareTurnExecutionContext(
   } catch (cause) {
     await turns.failPending(
       owner.id,
-      token,
       cause instanceof CommandError
         ? cause.message
         : "Project Agent unavailable before dispatch. Your input is saved.",
@@ -254,12 +248,11 @@ export async function executeProjectTurn(
 ) {
   const { database, access, turns, usage, progress, responses } = deps;
   const owner = await turns.claimPending(record.id);
-  if (!owner?.ownerToken) return;
+  if (!owner) return;
   if (deps.isClosed()) {
-    await turns.releasePending(owner.id, owner.ownerToken);
+    turns.releasePending(owner.id);
     return;
   }
-  const token = owner.ownerToken;
   const { command, authority } = owner;
   if (
     !command.conversationId ||
@@ -269,44 +262,22 @@ export async function executeProjectTurn(
     throw new Error("Project turn required");
   }
 
-  const prepared = await prepareTurnExecutionContext(
-    deps,
-    owner,
-    token,
-    command,
-    command.conversationId,
-  );
+  const prepared = await prepareTurnExecutionContext(deps, owner, command, command.conversationId);
   if (!prepared) return;
 
   const input = prepared.history.find((e) => e.payload["commandId"] === command.commandId);
   if (!input) {
-    await turns.failPending(owner.id, token, "The admitted Project input could not be found.");
+    await turns.failPending(owner.id, "The admitted Project input could not be found.");
     throw new Error("Admitted Project input missing");
   }
-  if (!(await turns.beginDispatch(owner.id, token))) {
-    await turns.failPending(owner.id, token, "The conversation authority changed before dispatch.");
+  if (!(await turns.beginDispatch(owner.id))) {
+    await turns.failPending(owner.id, "The conversation authority changed before dispatch.");
     throw new CommandError("conflict", "The conversation changed before Agent dispatch");
   }
 
   const abort = turnAbort ?? new AbortController();
   responses.add(abort);
   if (deps.isClosed()) abort.abort();
-
-  const stopLeaseRenewal = startLeaseRenewal({
-    intervalMS: 10_000,
-    unref: true,
-    shouldSkip: () => deps.isClosed() || abort.signal.aborted,
-    renew: async () => {
-      if (!(await turns.renew(owner.id, token))) {
-        deps.onDispatchStarted(owner.id);
-        abort.abort(new CommandError("conflict", "The Agent execution authority changed"));
-      }
-    },
-    onError: () => {
-      deps.onDispatchStarted(owner.id);
-      abort.abort();
-    },
-  });
 
   const state = createTurnObservationState(prepared.history, command.ticketId);
   const authorizeExecution = async () => {
@@ -325,7 +296,6 @@ export async function executeProjectTurn(
         assembleTurnTools(
           deps,
           owner,
-          token,
           command,
           abort.signal,
           authorizeExecution,
@@ -385,7 +355,7 @@ export async function executeProjectTurn(
       });
     } catch (cause) {
       const classified = classifyExecutionFailure(cause, abort.signal.reason);
-      if (!(await turns.settle(owner.id, token, classified.status, classified.summary))) {
+      if (!(await turns.settle(owner.id, classified.status, classified.summary))) {
         deps.onDispatchStarted(owner.id);
       }
       if (classified.status === "stopped") return null;
@@ -406,7 +376,6 @@ export async function executeProjectTurn(
       await publishProjectOutput(
         deps,
         owner,
-        token,
         output,
         state,
         prepared.technicalPlanning,
@@ -421,6 +390,5 @@ export async function executeProjectTurn(
   } finally {
     progress.delete(owner.id);
     responses.delete(abort);
-    await stopLeaseRenewal();
   }
 }

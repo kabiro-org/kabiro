@@ -26,14 +26,9 @@ export async function candidateReviewFixture(
     { kind: "change-start", commandId: uid() },
   );
   const owner = await turns.claimPending(initial.turn.id);
-  if (!owner?.ownerToken) throw new Error("Missing owned initial lease");
-  await turns.beginDispatch(initial.turn.id, owner.ownerToken);
-  await turns.settle(
-    initial.turn.id,
-    owner.ownerToken,
-    "completed",
-    "Owned implementation completed",
-  );
+  if (!owner) throw new Error("Missing owned initial turn");
+  await turns.beginDispatch(initial.turn.id);
+  await turns.settle(initial.turn.id, "completed", "Owned implementation completed");
   const [commit, verificationID, reviewID] = ["d".repeat(40), uid(), uid()];
   await sql`UPDATE kabiro.change SET head_sha=${commit}, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent', 'sessionImplementationSessionId', opencode_session_id, 'sessionImplementationSessionConfirmedAt', meta->>'sessionNativeSessionConfirmedAt'), session_active_turn_id=${initial.turn.id} WHERE id=${owned.changeID}`;
   await sql`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${commit}::text, 'parentSha', ${"a".repeat(40)}::text, 'committedAt', now()::text) WHERE id=${initial.turn.id}`;
@@ -47,13 +42,13 @@ export async function candidateReviewFixture(
       owned.userID,
     );
     const turn = await turns.claimPending(accepted.turn.id);
-    if (!turn?.ownerToken) throw new Error("Missing owned review lease");
+    if (!turn) throw new Error("Missing owned review turn");
     const [intent] = await sql<{ session: string }[]>`
       SELECT coding_session_id AS session FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
     if (!intent) throw new Error("Missing owned review intent");
     await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${turn.id}`;
     await sql`UPDATE kabiro.change SET session_active_turn_id=${turn.id}, opencode_session_id=${intent.session}, session_state='starting' WHERE id=${owned.changeID}`;
-    await turns.beginDispatch(turn.id, turn.ownerToken);
+    await turns.beginDispatch(turn.id);
     await createOpenCodeClient((req, path) =>
       owned.hub.request(owned.attemptID, "opencode", req, path),
     ).session.create({
@@ -62,11 +57,11 @@ export async function candidateReviewFixture(
       model: { id: buildModelID, providerID: "kabiro" },
       permissions: candidateReviewPermissions,
     });
-    await turns.markRunning(turn.id, turn.ownerToken, async (tx) => {
+    await turns.markRunning(turn.id, async (tx) => {
       await tx`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
       await tx`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`;
     });
-    return { ...turn, ownerToken: turn.ownerToken, sessionID: intent.session };
+    return { ...turn, sessionID: intent.session };
   }
 
   const restoreOwner = applyEnv({ KABIRO_FORGEJO_OWNER: "owned" });

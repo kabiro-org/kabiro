@@ -299,11 +299,9 @@ describe("Project Agent turns, streaming & recovery", () => {
           },
           { mode: "plan", conversationVersion: 1, modelId: "kabiro-turn-regression" },
         );
-        const claimed = await store.claimPending(turn.id, 300);
-        if (!claimed?.ownerToken) throw new Error("Missing claim");
-        await store.beginDispatch(turn.id, claimed.ownerToken);
-        await o.db
-          .client`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
+        const claimed = await store.claimPending(turn.id);
+        if (!claimed) throw new Error("Missing claim");
+        await store.beginDispatch(turn.id);
 
         await c.recover();
         await eventually(

@@ -91,8 +91,6 @@ export const monitoringIncident = kabiroSchema.table(
       .notNull(),
     reason: text("reason"),
     modelId: text("model_id"),
-    ownerToken: uuid("owner_token"),
-    ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }),
     ticketId: uuid("ticket_id"),
     receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),

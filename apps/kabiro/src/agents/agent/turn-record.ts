@@ -8,7 +8,5 @@ export type AgentTurnRecord = {
   command: AgentTurnCommand;
   authority: AgentTurnAuthority;
   state: AgentTurnState;
-  ownerToken: string | null;
-  ownerExpiresAt: string | null;
   outcomeSummary: string | null;
 };

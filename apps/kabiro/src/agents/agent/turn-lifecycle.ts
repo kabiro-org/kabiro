@@ -103,15 +103,13 @@ export async function prepareOpenCodeTurnSession(params: {
   changeID: string;
   attemptID: string;
   turnID: string;
-  ownerToken: string;
   isReview: boolean;
   afterConfirm?: () => Promise<void>;
 }): Promise<void> {
-  const { database, client, intent, browser, changeID, attemptID, turnID, ownerToken, isReview } =
-    params;
+  const { database, client, intent, browser, changeID, attemptID, turnID, isReview } = params;
   await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
   const connectTools = async () => {
-    const grant = await browser?.prepare(turnID, ownerToken);
+    const grant = await browser?.prepare(turnID);
     if (!grant) return;
     await Promise.all([
       connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer),

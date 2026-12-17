@@ -588,14 +588,9 @@ export function createProjectAgentController(
         active.abort.abort(new ProjectTurnStoppedError());
         await waitForTurn(active.done, AbortSignal.timeout(5_000));
       } else if (record.state === "pending") {
-        const claimed = await turns.claimPending(turnID);
-        if (claimed?.ownerToken && (await turns.beginDispatch(claimed.id, claimed.ownerToken))) {
-          await turns.settle(
-            claimed.id,
-            claimed.ownerToken,
-            "stopped",
-            "Stopped by user. Your input is saved.",
-          );
+        const dispatched = await turns.beginDispatch(turnID);
+        if (dispatched) {
+          await turns.settle(dispatched.id, "stopped", "Stopped by user. Your input is saved.");
         }
       }
       return view(await readConversation(database, root.id, resolvedContextID), userID);

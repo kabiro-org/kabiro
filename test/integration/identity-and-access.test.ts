@@ -270,13 +270,13 @@ test("browser session termination leaves admitted work valid; account disablemen
       { mode: "plan", conversationVersion: 1, modelId: "owned", skillRevisionIds: [] },
     );
     const owned = await store.claimPending(turn.id);
-    if (!owned?.ownerToken) throw new Error("Turn not owned");
-    expect(await store.beginDispatch(owned.id, owned.ownerToken)).not.toBeNull();
+    if (!owned) throw new Error("Turn not owned");
+    expect(await store.beginDispatch(owned.id)).not.toBeNull();
 
     await serverCall(
       callKabiroFunction(fixture.base, "endAccountSessions", [userID], { cookie: adminCookie }),
     );
-    expect(await store.validateExecution(owned.id, owned.ownerToken)).toBe(true);
+    expect(await store.validateExecution(owned.id)).toBe(true);
     expect(
       await (await fetch(`${fixture.base}/api/auth/get-session`, { headers: { cookie } })).json(),
     ).toBeNull();
@@ -286,12 +286,12 @@ test("browser session termination leaves admitted work valid; account disablemen
     await serverCall(
       callKabiroFunction(fixture.base, "endOwnSessions", [], { cookie: extractCookies(another) }),
     );
-    expect(await store.validateExecution(owned.id, owned.ownerToken)).toBe(true);
+    expect(await store.validateExecution(owned.id)).toBe(true);
 
     await serverCall(
       callKabiroFunction(fixture.base, "setAccountAccess", [userID, true], { cookie: adminCookie }),
     );
-    expect(await store.validateExecution(owned.id, owned.ownerToken)).toBe(false);
+    expect(await store.validateExecution(owned.id)).toBe(false);
     expect(await database.client`SELECT id FROM auth.session WHERE user_id=${userID}`).toHaveLength(
       0,
     );

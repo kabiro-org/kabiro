@@ -352,7 +352,7 @@ export function createReviewMedia(
               SELECT 1 FROM kabiro.browser_session s JOIN kabiro.agent_turn t ON t.id=s.turn_id
               WHERE (m.runtime_attempt_id IS NULL OR s.runtime_attempt_id=m.runtime_attempt_id)
                 AND m.browser_session_id IS NOT NULL AND s.id=m.browser_session_id
-                AND s.state IN ('intended','active') AND t.state IN ('dispatching','running') AND t.owner_expires_at > now()
+                AND s.state IN ('intended','active') AND t.state IN ('dispatching','running')
             )
           RETURNING m.change_id
         )

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { drizzleTransaction } from "#db/client";
-import { unknownCounters } from "#domain/usage";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import {
   assertInstallationAdmittingIn,
@@ -9,7 +8,6 @@ import {
   finishInstallationMaintenance,
   installationInMaintenance,
 } from "../../apps/kabiro/src/platform/installation/maintenance";
-import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import {
   type SqlExecutor,
   seedProjectGraph,
@@ -124,79 +122,22 @@ async function dispatchedProject(database: Db) {
     { mode: "plan", conversationVersion: 1, modelId: "owned-maintenance" },
   );
   const owner = await store.claimPending(turn.id);
-  if (!owner?.ownerToken) throw new Error("Owned planning owner required");
-  expect(await store.beginDispatch(turn.id, owner.ownerToken)).not.toBeNull();
+  if (!owner) throw new Error("Owned planning owner required");
+  expect(await store.beginDispatch(turn.id)).not.toBeNull();
   return { store, turn, owner, userID, projectID };
 }
 
-test.each([
-  { observed: false, label: "unobserved" },
-  { observed: true, label: "interrupted" },
-])(
-  "upgrade reconciles expired Project dispatch without replay or lost usage ($label)",
-  ({ observed }) =>
-    withDb(async (database) => {
-      const { store, turn, owner, userID, projectID } = await dispatchedProject(database);
-      const journal = createUsageJournal(database);
-      const operationID = `turn:${turn.id}`;
-      await journal.begin({
-        id: operationID,
-        projectID,
-        userID,
-        purpose: "requirements",
-        engine: "ai-sdk",
-        provider: "openai",
-        model: "owned-maintenance",
-      });
-      if (observed) {
-        await journal.record(operationID, {
-          eventID: "unobserved",
-          source: "unobserved",
-          outcome: "interrupted",
-          counters: unknownCounters(),
-          occurredAt: new Date().toISOString(),
-        });
-        await journal.settle(operationID, "interrupted");
-      }
-      await database.client`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 second' WHERE id=${turn.id}`;
-      await beginInstallationMaintenance(database);
-      expect(await installationInMaintenance(database)).toBe(true);
-      expect(await store.get(turn.id)).toMatchObject({
-        state: "failed",
-        ownerToken: null,
-        ownerExpiresAt: null,
-      });
-      expect(await store.settle(turn.id, owner.ownerToken ?? "", "completed", "Late result")).toBe(
-        false,
-      );
-      const [operation] = await database.client<
-        {
-          outcome: string;
-          steps: number;
-          has_unknown: boolean;
-        }[]
-      >`SELECT outcome,steps,has_unknown FROM kabiro.usage_operation WHERE id=${operationID}`;
-      expect(operation).toEqual({
-        outcome: observed ? "interrupted" : "unknown",
-        steps: 0,
-        has_unknown: true,
-      });
-    }),
-  60_000,
-);
-
 test(
-  "upgrade never quarantines a live Project owner to pass its admission guard",
+  "upgrade never quarantines a live Project turn to pass its admission guard",
   () =>
     withDb(async (database) => {
-      const { store, turn, owner } = await dispatchedProject(database);
+      const { store, turn } = await dispatchedProject(database);
       await expect(beginInstallationMaintenance(database)).rejects.toThrow(
         "Finish or explicitly stop",
       );
       expect(await installationInMaintenance(database)).toBe(false);
       expect(await store.get(turn.id)).toMatchObject({
         state: "dispatching",
-        ownerToken: owner.ownerToken,
       });
     }),
   60_000,

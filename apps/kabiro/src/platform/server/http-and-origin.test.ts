@@ -110,7 +110,7 @@ describe("command-error", () => {
       expect(plainErrorMessage(msg)).toContain("could not reach the server");
     expect(plainErrorMessage("MCP tool namespace collision")).toContain("same name");
     const rawSql =
-      'Failed query: select "owner_token" from "kabiro"."agent_turn" where "owner_token" = $1\nparams: private-lease-529,private-key';
+      'Failed query: select "secret_token" from "kabiro"."agent_turn" where "secret_token" = $1\nparams: private-lease-529,private-key';
     expect(plainErrorMessage(rawSql)).toBe(dbMsg);
     expect(plainFailureMessage(rawSql)).toBe(dbMsg);
     const rateRaw =
@@ -256,7 +256,7 @@ describe("failure-log", () => {
       expect(capture("x".repeat(5000)).length).toBeLessThan(2100);
 
       const dbErr = new DrizzleQueryError(
-        'select "owner_token" from "kabiro"."agent_turn" where "owner_token" = $1',
+        'select "secret_token" from "kabiro"."agent_turn" where "secret_token" = $1',
         ["private-lease", "private-provider-key"],
         Object.assign(new Error("private-error-detail"), { code: "40P01" }),
       );
@@ -264,7 +264,7 @@ describe("failure-log", () => {
       expect(dbText).toContain("40P01");
       expect(dbText).toContain("at ");
       expect(dbText).not.toContain("private-");
-      expect(dbText).not.toContain("owner_token");
+      expect(dbText).not.toContain("secret_token");
 
       const plain = [
         "X-API-Key: sk-live-secret-999",

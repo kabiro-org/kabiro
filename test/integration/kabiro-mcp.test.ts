@@ -240,15 +240,13 @@ test(
         if (!owner) throw new Error("Turn missing");
         return owner;
       };
-      const connect = (turn: AgentTurnRecord & { ownerToken: string }) =>
+      const connect = (turn: AgentTurnRecord) =>
         connectKabiroMCP({
           database,
           turn,
-          ownerToken: turn.ownerToken,
           signal: AbortSignal.timeout(20_000),
           authorize: async () => {
-            if (!(await store.validateExecution(turn.id, turn.ownerToken)))
-              throw new Error("Revoked");
+            if (!(await store.validateExecution(turn.id))) throw new Error("Revoked");
           },
           search: ({ query, source }) => searchResearch(database, projectID, userID, query, source),
           read: ({ source, id, offset, expectedVersion }) =>
@@ -293,7 +291,7 @@ test(
           target: "epic",
           id: epic.id,
         });
-        await store.settle(turn.id, turn.ownerToken, "failed", "Ended");
+        await store.settle(turn.id, "failed", "Ended");
         await expect(
           toolOf(mcp, "createTicket").run({ key: "after", title: "No" }),
         ).rejects.toThrow("Revoked");
@@ -307,7 +305,6 @@ test(
         await expect(
           createKabiroTicketCommand(database)(
             scoped.id,
-            scoped.ownerToken,
             { key: "x", title: "No" },
             AbortSignal.timeout(5000),
           ),
@@ -723,9 +720,8 @@ test(
           const original = await lib.assignments(first.turn.id);
           expect(original.map((s) => s.connectionId)).toEqual([id]);
           const owner = await turns.claimPending(first.turn.id);
-          const ownerToken = owner?.ownerToken;
-          if (!owner || !ownerToken) throw new Error("Lease missing");
-          await turns.beginDispatch(first.turn.id, ownerToken);
+          if (!owner) throw new Error("Turn claim missing");
+          await turns.beginDispatch(first.turn.id);
           const facade = createMCPSourceEndpoint(
             f.database,
             conns,
@@ -734,9 +730,8 @@ test(
                 a === f.attemptID &&
                 t === owner.id &&
                 auth === "Bearer cap" &&
-                (await turns.validateExecution(owner.id, ownerToken))
+                (await turns.validateExecution(owner.id))
                   ? {
-                      ownerToken,
                       session: {
                         id: uid(),
                         ordinal: 1,
@@ -773,7 +768,7 @@ test(
           );
           expect(resp.status).toBe(200);
           expect(await resp.text()).toContain("Owned read");
-          await turns.settle(first.turn.id, ownerToken, "completed", "Done");
+          await turns.settle(first.turn.id, "completed", "Done");
           await choice("disable", 1);
           const correction = await admission.admit(f.changeID, f.userID, {
             kind: "change-prompt",

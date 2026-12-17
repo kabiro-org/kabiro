@@ -190,8 +190,6 @@ describe("requirements proposal", () => {
           id: uid(),
           commandId: commandID,
           state: "running",
-          ownerToken: null,
-          ownerExpiresAt: null,
           outcomeSummary: null,
           command: {
             kind: "project-message",

@@ -657,11 +657,9 @@ export async function isolatedPrincipalIn(
 }
 
 export async function substrateWorkspaceGrantIn(
-  _database: SubstrateDatabase,
   sql: Tx,
   workspaceID: string,
   userID: string,
-  newExecution = false,
   sourceOnly = false,
 ) {
   const ws = requireRow(
@@ -684,12 +682,12 @@ export async function substrateWorkspaceGrantIn(
     await workspaceAuthorityIn(sql, workspaceID, userID);
     return ws;
   }
-  const [turn] = await sql<{ createdBy: string; leaseLive: boolean }[]>`
-    SELECT created_by AS "createdBy", (owner_token IS NOT NULL AND owner_expires_at > clock_timestamp()) AS "leaseLive"
+  const [turn] = await sql<{ createdBy: string }[]>`
+    SELECT created_by AS "createdBy"
     FROM kabiro.agent_turn WHERE change_id=${ws.changeID} AND state IN ${sql(LIVE_TURN_STATES)} ORDER BY created_at DESC LIMIT 1`;
   if (turn) {
     await projectAuthorityIn(sql, userID, ws.projectID);
-    if (turn.createdBy !== userID || (newExecution && !turn.leaseLive))
+    if (turn.createdBy !== userID)
       throw new CommandError("forbidden", "Ticket execution requires its current admitted turn");
     return ws;
   }

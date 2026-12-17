@@ -15,13 +15,7 @@ import { createAgentCandidates } from "./candidate-agent";
 import { createChangeAdmission, createReviewAdmission } from "./change-admission";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
-import type {
-  AgentActivity,
-  AgentBrowser,
-  Database,
-  RenewExecution,
-  RuntimeController,
-} from "./controller-types";
+import type { AgentActivity, AgentBrowser, Database, RuntimeController } from "./controller-types";
 import { createAgentViews } from "./controller-views";
 import { createAttemptOpenCodeClient, createOpenCodeEvents } from "./opencode-adapter";
 import { createSessionArchives } from "./session-archive";
@@ -135,7 +129,6 @@ export function createAgentController(
     return { modelId, ...(modelConnection ? { modelConnection } : {}) };
   });
   const candidates = createAgentCandidates(database, hub, activity.isClosed);
-  const renewExecution: RenewExecution = (turnID, ownerToken) => turns.renew(turnID, ownerToken);
   const shared = {
     database,
     hub,
@@ -144,7 +137,6 @@ export function createAgentController(
     admission,
     usageJournal,
     activity,
-    renewExecution,
   };
   const monitoring = createAgentMonitor({
     ...shared,

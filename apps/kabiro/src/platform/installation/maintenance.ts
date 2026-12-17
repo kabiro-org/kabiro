@@ -1,9 +1,8 @@
-import { and, eq, sql as expression, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { agentTurn, installationSetting } from "#db/schema";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { createUsageJournal } from "../usage/api";
 
 export {
   assertInstallationAdmittingIn,
@@ -38,16 +37,14 @@ export async function quarantineExpiredProjectTurn(
   database: Database,
   id: string,
 ): Promise<boolean> {
-  // The provider has no recoverable operation identity. Lease loss settles
-  // the turn as failed so the user can retry explicitly without auto-replay.
+  // On startup recovery, settle any leftover in-flight project turn as failed
+  // so the user can retry explicitly without auto-replay.
   const rows = await database.db
     .update(agentTurn)
     .set({
       state: "failed",
       outcomeSummary:
         "The response was interrupted before completing. Your input is saved; send a new message to try again.",
-      ownerToken: null,
-      ownerExpiresAt: null,
       updatedAt: expression`now()`,
     })
     .where(
@@ -55,10 +52,6 @@ export async function quarantineExpiredProjectTurn(
         isNull(agentTurn.changeId),
         eq(agentTurn.id, id),
         inArray(agentTurn.state, ["dispatching", "running"]),
-        or(
-          isNull(agentTurn.ownerToken),
-          lte(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-        ),
       ),
     )
     .returning();
@@ -119,22 +112,6 @@ export async function installationInMaintenance(database: Database) {
 }
 
 export async function beginInstallationMaintenance(database: Database) {
-  const expired = await database.db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        isNull(agentTurn.changeId),
-        inArray(agentTurn.state, ["dispatching", "running"]),
-        or(
-          isNull(agentTurn.ownerToken),
-          lte(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-        ),
-      ),
-    );
-  const usage = createUsageJournal(database);
-  for (const { id } of expired)
-    if (await quarantineExpiredProjectTurn(database, id)) await usage.abandon(`turn:${id}`);
   await database.client.begin(async (sql) => {
     const [state] = await drizzleTransaction(sql)
       .update(installationSetting)

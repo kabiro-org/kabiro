@@ -143,11 +143,7 @@ export function createMCPSourceEndpoint(
         authorize,
         signal: request.signal,
         discoveredAttachments: async (ids) => {
-          await attachments.discover(
-            turnId,
-            authorized.ownerToken,
-            ids.map((id) => attachmentURL(id)).join("\n"),
-          );
+          await attachments.discover(turnId, ids.map((id) => attachmentURL(id)).join("\n"));
         },
       }),
       ...(await mcpSourceTools(

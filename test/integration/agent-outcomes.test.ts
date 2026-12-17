@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { sql as expression } from "drizzle-orm";
 import { createDatabase } from "#db/client";
 import { agentTurn, libraryItem } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
@@ -352,7 +351,6 @@ describe("Agent observation loss", () => {
     "reset",
     "healthy",
     "Stop",
-    "owner",
   ] as const;
 
   for (const phase of ["monitor", "recovery"] as const) {
@@ -374,7 +372,7 @@ describe("Agent observation loss", () => {
             const time = spyOn(performance, "now").mockImplementation(
               () => context.getStore()?.now ?? realNow(),
             );
-            const [commandID, replacementOwner] = [crypto.randomUUID(), crypto.randomUUID()];
+            const commandID = crypto.randomUUID();
             let observing = false;
             let reads = 0;
             let healthyReads = 0;
@@ -389,10 +387,6 @@ describe("Agent observation loss", () => {
               }
               if (reads === 2 && scenario === "Stop") {
                 await createChangeAgentStop(database, owned.hub).persist(owned.changeID);
-                raceApplied = true;
-              }
-              if (reads === 2 && scenario === "owner") {
-                await sql`UPDATE kabiro.agent_turn SET owner_token=${replacementOwner} WHERE command_id=${commandID}`;
                 raceApplied = true;
               }
               throw new DOMException(
@@ -434,8 +428,8 @@ describe("Agent observation loss", () => {
             };
             const turn = async () =>
               (
-                await sql<{ state: string; owner: string | null; summary: string | null }[]>`
-                  SELECT turn.state,turn.owner_token AS owner,turn.outcome_summary AS summary
+                await sql<{ state: string; summary: string | null }[]>`
+                  SELECT turn.state,turn.outcome_summary AS summary
                   FROM kabiro.agent_turn turn JOIN kabiro.change session
                     ON session.session_active_turn_id=turn.id WHERE turn.command_id=${commandID}`
               )[0];
@@ -471,7 +465,7 @@ describe("Agent observation loss", () => {
                   (r) => r?.state === "failed",
                   "Lost receipt was not retained",
                 );
-                await sql`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=NULL,owner_expires_at=NULL WHERE command_id=${commandID}`;
+                await sql`UPDATE kabiro.agent_turn SET state='dispatching' WHERE command_id=${commandID}`;
                 await sql`UPDATE kabiro.change SET session_state='starting' WHERE id=${owned.changeID}`;
                 observing = true;
               }
@@ -486,31 +480,24 @@ describe("Agent observation loss", () => {
                 );
                 expect((await turn())?.state).toBe("running");
                 expect(clock.now - realNow()).toBeGreaterThan(nativeLifecycleWindowMS);
-              } else if (scenario === "Stop" || scenario === "owner") {
+              } else if (scenario === "Stop") {
                 await eventually(
                   () => Promise.resolve(raceApplied),
                   Boolean,
                   "Observation race was not reached",
                 );
                 await controller.shutdown();
-                expect(await turn()).toMatchObject(
-                  scenario === "Stop"
-                    ? { state: "stopped", owner: null }
-                    : { state: "running", owner: replacementOwner },
-                );
+                expect(await turn()).toMatchObject({ state: "stopped" });
               } else {
                 const settled = await eventually(
                   turn,
                   (r) =>
-                    r?.state === "failed" &&
-                    r.owner === null &&
-                    r.summary?.includes("could not be observed") === true,
-                  "Unobservable execution kept renewing as running",
+                    r?.state === "failed" && r.summary?.includes("could not be observed") === true,
+                  "Unobservable execution kept running",
                   2_500,
                 );
                 expect(settled).toMatchObject({
                   state: "failed",
-                  owner: null,
                   summary: expect.stringContaining("could not be observed"),
                 });
                 if (scenario === "reset") {
@@ -578,9 +565,9 @@ describe("Change Agent turns admission, observation & transport", () => {
         for (const criterion of longCriteria) expect(intent.text).toContain(criterion);
         const store = createAgentTurnStore(owned.database);
         const lease = await store.claimPending(first.turn.id);
-        if (!lease?.ownerToken) throw new Error("Missing claim");
-        await store.beginDispatch(first.turn.id, lease.ownerToken);
-        await store.settle(first.turn.id, lease.ownerToken, "completed", "Done");
+        if (!lease) throw new Error("Missing claim");
+        await store.beginDispatch(first.turn.id);
+        await store.settle(first.turn.id, "completed", "Done");
 
         // 2. readTurnObservation keeps pinned provider & skill order without leaking private fields
         const [existingConv] = await sql<
@@ -635,8 +622,6 @@ describe("Change Agent turns admission, observation & transport", () => {
           changeId: owned.changeID,
           createdBy: owned.userID,
           state: "running",
-          ownerToken: uid(),
-          ownerExpiresAt: expression`clock_timestamp() + interval '1 minute'`,
           input: { kind: "change-prompt", commandId: uid(), text: "private-command-body" },
           authority: {
             mode: "build",
@@ -659,7 +644,7 @@ describe("Change Agent turns admission, observation & transport", () => {
           ],
         });
         expect(JSON.stringify(obs)).not.toContain("private-");
-        await sql`UPDATE kabiro.agent_turn SET state='stopped', owner_token=NULL, owner_expires_at=NULL WHERE id=${turnID}`;
+        await sql`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${turnID}`;
 
         // 3. Prompt dispatches, settles on completion, and commits candidate
         const ctl = owned.controller();
@@ -757,36 +742,32 @@ describe("Change Agent turns admission, observation & transport", () => {
         expect(admissions.filter((r) => !r.replayed)).toHaveLength(1);
         await expect(store.admit({ ...cmd, commandId: uid() }, auth)).rejects.toThrow();
 
-        // Exclusive claim, expiry takeover, stale-owner fencing, and completion
+        // Exclusive in-process claim, release, dispatch, and completion
         const turnID = admissions[0]?.turn.id ?? "";
         const claims = await Promise.all(
           Array.from({ length: 4 }, () => store.claimPending(turnID)),
         );
         const first = claims.find((c) => c !== null);
         expect(claims.filter((c) => c !== null)).toHaveLength(1);
-        if (!first?.ownerToken) throw new Error("Missing owner");
-        await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turnID}`;
+        if (!first) throw new Error("Missing claim");
+        store.releasePending(turnID);
         const recovered = await store.claimPending(turnID);
-        if (!recovered?.ownerToken) throw new Error("Missing recovered owner");
-        expect(await store.beginDispatch(turnID, first.ownerToken)).toBeNull();
-        expect(await store.beginDispatch(turnID, recovered.ownerToken)).toMatchObject({
+        if (!recovered) throw new Error("Missing recovered claim");
+        expect(await store.beginDispatch(turnID)).toMatchObject({
           state: "dispatching",
         });
-        expect(await store.markRunning(turnID, recovered.ownerToken, async () => {})).toBe(true);
-        expect(await store.settle(turnID, first.ownerToken, "completed", "Stale")).toBe(false);
-        expect(await store.settle(turnID, recovered.ownerToken, "completed", "Owned result")).toBe(
-          true,
-        );
+        expect(await store.markRunning(turnID, async () => {})).toBe(true);
+        expect(await store.settle(turnID, "completed", "Owned result")).toBe(true);
+        expect(await store.settle(turnID, "completed", "Duplicate")).toBe(false);
 
-        // Quarantine expired Project turn and allow follow-up
+        // Quarantine in-flight Project turn on recovery and allow follow-up
         const next = await store.admit({ ...cmd, commandId: uid() }, auth);
-        const nextLease = await store.claimPending(next.turn.id);
-        if (!nextLease?.ownerToken) throw new Error("Missing lease");
-        await store.beginDispatch(next.turn.id, nextLease.ownerToken);
-        expect(await store.quarantineExpiredProject(next.turn.id)).toBe(false);
-        await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${next.turn.id}`;
+        const nextClaim = await store.claimPending(next.turn.id);
+        if (!nextClaim) throw new Error("Missing claim");
+        await store.beginDispatch(next.turn.id);
         expect(await store.quarantineExpiredProject(next.turn.id)).toBe(true);
-        expect(await store.get(next.turn.id)).toMatchObject({ state: "failed", ownerToken: null });
+        expect(await store.quarantineExpiredProject(next.turn.id)).toBe(false);
+        expect(await store.get(next.turn.id)).toMatchObject({ state: "failed" });
 
         // Read projection keeps admitted human inputs readable when runtime history returns 503
         const origReq = owned.hub.request.bind(owned.hub);

@@ -403,7 +403,7 @@ describe("build browser MCP endpoint & failure classification", () => {
     const verificationID = crypto.randomUUID();
     const calls: unknown[] = [];
     const authorize = async (_id: string, b: string | null) =>
-      b === "Bearer owned" ? { session: { turnID }, ownerToken: "owned-lease" } : null;
+      b === "Bearer owned" ? { session: { turnID } } : null;
 
     const ep = createBuildBrowserEndpoint(
       { authorize } as unknown as Parameters<typeof createBuildBrowserEndpoint>[0],
@@ -447,7 +447,6 @@ describe("build browser MCP endpoint & failure classification", () => {
     ]).toEqual([true, "bounded failed-step output", -32602, 403, 1]);
     expect(calls[0]).toEqual([
       turnID,
-      "owned-lease",
       { name: "verification_read", arguments: { ...args, offset: 0 } },
     ]);
 
@@ -455,7 +454,7 @@ describe("build browser MCP endpoint & failure classification", () => {
     const deskEp = createBuildBrowserEndpoint(
       {
         authorize,
-        callDesktop: async (_s: unknown, _t: unknown, call: { name: string }) => {
+        callDesktop: async (_s: unknown, call: { name: string }) => {
           dispatched.push(call);
           return { content: [{ type: "text", text: `ok:${call.name}` }] };
         },

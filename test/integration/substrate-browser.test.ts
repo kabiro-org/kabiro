@@ -43,9 +43,9 @@ async function ownedBrowser() {
         promptText: "Inspect native App",
         sessionTitle: "Owned browser",
       });
-    const { turn, ownerToken, agentSessionID } = await admitTurn(false);
+    const { turn, agentSessionID } = await admitTurn(false);
     await f.execution(rpc).start(f.userID);
-    expect(await bindReadyTurn(turn, ownerToken, agentSessionID)).not.toBeNull();
+    expect(await bindReadyTurn(turn, agentSessionID)).not.toBeNull();
     wireHubAppInspection(turn.id);
     const emitted: string[] = [];
     const makeNative = () =>
@@ -83,7 +83,7 @@ async function ownedBrowser() {
       });
     const native = makeNative();
     const controller = createBuildBrowserController(f.database, "owned-browser-secret", native);
-    const grant = await controller.prepare(turn.id, ownerToken);
+    const grant = await controller.prepare(turn.id);
     const auth = await controller.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
     if (!auth) throw new Error("Owned Browser authorization unavailable");
     calls.length = 0;
@@ -96,7 +96,6 @@ async function ownedBrowser() {
       makeNative,
       grant,
       turn,
-      ownerToken,
       calls,
       tweaks,
       emitted,
@@ -110,7 +109,6 @@ async function ownedBrowser() {
       open: (signal?: AbortSignal) =>
         controller.call(
           auth.session,
-          ownerToken,
           { name: "browser_open", arguments: { app: "app" } },
           uid(),
           signal,
@@ -337,7 +335,6 @@ run(
       expect(
         await f.controller.authorize(f.grant.sessionID, `Bearer ${f.grant.bearer}`),
       ).toBeNull();
-      await f.controller.renewTurn(f.turn.id, f.ownerToken);
       expect(f.emitted.slice(emittedBefore)).toEqual([]);
 
       const blockedOpen = f.open();

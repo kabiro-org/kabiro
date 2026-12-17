@@ -246,8 +246,8 @@ test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build 
         });
         expect(turn1.turn.authority.modelId).toBe("personal-model");
         const owner = await turns.claimPending(turn1.turn.id);
-        if (!owner?.ownerToken) throw new Error("Turn not claimed");
-        await turns.failPending(owner.id, owner.ownerToken, "Done");
+        if (!owner) throw new Error("Turn not claimed");
+        await turns.failPending(owner.id, "Done");
         expect(
           (
             await admission.admit(owned.changeID, owned.userID, {
@@ -327,9 +327,7 @@ test(
               owned.userID,
               { kind: "change-start", commandId: uid() },
             );
-            const owner = await claimAndDispatchTurn(owned.database, admitted.turn.id, {
-              leaseMs: 60_000,
-            });
+            const owner = await claimAndDispatchTurn(owned.database, admitted.turn.id);
             await owned.database
               .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${owner.id}`;
             await owned.database

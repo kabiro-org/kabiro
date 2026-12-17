@@ -1,5 +1,5 @@
-import { createHash, createHmac } from "node:crypto";
-import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { createHmac } from "node:crypto";
+import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, browserSession, change, runtimeAttempt } from "#db/schema";
@@ -68,12 +68,7 @@ export const browserSessionColumns = {
 const sessionCapability = (secret: string, id: string) =>
   createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
 
-const liveTurnFilter = () =>
-  and(
-    isNotNull(agentTurn.ownerToken),
-    query`${agentTurn.ownerExpiresAt}>clock_timestamp()`,
-    inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-  );
+const liveTurnFilter = () => inArray(agentTurn.state, DISPATCHED_TURN_STATES);
 
 const leaseExpiry = () => new Date(Date.now() + 25_000).toISOString();
 
@@ -167,7 +162,6 @@ export const toBrowserSession = (
 export function authorizeBrowserLease(
   database: BrowserControllerDatabase,
   session: BrowserSession,
-  ownerToken: string,
   allowClosed = false,
 ): Promise<string | null> {
   return database.client.begin(async (sql) => {
@@ -179,7 +173,6 @@ export function authorizeBrowserLease(
       .where(
         and(
           eq(agentTurn.id, session.turnID),
-          eq(agentTurn.ownerToken, ownerToken),
           liveTurnFilter(),
           eq(change.sessionActiveTurnId, agentTurn.id),
           eq(browserSession.id, session.id),
@@ -196,13 +189,12 @@ export async function prepareBrowserSession(
   secret: string,
   turns: BrowserTurnStore,
   turnID: string,
-  ownerToken: string,
 ) {
-  const ownerID = createHash("sha256").update(ownerToken).digest("hex");
-  const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}:${ownerID}`);
+  const ownerID = turnID;
+  const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
   let session: BrowserSession | undefined;
   let bindingIntent: unknown;
-  const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
+  const allowed = await turns.validateExecution(turnID, async (sql) => {
     const db = drizzleTransaction(sql);
     const [turn] = await db
       .select({
@@ -277,7 +269,7 @@ export async function authorizeBrowserTarget(
   target: { kind: "session"; id: string } | { kind: "runtime"; attemptID: string; turnID: string },
   authorization: string | null,
   allowClosed: boolean,
-): Promise<{ session: BrowserSession; ownerToken: string; expiresAt?: string } | null> {
+): Promise<{ session: BrowserSession; expiresAt?: string } | null> {
   if (
     target.kind === "session" &&
     !timingSafeEqualString(authorization, `Bearer ${sessionCapability(secret, target.id)}`)
@@ -288,7 +280,6 @@ export async function authorizeBrowserTarget(
     const [row] = await drizzleTransaction(sql)
       .select({
         session: browserSessionColumns,
-        ownerToken: query<string>`${agentTurn.ownerToken}`,
         projectId: agentTurn.projectId,
         userId: agentTurn.createdBy,
         generation: runtimeAttempt.generation,
@@ -328,7 +319,6 @@ export async function authorizeBrowserTarget(
     }
     return {
       session: toBrowserSession(row.session),
-      ownerToken: row.ownerToken,
       expiresAt: leaseExpiry(),
     };
   });

@@ -28,7 +28,6 @@ type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof dri
 export type KabiroMCPInput = {
   database: ReturnType<typeof createDatabase>;
   turn: AgentTurnRecord;
-  ownerToken: string;
   signal: AbortSignal;
   authorize(): Promise<void>;
   canDevelop?: () => Promise<boolean>;
@@ -128,7 +127,7 @@ function createChatAction<Input extends { key: string }, Outcome>(
   },
 ) {
   const turns = createAgentTurnAuthority(database);
-  return async (turnID: string, ownerToken: string, value: unknown, signal: AbortSignal) => {
+  return async (turnID: string, value: unknown, signal: AbortSignal) => {
     const input = config.schema.parse(value);
     signal.throwIfAborted();
     const turn = await turns.get(turnID);
@@ -136,7 +135,7 @@ function createChatAction<Input extends { key: string }, Outcome>(
       throw new CommandError("forbidden", config.forbidden);
     const conversationID = turn.command.conversationId;
     let outcome: Outcome | undefined;
-    const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
+    const allowed = await turns.validateExecution(turnID, async (sql) => {
       signal.throwIfAborted();
       const executed = await config.execute({ db: drizzleTransaction(sql), turn, input });
       outcome = executed.outcome;
@@ -289,7 +288,7 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
   }) => {
     const run = createChatAction(input.database, config);
     return tool(config.name, config.description, config.schema, async (args) => {
-      const outcome = await run(input.turn.id, input.ownerToken, args, input.signal);
+      const outcome = await run(input.turn.id, args, input.signal);
       config.after?.(outcome);
       return outcome;
     });
@@ -302,7 +301,7 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
       "Create a planning Ticket in this Project only when the human explicitly asks to create it. Default to Requirements, Ideas only when requested.",
       createTicketSchema,
       async (args) => {
-        const created = await createTicket(input.turn.id, input.ownerToken, args, input.signal);
+        const created = await createTicket(input.turn.id, args, input.signal);
         input.created?.(created.id);
         return created;
       },
@@ -466,7 +465,7 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
     const conversationID = input.turn.command.conversationId;
     if (!conversationID)
       throw new CommandError("forbidden", "Action requires an active Project chat.");
-    const allowed = await turns.validateExecution(input.turn.id, input.ownerToken, async (sql) => {
+    const allowed = await turns.validateExecution(input.turn.id, async (sql) => {
       await before?.(sql);
       await appendActionNotice(sql, input.turn, conversationID, { ...entry, key });
     });

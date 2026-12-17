@@ -828,18 +828,18 @@ export async function prepareSubstrateBrowserRuntime(
       const agentSessionID = `${opts.sessionPrefix}_${turn.id.replaceAll("-", "")}`;
       await sql`UPDATE kabiro.agent_turn SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${runtimeReady ? f.attemptID : null},meta=meta || jsonb_build_object('codingPromptText',${opts.promptText}::text,'codingBootstrap',true,'codingSessionTitle',${opts.sessionTitle}::text,'codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
       const claimed = await store.claimPending(turn.id);
-      if (!claimed?.ownerToken) throw new Error("Turn lease missing");
+      if (!claimed) throw new Error("Turn claim missing");
       if (runtimeReady) {
         await bindSession(turn.id, agentSessionID);
-        await store.beginDispatch(turn.id, claimed.ownerToken);
+        await store.beginDispatch(turn.id);
       }
-      return { turn, ownerToken: claimed.ownerToken, agentSessionID };
+      return { turn, agentSessionID };
     },
-    bindReadyTurn: async (turn: { id: string }, ownerToken: string, agentSessionID: string) => {
+    bindReadyTurn: async (turn: { id: string }, agentSessionID: string) => {
       await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
       await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
       await bindSession(turn.id, agentSessionID);
-      return store.beginDispatch(turn.id, ownerToken);
+      return store.beginDispatch(turn.id);
     },
     wireHubAppInspection: (fixedTurnId?: string) => {
       f.hub.hasAppChannel = (_attempt, name) => name === "app";

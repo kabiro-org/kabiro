@@ -59,8 +59,6 @@ export function createTicketTrashController(
       .update(agentTurn)
       .set({
         state: "stopped",
-        ownerToken: null,
-        ownerExpiresAt: null,
         outcomeSummary: "Ticket moved to Trash.",
         updatedAt: sql<Date>`now()`,
       })

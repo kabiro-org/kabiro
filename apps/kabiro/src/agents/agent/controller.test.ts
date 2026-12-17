@@ -1,14 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentTurnCommand } from "#domain/agent-execution";
-import { CommandError } from "../../shared/command-error";
 import { observeProjectUsage } from "../orchestrator/adapter";
-import {
-  assertSameCommandScope,
-  type CommandScopeExpectation,
-  startLeaseRenewal,
-} from "../turn-authority/api";
+import { assertSameCommandScope, type CommandScopeExpectation } from "../turn-authority/api";
 import { agentTodoItemSchema } from "./contracts";
-import { startExecutionRenewal } from "./controller-types";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
@@ -241,50 +235,6 @@ describe("follower, archives, lease renewal & usage", () => {
       confirmed: true,
     });
     expect(parseArchivedSessionFields(null).confirmed).toBe(false);
-  });
-
-  test("startLeaseRenewal coalesces renewals, respects shouldSkip, forwards errors, and awaits stop", async () => {
-    let calls = 0;
-    let skipped = false;
-    const errors: unknown[] = [];
-    const gate = Promise.withResolvers<void>();
-    const stop = startLeaseRenewal({
-      intervalMS: 10,
-      shouldSkip: () => skipped,
-      onError: (cause) => errors.push(cause),
-      renew: async () => {
-        calls++;
-        if (calls === 1) await gate.promise;
-        if (calls === 2) throw new Error("renew-failed");
-      },
-    });
-    await Bun.sleep(30);
-    expect(calls).toBe(1);
-    gate.resolve();
-    await Bun.sleep(30);
-    expect(errors.length).toBeGreaterThanOrEqual(1);
-    skipped = true;
-    const beforeSkip = calls;
-    await Bun.sleep(25);
-    expect(calls).toBe(beforeSkip);
-    await stop();
-  });
-
-  test("startExecutionRenewal invokes onRefused when renewal returns false or throws", async () => {
-    const refused: unknown[] = [];
-    const stop = startExecutionRenewal(
-      { isClosed: () => false },
-      async () => false,
-      "turn-1",
-      "owner-1",
-      (cause) => refused.push(cause),
-      10,
-    );
-    await Bun.sleep(25);
-    await stop();
-    expect(refused.length).toBeGreaterThanOrEqual(1);
-    expect(refused[0]).toBeInstanceOf(CommandError);
-    expect((refused[0] as CommandError).code).toBe("conflict");
   });
 
   const ids = {

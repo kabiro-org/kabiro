@@ -371,7 +371,6 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
 export async function publishProjectOutput(
   deps: Pick<ProjectTurnExecutionDeps, "database" | "turns" | "knowledge">,
   owner: AgentTurnRecord,
-  token: string,
   output: ProjectAgentOutput,
   state: TurnObservationState,
   technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
@@ -417,7 +416,6 @@ export async function publishProjectOutput(
     step = "saving the response";
     const settled = await turns.settle(
       owner.id,
-      token,
       "completed",
       "Project Agent response saved.",
       async (tx) => {
@@ -439,7 +437,7 @@ export async function publishProjectOutput(
         : cause instanceof CommandError
           ? cause.message
           : `The Agent response could not be saved during ${step}. Your input is retained.`;
-    await turns.settle(owner.id, token, "failed", summary);
+    await turns.settle(owner.id, "failed", summary);
     console.error("Project response publication failed", {
       turnID: owner.id,
       step,

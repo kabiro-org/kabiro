@@ -201,8 +201,7 @@ test(
         ).toBeDefined();
         clear();
         const claimed = await turns.claimPending(admitted.turn.id);
-        expect(claimed?.ownerToken).toBeTruthy();
-        await turns.renew(admitted.turn.id, claimed?.ownerToken ?? "");
+        expect(claimed).toBeTruthy();
         await Bun.sleep(100);
         expect(userEvents).toEqual([]);
 
@@ -368,15 +367,12 @@ test(
         };
 
         // Monitoring intake & hook update
-        const incidentId = await fixture.receive("owned-input-read");
+        await fixture.receive("owned-input-read");
         for (const scope of ["inbox", "system", "inputs"] as const)
           expect(await waitScope(memberEvents, projectId, scope)).toBeDefined();
         await Bun.sleep(80);
         expect(outsiderEvents).toEqual([]);
         clear();
-        await database.client`UPDATE kabiro.monitoring_incident SET owner_token=${uid()},owner_expires_at=now()+interval '1 minute' WHERE id=${incidentId}`;
-        await Bun.sleep(80);
-        expect(memberEvents).toEqual([]);
 
         // Agent studio run vs production run
         await recordAgentRun(database.db, {

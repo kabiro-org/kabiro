@@ -434,14 +434,7 @@ export function createSubstrateWorkspaces(
     let grant: PreauthorizedSubstrateGrant | undefined;
     await sql.begin(async (tx) => {
       if (workspace) {
-        const ws = await substrateWorkspaceGrantIn(
-          database,
-          tx,
-          workspaceID,
-          userID,
-          true,
-          sourceOnly,
-        );
+        const ws = await substrateWorkspaceGrantIn(tx, workspaceID, userID, sourceOnly);
         if (ws.projectID !== projectID)
           throw new CommandError("forbidden", "Native Workspace Project differs from its grant");
         grant = ws;
@@ -625,8 +618,7 @@ export function createSubstrateWorkspaces(
             ${isTicket ? null : userID}, ${branch}, ${startup.revision}, ${userID})
           ON CONFLICT DO NOTHING`;
       }
-      if (!grant)
-        await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, sourceOnly);
+      if (!grant) await substrateWorkspaceGrantIn(tx, workspaceID, userID, sourceOnly);
     };
 
     return runtime.execution(row).startUnlocked(sql, userID, sourceOnly, preGrant, {

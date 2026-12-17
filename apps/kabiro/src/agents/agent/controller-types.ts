@@ -7,11 +7,7 @@ import type { RuntimeAttemptView } from "../../coding/runtime/types";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import { observedNativeSkillIds } from "../skills/api";
-import {
-  appendLoadedSkillRevisionIdsIn,
-  type createAgentTurnStore,
-  startLeaseRenewal,
-} from "../turn-authority/api";
+import { appendLoadedSkillRevisionIdsIn, type createAgentTurnStore } from "../turn-authority/api";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
@@ -67,58 +63,13 @@ export type AgentActivity = {
   shutdown(): Promise<void>;
 };
 
-export type RenewExecution = (turnID: string, ownerToken: string) => Promise<boolean>;
 export type MonitorTurn = (
   changeID: string,
   userID: string,
   turnID: string,
-  ownerToken: string,
   known?: { promptID?: string; sessionID?: string; signal?: AbortSignal },
 ) => Promise<void>;
 export type ExecuteTurn = (turnID: string) => Promise<void>;
-
-export function startExecutionRenewal(
-  activity: Pick<AgentActivity, "isClosed">,
-  renewExecution: RenewExecution,
-  turnID: string,
-  ownerToken: string,
-  onRefused?: (cause?: unknown) => void,
-  intervalMS = 10_000,
-): () => Promise<void> {
-  return startLeaseRenewal({
-    intervalMS,
-    unref: true,
-    shouldSkip: () => activity.isClosed(),
-    renew: async () => {
-      if (!(await renewExecution(turnID, ownerToken))) {
-        onRefused?.(new CommandError("conflict", "Build authority changed"));
-      }
-    },
-    onError: (cause) => onRefused?.(cause),
-  });
-}
-
-export async function withExecutionRenewal(
-  activity: Pick<AgentActivity, "isClosed" | "signal">,
-  renewExecution: RenewExecution,
-  turnID: string,
-  ownerToken: string,
-  run: (turnSignal: AbortSignal) => Promise<void>,
-) {
-  const turnAbort = new AbortController();
-  const stopLeaseRenewal = startExecutionRenewal(
-    activity,
-    renewExecution,
-    turnID,
-    ownerToken,
-    (cause) => turnAbort.abort(cause),
-  );
-  try {
-    await run(AbortSignal.any([activity.signal, turnAbort.signal]));
-  } finally {
-    await stopLeaseRenewal();
-  }
-}
 
 export async function readAgentRow(
   database: Database,

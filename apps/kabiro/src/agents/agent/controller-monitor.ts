@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { agentTurn, candidateReview, change } from "#db/schema";
+import { candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -19,10 +19,8 @@ import {
   type Database,
   type MonitorTurn,
   markSessionFailedIn,
-  type RenewExecution,
   readAgentRow,
   recordNativeSkillLoads,
-  startExecutionRenewal,
 } from "./controller-types";
 import { extractOpenCodeToolPart } from "./message-projection";
 import { bounded, readableError } from "./native-errors";
@@ -46,7 +44,6 @@ export type AgentMonitorDeps = {
   candidates: AgentCandidates;
   stop: AgentStop;
   activity: AgentActivity;
-  renewExecution: RenewExecution;
 };
 
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
@@ -61,14 +58,13 @@ type MonitorContext = {
   client: OpenCodeClient;
   changeID: string;
   turnID: string;
-  ownerToken: string;
   promptID: string;
   initialAttemptID: string;
   state: MonitorState;
   signal: AbortSignal;
 };
 
-const MONITOR_RENEW_INTERVAL_MS = 10_000;
+const MONITOR_WAIT_INTERVAL_MS = 10_000;
 const MONITOR_WAKE_THROTTLE_MS = 250;
 
 function completedSkillToolID(block: unknown): string | null {
@@ -117,7 +113,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     candidates,
     stop,
     activity,
-    renewExecution,
   } = deps;
   const monitors = new Set<string>();
 
@@ -137,42 +132,15 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         .finally(() => activity.notifyActivity(changeID)),
     );
 
-  async function handleRenewalRefusal(changeID: string, turnID: string, ownerToken: string) {
-    const stopped = await readAgentRow(database, changeID);
-    if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
-      confirmStop(changeID);
-      return;
-    }
-    const [current] = await database.db
-      .select({ ownerExpiresAt: agentTurn.ownerExpiresAt })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.id, turnID),
-          eq(agentTurn.changeId, changeID),
-          eq(agentTurn.ownerToken, ownerToken),
-          eq(agentTurn.state, "running"),
-        ),
-      );
-    if (!current) return;
-    console.warn("[kabiro] Coding ownership renewal refused", {
-      turnID,
-      changeID,
-      ownerExpiresAt: current.ownerExpiresAt?.toISOString() ?? null,
-    });
-    await stop.persist(changeID, "authority-loss");
-    confirmStop(changeID);
-  }
-
   async function settleSucceededTurn(ctx: MonitorContext, activeInboxID: string | null) {
     if (activity.isClosed()) return;
-    const { changeID, turnID, ownerToken, state, signal } = ctx;
+    const { changeID, turnID, state, signal } = ctx;
     await usageJournal.settle(turnID, "completed");
     const reviewTurn = await turns.get(turnID);
     const reviewAuthority =
       reviewTurn?.authority.mode === "build" ? reviewTurn.authority.review : undefined;
     if (reviewAuthority) {
-      await browser?.finishTurnRecording(turnID, ownerToken, signal);
+      await browser?.finishTurnRecording(turnID, signal);
       const reviewID = reviewAuthority.reviewId;
       const [review] = await database.db
         .select({ result: candidateReview.result })
@@ -185,7 +153,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         "Independent review ended without an accepted report. This candidate remains unverified.";
       const settled = await turns.settle(
         turnID,
-        ownerToken,
         "completed",
         bounded(summary, 2_000),
         async (sql) => {
@@ -216,7 +183,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     } else {
       const settled = await turns.settle(
         turnID,
-        ownerToken,
         "completed",
         "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
         async (sql) => {
@@ -292,7 +258,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       if (outcome.state === "failed") {
         await usageJournal.settle(ctx.turnID, "failed");
         const summary = bounded(readableError(outcome.error), 2_000);
-        await turns.settle(ctx.turnID, ctx.ownerToken, "failed", summary, undefined, (sql) =>
+        await turns.settle(ctx.turnID, "failed", summary, undefined, (sql) =>
           markSessionFailedIn(
             sql,
             ctx.changeID,
@@ -396,7 +362,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       if (step === "continue") continue;
       if (step === "return") return;
       if (ctx.state.inactiveObservations) await Bun.sleep(1_000);
-      else await wake.wait(rev, MONITOR_RENEW_INTERVAL_MS);
+      else await wake.wait(rev, MONITOR_WAIT_INTERVAL_MS);
       if (!activity.isClosed() && !ctx.signal.aborted) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
     }
   }
@@ -405,20 +371,15 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     changeID: string,
     _userID: string,
     turnID: string,
-    ownerToken: string,
     known?: { promptID?: string; sessionID?: string; signal?: AbortSignal },
   ) {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);
-    const monitorAbort = new AbortController();
     const signal = known?.signal
-      ? AbortSignal.any([activity.signal, monitorAbort.signal, known.signal])
-      : AbortSignal.any([activity.signal, monitorAbort.signal]);
+      ? AbortSignal.any([activity.signal, known.signal])
+      : activity.signal;
     const wake = createActivityWake(signal);
     let detach: (() => void) | undefined;
-    let stopLeaseRenewal: (() => Promise<void>) | undefined;
-    let onOuterAbort: (() => void) | undefined;
-    let refusalWork: Promise<void> | undefined;
     try {
       const [promptID, initial] = await Promise.all([
         known?.promptID
@@ -438,35 +399,11 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         client: createAttemptOpenCodeClient(hub, initial.runtimeAttemptID),
         changeID,
         turnID,
-        ownerToken,
         promptID,
         initialAttemptID: initial.runtimeAttemptID,
         state,
         signal,
       };
-      if (known?.signal) {
-        onOuterAbort = () => {
-          if (!state.settled && !activity.isClosed() && !activity.signal.aborted) {
-            refusalWork = handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
-          }
-          wake.notify();
-        };
-        if (known.signal.aborted) onOuterAbort();
-        else known.signal.addEventListener("abort", onOuterAbort, { once: true });
-      } else {
-        stopLeaseRenewal = startExecutionRenewal(
-          { isClosed: () => activity.isClosed() || monitorAbort.signal.aborted || state.settled },
-          renewExecution,
-          turnID,
-          ownerToken,
-          async (cause) => {
-            if (state.settled) return;
-            await handleRenewalRefusal(changeID, turnID, ownerToken).catch(() => {});
-            monitorAbort.abort(cause);
-          },
-          MONITOR_RENEW_INTERVAL_MS,
-        );
-      }
       detach = activity.subscribeAttemptEvents(initial.runtimeAttemptID, (type) => {
         if (type.endsWith(".delta") || type === "session.tool.progress") return;
         if (type.includes("skill")) state.needsSkillInspect = true;
@@ -474,9 +411,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       });
       await runMonitorLoop(ctx, wake);
     } finally {
-      if (onOuterAbort) known?.signal?.removeEventListener("abort", onOuterAbort);
-      await refusalWork;
-      await stopLeaseRenewal?.();
       detach?.();
       wake.dispose();
       await browser?.closeTurn(turnID);

@@ -766,11 +766,10 @@ describe("monitoring worker", () => {
         );
         await worker.project(f.projectId);
         const [inc] = await f.database.client<
-          { state: string; ownerToken: string | null; ticketId: string | null }[]
-        >`SELECT state,owner_token AS "ownerToken",ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incId}`;
+          { state: string; ticketId: string | null }[]
+        >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incId}`;
         expect(inc).toMatchObject({
           state: "blocked",
-          ownerToken: null,
           ticketId: null,
         });
         expect(await f.database.client`SELECT id FROM kabiro.ticket`).toHaveLength(0);

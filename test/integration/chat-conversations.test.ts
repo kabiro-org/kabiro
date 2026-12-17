@@ -167,8 +167,8 @@ describe("chat conversation contexts", () => {
         },
       );
       const owner = await store.claimPending(read.turn.id);
-      if (!owner?.ownerToken) throw new Error("Owned read owner missing");
-      expect(await store.validateExecution(owner.id, owner.ownerToken)).toBe(true);
+      if (!owner) throw new Error("Owned read owner missing");
+      expect(await store.validateExecution(owner.id)).toBe(true);
       await owned.database.client.begin((sql) =>
         persistProjectOutput(sql, owner, {
           kind: "answer",
@@ -232,7 +232,7 @@ describe("chat conversation contexts", () => {
       expect(build.turn.command.conversationId).toBeString();
       const store = createAgentTurnStore(owned.database);
       const coding = await store.claimPending(build.turn.id);
-      if (!coding?.ownerToken) throw new Error("Owned Coding lease missing");
+      if (!coding) throw new Error("Owned Coding turn missing");
       const context = await createProjectAgentController(owned.database).newConversation(
         owned.projectID,
         owned.ticketID,
@@ -254,12 +254,12 @@ describe("chat conversation contexts", () => {
         { mode: "plan", modelId: "owned-research-model", conversationVersion: 1 },
       );
       const research = await store.claimPending(read.turn.id);
-      if (!research?.ownerToken) throw new Error("Owned research lease missing");
+      if (!research) throw new Error("Owned research turn missing");
       for (let pass = 0; pass < 8; pass++)
         expect(
           await Promise.all([
-            store.validateExecution(coding.id, coding.ownerToken),
-            store.validateExecution(research.id, research.ownerToken),
+            store.validateExecution(coding.id),
+            store.validateExecution(research.id),
           ]),
         ).toEqual([true, true]);
       expect(owned.requests()).toBe(0);
@@ -288,7 +288,7 @@ describe("chat conversation contexts", () => {
         },
       );
       const owner = await store.claimPending(admitted.turn.id);
-      if (!owner?.ownerToken) throw new Error("Owned retained lease missing");
+      if (!owner) throw new Error("Owned retained turn missing");
       const project = createProjectAgentController(owned.database);
       const created = await project.newConversation(
         owned.projectID,
@@ -297,7 +297,7 @@ describe("chat conversation contexts", () => {
         crypto.randomUUID(),
       );
       expect(created?.contextId).toBeString();
-      expect(await store.validateExecution(owner.id, owner.ownerToken)).toBe(true);
+      expect(await store.validateExecution(owner.id)).toBe(true);
       expect((await store.get(owner.id))?.command.conversationId).toBeNull();
     });
   }, 30_000);

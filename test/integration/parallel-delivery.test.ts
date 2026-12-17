@@ -94,7 +94,7 @@ const makeController = (
 
 async function passingReview(f: Fixture) {
   const turn = await f.activeReview();
-  await f.turns.settle(turn.id, turn.ownerToken, "completed", "Passed", async (sql) => {
+  await f.turns.settle(turn.id, "completed", "Passed", async (sql) => {
     await sql`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({
       verdict: "passed",
       delivery: "ordinary",

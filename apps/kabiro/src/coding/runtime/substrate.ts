@@ -236,7 +236,6 @@ export function createSubstrateExecution(
   const authorizeGrant = (
     sql: Database["client"],
     userID: string,
-    newExecution = false,
     sourceOnly: boolean | "start" = false,
   ) =>
     sql.begin(async (tx) => {
@@ -260,14 +259,7 @@ export function createSubstrateExecution(
       if (isolated)
         return substrateIsolatedAuthorityIn(tx, config.projectID, isolated, userID, attemptID);
       if (!workspaceID) throw new Error("Native Workspace identity is missing");
-      const ws = await substrateWorkspaceGrantIn(
-        database,
-        tx,
-        workspaceID,
-        userID,
-        newExecution,
-        sourceOnly === "start",
-      );
+      const ws = await substrateWorkspaceGrantIn(tx, workspaceID, userID, sourceOnly === "start");
       if (ws.projectID !== config.projectID)
         throw new CommandError("forbidden", "Native Workspace Project differs from its grant");
       return ws;
@@ -709,7 +701,7 @@ export function createSubstrateExecution(
     hooks?: StartAttemptHooks,
   ) {
     const grant: PreauthorizedSubstrateGrant =
-      preauthorizedGrant ?? (await authorizeGrant(sql, userID, true, sourceOnly ? "start" : false));
+      preauthorizedGrant ?? (await authorizeGrant(sql, userID, sourceOnly ? "start" : false));
     if (grant.projectID !== config.projectID)
       throw new CommandError("forbidden", "Substrate grant project mismatch");
     if (
@@ -755,7 +747,7 @@ export function createSubstrateExecution(
       }),
     resume: (userID: string, sourceOnly = false) =>
       locked(async (sql) => {
-        await authorizeGrant(sql, userID, true, sourceOnly);
+        await authorizeGrant(sql, userID, sourceOnly);
         const saved = await loadAttemptRow(sql);
         if (saved.stopped || saved.deleted) throw new Error("Native Actor is stopped");
         const actor = await resumeActor(sql, saved, await observe(sql), userID);

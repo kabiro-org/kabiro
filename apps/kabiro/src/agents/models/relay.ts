@@ -1,4 +1,4 @@
-import { and, desc, eq, sql as expression, gt, inArray } from "drizzle-orm";
+import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
 import { type ModelConnectionReference, modelConnectionReference } from "#domain/models";
@@ -338,7 +338,6 @@ export function createModelRelay(
           eq(change.sessionRuntimeAttemptId, attemptID),
           inArray(change.sessionState, ["starting", "working"]),
           inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-          gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
         ),
       );
     if (!active) return json({ error: "No active Build authority for model inference" }, 403);

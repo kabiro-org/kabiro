@@ -54,8 +54,6 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
       .update(agentTurn)
       .set({
         state: "stopped",
-        ownerToken: null,
-        ownerExpiresAt: null,
         outcomeSummary: stopOutcomeSummary(origin),
         updatedAt: query`now()`,
       })

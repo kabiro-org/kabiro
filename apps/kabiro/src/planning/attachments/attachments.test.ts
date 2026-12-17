@@ -455,7 +455,6 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
                   ownerID: id,
                   state: "active" as const,
                 },
-                ownerToken: "owned",
               }
             : null,
         authorizeRuntime: async () => null,
@@ -468,8 +467,8 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
       {
         tools: () => attachmentToolCatalogue,
         discover: async () => {},
-        call: async (turnID, token, call) => {
-          mcpCalls.push({ turnID, token, call });
+        call: async (turnID, call) => {
+          mcpCalls.push({ turnID, call });
           return { content: [{ type: "text", text: "Owned attachment" }] };
         },
       },
@@ -489,9 +488,9 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
       "Owned attachment",
     );
     expect(mcpCalls).toHaveLength(1);
-    expect(
-      (await (await endpoint(mcpReq({ id, ownerToken: "forged" }), id)).json()).error.code,
-    ).toBe(-32602);
+    expect((await (await endpoint(mcpReq({ id, extra: "forged" }), id)).json()).error.code).toBe(
+      -32602,
+    );
     expect(mcpCalls).toHaveLength(1);
   });
 });

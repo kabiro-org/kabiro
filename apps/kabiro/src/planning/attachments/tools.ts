@@ -18,7 +18,6 @@ import {
 export type AttachmentTurnAuthority = {
   validateExecution: (
     id: string,
-    ownerToken: string,
     forward?: (sql: DatabaseTransaction) => Promise<void>,
   ) => Promise<boolean>;
 };
@@ -44,9 +43,9 @@ export function createAttachmentTools(
 ) {
   return {
     tools: () => attachmentToolCatalogue,
-    async discover(turnID: string, token: string, content: string) {
+    async discover(turnID: string, content: string) {
       const ids = attachmentIDs(content);
-      const valid = await turns.validateExecution(turnID, token, async (sql) => {
+      const valid = await turns.validateExecution(turnID, async (sql) => {
         const db = drizzleTransaction(sql);
         const [turnRow] = await db
           .select({ input: agentTurn.input })
@@ -67,7 +66,7 @@ export function createAttachmentTools(
       });
       if (!valid) throw new CommandError("forbidden", "Source attachment authority changed.");
     },
-    async call(turnID: string, token: string, raw: unknown): Promise<BuildBrowserResult> {
+    async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = attachmentToolCallInput.parse(raw);
       if (call.name === "attachment_list") {
         let rows: Array<{
@@ -80,7 +79,7 @@ export function createAttachmentTools(
           textCharacters: number | null;
         }> = [];
         let rawContexts: Record<string, string> | null = null;
-        const valid = await turns.validateExecution(turnID, token, async (sql) => {
+        const valid = await turns.validateExecution(turnID, async (sql) => {
           const db = drizzleTransaction(sql);
           const [turnRow] = await db
             .select({
@@ -146,7 +145,7 @@ export function createAttachmentTools(
         };
       }
       let asset: AttachmentRow | undefined;
-      const valid = await turns.validateExecution(turnID, token, async (sql) => {
+      const valid = await turns.validateExecution(turnID, async (sql) => {
         const db = drizzleTransaction(sql);
         const [turnRow] = await db
           .select({ input: agentTurn.input })

@@ -197,8 +197,6 @@ describe("technical planning", () => {
         id: uid(),
         commandId: cmdID,
         state: "completed",
-        ownerToken: null,
-        ownerExpiresAt: null,
         outcomeSummary: null,
         command: {
           kind: "project-message",

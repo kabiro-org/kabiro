@@ -1,16 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import {
-  and,
-  asc,
-  eq,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  lte,
-  ne,
-  or,
-} from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull, ne } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
@@ -23,6 +12,7 @@ import {
   assertAgentTurnAuthority,
 } from "#domain/agent-execution";
 import type { AgentTurnState, NonTicketConversationSpace } from "#domain/conversation";
+import { formatUuidV5 } from "#domain/schema-primitives";
 import { mentionedPeople } from "#domain/ticket";
 import { freezeAttachmentContextIn } from "../../planning/attachments/api";
 import {
@@ -39,8 +29,6 @@ type AgentTurnRecord = {
   command: AgentTurnCommand;
   authority: AgentTurnAuthority;
   state: AgentTurnState;
-  ownerToken: string | null;
-  ownerExpiresAt: string | null;
   outcomeSummary: string | null;
 };
 
@@ -57,16 +45,12 @@ function toTurnRecord(row: TurnRow): AgentTurnRecord {
     command: row.input as AgentTurnCommand,
     authority: row.authority as AgentTurnAuthority,
     state: row.state,
-    ownerToken: row.ownerToken,
-    ownerExpiresAt: row.ownerExpiresAt?.toISOString() ?? null,
     outcomeSummary: row.outcomeSummary,
   };
 }
 
-export function deterministicUuidV5(seed: string): string {
-  const hash = createHash("sha256").update(seed).digest("hex");
-  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-}
+export const deterministicUuidV5 = (seed: string): string =>
+  formatUuidV5(createHash("sha256").update(seed).digest());
 
 export function timingSafeEqualString(candidate: string | null, expected: string): boolean {
   if (candidate === null) return false;
@@ -75,29 +59,17 @@ export function timingSafeEqualString(candidate: string | null, expected: string
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-const leaseExpirySql = (ms: number) =>
-  expression`clock_timestamp() + ${Math.max(1, Math.min(60_000, Math.trunc(ms)))} * interval '1 millisecond'`;
-
 const stateWhere = (states: AgentTurnState | AgentTurnState[]) =>
   Array.isArray(states) ? inArray(agentTurn.state, states) : eq(agentTurn.state, states);
 
-const ownedWhere = (id: string, states: AgentTurnState | AgentTurnState[], ownerToken: string) =>
-  and(eq(agentTurn.id, id), stateWhere(states), eq(agentTurn.ownerToken, ownerToken));
-
-const claimableWhere = (id: string, states: AgentTurnState | AgentTurnState[]) =>
-  and(
-    eq(agentTurn.id, id),
-    stateWhere(states),
-    or(isNull(agentTurn.ownerToken), lte(agentTurn.ownerExpiresAt, expression`clock_timestamp()`)),
-  );
+const turnInStates = (id: string, states: AgentTurnState | AgentTurnState[]) =>
+  and(eq(agentTurn.id, id), stateWhere(states));
 
 const settledFields = (state: "completed" | "failed" | "stopped", summary: string) => {
   if (summary.length > 2_000) throw new Error("Agent outcome summary is too large");
   return {
     state,
     outcomeSummary: summary,
-    ownerToken: null,
-    ownerExpiresAt: null,
     updatedAt: expression`now()`,
   };
 };
@@ -165,33 +137,6 @@ export function assertSameCommandScope(
   }
 }
 
-export function startLeaseRenewal(options: {
-  renew: () => Promise<unknown>;
-  intervalMS?: number;
-  shouldSkip?: () => boolean;
-  onError?: (cause: unknown) => void;
-  unref?: boolean;
-}): () => Promise<void> {
-  let pending: Promise<void> | undefined;
-  const timer = setInterval(() => {
-    if (options.shouldSkip?.() || pending) return;
-    pending = Promise.resolve()
-      .then(() => options.renew())
-      .then(
-        () => {},
-        (cause) => options.onError?.(cause),
-      )
-      .finally(() => {
-        pending = undefined;
-      });
-  }, options.intervalMS ?? 10_000);
-  if (options.unref) timer.unref?.();
-  return async () => {
-    clearInterval(timer);
-    await pending;
-  };
-}
-
 export async function appendLoadedSkillRevisionIdsIn(
   sql: DatabaseTransaction,
   turnID: string,
@@ -214,16 +159,15 @@ export async function appendLoadedSkillRevisionIdsIn(
     );
 }
 
-async function checkTurnOwnershipIn(
+async function checkTurnExecutionIn(
   sql: DatabaseTransaction,
   id: string,
-  ownerToken: string,
   forward?: (sql: DatabaseTransaction) => Promise<void>,
 ) {
   const [row] = await drizzleTransaction(sql)
     .select({ createdBy: agentTurn.createdBy, projectId: agentTurn.projectId })
     .from(agentTurn)
-    .where(ownedWhere(id, LIVE_TURN_STATES, ownerToken));
+    .where(turnInStates(id, LIVE_TURN_STATES));
   if (!row) return false;
   try {
     await projectAuthorityIn(sql, row.createdBy, row.projectId);
@@ -241,12 +185,9 @@ export function createAgentTurnAuthority(database: Database) {
       const [row] = await database.db.select().from(agentTurn).where(eq(agentTurn.id, id));
       return row ? toTurnRecord(row) : null;
     },
-    validateExecutionIn: checkTurnOwnershipIn,
-    validateExecution: (
-      id: string,
-      ownerToken: string,
-      forward?: (sql: DatabaseTransaction) => Promise<void>,
-    ) => database.client.begin((sql) => checkTurnOwnershipIn(sql, id, ownerToken, forward)),
+    validateExecutionIn: checkTurnExecutionIn,
+    validateExecution: (id: string, forward?: (sql: DatabaseTransaction) => Promise<void>) =>
+      database.client.begin((sql) => checkTurnExecutionIn(sql, id, forward)),
   };
 }
 
@@ -407,6 +348,7 @@ async function admitTurnIn(
 }
 
 export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBinding) {
+  const claimedPending = new Set<string>();
   const admitIn = (
     tx: DatabaseTransaction,
     cmd: AgentTurnCommand,
@@ -431,46 +373,37 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       return row ? toTurnRecord(row) : null;
     },
 
-    async claimPending(id: string, milliseconds = 30_000) {
-      const [row] = await database.db
-        .update(agentTurn)
-        .set({
-          ownerToken: crypto.randomUUID(),
-          ownerExpiresAt: leaseExpirySql(milliseconds),
-          updatedAt: expression`now()`,
-        })
-        .where(claimableWhere(id, "pending"))
-        .returning();
-      return row ? toTurnRecord(row) : null;
+    async claimPending(id: string) {
+      if (claimedPending.has(id)) return null;
+      claimedPending.add(id);
+      const [row] = await database.db.select().from(agentTurn).where(turnInStates(id, "pending"));
+      if (!row) {
+        claimedPending.delete(id);
+        return null;
+      }
+      return toTurnRecord(row);
     },
 
-    async releasePending(id: string, ownerToken: string) {
-      await database.db
-        .update(agentTurn)
-        .set({ ownerToken: null, ownerExpiresAt: null, updatedAt: expression`now()` })
-        .where(ownedWhere(id, "pending", ownerToken));
+    releasePending(id: string) {
+      claimedPending.delete(id);
     },
 
-    async beginDispatch(id: string, ownerToken: string) {
+    async beginDispatch(id: string) {
+      claimedPending.delete(id);
       const [updated] = await database.db
         .update(agentTurn)
         .set({ state: "dispatching", updatedAt: expression`now()` })
-        .where(ownedWhere(id, "pending", ownerToken))
+        .where(turnInStates(id, "pending"))
         .returning();
       if (updated) await notifyInvalidation(database.db, agentTurnInvalidationEvents(updated));
       return updated ? toTurnRecord(updated) : null;
     },
 
-    async claimExternalRecovery(id: string, milliseconds = 30_000) {
+    async claimExternalRecovery(id: string) {
       const [row] = await database.db
         .update(agentTurn)
-        .set({
-          state: "running",
-          ownerToken: crypto.randomUUID(),
-          ownerExpiresAt: leaseExpirySql(milliseconds),
-          updatedAt: expression`now()`,
-        })
-        .where(and(isNotNull(agentTurn.changeId), claimableWhere(id, DISPATCHED_TURN_STATES)))
+        .set({ state: "running", updatedAt: expression`now()` })
+        .where(and(isNotNull(agentTurn.changeId), turnInStates(id, DISPATCHED_TURN_STATES)))
         .returning();
       if (row) await notifyInvalidation(database.db, agentTurnInvalidationEvents(row));
       return row ? toTurnRecord(row) : null;
@@ -498,27 +431,18 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
 
     quarantineExpiredProject: (id: string) => quarantineExpiredProjectTurn(database, id),
 
-    async renew(id: string, ownerToken: string, milliseconds = 30_000) {
-      const rows = await database.db
-        .update(agentTurn)
-        .set({ ownerExpiresAt: leaseExpirySql(milliseconds), updatedAt: expression`now()` })
-        .where(ownedWhere(id, LIVE_TURN_STATES, ownerToken))
-        .returning({ id: agentTurn.id });
-      return rows.length === 1;
-    },
-
     async failPending(
       id: string,
-      ownerToken: string,
       summary: string,
       onFailed?: (transaction: DatabaseTransaction) => Promise<void>,
     ) {
+      claimedPending.delete(id);
       const fields = settledFields("failed", summary);
       return database.client.begin(async (tx) => {
         const [row] = await drizzleTransaction(tx)
           .update(agentTurn)
           .set(fields)
-          .where(ownedWhere(id, "pending", ownerToken))
+          .where(turnInStates(id, "pending"))
           .returning();
         if (!row) return false;
         await onFailed?.(tx);
@@ -527,16 +451,12 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       });
     },
 
-    markRunning: (
-      id: string,
-      ownerToken: string,
-      persistOutcome: (sql: DatabaseTransaction) => Promise<void>,
-    ) =>
+    markRunning: (id: string, persistOutcome: (sql: DatabaseTransaction) => Promise<void>) =>
       database.client.begin(async (sql) => {
         const [updated] = await drizzleTransaction(sql)
           .update(agentTurn)
           .set({ state: "running", updatedAt: expression`now()` })
-          .where(ownedWhere(id, "dispatching", ownerToken))
+          .where(turnInStates(id, "dispatching"))
           .returning();
         if (!updated) return false;
         await persistOutcome(sql);
@@ -546,7 +466,6 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
 
     async settle(
       id: string,
-      ownerToken: string,
       state: "completed" | "failed" | "stopped",
       summary: string,
       persistOutcome?: (transaction: DatabaseTransaction) => Promise<void>,
@@ -560,7 +479,7 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
         const [owned] = await drizzleTransaction(transaction)
           .update(agentTurn)
           .set(fields)
-          .where(ownedWhere(id, DISPATCHED_TURN_STATES, ownerToken))
+          .where(turnInStates(id, DISPATCHED_TURN_STATES))
           .returning();
         if (!owned) return false;
         await persistOutcome?.(transaction);

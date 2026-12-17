@@ -62,8 +62,6 @@ export const agentTurn = kabiroSchema.table(
     input: jsonb("input").notNull(),
     authority: jsonb("authority").notNull(),
     state: text("state").$type<AgentTurnState>().default("pending").notNull(),
-    ownerToken: uuid("owner_token"),
-    ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }),
     outcomeSummary: text("outcome_summary"),
     codingSessionId: text("coding_session_id"),
     codingPromptId: text("coding_prompt_id"),
@@ -98,11 +96,6 @@ CASE
     ELSE COALESCE(${table.ticketId}::text, 'draft:'::text || ${table.createdBy}::text)
 END) text_ops`,
       )
-      .where(
-        sql`(${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]))`,
-      ),
-    index("agent_turn_recovery_idx")
-      .using("btree", table.state.asc().nullsLast(), table.ownerExpiresAt.asc().nullsLast())
       .where(
         sql`(${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]))`,
       ),

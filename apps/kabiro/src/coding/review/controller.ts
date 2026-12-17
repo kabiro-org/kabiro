@@ -495,10 +495,10 @@ export function createVisualReviewController(
         .where(and(eq(agentTurn.id, turnID), query`${agentTurn.meta} ? 'reviewFeedbackBatch'`));
       return bundle ? feedbackToolCatalogue : [];
     },
-    async call(turnID: string, ownerToken: string, raw: unknown): Promise<BuildBrowserResult> {
+    async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = feedbackToolCallInput.parse(raw);
       let result: BuildBrowserResult | undefined;
-      const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
+      const allowed = await turns.validateExecution(turnID, async (sql) => {
         result = await executeFeedbackToolInTx(sql, turnID, call, mediaBytes);
       });
       if (!allowed || !result)

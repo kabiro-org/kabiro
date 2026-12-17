@@ -281,8 +281,7 @@ test.each(["staging-never-tags", "personal-seeds-base-tag", "fallback-NotFound"]
           return;
         }
         const { turns, turn } = await admitTicketTurn(f);
-        if (!(await turns.claimPending(turn.id, 60_000))?.ownerToken)
-          throw new Error("Lease missing");
+        if (!(await turns.claimPending(turn.id))) throw new Error("Turn claim missing");
         const ws1 = await runtime.startPersisted(f.changeID, f.userID);
         if (!ws1) throw new Error("Ticket workspace missing");
         track(ws1.id);

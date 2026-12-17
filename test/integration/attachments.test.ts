@@ -30,7 +30,7 @@ import { fixtureValue } from "../fixtures/value";
 const { uid, sha, withEnv, withOwnedResource, seedMember, seedUser } = h;
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
-type Lease = { id: string; ownerToken: string };
+type TurnRef = { id: string };
 type Store = ReturnType<typeof createAttachmentStore>;
 type Tools = ReturnType<typeof createAttachmentTools>;
 type Turns = ReturnType<typeof createAgentTurnStore>;
@@ -45,8 +45,8 @@ const rejects = (p: Promise<unknown>, status: number) =>
 const readTxt = async (s: Store, u: string, id: string) => (await s.read(u, id)).text();
 const mkStore = (db: Fixture["database"], ext = decodeText) =>
   createAttachmentStore(db, memoryPrivateObjects(), ext);
-const tool = (tools: Tools, t: Lease, name: "attachment_read" | "attachment_list", id?: string) =>
-  tools.call(t.id, t.ownerToken, { name, arguments: id ? { id } : {} });
+const tool = (tools: Tools, t: TurnRef, name: "attachment_read" | "attachment_list", id?: string) =>
+  tools.call(t.id, { name, arguments: id ? { id } : {} });
 
 function makeCtx<F extends Fixture>(f: F) {
   const sql = f.database.client;
@@ -90,8 +90,8 @@ function makeCtx<F extends Fixture>(f: F) {
       review.create(f.changeID, actorId, { commandId: uid(), kind, body }),
     claim: (turnId: string, onPrep?: (id: string) => Promise<void>) =>
       h.claimAndDispatchTurn(f.database, turnId, { onPrep }),
-    settle: async (turns: Turns, t: Lease, msg: string, commit = false) => {
-      await turns.settle(t.id, t.ownerToken, "completed", msg);
+    settle: async (turns: Turns, t: TurnRef, msg: string, commit = false) => {
+      await turns.settle(t.id, "completed", msg);
       if (commit)
         await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
     },
