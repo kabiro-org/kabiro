@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DbExecutor } from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   agentTurn,
@@ -336,8 +336,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
   return async (projectID: string, entryID: string, userID: string, value: unknown) => {
     const input = confirmEpicProposalInput.parse(value);
     const digest = createHash("sha256").update(JSON.stringify(input.proposal)).digest("hex");
-    return database.db.transaction(async (tx) => {
-      await projectAuthorityIn(tx, userID, projectID);
+    const checkReplay = async (tx: DbExecutor) => {
       const [replay] = await tx
         .select({
           id: epic.id,
@@ -354,73 +353,105 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
             eq(epic.confirmationProposalEntryId, entryID),
           ),
         );
-      if (replay?.confirmation) {
-        if (
-          replay.confirmationCommandId !== input.commandId ||
-          replay.confirmationProposalEntryId !== entryID ||
-          replay.projectId !== projectID ||
-          replay.createdBy !== userID ||
-          replay.confirmation.inputDigest !== digest
-        ) {
-          throw new CommandError(
-            "conflict",
-            "This proposal was already confirmed with another decision",
-          );
-        }
-        return { epicId: replay.id, ticketIds: replay.confirmation.members };
+      if (!replay?.confirmation) return null;
+      if (
+        replay.confirmationCommandId !== input.commandId ||
+        replay.confirmationProposalEntryId !== entryID ||
+        replay.projectId !== projectID ||
+        replay.createdBy !== userID ||
+        replay.confirmation.inputDigest !== digest
+      ) {
+        throw new CommandError(
+          "conflict",
+          "This proposal was already confirmed with another decision",
+        );
       }
-      const entry = await loadProposalEntry(tx, projectID, entryID, userID);
-      const { existing, reused } = await lockAndVerifyTickets(tx, projectID, input, entry.ticketID);
-      const convertOrigin = entry.ticketID
-        ? await validateOriginTicket(
-            tx,
-            entry.ticketID,
-            entry.payload,
-            existing.get(entry.ticketID),
-            reused,
-          )
-        : false;
-      const epicID = crypto.randomUUID();
-      const identities = new Map(
-        input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
-      );
-      const members = [...identities.values()];
-      await tx.insert(epic).values({
-        id: epicID,
-        projectId: projectID,
-        title: input.proposal.epic.title,
-        description: input.proposal.epic.description,
-        createdBy: userID,
-        confirmationCommandId: input.commandId,
-        confirmationProposalEntryId: entryID,
-        confirmation: {
-          originTicketId: entry.ticketID,
-          inputDigest: digest,
-          members,
-        },
+      return { epicId: replay.id, ticketIds: replay.confirmation.members };
+    };
+    try {
+      return await database.db.transaction(async (tx) => {
+        await projectAuthorityIn(tx, userID, projectID);
+        const replayed = await checkReplay(tx);
+        if (replayed) return replayed;
+        const entry = await loadProposalEntry(tx, projectID, entryID, userID);
+        const { existing, reused } = await lockAndVerifyTickets(
+          tx,
+          projectID,
+          input,
+          entry.ticketID,
+        );
+        const convertOrigin = entry.ticketID
+          ? await validateOriginTicket(
+              tx,
+              entry.ticketID,
+              entry.payload,
+              existing.get(entry.ticketID),
+              reused,
+            )
+          : false;
+        const epicID = crypto.randomUUID();
+        const identities = new Map(
+          input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
+        );
+        const members = [...identities.values()];
+        await tx.insert(epic).values({
+          id: epicID,
+          projectId: projectID,
+          title: input.proposal.epic.title,
+          description: input.proposal.epic.description,
+          createdBy: userID,
+          confirmationCommandId: input.commandId,
+          confirmationProposalEntryId: entryID,
+          confirmation: {
+            originTicketId: entry.ticketID,
+            inputDigest: digest,
+            members,
+          },
+        });
+        await persistMembersAndDependencies(
+          tx,
+          projectID,
+          userID,
+          epicID,
+          input,
+          reused,
+          identities,
+        );
+        if (convertOrigin && entry.ticketID) {
+          const origin = existing.get(entry.ticketID);
+          if (!origin) {
+            throw new CommandError(
+              "conflict",
+              "The origin Ticket changed. Review and confirm again",
+            );
+          }
+          await convertOriginTicketIn(tx, projectID, entry.ticketID, epicID, origin.version);
+        }
+        const invalidatedTickets =
+          convertOrigin && entry.ticketID ? [...reused, entry.ticketID] : reused;
+        await notifyInvalidation(tx, [
+          { projectId: projectID, scope: "planning" },
+          ...invalidatedTickets.flatMap((ticketId) =>
+            ticketInvalidationEvents({
+              projectId: projectID,
+              ticketId,
+              planning: true,
+              conversation: true,
+            }),
+          ),
+        ]);
+        return { epicId: epicID, ticketIds: members };
       });
-      await persistMembersAndDependencies(tx, projectID, userID, epicID, input, reused, identities);
-      if (convertOrigin && entry.ticketID) {
-        const origin = existing.get(entry.ticketID);
-        if (!origin) {
-          throw new CommandError("conflict", "The origin Ticket changed. Review and confirm again");
-        }
-        await convertOriginTicketIn(tx, projectID, entry.ticketID, epicID, origin.version);
+    } catch (cause) {
+      if (isUniqueViolation(cause)) {
+        const replayed = await checkReplay(database.db);
+        if (replayed) return replayed;
+        throw new CommandError(
+          "conflict",
+          "This proposal was already confirmed with another decision",
+        );
       }
-      const invalidatedTickets =
-        convertOrigin && entry.ticketID ? [...reused, entry.ticketID] : reused;
-      await notifyInvalidation(tx, [
-        { projectId: projectID, scope: "planning" },
-        ...invalidatedTickets.flatMap((ticketId) =>
-          ticketInvalidationEvents({
-            projectId: projectID,
-            ticketId,
-            planning: true,
-            conversation: true,
-          }),
-        ),
-      ]);
-      return { epicId: epicID, ticketIds: members };
-    });
+      throw cause;
+    }
   };
 }

@@ -34,7 +34,7 @@ export function kabiroForgeIssuer(
   async function developer(userID: string) {
     const [allowed] = await database.client`
       SELECT u.id FROM auth."user" u
-      WHERE u.id=${userID} AND u.disabled_at IS NULL AND u.directory_disabled_at IS NULL
+      WHERE u.id=${userID} AND u.disabled_at IS NULL
         AND (u.administrator_since IS NOT NULL
           OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE user_id=${userID} AND role='developer'))`;
     if (!allowed) throw new APIError("FORBIDDEN", { message: "Developer access required" });

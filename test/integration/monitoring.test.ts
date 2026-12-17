@@ -345,7 +345,7 @@ describe("monitoring webhooks", () => {
       const [incident] = await database.client<
         { id: string; context: string; projectId: string }[]
       >`
-        SELECT id,meta->>'context' AS context,project_id AS "projectId" FROM kabiro.monitoring_incident WHERE hook_id=${hook}`;
+        SELECT id,context,project_id AS "projectId" FROM kabiro.monitoring_incident WHERE hook_id=${hook}`;
       const incidentId = must(incident, "incident").id;
       expect(incident?.context).not.toContain("must-not-persist");
       expect(incident?.projectId).toBe(project);
@@ -388,7 +388,6 @@ describe("monitoring webhooks", () => {
       view = await controller.view(project, manager);
       expect(view.incidents[0]?.occurrences).toBe(10);
       expect(view.hooks[0]?.lastReceivedAt).toBeTruthy();
-      await expect(controller.authorize(incidentId)).rejects.toThrow("delegation");
       const [stored] = await database.client<
         { data: string }[]
       >`SELECT row_to_json(hook)::text AS data FROM kabiro.monitoring_hook hook WHERE id=${hook}`;

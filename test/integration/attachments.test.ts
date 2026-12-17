@@ -180,11 +180,18 @@ fTest(
         expect(rows[0]?.shared, content).toBe(true);
       }
     }
+    const unpublished = await h.uploadAttachment(
+      store,
+      f.projectID,
+      f.userID,
+      "private.txt",
+      bytes,
+    );
     const pending = x.mk("pending.txt", bytes);
     await store.begin(f.userID, pending);
     const foreign = await h.uploadAttachment(store, otherProj, f.userID, "foreign.txt", bytes);
     for (const [actor, item] of [
-      [other, input],
+      [other, unpublished],
       [f.userID, pending],
       [f.userID, foreign],
     ] as const) {

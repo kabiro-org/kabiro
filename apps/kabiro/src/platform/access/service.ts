@@ -12,6 +12,7 @@ import {
 import { authAccount, authSession, authUser, projectMembership } from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { reportFailure } from "../server/failure-log";
 import { projectAuthorityIn, requireActiveAccountIn, requireSystemManagerIn } from "./authority";
 import type {
@@ -111,55 +112,60 @@ async function writeMembershipIn(
   return saved;
 }
 
+async function changeMembershipIn(
+  db: DbExecutor,
+  input: { projectID: string; actorID: string; target: MembershipSetting | { userID: string } },
+): Promise<Membership | null> {
+  await projectAuthorityIn(db, input.actorID, input.projectID, true);
+  const [target] = await db
+    .select({ id: authUser.id })
+    .from(authUser)
+    .where(
+      "email" in input.target
+        ? eq(authUser.email, input.target.email.toLowerCase())
+        : eq(authUser.id, input.target.userID),
+    );
+  if (!target) throw new CommandError("not-found", "Account not found");
+  const [previous] = await db
+    .select({
+      userId: projectMembership.userId,
+      role: projectMembership.role,
+      manageProject: projectMembership.manageProject,
+    })
+    .from(projectMembership)
+    .where(
+      and(
+        eq(projectMembership.projectId, input.projectID),
+        eq(projectMembership.userId, target.id),
+      ),
+    );
+  const setting = "email" in input.target ? input.target : null;
+  if (setting) {
+    await requireActiveAccountIn(db, target.id);
+    if (
+      target.id === input.actorID &&
+      setting.role === "developer" &&
+      previous?.role !== "developer"
+    )
+      throw new CommandError("forbidden", "Another Project Manager must grant Developer access");
+  }
+  if (previous?.manageProject && !setting?.manageProject)
+    await ensureOtherProjectManagerIn(db, input.projectID, target.id);
+  return writeMembershipIn(db, input.projectID, input.actorID, target.id, previous, setting);
+}
+
+const membershipLocks = createKeyedQueue();
+
 export function createMembershipCommands(database: Database) {
   return {
-    async change(input: {
+    change: (input: {
       projectID: string;
       actorID: string;
       target: MembershipSetting | { userID: string };
-    }): Promise<Membership | null> {
-      return database.db.transaction(async (db) => {
-        await projectAuthorityIn(db, input.actorID, input.projectID, true);
-        const [target] = await db
-          .select({ id: authUser.id })
-          .from(authUser)
-          .where(
-            "email" in input.target
-              ? eq(authUser.email, input.target.email.toLowerCase())
-              : eq(authUser.id, input.target.userID),
-          );
-        if (!target) throw new CommandError("not-found", "Account not found");
-        const [previous] = await db
-          .select({
-            userId: projectMembership.userId,
-            role: projectMembership.role,
-            manageProject: projectMembership.manageProject,
-          })
-          .from(projectMembership)
-          .where(
-            and(
-              eq(projectMembership.projectId, input.projectID),
-              eq(projectMembership.userId, target.id),
-            ),
-          );
-        const setting = "email" in input.target ? input.target : null;
-        if (setting) {
-          await requireActiveAccountIn(db, target.id);
-          if (
-            target.id === input.actorID &&
-            setting.role === "developer" &&
-            previous?.role !== "developer"
-          )
-            throw new CommandError(
-              "forbidden",
-              "Another Project Manager must grant Developer access",
-            );
-        }
-        if (previous?.manageProject && !setting?.manageProject)
-          await ensureOtherProjectManagerIn(db, input.projectID, target.id);
-        return writeMembershipIn(db, input.projectID, input.actorID, target.id, previous, setting);
-      });
-    },
+    }): Promise<Membership | null> =>
+      membershipLocks.run(input.projectID, () =>
+        database.db.transaction((db) => changeMembershipIn(db, input)),
+      ),
   };
 }
 

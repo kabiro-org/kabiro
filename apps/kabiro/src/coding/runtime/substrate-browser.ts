@@ -184,7 +184,7 @@ function createRelay(
     return found;
   };
   return {
-    openAppSocket(app: string, req: Request, path: string) {
+    async openAppSocket(app: string, req: Request, path: string) {
       const { target } = assertApp(app);
       req.signal.throwIfAborted();
       return hub.openBrowserAppSocket(fixed.attemptID, app, req, path, {
@@ -193,7 +193,7 @@ function createRelay(
         target,
       });
     },
-    requestApp(app: string, req: Request, path: string) {
+    async requestApp(app: string, req: Request, path: string) {
       assertApp(app);
       req.signal.throwIfAborted();
       return hub.requestBrowserApp(fixed.attemptID, app, req, path);

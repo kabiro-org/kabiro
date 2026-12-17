@@ -79,7 +79,7 @@ export const conversationContext = kabiroSchema.table(
     previousContextId: uuid("previous_context_id"),
     original: boolean("original").default(false).notNull(),
     archivedSession: jsonb("archived_session"),
-    transcript: jsonb("transcript").default([]).notNull(),
+    transcript: jsonb("transcript").default([]),
   },
   (t): PgTableExtraConfigValue[] => [
     unique("conversation_context_command_id_key").on(t.commandId),

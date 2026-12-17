@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
@@ -190,7 +190,7 @@ export async function prepareBrowserSession(
   turns: BrowserTurnStore,
   turnID: string,
 ) {
-  const ownerID = turnID;
+  const ownerID = createHash("sha256").update(turnID).digest("hex");
   const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
   let session: BrowserSession | undefined;
   let bindingIntent: unknown;

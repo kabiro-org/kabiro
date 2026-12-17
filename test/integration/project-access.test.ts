@@ -412,7 +412,7 @@ test(
         await expect(planning.getProjectBoard(unknownUserID, first.projectID)).rejects.toThrow(
           "Account access is disabled",
         );
-        for (const column of ["disabled_at", "directory_disabled_at"] as const) {
+        for (const column of ["disabled_at"] as const) {
           await database.client.unsafe(`UPDATE auth."user" SET ${column}=now() WHERE id=$1`, [
             user.id,
           ]);

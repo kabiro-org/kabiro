@@ -455,7 +455,7 @@ export function createPlanningService(
         : outline;
     },
 
-    setProjectBackground(
+    async setProjectBackground(
       userID: string,
       rawInput: z.input<typeof projectBackgroundInput>,
     ): Promise<PlanningProject> {

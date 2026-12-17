@@ -124,6 +124,15 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
           disabledAt: { type: "date", required: false, input: false, returned: false },
         },
       },
+      externalIdentity: {
+        modelName: "external_identity",
+        fields: {
+          userId: { type: "string", required: true },
+          issuer: { type: "string", required: true },
+          subject: { type: "string", required: true },
+          createdAt: { type: "date", required: false },
+        },
+      },
     },
     hooks: {
       before: [

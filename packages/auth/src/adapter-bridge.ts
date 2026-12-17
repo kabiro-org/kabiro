@@ -43,20 +43,22 @@ export function createExternalIdentityStore(db: AuthDatabase["db"]): ExternalIde
   }
 
   async function createExternalIdentity(
-    _database: DBTransactionAdapter,
+    database: DBTransactionAdapter,
     input: { issuer: string; subject: string; userId: string },
   ): Promise<ExternalIdentityRecord> {
     try {
-      const [created] = await db
-        .insert(authExternalIdentity)
-        .values({
-          id: crypto.randomUUID(),
+      const created = await database.create<
+        Omit<ExternalIdentityRecord, "id">,
+        ExternalIdentityRecord
+      >({
+        model: "external_identity",
+        data: {
           userId: input.userId,
           issuer: input.issuer,
           subject: input.subject,
-        })
-        .returning();
-      if (!created) throw new Error("External identity insert returned no row");
+          createdAt: new Date(),
+        },
+      });
       return created;
     } catch (cause) {
       if (isUniqueViolation(cause))

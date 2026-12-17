@@ -13,6 +13,7 @@ import {
 import { slugifyAgentName } from "#domain/project-agents";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import {
   ACTIVE_INCIDENT_STATES,
   inputAssignmentsIn,
@@ -307,6 +308,8 @@ async function upsertMonitoringHookIn(
   }
 }
 
+const monitoringHookLocks = createKeyedQueue();
+
 export function createMonitoringController(
   database: MonitoringDatabase,
   signingKey: string,
@@ -506,11 +509,13 @@ export function createMonitoringController(
       if (!rateLimiter.consume(id)) {
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
       }
-      const result = await database.db.transaction(async (db) => {
-        const hook = await loadAuthenticatedHookIn(db, id, presented);
-        const counts = await ingestIncidentSignals(db, hook, id, payloadDigest, signals, true);
-        return { projectId: hook.projectId, limited: false, ...counts };
-      });
+      const result = await monitoringHookLocks.run(id, () =>
+        database.db.transaction(async (db) => {
+          const hook = await loadAuthenticatedHookIn(db, id, presented);
+          const counts = await ingestIncidentSignals(db, hook, id, payloadDigest, signals, true);
+          return { projectId: hook.projectId, limited: false, ...counts };
+        }),
+      );
       if (result.accepted) wake(result.projectId);
       return result;
     },

@@ -309,6 +309,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         .where(diagnosingWhere);
       if (!current)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
+      await monitoringAuthorityIn(database, db, incident.id);
       const settledBase = {
         diagnosis: result as unknown as Record<string, unknown>,
         settledAt: query<Date>`now()`,

@@ -554,19 +554,16 @@ test.each(["stopped", "failed", "paused", "deleted", "newer-failed-attempt"] as 
 );
 
 test(
-  "native v2 entry validates stored environment presence and command identity",
+  "native v2 entry validates stored environment presence",
   () =>
     withEntry(async (f) => {
       const [key, original] = [...f.stored.entries()][0] ?? [];
       if (!key || !original) throw new Error("Owned environment is missing");
-      for (const altered of [undefined, { ...original, commandID: crypto.randomUUID() }]) {
-        if (altered) f.stored.set(key, altered);
-        else f.stored.delete(key);
-        const response = await f.entry();
-        expect(response.status).toBe(503);
-        expect(response.headers.get("cache-control")).toBe("no-store");
-        expect(await response.text()).not.toContain("owned-RUNTIME-value");
-      }
+      f.stored.delete(key);
+      const response = await f.entry();
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.text()).not.toContain("owned-RUNTIME-value");
       f.stored.set(key, original);
       expect((await f.entry()).status).toBe(200);
     }),

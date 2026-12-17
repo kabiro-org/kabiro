@@ -205,7 +205,7 @@ CREATE TABLE "kabiro"."conversation_context" (
 	"previous_context_id" uuid,
 	"original" boolean DEFAULT false NOT NULL,
 	"archived_session" jsonb,
-	"transcript" jsonb DEFAULT '[]' NOT NULL,
+	"transcript" jsonb DEFAULT '[]',
 	CONSTRAINT "conversation_context_conv_ordinal_key" UNIQUE("conversation_id","ordinal")
 );
 
@@ -759,6 +759,17 @@ CREATE TABLE "kabiro"."skill" (
 	CONSTRAINT "skill_scope_check" CHECK ((("scope" = 'personal'::text) AND ("owner_id" IS NOT NULL) AND ("project_id" IS NULL)) OR (("scope" = 'project'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NOT NULL)) OR (("scope" = 'system'::text) AND ("owner_id" IS NULL) AND ("project_id" IS NULL)))
 );
 
+CREATE TABLE "auth"."ssoProvider" (
+	"id" text PRIMARY KEY,
+	"issuer" text NOT NULL,
+	"oidcConfig" text,
+	"samlConfig" text,
+	"userId" uuid,
+	"providerId" text NOT NULL CONSTRAINT "ssoProvider_providerId_key" UNIQUE,
+	"organizationId" text,
+	"domain" text NOT NULL
+);
+
 CREATE TABLE "kabiro"."ticket" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
@@ -1122,6 +1133,7 @@ ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_verificat
 ALTER TABLE "kabiro"."skill" ADD CONSTRAINT "skill_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."skill" ADD CONSTRAINT "skill_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
 ALTER TABLE "kabiro"."skill" ADD CONSTRAINT "skill_current_created_by_user_id_fkey" FOREIGN KEY ("current_created_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "auth"."ssoProvider" ADD CONSTRAINT "ssoProvider_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_epic_id_epic_id_fkey" FOREIGN KEY ("epic_id") REFERENCES "kabiro"."epic"("id");
@@ -1155,5 +1167,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'ece798c4154b1fb30c075561fc1154203f4a4021019f203c5682eaa88b180e43');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'f2d9cabcecbdc85150d13c556284cea6ae822872ca33c0c18013a38ca9ce1655');
 COMMIT;

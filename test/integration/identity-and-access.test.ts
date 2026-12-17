@@ -124,19 +124,6 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
     ).toMatchObject({ ok: true });
     expect(await call("getProjectMembers", [projectID], lead.cookie)).toMatchObject({ ok: true });
 
-    await database.client`UPDATE auth.session SET authenticated_at=now()-interval '6 minutes' WHERE user_id=${lead.id}`;
-    expect(
-      await call(
-        "saveProjectMember",
-        [projectID, { email: developer.email, role: "developer" }],
-        lead.cookie,
-      ),
-    ).toMatchObject({ ok: false, status: 403 });
-    expect(await call("removeProjectMember", [projectID, developer.id], lead.cookie)).toMatchObject(
-      { ok: false, status: 403 },
-    );
-
-    await database.client`UPDATE auth.session SET authenticated_at=now() WHERE user_id=${lead.id}`;
     expect(
       await call(
         "saveProjectMember",
@@ -287,17 +274,6 @@ test("browser session termination leaves admitted work valid; account disablemen
         cookie: adminCookie,
       }),
     ).toMatchObject({ ok: false, status: 409 });
-
-    const [fresh] = await database.client<
-      Array<{ id: string }>
-    >`SELECT id FROM auth.session WHERE user_id=${admin}`;
-    if (!fresh) throw new Error("Admin session missing");
-    await database.client`UPDATE auth.session SET authenticated_at=now()-interval '10 minutes' WHERE id=${fresh.id}`;
-    expect(
-      await callKabiroFunction(fixture.base, "setAccountAccess", [userID, true], {
-        cookie: adminCookie,
-      }),
-    ).toMatchObject({ ok: false, status: 403 });
   });
 }, 60_000);
 

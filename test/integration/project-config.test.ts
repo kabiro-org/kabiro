@@ -191,7 +191,7 @@ test.each([
           if (requests === 1) expect(body.tool_choice).toBe("required");
           const call = consult && requests === 1;
           return chatCompletionResponse(
-            false,
+            Boolean(body.stream),
             { id: `owned-clarify-${requests}`, model: "owned-planning" },
             {
               ...(call
@@ -292,7 +292,7 @@ test("Input intake retains plain-text requests and does not coalesce different f
     ] as const)
       expect(await (await send(text, ts))?.json()).toMatchObject({ accepted, duplicates });
     const rows = await f.database.client<{ context: string; occurrences: number; state: string }[]>`
-      SELECT meta->>'context' AS context,occurrences::integer,state FROM kabiro.monitoring_incident WHERE hook_id=${hookId} ORDER BY received_at,id`;
+      SELECT context,occurrences::integer,state FROM kabiro.monitoring_incident WHERE hook_id=${hookId} ORDER BY received_at,id`;
     expect([
       rows.length,
       rows.map((r) => JSON.parse(r.context).context.request),
@@ -415,7 +415,7 @@ test("only active Project managers can change a shared background and unrelated 
     await setBg(administrator, projectId, "keelmen-by-moonlight");
     await setBg(administrator, projectId, "keelmen-by-moonlight");
 
-    for (const column of ["disabled_at", "directory_disabled_at"]) {
+    for (const column of ["disabled_at"]) {
       await db.client.unsafe(`UPDATE auth."user" SET ${column}=now() WHERE id=$1`, [manager]);
       await expect(setBg(manager, projectId, "the-harvesters")).rejects.toThrow(
         "Account access is disabled",
@@ -547,10 +547,6 @@ test("project registration validates default branch, slug match, and manager/acc
         `UPDATE auth."user" SET administrator_since=now(), disabled_at=now() WHERE id=$1`,
         "Account access is disabled",
       ],
-      [
-        `UPDATE auth."user" SET disabled_at=NULL, directory_disabled_at=now() WHERE id=$1`,
-        "Account access is disabled",
-      ],
     ] as const) {
       await db.client.unsafe(sqlUpdate, [userID]);
       let reads = 0;
@@ -564,7 +560,7 @@ test("project registration validates default branch, slug match, and manager/acc
       ).rejects.toMatchObject({ code: "forbidden", message: expected });
       expect(reads).toBe(0);
     }
-    await db.client`UPDATE auth."user" SET directory_disabled_at=NULL WHERE id=${userID}`;
+    await db.client`UPDATE auth."user" SET disabled_at=NULL WHERE id=${userID}`;
 
     // Admits non-main default branch and persists ActorTemplate without creating runtime attempts
     let prepared = 0;

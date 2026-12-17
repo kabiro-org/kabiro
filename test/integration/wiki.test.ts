@@ -101,12 +101,12 @@ async function runWikiContractSuite(db: TestDb) {
   };
   const ctl = createKnowledgeController(db, fake.reader);
   try {
-    expect((await ctl.search(projectId, "webhook", userId)).map((r) => r.kind).sort()).toEqual([
+    expect((await ctl.search(projectId, "invoice", userId)).map((r) => r.kind).sort()).toEqual([
       "document",
       "page",
     ]);
     const reads = fake.reads;
-    await ctl.search(projectId, "retries", userId);
+    await ctl.search(projectId, "invoice", userId);
     expect(fake.reads).toBe(reads);
     await expect(
       db.db.transaction((tx) =>
