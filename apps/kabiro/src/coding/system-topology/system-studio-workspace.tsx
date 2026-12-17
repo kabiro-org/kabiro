@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
@@ -50,74 +50,31 @@ const TABS: ReadonlyArray<{
   { id: "signals", icon: "signal", labelKey: "desktop.systemNavSignals" },
 ];
 
-const OTLP_REFRESH_COALESCE_MS = 1_500;
-
 export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(
     (prev = "topology") => props.initialTab ?? prev,
   );
 
   const isActive = () => Boolean(props.projectID && props.active !== false);
-  let lastFetchedProjectID = "";
-  let lastFetchAt = 0;
-  let pendingRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const clearPendingRefresh = () => {
-    if (pendingRefreshTimer !== undefined) {
-      clearTimeout(pendingRefreshTimer);
-      pendingRefreshTimer = undefined;
-    }
-  };
-
-  onCleanup(clearPendingRefresh);
-
-  // SSE reactivity: updates when OTLP topology, releases, incidents, or agents change,
-  // gated on active visibility and coalescing rapid OTLP refresh bursts cleanly.
   const studioQuery: LiveQuery<SystemTopologySnapshot | null> =
     createLiveQuery<SystemTopologySnapshot | null>({
       scope: () => (isActive() ? props.projectID : undefined),
       readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
       staleCacheKey: (projectId) => `system-studio:${projectId}`,
-      shouldRefresh: () => {
-        if (!isActive()) return false;
-        const currentProjectID = untrack(() => props.projectID);
-        if (lastFetchedProjectID !== currentProjectID) return true;
-        const elapsed = Date.now() - lastFetchAt;
-        if (elapsed >= OTLP_REFRESH_COALESCE_MS) return true;
-        if (pendingRefreshTimer === undefined) {
-          pendingRefreshTimer = setTimeout(() => {
-            pendingRefreshTimer = undefined;
-            if (!untrack(isActive) || untrack(() => props.projectID) !== currentProjectID) return;
-            void studioQuery.reload();
-          }, OTLP_REFRESH_COALESCE_MS - elapsed);
-        }
-        return false;
-      },
+      shouldRefresh: isActive,
       fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
-        clearPendingRefresh();
-        lastFetchedProjectID = projectID;
-        lastFetchAt = Date.now();
-        try {
-          const topo = await getProjectSystemTopology({
-            data: [projectID, { includeRepo: true }],
-            ...(signal ? { signal } : {}),
-          }).catch(() => null);
-          const previous = untrack(studioQuery.data);
-          return topo ?? (previous?.projectId === projectID ? previous : null);
-        } finally {
-          if (!signal?.aborted) {
-            lastFetchedProjectID = projectID;
-            lastFetchAt = Date.now();
-          }
-        }
+        const topo = await getProjectSystemTopology({
+          data: [projectID, { includeRepo: true }],
+          ...(signal ? { signal } : {}),
+        }).catch(() => null);
+        const previous = untrack(studioQuery.data);
+        return topo ?? (previous?.projectId === projectID ? previous : null);
       },
       fallbackError: "",
     });
 
-  const refresh = () => {
-    clearPendingRefresh();
-    return studioQuery.reload();
-  };
+  const refresh = () => studioQuery.reload();
 
   const topology = () => studioQuery.data() ?? null;
   const loading = () => studioQuery.loading() || (isActive() && studioQuery.data() === undefined);

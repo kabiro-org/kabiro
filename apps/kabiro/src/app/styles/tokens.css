@@ -1,7 +1,9 @@
+:root {
+  color-scheme: light;
+}
+
 :root,
 [data-background] {
-  color-scheme: light;
-
   --font-display: "Sansita", Georgia, serif;
   --font-interface: "Inter Variable", Inter, system-ui, sans-serif;
   --font-technical: "IBM Plex Mono", ui-monospace, monospace;
@@ -10,95 +12,116 @@
   --weight-semibold: 600;
   --touch-target: 44px;
 
-  --color-ink: #1d211d;
-  --color-ink-soft: #2a302a;
-  --color-ink-muted: #343c34;
-  --color-ink-faint: #616961;
+  --color-ink: light-dark(#1d211d, #f3f5f1);
+  --color-ink-soft: light-dark(#2a302a, #e2e7e1);
+  --color-ink-muted: light-dark(#343c34, #c2cbc2);
+  --color-ink-faint: light-dark(#616961, #929d93);
   --color-ink-inverse: #f8f7f2;
-  --color-paper: #f7f5ef;
-  --color-paper-cool: #eef1ed;
-  --color-river: #667f82;
+  --color-paper: light-dark(#f7f5ef, #171c19);
+  --color-paper-cool: light-dark(#eef1ed, #131715);
+  --color-river: light-dark(#667f82, #68a4ab);
   --color-river-deep: #3f5e63;
-  --color-river-soft: color-mix(in srgb, var(--color-river-deep) 14%, transparent);
-  --color-moss: #65705d;
-  --color-wheat: #a58c59;
-  --color-danger: #84453d;
-  --color-danger-soft: rgb(148 85 77 / 12%);
-  --color-success: #47735d;
-  --color-success-soft: rgb(71 115 93 / 13%);
-  --color-warning: #7f6128;
-  --color-warning-soft: rgb(146 113 55 / 14%);
+  --color-river-soft: light-dark(
+    color-mix(in srgb, var(--color-river-deep) 14%, transparent),
+    color-mix(in srgb, var(--color-river-deep) 22%, transparent)
+  );
+  --color-moss: light-dark(#65705d, #8ba682);
+  --color-wheat: light-dark(#a58c59, #d8ba7c);
+  --color-danger: light-dark(#84453d, #f28b7e);
+  --color-danger-soft: light-dark(rgb(148 85 77 / 12%), rgb(242 139 126 / 16%));
+  --color-success: light-dark(#47735d, #79c99e);
+  --color-success-soft: light-dark(rgb(71 115 93 / 13%), rgb(121 201 158 / 16%));
+  --color-warning: light-dark(#7f6128, #e7bc6c);
+  --color-warning-soft: light-dark(rgb(146 113 55 / 14%), rgb(231 188 108 / 16%));
   --color-focus: var(--color-river-deep);
-  --terminal-background: #f5f6f2;
+  --terminal-background: light-dark(#f5f6f2, #161b18);
 
-  --line-subtle: rgb(29 33 29 / 11%);
-  --line-default: rgb(29 33 29 / 17%);
-  --line-strong: rgb(29 33 29 / 28%);
-  --line-accent: color-mix(in srgb, var(--color-river-deep) 28%, transparent);
-  --line-danger: rgb(148 85 77 / 28%);
+  --line-subtle: light-dark(rgb(29 33 29 / 11%), rgb(255 255 255 / 11%));
+  --line-default: light-dark(rgb(29 33 29 / 17%), rgb(255 255 255 / 18%));
+  --line-strong: light-dark(rgb(29 33 29 / 28%), rgb(255 255 255 / 30%));
+  --line-accent: light-dark(
+    color-mix(in srgb, var(--color-river-deep) 28%, transparent),
+    color-mix(in srgb, var(--color-river-deep) 38%, transparent)
+  );
+  --line-danger: light-dark(rgb(148 85 77 / 28%), rgb(242 139 126 / 34%));
 
   /* Apple Liquid Glass optical edge & specular sheen grammar */
-  --glass-subtle: rgb(var(--surface-rgb) / 42%);
-  --glass-border-subtle: rgb(255 255 255 / 44%);
-  --glass-border: rgb(255 255 255 / 58%);
-  --glass-border-strong: rgb(255 255 255 / 72%);
-  --glass-specular-top: rgb(255 255 255 / 82%);
-  --glass-specular-inner: rgb(255 255 255 / 42%);
+  --glass-subtle: light-dark(rgb(var(--surface-rgb) / 42%), rgb(255 255 255 / 7%));
+  --glass-border-subtle: light-dark(rgb(255 255 255 / 44%), rgb(255 255 255 / 12%));
+  --glass-border: light-dark(rgb(255 255 255 / 58%), rgb(255 255 255 / 18%));
+  --glass-border-strong: light-dark(rgb(255 255 255 / 72%), rgb(255 255 255 / 26%));
+  --glass-specular-top: light-dark(rgb(255 255 255 / 82%), rgb(255 255 255 / 22%));
+  --glass-specular-inner: light-dark(rgb(255 255 255 / 42%), rgb(255 255 255 / 8%));
   --glass-sheen: linear-gradient(
     180deg,
-    rgb(255 255 255 / 34%) 0%,
-    rgb(255 255 255 / 8%) 42%,
+    light-dark(rgb(255 255 255 / 34%), rgb(255 255 255 / 11%)) 0%,
+    light-dark(rgb(255 255 255 / 8%), rgb(255 255 255 / 3%)) 42%,
     rgb(255 255 255 / 0%) 100%
   );
   --glass-sheen-hover: linear-gradient(
     180deg,
-    rgb(255 255 255 / 44%) 0%,
-    rgb(255 255 255 / 14%) 46%,
-    rgb(255 255 255 / 2%) 100%
+    light-dark(rgb(255 255 255 / 44%), rgb(255 255 255 / 16%)) 0%,
+    light-dark(rgb(255 255 255 / 14%), rgb(255 255 255 / 6%)) 46%,
+    light-dark(rgb(255 255 255 / 2%), rgb(255 255 255 / 1%)) 100%
   );
-  --material-segment-active: var(--material-chrome-hover);
+  --material-segment-active: light-dark(var(--material-chrome-hover), rgb(255 255 255 / 16%));
   --shadow-segment-active: var(--shadow-control);
 
   --surface-rgb: 250 250 247;
-  --material-chrome: rgb(var(--surface-rgb) / 58%);
-  --material-chrome-hover: rgb(var(--surface-rgb) / 76%);
+  --material-chrome: light-dark(rgb(var(--surface-rgb) / 58%), rgb(var(--surface-rgb) / 56%));
+  --material-chrome-hover: light-dark(rgb(var(--surface-rgb) / 76%), rgb(var(--surface-rgb) / 72%));
   --material-window: rgb(var(--surface-rgb) / 68%);
   --material-document: rgb(var(--surface-rgb) / 76%);
   --material-popover: rgb(var(--surface-rgb) / 78%);
   --material-document-popover: rgb(var(--surface-rgb) / 84%);
   --material-panel: rgb(var(--surface-rgb) / 58%);
-  --material-card: rgb(var(--surface-rgb) / 58%);
-  --material-card-hover: rgb(var(--surface-rgb) / 76%);
-  --material-board-card: rgb(var(--surface-rgb) / 82%);
-  --material-board-card-hover: rgb(var(--surface-rgb) / 92%);
-  --material-input: rgb(255 255 252 / 54%);
-  --material-tooltip: rgb(var(--surface-rgb) / 84%);
-  --material-message-user: color-mix(in srgb, var(--color-river-deep) 14%, var(--material-chrome));
-  --material-code: rgb(29 33 29 / 6%);
-  --material-accent: color-mix(in srgb, var(--color-river-deep) 12%, transparent);
-  --material-accent-strong: color-mix(in srgb, var(--color-river-deep) 20%, transparent);
+  --material-card: light-dark(rgb(var(--surface-rgb) / 58%), rgb(var(--surface-rgb) / 56%));
+  --material-card-hover: light-dark(rgb(var(--surface-rgb) / 76%), rgb(var(--surface-rgb) / 72%));
+  --material-board-card: light-dark(rgb(var(--surface-rgb) / 82%), rgb(var(--surface-rgb) / 78%));
+  --material-board-card-hover: light-dark(
+    rgb(var(--surface-rgb) / 92%),
+    rgb(var(--surface-rgb) / 88%)
+  );
+  --material-input: light-dark(rgb(255 255 252 / 54%), rgb(255 255 255 / 7%));
+  --material-tooltip: light-dark(rgb(var(--surface-rgb) / 84%), rgb(var(--surface-rgb) / 86%));
+  --material-message-user: light-dark(
+    color-mix(in srgb, var(--color-river-deep) 14%, var(--material-chrome)),
+    color-mix(in srgb, var(--color-river-deep) 18%, var(--material-chrome))
+  );
+  --material-code: light-dark(rgb(29 33 29 / 6%), rgb(255 255 255 / 8%));
+  --material-accent: light-dark(
+    color-mix(in srgb, var(--color-river-deep) 12%, transparent),
+    color-mix(in srgb, var(--color-river-deep) 16%, transparent)
+  );
+  --material-accent-strong: light-dark(
+    color-mix(in srgb, var(--color-river-deep) 20%, transparent),
+    color-mix(in srgb, var(--color-river-deep) 24%, transparent)
+  );
   --material-primary-sheen: linear-gradient(
     180deg,
-    rgb(255 255 255 / 22%) 0%,
+    light-dark(rgb(255 255 255 / 22%), rgb(255 255 255 / 24%)) 0%,
     rgb(255 255 255 / 4%) 48%,
-    rgb(0 0 0 / 10%) 100%
+    light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 12%)) 100%
   );
   --material-primary-sheen-hover: linear-gradient(
     180deg,
-    rgb(255 255 255 / 28%) 0%,
-    rgb(255 255 255 / 6%) 46%,
-    rgb(0 0 0 / 18%) 100%
+    light-dark(rgb(255 255 255 / 28%), rgb(255 255 255 / 34%)) 0%,
+    light-dark(rgb(255 255 255 / 6%), rgb(255 255 255 / 10%)) 46%,
+    light-dark(rgb(0 0 0 / 18%), rgb(0 0 0 / 6%)) 100%
   );
-  --material-danger: rgb(255 245 242 / 72%);
-  --material-metadata: rgb(var(--surface-rgb) / 48%);
-  --material-backdrop: rgb(29 33 29 / 16%);
-  --material-menu-backdrop: rgb(29 33 29 / 9%);
+  --material-danger: light-dark(rgb(255 245 242 / 72%), rgb(92 36 32 / 54%));
+  --material-metadata: light-dark(rgb(var(--surface-rgb) / 48%), rgb(255 255 255 / 7%));
+  --material-backdrop: light-dark(rgb(29 33 29 / 16%), rgb(5 8 7 / 46%));
+  --material-menu-backdrop: light-dark(rgb(29 33 29 / 9%), rgb(5 8 7 / 24%));
   --auth-brand-scrim-opacity: 0.78;
-  --material-auth-veil: rgb(247 245 239 / var(--auth-brand-scrim-opacity));
+  --material-auth-veil: light-dark(
+    rgb(247 245 239 / var(--auth-brand-scrim-opacity)),
+    rgb(14 19 17 / var(--auth-brand-scrim-opacity))
+  );
   --material-auth-scrim: linear-gradient(
     90deg,
     var(--material-auth-veil) 0% 62%,
-    rgb(247 245 239 / 26%) 100%
+    light-dark(rgb(247 245 239 / 26%), rgb(14 19 17 / 28%)) 100%
   );
 
   --frost-saturation-chrome: 1.72;
@@ -149,7 +172,7 @@
     inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
   --shadow-focus: 0 0 0 3px var(--color-river-soft);
   --shadow-selection-ring: 0 0 0 3px var(--color-river-soft);
-  --shadow-success-ring: 0 0 0 3px rgb(71 115 93 / 14%);
+  --shadow-success-ring: 0 0 0 3px light-dark(rgb(71 115 93 / 14%), rgb(121 201 158 / 22%));
   --shadow-accent-ring: 0 0 0 3px var(--color-river-soft);
 
   --radius-xs: 6px;
@@ -238,175 +261,102 @@
   --layer-modal: 80;
   --layer-toast: 90;
 
-  /* Richer, livelier paintings behind Liquid Glass */
+  /* Richer, livelier paintings behind Liquid Glass (default: seaport-at-sunrise) */
   --desktop-art: url("/art/seaport-at-sunrise.jpg");
   --desktop-art-position: center 48%;
   --desktop-art-filter: saturate(0.88) brightness(1.04) contrast(0.95);
-  --desktop-art-scrim: linear-gradient(rgb(244 244 237 / 30%), rgb(236 239 233 / 22%));
-}
-
-[data-background="seaport-at-sunrise"] {
-  --desktop-art: url("/art/seaport-at-sunrise.jpg");
-  --desktop-art-position: center 48%;
-  --desktop-art-filter: saturate(0.88) brightness(1.04) contrast(0.95);
-  --desktop-art-scrim: linear-gradient(rgb(244 244 237 / 30%), rgb(236 239 233 / 22%));
+  --desktop-art-scrim: linear-gradient(
+    light-dark(rgb(244 244 237 / 30%), rgb(12 18 17 / 42%)),
+    light-dark(rgb(236 239 233 / 22%), rgb(10 16 15 / 54%))
+  );
 }
 
 [data-background="the-harvesters"] {
-  --color-river: #927849;
+  --color-river: light-dark(#927849, #c2a068);
   --color-river-deep: #70552e;
   --surface-rgb: 252 249 243;
   --desktop-art: url("/art/the-harvesters.jpg");
   --desktop-art-position: center 45%;
   --desktop-art-filter: saturate(0.86) brightness(1.04) contrast(0.93);
-  --desktop-art-scrim: linear-gradient(rgb(248 244 232 / 32%), rgb(241 237 226 / 20%));
+  --desktop-art-scrim: linear-gradient(
+    light-dark(rgb(248 244 232 / 32%), rgb(20 15 10 / 46%)),
+    light-dark(rgb(241 237 226 / 20%), rgb(15 12 9 / 58%))
+  );
 }
 
 [data-background="vesuvius-from-portici"] {
-  --color-river: #7b7a8d;
+  --color-river: light-dark(#7b7a8d, #9c9ab8);
   --color-river-deep: #59596e;
   --surface-rgb: 248 249 252;
   --desktop-art: url("/art/vesuvius-from-portici.jpg");
   --desktop-art-position: center 48%;
   --desktop-art-filter: saturate(0.86) brightness(1.08) contrast(0.92);
-  --desktop-art-scrim: linear-gradient(rgb(239 239 232 / 26%), rgb(227 232 225 / 18%));
+  --desktop-art-scrim: linear-gradient(
+    light-dark(rgb(239 239 232 / 26%), rgb(14 15 22 / 40%)),
+    light-dark(rgb(227 232 225 / 18%), rgb(11 12 19 / 52%))
+  );
 }
 
 [data-background="gulf-of-marseille"] {
-  --color-river: #597994;
+  --color-river: light-dark(#597994, #70a0c4);
   --color-river-deep: #355978;
   --surface-rgb: 244 249 252;
   --desktop-art: url("/art/gulf-of-marseille.jpg");
   --desktop-art-position: center 48%;
   --desktop-art-filter: saturate(0.92) brightness(1.04) contrast(0.95);
-  --desktop-art-scrim: linear-gradient(rgb(237 244 248 / 28%), rgb(224 236 245 / 18%));
+  --desktop-art-scrim: linear-gradient(
+    light-dark(rgb(237 244 248 / 28%), rgb(10 17 24 / 42%)),
+    light-dark(rgb(224 236 245 / 18%), rgb(9 15 22 / 54%))
+  );
 }
 
 [data-background="grand-canal-venice"] {
-  --color-river: #6c8286;
+  --color-river: light-dark(#6c8286, #79aeb3);
   --color-river-deep: #405e65;
   --surface-rgb: 248 251 250;
   --desktop-art: url("/art/grand-canal-venice.jpg");
   --desktop-art-position: center 50%;
   --desktop-art-filter: saturate(0.88) brightness(1.02) contrast(0.95);
-  --desktop-art-scrim: linear-gradient(rgb(242 247 246 / 20%), rgb(231 240 241 / 14%));
+  --desktop-art-scrim: linear-gradient(
+    light-dark(rgb(242 247 246 / 20%), rgb(12 19 22 / 46%)),
+    light-dark(rgb(231 240 241 / 14%), rgb(10 17 20 / 58%))
+  );
 }
 
 [data-background="keelmen-by-moonlight"] {
-  --color-river: #85718a;
+  --color-river: light-dark(#85718a, #ad93b8);
   --color-river-deep: #624b69;
   --surface-rgb: 251 247 252;
   --desktop-art: url("/art/keelmen-by-moonlight.jpg");
   --desktop-art-position: center 46%;
   --desktop-art-filter: saturate(0.9) brightness(1.08) contrast(0.94);
-  --desktop-art-scrim: linear-gradient(rgb(239 231 242 / 24%), rgb(224 216 235 / 16%));
+  --desktop-art-scrim: linear-gradient(
+    light-dark(rgb(239 231 242 / 24%), rgb(16 12 22 / 40%)),
+    light-dark(rgb(224 216 235 / 16%), rgb(12 9 18 / 52%))
+  );
 }
 
 /* ==========================================================================
-   Dark Mode — Deep Obsidian Apple Liquid Glass over Atmospheric Night Scrims
+   Dark Mode — color-scheme + non-color/JS-read token overrides
    ========================================================================== */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 :root[data-theme="dark"],
 :root[data-theme="dark"] [data-background] {
-  color-scheme: dark;
-
-  --color-ink: #f3f5f1;
-  --color-ink-soft: #e2e7e1;
-  --color-ink-muted: #c2cbc2;
-  --color-ink-faint: #929d93;
   --color-ink-inverse: #0e1413;
-  --color-paper: #171c19;
-  --color-paper-cool: #131715;
-  --color-river: #68a4ab;
   --color-river-deep: #7ec4cc;
-  --color-river-soft: color-mix(in srgb, var(--color-river-deep) 22%, transparent);
-  --color-moss: #8ba682;
-  --color-wheat: #d8ba7c;
-  --color-danger: #f28b7e;
-  --color-danger-soft: rgb(242 139 126 / 16%);
-  --color-success: #79c99e;
-  --color-success-soft: rgb(121 201 158 / 16%);
-  --color-warning: #e7bc6c;
-  --color-warning-soft: rgb(231 188 108 / 16%);
-  --color-focus: var(--color-river-deep);
-  --terminal-background: #161b18;
-
-  --line-subtle: rgb(255 255 255 / 11%);
-  --line-default: rgb(255 255 255 / 18%);
-  --line-strong: rgb(255 255 255 / 30%);
-  --line-accent: color-mix(in srgb, var(--color-river-deep) 38%, transparent);
-  --line-danger: rgb(242 139 126 / 34%);
-
-  --glass-subtle: rgb(255 255 255 / 7%);
-  --glass-border-subtle: rgb(255 255 255 / 12%);
-  --glass-border: rgb(255 255 255 / 18%);
-  --glass-border-strong: rgb(255 255 255 / 26%);
-  --glass-specular-top: rgb(255 255 255 / 22%);
-  --glass-specular-inner: rgb(255 255 255 / 8%);
-  --glass-sheen: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 11%) 0%,
-    rgb(255 255 255 / 3%) 40%,
-    rgb(255 255 255 / 0%) 100%
-  );
-  --glass-sheen-hover: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 16%) 0%,
-    rgb(255 255 255 / 6%) 46%,
-    rgb(255 255 255 / 1%) 100%
-  );
-  --material-segment-active: rgb(255 255 255 / 16%);
-  --shadow-segment-active:
-    0 2px 8px rgb(0 0 0 / 32%), inset 0 1px 0 rgb(255 255 255 / 24%),
-    inset 0 0 0 0.5px rgb(255 255 255 / 12%);
-
   --surface-rgb: 20 27 25;
-  --material-chrome: rgb(var(--surface-rgb) / 56%);
-  --material-chrome-hover: rgb(var(--surface-rgb) / 72%);
-  --material-window: rgb(var(--surface-rgb) / 68%);
-  --material-document: rgb(var(--surface-rgb) / 76%);
-  --material-popover: rgb(var(--surface-rgb) / 78%);
-  --material-document-popover: rgb(var(--surface-rgb) / 84%);
-  --material-panel: rgb(var(--surface-rgb) / 58%);
-  --material-card: rgb(var(--surface-rgb) / 56%);
-  --material-card-hover: rgb(var(--surface-rgb) / 72%);
-  --material-board-card: rgb(var(--surface-rgb) / 78%);
-  --material-board-card-hover: rgb(var(--surface-rgb) / 88%);
-  --material-input: rgb(255 255 255 / 7%);
-  --material-tooltip: rgb(var(--surface-rgb) / 86%);
-  --material-message-user: color-mix(in srgb, var(--color-river-deep) 18%, var(--material-chrome));
-  --material-code: rgb(255 255 255 / 8%);
-  --material-accent: color-mix(in srgb, var(--color-river-deep) 16%, transparent);
-  --material-accent-strong: color-mix(in srgb, var(--color-river-deep) 24%, transparent);
-  --material-primary-sheen: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 24%) 0%,
-    rgb(255 255 255 / 4%) 46%,
-    rgb(0 0 0 / 12%) 100%
-  );
-  --material-primary-sheen-hover: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 34%) 0%,
-    rgb(255 255 255 / 10%) 48%,
-    rgb(0 0 0 / 6%) 100%
-  );
-  --material-danger: rgb(92 36 32 / 54%);
-  --material-metadata: rgb(255 255 255 / 7%);
-  --material-backdrop: rgb(5 8 7 / 46%);
-  --material-menu-backdrop: rgb(5 8 7 / 24%);
   --auth-brand-scrim-opacity: 0.72;
-  --material-auth-veil: rgb(14 19 17 / var(--auth-brand-scrim-opacity));
-  --material-auth-scrim: linear-gradient(
-    90deg,
-    var(--material-auth-veil) 0% 62%,
-    rgb(14 19 17 / 28%) 100%
-  );
-
   --frost-saturation-chrome: 1.85;
   --frost-saturation-popover: 1.95;
   --frost-saturation-window: 1.6;
   --frost-brightness-chrome: 1.08;
   --frost-brightness-window: 1.04;
-
+  --shadow-segment-active:
+    0 2px 8px rgb(0 0 0 / 32%), inset 0 1px 0 rgb(255 255 255 / 24%),
+    inset 0 0 0 0.5px rgb(255 255 255 / 12%);
   --shadow-control:
     0 8px 28px rgb(0 0 0 / 34%), 0 1px 2px rgb(0 0 0 / 28%),
     inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
@@ -426,58 +376,37 @@
   --shadow-window:
     0 28px 90px rgb(0 0 0 / 54%), 0 6px 16px rgb(0 0 0 / 32%),
     inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
-  --shadow-success-ring: 0 0 0 3px rgb(121 201 158 / 22%);
-
   --desktop-art-filter: saturate(1.12) brightness(0.58) contrast(1.06);
-  --desktop-art-scrim: linear-gradient(rgb(12 18 17 / 42%), rgb(10 16 15 / 54%));
-}
-
-:root[data-theme="dark"] [data-background="seaport-at-sunrise"] {
-  --color-river: #68a4ab;
-  --color-river-deep: #7ec4cc;
-  --surface-rgb: 20 27 25;
-  --desktop-art-filter: saturate(1.12) brightness(0.58) contrast(1.06);
-  --desktop-art-scrim: linear-gradient(rgb(12 18 17 / 42%), rgb(10 16 15 / 54%));
 }
 
 :root[data-theme="dark"] [data-background="the-harvesters"] {
-  --color-river: #c2a068;
   --color-river-deep: #dfbd7e;
   --surface-rgb: 29 24 18;
   --desktop-art-filter: saturate(1.14) brightness(0.54) contrast(1.06);
-  --desktop-art-scrim: linear-gradient(rgb(20 15 10 / 46%), rgb(15 12 9 / 58%));
 }
 
 :root[data-theme="dark"] [data-background="vesuvius-from-portici"] {
-  --color-river: #9c9ab8;
   --color-river-deep: #bab8e6;
   --surface-rgb: 22 23 32;
   --desktop-art-filter: saturate(1.08) brightness(0.64) contrast(1.04);
-  --desktop-art-scrim: linear-gradient(rgb(14 15 22 / 40%), rgb(11 12 19 / 52%));
 }
 
 :root[data-theme="dark"] [data-background="gulf-of-marseille"] {
-  --color-river: #70a0c4;
   --color-river-deep: #85c0eb;
   --surface-rgb: 17 24 32;
   --desktop-art-filter: saturate(1.16) brightness(0.58) contrast(1.06);
-  --desktop-art-scrim: linear-gradient(rgb(10 17 24 / 42%), rgb(9 15 22 / 54%));
 }
 
 :root[data-theme="dark"] [data-background="grand-canal-venice"] {
-  --color-river: #79aeb3;
   --color-river-deep: #8acbd1;
   --surface-rgb: 18 26 29;
   --desktop-art-filter: saturate(1.08) brightness(0.54) contrast(1.06);
-  --desktop-art-scrim: linear-gradient(rgb(12 19 22 / 46%), rgb(10 17 20 / 58%));
 }
 
 :root[data-theme="dark"] [data-background="keelmen-by-moonlight"] {
-  --color-river: #ad93b8;
   --color-river-deep: #cca8dc;
   --surface-rgb: 26 20 31;
   --desktop-art-filter: saturate(1.12) brightness(0.62) contrast(1.05);
-  --desktop-art-scrim: linear-gradient(rgb(16 12 22 / 40%), rgb(12 9 18 / 52%));
 }
 
 /* ==========================================================================
@@ -485,9 +414,7 @@
    ========================================================================== */
 @media (prefers-reduced-transparency: reduce) {
   :root,
-  [data-background],
-  :root[data-theme="dark"],
-  :root[data-theme="dark"] [data-background] {
+  [data-background] {
     --material-chrome: rgb(var(--surface-rgb));
     --material-chrome-hover: rgb(var(--surface-rgb));
     --material-window: rgb(var(--surface-rgb));

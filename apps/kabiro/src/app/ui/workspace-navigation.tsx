@@ -33,47 +33,6 @@ function positionNavigationPanel(
   );
 }
 
-function followRestoredFocus(root: HTMLElement | undefined, restore: () => void): () => void {
-  let frame = 0;
-  let active = true;
-  let observer: MutationObserver | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const controller = new AbortController();
-
-  const stop = () => {
-    if (!active) return;
-    active = false;
-    cancelAnimationFrame(frame);
-    observer?.disconnect();
-    if (timer !== undefined) clearTimeout(timer);
-    controller.abort();
-  };
-
-  frame = requestAnimationFrame(() => {
-    frame = 0;
-    if (!active) return;
-    restore();
-    // Watch late-loading header DOM replacements instead of polling until the user interacts.
-    observer = new MutationObserver(() => {
-      if (!active || frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (active && document.activeElement === document.body) restore();
-      });
-    });
-    observer.observe(root ?? document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden", "class", "style"],
-    });
-    timer = setTimeout(stop, 4000);
-    document.addEventListener("pointerdown", stop, { capture: true, signal: controller.signal });
-    document.addEventListener("keydown", stop, { capture: true, signal: controller.signal });
-  });
-  return stop;
-}
-
 /** The same sidebar stays mounted when it becomes a compact navigation popover. */
 export function createWorkspaceNavigation(options: {
   root(): HTMLElement | undefined;
@@ -85,15 +44,16 @@ export function createWorkspaceNavigation(options: {
   const [compact, setCompact] = createSignal(false);
   const [open, setOpen] = createSignal(false);
   let opener: HTMLButtonElement | undefined;
-  let stopFocusFollow: (() => void) | undefined;
-  onCleanup(() => stopFocusFollow?.());
+  let restoreFrame = 0;
+  onCleanup(() => cancelAnimationFrame(restoreFrame));
 
   const close = (restoreFocus = false) => {
     setOpen(false);
-    stopFocusFollow?.();
-    stopFocusFollow = undefined;
+    cancelAnimationFrame(restoreFrame);
+    restoreFrame = 0;
     if (!restoreFocus) return;
-    stopFocusFollow = followRestoredFocus(options.root(), () => {
+    restoreFrame = requestAnimationFrame(() => {
+      restoreFrame = 0;
       const target = isVisibleElement(opener)
         ? opener
         : Array.from(

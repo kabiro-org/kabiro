@@ -461,7 +461,7 @@ export type MCPLibraryView = {
     ownerId: string | null;
     projectId: string | null;
     editable: boolean;
-    cover?: z.infer<typeof libraryCoverState> | null | undefined;
+    cover?: LibraryCover | null | undefined;
     current: z.infer<typeof mcpRevision>;
     connection: {
       id: string;

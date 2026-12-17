@@ -71,11 +71,13 @@ export function Feedback(props: {
 
 // Only the acknowledgement expires. This never changes or retries the caller's save.
 export function SaveFeedback(props: { state: SaveFeedbackState }) {
-  const [expired, setExpired] = createSignal(false);
-  const state = createMemo(() => props.state);
-  createEffect(state, (currentState) => {
-    setExpired(false);
-    if (currentState !== "saved") return;
+  const [expired, setExpired] = createSignal(() => {
+    void props.state;
+    return false;
+  });
+  const saved = createMemo(() => props.state === "saved");
+  createEffect(saved, (isSaved) => {
+    if (!isSaved) return;
     const timer = setTimeout(() => setExpired(true), feedbackAcknowledgementMs);
     return () => clearTimeout(timer);
   });

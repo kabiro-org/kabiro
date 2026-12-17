@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
   BOARD_STATUS_LABELS,
   type BoardStage,
@@ -549,74 +549,31 @@ export function groupStageTickets(
   return buckets;
 }
 
-export function createStageImpactTracker(options: {
+const NO_IMPACTED_TICKETS: ReadonlySet<string> = new Set();
+
+export function createStageImpactTracker(_options: {
   tickets: () => readonly Ticket[];
   stage: (ticket: Ticket) => BoardStage | "history";
   incomplete: () => boolean;
-}) {
-  const [impacted, setImpacted] = createSignal<ReadonlySet<string>>(new Set());
-  let hydrated = false;
-  const known = new Map<string, BoardStage | "history">();
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const clearTimer = (id: string) => {
-    clearTimeout(timers.get(id));
-    timers.delete(id);
-  };
-  onCleanup(() => [...timers.keys()].forEach(clearTimer));
-  const mark = (id: string) => {
-    clearTimer(id);
-    setImpacted((s) => (s.has(id) ? s : new Set([...s, id])));
-    timers.set(
-      id,
-      setTimeout(() => {
-        timers.delete(id);
-        setImpacted((s) => {
-          const next = new Set(s);
-          return next.delete(id) ? next : s;
-        });
-      }, 450),
-    );
-  };
-  createChangeEffect(
-    () =>
-      `${+options.incomplete()}\n${options
-        .tickets()
-        .map((tk) => `${tk.id}\0${options.stage(tk)}`)
-        .join("\n")}`,
-    (sig) => {
-      const [head, ...lines] = sig.split("\n");
-      const entries = lines
-        .filter(Boolean)
-        .map((l) => l.split("\0") as [string, BoardStage | "history"]);
-      if (!hydrated && !entries.length && head === "1") return;
-      if (
-        !hydrated ||
-        (known.size > 0 && entries.length > 1 && entries.every(([id]) => !known.has(id)))
-      ) {
-        known.clear();
-        for (const [id, s] of entries) known.set(id, s);
-        hydrated = true;
-        return;
-      }
-      const nextIDs = new Set(entries.map(([id]) => id));
-      for (const [id, s] of entries) {
-        if (known.get(id) !== s) mark(id);
-        known.set(id, s);
-      }
-      for (const id of [...known.keys()]) if (!nextIDs.has(id)) known.delete(id);
-    },
-  );
-  return impacted;
+}): () => ReadonlySet<string> {
+  return () => NO_IMPACTED_TICKETS;
 }
 
 export function createBoardKeyboardTriage(options: {
   historyOpen: () => boolean;
   board: () => HTMLDivElement | undefined;
 }): void {
-  createEffect(options.historyOpen, (historyOpen) => {
-    if (historyOpen || typeof window === "undefined") return;
+  onSettled(() => {
+    if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (
+        options.historyOpen() ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      )
+        return;
       const delta = triageKeyDelta(event.key);
       const board = options.board();
       const target = event.target as HTMLElement | null;
