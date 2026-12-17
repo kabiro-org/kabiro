@@ -75,17 +75,6 @@
       > p:last-child {
         margin-bottom: 0;
       }
-      &:has(> input[type="checkbox"], > p > input[type="checkbox"]) {
-        list-style: none;
-        margin-inline-start: -1.5rem;
-        display: flex;
-        align-items: baseline;
-        gap: 0.5rem;
-      }
-      &:has(> input[type="checkbox"]:checked, > p > input[type="checkbox"]:checked) {
-        color: var(--color-ink-faint);
-        text-decoration: line-through;
-      }
     }
     blockquote {
       margin: 0.75em 0;
@@ -459,7 +448,6 @@
         opacity: 0.7;
       }
     }
-    .tiptap-task-list,
     ul[data-type="taskList"] {
       list-style: none;
       padding-inline-start: 0;
@@ -488,6 +476,18 @@
         text-decoration: line-through;
       }
     }
+  }
+
+  .markdown-body li:has(> input[type="checkbox"], > p > input[type="checkbox"]) {
+    list-style: none;
+    margin-inline-start: -1.5rem;
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+  .markdown-body li:has(> input[type="checkbox"]:checked, > p > input[type="checkbox"]:checked) {
+    color: var(--color-ink-faint);
+    text-decoration: line-through;
   }
 
   .rich-editor-host {

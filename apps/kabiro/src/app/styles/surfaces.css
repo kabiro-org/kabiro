@@ -116,13 +116,7 @@
     form > button[type="submit"] {
       justify-self: end;
     }
-    :is(
-      .work-settings,
-      .model-settings-body,
-      .usage-settings,
-      .repository-mirrors,
-      .setup-settings
-    ) {
+    :is(.model-settings-body, .usage-settings, .repository-mirrors, .setup-settings) {
       margin-inline: auto;
       width: 100%;
       max-width: calc(var(--settings-canvas-max) + 2 * var(--settings-canvas-inline));
@@ -155,11 +149,7 @@
       }
     }
     @media (max-width: 760px) {
-      .input-wide-title,
-      &:has(
-          .settings-configuration-host:not([hidden])
-            :is(.workspace-navigation-trigger, .input-overview-heading)
-        )
+      &:has(.settings-configuration-host:not([hidden]) .workspace-navigation-trigger)
         > .settings-content-heading,
       .skill-library:not([data-monitoring="true"]) > .skill-library-heading > .skill-library-title {
         display: none;
@@ -177,9 +167,6 @@
           width: 100%;
           flex: 1 0 100%;
         }
-      }
-      .input-overview-heading {
-        gap: 0.25rem 0.5rem;
       }
     }
   }
@@ -207,15 +194,6 @@
       background: var(--material-metadata);
       color: var(--color-ink-muted);
     }
-  }
-
-  :is(.conversation-question .attachment-insert-strip, .home-brain-dump) .attachment-add {
-    width: 2rem;
-    height: 2rem;
-    min-width: 2rem;
-    min-height: 2rem;
-    padding: 0;
-    background: transparent;
   }
 
   .home-brain-dump {
@@ -255,16 +233,21 @@
       border: 0;
       color: var(--color-ink-muted);
       box-shadow: none;
-      &:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--color-ink) 7%, transparent);
-        color: var(--color-ink);
-      }
     }
     .attachment-text-entry {
       grid-column-start: 2;
       grid-row-start: 2;
       min-width: 0;
     }
+  }
+
+  :is(.conversation-question .attachment-insert-strip, .home-brain-dump) .attachment-add {
+    width: 2rem;
+    height: 2rem;
+    min-width: 2rem;
+    min-height: 2rem;
+    padding: 0;
+    background: transparent;
   }
 
   .conversation-question {
@@ -280,12 +263,18 @@
       font-size: var(--text-md);
       font-weight: var(--weight-medium);
     }
-    :is(.attachment-file, .attachment-help > summary) {
+    .attachment-file {
       border-radius: var(--radius-xs);
     }
     .attachment-insert-strip .attachment-add {
       border-radius: var(--radius-xs);
       border-color: transparent;
+    }
+    @media (max-width: 760px), (pointer: coarse) {
+      .attachment-insert-strip .attachment-add {
+        min-width: 2.75rem;
+        min-height: 2.75rem;
+      }
     }
     .attachment-add {
       svg {
@@ -296,15 +285,10 @@
         background: var(--material-accent);
       }
     }
-    @media (max-width: 760px), (pointer: coarse) {
-      :is(.attachment-help > summary, .attachment-insert-strip .attachment-add) {
-        min-width: 2.75rem;
-        min-height: 2.75rem;
-      }
-      .attachment-help > summary {
-        width: 2.75rem;
-        height: 2.75rem;
-      }
-    }
+  }
+
+  .home-brain-dump .attachment-add:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-ink) 7%, transparent);
+    color: var(--color-ink);
   }
 }

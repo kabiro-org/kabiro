@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, flush, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import type { ReviewActions } from "../../coding/review/panel";
@@ -93,7 +93,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
     if (!draft.ownsEditor()) return;
     draft.beginEditing();
     update(value);
-    flush();
     if (draft.ownsEditor()) draft.scheduleAutosave();
   };
 

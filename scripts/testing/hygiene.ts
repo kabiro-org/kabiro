@@ -100,48 +100,28 @@ async function checkUnitTestContracts(violations: string[]) {
 
 async function checkI18nLocales(appFiles: readonly FileEntry[], violations: string[]) {
   const localeDir = resolve(root, "apps/kabiro/src/app/i18n/locales");
-  const enFiles = [...new Bun.Glob("en/*.ts").scanSync({ cwd: localeDir })]
-    .filter((f) => f !== "en/index.ts")
-    .sort();
-  const deFiles = new Set(
-    [...new Bun.Glob("de/*.ts").scanSync({ cwd: localeDir })].filter((f) => f !== "de/index.ts"),
-  );
-  if (!enFiles.length) return void violations.push("i18n check found 0 English locale files");
+  const enPath = resolve(localeDir, "en.json");
+  const dePath = resolve(localeDir, "de.json");
+  if (!existsSync(enPath)) return void violations.push("i18n check missing locales/en.json");
+  if (!existsSync(dePath)) return void violations.push("i18n check missing locales/de.json");
+  const enKeys = new Set(Object.keys(JSON.parse(await readFile(enPath, "utf8")) as object));
+  const deKeys = new Set(Object.keys(JSON.parse(await readFile(dePath, "utf8")) as object));
   const corpus = appFiles
     .filter((e) => !e.file.includes("i18n/locales/"))
     .map((e) => e.clean)
     .join("\n");
-  for (const deRel of deFiles)
-    if (!enFiles.includes(deRel.replace(/^de\//, "en/")))
-      violations.push(`orphan German locale file without English counterpart: ${deRel}`);
-  const keySet = (src: string) =>
-    new Set([...src.matchAll(/^\s{2}([a-zA-Z0-9_]+)\s*:/gm)].map((m) => m[1] ?? ""));
-  for (const rel of enFiles) {
-    const ns = rel.slice(3, -3);
-    const deRel = rel.replace(/^en\//, "de/");
-    const dePath = resolve(localeDir, deRel);
-    if (!existsSync(dePath)) {
-      violations.push(`missing German locale file for ${rel}`);
-      continue;
-    }
-    const [enKeys, deKeys] = [
-      keySet(await readFile(resolve(localeDir, rel), "utf8")),
-      keySet(await readFile(dePath, "utf8")),
-    ];
-    for (const key of enKeys) {
-      if (!deKeys.has(key)) violations.push(`i18n key missing in ${deRel}: ${key}`);
-      const q = `${ns}.${key}`;
-      if (
-        key &&
-        !corpus.includes(`"${q}"`) &&
-        !corpus.includes(`'${q}'`) &&
-        !corpus.includes(`\`${q}\``)
-      )
-        violations.push(`unused i18n key in ${rel}: ${q}`);
-    }
-    for (const key of deKeys)
-      if (!enKeys.has(key)) violations.push(`extra i18n key in ${deRel} not in ${rel}: ${key}`);
+  for (const key of enKeys) {
+    if (!deKeys.has(key)) violations.push(`i18n key missing in de.json: ${key}`);
+    if (
+      key &&
+      !corpus.includes(`"${key}"`) &&
+      !corpus.includes(`'${key}'`) &&
+      !corpus.includes(`\`${key}\``)
+    )
+      violations.push(`unused i18n key in en.json: ${key}`);
   }
+  for (const key of deKeys)
+    if (!enKeys.has(key)) violations.push(`extra i18n key in de.json not in en.json: ${key}`);
 }
 
 async function checkCSSHygiene(appFiles: readonly FileEntry[], violations: string[]) {
@@ -288,6 +268,8 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
       violations.push(
         `drizzleTransaction/DatabaseTransaction is forbidden (use db.transaction + DbExecutor): ${file}`,
       );
+    if (/import\s*\{[^}]*\bflush\b[^}]*\}\s*from\s*["']solid-js["']/.test(clean))
+      violations.push(`Solid flush() hack is forbidden in production code: ${file}`);
     forUpdates +=
       clean.match(/FOR\s+(?:NO\s+KEY\s+)?UPDATE|\.for\(\s*"(?:no key )?update"/g)?.length ?? 0;
     forShares += clean.match(/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/g)?.length ?? 0;

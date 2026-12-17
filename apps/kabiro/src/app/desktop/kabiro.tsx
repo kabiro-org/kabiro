@@ -1,5 +1,5 @@
 import type { Accessor, SourceAccessor } from "solid-js";
-import { createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { epicProposalInput, type StudioFocus } from "#domain/conversation";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createWorkspaceState } from "../../coding/workspace/state";
@@ -342,7 +342,6 @@ function createDesktopDerived(input: {
           });
       } else {
         await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
-        flush();
         if (req.autoSend && trimmed && input.modelRelayConfigured()) {
           await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, req.focus);
           return void studio.setActiveStudioFocus(undefined);
@@ -353,7 +352,6 @@ function createDesktopDerived(input: {
     async askFromHome(message: string) {
       if (!signals.selectedProjectID() || !message.trim()) return;
       await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
-      flush();
       await conversationCommands.sendProjectMessage(message.trim());
     },
     openInboxFromHome: (item: InboxItem, beside = false) =>

@@ -1,32 +1,20 @@
 import { resolveRichTemplate, resolveTemplate, translator } from "@solid-primitives/i18n";
 import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
-import { enDictionary, type KabiroDictionary } from "./locales/en/index";
-import type { LocalePreference, SupportedLocale } from "./types";
+import en from "./locales/en.json";
 
-export type { LocalePreference, SupportedLocale };
+export type SupportedLocale = "en" | "de";
+export type LocalePreference = "system" | SupportedLocale;
 
 const LOCALE_STORAGE_KEY = "kabiro:locale";
 
-export type TranslationKey = {
-  [S in keyof KabiroDictionary]: `${S & string}.${keyof KabiroDictionary[S] & string}`;
-}[keyof KabiroDictionary];
+export type TranslationKey = keyof typeof en;
 export type TranslationParams = Record<string, string | number | boolean | null | undefined>;
 export type RichTranslationParams = Record<string, string | number | JSX.Element>;
 
 type FlatStringDict = Record<string, string>;
 
-function flattenDictionary(dict: Record<string, Readonly<Record<string, string>>>): FlatStringDict {
-  const out: FlatStringDict = {};
-  for (const [ns, section] of Object.entries(dict)) {
-    for (const [key, value] of Object.entries(section)) {
-      if (typeof value === "string") out[`${ns}.${key}`] = value;
-    }
-  }
-  return out;
-}
-
-const enFlat = flattenDictionary(enDictionary);
+const enFlat: FlatStringDict = en;
 let deFlat: FlatStringDict | undefined;
 let deLoading: Promise<FlatStringDict> | undefined;
 
@@ -34,9 +22,9 @@ export function loadLocaleDictionary(locale: SupportedLocale): Promise<FlatStrin
   if (locale === "en") return Promise.resolve(enFlat);
   if (deFlat) return Promise.resolve(deFlat);
   if (!deLoading) {
-    deLoading = import("./locales/de/index")
+    deLoading = import("./locales/de.json")
       .then((m) => {
-        deFlat = flattenDictionary(m.deDictionary);
+        deFlat = m.default;
         return deFlat;
       })
       .finally(() => {

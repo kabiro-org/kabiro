@@ -1,4 +1,4 @@
-import { flush, untrack } from "solid-js";
+import { untrack } from "solid-js";
 import { startTicketWorkspace } from "../../platform/server-functions/coding";
 import { t } from "../i18n/client";
 import type { createRuntimeNavigation } from "./desktop-runtime-panes";
@@ -61,7 +61,6 @@ export function createDesktopSpaceActions(
     }));
 
   async function refreshConversationAndFocus(projectID: string, exactTicket?: string | null) {
-    flush();
     if (signals.selectedProjectID() !== projectID) return;
     const expected = exactTicket === null ? signals.assistantTicketID() : exactTicket;
     if (exactTicket !== null && signals.assistantTicketID() !== expected) return;
@@ -250,7 +249,6 @@ export function createDesktopSpaceActions(
       if (cross) {
         signals.setCrossProjectReturn(undefined);
         workspaceActions.selectProject(cross.projectID);
-        flush();
         return selectChatTarget(cross.target, { recordHistory: false, openDock: true });
       }
       await selectChatTarget({ kind: "orchestrator" }, { recordHistory: false });

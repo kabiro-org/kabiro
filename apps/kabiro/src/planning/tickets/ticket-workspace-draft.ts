@@ -1,4 +1,4 @@
-import { createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import {
   parseRequirementMarkdown,
   type RequirementContent,
@@ -384,7 +384,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     scheduleAutosave,
     keepMyDraft: () => {
       rebaseOnSaved("dirty");
-      flush();
       void saveChanges();
     },
     useSavedVersion: () => {
@@ -412,7 +411,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
           },
         ),
       });
-      flush();
       if (ownsEditor()) await saveChanges();
     },
   };

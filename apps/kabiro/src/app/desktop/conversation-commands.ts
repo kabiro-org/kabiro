@@ -1,4 +1,3 @@
-import { flush } from "solid-js";
 import {
   type InterviewQuestion,
   type NonTicketConversationSpace,
@@ -441,7 +440,6 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       windowState.setAgentOpen(true);
       if (signals.assistantTicketID() !== ticketID) {
         signals.setChatTarget({ kind: "ticket", ticketID });
-        flush();
         await reads.refreshConversation(projectID, ticketID).catch(() => undefined);
       }
       if (!signals.assistantTicketID() || assistantPending()) return;

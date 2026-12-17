@@ -4,7 +4,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  flush,
   onCleanup,
   onSettled,
   type ParentProps,
@@ -768,7 +767,6 @@ export function createLiveQuery<T, Scope = string>(
         result = await activeRun.promise;
       }
     }
-    flush();
     return result;
   };
 

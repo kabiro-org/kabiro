@@ -11,8 +11,8 @@ import {
   t,
   translateErrorCode,
 } from "./client";
-import { deDictionary } from "./locales/de/index";
-import { enDictionary } from "./locales/en/index";
+import deDictionary from "./locales/de.json";
+import enDictionary from "./locales/en.json";
 
 function extractPlaceholders(value: string): string[] {
   const matches = value.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g);
@@ -20,35 +20,23 @@ function extractPlaceholders(value: string): string[] {
 }
 
 describe("i18n catalogs (message linter)", () => {
-  test("en and de have identical sections, keys, non-empty values, and matching placeholders", () => {
-    const enSections = Object.keys(enDictionary).sort();
-    const deSections = Object.keys(deDictionary).sort();
-    expect(deSections).toEqual(enSections);
+  test("en and de have identical keys, non-empty values, and matching placeholders", () => {
+    const enEntries = enDictionary as Record<string, string>;
+    const deEntries = deDictionary as Record<string, string>;
 
-    for (const section of enSections) {
-      const enEntries = enDictionary[section as keyof typeof enDictionary] as Record<
-        string,
-        string
-      >;
-      const deEntries = deDictionary[section as keyof typeof deDictionary] as Record<
-        string,
-        string
-      >;
+    const enKeys = Object.keys(enEntries).sort();
+    const deKeys = Object.keys(deEntries).sort();
+    expect(deKeys).toEqual(enKeys);
+    expect(enKeys.length).toBeGreaterThan(0);
 
-      const enKeys = Object.keys(enEntries).sort();
-      const deKeys = Object.keys(deEntries).sort();
-      expect(deKeys).toEqual(enKeys);
-
-      for (const key of enKeys) {
-        const enValue = enEntries[key] ?? "";
-        const deValue = deEntries[key] ?? "";
-        expect(enValue.trim().length, `Empty EN string for ${section}.${key}`).toBeGreaterThan(0);
-        expect(deValue.trim().length, `Empty DE string for ${section}.${key}`).toBeGreaterThan(0);
-        expect(
-          extractPlaceholders(deValue),
-          `Mismatched placeholders in ${section}.${key}`,
-        ).toEqual(extractPlaceholders(enValue));
-      }
+    for (const key of enKeys) {
+      const enValue = enEntries[key] ?? "";
+      const deValue = deEntries[key] ?? "";
+      expect(enValue.trim().length, `Empty EN string for ${key}`).toBeGreaterThan(0);
+      expect(deValue.trim().length, `Empty DE string for ${key}`).toBeGreaterThan(0);
+      expect(extractPlaceholders(deValue), `Mismatched placeholders in ${key}`).toEqual(
+        extractPlaceholders(enValue),
+      );
     }
   });
 });
@@ -88,18 +76,18 @@ describe("i18n runtime", () => {
   test("switches cleanly between eager English and single-chunk German across all namespaces", async () => {
     try {
       await setLocalePreference("de");
-      expect(t("settingsCore.navEnvironments")).toBe(deDictionary.settingsCore.navEnvironments);
-      expect(t("settingsOps.backToLibrary")).toBe(deDictionary.settingsOps.backToLibrary);
-      expect(t("tickets.blockBulletList")).toBe(deDictionary.tickets.blockBulletList);
-      expect(t("knowledge.wikiBrowsePages")).toBe(deDictionary.knowledge.wikiBrowsePages);
+      expect(t("settingsCore.navEnvironments")).toBe(deDictionary["settingsCore.navEnvironments"]);
+      expect(t("settingsOps.backToLibrary")).toBe(deDictionary["settingsOps.backToLibrary"]);
+      expect(t("tickets.blockBulletList")).toBe(deDictionary["tickets.blockBulletList"]);
+      expect(t("knowledge.wikiBrowsePages")).toBe(deDictionary["knowledge.wikiBrowsePages"]);
       expect(t("workspace.ideOpeningYourWorkspace")).toBe(
-        deDictionary.workspace.ideOpeningYourWorkspace,
+        deDictionary["workspace.ideOpeningYourWorkspace"],
       );
 
       await setLocalePreference("en");
-      expect(t("settingsCore.navEnvironments")).toBe(enDictionary.settingsCore.navEnvironments);
+      expect(t("settingsCore.navEnvironments")).toBe(enDictionary["settingsCore.navEnvironments"]);
       expect(t("workspace.ideOpeningYourWorkspace")).toBe(
-        enDictionary.workspace.ideOpeningYourWorkspace,
+        enDictionary["workspace.ideOpeningYourWorkspace"],
       );
     } finally {
       await setLocalePreference("en");

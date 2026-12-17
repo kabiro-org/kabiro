@@ -1,5 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createSignal, createStore, flush, onCleanup, onSettled, untrack } from "solid-js";
+import { createSignal, createStore, onCleanup, onSettled, untrack } from "solid-js";
 import type { EpicProposal, NonTicketConversationSpace } from "#domain/conversation";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type {
@@ -394,14 +394,12 @@ export function createKabiroWorkspaceControllers(
 
   async function revealOpenedInboxItem(item: InboxItem, convTarget: boolean, signal: AbortSignal) {
     routeInboxTarget(item, convTarget);
-    flush();
     if (signal.aborted || signals.selectedProjectID() !== item.projectId) return;
     if (convTarget) await reads.refreshConversation(item.projectId, item.ticketId ?? undefined);
     else if (item.target === "review") patchInbox({ feedbackID: item.targetId ?? undefined });
     if (item.ticketId && item.target !== "inputs") await reads.refreshTicketDetail(item.ticketId);
     if (signal.aborted) return;
     windowState.setWorkspaceFocusTarget(undefined);
-    flush();
     if (signal.aborted) return;
     await revealInboxSource(inboxSourceSelector(item), signal);
     if (item.unread) await inbox.mark(item, "read");
@@ -415,7 +413,6 @@ export function createKabiroWorkspaceControllers(
       workspaceActions.selectProject(item.projectId, true, false);
       const switching = new AbortController();
       inboxNavigation = switching;
-      flush();
       if (switching.signal.aborted || signals.selectedProjectID() !== item.projectId) return;
     }
     const nav = new AbortController();
@@ -536,7 +533,6 @@ export function createKabiroWorkspaceControllers(
       windowState.workspaceView() === "ticket";
     if (alreadyActive && signals.detail()?.ticket.id === dest.ticketID) return;
     if (!alreadyActive) workspaceActions.selectTicket(dest.ticketID, false, false, false);
-    flush();
     if (!current()) return;
     const existing = signals.detail();
     const detailPromise =
@@ -648,7 +644,6 @@ export function createKabiroWorkspaceControllers(
         if (signals.selectedProjectID() !== dest.projectID) {
           if (initialRestoration) signals.setSelectedProjectID(dest.projectID);
           else workspaceActions.selectProject(dest.projectID, false, false);
-          flush();
           if (!current()) return;
         }
       }
