@@ -29,7 +29,7 @@ type FunctionHandler = (
 
 export type KabiroSession = {
   user: { id: string };
-  session?: { id: string; authenticatedAt?: Date | string | null };
+  session?: { id: string };
   systemManager?: boolean;
 } | null;
 

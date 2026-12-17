@@ -18,7 +18,7 @@ const req = (actor = "one", ownOrigin = origin, method = "POST") =>
   });
 
 describe("server function endpoint", () => {
-  test("binds actor/origin, enforces auth/maintenance/fresh/schema/anonymous gates, and revalidates sessions", async () => {
+  test("binds actor/origin, enforces auth/maintenance/schema/anonymous gates, and revalidates sessions", async () => {
     let handled = 0;
     const ep = createServerFunctionEndpoint({
       origin,

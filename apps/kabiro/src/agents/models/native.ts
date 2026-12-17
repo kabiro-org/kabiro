@@ -182,12 +182,6 @@ export function validateModelEndpoint(
   return url.toString().replace(/\/$/, "");
 }
 
-export function modelProviderOptions(connection: ResolvedModelConnection, modelId: string) {
-  if ((connection.provider ?? "openai") !== "openai") return undefined;
-  const options = openaiResponsesOptions.get(modelId);
-  return options ? { openai: { ...options } } : undefined;
-}
-
 export function createNativeModel(
   connection: ResolvedModelConnection,
   modelId: string,

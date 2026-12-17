@@ -392,8 +392,6 @@ async function updateFeedbackInTx(params: {
   await bindAttachmentReferencesIn(tx, {
     projectId: current.projectID,
     actorId: userID,
-    kind: "feedback",
-    referenceId: messageId,
     content: input.body,
     shared: true,
   });
@@ -614,8 +612,6 @@ export function createVisualReviewController(
         await bindAttachmentReferencesIn(tx, {
           projectId: current.projectID,
           actorId: userID,
-          kind: "feedback",
-          referenceId: messageId,
           content: input.body,
           shared: true,
         });

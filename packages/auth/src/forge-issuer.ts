@@ -11,7 +11,7 @@ import { hasActivePolicySession } from "./session-access";
 
 export const forgeClientID = "kabiro-forgejo";
 const issuerSession = z.object({
-  loginMethod: z.enum(["password", "sso", "emergency", "identity-test"]),
+  loginMethod: z.enum(["password", "sso", "emergency"]),
   authenticatedAt: z.coerce.date(),
 });
 const BLOCKED_OAUTH_PATHS = new Set([

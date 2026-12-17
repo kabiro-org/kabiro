@@ -597,9 +597,6 @@ export function createDeveloperIDEEdge(
     async revokeUser(userID: string) {
       grants.revokeWhere((grant) => grant.userID === userID);
     },
-    invalidateVerification() {
-      for (const grant of grants.values()) grant.verified = false;
-    },
     async sweep(userID?: string): Promise<boolean> {
       let swept = false;
       for (const [token, grant] of grants.entries()) {

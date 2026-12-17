@@ -65,8 +65,7 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
     const stopParent = listenKabiroParentMessages(
       (data) => {
         const type = (data as { type?: unknown } | null)?.type;
-        if (type === "kabiro:refresh-writer" || type === "kabiro:refresh-runtime")
-          void kabiroRuntimeContext.observe();
+        if (type === "kabiro:refresh-runtime") void kabiroRuntimeContext.observe();
       },
       { bufferEarly: true },
     );
@@ -106,6 +105,8 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
         alignment: StatusBarAlignment.LEFT,
         priority: 97,
       });
+    } else {
+      void this.statusBar.removeElement(WRITER_STATUS_BAR_ID);
     }
     const apps = this.#apps();
     const running = apps.filter((p) => p.state === "running").length;

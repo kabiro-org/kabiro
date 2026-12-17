@@ -349,10 +349,6 @@ export async function wireRuntime({
   refs.onSessionInvalidation(async () => {
     await Promise.allSettled([runtimeAccess.sweep(), developerIDEEdge.sweep(), sweepDesktopVnc()]);
   });
-  getReadInvalidationHub(database)?.onSettingChange("identity_configuration", () => {
-    runtimeAccess.invalidateVerification();
-    developerIDEEdge.invalidateVerification();
-  });
 
   const revokeAccountAccess = createAccountRevocation({
     database,

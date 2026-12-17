@@ -54,7 +54,6 @@ const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   wiki: "common.wiki",
   setup: "settingsCore.navSetup",
   probe: "settingsCore.usagePurposeProbe",
-  learning: "settingsCore.usagePurposeLearning",
 };
 
 const POLICY_KEYS = [

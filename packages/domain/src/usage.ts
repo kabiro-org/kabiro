@@ -23,8 +23,7 @@ export const unavailableTurnUsage = (): TurnUsage => ({
   observedAt: null,
 });
 
-export type UsagePurpose =
-  "coding" | "research" | "requirements" | "wiki" | "setup" | "probe" | "learning";
+export type UsagePurpose = "coding" | "research" | "requirements" | "wiki" | "setup" | "probe";
 
 // Token counters are disjoint. Reasoning is a detail of output.
 export type UsageCounters = {

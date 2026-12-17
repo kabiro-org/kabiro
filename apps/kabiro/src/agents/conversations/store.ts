@@ -250,8 +250,6 @@ export async function appendConversationEntry(
     await bindAttachmentReferencesIn(db, {
       projectId: conv.projectId,
       actorId: entry.createdBy ?? conv.createdBy,
-      kind: "conversation",
-      referenceId: conversationID,
       content: entry.body,
       shared: conv.ticketId !== null,
     });

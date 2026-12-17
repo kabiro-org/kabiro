@@ -338,9 +338,6 @@ export function createRuntimeAccess(
       return grant.userID;
     },
     revoke: cache.revoke,
-    invalidateVerification() {
-      for (const grant of cache.values()) grant.verified = false;
-    },
     revokeAttempt: (attemptID: string) => cache.revokeWhere((g) => g.attemptID === attemptID),
     async revokeMember(projectID: string, userID: string) {
       const attempts = await database.db

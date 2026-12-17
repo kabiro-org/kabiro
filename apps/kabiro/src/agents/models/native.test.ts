@@ -30,7 +30,6 @@ afterEach(async () => {
 const sig = () => AbortSignal.timeout(2000);
 const pathOf = (r: Request) => new URL(r.url).pathname;
 const apiOf = (m: LanguageModel) => m.api.name;
-const oaiLow = { openai: { reasoningEffort: "low", store: false } } as const;
 const envKeys =
   "PLANNING_MODEL_BASE_URL PLANNING_MODEL_API_KEY PLANNING_MODEL_PROVIDER MODEL_BASE_URL MODEL_API_KEY MODEL_PROVIDER"
     .split(" ")
@@ -224,15 +223,9 @@ test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, an
   for (const [p, bad] of excluded)
     for (const id of bad.split(" ")) expect(byP.get(p)).not.toContain(id);
 
-  const [opt, val, u] = [nm.modelProviderOptions, nm.validateModelEndpoint, { apiKey: "u" }];
+  const val = nm.validateModelEndpoint;
   for (const id of ["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"])
     expect(apiOf(nm.createNativeModel({ provider: "openai", apiKey: "u" }, id))).toBe("responses");
-  expect(opt(u, "gpt-6.1-sol-2026-09-29")).toEqual({ openai: { store: false } });
-  expect(opt(u, "gpt-6-luna")).toEqual(oaiLow);
-  const noOpt =
-    "gpt-6.1-sol-2026-09-30 gpt-6-luna-2026-09-29 custom-sol-deployment gpt-6.1-sol-latest unknown-model toString";
-  for (const id of noOpt.split(" ")) expect(opt(u, id)).toBeUndefined();
-  expect(opt({ provider: "anthropic", apiKey: "u" }, "gpt-6.1-sol-2026-09-29")).toBeUndefined();
 
   expect(val({ provider: "anthropic", endpoint: null })).toBe("https://api.anthropic.com/v1");
   const badEps =
@@ -403,10 +396,8 @@ test.each(modelProvider.options)(
       const model = nm.createNativeModel(conn, mid);
       if (provider === "openai") {
         expect(apiOf(model)).toBe("responses");
-        expect(nm.modelProviderOptions(conn, mid)).toEqual(oaiLow);
       } else {
         expect(String(model.id)).toBe(mid);
-        expect(nm.modelProviderOptions(conn, mid)).toBeUndefined();
       }
     });
 

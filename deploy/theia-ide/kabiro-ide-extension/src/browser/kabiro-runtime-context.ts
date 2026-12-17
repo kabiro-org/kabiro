@@ -104,6 +104,8 @@ export function createReconnectTimer(options: {
   };
 }
 
+const WRITER_STATES = new Set(["human", "agent", "unavailable"]);
+
 function isValidRuntimeState(val: unknown, workspaceID: string): val is KabiroRuntimeState {
   if (!val || typeof val !== "object") return false;
   const v = val as Record<string, unknown>;
@@ -114,7 +116,10 @@ function isValidRuntimeState(val: unknown, workspaceID: string): val is KabiroRu
     (v["attemptID"] === null ||
       (typeof v["attemptID"] === "string" && UUID.test(v["attemptID"]))) &&
     "failure" in v &&
-    (v["failure"] === null || typeof v["failure"] === "string")
+    (v["failure"] === null || typeof v["failure"] === "string") &&
+    (v["writerState"] === undefined ||
+      (typeof v["writerState"] === "string" && WRITER_STATES.has(v["writerState"]))) &&
+    (v["canWrite"] === undefined || typeof v["canWrite"] === "boolean")
   );
 }
 
@@ -312,6 +317,8 @@ export class KabiroRuntimeContext {
         attemptID: null,
         state: "failed",
         failure: cause instanceof Error ? cause.message : "Workspace compute is unavailable",
+        writerState: "unavailable",
+        canWrite: false,
       });
     }
   }

@@ -80,12 +80,10 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
     const now = new Date();
     const description = `Live ${r.spaceLabel} change on branch \`${r.branch}\` (${proj?.slug ?? "project"}).`;
     const baseRow = { projectId: r.projectID, createdBy: r.userID, createdAt: now };
-    const bindRef = (kind: "ticket" | "requirement", referenceId: string, content: string) =>
+    const bindRef = (content: string) =>
       bindAttachmentReferencesIn(tx, {
         projectId: r.projectID,
         actorId: r.userID,
-        kind,
-        referenceId,
         content,
         shared: true,
       });
@@ -97,7 +95,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       state: "ready",
       updatedAt: now,
     });
-    await bindRef("ticket", r.ticketId, description);
+    await bindRef(description);
     await tx.insert(ticketRevision).values({
       id: r.revisionId,
       ticketId: r.ticketId,
@@ -108,7 +106,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       createdBy: r.userID,
       createdAt: now,
     });
-    await bindRef("requirement", r.revisionId, r.canonicalSpec);
+    await bindRef(r.canonicalSpec);
     await tx
       .update(ticket)
       .set({

@@ -777,9 +777,6 @@ describe("internal and health protocols", () => {
     const settingEvents: string[] = [];
     let reconnects = 0;
     const offMaint = hub.onSettingChange("maintenance", () => settingEvents.push("maintenance"));
-    const offIdentity = hub.onSettingChange("identity_configuration", () =>
-      settingEvents.push("identity"),
-    );
     const offReconnect = hub.onListenReconnect(() => reconnects++);
 
     await hub.start();
@@ -840,7 +837,6 @@ describe("internal and health protocols", () => {
       expect(sAdmin.isClosed()).toBe(true);
     } finally {
       offMaint();
-      offIdentity();
       offReconnect();
       sAlice.stop();
       sBob.stop();

@@ -129,14 +129,6 @@ describe("password policy and session rules", () => {
 
   test.each([
     [
-      "rejects identity-test sessions for emergency administrator",
-      "identity-test",
-      0,
-      adminId,
-      { sessionDays: 7 },
-      true,
-    ],
-    [
       "rejects non-emergency password sessions when company SSO provider is active",
       "password",
       0,

@@ -31,7 +31,6 @@ export function activeSessionPolicyWhere(
     ...(sessionId !== undefined ? [eq(authSession.id, sessionId)] : []),
     eq(authSession.userId, userId),
     gt(authSession.expiresAt, expression`now()`),
-    ne(authSession.loginMethod, "identity-test"),
     ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
     or(
       ne(authSession.loginMethod, "sso"),
@@ -194,11 +193,6 @@ export function createSessionAccessHelpers(deps: {
         throw new PasswordChangeError(
           "unavailable",
           "Sign in again before changing your password.",
-        );
-      if (Date.now() - new Date(session.authenticatedAt).getTime() > 5 * 60_000)
-        throw new PasswordChangeError(
-          "unavailable",
-          "Sign in again before changing protected settings.",
         );
       const [cred] = await db
         .select({ id: authAccount.id, password: authAccount.password })

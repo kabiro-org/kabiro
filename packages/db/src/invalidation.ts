@@ -7,7 +7,7 @@ import { developmentWorkspace } from "./schema/workspace";
 export const INVALIDATION_CHANNEL = "kabiro_read_invalidation";
 export const SYSTEM_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 
-type SettingInvalidationKey = "maintenance" | "identity_configuration";
+type SettingInvalidationKey = "maintenance";
 
 export const READ_INVALIDATION_SCOPES = [
   "lifecycle",

@@ -57,7 +57,7 @@ export const authSession = authSchema.table(
     userId: uuid("user_id").notNull(),
     authenticatedAt: timestamp("authenticated_at", { withTimezone: true }).defaultNow().notNull(),
     loginMethod: text("login_method")
-      .$type<"password" | "sso" | "emergency" | "identity-test">()
+      .$type<"password" | "sso" | "emergency">()
       .default("password")
       .notNull(),
   },

@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { z } from "zod";
-import type { createDatabase } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import { movePageOrder } from "#domain/knowledge";
@@ -8,10 +8,7 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { knowledgePageIconInput, moveKnowledgePageInput } from "./contracts";
 
-export type PlanningTransaction = Pick<
-  ReturnType<typeof createDatabase>["db"],
-  "execute" | "query" | "select" | "insert" | "update" | "delete"
->;
+export type PlanningTransaction = DbExecutor;
 
 export async function requireProjectAccess(
   db: PlanningTransaction,

@@ -72,8 +72,6 @@ function makeCtx<F extends Fixture>(f: F) {
         await bindAttachmentReferencesIn(tx, {
           projectId,
           actorId,
-          kind: "ticket",
-          referenceId: f.ticketID,
           content,
           shared: true,
         });
@@ -162,14 +160,11 @@ fTest(
 
     // Reference parser corpus & cross-project / unauthorized / unpublished rejections
     for (const { content, ids } of attachmentReferenceCases(input.id)) {
-      const target = uid();
       expect(attachmentIDs(content)).toEqual(ids);
       await f.database.db.transaction((tx) =>
         bindAttachmentReferencesIn(tx, {
           projectId: f.projectID,
           actorId: f.userID,
-          kind: "ticket",
-          referenceId: target,
           content,
           shared: ids.length > 0,
         }),

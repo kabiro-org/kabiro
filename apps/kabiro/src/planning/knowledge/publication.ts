@@ -189,17 +189,10 @@ export function prepareWikiPublication(
   };
 }
 
-const bindWikiAttachments = (
-  db: DbExecutor,
-  input: PublishInput,
-  referenceId: string,
-  content: string,
-) =>
+const bindWikiAttachments = (db: DbExecutor, input: PublishInput, content: string) =>
   bindAttachmentReferencesIn(db, {
     projectId: input.projectID,
     actorId: input.userID,
-    kind: "knowledge",
-    referenceId,
     content,
     shared: true,
   });
@@ -240,7 +233,7 @@ async function updatePublishedPageIn(
       icon=CASE WHEN ${icon}::text IS NOT NULL AND (icon IS NULL OR icon='knowledge') THEN ${icon}::text ELSE icon END,
       updated_at=now(), updated_by=${input.userID}
     WHERE id=${page.id}`);
-  await bindWikiAttachments(db, input, revisionID, merged.body);
+  await bindWikiAttachments(db, input, merged.body);
   return revisionID;
 }
 
@@ -275,7 +268,7 @@ async function upsertPublishedPagesIn(
     await db.execute(query`
       INSERT INTO kabiro.knowledge_page (id, project_id, slug, title, current_revision_id, current_body, generated_body, source_commit_sha, citations, created_by, updated_by, sort_order, icon)
       VALUES (${identity(page.slug)}, ${input.projectID}, ${page.slug}, ${page.title}, ${revisionID}, ${page.body}, ${page.body}, ${input.commitSha}, ${citations}::text::jsonb, ${input.userID}, ${input.userID}, ${existing.length + index}, ${page.icon ?? "knowledge"})`);
-    await bindWikiAttachments(db, input, revisionID, page.body);
+    await bindWikiAttachments(db, input, page.body);
     revIds.push(revisionID);
   }
   for (const page of input.output.pages)

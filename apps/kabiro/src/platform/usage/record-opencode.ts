@@ -90,7 +90,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
       operationID: string;
       projectID: string;
       userID: string | null;
-      purpose?: "coding" | "learning" | undefined;
+      purpose?: "coding" | undefined;
       modelID: string;
       modelConnection?: { connectionID: string; version: number } | undefined;
       client: Client;

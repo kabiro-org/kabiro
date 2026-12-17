@@ -1,4 +1,4 @@
-# Required. Build/load an application image containing the exact runtime-artifacts.json.
+# Required. Build/load a Kabiro application image (runtime-artifacts.json is injected via Helm ConfigMap).
 # Use an @sha256 digest reference for anything other than local acceptance.
 image: ""
 imagePullPolicy: IfNotPresent

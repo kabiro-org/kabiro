@@ -427,14 +427,10 @@ describe("access profile contracts", () => {
       expect(await access.authorize(req, attemptID, "app")).toBe(token);
       expect(dbCalls).toBe(expectedDbCalls);
 
-      // Event-driven invalidation forces re-verification without arbitrary TTL polling.
       if (expectedDbCalls === 0) {
         nowMs += 10_000;
         expect(await access.authorize(req, attemptID, "app")).toBe(token);
         expect(dbCalls).toBe(0);
-        access.invalidateVerification();
-        expect(await access.authorize(req, attemptID, "app")).toBe(token);
-        expect(dbCalls).toBe(1);
         access.revokeAttempt(attemptID);
         expect(await access.authorize(req, attemptID, "app")).toBeUndefined();
       }
@@ -531,15 +527,6 @@ describe("access profile contracts", () => {
       expect(docRes.status).toBe(200);
       await docRes.text();
       expect([sessionChecks, editorGetCalls]).toEqual([1, 1]);
-
-      // invalidateVerification forces fresh check on next static asset.
-      edge.invalidateVerification();
-      const bundleRes2 = await edge.route(
-        new Request(new URL("bundle.css", editorBase), { headers: { cookie } }),
-      );
-      expect(bundleRes2.status).toBe(200);
-      await bundleRes2.text();
-      expect([sessionChecks, editorGetCalls]).toEqual([2, 2]);
 
       // revokeUser immediately invalidates active grant.
       await edge.revokeUser(userID);

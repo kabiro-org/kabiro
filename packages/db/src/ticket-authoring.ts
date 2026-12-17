@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import type { createDatabase } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   authUser,
@@ -16,7 +16,6 @@ import { parseInitialRequirementMarkdown } from "#domain/requirement";
 import { createTicketInput } from "#domain/ticket";
 
 // Server-side product authoring. The caller owns the transaction and authorization.
-type Database = ReturnType<typeof createDatabase>["db"];
 type DocumentAuthor = {
   authorKind: "human" | "ai";
   proposalEntryId?: string;
@@ -24,7 +23,7 @@ type DocumentAuthor = {
 
 /** Write immutable authoring snapshots after the caller checks authority, scope and revision bases. */
 export async function appendTicketAuthoringIn(
-  db: Pick<Database, "insert" | "select" | "update" | "execute">,
+  db: DbExecutor,
   input: {
     projectId?: string;
     ticketId: string;
@@ -69,8 +68,6 @@ export async function appendTicketAuthoringIn(
       await bindAttachmentReferencesIn(db, {
         projectId: await resolveProjectId(),
         actorId: input.createdBy,
-        kind: "requirement",
-        referenceId: input.requirement.id,
         content: input.canonicalContent,
         shared: true,
       });
@@ -100,8 +97,6 @@ export async function appendTicketAuthoringIn(
       await bindAttachmentReferencesIn(db, {
         projectId: await resolveProjectId(),
         actorId: input.createdBy,
-        kind: "ticket",
-        referenceId: input.document.id,
         content: documentContent,
         shared: true,
       });
@@ -120,7 +115,7 @@ export async function appendTicketAuthoringIn(
 
 /** Initial Ticket authoring only. Callers retain command replay, provenance and approval decisions. */
 export async function insertInitialTicketIn(
-  db: Pick<Database, "insert" | "select" | "update" | "execute">,
+  db: DbExecutor,
   input: {
     id: string;
     projectId: string;
@@ -158,8 +153,6 @@ export async function insertInitialTicketIn(
     await bindAttachmentReferencesIn(db, {
       projectId: input.projectId,
       actorId: input.createdBy,
-      kind: "ticket",
-      referenceId: input.id,
       content: input.description,
       shared: true,
     });
@@ -196,11 +189,7 @@ export async function insertInitialTicketIn(
 }
 
 /** The authoritative create command shared by planning sync and Kabiro MCP. */
-export async function createPlanningTicketIn(
-  db: Pick<Database, "insert" | "select" | "update" | "execute">,
-  userID: string,
-  value: unknown,
-) {
+export async function createPlanningTicketIn(db: DbExecutor, userID: string, value: unknown) {
   const input = createTicketInput.parse(value);
   const [access] = await db
     .select({

@@ -43,8 +43,6 @@ export async function editKnowledgeIn(
   await bindAttachmentReferencesIn(db, {
     projectId: page.projectId,
     actorId: userID,
-    kind: "knowledge",
-    referenceId: revisionID,
     content: input.body,
     shared: true,
   });

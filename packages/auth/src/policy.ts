@@ -104,7 +104,6 @@ export function isSessionPolicyDisallowed(
   userId: string,
   policy: IdentityPolicy,
 ): boolean {
-  if (session.loginMethod === "identity-test") return true;
   if (policy.provider && session.loginMethod === "password" && userId !== emergencyAdministratorID)
     return true;
   return (

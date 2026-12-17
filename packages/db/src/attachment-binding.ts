@@ -1,15 +1,7 @@
 import { asc, inArray } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { attachment } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
-
-export type AttachmentBindingDB = Pick<
-  ReturnType<typeof createDatabase>["db"],
-  "select" | "update"
->;
-
-export type AttachmentReferenceKind =
-  "ticket" | "requirement" | "knowledge" | "conversation" | "feedback" | "turn";
 
 class AttachmentContextError extends Error {
   readonly code = "23514";
@@ -21,12 +13,10 @@ class AttachmentContextError extends Error {
 }
 
 export async function bindAttachmentReferencesIn(
-  db: AttachmentBindingDB,
+  db: DbExecutor,
   input: {
     projectId: string;
     actorId: string | null;
-    kind: AttachmentReferenceKind;
-    referenceId: string;
     content: string | null | undefined;
     shared: boolean;
   },

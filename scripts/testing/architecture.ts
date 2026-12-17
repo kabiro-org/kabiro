@@ -13,7 +13,7 @@ const browserEntry =
 const domainLibs = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibs = new Set(builtinModules.map((n) => n.replace(/^node:/, "")));
 const browserServerLibs =
-  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|@tanstack\/solid-start\/server(?:-entry)?(?:\/|$)|@solidjs\/web\/server-functions\/server(?:\/|$)|bun$)/;
+  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@opencode\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|@tanstack\/solid-start\/server(?:-entry)?(?:\/|$)|@solidjs\/web\/server-functions\/server(?:\/|$)|bun$)/;
 const serverImpl =
   /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$))|templates\/starter-app\/src\/(?:(?:services\.server|auth|server|dev|otel)\.[cm]?ts$|db\/))/;
 const serverRoute = /^apps\/kabiro\/src\/routes\/(?:api|editor|health|hooks|internal|runtime)\//;
