@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
+import { Checkbox } from "../../app/ui/checkbox";
 import { SetupEnvironmentEditor } from "../../coding/environments/setup-env-editor";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
@@ -45,6 +46,7 @@ export function SetupConfigurationStatus(props: {
     url: "",
   });
   const [envDrafts, setEnvDrafts] = createSignal<Record<string, string>>({});
+  const [includeWorkImage, setIncludeWorkImage] = createSignal(false);
   const prUrl = () => (prState().projectID === props.projectID ? prState().url : "");
 
   const envValueFor = (name: string, fallback: string) =>
@@ -142,7 +144,11 @@ export function SetupConfigurationStatus(props: {
     setPrState({ projectID, url: "" });
     await commitAction.run(async () => {
       await saveEnteredEnvVars(projectID, current);
-      const files = current.files
+      const allFiles = [
+        ...current.files,
+        ...(includeWorkImage() ? (current.optionalWorkImageFiles ?? []) : []),
+      ];
+      const files = allFiles
         .filter((f) => f.action === "create")
         .map(({ path, content }) => ({ path, content }));
       const outcome = await commitProjectSetup({
@@ -196,8 +202,24 @@ export function SetupConfigurationStatus(props: {
                 onChange={setEnvValue}
                 onMergeEntries={mergeEnvEntries}
               />
+              <Show when={(p().optionalWorkImageFiles?.length ?? 0) > 0}>
+                <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink">
+                  <Checkbox
+                    checked={includeWorkImage()}
+                    disabled={commitAction.busy() || check.busy()}
+                    onCheckedChange={(next) => setIncludeWorkImage(Boolean(next))}
+                  />
+                  <span>{t("settingsCore.setupAutoProposalWorkImage")}</span>
+                </label>
+              </Show>
               <div class="grid gap-1">
-                <For each={p().files} keyed={(f) => f.path}>
+                <For
+                  each={[
+                    ...p().files,
+                    ...(includeWorkImage() ? (p().optionalWorkImageFiles ?? []) : []),
+                  ]}
+                  keyed={(f) => f.path}
+                >
                   {(file) => (
                     <details class="rounded-xs border border-line-subtle bg-panel px-2.5 py-1.5">
                       <summary class="cursor-pointer font-mono text-xs text-ink">

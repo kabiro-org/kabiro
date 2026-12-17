@@ -366,7 +366,7 @@ export const setupFile = z.strictObject({
   path: z
     .string()
     .regex(
-      /^(?:\.kabiro\/(?:actor-template|system)\.json|\.forgejo\/workflows\/kabiro-verification\.yml|\.kabiro\/images\/[a-z][a-z0-9-]{0,62}\/Dockerfile)$/,
+      /^(?:\.kabiro\/(?:actor-template|system)\.json|\.forgejo\/workflows\/kabiro-(?:verification|work-image)\.yml|\.kabiro\/images\/[a-z][a-z0-9-]{0,62}\/Dockerfile)$/,
     ),
   content: nonEmpty(64_000).refine((v) => new TextEncoder().encode(v).byteLength <= 64_000, {
     message: "Setup file exceeds its 64000-byte size bound",

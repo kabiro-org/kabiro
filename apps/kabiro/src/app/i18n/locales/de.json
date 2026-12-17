@@ -1363,6 +1363,7 @@
   "settingsCore.setupAutoProposalServices": "Services",
   "settingsCore.setupAutoProposalStack": "Stack",
   "settingsCore.setupAutoProposalTitle": "Erkannte Projekteinrichtung",
+  "settingsCore.setupAutoProposalWorkImage": "Vorgebackenes Work-Image hinzufügen (.kabiro/images/work/Dockerfile + Build-Workflow)",
   "settingsCore.setupCommitMain": "Setup auf main committen",
   "settingsCore.setupCommitPr": "Setup als PR öffnen",
   "settingsCore.setupCommitting": "Setup wird angewendet…",

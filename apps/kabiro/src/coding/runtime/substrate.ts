@@ -427,6 +427,38 @@ export function createSubstrateExecution(
     return { saved: { ...saved, actorUID: actor.metadata.uid }, actor };
   }
 
+  function captureBaseTagOnSuspend(saved: Awaited<ReturnType<typeof loadAttemptRow>>) {
+    const scope =
+      isolated?.isolatedKind === "staging"
+        ? ("main-preview" as const)
+        : workspaceID &&
+            (saved.workspaceKind === "ticket" || saved.workspaceKind === "personal") &&
+            !isolated &&
+            !verificationID
+          ? ("development" as const)
+          : null;
+    const envVersion = config.environment?.version;
+    if (
+      !scope ||
+      config.sourceTag ||
+      saved.readyAt === null ||
+      saved.state !== "ready" ||
+      !atespace.startsWith("proj-") ||
+      !templateName.startsWith("tpl-") ||
+      envVersion == null
+    )
+      return;
+    void trackNativeOperation(
+      ensureProjectBaseTag(call, {
+        atespace,
+        templateName,
+        envVersion,
+        actorName,
+        scope,
+      }).catch(reportFailure("Project base tag creation failed")),
+    );
+  }
+
   async function suspendIn(db: DbExecutor) {
     const saved = await loadAttemptRow(db);
     if (saved.stopped || saved.deleted) throw new Error("Native Actor is stopped");
@@ -476,25 +508,7 @@ export function createSubstrateExecution(
             updated_at = now()
         WHERE id=${attemptID} AND state <> 'stopped' RETURNING id`),
     );
-    const envVersion = config.environment?.version;
-    if (
-      workspaceID &&
-      (saved.workspaceKind === "ticket" || saved.workspaceKind === "personal") &&
-      !isolated &&
-      !verificationID &&
-      !config.sourceTag &&
-      saved.readyAt !== null &&
-      saved.state === "ready" &&
-      atespace.startsWith("proj-") &&
-      templateName.startsWith("tpl-") &&
-      envVersion != null
-    ) {
-      void trackNativeOperation(
-        ensureProjectBaseTag(call, { atespace, templateName, envVersion, actorName }).catch(
-          reportFailure("Project base tag creation failed"),
-        ),
-      );
-    }
+    captureBaseTagOnSuspend(saved);
   }
 
   async function stopIn(db: DbExecutor) {

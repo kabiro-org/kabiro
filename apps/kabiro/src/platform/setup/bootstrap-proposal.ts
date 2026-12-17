@@ -26,6 +26,7 @@ export type SetupProposal = {
   envVars: SetupEnvHint[];
   apps: Array<{ id: string; label: string; port: number }>;
   files: SetupProposalFile[];
+  optionalWorkImageFiles?: SetupProposalFile[] | undefined;
   missingFiles: string[];
 };
 
@@ -526,6 +527,72 @@ function buildDefaultSystemContract(
   };
 }
 
+function buildWorkDockerfile(
+  stack: DetectedStack,
+  baseImage: string,
+  pnpmSpec: string,
+  paths: ReadonlySet<string>,
+): string {
+  const header = `# Pre-baked Kabiro Workspace image for heterogeneous toolchains & dependencies.\n# Build and push to your project registry, then pin the @sha256 digest in .kabiro/actor-template.json.\nFROM ${baseImage}\nWORKDIR /workspace\n`;
+  if (stack === "node-pnpm") {
+    return `${header}RUN npm install -g --no-audit --no-fund ${pnpmSpec}\nCOPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./\nRUN pnpm install --frozen-lockfile --store-dir /tmp/pnpm-store && rm -rf /tmp/pnpm-store\n`;
+  }
+  if (stack === "node-bun") {
+    return `${header}COPY package.json bun.lock* ./\nRUN BUN_INSTALL_CACHE_DIR=/tmp/bun-cache bun install --frozen-lockfile && rm -rf /tmp/bun-cache\n`;
+  }
+  if (stack === "node-npm") {
+    const cmd = paths.has("package-lock.json") ? "npm ci" : "npm install";
+    return `${header}COPY package.json package-lock.json* ./\nRUN ${cmd} --cache /tmp/npm-cache --no-audit --no-fund && rm -rf /tmp/npm-cache\n`;
+  }
+  if (stack === "python") {
+    const dep = paths.has("requirements.txt")
+      ? "COPY requirements.txt ./\nRUN python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt\n"
+      : "COPY pyproject.toml ./\nRUN python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -e .\n";
+    return `${header}${dep}`;
+  }
+  if (stack === "go") {
+    return `${header}COPY go.mod go.sum* ./\nRUN go mod download\n`;
+  }
+  return `${header}COPY *.sln *.csproj ./\nRUN dotnet restore --nologo\n`;
+}
+
+function buildWorkImageWorkflow(stack: DetectedStack): string {
+  const lockPaths =
+    stack === "node-pnpm"
+      ? ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
+      : stack === "node-bun"
+        ? ["package.json", "bun.lock"]
+        : stack === "node-npm"
+          ? ["package.json", "package-lock.json"]
+          : stack === "python"
+            ? ["pyproject.toml", "requirements.txt"]
+            : stack === "go"
+              ? ["go.mod", "go.sum"]
+              : ["**/*.csproj", "**/*.sln"];
+  const pathList = [".kabiro/images/work/Dockerfile", ...lockPaths]
+    .map((p) => `      - ${JSON.stringify(p)}`)
+    .join("\n");
+  return `name: Build Kabiro Work Image
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+${pathList}
+
+jobs:
+  build-work-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push pre-baked work image
+        run: |
+          IMAGE="\${KABIRO_PROJECT_REGISTRY:?Set KABIRO_PROJECT_REGISTRY}/work"
+          docker build -f .kabiro/images/work/Dockerfile -t "\${IMAGE}:latest" .
+          docker push "\${IMAGE}:latest"
+`;
+}
+
 function buildVerificationWorkflow(verifyRun: string): string {
   return `name: Kabiro Verification
 on:
@@ -641,6 +708,23 @@ export function proposeRepositorySetup(input: {
   }
 
   const envVars = parseEnvVars(input.existingFiles[".env.example"], detectedServices);
+  const pnpmSpec = detectPnpmSpec(rootPkg, input.existingFiles["mise.toml"]);
+  const workDockerfilePath = ".kabiro/images/work/Dockerfile";
+  const workImageWorkflowPath = ".forgejo/workflows/kabiro-work-image.yml";
+  const optionalWorkImageFiles: SetupProposalFile[] = [
+    {
+      path: workDockerfilePath,
+      content:
+        input.existingFiles[workDockerfilePath] ??
+        buildWorkDockerfile(detected.stack, workImage, pnpmSpec, paths),
+      action: paths.has(workDockerfilePath) ? "keep" : "create",
+    },
+    {
+      path: workImageWorkflowPath,
+      content: input.existingFiles[workImageWorkflowPath] ?? buildWorkImageWorkflow(detected.stack),
+      action: paths.has(workImageWorkflowPath) ? "keep" : "create",
+    },
+  ];
   return {
     stack: detected.stack,
     stackLabel: detected.label,
@@ -654,6 +738,7 @@ export function proposeRepositorySetup(input: {
     envVars,
     apps: systemObj.apps.map(({ id, label, port }) => ({ id, label, port })),
     files,
+    optionalWorkImageFiles,
     missingFiles: files.filter((f) => f.action === "create").map((f) => f.path),
   };
 }

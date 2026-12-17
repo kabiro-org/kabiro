@@ -228,7 +228,11 @@ describe("deterministic setup configuration validation", () => {
         systemAction,
       );
       expect(
-        validateAdoptionFiles(proposal.files.map(({ path, content }) => ({ path, content }))).valid,
+        validateAdoptionFiles(
+          [...proposal.files, ...(proposal.optionalWorkImageFiles ?? [])].map(
+            ({ path, content }) => ({ path, content }),
+          ),
+        ).valid,
       ).toBe(true);
     },
   );

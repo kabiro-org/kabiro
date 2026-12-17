@@ -26,6 +26,7 @@ import {
   previousCrashedOomResources,
   projectAtespaceName,
   renderOwnedProjectTemplate,
+  resolveProjectBaseTag,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   type SubstrateWorkspaceConfiguration,
@@ -299,7 +300,18 @@ async function buildIsolatedIntent(opts: {
     version: envRow?.version ?? 0,
     secretKey: envRow?.secretKey ?? null,
   };
-  const sourceTag = undefined;
+  const sourceTag =
+    priorIntent?.sourceTag ??
+    (isStaging && opts.baseIntent.templateName
+      ? await resolveProjectBaseTag(
+          opts.editor,
+          projectAtespaceName(selected.projectID),
+          opts.baseIntent.templateName,
+          environment.version,
+          undefined,
+          "main-preview",
+        )
+      : undefined);
   const assignment = contract
     ? buildDeclaredAppAssignment(contract, selected, opts.attemptID)
     : null;

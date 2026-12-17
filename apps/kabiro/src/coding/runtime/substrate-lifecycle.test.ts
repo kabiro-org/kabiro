@@ -176,6 +176,9 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     const projSpace = `proj-${projectID.replaceAll("-", "")}`;
     const tpl = renderTestTemplate(projSpace);
     expect(baseTagName(tpl.metadata.name, 0)).not.toBe(baseTagName(tpl.metadata.name, 1));
+    expect(baseTagName(tpl.metadata.name, 0, "development")).not.toBe(
+      baseTagName(tpl.metadata.name, 0, "main-preview"),
+    );
     expect(baseTagName("runtime", 0)).toBeNull();
 
     const store = createMockSubstrateStore(fixtureRuntime);

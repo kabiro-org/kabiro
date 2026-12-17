@@ -323,18 +323,23 @@ export function configuredSubstrateInstallation() {
     : undefined;
 }
 
-export const baseTagName = (templateName: string, envVersion: number): string | null =>
+export const baseTagName = (
+  templateName: string,
+  envVersion: number,
+  scope: "development" | "main-preview" = "development",
+): string | null =>
   !/^tpl-[a-f0-9]{8,58}$/.test(templateName) || !Number.isInteger(envVersion) || envVersion < 0
     ? null
-    : `base-${createHash("sha256").update(`development:${templateName}:${envVersion}`).digest("hex").slice(0, 12)}`;
+    : `base-${createHash("sha256").update(`${scope}:${templateName}:${envVersion}`).digest("hex").slice(0, 12)}`;
 
 const baseTagTarget = (
   control: SubstrateCall | SubstrateControl,
   atespace: string,
   templateName: string,
   envVersion: number,
+  scope: "development" | "main-preview" = "development",
 ) => {
-  const name = atespace.startsWith("proj-") ? baseTagName(templateName, envVersion) : null;
+  const name = atespace.startsWith("proj-") ? baseTagName(templateName, envVersion, scope) : null;
   return name
     ? {
         client: typeof control === "function" ? createSubstrateControl(control) : control,
@@ -345,9 +350,21 @@ const baseTagTarget = (
 
 export async function ensureProjectBaseTag(
   control: SubstrateCall | SubstrateControl,
-  input: { atespace: string; templateName: string; envVersion: number; actorName: string },
+  input: {
+    atespace: string;
+    templateName: string;
+    envVersion: number;
+    actorName: string;
+    scope?: "development" | "main-preview" | undefined;
+  },
 ): Promise<NativeTagRef | null> {
-  const target = baseTagTarget(control, input.atespace, input.templateName, input.envVersion);
+  const target = baseTagTarget(
+    control,
+    input.atespace,
+    input.templateName,
+    input.envVersion,
+    input.scope ?? "development",
+  );
   if (!target) return null;
   try {
     await target.client.createTag({
@@ -371,8 +388,9 @@ export async function resolveProjectBaseTag(
   templateName: string,
   envVersion: number,
   expectedTemplateUid?: string,
+  scope: "development" | "main-preview" = "development",
 ): Promise<NativeTagRef | undefined> {
-  const target = baseTagTarget(control, atespace, templateName, envVersion);
+  const target = baseTagTarget(control, atespace, templateName, envVersion, scope);
   if (!target) return undefined;
   try {
     const tag = await target.client.getTag(target.tagRef);
