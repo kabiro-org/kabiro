@@ -15,16 +15,14 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
+    const settle = (fn: () => void) => {
+      signal.removeEventListener("abort", onAbort);
+      fn();
+    };
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
+      (value) => settle(() => resolve(value)),
+      (error) => settle(() => reject(error)),
     );
   });
 }
@@ -51,12 +49,7 @@ export async function readEventStream<T, R = void>(options: {
   const resetIdleTimer = () => {
     clearTimeout(idleTimer);
     idleTimer = undefined;
-    if (
-      signal.aborted ||
-      idleTimeoutMs === undefined ||
-      !Number.isFinite(idleTimeoutMs) ||
-      idleTimeoutMs <= 0
-    )
+    if (signal.aborted || !idleTimeoutMs || !Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0)
       return;
     idleTimer = setTimeout(
       () => idle.abort(new Error(options.idleTimeoutMessage ?? "The event stream timed out.")),
@@ -64,9 +57,7 @@ export async function readEventStream<T, R = void>(options: {
     );
   };
   let reader: ReadableStreamDefaultReader<T> | undefined;
-  const cancel = () => {
-    void reader?.cancel(signal.reason).catch(() => {});
-  };
+  const cancel = () => void reader?.cancel(signal.reason).catch(() => {});
   try {
     resetIdleTimer();
     const opened = options.open(signal);
@@ -79,7 +70,7 @@ export async function readEventStream<T, R = void>(options: {
     });
     reader = stream.getReader();
     signal.addEventListener("abort", cancel, { once: true });
-    while (true) {
+    for (;;) {
       signal.throwIfAborted();
       const chunk = await raceWithAbort(reader.read(), signal);
       signal.throwIfAborted();
@@ -91,8 +82,6 @@ export async function readEventStream<T, R = void>(options: {
       if (next?.stop) return next.result;
     }
   } finally {
-    // A decoded nested stream has its own queue. Close this invocation's
-    // multiplexed wire too, without interrupting the admitted controller work.
     clearTimeout(idleTimer);
     signal.removeEventListener("abort", cancel);
     detach.abort();
@@ -111,7 +100,6 @@ function accumulateAnswer(
   return text;
 }
 
-// Consume one admitted command. Only read-only observations may reconnect.
 export function streamConversation(
   open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
   options: { signal?: AbortSignal | undefined; idleTimeoutMs?: number | undefined },
@@ -196,8 +184,6 @@ export function observeReconnectingStream(
   return close;
 }
 
-// Read-only turn observation may reconnect after a transient drop because it
-// never re-submits user input or starts inference.
 export function observeConversationStream(
   options: ConversationObservation,
   open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,

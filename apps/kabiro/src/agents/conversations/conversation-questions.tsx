@@ -19,7 +19,6 @@ import {
   MessageCopy,
   USER_BUBBLE_BASE,
   USER_BUBBLE_SURFACE,
-  USER_MARKDOWN_BODY_CLASS,
 } from "./conversation-message-parts";
 import { interviewOptions } from "./conversation-proposal-diff";
 
@@ -34,163 +33,18 @@ export function conversationQuestion(entry: ConversationEntry): InterviewQuestio
   return parsed.success ? parsed.data : undefined;
 }
 
-function restoreInterviewAnswer(
-  storageKey: string,
-  initialAnswer: InterviewAnswer | undefined,
-): InterviewAnswer | undefined {
-  try {
-    return interviewAnswerInput.parse(JSON.parse(localStorage.getItem(storageKey) ?? "null"));
-  } catch (cause) {
-    void cause;
-    // Use admitted pending answer or an empty form when localStorage is absent or invalid.
-    return initialAnswer;
-  }
-}
-
-function persistInterviewAnswer(storageKey: string, answer: InterviewAnswer): void {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(answer));
-  } catch (cause) {
-    void cause;
-    // The visible form still retains input when localStorage cannot persist.
-  }
-}
-
-function nextSelectedOptionIds(
-  questionType: InterviewQuestion["type"],
-  current: readonly string[],
-  id: string,
-  checked: boolean,
-): string[] {
-  if (questionType === "single-select") return [id];
-  if (checked) return [...current, id];
-  return current.filter((value) => value !== id);
-}
-
-function initialSelectedOptionIds(
+function restoreSelectedOptionIds(
   storageKey: string,
   initialAnswer: InterviewAnswer | undefined,
   customOptionIds: readonly string[],
 ): string[] {
-  const restored = restoreInterviewAnswer(storageKey, initialAnswer);
+  let restored = initialAnswer;
+  try {
+    restored = interviewAnswerInput.parse(JSON.parse(localStorage.getItem(storageKey) ?? "null"));
+  } catch {
+    /* Use admitted pending answer or empty form when localStorage is absent/invalid. */
+  }
   return restored?.selectedOptionIds.filter((id) => !customOptionIds.includes(id)) ?? [];
-}
-
-function OptionLabelContent(props: {
-  label: string;
-  description?: string | undefined;
-  inlineCode?: boolean | undefined;
-}) {
-  return (
-    <span>
-      <strong>{props.inlineCode ? <InlineCodeText text={props.label} /> : props.label}</strong>
-      <Show when={props.description}>
-        {(description) => (
-          <small>
-            {props.inlineCode ? <InlineCodeText text={description()} /> : description()}
-          </small>
-        )}
-      </Show>
-    </span>
-  );
-}
-
-function QuickSingleSelectChoices(props: {
-  options: ReturnType<typeof interviewOptions>["options"];
-  pending: boolean;
-  onQuickAnswer: (answer: { selectedOptionIds: string[]; customText: string }) => void;
-}) {
-  return (
-    <div class="interview-quick-choices -mx-3 -mb-2 mt-1 border-t border-line-subtle/80">
-      <fieldset
-        class="interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0"
-        aria-label={t("common.chatAnswerOptionsAria")}
-      >
-        <For each={props.options}>
-          {(option) => (
-            <button
-              type="button"
-              class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
-              disabled={props.pending}
-              onClick={() =>
-                props.onQuickAnswer({ selectedOptionIds: [option.id], customText: "" })
-              }
-            >
-              <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <strong class="text-sm font-medium text-ink">
-                  <InlineCodeText text={option.label} />
-                </strong>
-                <Show when={option.description}>
-                  {(description) => (
-                    <small class="text-xs text-ink-muted font-normal normal-case tracking-normal leading-[1.4]">
-                      <InlineCodeText text={description()} />
-                    </small>
-                  )}
-                </Show>
-              </span>
-              <span class="flex-none text-xs text-river-deep/70" aria-hidden="true">
-                →
-              </span>
-            </button>
-          )}
-        </For>
-      </fieldset>
-    </div>
-  );
-}
-
-function QuickMultiSelectForm(props: {
-  options: ReturnType<typeof interviewOptions>["options"];
-  selected: string[];
-  pending: boolean;
-  onChoose: (id: string, checked: boolean) => void;
-  onSubmit: (event: SubmitEvent) => void;
-  onQuickAnswer?:
-    | ((answer: { selectedOptionIds: string[]; customText: string }) => void)
-    | undefined;
-}) {
-  return (
-    <form
-      class="interview-poll-form grid gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (props.selected.length > 0 && props.onQuickAnswer) {
-          props.onQuickAnswer({ selectedOptionIds: props.selected, customText: "" });
-        } else {
-          props.onSubmit(event);
-        }
-      }}
-    >
-      <fieldset class={INTERVIEW_OPTIONS_CLASS} aria-label={t("common.chatAnswerOptionsAria")}>
-        <For each={props.options}>
-          {(option) => (
-            <label>
-              <Checkbox
-                name="option"
-                value={option.id}
-                checked={props.selected.includes(option.id)}
-                onCheckedChange={(checked) => props.onChoose(option.id, checked === true)}
-              />
-              <OptionLabelContent
-                label={option.label}
-                description={option.description}
-                inlineCode
-              />
-            </label>
-          )}
-        </For>
-      </fieldset>
-      <div class="interview-answer-actions flex flex-wrap items-center gap-2">
-        <button
-          type="submit"
-          class={PRIMARY_SUBMIT_CLASS}
-          disabled={props.pending || props.selected.length === 0}
-        >
-          {t("common.chatSendAnswer")}
-        </button>
-      </div>
-    </form>
-  );
 }
 
 function InterviewAnswerForm(props: {
@@ -206,14 +60,26 @@ function InterviewAnswerForm(props: {
   const choices = createMemo(() => interviewOptions(props.question));
   const [selected, setSelected] = createSignal<string[]>(
     untrack(() =>
-      initialSelectedOptionIds(props.storageKey, props.initialAnswer, choices().customOptionIds),
+      restoreSelectedOptionIds(props.storageKey, props.initialAnswer, choices().customOptionIds),
     ),
   );
 
   function choose(id: string, checked: boolean) {
-    const ids = nextSelectedOptionIds(props.question.type, selected(), id, checked);
+    const ids =
+      props.question.type === "single-select"
+        ? [id]
+        : checked
+          ? [...selected(), id]
+          : selected().filter((v) => v !== id);
     setSelected(ids);
-    persistInterviewAnswer(props.storageKey, { selectedOptionIds: ids, customText: "" });
+    try {
+      localStorage.setItem(
+        props.storageKey,
+        JSON.stringify({ selectedOptionIds: ids, customText: "" }),
+      );
+    } catch {
+      /* Ignore storage quota/availability errors. */
+    }
   }
 
   return (
@@ -221,127 +87,115 @@ function InterviewAnswerForm(props: {
       <Match when={props.question.type === "free-text"}>{null}</Match>
       <Match when={props.question.type === "single-select" ? props.onQuickAnswer : undefined}>
         {(quickAnswer) => (
-          <QuickSingleSelectChoices
-            options={choices().options}
-            pending={props.pending}
-            onQuickAnswer={quickAnswer()}
-          />
+          <div class="interview-quick-choices -mx-3 -mb-2 mt-1 border-t border-line-subtle/80">
+            <fieldset
+              class="interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0"
+              aria-label={t("common.chatAnswerOptionsAria")}
+            >
+              <For each={choices().options}>
+                {(option) => (
+                  <button
+                    type="button"
+                    class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
+                    disabled={props.pending}
+                    onClick={() =>
+                      quickAnswer()({ selectedOptionIds: [option.id], customText: "" })
+                    }
+                  >
+                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <strong class="text-sm font-medium text-ink">
+                        <InlineCodeText text={option.label} />
+                      </strong>
+                      <Show when={option.description}>
+                        {(description) => (
+                          <small class="text-xs text-ink-muted font-normal normal-case tracking-normal leading-[1.4]">
+                            <InlineCodeText text={description()} />
+                          </small>
+                        )}
+                      </Show>
+                    </span>
+                    <span class="flex-none text-xs text-river-deep/70" aria-hidden="true">
+                      →
+                    </span>
+                  </button>
+                )}
+              </For>
+            </fieldset>
+          </div>
         )}
       </Match>
       <Match when={props.question.type === "multi-select"}>
-        <QuickMultiSelectForm
-          options={choices().options}
-          selected={selected()}
-          pending={props.pending}
-          onChoose={choose}
-          onSubmit={props.onSubmit}
-          onQuickAnswer={props.onQuickAnswer}
-        />
+        <form
+          class="interview-poll-form grid gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (selected().length > 0 && props.onQuickAnswer)
+              props.onQuickAnswer({ selectedOptionIds: selected(), customText: "" });
+            else props.onSubmit(event);
+          }}
+        >
+          <fieldset class={INTERVIEW_OPTIONS_CLASS} aria-label={t("common.chatAnswerOptionsAria")}>
+            <For each={choices().options}>
+              {(option) => (
+                <label>
+                  <Checkbox
+                    name="option"
+                    value={option.id}
+                    checked={selected().includes(option.id)}
+                    onCheckedChange={(checked) => choose(option.id, checked === true)}
+                  />
+                  <span>
+                    <strong>
+                      <InlineCodeText text={option.label} />
+                    </strong>
+                    <Show when={option.description}>
+                      {(description) => (
+                        <small>
+                          <InlineCodeText text={description()} />
+                        </small>
+                      )}
+                    </Show>
+                  </span>
+                </label>
+              )}
+            </For>
+          </fieldset>
+          <div class="interview-answer-actions flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              class={PRIMARY_SUBMIT_CLASS}
+              disabled={props.pending || selected().length === 0}
+            >
+              {t("common.chatSendAnswer")}
+            </button>
+          </div>
+        </form>
       </Match>
     </Switch>
   );
 }
 
-function QuestionPromptContent(props: {
+const QuestionPromptContent = (props: {
   body: string;
   questionMessageHTML: string;
   onCitationClick: (event: MouseEvent & { currentTarget: HTMLDivElement }) => void;
-}) {
-  return (
-    <>
-      <Show when={props.questionMessageHTML}>
-        {(html) => (
-          /* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */
-          <div
-            class={`${MARKDOWN_BODY_CLASS} text-ink-muted`}
-            innerHTML={html()}
-            onClick={props.onCitationClick}
-          />
-        )}
-      </Show>
-      <strong>
-        <InlineCodeText text={props.body} />
-      </strong>
-    </>
-  );
-}
-
-function questionCopyText(entry: ConversationEntry): string {
-  return [String(entry.payload["message"] ?? ""), entry.body].filter(Boolean).join("\n\n");
-}
-
-function AnsweredQuestionCard(props: {
-  entry: ConversationEntry;
-  options: ReturnType<typeof interviewOptions>["options"];
-  questionMessageHTML: string;
-  answerSummary: string | undefined;
-  onCitationClick: (event: MouseEvent & { currentTarget: HTMLDivElement }) => void;
-}) {
-  const normalizedAnswer = () => (props.answerSummary ?? "").toLowerCase();
-  const clock = () => formatChatClock(props.entry.createdAt);
-  return (
-    <>
-      <article
-        class="agent-message assistant conversation-question is-answered group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_85%,var(--glass-border))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_70%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
-        id={`conversation-entry-${props.entry.id}`}
-        tabindex="-1"
-        title={clock() || undefined}
-      >
-        <QuestionPromptContent
-          body={props.entry.body}
-          questionMessageHTML={props.questionMessageHTML}
-          onCitationClick={props.onCitationClick}
+}) => (
+  <>
+    <Show when={props.questionMessageHTML}>
+      {(html) => (
+        /* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */
+        <div
+          class={`${MARKDOWN_BODY_CLASS} text-ink-muted`}
+          innerHTML={html()}
+          onClick={props.onCitationClick}
         />
-        <Show when={props.options.length > 0}>
-          <ul
-            class="interview-poll-frozen grid gap-1 mt-0.5 mb-0 mx-0 p-0 list-none"
-            aria-label={t("common.chatAnsweredOptionsAria")}
-          >
-            <For each={props.options}>
-              {(option) => {
-                const chosen = () => normalizedAnswer().includes(option.label.toLowerCase());
-                return (
-                  <li
-                    class={`interview-poll-frozen-item flex items-baseline gap-1.5 text-xs ${
-                      chosen() ? "is-chosen text-ink font-medium" : "text-ink-faint"
-                    }`}
-                  >
-                    <span
-                      class="interview-poll-check flex-none text-river-deep text-xs"
-                      aria-hidden="true"
-                    >
-                      {chosen() ? "✓" : "○"}
-                    </span>
-                    <span>
-                      <InlineCodeText text={option.label} />
-                    </span>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-        </Show>
-        <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
-        <MessageCopy text={questionCopyText(props.entry)} scope={props.entry.id} />
-      </article>
-      <Show when={props.answerSummary}>
-        {(summary) => (
-          <article
-            class={`${USER_BUBBLE_BASE} is-poll-answer mt-1.5`}
-            id={`conversation-entry-${props.entry.id}-answer`}
-            tabindex="-1"
-          >
-            <small class="sr-only">{t("common.chatYourAnswer")}</small>
-            <div class={USER_BUBBLE_SURFACE}>
-              <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(summary())} />
-            </div>
-            <MessageCopy text={summary()} scope={`${props.entry.id}:answer`} user />
-          </article>
-        )}
-      </Show>
-    </>
-  );
-}
+      )}
+    </Show>
+    <strong>
+      <InlineCodeText text={props.body} />
+    </strong>
+  </>
+);
 
 export function ConversationQuestionCard(props: {
   entry: ConversationEntry;
@@ -374,32 +228,89 @@ export function ConversationQuestionCard(props: {
   );
   const handleCitationClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) =>
     delegateCitationClick(event, props.entry.citations, props.onCitation);
+  const copyText = () =>
+    [String(props.entry.payload["message"] ?? ""), props.entry.body].filter(Boolean).join("\n\n");
+  const clock = () => formatChatClock(props.entry.createdAt);
+  const normalizedAnswer = () => (props.answerSummary ?? "").toLowerCase();
 
   return (
     <Show
       when={!props.answered}
       fallback={
-        <AnsweredQuestionCard
-          entry={props.entry}
-          options={choices().options}
-          questionMessageHTML={questionMessageHTML()}
-          answerSummary={props.answerSummary}
-          onCitationClick={handleCitationClick}
-        />
+        <>
+          <article
+            class="agent-message assistant conversation-question is-answered group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_85%,var(--glass-border))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_70%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
+            id={`conversation-entry-${props.entry.id}`}
+            tabindex="-1"
+            title={clock() || undefined}
+          >
+            <QuestionPromptContent
+              body={props.entry.body}
+              questionMessageHTML={questionMessageHTML()}
+              onCitationClick={handleCitationClick}
+            />
+            <Show when={choices().options.length > 0}>
+              <ul
+                class="interview-poll-frozen grid gap-1 mt-0.5 mb-0 mx-0 p-0 list-none"
+                aria-label={t("common.chatAnsweredOptionsAria")}
+              >
+                <For each={choices().options}>
+                  {(option) => {
+                    const chosen = () => normalizedAnswer().includes(option.label.toLowerCase());
+                    return (
+                      <li
+                        class={`interview-poll-frozen-item flex items-baseline gap-1.5 text-xs ${
+                          chosen() ? "is-chosen text-ink font-medium" : "text-ink-faint"
+                        }`}
+                      >
+                        <span
+                          class="interview-poll-check flex-none text-river-deep text-xs"
+                          aria-hidden="true"
+                        >
+                          {chosen() ? "✓" : "○"}
+                        </span>
+                        <span>
+                          <InlineCodeText text={option.label} />
+                        </span>
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
+            </Show>
+            <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
+            <MessageCopy text={copyText()} scope={props.entry.id} />
+          </article>
+          <Show when={props.answerSummary}>
+            {(summary) => (
+              <article
+                class={`${USER_BUBBLE_BASE} is-poll-answer mt-1.5`}
+                id={`conversation-entry-${props.entry.id}-answer`}
+                tabindex="-1"
+              >
+                <small class="sr-only">{t("common.chatYourAnswer")}</small>
+                <div class={USER_BUBBLE_SURFACE}>
+                  <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(summary())} />
+                </div>
+                <MessageCopy text={summary()} scope={`${props.entry.id}:answer`} user />
+              </article>
+            )}
+          </Show>
+        </>
       }
     >
       <article
         class="agent-message assistant conversation-question group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-[90%] max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
         id={`conversation-entry-${props.entry.id}`}
         tabindex="-1"
-        title={formatChatClock(props.entry.createdAt) || undefined}
+        title={clock() || undefined}
       >
         <QuestionPromptContent
           body={props.entry.body}
           questionMessageHTML={questionMessageHTML()}
           onCitationClick={handleCitationClick}
         />
-        <MessageCopy text={questionCopyText(props.entry)} scope={props.entry.id} />
+        <MessageCopy text={copyText()} scope={props.entry.id} />
         <Show
           when={props.canAnswer}
           fallback={

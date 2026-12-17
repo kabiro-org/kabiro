@@ -13,7 +13,12 @@ import {
   type createWorkspaceCommands,
   findConnectedPersonalWorkspace,
 } from "../../coding/workspace/api";
-import { applyOpenAiJsonPayload, consumeOpenAiSse } from "./openai-adapter";
+import {
+  appendBoundedOutput,
+  applyOpenAiJsonPayload,
+  consumeOpenAiSse,
+  consumeSseStream,
+} from "./openai-adapter";
 
 type WorkspaceAgentExecutionResult =
   | {
@@ -73,13 +78,6 @@ export type WorkspaceAgentExecutor = {
   }): Promise<WorkspaceEvalCaseOutcome[]>;
 };
 
-const RUN_TIMEOUT_MS = 300_000;
-const EVAL_CMD_TIMEOUT_MS = 300_000;
-const MAX_CAPTURED_STDOUT_BYTES = 2 * 1024 * 1024;
-const MAX_CAPTURED_STDERR_BYTES = 256 * 1024;
-const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted"]);
-const VALID_STEP_KINDS = new Set(["model", "tool", "sub-agent", "workflow-step"]);
-
 export type DevelopmentRuntimeSecrets = {
   readonly configured: boolean;
   read(
@@ -90,10 +88,23 @@ export type DevelopmentRuntimeSecrets = {
   >;
 };
 
-/**
- * Reads a single runtime-enabled secret from the project's `development` environment only.
- * Never reads `main-preview` (staging) or non-runtime (`runtime: false`) secrets.
- */
+const RUN_TIMEOUT_MS = 300_000;
+const MAX_CAPTURED_STDOUT_BYTES = 2 * 1024 * 1024;
+const MAX_CAPTURED_STDERR_BYTES = 256 * 1024;
+const MAX_ADAPTER_STEPS = 24;
+const NON_STREAM_EVENT_FALLBACK_MS = 3_000;
+const STREAM_BACKOFF_MS = [150, 300, 500] as const;
+const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted"]);
+const VALID_STEP_KINDS = new Set(["model", "tool", "sub-agent", "workflow-step"]);
+const VALID_ADAPTER_EVENT_TYPES = new Set(["delta", "step", "done", "error"]);
+
+const shellQuote = (arg: string) => `'${arg.replace(/'/g, `'\\''`)}'`;
+const appendBoundedTail = (current: string, chunk: string, maxChars: number) => {
+  const combined = current + chunk;
+  return combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined;
+};
+
+/** Reads a single runtime-enabled secret from the project's `development` environment only. */
 export async function readDevelopmentRuntimeEnvValue(
   database: ReturnType<typeof createDatabase>,
   environmentSecrets: DevelopmentRuntimeSecrets | undefined,
@@ -106,12 +117,13 @@ export async function readDevelopmentRuntimeEnvValue(
     .from(project)
     .where(eq(project.id, projectID))
     .limit(1);
-  const devEntry = row?.environments?.development;
-  if (!devEntry?.secretKey) return undefined;
-  const stored = await environmentSecrets.read(devEntry.secretKey).catch(() => undefined);
-  const found = stored?.bundle.variables.find((v) => v.name === envName && v.runtime === true);
-  const trimmed = found?.value?.trim();
-  return trimmed || undefined;
+  const secretKey = row?.environments?.development?.secretKey;
+  if (!secretKey) return undefined;
+  const stored = await environmentSecrets.read(secretKey).catch(() => undefined);
+  return (
+    stored?.bundle.variables.find((v) => v.name === envName && v.runtime === true)?.value?.trim() ||
+    undefined
+  );
 }
 
 export async function buildDevelopmentRuntimeAuthHeaders(
@@ -137,30 +149,29 @@ export async function buildDevelopmentRuntimeAuthHeaders(
   };
 }
 
-function parseBoundedStructuredContent(
-  raw: unknown,
-): ProjectAgentRunStep["structuredContent"] | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  try {
-    const s = JSON.stringify(raw);
-    return s && s.length <= 32_768
-      ? (JSON.parse(s) as ProjectAgentRunStep["structuredContent"])
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function sanitizeOneStep(item: unknown): ProjectAgentRunStep | null {
   if (!item || typeof item !== "object") return null;
   const s = item as Record<string, unknown>;
   const str = (key: string, max: number) =>
     typeof s[key] === "string" ? (s[key] as string).slice(0, max) : undefined;
   const kindStr = String(s["kind"]);
+  let structuredContent: ProjectAgentRunStep["structuredContent"] | undefined;
+  if (
+    s["structuredContent"] &&
+    typeof s["structuredContent"] === "object" &&
+    !Array.isArray(s["structuredContent"])
+  ) {
+    try {
+      const encoded = JSON.stringify(s["structuredContent"]);
+      if (encoded && encoded.length <= 32_768)
+        structuredContent = JSON.parse(encoded) as ProjectAgentRunStep["structuredContent"];
+    } catch {
+      /* ignore non-serializable structuredContent */
+    }
+  }
   const inputPreview = str("inputPreview", 1_000);
   const outputPreview = str("outputPreview", 2_000);
   const error = str("error", 1_000);
-  const structuredContent = parseBoundedStructuredContent(s["structuredContent"]);
   return {
     id: str("id", 128) || crypto.randomUUID(),
     kind: VALID_STEP_KINDS.has(kindStr) ? (kindStr as ProjectAgentRunStep["kind"]) : "tool",
@@ -174,35 +185,20 @@ function sanitizeOneStep(item: unknown): ProjectAgentRunStep | null {
   };
 }
 
-function sanitizeWorkspaceSteps(rawSteps: unknown): ProjectAgentRunStep[] {
-  if (!Array.isArray(rawSteps)) return [];
-  return rawSteps
-    .slice(0, 24)
-    .map(sanitizeOneStep)
-    .filter((s): s is ProjectAgentRunStep => s !== null);
-}
-
-export function resolveSystemAppChannel(
+export const resolveSystemAppChannel = (
   appId: string,
   systemContract: SystemContract | null | undefined,
-): string {
-  if (systemContract && systemContract.primaryApp === appId) return "app";
-  return `app-${appId}`;
-}
+) => (systemContract?.primaryApp === appId ? "app" : `app-${appId}`);
 
-export async function findAwakeWorkspace(
+export const findAwakeWorkspace = (
   database: ReturnType<typeof createDatabase>,
   runtimeHub: Pick<RuntimeHub, "connected"> | undefined,
   projectID: string,
   userID: string,
-): Promise<{ workspaceID: string; attemptID: string } | null> {
-  if (!runtimeHub) return null;
-  return findConnectedPersonalWorkspace(database, runtimeHub, userID, projectID);
-}
-
-function shellQuote(arg: string): string {
-  return `'${arg.replace(/'/g, `'\\''`)}'`;
-}
+) =>
+  runtimeHub
+    ? findConnectedPersonalWorkspace(database, runtimeHub, userID, projectID)
+    : Promise.resolve(null);
 
 function compactEnvHistory(history: readonly ProjectAgentChatMessage[], limit = 12) {
   const out: ProjectAgentChatMessage[] = [];
@@ -216,30 +212,12 @@ function compactEnvHistory(history: readonly ProjectAgentChatMessage[], limit = 
   return out.reverse();
 }
 
-function flushLines(buf: string, onLine?: (line: string) => void): string {
-  if (!onLine) return "";
-  let rest = buf;
-  for (let nl = rest.indexOf("\n"); nl !== -1; nl = rest.indexOf("\n")) {
-    onLine(rest.slice(0, nl).trim());
-    rest = rest.slice(nl + 1);
-  }
-  return rest;
-}
-
-function appendBoundedTail(current: string, chunk: string, maxChars: number): string {
-  const combined = current + chunk;
-  return combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined;
-}
-
 type WorkspaceCommandOutcome = {
   stdout: string;
   stderr: string;
   exitCode: number | null;
   failureReason?: "aborted" | "read-error" | "timeout" | undefined;
 };
-
-const NON_STREAM_EVENT_FALLBACK_MS = 3_000;
-const STREAM_BACKOFF_MS = [150, 300, 500] as const;
 
 function createCommandWaiter(
   onCommandState: RuntimeHub["onCommandState"] | undefined,
@@ -301,10 +279,16 @@ function applyCommandOutputPage(
   page: Awaited<ReturnType<ReturnType<typeof createWorkspaceCommands>["read"]>>,
   onStdoutLine: ((line: string) => void) | undefined,
 ): boolean {
-  const gotStdout = Boolean(page.stdout);
   if (page.stdout) {
     state.stdout = appendBoundedTail(state.stdout, page.stdout, MAX_CAPTURED_STDOUT_BYTES);
-    state.lineBuf = flushLines(state.lineBuf + page.stdout, onStdoutLine).slice(-64_000);
+    if (onStdoutLine) {
+      let rest = state.lineBuf + page.stdout;
+      for (let nl = rest.indexOf("\n"); nl !== -1; nl = rest.indexOf("\n")) {
+        onStdoutLine(rest.slice(0, nl).trim());
+        rest = rest.slice(nl + 1);
+      }
+      state.lineBuf = rest.slice(-64_000);
+    }
   }
   if (page.stderr)
     state.stderr = appendBoundedTail(state.stderr, page.stderr, MAX_CAPTURED_STDERR_BYTES);
@@ -312,7 +296,7 @@ function applyCommandOutputPage(
     state.stdoutOffset = page.stdoutNext;
   if ("stderrNext" in page && typeof page.stderrNext === "number")
     state.stderrOffset = page.stderrNext;
-  return gotStdout;
+  return Boolean(page.stdout);
 }
 
 async function waitForWorkspaceCommand(input: {
@@ -354,21 +338,18 @@ async function waitForWorkspaceCommand(input: {
     const deadline = Date.now() + timeoutMs;
     const eventDriven = Boolean(input.onCommandState) && !onStdoutLine;
     let idlePolls = 0;
-
     while (Date.now() < deadline) {
-      if (eventDriven && !waiter.isTerminal()) {
+      if (eventDriven && !waiter.isTerminal())
         await waiter.wait(Math.min(NON_STREAM_EVENT_FALLBACK_MS, deadline - Date.now()));
-      }
       if (signal?.aborted) return fail("aborted", "\nCommand aborted.");
       const page = await workspaceCommands
         .read(userID, { commandID, stdout: state.stdoutOffset, stderr: state.stderrOffset })
         .catch((cause) => ({ error: cause instanceof Error ? cause.message : String(cause) }));
-      if ("error" in page) {
+      if ("error" in page)
         return fail(
           "read-error",
           `\nFailed to read workspace command output${page.error ? `: ${page.error}` : "."}`,
         );
-      }
       idlePolls = applyCommandOutputPage(state, page, onStdoutLine) ? 0 : idlePolls + 1;
       if (TERMINAL_STATES.has(page.state)) {
         if (onStdoutLine && state.lineBuf.trim()) onStdoutLine(state.lineBuf.trim());
@@ -383,35 +364,6 @@ async function waitForWorkspaceCommand(input: {
   } finally {
     waiter.dispose();
   }
-}
-
-function findJsonPayload(stdout: string): unknown {
-  const lines = stdout
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const candidate = lines.slice(i).join("\n");
-    if (!candidate.startsWith("{") && !candidate.startsWith("[")) continue;
-    try {
-      return JSON.parse(candidate);
-    } catch {
-      /* keep scanning upward */
-    }
-  }
-  try {
-    return JSON.parse(stdout);
-  } catch {
-    return null;
-  }
-}
-
-function extractEvalOutcomeList(parsed: unknown): unknown[] {
-  if (Array.isArray(parsed)) return parsed;
-  if (!parsed || typeof parsed !== "object") return [];
-  const rec = parsed as { outcomes?: unknown; results?: unknown };
-  if (Array.isArray(rec.outcomes)) return rec.outcomes;
-  return Array.isArray(rec.results) ? rec.results : [];
 }
 
 function mapRawEvalOutcome(item: unknown, index: number): WorkspaceEvalCaseOutcome | null {
@@ -452,9 +404,40 @@ function mapRawEvalOutcome(item: unknown, index: number): WorkspaceEvalCaseOutco
 }
 
 function parseEvalCommandJson(stdout: string): WorkspaceEvalCaseOutcome[] {
-  return extractEvalOutcomeList(findJsonPayload(stdout))
-    .map(mapRawEvalOutcome)
-    .filter((x): x is WorkspaceEvalCaseOutcome => x !== null);
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  let parsed: unknown = null;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const candidate = lines.slice(i).join("\n");
+    if (!candidate.startsWith("{") && !candidate.startsWith("[")) continue;
+    try {
+      parsed = JSON.parse(candidate);
+      break;
+    } catch {
+      /* keep scanning upward */
+    }
+  }
+  if (parsed === null) {
+    try {
+      parsed = JSON.parse(stdout);
+    } catch {
+      return [];
+    }
+  }
+  const rec =
+    parsed && typeof parsed === "object"
+      ? (parsed as { outcomes?: unknown; results?: unknown })
+      : null;
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(rec?.outcomes)
+      ? rec.outcomes
+      : Array.isArray(rec?.results)
+        ? rec.results
+        : [];
+  return rawList.map(mapRawEvalOutcome).filter((x): x is WorkspaceEvalCaseOutcome => x !== null);
 }
 
 type AdapterAccumulator = {
@@ -498,15 +481,17 @@ function applySingleJsonPayload(
 ) {
   applyAdapterUsageAndMeta(acc, payload);
   if (acc.outputText) callbacks.onDelta?.(acc.outputText);
-  for (const s of sanitizeWorkspaceSteps(payload["steps"])) {
-    acc.steps.push(s);
-    callbacks.onStep?.(s);
+  const rawSteps = Array.isArray(payload["steps"])
+    ? payload["steps"].slice(0, MAX_ADAPTER_STEPS)
+    : [];
+  for (const item of rawSteps) {
+    const s = sanitizeOneStep(item);
+    if (s) {
+      acc.steps.push(s);
+      callbacks.onStep?.(s);
+    }
   }
 }
-
-const MAX_ADAPTER_OUTPUT_CHARS = 512 * 1024;
-const MAX_ADAPTER_SSE_BUFFER_CHARS = 256 * 1024;
-const MAX_ADAPTER_STEPS = 24;
 
 function applyStreamEvent(
   acc: AdapterAccumulator,
@@ -514,19 +499,12 @@ function applyStreamEvent(
   callbacks: StreamCallbacks,
 ) {
   if (ev["type"] === "delta" && typeof ev["text"] === "string") {
-    const remaining = MAX_ADAPTER_OUTPUT_CHARS - acc.outputText.length;
-    if (remaining > 0) {
-      const slice = ev["text"].length > remaining ? ev["text"].slice(0, remaining) : ev["text"];
-      acc.outputText += slice;
-      callbacks.onDelta?.(slice);
-    }
-  } else if (ev["type"] === "step") {
-    if (acc.steps.length < MAX_ADAPTER_STEPS) {
-      const st = sanitizeOneStep(ev["step"]);
-      if (st) {
-        acc.steps.push(st);
-        callbacks.onStep?.(st);
-      }
+    appendBoundedOutput(acc, ev["text"], callbacks);
+  } else if (ev["type"] === "step" && acc.steps.length < MAX_ADAPTER_STEPS) {
+    const st = sanitizeOneStep(ev["step"]);
+    if (st) {
+      acc.steps.push(st);
+      callbacks.onStep?.(st);
     }
   } else if (ev["type"] === "done") {
     applyAdapterUsageAndMeta(acc, ev);
@@ -535,71 +513,25 @@ function applyStreamEvent(
   }
 }
 
-const VALID_ADAPTER_EVENT_TYPES = new Set(["delta", "step", "done", "error"]);
-
-async function consumeAdapterSse(
-  body: ReadableStream<Uint8Array>,
-  acc: AdapterAccumulator,
-  callbacks: StreamCallbacks,
-) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  const emitFrame = (frame: string) => {
-    const data = frame
-      .split("\n")
-      .filter((l) => l.startsWith("data:"))
-      .map((l) => l.slice(5).trim())
-      .join("\n");
-    if (!data) return;
-    try {
-      applyStreamEvent(acc, JSON.parse(data) as Record<string, unknown>, callbacks);
-    } catch {
-      /* ignore malformed SSE frame */
-    }
-  };
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      for (let idx = buf.indexOf("\n\n"); idx !== -1; idx = buf.indexOf("\n\n")) {
-        emitFrame(buf.slice(0, idx));
-        buf = buf.slice(idx + 2);
-        if (acc.error) return;
-      }
-      if (buf.length > MAX_ADAPTER_SSE_BUFFER_CHARS) {
-        acc.error = "Agent SSE event exceeded maximum line buffer size";
-        return;
-      }
-    }
-    buf += decoder.decode().replace(/\r\n/g, "\n");
-    if (buf.trim() && !acc.error) emitFrame(buf);
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
-}
-
-function toAdapterExecutionResult(
+const toAdapterExecutionResult = (
   acc: AdapterAccumulator,
   runtimeKind: "http" | "command",
   startedAt: number,
-): WorkspaceAgentExecutionResult {
-  if (acc.error) return { executed: false, reason: "adapter-error", error: acc.error };
-  return {
-    executed: true,
-    runtimeKind,
-    outputText: acc.outputText.trim(),
-    modelId: acc.modelId,
-    durationMs: Math.max(1, Date.now() - startedAt),
-    inputTokens: acc.inputTokens,
-    outputTokens: acc.outputTokens,
-    steps: acc.steps,
-    ...(acc.sourcesCount !== undefined ? { sourcesCount: acc.sourcesCount } : {}),
-    ...(acc.blocked !== undefined ? { blocked: acc.blocked } : {}),
-  };
-}
+): WorkspaceAgentExecutionResult =>
+  acc.error
+    ? { executed: false, reason: "adapter-error", error: acc.error }
+    : {
+        executed: true,
+        runtimeKind,
+        outputText: acc.outputText.trim(),
+        modelId: acc.modelId,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        inputTokens: acc.inputTokens,
+        outputTokens: acc.outputTokens,
+        steps: acc.steps,
+        ...(acc.sourcesCount !== undefined ? { sourcesCount: acc.sourcesCount } : {}),
+        ...(acc.blocked !== undefined ? { blocked: acc.blocked } : {}),
+      };
 
 export function createWorkspaceAgentExecutor(dependencies: {
   database: ReturnType<typeof createDatabase>;
@@ -609,11 +541,9 @@ export function createWorkspaceAgentExecutor(dependencies: {
   environmentSecrets?: DevelopmentRuntimeSecrets | undefined;
 }): WorkspaceAgentExecutor {
   const { database, workspaceCommands, runtimeHub, environmentSecrets } = dependencies;
-  const onCommandState = runtimeHub.onCommandState
-    ? runtimeHub.onCommandState.bind(runtimeHub)
-    : undefined;
+  const onCommandState = runtimeHub.onCommandState?.bind(runtimeHub);
 
-  async function runShellInWorkspace(input: {
+  const runShellInWorkspace = (input: {
     ws: { workspaceID: string; attemptID: string };
     userID: string;
     command: string;
@@ -621,7 +551,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
     timeoutMs: number;
     onStdoutLine?: ((line: string) => void) | undefined;
     signal?: AbortSignal | undefined;
-  }): Promise<WorkspaceCommandOutcome> {
+  }) => {
     const commandID = crypto.randomUUID();
     return waitForWorkspaceCommand({
       workspaceCommands,
@@ -641,7 +571,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
         });
       },
     });
-  }
+  };
 
   async function findAwakeStaging(projectID: string): Promise<{ attemptID: string } | null> {
     const [row] = await database.db
@@ -679,28 +609,47 @@ export function createWorkspaceAgentExecutor(dependencies: {
     const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
     if (contentType.includes("text/event-stream") && response.body) {
       if (protocol === "openai") await consumeOpenAiSse(response.body, acc, callbacks);
-      else await consumeAdapterSse(response.body, acc, callbacks);
+      else
+        await consumeSseStream(
+          response.body,
+          "\n\n",
+          (frame) => {
+            const data = frame
+              .split("\n")
+              .filter((l) => l.startsWith("data:"))
+              .map((l) => l.slice(5).trim())
+              .join("\n");
+            if (!data) return false;
+            try {
+              applyStreamEvent(acc, JSON.parse(data) as Record<string, unknown>, callbacks);
+            } catch {
+              /* ignore malformed SSE frame */
+            }
+            return Boolean(acc.error);
+          },
+          () => {
+            acc.error = "Agent SSE event exceeded maximum line buffer size";
+          },
+        );
       return toAdapterExecutionResult(acc, "http", startedAt);
     }
     const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (protocol === "openai") {
-      if (!applyOpenAiJsonPayload(payload, acc, callbacks)) {
+      if (!applyOpenAiJsonPayload(payload, acc, callbacks))
         return {
           executed: false,
           reason: "adapter-error",
           error:
             "OpenAI-compatible HTTP agent returned invalid JSON (expected choices[0].message.content).",
         };
-      }
       return toAdapterExecutionResult(acc, "http", startedAt);
     }
-    if (!payload || typeof payload["text"] !== "string") {
+    if (!payload || typeof payload["text"] !== "string")
       return {
         executed: false,
         reason: "adapter-error",
         error: "HTTP agent adapter returned invalid JSON (expected { text }).",
       };
-    }
     applySingleJsonPayload(acc, payload, callbacks);
     return toAdapterExecutionResult(acc, "http", startedAt);
   }
@@ -710,17 +659,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
     projectID: string,
     runtime: Extract<AgentRuntimeAdapter, { kind: "http" }>,
     targetKind: "personal" | "staging",
-    input: {
-      agentSlug: string;
-      modelId?: string | undefined;
-      sessionId?: string | undefined;
-      message: string;
-      history: readonly ProjectAgentChatMessage[];
-      systemContract?: SystemContract | null | undefined;
-      signal?: AbortSignal | undefined;
-      onDelta?: ((text: string) => void) | undefined;
-      onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
-    },
+    input: Parameters<WorkspaceAgentExecutor["runTurn"]>[0],
   ): Promise<WorkspaceAgentExecutionResult> {
     const channel = resolveSystemAppChannel(runtime.app, input.systemContract);
     if (!runtimeHub.hasAppChannel(attemptID, channel))
@@ -729,9 +668,6 @@ export function createWorkspaceAgentExecutor(dependencies: {
         reason: "workspace-unavailable",
         error: `App "${runtime.app}" is not running in the active runtime. Start it in the Workspace or Preview first.`,
       };
-    // Development runtime auth headers apply strictly to Personal Workspaces —
-    // never leak development secrets across the boundary into Staging (main)
-    // and never read staging secrets inside Agents Studio.
     const authHeaders =
       targetKind === "personal"
         ? await buildDevelopmentRuntimeAuthHeaders(
@@ -763,21 +699,20 @@ export function createWorkspaceAgentExecutor(dependencies: {
             message: input.message,
             history: input.history.slice(-20),
           };
-    const req = new Request(`http://kabiro.internal${runtime.chatPath}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "text/event-stream, application/json",
-        ...authHeaders,
-      },
-      body: JSON.stringify(requestBody),
-      signal,
-    });
     try {
       const response = await runtimeHub.requestBrowserApp(
         attemptID,
         channel,
-        req,
+        new Request(`http://kabiro.internal${runtime.chatPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "text/event-stream, application/json",
+            ...authHeaders,
+          },
+          body: JSON.stringify(requestBody),
+          signal,
+        }),
         runtime.chatPath,
       );
       return parseHttpAdapterResponse(response, runtime.app, protocol, startedAt, input);
@@ -794,15 +729,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
     ws: { workspaceID: string; attemptID: string },
     userID: string,
     command: readonly string[],
-    input: {
-      agentSlug: string;
-      sessionId?: string | undefined;
-      message: string;
-      history: readonly ProjectAgentChatMessage[];
-      signal?: AbortSignal | undefined;
-      onDelta?: ((text: string) => void) | undefined;
-      onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
-    },
+    input: Parameters<WorkspaceAgentExecutor["runTurn"]>[0],
   ): Promise<WorkspaceAgentExecutionResult> {
     const startedAt = Date.now();
     const requestPayload = JSON.stringify({
@@ -857,60 +784,53 @@ export function createWorkspaceAgentExecutor(dependencies: {
       : { executed: false };
   }
 
+  async function resolveHttpTarget(
+    projectID: string,
+    userID: string,
+    preferTarget: "personal" | "staging" | undefined,
+  ): Promise<{ attemptID: string; targetKind: "personal" | "staging" } | { error: string }> {
+    const personal =
+      preferTarget !== "staging"
+        ? await findAwakeWorkspace(database, runtimeHub, projectID, userID)
+        : null;
+    if (personal) return { attemptID: personal.attemptID, targetKind: "personal" };
+    const staging = preferTarget !== "personal" ? await findAwakeStaging(projectID) : null;
+    if (staging) return { attemptID: staging.attemptID, targetKind: "staging" };
+    return {
+      error:
+        preferTarget === "staging"
+          ? "Main Preview (Staging) is not running. Start Preview to test the published agent."
+          : preferTarget === "personal"
+            ? "Your Personal Workspace is not running. Start your Workspace to test draft changes."
+            : "No running Workspace or Main Preview is available. Start your Workspace or Preview to run this agent.",
+    };
+  }
+
   return {
     async runTurn(input) {
       if (!input.runtime) return { executed: false };
-
       if (input.runtime.kind === "http") {
-        // Route strictly when preferTarget is explicit ("staging" or "personal") so
-        // comparePrompt never silently compares Staging against Staging.
-        let target: { attemptID: string } | null = null;
-        let targetKind: "personal" | "staging" = "personal";
-        if (input.preferTarget === "staging") {
-          target = await findAwakeStaging(input.projectID);
-          targetKind = "staging";
-        } else if (input.preferTarget === "personal") {
-          target = await findAwakeWorkspace(database, runtimeHub, input.projectID, input.userID);
-          targetKind = "personal";
-        } else {
-          const personal = await findAwakeWorkspace(
-            database,
-            runtimeHub,
-            input.projectID,
-            input.userID,
-          );
-          if (personal) {
-            target = personal;
-            targetKind = "personal";
-          } else {
-            target = await findAwakeStaging(input.projectID);
-            targetKind = "staging";
-          }
-        }
-        if (!target) {
-          const message =
-            input.preferTarget === "staging"
-              ? "Main Preview (Staging) is not running. Start Preview to test the published agent."
-              : input.preferTarget === "personal"
-                ? "Your Personal Workspace is not running. Start your Workspace to test draft changes."
-                : "No running Workspace or Main Preview is available. Start your Workspace or Preview to run this agent.";
-          return { executed: false, reason: "workspace-unavailable", error: message };
-        }
-        return runHttpAdapter(target.attemptID, input.projectID, input.runtime, targetKind, input);
+        const resolved = await resolveHttpTarget(input.projectID, input.userID, input.preferTarget);
+        if ("error" in resolved)
+          return { executed: false, reason: "workspace-unavailable", error: resolved.error };
+        return runHttpAdapter(
+          resolved.attemptID,
+          input.projectID,
+          input.runtime,
+          resolved.targetKind,
+          input,
+        );
       }
-
       if (input.runtime.kind === "command") {
         const ws = await findAwakeWorkspace(database, runtimeHub, input.projectID, input.userID);
-        if (!ws) {
+        if (!ws)
           return {
             executed: false,
             reason: "workspace-unavailable",
             error: "Start your Personal Workspace to run this command-based agent.",
           };
-        }
         return runCommandAdapter(ws, input.userID, input.runtime.command, input);
       }
-
       return { executed: false };
     },
 
@@ -922,7 +842,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
         userID: input.userID,
         command: input.command.map(shellQuote).join(" "),
         env: {},
-        timeoutMs: EVAL_CMD_TIMEOUT_MS,
+        timeoutMs: RUN_TIMEOUT_MS,
       });
       const failDetail = stderr.trim().slice(0, 400);
       if (failureReason)

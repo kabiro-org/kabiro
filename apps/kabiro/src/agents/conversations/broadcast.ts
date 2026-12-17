@@ -13,93 +13,50 @@ export function shortTicketRef(ticketID: string): string {
 
 export type WorkerGateKind = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
 
-interface WorkerBroadcastPayload {
-  readonly ticketId: string;
-  readonly gate: WorkerGateKind;
-  readonly gateKey: string;
-  readonly summary: string;
-}
+const GERMAN_RE =
+  /[äöüßÄÖÜ]|\b(?:und|der|die|das|für|mit|nicht|bitte|oder|eine|einen|einem|auf|bei|über|wird|soll)\b|endpunkt|diagnose|startseite|ansicht|statuskarte|anzeige|einstellung|verlauf|nachricht|hinweis|fehler|datenbank|prüfung|entwurf|veröffentl|freigab/i;
 
-function looksGerman(text: string): boolean {
-  return /[äöüßÄÖÜ]|\b(?:und|der|die|das|für|mit|nicht|bitte|oder|eine|einen|einem|auf|bei|über|wird|soll)\b|endpunkt|diagnose|startseite|ansicht|statuskarte|anzeige|einstellung|verlauf|nachricht|hinweis|fehler|datenbank|prüfung|entwurf|veröffentl|freigab/i.test(
-    text,
-  );
-}
-
-type BroadcastTemplateSet = {
-  de(ref: string, title: string, detail?: string): string;
-  en(ref: string, title: string, detail?: string): string;
-};
-
-const broadcastTemplates: Record<WorkerGateKind, BroadcastTemplateSet> = {
+const BROADCAST_TEMPLATES: Record<
+  WorkerGateKind,
+  Record<"de" | "en", (ref: string, title: string, detail?: string) => string>
+> = {
   "needs-reply": {
-    de: (ref, title, detail) =>
-      detail
-        ? `Kurze Rückfrage zu ${title} (${ref}): ${detail} — magst du kurz antworten?`
-        : `Ich brauche kurz deine Entscheidung zu ${title} (${ref}), bevor ich weitergehe.`,
-    en: (ref, title, detail) =>
-      detail
-        ? `Quick question on ${title} (${ref}): ${detail} — mind weighing in?`
-        : `Quick question on ${title} (${ref}) before we lock the spec — mind taking a look?`,
+    de: (r, t, d) =>
+      d
+        ? `Kurze Rückfrage zu ${t} (${r}): ${d} — magst du kurz antworten?`
+        : `Ich brauche kurz deine Entscheidung zu ${t} (${r}), bevor ich weitergehe.`,
+    en: (r, t, d) =>
+      d
+        ? `Quick question on ${t} (${r}): ${d} — mind weighing in?`
+        : `Quick question on ${t} (${r}) before we lock the spec — mind taking a look?`,
   },
   "ready-for-review": {
-    de: (ref, title, detail) =>
-      detail
-        ? `${title} (${ref}) steht zur Prüfung bereit — ${detail}. Schau gern kurz drüber.`
-        : `${title} (${ref}) ist durchgebaut und die Checks sind grün — magst du kurz drüberschauen?`,
-    en: (ref, title, detail) =>
-      detail
-        ? `${title} (${ref}) is ready for your eye — ${detail}.`
-        : `${title} (${ref}) is built and checks are green — want to take a quick look?`,
+    de: (r, t, d) =>
+      d
+        ? `${t} (${r}) steht zur Prüfung bereit — ${d}. Schau gern kurz drüber.`
+        : `${t} (${r}) ist durchgebaut und die Checks sind grün — magst du kurz drüberschauen?`,
+    en: (r, t, d) =>
+      d
+        ? `${t} (${r}) is ready for your eye — ${d}.`
+        : `${t} (${r}) is built and checks are green — want to take a quick look?`,
   },
   blocked: {
-    de: (ref, title, detail) =>
-      detail
-        ? `${title} (${ref}) hängt gerade: ${detail}. Soll ich es anders angehen?`
-        : `${title} (${ref}) braucht kurz deine Aufmerksamkeit, bevor es weitergeht.`,
-    en: (ref, title, detail) =>
-      detail
-        ? `${title} (${ref}) hit a snag: ${detail}. Want to take a quick look?`
-        : `${title} (${ref}) hit a blocker and needs your input before continuing.`,
+    de: (r, t, d) =>
+      d
+        ? `${t} (${r}) hängt gerade: ${d}. Soll ich es anders angehen?`
+        : `${t} (${r}) braucht kurz deine Aufmerksamkeit, bevor es weitergeht.`,
+    en: (r, t, d) =>
+      d
+        ? `${t} (${r}) hit a snag: ${d}. Want to take a quick look?`
+        : `${t} (${r}) hit a blocker and needs your input before continuing.`,
   },
   delivered: {
-    de: (ref, title, detail) =>
-      detail
-        ? `${title} (${ref}) ist live — ${detail}.`
-        : `${title} (${ref}) ist gemerged und live.`,
-    en: (ref, title, detail) =>
-      detail
-        ? `${title} (${ref}) is shipped — ${detail}.`
-        : `${title} (${ref}) is merged and live.`,
+    de: (r, t, d) => (d ? `${t} (${r}) ist live — ${d}.` : `${t} (${r}) ist gemerged und live.`),
+    en: (r, t, d) => (d ? `${t} (${r}) is shipped — ${d}.` : `${t} (${r}) is merged and live.`),
   },
 };
 
-/**
- * Composes a lively, concise Chief-of-Staff message (1-2 short sentences, zero
- * robotic status stamps) in the Ticket's language so the Orchestrator stream
- * reads like a capable staff engineer checking in.
- */
-function composeChiefOfStaffBroadcast(
-  gate: WorkerGateKind,
-  ref: string,
-  title: string,
-  summary?: string,
-): string {
-  const detail = summary?.trim();
-  const german = looksGerman(`${title} ${detail ?? ""}`);
-  const cleanDetail =
-    detail && detail.toLowerCase() !== title.toLowerCase() && detail.length <= 160
-      ? detail.replace(/[.!?]+$/, "")
-      : undefined;
-  const formatter = german ? broadcastTemplates[gate].de : broadcastTemplates[gate].en;
-  return formatter(ref, title, cleanDetail);
-}
-
-/**
- * Persists an idempotent real Orchestrator broadcast message into the project's
- * main Orchestrator conversation(s) when a Ticket worker hits one of the 4 human gates:
- * `needs-reply`, `ready-for-review`, `blocked`, or `delivered`.
- */
+/** Persists an idempotent Chief-of-Staff broadcast message into the project's Orchestrator conversation(s). */
 export async function broadcastWorkerGateIn(
   transaction: DatabaseTransaction,
   input: {
@@ -122,11 +79,18 @@ export async function broadcastWorkerGateIn(
     .where(and(eq(ticket.id, input.ticketId), eq(ticket.projectId, input.projectId)))
     .limit(1);
   const title = ticketRow?.title?.trim() || "Ticket";
-  const ref = shortTicketRef(input.ticketId);
-  const body = composeChiefOfStaffBroadcast(input.gate, ref, title, input.summary);
+  const detail = input.summary?.trim();
+  const cleanDetail =
+    detail && detail.toLowerCase() !== title.toLowerCase() && detail.length <= 160
+      ? detail.replace(/[.!?]+$/, "")
+      : undefined;
+  const lang = GERMAN_RE.test(`${title} ${detail ?? ""}`) ? "de" : "en";
+  const body = BROADCAST_TEMPLATES[input.gate][lang](
+    shortTicketRef(input.ticketId),
+    title,
+    cleanDetail,
+  );
 
-  // Target existing main Orchestrator conversations for this project (prefer specific user if given,
-  // otherwise all existing project orchestrator threads so the active user always sees the update).
   let conversations = await db
     .select({
       id: ticketConversation.id,
@@ -143,11 +107,8 @@ export async function broadcastWorkerGateIn(
       ),
     );
 
-  // If the user hasn't started an Orchestrator conversation yet, ensure one exists so
-  // Chief-of-Staff check-ins (questions, reviews, blockers) arrive as real chat messages.
   if (conversations.length === 0) {
-    const fallbackUserId =
-      input.userId ?? ticketRow?.responsibleUserId ?? ticketRow?.createdBy ?? undefined;
+    const fallbackUserId = input.userId ?? ticketRow?.responsibleUserId ?? ticketRow?.createdBy;
     if (fallbackUserId) {
       try {
         const ensured = await ensureConversationIn(
@@ -159,18 +120,17 @@ export async function broadcastWorkerGateIn(
         );
         conversations = [{ id: ensured.id, mode: ensured.mode, createdBy: fallbackUserId }];
       } catch {
-        // Non-blocking: e.g. if the ticket creator is no longer a project member.
+        /* Non-blocking if the ticket creator is no longer a project member. */
       }
     }
   }
 
-  const payload: WorkerBroadcastPayload = {
+  const workerBroadcast = {
     ticketId: input.ticketId,
     gate: input.gate,
     gateKey: input.gateKey,
-    summary: input.summary?.trim() || title,
+    summary: detail || title,
   };
-
   for (const conv of conversations) {
     const existing = await db
       .select({ id: conversationEntry.id })
@@ -186,13 +146,12 @@ export async function broadcastWorkerGateIn(
       )
       .limit(1);
     if (existing.length > 0) continue;
-
     await appendConversationEntry(transaction, conv.id, {
       kind: "agent-message",
       actor: "project-agent",
       mode: conv.mode,
       body,
-      payload: { workerBroadcast: payload },
+      payload: { workerBroadcast },
       citations: [],
       inReplyToEntryId: null,
       requirementRevisionId: null,
@@ -209,8 +168,7 @@ export async function broadcastWorkerGateForChangeIn(
     summary?: string | undefined;
   },
 ): Promise<void> {
-  const db = drizzleTransaction(transaction);
-  const [row] = await db
+  const [row] = await drizzleTransaction(transaction)
     .select({ projectId: change.projectId, ticketId: change.ticketId })
     .from(change)
     .where(eq(change.id, input.changeId))

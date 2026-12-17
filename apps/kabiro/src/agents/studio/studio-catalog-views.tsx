@@ -31,9 +31,18 @@ export function ToolsAndFlowsCatalogView(props: {
   const [selectedWorkflowId, setSelectedWorkflowId] = createSignal<string | undefined>(
     () => props.initialWorkflowId,
   );
-
   const activeWorkflow = () =>
     props.workflows.find((item) => item.id === selectedWorkflowId()) ?? props.workflows[0];
+  const aiButton = (
+    label: string,
+    onClick: () => void,
+    cls = "quiet-button h-7.5 px-3 text-xs",
+  ) => (
+    <Button type="button" class={cls} onClick={onClick}>
+      <Icon name="agent" />
+      <span>{label}</span>
+    </Button>
+  );
 
   return (
     <div class="flex h-full min-h-0 flex-col">
@@ -52,24 +61,19 @@ export function ToolsAndFlowsCatalogView(props: {
                 label: `${t("desktop.agentsMcpsTitle")} (${props.agentMcpServers.length})`,
               },
             ]}
-            onChange={(next) => setTab(next)}
+            onChange={setTab}
           />
-
           <div class="flex items-center gap-2">
             <Switch>
               <Match when={tab() === "workflows"}>
-                <Button
-                  type="button"
-                  class="quiet-button h-7.5 px-3 text-xs"
-                  onClick={() => props.onFocusWorkflowWithAI(undefined)}
-                >
-                  <Icon name="agent" />
-                  <span>
-                    {props.canDevelop
-                      ? t("desktop.agentsCapActionAddAi")
-                      : t("desktop.agentsCapActionRequest")}
-                  </span>
-                </Button>
+                {aiButton(
+                  t(
+                    props.canDevelop
+                      ? "desktop.agentsCapActionAddAi"
+                      : "desktop.agentsCapActionRequest",
+                  ),
+                  () => props.onFocusWorkflowWithAI(undefined),
+                )}
               </Match>
               <Match when={tab() === "mcps"}>
                 <Show when={props.onOpenSettings}>
@@ -82,18 +86,14 @@ export function ToolsAndFlowsCatalogView(props: {
                     <span>{t("desktop.agentsMcpManage")}</span>
                   </Button>
                 </Show>
-                <Button
-                  type="button"
-                  class="quiet-button h-7.5 px-3 text-xs"
-                  onClick={props.onFocusMcpWithAI}
-                >
-                  <Icon name="agent" />
-                  <span>
-                    {props.canDevelop
-                      ? t("desktop.agentsShortcutAddToolMcp")
-                      : t("desktop.agentsCapActionRequest")}
-                  </span>
-                </Button>
+                {aiButton(
+                  t(
+                    props.canDevelop
+                      ? "desktop.agentsShortcutAddToolMcp"
+                      : "desktop.agentsCapActionRequest",
+                  ),
+                  props.onFocusMcpWithAI,
+                )}
               </Match>
             </Switch>
           </div>
@@ -107,18 +107,15 @@ export function ToolsAndFlowsCatalogView(props: {
             fallback={
               <div class="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
                 <p class="m-0 text-sm text-ink-muted">{t("desktop.agentsWorkflowsEmpty")}</p>
-                <Button
-                  type="button"
-                  class="quiet-button"
-                  onClick={() => props.onFocusWorkflowWithAI(undefined)}
-                >
-                  <Icon name="agent" />
-                  <span>
-                    {props.canDevelop
-                      ? t("desktop.agentsCapActionAddAi")
-                      : t("desktop.agentsCapActionRequest")}
-                  </span>
-                </Button>
+                {aiButton(
+                  t(
+                    props.canDevelop
+                      ? "desktop.agentsCapActionAddAi"
+                      : "desktop.agentsCapActionRequest",
+                  ),
+                  () => props.onFocusWorkflowWithAI(undefined),
+                  "quiet-button",
+                )}
               </div>
             }
           >
@@ -170,18 +167,15 @@ export function ToolsAndFlowsCatalogView(props: {
                               <span>{t("desktop.agentsCodeOpenIde")}</span>
                             </Button>
                           </Show>
-                          <Button
-                            type="button"
-                            class="quiet-button h-8 px-3 text-xs"
-                            onClick={() => props.onFocusWorkflowWithAI(wf())}
-                          >
-                            <Icon name="agent" />
-                            <span>
-                              {props.canDevelop
-                                ? t("desktop.agentsCapActionEditAi")
-                                : t("desktop.agentsCapActionRequest")}
-                            </span>
-                          </Button>
+                          {aiButton(
+                            t(
+                              props.canDevelop
+                                ? "desktop.agentsCapActionEditAi"
+                                : "desktop.agentsCapActionRequest",
+                            ),
+                            () => props.onFocusWorkflowWithAI(wf()),
+                            "quiet-button h-8 px-3 text-xs",
+                          )}
                         </div>
                       </div>
                       <Show when={wf().sourceCode}>
@@ -211,14 +205,15 @@ export function ToolsAndFlowsCatalogView(props: {
               fallback={
                 <div class="mx-auto flex max-w-md flex-col items-center gap-3 px-6 py-12 text-center">
                   <p class="m-0 text-sm text-ink-muted">{t("desktop.agentsMcpEmpty")}</p>
-                  <Button type="button" class="quiet-button" onClick={props.onFocusMcpWithAI}>
-                    <Icon name="agent" />
-                    <span>
-                      {props.canDevelop
-                        ? t("desktop.agentsShortcutAddToolMcp")
-                        : t("desktop.agentsCapActionRequest")}
-                    </span>
-                  </Button>
+                  {aiButton(
+                    t(
+                      props.canDevelop
+                        ? "desktop.agentsShortcutAddToolMcp"
+                        : "desktop.agentsCapActionRequest",
+                    ),
+                    props.onFocusMcpWithAI,
+                    "quiet-button",
+                  )}
                 </div>
               }
             >
@@ -229,9 +224,7 @@ export function ToolsAndFlowsCatalogView(props: {
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex items-center gap-2.5">
                           <span
-                            class={`size-1.5 rounded-full ${
-                              srv.enabled ? "bg-[var(--color-success)]" : "bg-ink-faint"
-                            }`}
+                            class={`size-1.5 rounded-full ${srv.enabled ? "bg-[var(--color-success)]" : "bg-ink-faint"}`}
                           />
                           <h2 class="m-0 font-sans text-sm font-semibold text-ink">{srv.name}</h2>
                         </div>

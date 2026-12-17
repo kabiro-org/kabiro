@@ -50,10 +50,7 @@ import { createProjectAgentRepoSync, type RepoInspectionResult } from "./repo-sy
 export type { ProjectAgentsControllerDependencies } from "./controller-views";
 
 const snapshotOptionsSchema = z
-  .object({
-    includeRepo: z.boolean().optional(),
-    includeRuns: z.boolean().optional(),
-  })
+  .object({ includeRepo: z.boolean().optional(), includeRuns: z.boolean().optional() })
   .optional();
 
 type ProjectAgentsSnapshotOptions = {
@@ -61,19 +58,15 @@ type ProjectAgentsSnapshotOptions = {
   includeRuns?: boolean | undefined;
 };
 
-const SNAPSHOT_RUN_LIMIT = 120;
-
-function emptyRepoInfo(): RepoInspectionResult {
-  return {
-    hasAgentsManifest: false,
-    manifestError: null,
-    repoTargetFolders: [],
-    systemContract: null,
-    fileMap: new Map(),
-    repoAgents: [],
-    repoWorkflows: [],
-  };
-}
+const emptyRepoInfo = (): RepoInspectionResult => ({
+  hasAgentsManifest: false,
+  manifestError: null,
+  repoTargetFolders: [],
+  systemContract: null,
+  fileMap: new Map(),
+  repoAgents: [],
+  repoWorkflows: [],
+});
 
 async function extractKnowledgeText(
   bytes: Uint8Array,
@@ -103,11 +96,9 @@ async function listConfiguredEnvKeys(
   const keys = new Set<string>();
   for (const entry of Object.values(row?.environments ?? {})) {
     const manifest = entry?.manifest as { variables?: Array<{ name?: unknown }> } | null;
-    for (const variable of manifest?.variables ?? []) {
-      if (typeof variable?.name === "string" && variable.name.trim()) {
+    for (const variable of manifest?.variables ?? [])
+      if (typeof variable?.name === "string" && variable.name.trim())
         keys.add(variable.name.trim());
-      }
-    }
   }
   return [...keys].sort();
 }
@@ -120,12 +111,10 @@ async function resolveProjectModelImpl(
 ): Promise<{ modelId: string; connection: ResolvedModelConnection }> {
   const { database, modelSettings, modelConnections, fallbackModelConnection } = deps;
   const resolved = await database.client.begin(async (sql) => {
-    const defaultModel = modelSettings
-      ? await modelSettings.resolve("planning", sql, { projectID, userID }).catch(() => null)
-      : null;
-    const reference = modelConnections
-      ? await modelConnections.reference("planning", sql).catch(() => null)
-      : null;
+    const [defaultModel, reference] = await Promise.all([
+      modelSettings?.resolve("planning", sql, { projectID, userID }).catch(() => null) ?? null,
+      modelConnections?.reference("planning", sql).catch(() => null) ?? null,
+    ]);
     return {
       defaultModel,
       preferredModel: preferredModelId?.trim() || null,
@@ -133,26 +122,20 @@ async function resolveProjectModelImpl(
       connectionVersion: reference?.version ?? null,
     };
   });
-
   const connection =
     modelConnections && resolved.connectionID && resolved.connectionVersion
       ? await modelConnections.resolve(resolved.connectionID, resolved.connectionVersion)
       : fallbackModelConnection?.();
-
-  const provider = connection?.provider ?? "openai";
   const modelId = resolveCompatibleModelId(
     resolved.preferredModel,
-    provider,
+    connection?.provider ?? "openai",
     resolved.defaultModel,
   );
-
-  if (!connection || !modelId) {
+  if (!connection || !modelId)
     throw new CommandError(
       "conflict",
       "No compatible AI model is configured for this provider. Configure a model in Settings → Models first.",
     );
-  }
-
   return { modelId, connection };
 }
 
@@ -165,8 +148,9 @@ async function listAvailableModelsImpl(
     modelSettings?.getInherited(projectID, userID).catch(() => null) ?? Promise.resolve(null),
     providerCatalogue().catch(() => []),
   ]);
-  const effectivePlanning = inherited?.effective.planning;
-  const defaultModelId = effectivePlanning?.available ? effectivePlanning.modelId : null;
+  const defaultModelId = inherited?.effective.planning?.available
+    ? inherited.effective.planning.modelId
+    : null;
   const settings = inherited?.system ?? null;
   const pinned = [defaultModelId, settings?.planningModelId, settings?.buildModelId].filter(
     (m): m is string => Boolean(m),
@@ -177,95 +161,10 @@ async function listAvailableModelsImpl(
       isModernCatalogueModel(m) &&
       !(pinned.length > 0 && /^kabiro-(?:planning|coding)-model$/.test(m)),
   );
-  const multiProviderModels = catalogue.flatMap((entry) => entry.models);
-  const available = [...new Set([...pinned, ...installedModels, ...multiProviderModels])];
+  const available = [
+    ...new Set([...pinned, ...installedModels, ...catalogue.flatMap((e) => e.models)]),
+  ];
   return { defaultModelId, availableModels: available.slice(0, 140) };
-}
-
-async function buildSnapshotImpl(
-  deps: ProjectAgentsControllerDependencies,
-  ctx: ProjectAgentsContext,
-  userID: string,
-  projectID: string,
-  rawOptions?: ProjectAgentsSnapshotOptions,
-): Promise<ProjectAgentsStudioSnapshot> {
-  const options = snapshotOptionsSchema.parse(rawOptions);
-  const includeRepo = options?.includeRepo ?? true;
-  const includeRuns = options?.includeRuns ?? true;
-  const { database, runtimeHub } = deps;
-  const authority = await ctx.requireMember(userID, projectID);
-  const canDevelop = Boolean(authority.develop || authority.manage);
-  const [evalResultRows, hydratedRuns, hookRows, modelInfo, repoInfo, configuredEnvKeys, awakeWs] =
-    await Promise.all([
-      database.db
-        .select()
-        .from(projectAgentEvalResult)
-        .where(eq(projectAgentEvalResult.projectId, projectID)),
-      includeRuns
-        ? database.db
-            .select()
-            .from(projectAgentRun)
-            .where(eq(projectAgentRun.projectId, projectID))
-            .orderBy(desc(projectAgentRun.createdAt))
-            .limit(SNAPSHOT_RUN_LIMIT)
-            .then((rows) => rows.map((row) => ({ ...row, steps: row.steps ?? [] })))
-        : Promise.resolve([]),
-      database.db
-        .select({ id: monitoringHook.id })
-        .from(monitoringHook)
-        .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
-        .limit(1),
-      listAvailableModelsImpl(deps, projectID, userID),
-      includeRepo
-        ? ctx.repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined)
-        : Promise.resolve(emptyRepoInfo()),
-      listConfiguredEnvKeys(database, projectID),
-      canDevelop
-        ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
-        : Promise.resolve(null),
-    ]);
-
-  const resultMap = new Map(
-    evalResultRows.map((row) => [`${row.agentSlug}::${row.evalKey}`, toEvalResultView(row)]),
-  );
-
-  const evals: AgentEvalView[] = [];
-  for (const agent of repoInfo.repoAgents) {
-    for (const item of agent.evals) {
-      const prev = resultMap.get(`${agent.slug}::${item.id}`);
-      evals.push({
-        ...item,
-        projectId: projectID,
-        agentSlug: agent.slug,
-        evalKey: item.id,
-        lastStatus: prev?.lastStatus ?? "pending",
-        lastScore: prev?.lastScore ?? null,
-        lastOutput: prev?.lastOutput ?? null,
-        lastReason: prev?.lastReason ?? null,
-        lastDurationMs: prev?.lastDurationMs ?? null,
-        lastTools: prev?.lastTools ?? [],
-        lastRunAt: prev?.lastRunAt ?? null,
-      });
-    }
-  }
-
-  return {
-    projectId: projectID,
-    hasAgentsManifest: repoInfo.hasAgentsManifest,
-    defaultModelId: modelInfo.defaultModelId,
-    availableModels: modelInfo.availableModels,
-    canDevelop,
-    canContribute: Boolean(authority.contribute || authority.develop || authority.manage),
-    hasMonitoringHook: hookRows.length > 0,
-    workspaceAwake: Boolean(awakeWs),
-    activeAppChannels: awakeWs && runtimeHub ? runtimeHub.appChannels(awakeWs.attemptID) : [],
-    agents: repoInfo.repoAgents,
-    evals,
-    runs: hydratedRuns.map(toRunView),
-    repoTargetFolders: repoInfo.repoTargetFolders,
-    configuredEnvKeys,
-    repoWorkflows: repoInfo.repoWorkflows,
-  };
 }
 
 export function createProjectAgentsController(dependencies: ProjectAgentsControllerDependencies) {
@@ -331,25 +230,15 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     mutation: Parameters<typeof patchEvalsJson>[1],
     commitMessage: (agentName: string) => string,
   ) {
-    const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
-    const canDevelop = Boolean(authority.develop || authority.manage);
-    const [repoInfo, awakeWs] = await Promise.all([
-      repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined, {
-        fresh: true,
-        requireFreshOverlay: canDevelop,
-      }),
-      canDevelop
-        ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
-        : Promise.resolve(null),
-    ]);
-    const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
-    if (!agent) throw new CommandError("not-found", "Agent not found in repository.");
-    if (!agent.evalsPath || !isSafeAgentContentPath(agent.evalsPath)) {
+    const { canDevelop, repoInfo, agent } = await loadAgentForWrite(userID, projectID, agentSlug);
+    if (!agent.evalsPath || !isSafeAgentContentPath(agent.evalsPath))
       throw new CommandError(
         "conflict",
         "This agent does not define an evalsPath file in .kabiro/agents.json.",
       );
-    }
+    const awakeWs = canDevelop
+      ? await findAwakeWorkspace(database, runtimeHub, projectID, userID)
+      : null;
     const existingRaw = awakeWs
       ? repoInfo.fileMap.get(agent.evalsPath)
       : ((await repoSync.readSuggestionFile(projectID, agent.slug, agent.evalsPath)) ??
@@ -376,8 +265,91 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
   }
 
   return {
-    snapshot: (userID: string, projectID: string, options?: ProjectAgentsSnapshotOptions) =>
-      buildSnapshotImpl(dependencies, ctx, userID, projectID, options),
+    async snapshot(
+      userID: string,
+      projectID: string,
+      rawOptions?: ProjectAgentsSnapshotOptions,
+    ): Promise<ProjectAgentsStudioSnapshot> {
+      const options = snapshotOptionsSchema.parse(rawOptions);
+      const includeRepo = options?.includeRepo ?? true;
+      const includeRuns = options?.includeRuns ?? true;
+      const authority = await requireMember(userID, projectID);
+      const canDevelop = Boolean(authority.develop || authority.manage);
+      const [
+        evalResultRows,
+        hydratedRuns,
+        hookRows,
+        modelInfo,
+        repoInfo,
+        configuredEnvKeys,
+        awakeWs,
+      ] = await Promise.all([
+        database.db
+          .select()
+          .from(projectAgentEvalResult)
+          .where(eq(projectAgentEvalResult.projectId, projectID)),
+        includeRuns
+          ? database.db
+              .select()
+              .from(projectAgentRun)
+              .where(eq(projectAgentRun.projectId, projectID))
+              .orderBy(desc(projectAgentRun.createdAt))
+              .limit(120)
+              .then((rows) => rows.map((row) => ({ ...row, steps: row.steps ?? [] })))
+          : Promise.resolve([]),
+        database.db
+          .select({ id: monitoringHook.id })
+          .from(monitoringHook)
+          .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
+          .limit(1),
+        listAvailableModelsImpl(dependencies, projectID, userID),
+        includeRepo
+          ? repoSync.inspectProjectRepository(projectID, canDevelop ? userID : undefined)
+          : Promise.resolve(emptyRepoInfo()),
+        listConfiguredEnvKeys(database, projectID),
+        canDevelop
+          ? findAwakeWorkspace(database, runtimeHub, projectID, userID)
+          : Promise.resolve(null),
+      ]);
+      const resultMap = new Map(
+        evalResultRows.map((row) => [`${row.agentSlug}::${row.evalKey}`, toEvalResultView(row)]),
+      );
+      const evals: AgentEvalView[] = repoInfo.repoAgents.flatMap((agent) =>
+        agent.evals.map((item) => {
+          const prev = resultMap.get(`${agent.slug}::${item.id}`);
+          return {
+            ...item,
+            projectId: projectID,
+            agentSlug: agent.slug,
+            evalKey: item.id,
+            lastStatus: prev?.lastStatus ?? "pending",
+            lastScore: prev?.lastScore ?? null,
+            lastOutput: prev?.lastOutput ?? null,
+            lastReason: prev?.lastReason ?? null,
+            lastDurationMs: prev?.lastDurationMs ?? null,
+            lastTools: prev?.lastTools ?? [],
+            lastRunAt: prev?.lastRunAt ?? null,
+          };
+        }),
+      );
+      return {
+        projectId: projectID,
+        hasAgentsManifest: repoInfo.hasAgentsManifest,
+        defaultModelId: modelInfo.defaultModelId,
+        availableModels: modelInfo.availableModels,
+        canDevelop,
+        canContribute: Boolean(authority.contribute || authority.develop || authority.manage),
+        hasMonitoringHook: hookRows.length > 0,
+        workspaceAwake: Boolean(awakeWs),
+        activeAppChannels: awakeWs && runtimeHub ? runtimeHub.appChannels(awakeWs.attemptID) : [],
+        agents: repoInfo.repoAgents,
+        evals,
+        runs: hydratedRuns.map(toRunView),
+        repoTargetFolders: repoInfo.repoTargetFolders,
+        configuredEnvKeys,
+        repoWorkflows: repoInfo.repoWorkflows,
+      };
+    },
 
     async scaffoldAgent(
       userID: string,
@@ -386,10 +358,13 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ContentWriteOutcome & { slug: string }> {
       await requireDeveloperOrManagerAuthority(requireMember, userID, projectID);
       const input = studioScaffoldAgentInput.parse(raw);
-      const repoInfo = await repoSync.inspectProjectRepository(projectID, userID, {
-        fresh: true,
-        requireFreshOverlay: true,
-      });
+      const [repoInfo, { defaultModelId }] = await Promise.all([
+        repoSync.inspectProjectRepository(projectID, userID, {
+          fresh: true,
+          requireFreshOverlay: true,
+        }),
+        listAvailableModelsImpl(dependencies, projectID, userID),
+      ]);
       const rawRoot = input.targetFolder
         ? `${input.targetFolder.replace(/\/+$/, "")}/agents`
         : "agents";
@@ -402,7 +377,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           cause instanceof Error ? cause.message : "Invalid target folder.",
         );
       }
-      const { defaultModelId } = await listAvailableModelsImpl(dependencies, projectID, userID);
       let scaffolded: ReturnType<typeof generateStarterAgentScaffold>;
       try {
         scaffolded = generateStarterAgentScaffold({
@@ -414,22 +388,19 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           existingManifest: repoInfo.fileMap.get(".kabiro/agents.json"),
         });
       } catch (cause) {
-        if (cause instanceof AgentsContractError) {
-          throw new CommandError("invalid", cause.message);
-        }
+        if (cause instanceof AgentsContractError) throw new CommandError("invalid", cause.message);
         throw cause;
       }
-      const { slug, files } = scaffolded;
       const outcome = await repoSync.writeAgentContentFiles({
         userID,
         projectID,
-        agentSlug: slug,
+        agentSlug: scaffolded.slug,
         canDevelop: true,
-        files,
+        files: scaffolded.files,
         commitMessage: `Scaffold project agent: ${input.name}`,
         prTitle: `Agent: ${input.name}`,
       });
-      return { ...outcome, slug };
+      return { ...outcome, slug: scaffolded.slug };
     },
 
     async saveInstructions(
@@ -440,12 +411,11 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ContentWriteOutcome> {
       const { instructions } = studioSaveInstructionsInput.parse({ instructions: rawInstructions });
       const { canDevelop, agent } = await loadAgentForWrite(userID, projectID, agentSlug);
-      if (!agent.instructionsPath || !isSafeAgentContentPath(agent.instructionsPath)) {
+      if (!agent.instructionsPath || !isSafeAgentContentPath(agent.instructionsPath))
         throw new CommandError(
           "conflict",
           "This agent does not define a separate instructionsPath file. Update it via Chat or IDE.",
         );
-      }
       return repoSync.writeAgentContentFiles({
         userID,
         projectID,
@@ -466,50 +436,48 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const authority = await requireContributorOrHigherAuthority(requireMember, userID, projectID);
       const input = studioKnowledgeUploadInput.parse(raw);
       const mediaType = normalizeKnowledgeMediaType(input.fileName, input.mediaType);
-      if (!SUPPORTED_KNOWLEDGE_MEDIA_TYPES.has(mediaType)) {
+      if (!SUPPORTED_KNOWLEDGE_MEDIA_TYPES.has(mediaType))
         throw new CommandError(
           "conflict",
           "Supported knowledge files: Markdown (.md), Text (.txt), PDF (.pdf), Word (.docx), CSV (.csv), JSON (.json).",
         );
-      }
       const bytes = new Uint8Array(Buffer.from(input.base64, "base64"));
-      if (bytes.byteLength === 0 || bytes.byteLength > 10 * 1024 * 1024) {
+      if (bytes.byteLength === 0 || bytes.byteLength > 10 * 1024 * 1024)
         throw new CommandError("conflict", "Knowledge files must be between 1 byte and 10 MB.");
-      }
       const extractedText = await extractKnowledgeText(bytes, mediaType, convertDocument);
-      if (!extractedText) {
+      if (!extractedText)
         throw new CommandError("conflict", "No readable text could be extracted from this file.");
-      }
       const { canDevelop, agent } = await loadAgentForWrite(
         userID,
         projectID,
         agentSlug,
         authority,
       );
-      if (!agent.knowledgeDir || !isSafeAgentContentPath(agent.knowledgeDir)) {
+      if (!agent.knowledgeDir || !isSafeAgentContentPath(agent.knowledgeDir))
         throw new CommandError(
           "conflict",
           "This agent does not declare a knowledgeDir in .kabiro/agents.json.",
         );
-      }
-      if (agent.knowledgeDocs.length >= AGENT_STUDIO_MAX_KNOWLEDGE_DOCS) {
+      if (agent.knowledgeDocs.length >= AGENT_STUDIO_MAX_KNOWLEDGE_DOCS)
         throw new CommandError(
           "conflict",
           `At most ${AGENT_STUDIO_MAX_KNOWLEDGE_DOCS} knowledge files can be stored per agent.`,
         );
-      }
       const fileSlug = safeFileSlug(input.fileName, "document");
       const targetPath = `${agent.knowledgeDir.replace(/\/+$/, "")}/${fileSlug}.md`;
-      if (!isSafeAgentContentPath(targetPath)) {
+      if (!isSafeAgentContentPath(targetPath))
         throw new CommandError("invalid", "Invalid knowledge file path.");
-      }
-      const content = `# ${input.fileName}\n\n${extractedText.slice(0, AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES)}\n`;
       return repoSync.writeAgentContentFiles({
         userID,
         projectID,
         agentSlug: agent.slug,
         canDevelop,
-        files: [{ path: targetPath, content }],
+        files: [
+          {
+            path: targetPath,
+            content: `# ${input.fileName}\n\n${extractedText.slice(0, AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES)}\n`,
+          },
+        ],
         commitMessage: `Add knowledge doc "${fileSlug}.md" for ${agent.name}`,
         prTitle: `Agent knowledge: ${agent.name}`,
       });
@@ -523,9 +491,8 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ContentWriteOutcome> {
       const { canDevelop, agent } = await loadAgentForWrite(userID, projectID, agentSlug);
       const target = agent.knowledgeDocs.find((d) => d.path === docPath || d.name === docPath);
-      if (!target || !isSafeAgentContentPath(target.path)) {
+      if (!target || !isSafeAgentContentPath(target.path))
         throw new CommandError("not-found", "Knowledge file not found.");
-      }
       return repoSync.deleteAgentContentFile({
         userID,
         projectID,
@@ -584,9 +551,8 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         { kind: "delete", evalKey },
         (name) => `Remove eval "${evalKey}" from ${name}`,
       );
-      if (outcome.mode === "workspace") {
+      if (outcome.mode === "workspace")
         await deleteEvalResultRow(database.db, projectID, agent.slug, evalKey);
-      }
       return outcome;
     },
 
@@ -608,41 +574,37 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       | { ok: false; status: number; error: string }
     > {
       const authority = await requireMember(userID, projectID);
-      if (!authority.develop && !authority.manage) {
+      if (!authority.develop && !authority.manage)
         return {
           ok: false,
           status: 403,
           error: "Developer permission is required to connect to a Workspace voice endpoint.",
         };
-      }
       const repoInfo = await repoSync.inspectProjectRepository(projectID, userID);
       const agent = repoSync.findAgentBySlug(repoInfo.repoAgents, agentSlug);
       if (!agent) return { ok: false, status: 404, error: "Repository agent not found." };
       const rt = agent.runtime;
-      if (rt?.kind !== "http" || !rt.voiceWsPath) {
+      if (rt?.kind !== "http" || !rt.voiceWsPath)
         return {
           ok: false,
           status: 409,
           error:
             "Live voice requires an HTTP runtime adapter with voiceWsPath declared in .kabiro/agents.json.",
         };
-      }
       const ws = await findAwakeWorkspace(database, runtimeHub, projectID, userID);
-      if (!ws) {
+      if (!ws)
         return {
           ok: false,
           status: 409,
           error: "Start your Workspace to connect to the agent's live voice endpoint.",
         };
-      }
       const channel = resolveSystemAppChannel(rt.app, repoInfo.systemContract);
-      if (!runtimeHub?.hasAppChannel(ws.attemptID, channel)) {
+      if (!runtimeHub?.hasAppChannel(ws.attemptID, channel))
         return {
           ok: false,
           status: 409,
           error: `Declared app "${rt.app}" is not running in the active Workspace.`,
         };
-      }
       const headers = await buildDevelopmentRuntimeAuthHeaders(
         database,
         environmentSecrets,

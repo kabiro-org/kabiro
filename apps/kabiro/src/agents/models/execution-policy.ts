@@ -35,47 +35,24 @@ export type AiSdkStepSummary = {
   }>;
 };
 
-function extractJsonText(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/i.exec(trimmed);
-  return (fenced?.[1] ?? trimmed).trim();
-}
+type ParsedToolCall = { toolCallId: string; toolName: string; args: unknown; parseError?: string };
 
-type ParsedToolCall = {
-  toolCallId: string;
-  toolName: string;
-  args: unknown;
-  parseError?: string;
-};
-
-function parseToolInput(input: unknown): { args: unknown; parseError?: string } {
-  if (typeof input !== "string") return { args: input ?? {} };
-  if (!input.trim()) return { args: {} };
+function parseToolCall(toolCallId: string, toolName: string, input: unknown): ParsedToolCall {
+  if (typeof input !== "string") return { toolCallId, toolName, args: input ?? {} };
+  if (!input.trim()) return { toolCallId, toolName, args: {} };
   try {
-    return { args: JSON.parse(input) };
+    return { toolCallId, toolName, args: JSON.parse(input) };
   } catch (cause) {
-    if (cause instanceof SyntaxError) {
+    if (cause instanceof SyntaxError)
       return {
+        toolCallId,
+        toolName,
         args: {},
         parseError: `Invalid JSON arguments for tool call: ${cause.message}`,
       };
-    }
     throw cause;
   }
 }
-
-const buildToolCall = (toolCallId: string, toolName: string, input: unknown): ParsedToolCall => ({
-  toolCallId,
-  toolName,
-  ...parseToolInput(input),
-});
-
-const toolErrorPart = (tc: { toolCallId: string; toolName: string }, value: string) => ({
-  type: "tool-result" as const,
-  toolCallId: tc.toolCallId,
-  toolName: tc.toolName,
-  output: { type: "error-text" as const, value },
-});
 
 const normalizeFinishReason = (reason: unknown) =>
   typeof reason === "string"
@@ -93,7 +70,6 @@ async function invokeStreamStep(
   let usage: AiSdkStepSummary["usage"] = {};
   let finishReason = "other";
   const res = await model.doStream(callOptions);
-  const headers = res.response?.headers;
   const reader = res.stream.getReader();
   let completed = false;
   try {
@@ -109,7 +85,7 @@ async function invokeStreamStep(
         stepText += value.delta;
         if (value.delta) onDelta?.(value.delta);
       } else if (value.type === "tool-call")
-        toolCalls.push(buildToolCall(value.toolCallId, value.toolName, value.input));
+        toolCalls.push(parseToolCall(value.toolCallId, value.toolName, value.input));
       else if (value.type === "finish") {
         usage = value.usage as AiSdkStepSummary["usage"];
         finishReason = normalizeFinishReason(value.finishReason);
@@ -119,7 +95,7 @@ async function invokeStreamStep(
     if (!completed) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  return { stepText, toolCalls, usage, finishReason, headers };
+  return { stepText, toolCalls, usage, finishReason, headers: res.response?.headers };
 }
 
 async function invokeModelStep(
@@ -130,20 +106,22 @@ async function invokeModelStep(
   onDelta?: (chunk: string) => void,
 ) {
   if (stream) return invokeStreamStep(model, callOptions, signal, onDelta);
-
   let stepText = "";
   const toolCalls: ParsedToolCall[] = [];
   const res = await model.doGenerate(callOptions);
-  const headers = res.response?.headers;
-  const usage = res.usage as AiSdkStepSummary["usage"];
-  const finishReason = normalizeFinishReason(res.finishReason);
   for (const part of res.content) {
     if (part.type === "text") stepText += part.text;
     else if (part.type === "tool-call")
-      toolCalls.push(buildToolCall(part.toolCallId, part.toolName, part.input));
+      toolCalls.push(parseToolCall(part.toolCallId, part.toolName, part.input));
   }
   if (res.structuredOutputText !== undefined) stepText = res.structuredOutputText;
-  return { stepText, toolCalls, usage, finishReason, headers };
+  return {
+    stepText,
+    toolCalls,
+    usage: res.usage as AiSdkStepSummary["usage"],
+    finishReason: normalizeFinishReason(res.finishReason),
+    headers: res.response?.headers,
+  };
 }
 
 async function runToolCalls(
@@ -152,30 +130,26 @@ async function runToolCalls(
   signal: AbortSignal,
 ) {
   const results: AiSdkStepSummary["toolResults"] = [];
+  const failCall = (tc: ParsedToolCall, msg: string) => {
+    results.push({
+      toolCallId: tc.toolCallId,
+      toolName: tc.toolName,
+      args: tc.args,
+      result: msg,
+      isError: true,
+    });
+    return {
+      type: "tool-result" as const,
+      toolCallId: tc.toolCallId,
+      toolName: tc.toolName,
+      output: { type: "error-text" as const, value: msg },
+    };
+  };
   const parts = await Promise.all(
     toolCalls.map(async (tc) => {
       const def = tools?.[tc.toolName];
-      if (!def) {
-        const msg = `Unknown tool: ${tc.toolName}`;
-        results.push({
-          toolCallId: tc.toolCallId,
-          toolName: tc.toolName,
-          args: tc.args,
-          result: msg,
-          isError: true,
-        });
-        return toolErrorPart(tc, msg);
-      }
-      if (tc.parseError) {
-        results.push({
-          toolCallId: tc.toolCallId,
-          toolName: tc.toolName,
-          args: tc.args,
-          result: tc.parseError,
-          isError: true,
-        });
-        return toolErrorPart(tc, tc.parseError);
-      }
+      if (!def) return failCall(tc, `Unknown tool: ${tc.toolName}`);
+      if (tc.parseError) return failCall(tc, tc.parseError);
       try {
         const parsedArgs = def.inputSchema.parse(tc.args);
         const rawResult = await def.execute(parsedArgs);
@@ -199,70 +173,19 @@ async function runToolCalls(
         };
       } catch (cause) {
         if (signal.aborted) throw cause;
-        const msg = cause instanceof Error ? cause.message : String(cause);
-        results.push({
-          toolCallId: tc.toolCallId,
-          toolName: tc.toolName,
-          args: tc.args,
-          result: msg,
-          isError: true,
-        });
-        return toolErrorPart(tc, msg);
+        return failCall(tc, cause instanceof Error ? cause.message : String(cause));
       }
     }),
   );
   return { parts, results };
 }
 
-function buildStepCallOptions(params: {
-  prompt: AiSdkPrompt;
-  toolEntries: Array<[string, AiSdkToolDef]>;
-  stepConfig: { activeTools?: string[]; toolChoice?: "auto" | "none" | "required" } | undefined;
-  jsonOutputSchema: Record<string, unknown> | undefined;
-  maxOutputTokens: number | undefined;
-  providerOptions: Record<string, Record<string, unknown>> | undefined;
-  abortSignal: AbortSignal;
-}): AiSdkCallOptions {
-  const activeSet = params.stepConfig?.activeTools
-    ? new Set(params.stepConfig.activeTools)
-    : undefined;
-  const activeToolDefs = params.toolEntries
-    .filter(([name]) => !activeSet || activeSet.has(name))
-    .map(([name, def]) => {
-      const schema = z.toJSONSchema(def.inputSchema, { io: "input" }) as Record<string, unknown>;
-      delete schema["$schema"];
-      return {
-        type: "function" as const,
-        name,
-        description: def.description,
-        inputSchema: schema as never,
-      };
-    });
-  return {
-    prompt: params.prompt,
-    ...(activeToolDefs.length
-      ? { tools: activeToolDefs, toolChoice: { type: params.stepConfig?.toolChoice ?? "auto" } }
-      : {}),
-    ...(params.jsonOutputSchema &&
-    (params.stepConfig?.toolChoice === "none" || !activeToolDefs.length)
-      ? {
-          responseFormat: {
-            type: "json" as const,
-            schema: params.jsonOutputSchema as never,
-            name: "response",
-          },
-        }
-      : {}),
-    ...(params.maxOutputTokens !== undefined ? { maxOutputTokens: params.maxOutputTokens } : {}),
-    ...(params.providerOptions ? { providerOptions: params.providerOptions as never } : {}),
-    abortSignal: params.abortSignal,
-  };
-}
-
 function parseStructuredLoopOutput(finalText: string, schema: z.ZodType, truncated: boolean) {
+  const trimmed = finalText.trim();
+  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/i.exec(trimmed);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(extractJsonText(finalText));
+    parsed = JSON.parse((fenced?.[1] ?? trimmed).trim());
   } catch (cause) {
     throw Object.assign(
       new Error(truncated ? "Structured output truncated" : "Structured output is not valid JSON", {
@@ -282,6 +205,52 @@ function parseStructuredLoopOutput(finalText: string, schema: z.ZodType, truncat
       id: "STRUCTURED_OUTPUT_TRUNCATED",
     });
   throw checked.error;
+}
+
+function toCleanJsonSchema(schema: z.ZodType, io?: "input") {
+  const out = z.toJSONSchema(schema, io ? { io } : undefined) as Record<string, unknown>;
+  delete out["$schema"];
+  return out;
+}
+
+function buildStepCallOptions(
+  prompt: AiSdkPrompt,
+  toolEntries: Array<[string, AiSdkToolDef]>,
+  stepConfig: { activeTools?: string[]; toolChoice?: "auto" | "none" | "required" } | undefined,
+  jsonOutputSchema: Record<string, unknown> | undefined,
+  options: {
+    maxOutputTokens?: number;
+    providerOptions?: Record<string, Record<string, unknown>>;
+    abortSignal: AbortSignal;
+  },
+): AiSdkCallOptions {
+  const activeSet = stepConfig?.activeTools ? new Set(stepConfig.activeTools) : undefined;
+  const activeToolDefs = toolEntries
+    .filter(([name]) => !activeSet || activeSet.has(name))
+    .map(([name, def]) => ({
+      type: "function" as const,
+      name,
+      description: def.description,
+      inputSchema: toCleanJsonSchema(def.inputSchema, "input") as never,
+    }));
+  return {
+    prompt,
+    ...(activeToolDefs.length
+      ? { tools: activeToolDefs, toolChoice: { type: stepConfig?.toolChoice ?? "auto" } }
+      : {}),
+    ...(jsonOutputSchema && (stepConfig?.toolChoice === "none" || !activeToolDefs.length)
+      ? {
+          responseFormat: {
+            type: "json" as const,
+            schema: jsonOutputSchema as never,
+            name: "response",
+          },
+        }
+      : {}),
+    ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: options.maxOutputTokens } : {}),
+    ...(options.providerOptions ? { providerOptions: options.providerOptions as never } : {}),
+    abortSignal: options.abortSignal,
+  };
 }
 
 export async function runAiSdkLoop(options: {
@@ -308,11 +277,7 @@ export async function runAiSdkLoop(options: {
 }): Promise<{ text: string; object: unknown; steps: AiSdkStepSummary[] }> {
   const toolEntries = Object.entries(options.tools ?? {});
   const jsonOutputSchema = options.outputSchema
-    ? (() => {
-        const s = z.toJSONSchema(options.outputSchema) as Record<string, unknown>;
-        delete s["$schema"];
-        return s;
-      })()
+    ? toCleanJsonSchema(options.outputSchema)
     : undefined;
   const systemText = jsonOutputSchema
     ? `${options.system}\n\nRespond with a single valid JSON object matching this schema:\n${JSON.stringify(jsonOutputSchema)}`
@@ -338,15 +303,13 @@ export async function runAiSdkLoop(options: {
         messages: preparedMessages,
         systemMessages: [],
       })) ?? undefined;
-    const callOptions = buildStepCallOptions({
-      prompt: preparedMessages,
+    const callOptions = buildStepCallOptions(
+      preparedMessages,
       toolEntries,
       stepConfig,
       jsonOutputSchema,
-      maxOutputTokens: options.maxOutputTokens,
-      providerOptions: options.providerOptions,
-      abortSignal: options.abortSignal,
-    });
+      options,
+    );
     const step = await invokeModelStep(
       options.model,
       callOptions,
@@ -365,7 +328,6 @@ export async function runAiSdkLoop(options: {
     ];
     if (assistantParts.length)
       messages.push({ role: "assistant", content: assistantParts as never });
-
     const { parts: toolParts, results: toolResults } = step.toolCalls.length
       ? await runToolCalls(step.toolCalls, options.tools, options.abortSignal)
       : { parts: [], results: [] };
@@ -412,35 +374,27 @@ export function nativeInputSize(input: {
     (_key, value: unknown) => {
       if (!value || typeof value !== "object" || !input.maxMediaBytes) return value;
       const part = value as Record<string, unknown>;
-      if (
-        part["type"] !== "image-data" &&
-        part["type"] !== "image" &&
-        !(
-          part["type"] === "file" &&
+      const isImage =
+        part["type"] === "image-data" ||
+        part["type"] === "image" ||
+        (part["type"] === "file" &&
           typeof part["mediaType"] === "string" &&
-          part["mediaType"].startsWith("image/")
-        )
-      )
-        return value;
+          part["mediaType"].startsWith("image/"));
+      if (!isImage) return value;
       const media = part["data"] ?? part["image"];
-      if (
+      const bytes =
         typeof media === "string" &&
         /^(?:data:image\/[a-z+.-]+;base64,)?[A-Za-z0-9+/=\r\n]+$/.test(media)
-      ) {
-        mediaBytes += Math.ceil((media.replace(/^data:[^,]+,/, "").length * 3) / 4);
-        return {
-          ...part,
-          ...(part["data"] ? { data: "[bounded image]" } : { image: "[bounded image]" }),
-        };
-      }
-      if (media instanceof Uint8Array) {
-        mediaBytes += media.byteLength;
-        return {
-          ...part,
-          ...(part["data"] ? { data: "[bounded image]" } : { image: "[bounded image]" }),
-        };
-      }
-      return value;
+          ? Math.ceil((media.replace(/^data:[^,]+,/, "").length * 3) / 4)
+          : media instanceof Uint8Array
+            ? media.byteLength
+            : undefined;
+      if (bytes === undefined) return value;
+      mediaBytes += bytes;
+      return {
+        ...part,
+        ...(part["data"] ? { data: "[bounded image]" } : { image: "[bounded image]" }),
+      };
     },
   );
   return { textBytes: Buffer.byteLength(serialized), mediaBytes };
@@ -474,8 +428,6 @@ export function knownModelRejection(cause: unknown) {
   let current = cause;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
     const record = current as Record<string, unknown>;
-    // Native workflows serialize errors across step boundaries, preserving the
-    // name/cause but not our class prototype.
     if (record["name"] === "ModelExecutionBoundError") return true;
     const status = record["statusCode"] ?? record["status"];
     if (typeof status === "number" && [400, 401, 403, 404, 413, 422, 429].includes(status))

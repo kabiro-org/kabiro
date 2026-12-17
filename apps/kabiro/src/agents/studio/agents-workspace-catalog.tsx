@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Repeat, Show } from "solid-js";
+import { createMemo, createSignal, createStore, For, Repeat, Show } from "solid-js";
 import { type StudioAgentSummary, slugifyAgentName } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -50,25 +50,24 @@ export const AGENT_STARTER_PRESETS: ReadonlyArray<{
 
 export type StudioSection = "agents" | "tools" | "activity";
 
-function formatToolsSummary(toolCount: number, mcpCount: number): string {
-  const parts: string[] = [];
-  if (toolCount > 0) {
-    parts.push(
-      toolCount === 1
-        ? t("desktop.agentsMetaToolsOne")
-        : t("desktop.agentsMetaToolsOther", { count: toolCount }),
-    );
-  }
-  if (mcpCount > 0) parts.push(`${mcpCount} MCP`);
-  return parts.length > 0 ? parts.join(" · ") : "—";
-}
+const formatToolsSummary = (toolCount: number, mcpCount: number) =>
+  [
+    ...(toolCount > 0
+      ? [
+          toolCount === 1
+            ? t("desktop.agentsMetaToolsOne")
+            : t("desktop.agentsMetaToolsOther", { count: toolCount }),
+        ]
+      : []),
+    ...(mcpCount > 0 ? [`${mcpCount} MCP`] : []),
+  ].join(" · ") || "—";
 
-function formatTestsSummary(count: number): string {
-  if (count <= 0) return "—";
-  return count === 1
-    ? t("desktop.agentsMetaTestsOne")
-    : t("desktop.agentsMetaTestsOther", { count });
-}
+const formatTestsSummary = (count: number) =>
+  count <= 0
+    ? "—"
+    : count === 1
+      ? t("desktop.agentsMetaTestsOne")
+      : t("desktop.agentsMetaTestsOther", { count });
 
 export function AgentsCatalogHome(props: {
   agents: readonly StudioAgentSummary[];
@@ -104,6 +103,53 @@ export function AgentsCatalogHome(props: {
     });
   });
 
+  const renderPresetButton = (
+    preset: (typeof AGENT_STARTER_PRESETS)[number],
+    variant: "row" | "card",
+  ) => {
+    const isCreatingThis = () => props.creating && activePresetSeed() === preset.seed;
+    return (
+      <button
+        type="button"
+        disabled={props.creating}
+        aria-busy={isCreatingThis() ? "true" : undefined}
+        class={`${
+          variant === "row"
+            ? "flex w-full cursor-pointer items-center justify-between gap-4 border-0 bg-transparent px-2 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
+            : "group flex min-w-0 cursor-pointer flex-col justify-between gap-3 rounded-lg border border-line-subtle bg-card/55 px-3.5 py-3 text-left transition-colors hover:border-line-accent hover:bg-card"
+        } disabled:cursor-wait ${props.creating && !isCreatingThis() ? "opacity-55" : ""}`}
+        onClick={() => triggerPreset(preset)}
+      >
+        <div
+          class={`flex min-w-0 ${variant === "row" ? "items-center gap-3" : "items-start gap-2.5"}`}
+        >
+          <AgentOrb seed={preset.seed} size={variant === "row" ? 24 : 22} />
+          <div class="grid min-w-0 gap-0.5">
+            <strong
+              class={`truncate ${variant === "row" ? "text-sm font-medium" : "text-xs font-semibold"} text-ink`}
+            >
+              {t(preset.nameKey)}
+            </strong>
+            <span
+              class={
+                variant === "row"
+                  ? "truncate text-xs text-ink-muted"
+                  : "line-clamp-2 text-[11.5px] leading-snug text-ink-muted"
+              }
+            >
+              {t(preset.descKey)}
+            </span>
+          </div>
+        </div>
+        <span
+          class={`${variant === "row" ? "flex-none text-xs" : "text-[11px]"} font-medium text-river-deep`}
+        >
+          {t(isCreatingThis() ? "desktop.agentsCreating" : "desktop.agentsUseTemplate")}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <Show
@@ -118,49 +164,16 @@ export function AgentsCatalogHome(props: {
                 {t("desktop.agentsEmptyDescription")}
               </p>
             </div>
-
             <Button variant="primary" size="md" class="px-5 text-xs" onClick={props.onOpenCreate}>
               <Icon name={props.canDevelop ? "plus" : "agent"} />
               <span>
-                {props.canDevelop
-                  ? t("desktop.agentsNewAgent")
-                  : t("desktop.agentsRequestNewAgent")}
+                {t(props.canDevelop ? "desktop.agentsNewAgent" : "desktop.agentsRequestNewAgent")}
               </span>
             </Button>
-
             <Show when={props.canDevelop}>
               <div class="grid w-full divide-y divide-line-subtle border-y border-line-subtle text-left">
                 <For each={AGENT_STARTER_PRESETS}>
-                  {(preset) => {
-                    const isCreatingThis = () =>
-                      props.creating && activePresetSeed() === preset.seed;
-                    return (
-                      <button
-                        type="button"
-                        disabled={props.creating}
-                        aria-busy={isCreatingThis() ? "true" : undefined}
-                        class={`flex w-full cursor-pointer items-center justify-between gap-4 border-0 bg-transparent px-2 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] disabled:cursor-wait ${
-                          props.creating && !isCreatingThis() ? "opacity-55" : ""
-                        }`}
-                        onClick={() => triggerPreset(preset)}
-                      >
-                        <div class="flex min-w-0 items-center gap-3">
-                          <AgentOrb seed={preset.seed} size={24} />
-                          <div class="grid min-w-0 gap-0.5">
-                            <strong class="truncate text-sm font-medium text-ink">
-                              {t(preset.nameKey)}
-                            </strong>
-                            <span class="truncate text-xs text-ink-muted">{t(preset.descKey)}</span>
-                          </div>
-                        </div>
-                        <span class="flex-none text-xs font-medium text-river-deep">
-                          {isCreatingThis()
-                            ? t("desktop.agentsCreating")
-                            : t("desktop.agentsUseTemplate")}
-                        </span>
-                      </button>
-                    );
-                  }}
+                  {(preset) => renderPresetButton(preset, "row")}
                 </For>
               </div>
             </Show>
@@ -191,14 +204,13 @@ export function AgentsCatalogHome(props: {
                         {agent.name}
                       </h3>
                       <Show when={agent.runtime}>
-                        {(rt) => {
-                          const adapter = rt();
-                          return (
-                            <span class="hidden flex-none rounded-pill border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-muted lg:inline">
-                              {adapter.kind === "http" ? `HTTP · ${adapter.app}` : "CLI"}
-                            </span>
-                          );
-                        }}
+                        {(rt) => (
+                          <span class="hidden flex-none rounded-pill border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-muted lg:inline">
+                            {rt().kind === "http"
+                              ? `HTTP · ${(rt() as { app: string }).app}`
+                              : "CLI"}
+                          </span>
+                        )}
                       </Show>
                     </div>
                     <p class="m-0 line-clamp-1 text-xs text-ink-muted">
@@ -206,22 +218,18 @@ export function AgentsCatalogHome(props: {
                     </p>
                   </div>
                 </div>
-
                 <div class="truncate font-mono text-[11.5px] text-ink-soft">
                   {agent.model || props.defaultModelId || t("common.projectDefault")}
                 </div>
-
                 <div class="text-xs text-ink-muted">
                   {formatToolsSummary(
                     agent.capabilities.tools.length,
                     agent.capabilities.mcpServers.filter((s) => s.enabled).length,
                   )}
                 </div>
-
                 <div class="font-mono text-xs tabular-nums text-ink-muted">
                   {formatTestsSummary(agent.evals.length)}
                 </div>
-
                 <div class="flex items-center justify-end gap-2">
                   <span
                     class={`whitespace-nowrap rounded-pill px-2.5 py-0.5 text-[11px] font-medium ${
@@ -230,9 +238,11 @@ export function AgentsCatalogHome(props: {
                         : "bg-[color-mix(in_srgb,var(--color-success)_16%,transparent)] text-ink"
                     }`}
                   >
-                    {agent.hasWorkspaceChanges
-                      ? t("desktop.agentsStatusModified")
-                      : t("desktop.agentsStatusLive")}
+                    {t(
+                      agent.hasWorkspaceChanges
+                        ? "desktop.agentsStatusModified"
+                        : "desktop.agentsStatusLive",
+                    )}
                   </span>
                 </div>
               </button>
@@ -248,42 +258,10 @@ export function AgentsCatalogHome(props: {
               </h3>
               <p class="m-0 text-xs text-ink-muted">{t("desktop.agentsSparseSubtitle")}</p>
             </div>
-
             <Show when={remainingPresets().length > 0}>
               <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 <For each={remainingPresets()}>
-                  {(preset) => {
-                    const isCreatingThis = () =>
-                      props.creating && activePresetSeed() === preset.seed;
-                    return (
-                      <button
-                        type="button"
-                        disabled={props.creating}
-                        aria-busy={isCreatingThis() ? "true" : undefined}
-                        class={`group flex min-w-0 cursor-pointer flex-col justify-between gap-3 rounded-lg border border-line-subtle bg-card/55 px-3.5 py-3 text-left transition-colors hover:border-line-accent hover:bg-card disabled:cursor-wait ${
-                          props.creating && !isCreatingThis() ? "opacity-55" : ""
-                        }`}
-                        onClick={() => triggerPreset(preset)}
-                      >
-                        <div class="flex min-w-0 items-start gap-2.5">
-                          <AgentOrb seed={preset.seed} size={22} />
-                          <div class="grid min-w-0 gap-0.5">
-                            <strong class="truncate text-xs font-semibold text-ink">
-                              {t(preset.nameKey)}
-                            </strong>
-                            <span class="line-clamp-2 text-[11.5px] leading-snug text-ink-muted">
-                              {t(preset.descKey)}
-                            </span>
-                          </div>
-                        </div>
-                        <span class="text-[11px] font-medium text-river-deep">
-                          {isCreatingThis()
-                            ? t("desktop.agentsCreating")
-                            : t("desktop.agentsUseTemplate")}
-                        </span>
-                      </button>
-                    );
-                  }}
+                  {(preset) => renderPresetButton(preset, "card")}
                 </For>
               </div>
             </Show>
@@ -293,6 +271,14 @@ export function AgentsCatalogHome(props: {
     </div>
   );
 }
+
+const emptyScaffoldForm = () => ({
+  name: "",
+  description: "",
+  instructions: "",
+  targetFolder: "",
+  model: "",
+});
 
 export function ScaffoldAgentDialog(props: {
   open: boolean;
@@ -311,41 +297,29 @@ export function ScaffoldAgentDialog(props: {
     model?: string | undefined;
   }) => void;
 }) {
-  const [name, setName] = createSignal(() => {
+  const [form, setForm] = createStore(() => {
     void props.open;
-    return "";
-  });
-  const [description, setDescription] = createSignal(() => {
-    void props.open;
-    return "";
-  });
-  const [instructions, setInstructions] = createSignal(() => {
-    void props.open;
-    return "";
-  });
-  const [targetFolder, setTargetFolder] = createSignal(() => {
-    void props.open;
-    return "";
-  });
-  const [model, setModel] = createSignal(() => {
-    void props.open;
-    return "";
-  });
+    return emptyScaffoldForm();
+  }, emptyScaffoldForm());
+  const patchForm = (partial: Partial<typeof form>) =>
+    setForm((s) => {
+      Object.assign(s, partial);
+    });
 
   const defaultModelLabel = () =>
     props.defaultModelId
-      ? t("desktop.agentsFieldModelDefault", { model: props.defaultModelId ?? "" })
+      ? t("desktop.agentsFieldModelDefault", { model: props.defaultModelId })
       : t("common.projectDefault");
 
   function handleSubmit(e: Event) {
     e.preventDefault();
-    if (!name().trim() || props.creating) return;
+    if (!form.name.trim() || props.creating) return;
     props.onSubmit({
-      name: name().trim(),
-      description: description().trim(),
-      instructions: instructions().trim(),
-      ...(targetFolder() ? { targetFolder: targetFolder() } : {}),
-      ...(model().trim() ? { model: model().trim() } : {}),
+      name: form.name.trim(),
+      description: form.description.trim(),
+      instructions: form.instructions.trim(),
+      ...(form.targetFolder ? { targetFolder: form.targetFolder } : {}),
+      ...(form.model.trim() ? { model: form.model.trim() } : {}),
     });
   }
 
@@ -372,8 +346,8 @@ export function ScaffoldAgentDialog(props: {
               id="scaffold-agent-name"
               class="h-8.5 text-xs"
               placeholder={t("desktop.agentsStarterSupportName")}
-              value={name()}
-              onValueChange={setName}
+              value={form.name}
+              onValueChange={(name) => patchForm({ name })}
             />
           </div>
           <div class="grid gap-1">
@@ -384,8 +358,8 @@ export function ScaffoldAgentDialog(props: {
               id="scaffold-agent-desc"
               class="h-8.5 text-xs"
               placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
-              value={description()}
-              onValueChange={setDescription}
+              value={form.description}
+              onValueChange={(description) => patchForm({ description })}
             />
           </div>
           <div class="grid gap-2 sm:grid-cols-2">
@@ -393,13 +367,13 @@ export function ScaffoldAgentDialog(props: {
               <span class="text-[11px] font-medium text-ink-soft">{t("common.model")}</span>
               <ModelCombobox
                 ariaLabel={t("common.model")}
-                value={model()}
+                value={form.model}
                 defaultModelId={props.defaultModelId}
                 availableModels={props.availableModels}
                 configuredEnvKeys={props.configuredEnvKeys}
                 defaultLabel={defaultModelLabel()}
                 onOpenSettings={props.onOpenSettings}
-                onChange={setModel}
+                onChange={(model) => patchForm({ model })}
               />
             </div>
             <div class="grid gap-1">
@@ -409,12 +383,12 @@ export function ScaffoldAgentDialog(props: {
               <ChoiceSelect
                 aria-label={t("desktop.agentsPublishTargetRoot")}
                 class="min-h-8.5 w-full font-mono text-xs"
-                value={targetFolder()}
+                value={form.targetFolder}
                 options={[
                   { value: "", label: t("desktop.agentsIntegrateFolderRoot") },
                   ...props.repoTargetFolders.map((f) => ({ value: f, label: f })),
                 ]}
-                onChange={setTargetFolder}
+                onChange={(targetFolder) => patchForm({ targetFolder })}
               />
             </div>
           </div>
@@ -427,8 +401,8 @@ export function ScaffoldAgentDialog(props: {
               rows={4}
               class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
               placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
-              value={instructions()}
-              onValueChange={setInstructions}
+              value={form.instructions}
+              onValueChange={(instructions) => patchForm({ instructions })}
             />
           </div>
           <div class="mt-2 flex justify-end gap-2">
@@ -437,11 +411,11 @@ export function ScaffoldAgentDialog(props: {
               type="submit"
               variant="primary"
               size="sm"
-              disabled={!name().trim() || props.creating}
+              disabled={!form.name.trim() || props.creating}
             >
               <Icon name="plus" />
               <span>
-                {props.creating ? t("desktop.agentsCreating") : t("desktop.agentsScaffoldSubmit")}
+                {t(props.creating ? "desktop.agentsCreating" : "desktop.agentsScaffoldSubmit")}
               </span>
             </Button>
           </div>
@@ -505,18 +479,13 @@ export function AgentsStudioTopNav(props: {
   onOpenCreateAgent: () => void;
   windowChrome?: StudioWindowChrome | undefined;
 }) {
-  // Always 3 homogeneous top-level tabs in the 42px WindowChromeBar (Q14A)
-  const tabs = (): ReadonlyArray<{
+  const tabs: ReadonlyArray<{
     id: StudioSection;
     label: () => string;
     count: () => number;
     danger?: boolean;
-  }> => [
-    {
-      id: "agents",
-      label: () => t("desktop.agents"),
-      count: () => props.agentCount,
-    },
+  }> = [
+    { id: "agents", label: () => t("desktop.agents"), count: () => props.agentCount },
     {
       id: "tools",
       label: () => t("desktop.agentsNavToolsAndFlows"),
@@ -529,7 +498,6 @@ export function AgentsStudioTopNav(props: {
       danger: true,
     },
   ];
-
   const hasCreateAction = () => props.section === "agents" && props.agentCount > 0;
 
   return (
@@ -549,7 +517,7 @@ export function AgentsStudioTopNav(props: {
             class="ms-1 flex h-[42px] min-w-0 items-stretch gap-4 overflow-x-auto [scrollbar-width:none]"
             aria-label={t("desktop.agents")}
           >
-            <For each={tabs()}>
+            <For each={tabs}>
               {(item) => {
                 const active = () => props.section === item.id;
                 return (
@@ -589,7 +557,7 @@ export function AgentsStudioTopNav(props: {
           >
             <Icon name={props.canDevelop ? "plus" : "agent"} />
             <span>
-              {props.canDevelop ? t("desktop.agentsNewAgent") : t("desktop.agentsRequestNewAgent")}
+              {t(props.canDevelop ? "desktop.agentsNewAgent" : "desktop.agentsRequestNewAgent")}
             </span>
           </Button>
         </Show>

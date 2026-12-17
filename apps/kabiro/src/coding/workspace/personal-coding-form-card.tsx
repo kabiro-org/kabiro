@@ -1,4 +1,4 @@
-import { createMemo, createStore, For, Show, type StoreSetter, snapshot, untrack } from "solid-js";
+import { createMemo, createStore, For, Show, snapshot, untrack } from "solid-js";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
@@ -20,6 +20,10 @@ type FormState = {
 const RECOMMENDED = /(\(recommended\)|\[recommended\]|\brecommended\b)/i;
 const TEXT_INPUT_CLASS =
   "w-full h-8 min-h-8 px-2.5 py-0 border border-line-subtle rounded-xs bg-input text-xs text-ink placeholder:text-ink-faint transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent disabled:cursor-not-allowed disabled:opacity-50";
+const LINK_BTN =
+  "cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-45";
+const DANGER_LINK =
+  "cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger disabled:opacity-45";
 
 const choiceModeOf = (f: PersonalCodingFormField): "single" | "multi" | undefined =>
   f.options?.length
@@ -46,19 +50,13 @@ function initChoiceField(
 ) {
   const options = field.options ?? [];
   if (mode === "single") {
-    if (typeof field.default === "string" && field.default) {
-      if (options.some((o) => o.value === field.default)) {
-        state.answers[field.key] = field.default;
-        return;
-      }
-      if (field.custom) {
-        state.answers[field.key] = "";
-        state.customText[field.key] = field.default;
-        state.usingCustom[field.key] = true;
-        return;
-      }
-    }
-    state.answers[field.key] = options.find((o) => RECOMMENDED.test(o.label))?.value ?? "";
+    const def = typeof field.default === "string" ? field.default : "";
+    if (def && options.some((o) => o.value === def)) state.answers[field.key] = def;
+    else if (def && field.custom) {
+      state.answers[field.key] = "";
+      state.customText[field.key] = def;
+      state.usingCustom[field.key] = true;
+    } else state.answers[field.key] = options.find((o) => RECOMMENDED.test(o.label))?.value ?? "";
     return;
   }
   if (!Array.isArray(field.default)) {
@@ -68,94 +66,80 @@ function initChoiceField(
   const known = new Set(options.map((o) => o.value));
   const entries = nonEmptyStrings(field.default);
   state.answers[field.key] = [...new Set(entries.filter((e) => known.has(e)))];
-  if (field.custom) {
-    const extras = entries.filter((e) => !known.has(e)).map((e) => e.trim());
-    if (extras.length) state.customText[field.key] = extras.join(", ");
-  }
+  const extras = field.custom ? entries.filter((e) => !known.has(e)).map((e) => e.trim()) : [];
+  if (extras.length) state.customText[field.key] = extras.join(", ");
 }
 
 function initField(field: PersonalCodingFormField, state: FormState) {
   const mode = choiceModeOf(field);
   if (mode) return initChoiceField(field, mode, state);
-  if (field.type === "boolean")
-    state.answers[field.key] = typeof field.default === "boolean" ? field.default : false;
-  else if (field.type === "multiselect")
-    state.answers[field.key] = nonEmptyStrings(field.default)
-      .map((e) => e.trim())
-      .join(", ");
-  else if (
-    (field.type === "number" || field.type === "integer") &&
-    typeof field.default === "number" &&
-    Number.isFinite(field.default)
-  )
-    state.answers[field.key] = String(field.default);
-  else state.answers[field.key] = typeof field.default === "string" ? field.default : "";
+  const def = field.default;
+  state.answers[field.key] =
+    field.type === "boolean"
+      ? typeof def === "boolean" && def
+      : field.type === "multiselect"
+        ? nonEmptyStrings(def)
+            .map((e) => e.trim())
+            .join(", ")
+        : (field.type === "number" || field.type === "integer") &&
+            typeof def === "number" &&
+            Number.isFinite(def)
+          ? String(def)
+          : typeof def === "string"
+            ? def
+            : "";
 }
 
-function isFieldValid(field: PersonalCodingFormField, state: FormState): boolean {
-  if (field.type === "boolean") return true;
-  const raw = state.answers[field.key];
-  const custom = state.customText[field.key] ?? "";
-  const mode = choiceModeOf(field);
-  if (mode === "single")
-    return (
-      !field.required ||
-      (state.usingCustom[field.key]
-        ? custom.trim().length > 0
-        : typeof raw === "string" && raw.length > 0)
-    );
-  if (mode === "multi")
-    return (
-      !field.required ||
-      (Array.isArray(raw) && raw.length > 0) ||
-      (Boolean(field.custom) && splitCustom(custom).length > 0)
-    );
-  const text = typeof raw === "string" ? raw : "";
-  const trimmed = text.trim();
-  if (field.type === "multiselect") return !field.required || splitCustom(text).length > 0;
-  if (field.type === "number" || field.type === "integer") {
-    if (!trimmed) return !field.required;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) && (field.type === "number" || Number.isInteger(parsed));
-  }
-  return !field.required || trimmed.length > 0;
-}
-
-function serializeScalarField(
+function resolveScalarField(
   field: PersonalCodingFormField,
   raw: unknown,
-): AnswerValue | undefined {
+): { valid: boolean; value: AnswerValue | undefined } {
   const text = typeof raw === "string" ? raw : "";
   const trimmed = text.trim();
-  if (field.type === "number" || field.type === "integer") {
-    const parsed = trimmed ? Number(trimmed) : Number.NaN;
-    return Number.isFinite(parsed)
-      ? field.type === "integer"
-        ? Math.trunc(parsed)
-        : parsed
-      : undefined;
+  if (field.type === "multiselect") {
+    const list = [...new Set(splitCustom(text))];
+    return { valid: !field.required || list.length > 0, value: list };
   }
-  if (field.type === "multiselect") return [...new Set(splitCustom(text))];
-  return trimmed || field.required ? trimmed : undefined;
+  if (field.type === "number" || field.type === "integer") {
+    if (!trimmed) return { valid: !field.required, value: undefined };
+    const parsed = Number(trimmed);
+    const ok = Number.isFinite(parsed) && (field.type === "number" || Number.isInteger(parsed));
+    return {
+      valid: ok,
+      value: ok ? (field.type === "integer" ? Math.trunc(parsed) : parsed) : undefined,
+    };
+  }
+  return {
+    valid: !field.required || trimmed.length > 0,
+    value: trimmed || field.required ? trimmed : undefined,
+  };
 }
 
-function serializeField(field: PersonalCodingFormField, state: FormState): AnswerValue | undefined {
+function resolveField(
+  field: PersonalCodingFormField,
+  state: FormState,
+): { valid: boolean; value: AnswerValue | undefined } {
   const raw = state.answers[field.key];
   const custom = state.customText[field.key] ?? "";
   const mode = choiceModeOf(field);
-  if (field.type === "boolean") return Boolean(raw);
+  if (field.type === "boolean") return { valid: true, value: Boolean(raw) };
   if (mode === "single") {
-    const s = state.usingCustom[field.key] ? custom.trim() : typeof raw === "string" ? raw : "";
-    return s || field.required ? s : undefined;
+    const val = state.usingCustom[field.key] ? custom.trim() : typeof raw === "string" ? raw : "";
+    return {
+      valid: !field.required || val.length > 0,
+      value: val || field.required ? val : undefined,
+    };
   }
-  if (mode === "multi")
-    return [
+  if (mode === "multi") {
+    const list = [
       ...new Set([
         ...(Array.isArray(raw) ? raw : []),
         ...(field.custom ? splitCustom(custom) : []),
       ]),
     ];
-  return serializeScalarField(field, raw);
+    return { valid: !field.required || list.length > 0, value: list };
+  }
+  return resolveScalarField(field, raw);
 }
 
 const OptionCopy = (props: { label: string; description?: string | undefined }) => (
@@ -166,128 +150,6 @@ const OptionCopy = (props: { label: string; description?: string | undefined }) 
     </Show>
   </span>
 );
-
-function FormChoiceList(props: {
-  formId: string;
-  field: PersonalCodingFormField;
-  mode: "single" | "multi";
-  labelText: string;
-  state: FormState;
-  disabled: boolean;
-  onPatch: StoreSetter<FormState>;
-}) {
-  const customText = () => props.state.customText[props.field.key] ?? "";
-  const usingCustom = () => Boolean(props.state.usingCustom[props.field.key]);
-  const isSelected = (value: string) => {
-    const v = props.state.answers[props.field.key];
-    return props.mode === "single"
-      ? !usingCustom() && typeof v === "string" && v === value
-      : Array.isArray(v) && v.includes(value);
-  };
-
-  return (
-    <fieldset
-      aria-label={props.labelText}
-      class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
-    >
-      <For each={props.field.options ?? []}>
-        {(option) => {
-          const selected = () => isSelected(option.value);
-          const onSelect = (checked: boolean) =>
-            props.onPatch((draft) => {
-              if (props.mode === "single") {
-                draft.answers[props.field.key] = option.value;
-                draft.usingCustom[props.field.key] = false;
-                return;
-              }
-              const list = Array.isArray(draft.answers[props.field.key])
-                ? (draft.answers[props.field.key] as string[])
-                : [];
-              draft.answers[props.field.key] = checked
-                ? list.includes(option.value)
-                  ? list
-                  : [...list, option.value]
-                : list.filter((item) => item !== option.value);
-            });
-          return (
-            <label
-              class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
-                props.disabled ? "cursor-not-allowed opacity-50" : ""
-              } ${selected() ? "bg-river-soft/65 text-ink" : "bg-transparent text-ink hover:bg-river-soft/35"}`}
-            >
-              <Show
-                when={props.mode === "single"}
-                fallback={
-                  <Checkbox
-                    class="mt-0.5"
-                    disabled={props.disabled}
-                    checked={selected()}
-                    onCheckedChange={(next) => onSelect(next === true)}
-                  />
-                }
-              >
-                <input
-                  type="radio"
-                  class="sr-only"
-                  name={`pc-form-${props.formId}-${props.field.key}`}
-                  value={option.value}
-                  checked={selected()}
-                  disabled={props.disabled}
-                  onChange={() => onSelect(true)}
-                />
-                <span
-                  class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
-                    selected()
-                      ? "border-river-deep bg-river-deep"
-                      : "border-line-default bg-transparent"
-                  }`}
-                  aria-hidden="true"
-                >
-                  <Show when={selected()}>
-                    <span class="size-1.5 rounded-full bg-ink-inverse" />
-                  </Show>
-                </span>
-              </Show>
-              <OptionCopy label={option.label} description={option.description} />
-            </label>
-          );
-        }}
-      </For>
-      <Show when={props.field.custom}>
-        <div class="px-3 py-1.5">
-          <Input
-            type="text"
-            disabled={props.disabled}
-            class={`${TEXT_INPUT_CLASS} ${props.mode === "single" && usingCustom() ? "border-line-accent" : ""}`}
-            aria-label={t("desktop.formCustomValueAria", { label: props.labelText })}
-            placeholder={
-              props.field.placeholder ||
-              t(
-                props.mode === "single"
-                  ? "desktop.formCustomSinglePlaceholder"
-                  : "desktop.formCustomMultiPlaceholder",
-              )
-            }
-            value={customText()}
-            onFocus={() => {
-              if (props.mode === "single" && customText().trim())
-                props.onPatch((draft) => {
-                  draft.usingCustom[props.field.key] = true;
-                });
-            }}
-            onValueChange={(value) =>
-              props.onPatch((draft) => {
-                draft.customText[props.field.key] = value;
-                if (props.mode === "single")
-                  draft.usingCustom[props.field.key] = value.trim().length > 0;
-              })
-            }
-          />
-        </div>
-      </Show>
-    </fieldset>
-  );
-}
 
 export function PersonalCodingFormCard(props: {
   form: PersonalCodingPendingForm;
@@ -306,7 +168,9 @@ export function PersonalCodingFormCard(props: {
     { answers: {}, customText: {}, usingCustom: {} },
   );
 
-  const isValid = createMemo(() => props.form.fields.every((field) => isFieldValid(field, state)));
+  const isValid = createMemo(() =>
+    props.form.fields.every((field) => resolveField(field, state).valid),
+  );
   const isSubmitting = () => Boolean(props.submitting);
   const setAnswer = (key: string, value: AnswerValue) =>
     setState((draft) => {
@@ -317,7 +181,7 @@ export function PersonalCodingFormCard(props: {
     const snap = snapshot(state);
     const answer: PersonalCodingFormAnswer = {};
     for (const field of props.form.fields) {
-      const value = serializeField(field, snap);
+      const { value } = resolveField(field, snap);
       if (value !== undefined) answer[field.key] = value;
     }
     props.onReply(answer);
@@ -348,6 +212,31 @@ export function PersonalCodingFormCard(props: {
           {(field) => {
             const labelText = () => field.title || field.key;
             const mode = () => choiceModeOf(field);
+            const customText = () => state.customText[field.key] ?? "";
+            const usingCustom = () => Boolean(state.usingCustom[field.key]);
+            const isSelected = (value: string) => {
+              const v = state.answers[field.key];
+              return mode() === "single"
+                ? !usingCustom() && v === value
+                : Array.isArray(v) && v.includes(value);
+            };
+            const selectOption = (value: string, checked: boolean) =>
+              setState((draft) => {
+                if (mode() === "single") {
+                  draft.answers[field.key] = value;
+                  draft.usingCustom[field.key] = false;
+                  return;
+                }
+                const list = Array.isArray(draft.answers[field.key])
+                  ? (draft.answers[field.key] as string[])
+                  : [];
+                draft.answers[field.key] = checked
+                  ? list.includes(value)
+                    ? list
+                    : [...list, value]
+                  : list.filter((item) => item !== value);
+              });
+
             return (
               <div class="flex flex-col gap-1">
                 <Show when={field.type !== "boolean"}>
@@ -368,19 +257,98 @@ export function PersonalCodingFormCard(props: {
                     {(desc) => <p class="m-0 text-[11px] leading-snug text-ink-muted">{desc()}</p>}
                   </Show>
                 </Show>
+
                 <Show when={mode()}>
                   {(m) => (
-                    <FormChoiceList
-                      formId={props.form.id}
-                      field={field}
-                      mode={m()}
-                      labelText={labelText()}
-                      state={state}
-                      disabled={isSubmitting()}
-                      onPatch={setState}
-                    />
+                    <fieldset
+                      aria-label={labelText()}
+                      class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
+                    >
+                      <For each={field.options ?? []}>
+                        {(option) => {
+                          const selected = () => isSelected(option.value);
+                          return (
+                            <label
+                              class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
+                                isSubmitting() ? "cursor-not-allowed opacity-50" : ""
+                              } ${selected() ? "bg-river-soft/65 text-ink" : "bg-transparent text-ink hover:bg-river-soft/35"}`}
+                            >
+                              <Show
+                                when={m() === "single"}
+                                fallback={
+                                  <Checkbox
+                                    class="mt-0.5"
+                                    disabled={isSubmitting()}
+                                    checked={selected()}
+                                    onCheckedChange={(next) =>
+                                      selectOption(option.value, next === true)
+                                    }
+                                  />
+                                }
+                              >
+                                <input
+                                  type="radio"
+                                  class="sr-only"
+                                  name={`pc-form-${props.form.id}-${field.key}`}
+                                  value={option.value}
+                                  checked={selected()}
+                                  disabled={isSubmitting()}
+                                  onChange={() => selectOption(option.value, true)}
+                                />
+                                <span
+                                  class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
+                                    selected()
+                                      ? "border-river-deep bg-river-deep"
+                                      : "border-line-default bg-transparent"
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  <Show when={selected()}>
+                                    <span class="size-1.5 rounded-full bg-ink-inverse" />
+                                  </Show>
+                                </span>
+                              </Show>
+                              <OptionCopy label={option.label} description={option.description} />
+                            </label>
+                          );
+                        }}
+                      </For>
+                      <Show when={field.custom}>
+                        <div class="px-3 py-1.5">
+                          <Input
+                            type="text"
+                            disabled={isSubmitting()}
+                            class={`${TEXT_INPUT_CLASS} ${m() === "single" && usingCustom() ? "border-line-accent" : ""}`}
+                            aria-label={t("desktop.formCustomValueAria", { label: labelText() })}
+                            placeholder={
+                              field.placeholder ||
+                              t(
+                                m() === "single"
+                                  ? "desktop.formCustomSinglePlaceholder"
+                                  : "desktop.formCustomMultiPlaceholder",
+                              )
+                            }
+                            value={customText()}
+                            onFocus={() => {
+                              if (m() === "single" && customText().trim())
+                                setState((d) => {
+                                  d.usingCustom[field.key] = true;
+                                });
+                            }}
+                            onValueChange={(value) =>
+                              setState((d) => {
+                                d.customText[field.key] = value;
+                                if (m() === "single")
+                                  d.usingCustom[field.key] = value.trim().length > 0;
+                              })
+                            }
+                          />
+                        </div>
+                      </Show>
+                    </fieldset>
                   )}
                 </Show>
+
                 <Show when={field.type === "boolean"}>
                   <label class="flex items-start gap-2 px-2.5 py-2 rounded-xs border border-line-subtle bg-input cursor-pointer transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-strong">
                     <Checkbox
@@ -392,6 +360,7 @@ export function PersonalCodingFormCard(props: {
                     <OptionCopy label={labelText()} description={field.description} />
                   </label>
                 </Show>
+
                 <Show when={!mode() && field.type !== "boolean"}>
                   <Input
                     type={field.type === "number" || field.type === "integer" ? "number" : "text"}
@@ -430,15 +399,12 @@ export function PersonalCodingFormCard(props: {
           {t("desktop.formSkip")}
         </Button>
         <Button type="submit" variant="primary" size="xs" disabled={props.submitting || !isValid()}>
-          {props.submitting ? t("common.saving") : t("common.continue")}
+          {t(props.submitting ? "common.saving" : "common.continue")}
         </Button>
       </div>
     </form>
   );
 }
-
-const dirtyFileMarker = (status: PersonalCodingDirtyFile["status"]) =>
-  status === "untracked" || status === "added" ? "+" : status === "deleted" ? "-" : "~";
 
 const diffLineClass = (line: string) =>
   line.startsWith("+") && !line.startsWith("+++")
@@ -465,45 +431,32 @@ export function PersonalCodingChangeReceipt(props: {
   onShipToReview: () => void;
 }) {
   const showInlineDiff = () => props.inlineDiff !== false;
-  const countBadge = () => (
-    <>
-      <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
-      <span>
-        {formatPlural(props.dirtyFiles.length, {
-          one: "common.attachmentFileOne",
-          other: "common.attachmentFileOther",
-        })}
-      </span>
-    </>
-  );
+  const countLabel = () =>
+    formatPlural(props.dirtyFiles.length, {
+      one: "common.attachmentFileOne",
+      other: "common.attachmentFileOther",
+    });
 
   return (
     <div class="border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_55%,transparent)] text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
-        <Show
-          when={showInlineDiff()}
-          fallback={
-            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
-              {countBadge()}
-            </span>
-          }
+        <button
+          type="button"
+          disabled={!showInlineDiff()}
+          class={`inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink ${
+            showInlineDiff()
+              ? "cursor-pointer hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+              : "cursor-default"
+          }`}
+          aria-expanded={showInlineDiff() ? (props.diffOpen ? "true" : "false") : undefined}
+          onClick={() => showInlineDiff() && props.onToggleDiff()}
         >
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink cursor-pointer hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
-            aria-expanded={props.diffOpen ? "true" : "false"}
-            onClick={() => props.onToggleDiff()}
-          >
-            {countBadge()}
-          </button>
-        </Show>
+          <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
+          <span>{countLabel()}</span>
+        </button>
         <div class="flex items-center gap-2">
           <Show when={showInlineDiff()}>
-            <button
-              type="button"
-              class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
-              onClick={() => props.onToggleDiff()}
-            >
+            <button type="button" class={LINK_BTN} onClick={props.onToggleDiff}>
               {t("common.chatDiff")}
             </button>
           </Show>
@@ -511,8 +464,8 @@ export function PersonalCodingChangeReceipt(props: {
             <button
               type="button"
               disabled={props.actionBusy}
-              class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-45"
-              onClick={() => props.onUndoLast()}
+              class={LINK_BTN}
+              onClick={props.onUndoLast}
             >
               {t("desktop.workspaceUndoLast")}
             </button>
@@ -521,9 +474,9 @@ export function PersonalCodingChangeReceipt(props: {
             type="button"
             disabled={props.shipping || props.actionBusy}
             class="inline-flex h-6 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-[11px] font-medium text-ink-inverse shadow-none transition-opacity hover:not-disabled:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
-            onClick={() => props.onShipToReview()}
+            onClick={props.onShipToReview}
           >
-            {props.shipping ? t("desktop.workspaceShipping") : t("desktop.workspaceShipToReview")}
+            {t(props.shipping ? "desktop.workspaceShipping" : "desktop.workspaceShipToReview")}
           </button>
         </div>
       </div>
@@ -533,7 +486,7 @@ export function PersonalCodingChangeReceipt(props: {
             <button
               type="button"
               disabled={props.actionBusy}
-              class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] font-medium text-ink-faint hover:text-danger disabled:opacity-45"
+              class={`${DANGER_LINK} font-medium`}
               onClick={() => props.onDiscard()}
             >
               {t("desktop.workspaceDiscardAll")}
@@ -548,13 +501,19 @@ export function PersonalCodingChangeReceipt(props: {
                     class="min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-ink"
                     onClick={() => props.onOpenFileDiff(file.path)}
                   >
-                    <span class="mr-1.5 text-ink-faint">{dirtyFileMarker(file.status)}</span>
+                    <span class="mr-1.5 text-ink-faint">
+                      {file.status === "untracked" || file.status === "added"
+                        ? "+"
+                        : file.status === "deleted"
+                          ? "-"
+                          : "~"}
+                    </span>
                     {file.path}
                   </button>
                   <button
                     type="button"
                     disabled={props.actionBusy}
-                    class="flex-none cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger"
+                    class={`flex-none ${DANGER_LINK}`}
                     onClick={() => props.onDiscard(file.path)}
                   >
                     {t("common.discard")}
@@ -566,9 +525,11 @@ export function PersonalCodingChangeReceipt(props: {
                       when={!props.diffLoading && props.activeDiff?.diff}
                       fallback={
                         <div class="px-2.5 py-1 text-ink-muted">
-                          {props.diffLoading
-                            ? t("desktop.workspaceLoadingDiff")
-                            : t("desktop.workspaceNoDiff")}
+                          {t(
+                            props.diffLoading
+                              ? "desktop.workspaceLoadingDiff"
+                              : "desktop.workspaceNoDiff",
+                          )}
                         </div>
                       }
                     >

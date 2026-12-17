@@ -78,10 +78,6 @@ export type WatcherScope = {
   usageOperationID?: string | undefined;
 };
 
-const asRecord = (v: unknown) =>
-  v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
-const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-
 const mapFormOptions = (options: ReadonlyArray<FormOption>): PersonalCodingFormOption[] =>
   options.map(({ value, label, description }) => ({
     value,
@@ -141,9 +137,8 @@ export async function readPendingForm(
       const fields = form.fields
         .map(mapFormField)
         .filter((f): f is PersonalCodingFormField => f !== null);
-      if (fields.length > 0) {
+      if (fields.length > 0)
         return { id: form.id, sessionId: form.sessionID, title: form.title, fields };
-      }
     }
     return null;
   } catch {
@@ -173,34 +168,6 @@ export const notifyPersonalCoding = (
     audience: userId,
   });
 
-function projectMessage(
-  item: RawOpenCodeMessage,
-  focusByUserText: ReadonlyMap<string, StudioFocus>,
-): PersonalCodingMessage | null {
-  const extracted = extractOpenCodeMessageContent(item);
-  if (!extracted) return null;
-  const tools: PersonalCodingMessage["tools"] = extracted.tools.map((tool) => ({
-    name: tool.name,
-    status: tool.status,
-    ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
-  }));
-  const rawText = extracted.textParts.join("\n").trim();
-  const text =
-    extracted.role === "user"
-      ? rawText.replace(/^\[Kabiro Focus:[^\]]+\]\n\n/, "").trim()
-      : rawText || (extracted.errorText ? `Error: ${extracted.errorText}` : "");
-  if (!text && tools.length === 0) return null;
-  const focus = extracted.role === "user" ? focusByUserText.get(text) : undefined;
-  return {
-    id: item.id,
-    role: extracted.role,
-    text,
-    ...(focus ? { studioFocus: focus } : {}),
-    tools,
-    createdAt: item.time?.created ?? Date.now(),
-  };
-}
-
 function projectMessages(
   raw: ReadonlyArray<RawOpenCodeMessage>,
   previousCached?: readonly PersonalCodingMessage[],
@@ -210,26 +177,51 @@ function projectMessages(
     if (prev.role === "user" && prev.studioFocus)
       focusByUserText.set(prev.text.trim(), prev.studioFocus);
   return raw
-    .map((item) => projectMessage(item, focusByUserText))
-    .filter((m): m is PersonalCodingMessage => m !== null)
+    .flatMap((item): PersonalCodingMessage[] => {
+      const extracted = extractOpenCodeMessageContent(item);
+      if (!extracted) return [];
+      const tools: PersonalCodingMessage["tools"] = extracted.tools.map((tool) => ({
+        name: tool.name,
+        status: tool.status,
+        ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
+      }));
+      const rawText = extracted.textParts.join("\n").trim();
+      const text =
+        extracted.role === "user"
+          ? rawText.replace(/^\[Kabiro Focus:[^\]]+\]\n\n/, "").trim()
+          : rawText || (extracted.errorText ? `Error: ${extracted.errorText}` : "");
+      if (!text && tools.length === 0) return [];
+      const focus = extracted.role === "user" ? focusByUserText.get(text) : undefined;
+      return [
+        {
+          id: item.id,
+          role: extracted.role,
+          text,
+          ...(focus ? { studioFocus: focus } : {}),
+          tools,
+          createdAt: item.time?.created ?? Date.now(),
+        },
+      ];
+    })
     .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
     .slice(-50);
 }
 
-function readCachedMessages(raw: unknown): PersonalCodingMessage[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((item): item is PersonalCodingMessage => {
-      const m = asRecord(item);
-      return Boolean(
-        m &&
-          typeof m["id"] === "string" &&
-          (m["role"] === "user" || m["role"] === "assistant") &&
-          typeof m["text"] === "string",
-      );
-    })
-    .slice(-50);
-}
+const readCachedMessages = (raw: unknown): PersonalCodingMessage[] =>
+  Array.isArray(raw)
+    ? raw
+        .filter((item): item is PersonalCodingMessage => {
+          const m =
+            item && typeof item === "object" ? (item as Record<string, unknown>) : undefined;
+          return Boolean(
+            m &&
+              typeof m["id"] === "string" &&
+              (m["role"] === "user" || m["role"] === "assistant") &&
+              typeof m["text"] === "string",
+          );
+        })
+        .slice(-50)
+    : [];
 
 export function deriveSessionTitle(text: string, focus?: StudioFocus): string {
   const clean = text.replace(/\s+/g, " ").trim();
@@ -338,16 +330,11 @@ export async function resolveCodingModel(
   projectID: string,
   userID: string,
 ) {
-  const resolved = await database.client.begin(async (sql) => {
-    const modelId = await modelSettings.resolve("build", sql, {
-      projectID,
-      userID,
-      personal: true,
-    });
-    const modelConnection = (await readRoleConnectionReference(sql, "build")) ?? null;
-    const codingReasoning = await codingReasoningIn(sql);
-    return { modelId, codingReasoning, modelConnection };
-  });
+  const resolved = await database.client.begin(async (sql) => ({
+    modelId: await modelSettings.resolve("build", sql, { projectID, userID, personal: true }),
+    modelConnection: (await readRoleConnectionReference(sql, "build")) ?? null,
+    codingReasoning: await codingReasoningIn(sql),
+  }));
   if (!resolved.modelConnection)
     throw new CommandError(
       "unavailable",
@@ -386,7 +373,7 @@ export const sessionPermissionsForMode = (mode: "build" | "plan") =>
     ? PLAN_MODE_PERMISSIONS
     : [{ action: "*", resource: "*", effect: "allow" as const }];
 
-export function ensureOpenCodeSession(
+export const ensureOpenCodeSession = (
   client: OpenCodeClient,
   options: {
     sessionID: string;
@@ -395,15 +382,14 @@ export function ensureOpenCodeSession(
     modelID: string;
     mode: "build" | "plan";
   },
-) {
-  return ensureNativeOpenCodeSession(client, {
+) =>
+  ensureNativeOpenCodeSession(client, {
     sessionID: options.sessionID,
     title: options.title,
     location: options.location,
     modelID: options.modelID,
     permissions: sessionPermissionsForMode(options.mode),
   });
-}
 
 async function markSessionIdle(database: Database, rowID: string, onlyWorking = false) {
   const [idled] = await database.db
@@ -577,7 +563,10 @@ export function createPersonalCodingStream(
       return true;
     };
     const handleEvent = async (event: unknown): Promise<boolean> => {
-      const type = str((event as { type?: unknown }).type) ?? "";
+      const type =
+        typeof (event as { type?: unknown }).type === "string"
+          ? (event as { type: string }).type
+          : "";
       if (type === "filesystem.changed") {
         await throttle("studio", 1_500, (s) => notifyStudio(s.projectID));
         return false;

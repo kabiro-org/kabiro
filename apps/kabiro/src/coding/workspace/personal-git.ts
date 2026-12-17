@@ -1,6 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import { isSafeRepoRelativePath } from "#domain/agents-contract";
 import { substrateKabiroURL } from "#domain/runtime";
@@ -8,9 +8,9 @@ import { personalGitStatus } from "#domain/workspace";
 import {
   resolveAuthorizedWorkspaceIn,
   workspaceAuthorityIn,
-  workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import {
   type RuntimeHub,
@@ -47,7 +47,6 @@ type Source = {
   authorEmail: string;
   binding: unknown;
 };
-
 type ActiveRemoteCommand = {
   workspaceID: string;
   attemptID: string;
@@ -57,35 +56,6 @@ type ActiveRemoteCommand = {
 };
 
 const activeRemoteCommands = new Map<string, ActiveRemoteCommand>();
-
-function registerRemoteCommand(commandID: string, entry: ActiveRemoteCommand): () => void {
-  const key = `${entry.workspaceID}:${commandID}`;
-  const suffix = `:${commandID}`;
-  for (const existing of activeRemoteCommands.keys()) {
-    if (existing.endsWith(suffix)) {
-      throw new CommandError("conflict", "Git command ID is already in use");
-    }
-  }
-  activeRemoteCommands.set(key, entry);
-  return () => {
-    activeRemoteCommands.delete(key);
-  };
-}
-
-function lookupRemoteCommand(
-  commandID: string,
-  workspaceID?: string,
-): ActiveRemoteCommand | undefined {
-  if (workspaceID) return activeRemoteCommands.get(`${workspaceID}:${commandID}`);
-  const suffix = `:${commandID}`;
-  let match: ActiveRemoteCommand | undefined;
-  for (const [key, entry] of activeRemoteCommands) {
-    if (!key.endsWith(suffix)) continue;
-    if (match) return undefined;
-    match = entry;
-  }
-  return match;
-}
 const PERSONAL_ONLY = new Set(["fetch", "pull", "push", "branch-create", "branch-switch"]);
 const REMOTE_ACTIONS = new Set(["fetch", "pull", "push"]);
 const MUTATION_ACTIONS = new Set([
@@ -102,33 +72,11 @@ const MUTATION_ACTIONS = new Set([
   "stash-pop",
 ]);
 
-function buildMutationPayload(
-  action: string,
-  input: z.infer<typeof mutationSchema>,
-  saved: Source,
-  isRemote: boolean,
-): Record<string, unknown> {
-  const payload: Record<string, unknown> = {
-    action,
-    authorName: saved.authorName,
-    authorEmail: saved.authorEmail,
-  };
-  if (input.expectedHead) payload["expectedHead"] = input.expectedHead;
-  if (input.message) payload["message"] = input.message;
-  if (input.path) payload["path"] = input.path;
-  if (input.paths?.length) payload["paths"] = input.paths;
-  if (input.skipEnrich) payload["skipEnrich"] = true;
-  if (input.targetBranch) payload["targetBranch"] = input.targetBranch;
-  if (input.allowDefaultBranch) payload["allowDefaultBranch"] = true;
-  if (input.stashIndex) payload["stashIndex"] = input.stashIndex;
-  if (isRemote) {
-    const cap = runtimeSourceCapability(`personal-git:${input.commandID}`);
-    payload["repository"] = substrateKabiroURL(
-      `/internal/personal-git/${input.commandID}/${cap}`,
-      saved.binding,
-    );
-  }
-  return payload;
+function registerRemoteCommand(commandID: string, entry: ActiveRemoteCommand): () => void {
+  if (activeRemoteCommands.has(commandID))
+    throw new CommandError("conflict", "Git command ID is already in use");
+  activeRemoteCommands.set(commandID, entry);
+  return () => void activeRemoteCommands.delete(commandID);
 }
 
 export async function personalGitRepository(
@@ -136,8 +84,8 @@ export async function personalGitRepository(
   commandID: string,
   workspaceID?: string,
 ) {
-  const active = lookupRemoteCommand(commandID, workspaceID);
-  if (!active) return null;
+  const active = activeRemoteCommands.get(commandID);
+  if (!active || (workspaceID && active.workspaceID !== workspaceID)) return null;
   const [record] = await database.db
     .select({ id: runtimeAttempt.id })
     .from(runtimeAttempt)
@@ -158,6 +106,31 @@ export async function personalGitRepository(
   return { repository: active.repository, allowPush: active.allowPush };
 }
 
+function buildGitPayload(
+  action: string,
+  input: z.infer<typeof mutationSchema>,
+  saved: Source,
+  isRemote: boolean,
+): Record<string, unknown> {
+  const { commandID, paths, message, ...rest } = input;
+  return {
+    action,
+    authorName: saved.authorName,
+    authorEmail: saved.authorEmail,
+    ...rest,
+    ...(message ? { message } : {}),
+    ...(paths?.length ? { paths } : {}),
+    ...(isRemote
+      ? {
+          repository: substrateKabiroURL(
+            `/internal/personal-git/${commandID}/${runtimeSourceCapability(`personal-git:${commandID}`)}`,
+            saved.binding,
+          ),
+        }
+      : {}),
+  };
+}
+
 export function createPersonalGit(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "parentOperation">,
@@ -172,14 +145,13 @@ export function createPersonalGit(
     );
     if (row.kind !== "personal" && row.kind !== "ticket")
       throw new CommandError("not-found", "Workspace not found");
-    if (!row.attemptID || !hub.connected(row.attemptID)) {
+    if (!row.attemptID || !hub.connected(row.attemptID))
       throw new CommandError(
         row.attemptID ? "unavailable" : "conflict",
         row.attemptID
           ? "Workspace compute is reconnecting"
           : "Open your Workspace before using Git",
       );
-    }
     return {
       kind: row.kind,
       branch: row.defaultBranch,
@@ -192,32 +164,9 @@ export function createPersonalGit(
     };
   }
 
-  async function invoke(
-    saved: Source,
-    id: string,
-    input: Readonly<Record<string, unknown>>,
-    workspaceID: string,
-    userID: string,
-    write: boolean,
-  ) {
-    await database.client.begin(async (sql) => {
-      if (write) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
-      else await workspaceAuthorityIn(sql, workspaceID, userID);
-      const [current] = await drizzleTransaction(sql)
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.id, saved.attemptID),
-            eq(runtimeAttempt.workspaceId, workspaceID),
-            eq(runtimeAttempt.state, "ready"),
-            isNull(runtimeAttempt.deletedAt),
-          ),
-        );
-      if (!current) throw new CommandError("conflict", "Workspace execution changed");
-    });
-    return hub.parentOperation(saved.attemptID, {
-      operationId: id,
+  const invoke = (saved: Source, operationId: string, input: Readonly<Record<string, unknown>>) =>
+    hub.parentOperation(saved.attemptID, {
+      operationId,
       action: "workspace-git",
       data: JSON.stringify({
         ...input,
@@ -225,7 +174,6 @@ export function createPersonalGit(
         ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
       }),
     });
-  }
 
   const enrich = (raw: unknown, saved: Source) =>
     workspaceGitStatus.parse({
@@ -244,7 +192,7 @@ export function createPersonalGit(
   ) {
     const current = saved ?? (await source(workspaceID, userID, false));
     try {
-      const res = await invoke(current, crypto.randomUUID(), payload, workspaceID, userID, false);
+      const res = await invoke(current, crypto.randomUUID(), payload);
       return { saved: current, data: JSON.parse(res.data ?? "null") as unknown };
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
@@ -305,12 +253,11 @@ export function createPersonalGit(
         throw new CommandError("invalid", "Enter a commit message");
       return queue.run(workspaceID, async () => {
         const saved = await source(workspaceID, userID, true);
-        if (PERSONAL_ONLY.has(action) && saved.kind !== "personal") {
+        if (PERSONAL_ONLY.has(action) && saved.kind !== "personal")
           throw new CommandError(
             "forbidden",
             "Branch switching and remote sync are for personal Workspaces. Use Submit & Verify for tickets.",
           );
-        }
         const isRemote = REMOTE_ACTIONS.has(action);
         const releaseRemote = isRemote
           ? registerRemoteCommand(input.commandID, {
@@ -322,8 +269,11 @@ export function createPersonalGit(
             })
           : undefined;
         try {
-          const payload = buildMutationPayload(action, input, saved, isRemote);
-          const res = await invoke(saved, input.commandID, payload, workspaceID, userID, true);
+          const res = await invoke(
+            saved,
+            input.commandID,
+            buildGitPayload(action, input, saved, isRemote),
+          );
           return enrich(JSON.parse(res.data ?? "null"), saved);
         } catch (cause) {
           if (cause instanceof CommandError) throw cause;
@@ -355,19 +305,17 @@ export async function findConnectedPersonalWorkspace(
       ? { workspaceID: row.workspaceID, attemptID: row.attemptID }
       : null;
   } catch (cause) {
-    if (cause instanceof CommandError) {
-      if (
-        !options?.throwOnForbidden ||
-        (cause.code === "not-found" && cause.message === "Workspace not found")
-      ) {
-        return null;
-      }
-    }
+    if (
+      cause instanceof CommandError &&
+      (!options?.throwOnForbidden ||
+        (cause.code === "not-found" && cause.message === "Workspace not found"))
+    )
+      return null;
     throw cause;
   }
 }
 
-async function callWorkspaceSource(
+function callWorkspaceSource(
   hub: Pick<RuntimeHub, "request">,
   ws: { workspaceID: string; attemptID: string },
   operation: "read" | "write" | "mkdir" | "delete",
@@ -392,28 +340,21 @@ async function readWorkspaceFileBatch(
   paths: readonly string[],
 ): Promise<Array<{ path: string; content: string }>> {
   const files: Array<{ path: string; content: string }> = [];
-  for (let i = 0; i < paths.length; i += 8) {
-    const batch = await Promise.all(
-      paths.slice(i, i + 8).map(async (relPath) => {
-        if (!isSafeRepoRelativePath(relPath)) return null;
-        try {
-          const res = await callWorkspaceSource(hub, ws, "read", { path: relPath });
-          if (!res.ok) return null;
-          const parsed = (await res.json()) as { content?: string } | null;
-          if (typeof parsed?.content === "string") {
-            return {
-              path: relPath,
-              content: Buffer.from(parsed.content, "base64").toString("utf8"),
-            };
-          }
-        } catch {
-          /* skip unreadable files */
-        }
-        return null;
-      }),
-    );
-    for (const item of batch) if (item) files.push(item);
-  }
+  await runBounded(paths, 8, async (relPath) => {
+    if (!isSafeRepoRelativePath(relPath)) return;
+    try {
+      const res = await callWorkspaceSource(hub, ws, "read", { path: relPath });
+      if (!res.ok) return;
+      const parsed = (await res.json()) as { content?: string } | null;
+      if (typeof parsed?.content === "string")
+        files.push({
+          path: relPath,
+          content: Buffer.from(parsed.content, "base64").toString("utf8"),
+        });
+    } catch {
+      /* skip unreadable files */
+    }
+  });
   return files;
 }
 
@@ -431,26 +372,20 @@ export async function readPersonalWorkspaceOverlay(
 ) {
   const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID);
   if (!ws) return null;
-
   try {
     const status = await createPersonalGit(database, hub).read(ws.workspaceID, userID);
     const statusFiles = "files" in status ? status.files : [];
     const deletedPaths = statusFiles.filter((c) => c.status.includes("D")).map((c) => c.path);
     const liveStatusPaths = statusFiles.filter((c) => !c.status.includes("D")).map((c) => c.path);
-    const candidates = new Set(liveStatusPaths.filter((p) => shouldInclude(p)));
-    const firstPaths = [...candidates].slice(0, 40);
+    const firstPaths = [...new Set(liveStatusPaths.filter(shouldInclude))].slice(0, 40);
     const files = await readWorkspaceFileBatch(hub, ws, firstPaths);
-
     if (expandPaths) {
       const loadedMap = new Map(files.map((f) => [f.path, f.content]));
       const extra = expandPaths(loadedMap, liveStatusPaths)
         .filter((p) => !loadedMap.has(p) && isSafeRepoRelativePath(p))
         .slice(0, 40);
-      if (extra.length > 0) {
-        files.push(...(await readWorkspaceFileBatch(hub, ws, extra)));
-      }
+      if (extra.length > 0) files.push(...(await readWorkspaceFileBatch(hub, ws, extra)));
     }
-
     return {
       workspaceID: ws.workspaceID,
       dirtyPaths: statusFiles.map((c) => c.path),
@@ -459,37 +394,6 @@ export async function readPersonalWorkspaceOverlay(
     };
   } catch {
     return null;
-  }
-}
-
-async function ensureSourceDirectories(
-  hub: Pick<RuntimeHub, "request">,
-  ws: { workspaceID: string; attemptID: string },
-  cleanRel: string,
-  createdDirs: Set<string>,
-) {
-  const parts = cleanRel.split("/");
-  let cur = "";
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    cur = cur ? `${cur}/${parts[i]}` : (parts[i] ?? "");
-    if (!cur || createdDirs.has(cur)) continue;
-    createdDirs.add(cur);
-    await callWorkspaceSource(hub, ws, "mkdir", { path: cur }).catch(() => undefined);
-  }
-}
-
-async function readSourceVersion(
-  hub: Pick<RuntimeHub, "request">,
-  ws: { workspaceID: string; attemptID: string },
-  cleanRel: string,
-): Promise<string | undefined> {
-  try {
-    const probe = await callWorkspaceSource(hub, ws, "read", { path: cleanRel });
-    if (!probe.ok) return undefined;
-    const parsed = (await probe.json()) as { version?: string } | null;
-    return typeof parsed?.version === "string" && parsed.version ? parsed.version : undefined;
-  } catch {
-    return undefined;
   }
 }
 
@@ -507,26 +411,35 @@ export async function writePersonalWorkspaceFiles(
   });
   if (!ws) return { written: false };
   for (const file of files) {
-    if (!isSafeRepoRelativePath(file.path)) {
+    if (!isSafeRepoRelativePath(file.path))
       throw new CommandError("invalid", `Invalid workspace file path: ${file.path}`);
-    }
   }
   const createdDirs = new Set<string>();
   for (const file of files) {
     const cleanRel = file.path.replace(/^\/+/, "");
-    await ensureSourceDirectories(hub, ws, cleanRel, createdDirs);
-    const existingVersion = await readSourceVersion(hub, ws, cleanRel);
+    const parts = cleanRel.split("/");
+    let cur = "";
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      cur = cur ? `${cur}/${parts[i]}` : (parts[i] ?? "");
+      if (!cur || createdDirs.has(cur)) continue;
+      createdDirs.add(cur);
+      await callWorkspaceSource(hub, ws, "mkdir", { path: cur }).catch(() => undefined);
+    }
+    const existingVersion = await callWorkspaceSource(hub, ws, "read", { path: cleanRel })
+      .then(async (r) =>
+        r.ok ? ((await r.json()) as { version?: string } | null)?.version || undefined : undefined,
+      )
+      .catch(() => undefined);
     const res = await callWorkspaceSource(hub, ws, "write", {
       path: cleanRel,
       content: Buffer.from(file.content, "utf8").toString("base64"),
       ...(existingVersion ? { version: existingVersion } : {}),
     });
-    if (!res.ok) {
+    if (!res.ok)
       throw new CommandError(
         res.status === 409 ? "conflict" : "unavailable",
         `Workspace write failed for ${cleanRel} (${res.status})`,
       );
-    }
   }
   return { written: true, workspaceID: ws.workspaceID };
 }
@@ -544,16 +457,14 @@ export async function deletePersonalWorkspaceFile(
     throwOnForbidden: true,
   });
   if (!ws) return { deleted: false };
-  if (!isSafeRepoRelativePath(relPath)) {
+  if (!isSafeRepoRelativePath(relPath))
     throw new CommandError("invalid", `Invalid workspace file path: ${relPath}`);
-  }
   const cleanRel = relPath.replace(/^\/+/, "");
   const res = await callWorkspaceSource(hub, ws, "delete", { path: cleanRel, recursive: false });
-  if (!res.ok && res.status !== 404) {
+  if (!res.ok && res.status !== 404)
     throw new CommandError(
       "unavailable",
       `Workspace delete failed for ${cleanRel} (${res.status})`,
     );
-  }
   return { deleted: true, workspaceID: ws.workspaceID };
 }

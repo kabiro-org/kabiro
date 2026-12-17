@@ -44,19 +44,12 @@ export type ShippedWorkspaceRecord = {
   contentDigest: string;
 };
 
-function resolveShipBranch(_currentBranch: string): { branch: string; needsCreate: boolean } {
-  return {
-    branch: `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`,
-    needsCreate: true,
-  };
-}
-
 function buildShippedRequirementSpec(input: {
   title: string;
   spaceLabel: string;
   branch: string;
   files: ReadonlyArray<{ path: string }>;
-}): { canonicalSpec: string; contentDigest: string } {
+}) {
   const changed = input.files.slice(0, 30).map((c) => c.path);
   const summary = [
     `${input.title} — shipped directly from ${input.spaceLabel} live workspace on branch \`${input.branch}\`.`,
@@ -151,7 +144,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
   });
 }
 
-async function resolveRecordedBranchBaseSha(
+async function readRecordedBaseSha(
   database: Database,
   workspaceID: string,
   projectID: string,
@@ -199,7 +192,7 @@ async function resolveShipBaseSha(
   if (status.files.length > 0 && status.head && status.head !== commitSha) return status.head;
   if (status.baseSha && status.baseSha !== commitSha) return status.baseSha;
   if (status.files.length === 0 && !onDefaultBranch && (status.commits?.length ?? 0) > 0) {
-    const recorded = await resolveRecordedBranchBaseSha(
+    const recorded = await readRecordedBaseSha(
       database,
       params.workspaceID,
       params.projectID,
@@ -253,9 +246,8 @@ export async function shipWorkspaceToReview(
       commandID: crypto.randomUUID(),
       ...payload,
     });
-  const { branch, needsCreate } = resolveShipBranch(status.branch);
-  if (needsCreate)
-    await mutateGit("branch-create", { targetBranch: branch, skipEnrich: true, ...headOpt });
+  const branch = `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  await mutateGit("branch-create", { targetBranch: branch, skipEnrich: true, ...headOpt });
   let committedStatus: { head?: string } | undefined;
   if (status.files.length > 0) {
     await mutateGit("stage", { skipEnrich: true, ...headOpt });
@@ -285,7 +277,6 @@ export async function shipWorkspaceToReview(
   });
   const ticketId = crypto.randomUUID();
   const changeId = crypto.randomUUID();
-  const spec = buildShippedRequirementSpec({ title, spaceLabel, branch, files: status.files });
   await persist({
     projectID: params.projectID,
     userID: params.userID,
@@ -296,7 +287,7 @@ export async function shipWorkspaceToReview(
     ticketId,
     revisionId: crypto.randomUUID(),
     changeId,
-    ...spec,
+    ...buildShippedRequirementSpec({ title, spaceLabel, branch, files: status.files }),
   });
   return { ticketId, changeId, branch, commitSha };
 }

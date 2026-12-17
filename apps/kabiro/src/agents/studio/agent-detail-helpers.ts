@@ -38,27 +38,6 @@ export const visibleRunSteps = (
 ): ProjectAgentRunStep[] =>
   (steps ?? []).filter((s) => s.kind !== "model" || (steps?.length ?? 0) > 1);
 
-export async function runGuardedAction(
-  busy: () => boolean,
-  setBusy: (value: boolean) => void,
-  setError: (message: string) => void,
-  action: () => Promise<void>,
-  resetBusyOnSuccess = true,
-): Promise<void> {
-  if (busy()) return;
-  setBusy(true);
-  setError("");
-  let succeeded = false;
-  try {
-    await action();
-    succeeded = true;
-  } catch (cause) {
-    setError(errorText(cause));
-  } finally {
-    if (!succeeded || resetBusyOnSuccess) setBusy(false);
-  }
-}
-
 export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -94,11 +73,11 @@ export function buildChatThreads(runs: readonly ProjectAgentRunView[]): ChatThre
   return [...byId.values()].reverse();
 }
 
-export function hydrateThreadTurns(
+export const hydrateThreadTurns = (
   runs: readonly ProjectAgentRunView[],
   tid: string,
-): AgentStudioChatTurn[] {
-  return runs
+): AgentStudioChatTurn[] =>
+  runs
     .filter((r) => (r.threadId ?? "default") === tid)
     .flatMap<AgentStudioChatTurn>((run) => [
       { id: `${run.id}-u`, role: "user", content: run.inputText },
@@ -112,7 +91,6 @@ export function hydrateThreadTurns(
         error: run.errorMessage ?? undefined,
       },
     ]);
-}
 
 type SsePayload =
   | { type: "delta"; text: string }
@@ -120,51 +98,7 @@ type SsePayload =
   | { type: "done"; run: ProjectAgentRunView }
   | { type: "error"; message: string };
 
-function sseJsonStream(body: ReadableStream<Uint8Array>): ReadableStream<unknown> {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  const emitFrame = (frame: string, controller: TransformStreamDefaultController<unknown>) => {
-    const data = frame
-      .split("\n")
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trim())
-      .join("\n");
-    if (!data) return;
-    try {
-      controller.enqueue(JSON.parse(data));
-    } catch {
-      /* Ignore malformed SSE comment/keepalive frames. */
-    }
-  };
-  return body.pipeThrough(
-    new TransformStream<Uint8Array, unknown>({
-      transform(chunk, controller) {
-        buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
-        for (let idx = buffer.indexOf("\n\n"); idx !== -1; idx = buffer.indexOf("\n\n")) {
-          emitFrame(buffer.slice(0, idx), controller);
-          buffer = buffer.slice(idx + 2);
-        }
-      },
-      flush(controller) {
-        buffer += decoder.decode().replace(/\r\n/g, "\n");
-        if (buffer.trim()) emitFrame(buffer, controller);
-      },
-    }),
-  );
-}
-
-function parseSsePayload(value: unknown): { success: true; data: SsePayload | null } {
-  if (!value || typeof value !== "object") return { success: true, data: null };
-  const record = value as Record<string, unknown>;
-  if (
-    record["type"] === "delta" ||
-    record["type"] === "step" ||
-    record["type"] === "done" ||
-    record["type"] === "error"
-  )
-    return { success: true, data: record as SsePayload };
-  return { success: true, data: null };
-}
+const SSE_PAYLOAD_TYPES = new Set(["delta", "step", "done", "error"]);
 
 export async function streamAgentChatTurn(input: {
   projectID: string;
@@ -198,9 +132,43 @@ export async function streamAgentChatTurn(input: {
           typeof failure?.error === "string" ? failure.error : `Chat failed (${response.status}).`,
         );
       }
-      return sseJsonStream(response.body) as ReadableStream<SsePayload | null>;
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const emitFrame = (
+        frame: string,
+        controller: TransformStreamDefaultController<SsePayload | null>,
+      ) => {
+        const data = frame
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trim())
+          .join("\n");
+        if (!data) return;
+        try {
+          const parsed = JSON.parse(data) as Record<string, unknown> | null;
+          if (parsed && typeof parsed === "object" && SSE_PAYLOAD_TYPES.has(String(parsed["type"])))
+            controller.enqueue(parsed as SsePayload);
+        } catch {
+          /* Ignore malformed SSE keepalive/comment frames. */
+        }
+      };
+      return response.body.pipeThrough(
+        new TransformStream<Uint8Array, SsePayload | null>({
+          transform(chunk, controller) {
+            buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
+            for (let idx = buffer.indexOf("\n\n"); idx !== -1; idx = buffer.indexOf("\n\n")) {
+              emitFrame(buffer.slice(0, idx), controller);
+              buffer = buffer.slice(idx + 2);
+            }
+          },
+          flush(controller) {
+            buffer += decoder.decode().replace(/\r\n/g, "\n");
+            if (buffer.trim()) emitFrame(buffer, controller);
+          },
+        }),
+      );
     },
-    parse: parseSsePayload,
+    parse: (value) => ({ success: true as const, data: (value ?? null) as SsePayload | null }),
     onInvalidFrame: () => undefined,
     onEvent(payload) {
       if (!payload) return undefined;
@@ -252,25 +220,21 @@ function parseCsvRows(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.trim().length > 0));
 }
 
-function parseOptionalEvalExtras(raw: {
-  id?: unknown;
-  category?: unknown;
-  followUps?: unknown;
-  checks?: unknown;
-}) {
-  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 100) : undefined;
+function parseEvalRowExtras(raw: Record<string, unknown>) {
+  const id =
+    typeof raw["id"] === "string" && raw["id"].trim() ? raw["id"].trim().slice(0, 100) : undefined;
   const category =
-    typeof raw.category === "string" && raw.category.trim()
-      ? raw.category.trim().slice(0, 80)
+    typeof raw["category"] === "string" && raw["category"].trim()
+      ? raw["category"].trim().slice(0, 80)
       : undefined;
-  const followUps = Array.isArray(raw.followUps)
-    ? raw.followUps
+  const followUps = Array.isArray(raw["followUps"])
+    ? raw["followUps"]
         .filter((f): f is string => typeof f === "string" && f.trim().length > 0)
         .slice(0, 6)
     : undefined;
   let checks: AgentEvalChecks | undefined;
-  if (raw.checks && typeof raw.checks === "object") {
-    const parsed = agentEvalChecksSchema.safeParse(raw.checks);
+  if (raw["checks"] && typeof raw["checks"] === "object") {
+    const parsed = agentEvalChecksSchema.safeParse(raw["checks"]);
     if (parsed.success && Object.keys(parsed.data).length > 0) checks = parsed.data;
   }
   return {
@@ -282,85 +246,65 @@ function parseOptionalEvalExtras(raw: {
 }
 
 function validateEvalRows(
-  rows: readonly {
-    id?: unknown;
-    category?: unknown;
-    name: unknown;
-    prompt: unknown;
-    followUps?: unknown;
-    expected: unknown;
-    checks?: unknown;
-  }[],
+  rows: readonly Record<string, unknown>[],
   rowNumber: (index: number) => number,
   emptyError: string,
   rowError: (rowNum: number, missingType: boolean) => string,
 ): EvalImportParseResult {
   if (rows.length === 0) return { ok: false, error: emptyError };
-  if (rows.length > MAX_IMPORT_EVAL_CASES) {
+  if (rows.length > MAX_IMPORT_EVAL_CASES)
     return {
       ok: false,
       error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
     };
-  }
   const cases: StudioEvalUpsert[] = [];
   for (let i = 0; i < rows.length; i += 1) {
     const raw = rows[i];
     if (
-      typeof raw?.name !== "string" ||
-      typeof raw.prompt !== "string" ||
-      typeof raw.expected !== "string"
-    ) {
+      typeof raw?.["name"] !== "string" ||
+      typeof raw["prompt"] !== "string" ||
+      typeof raw["expected"] !== "string"
+    )
       return { ok: false, error: rowError(rowNumber(i), true) };
-    }
-    const name = raw.name.trim().slice(0, 120);
-    const prompt = raw.prompt.trim().slice(0, 4000);
-    const expected = raw.expected.trim().slice(0, 4000);
+    const name = raw["name"].trim().slice(0, 120);
+    const prompt = raw["prompt"].trim().slice(0, 4000);
+    const expected = raw["expected"].trim().slice(0, 4000);
     if (!name || !prompt || !expected) return { ok: false, error: rowError(rowNumber(i), false) };
-    cases.push({ name, prompt, expected, ...parseOptionalEvalExtras(raw) });
+    cases.push({ name, prompt, expected, ...parseEvalRowExtras(raw) });
   }
   return { ok: true, cases };
 }
 
-function parseEvalImportJson(text: string): EvalImportParseResult {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return { ok: false, error: "Invalid JSON: check brackets and quotes." };
+export function parseEvalImportText(raw: string): EvalImportParseResult {
+  const text = raw.replace(/^\uFEFF/, "").trim();
+  if (!text) return { ok: false, error: "Paste JSON or CSV rows to import." };
+  if (text.startsWith("[") || text.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, error: "Invalid JSON: check brackets and quotes." };
+    }
+    const obj = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    const list = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(obj?.["cases"])
+        ? obj["cases"]
+        : Array.isArray(obj?.["evals"])
+          ? obj["evals"]
+          : null;
+    if (!list)
+      return { ok: false, error: "Expected a JSON array of { name, prompt, expected } objects." };
+    return validateEvalRows(
+      list.map((item) =>
+        item && typeof item === "object" ? (item as Record<string, unknown>) : {},
+      ),
+      (i) => i + 1,
+      "No test cases found.",
+      (n, missingType) =>
+        `Row ${n} must include ${missingType ? "" : "non-empty "}name, prompt, and expected.`,
+    );
   }
-  const obj = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
-  const list = Array.isArray(parsed)
-    ? parsed
-    : Array.isArray(obj?.["cases"])
-      ? obj["cases"]
-      : Array.isArray(obj?.["evals"])
-        ? obj["evals"]
-        : null;
-  if (!list) {
-    return { ok: false, error: "Expected a JSON array of { name, prompt, expected } objects." };
-  }
-  const rows = list.map((item) => {
-    const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
-    return {
-      id: rec?.["id"],
-      category: rec?.["category"],
-      name: rec?.["name"],
-      prompt: rec?.["prompt"],
-      followUps: rec?.["followUps"],
-      expected: rec?.["expected"],
-      checks: rec?.["checks"],
-    };
-  });
-  return validateEvalRows(
-    rows,
-    (i) => i + 1,
-    "No test cases found.",
-    (n, missingType) =>
-      `Row ${n} must include ${missingType ? "" : "non-empty "}name, prompt, and expected.`,
-  );
-}
-
-function parseEvalImportCsv(text: string): EvalImportParseResult {
   const rows = parseCsvRows(text);
   if (rows.length === 0) return { ok: false, error: "No test cases found." };
   const header = (rows[0] ?? []).map((cell) => cell.trim().toLowerCase());
@@ -384,12 +328,4 @@ function parseEvalImportCsv(text: string): EvalImportParseResult {
     "No test cases found after header row.",
     (n) => `Row ${n} must include name, prompt, and expected columns.`,
   );
-}
-
-export function parseEvalImportText(raw: string): EvalImportParseResult {
-  const text = raw.replace(/^\uFEFF/, "").trim();
-  if (!text) return { ok: false, error: "Paste JSON or CSV rows to import." };
-  return text.startsWith("[") || text.startsWith("{")
-    ? parseEvalImportJson(text)
-    : parseEvalImportCsv(text);
 }

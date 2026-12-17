@@ -11,14 +11,12 @@ import { CodeSnippetBlock } from "./code-snippet-block";
 
 export function AgentCoreSection() {
   const ctx = useAgentDetailContext();
-  const dp = () => ctx.detail;
-  const agent = () => dp().agent;
-  const instr = () => ctx.instr;
-  const canEditInstructions = () => Boolean(agent().instructionsPath && dp().canContribute);
-  const savesToWorkspace = () => dp().canDevelop && dp().workspaceAwake;
-
+  const dp = ctx.detail;
+  const wb = ctx.wb;
+  const canEditInstructions = () => Boolean(dp.agent.instructionsPath && dp.canContribute);
+  const savesToWorkspace = () => dp.canDevelop && dp.workspaceAwake;
   const runtimeLabel = () => {
-    const rt = agent().runtime;
+    const rt = dp.agent.runtime;
     if (rt?.kind === "http") return `HTTP · ${rt.app}${rt.chatPath}`;
     if (rt?.kind === "command") return `CLI · ${rt.command.slice(0, 2).join(" ")}`;
     return ".kabiro/agents.json";
@@ -28,29 +26,28 @@ export function AgentCoreSection() {
     <div id="agent-section-core" class="grid gap-5">
       <div class="flex min-w-0 items-start justify-between gap-4">
         <div class="flex min-w-0 items-start gap-3.5">
-          <AgentOrb seed={agent().slug} size={40} class="mt-0.5 flex-none" />
+          <AgentOrb seed={dp.agent.slug} size={40} class="mt-0.5 flex-none" />
           <div class="grid min-w-0 gap-1">
             <h2 class="m-0 truncate font-sans text-2xl font-semibold tracking-tight text-ink">
-              {agent().name}
+              {dp.agent.name}
             </h2>
-            <Show when={agent().description}>
-              <p class="m-0 text-sm leading-snug text-ink-muted">{agent().description}</p>
+            <Show when={dp.agent.description}>
+              <p class="m-0 text-sm leading-snug text-ink-muted">{dp.agent.description}</p>
             </Show>
           </div>
         </div>
-        <Show when={dp().onOpenIDE}>
+        <Show when={dp.onOpenIDE}>
           <button
             type="button"
             class="inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-sm border border-line-subtle bg-window px-2.5 py-1 font-mono text-[11px] text-ink-muted transition-colors hover:border-line-accent hover:text-ink [&_svg]:size-3"
-            onClick={() => dp().onOpenIDE?.({ path: agent().path })}
+            onClick={() => dp.onOpenIDE?.({ path: dp.agent.path })}
           >
             <Icon name="ide" />
-            <span class="max-w-[240px] truncate">{agent().path}</span>
+            <span class="max-w-[240px] truncate">{dp.agent.path}</span>
           </button>
         </Show>
       </div>
 
-      {/* Read-only technical summary strip (no dead framework-editor form controls) */}
       <div class="flex flex-wrap items-center gap-x-5 gap-y-2 border-y border-line-subtle py-2.5 text-xs">
         <div class="flex items-center gap-2">
           <span class="text-[11px] font-medium text-ink-faint">{t("common.model")}</span>
@@ -58,7 +55,7 @@ export function AgentCoreSection() {
             {ctx.activeModelLabel()}
           </span>
         </div>
-        <Show when={agent().reasoningEffort}>
+        <Show when={dp.agent.reasoningEffort}>
           {(effort) => (
             <div class="flex items-center gap-2">
               <span class="text-[11px] font-medium text-ink-faint">
@@ -75,23 +72,25 @@ export function AgentCoreSection() {
             {t("desktop.agentsCapCardMemoryTitle")}
           </span>
           <span class="text-[11.5px] text-ink-soft">
-            {agent().capabilities.memory
-              ? t("desktop.agentsCapCardMemoryThreadPill")
-              : t("common.disabled")}
+            {t(
+              dp.agent.capabilities.memory
+                ? "desktop.agentsCapCardMemoryThreadPill"
+                : "common.disabled",
+            )}
           </span>
         </div>
         <span class="rounded-pill border border-line-subtle bg-card px-2 py-0.5 font-mono text-[10.5px] text-ink-muted">
           {runtimeLabel()}
         </span>
-        <Show when={agent().subAgents.length > 0}>
+        <Show when={dp.agent.subAgents.length > 0}>
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="text-[11px] font-medium text-ink-faint">
               {t("desktop.agentsSubAgentsLabel")}
             </span>
-            <For each={agent().subAgents}>
+            <For each={dp.agent.subAgents}>
               {(subSlug) => {
                 const target = () =>
-                  dp().allAgents.find((a) => a.slug === subSlug || a.id === subSlug);
+                  dp.allAgents.find((a) => a.slug === subSlug || a.id === subSlug);
                 return (
                   <Show
                     when={target()}
@@ -106,7 +105,7 @@ export function AgentCoreSection() {
                       <button
                         type="button"
                         class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-accent/55 bg-accent/55 py-0.5 pr-2.5 pl-1.5 text-[11px] font-medium text-river-deep transition-colors hover:border-line-accent hover:bg-accent"
-                        onClick={() => dp().onSelectOption(resolved().slug)}
+                        onClick={() => dp.onSelectOption(resolved().slug)}
                       >
                         <AgentOrb seed={resolved().slug} size={13} />
                         <span>{resolved().name} →</span>
@@ -120,7 +119,6 @@ export function AgentCoreSection() {
         </Show>
       </div>
 
-      {/* Directly editable System Instructions (real repo file) */}
       <section class="grid gap-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
@@ -130,7 +128,7 @@ export function AgentCoreSection() {
             >
               {t("desktop.agentsFieldInstructions")}
             </label>
-            <Show when={agent().instructionsPath}>
+            <Show when={dp.agent.instructionsPath}>
               {(path) => <span class="font-mono text-[10.5px] text-ink-faint">{path()}</span>}
             </Show>
           </div>
@@ -142,51 +140,55 @@ export function AgentCoreSection() {
                 type="button"
                 class="quiet-button inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium [&_svg]:size-3"
                 onClick={() =>
-                  dp().onAskOrchestrator?.({
+                  dp.onAskOrchestrator?.({
                     focus: {
                       studio: "agents",
                       kind: "agent",
-                      id: agent().slug,
-                      label: `${agent().name} · ${t("desktop.agentsFieldInstructions")}`,
+                      id: dp.agent.slug,
+                      label: `${dp.agent.name} · ${t("desktop.agentsFieldInstructions")}`,
                     },
-                    mode: dp().canDevelop ? "build" : "plan",
+                    mode: dp.canDevelop ? "build" : "plan",
                     autoSend: false,
                   })
                 }
               >
                 <Icon name="agent" />
                 <span>
-                  {dp().canDevelop
-                    ? t("desktop.agentsCapActionEditAi")
-                    : t("desktop.agentsCapActionRequest")}
+                  {t(
+                    dp.canDevelop
+                      ? "desktop.agentsCapActionEditAi"
+                      : "desktop.agentsCapActionRequest",
+                  )}
                 </span>
               </button>
             }
           >
-            <Show when={instr().dirty()}>
+            <Show when={wb.dirty()}>
               <div class="flex items-center gap-1.5">
                 <Button
                   type="button"
                   variant="ghost"
                   size="xs"
                   class="h-7 px-2.5 text-xs text-ink-muted hover:text-ink"
-                  disabled={instr().saving()}
-                  onClick={() => instr().reset()}
+                  disabled={wb.state.saving}
+                  onClick={wb.resetInstructions}
                 >
                   {t("common.cancel")}
                 </Button>
                 <Button
                   type="button"
                   class="primary-button h-7 px-3 text-xs"
-                  disabled={instr().saving()}
-                  onClick={() => void instr().save()}
+                  disabled={wb.state.saving}
+                  onClick={() => void wb.saveInstructions()}
                 >
                   <span>
-                    {instr().saving()
-                      ? t("desktop.agentsSaving")
-                      : savesToWorkspace()
-                        ? t("desktop.agentsSaveToWorkspace")
-                        : t("desktop.agentsProposePr")}
+                    {t(
+                      wb.state.saving
+                        ? "desktop.agentsSaving"
+                        : savesToWorkspace()
+                          ? "desktop.agentsSaveToWorkspace"
+                          : "desktop.agentsProposePr",
+                    )}
                   </span>
                 </Button>
               </div>
@@ -200,15 +202,14 @@ export function AgentCoreSection() {
           readonly={!canEditInstructions()}
           class={`w-full rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink focus:border-line-accent focus:outline-none ${canEditInstructions() ? "min-h-[220px] resize-y" : "min-h-[120px] resize-none opacity-85"}`}
           placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
-          value={instr().instructions()}
-          onValueChange={(value) => {
-            if (!canEditInstructions()) return;
-            instr().setInstructions(value);
+          value={wb.instr.instructions}
+          onValueChange={(instructions) => {
+            if (canEditInstructions()) wb.patchInstr({ instructions });
           }}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && canEditInstructions()) {
               e.preventDefault();
-              void instr().save();
+              void wb.saveInstructions();
             }
           }}
         />
@@ -216,9 +217,6 @@ export function AgentCoreSection() {
     </div>
   );
 }
-
-type CapabilityCardId =
-  "knowledge" | "tools" | "guardrails" | "voice" | "memory" | "channels" | "workflows";
 
 type CapabilityPill = {
   key: string;
@@ -231,7 +229,7 @@ type CapabilityPill = {
 };
 
 type CapabilityCardModel = {
-  id: CapabilityCardId;
+  id: "knowledge" | "tools" | "guardrails" | "voice" | "memory" | "channels" | "workflows";
   title: string;
   description: string;
   items: readonly CapabilityPill[];
@@ -247,115 +245,40 @@ const CAP_PILL_BTN_CLASS =
 const CAP_PILL_STATIC_CLASS =
   "inline-flex max-w-full items-center gap-1.5 rounded-pill border border-line-subtle/80 bg-window/75 px-2 py-0.5 text-[11px] font-mono text-ink-soft";
 
-function CapabilityItemPill(props: {
-  pill: CapabilityPill;
-  active: boolean;
-  canRemoveDoc: boolean;
-  onToggleCode: (pill: CapabilityPill) => void;
-  onOpenWorkflow?: ((workflowId: string) => void) | undefined;
-  onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
-  onRemoveDoc: (docPath: string) => void;
-}) {
-  const interactive = () =>
-    Boolean(
-      props.pill.sourceCode ||
-        (props.pill.workflowId && props.onOpenWorkflow) ||
-        (props.pill.path && props.onOpenIDE && !props.pill.docPath),
-    );
-  return (
-    <Show
-      when={interactive()}
-      fallback={
-        <span class={CAP_PILL_STATIC_CLASS} title={props.pill.detail || props.pill.label}>
-          <span class="truncate">{props.pill.label}</span>
-          <Show when={props.pill.detail && props.pill.docPath}>
-            <span class="flex-none text-[10px] text-ink-faint">{props.pill.detail}</span>
-          </Show>
-          <Show when={props.pill.docPath && props.canRemoveDoc}>
-            <button
-              type="button"
-              class="cursor-pointer border-0 bg-transparent p-0 text-xs leading-none text-ink-faint hover:text-ink"
-              aria-label={t("common.removeNamed", { name: props.pill.label })}
-              onClick={() => props.pill.docPath && props.onRemoveDoc(props.pill.docPath)}
-            >
-              ×
-            </button>
-          </Show>
-        </span>
-      }
-    >
-      <button
-        type="button"
-        data-active={props.active ? "true" : "false"}
-        title={props.pill.detail || props.pill.path || props.pill.label}
-        class={CAP_PILL_BTN_CLASS}
-        onClick={() => {
-          if (props.pill.workflowId && props.onOpenWorkflow) {
-            props.onOpenWorkflow(props.pill.workflowId);
-          } else if (props.pill.sourceCode) {
-            props.onToggleCode(props.pill);
-          } else if (props.pill.path) {
-            props.onOpenIDE?.({ path: props.pill.path });
-          }
-        }}
-      >
-        <span class="truncate">{props.pill.label}</span>
-        <Show when={!props.pill.sourceCode && props.pill.path}>
-          <Icon name="ide" />
-        </Show>
-      </button>
-    </Show>
-  );
-}
-
 export function AgentRepoInventorySection() {
   const ctx = useAgentDetailContext();
-  const dp = () => ctx.detail;
-  const agent = () => dp().agent;
-  const caps = () => agent().capabilities;
-  const isDeveloper = () => dp().canDevelop;
+  const dp = ctx.detail;
+  const wb = ctx.wb;
   const [expandedPillKey, setExpandedPillKey] = createSignal<string | null>(() => {
-    void agent().slug;
+    void dp.agent.slug;
     return null;
   });
   let docInputRef: HTMLInputElement | undefined;
 
-  // Strictly per-agent scoped capabilities (no leaking unrelated tools/processors to sub-agents!)
   const capabilityCards = createMemo<CapabilityCardModel[]>(() => {
-    const a = agent();
-    const c = caps();
-
-    const scopedTools: CapabilityPill[] = c.tools.map((toolId) => ({
-      key: `cap-tool:${toolId}`,
-      label: toolId,
-    }));
-
-    const scopedGuardrails: CapabilityPill[] = [
-      ...c.guardrails.map((g) => ({ key: `guard:${g}`, label: g })),
-      ...c.scorers.map((s) => ({ key: `scorer:${s}`, label: s })),
-    ];
-
+    const a = dp.agent;
+    const c = a.capabilities;
     const declaredWfSet = new Set(c.workflows);
-    const scopedWorkflows = dp().repoWorkflows.filter(
-      (wf) => declaredWfSet.has(wf.id) || declaredWfSet.has(wf.name),
-    );
-
-    const voiceItems: CapabilityPill[] = [];
-    if (a.runtime?.kind === "http" && a.runtime.voiceWsPath) {
-      voiceItems.push({
-        key: "voice:ws",
-        label: `${a.runtime.app}${a.runtime.voiceWsPath}`,
-        detail: t("desktop.agentsVoiceDirectRealtimeLabel"),
-      });
-    } else if (c.voice?.enabled) {
-      const summary = [c.voice.mode, c.voice.provider, c.voice.speaker, c.voice.language]
-        .filter(Boolean)
-        .join(" · ");
-      voiceItems.push({
-        key: "voice:cap",
-        label: summary || t("desktop.agentsVoiceLiveBadge"),
-      });
-    }
+    const voiceItems: CapabilityPill[] =
+      a.runtime?.kind === "http" && a.runtime.voiceWsPath
+        ? [
+            {
+              key: "voice:ws",
+              label: `${a.runtime.app}${a.runtime.voiceWsPath}`,
+              detail: t("desktop.agentsVoiceDirectRealtimeLabel"),
+            },
+          ]
+        : c.voice?.enabled
+          ? [
+              {
+                key: "voice:cap",
+                label:
+                  [c.voice.mode, c.voice.provider, c.voice.speaker, c.voice.language]
+                    .filter(Boolean)
+                    .join(" · ") || t("desktop.agentsVoiceLiveBadge"),
+              },
+            ]
+          : [];
 
     return [
       {
@@ -376,7 +299,7 @@ export function AgentRepoInventorySection() {
         title: t("desktop.agentsNavToolsAndMcps"),
         description: t("desktop.agentsCapCardToolsDesc"),
         items: [
-          ...scopedTools,
+          ...c.tools.map((toolId) => ({ key: `cap-tool:${toolId}`, label: toolId })),
           ...c.mcpServers.map((srv) => ({
             key: `mcp:${srv.id}`,
             label: srv.name,
@@ -388,7 +311,10 @@ export function AgentRepoInventorySection() {
         id: "guardrails",
         title: t("desktop.agentsCapCardGuardrailsTitle"),
         description: t("desktop.agentsCapCardGuardrailsDesc"),
-        items: scopedGuardrails,
+        items: [
+          ...c.guardrails.map((g) => ({ key: `guard:${g}`, label: g })),
+          ...c.scorers.map((s) => ({ key: `scorer:${s}`, label: s })),
+        ],
       },
       {
         id: "voice",
@@ -414,13 +340,15 @@ export function AgentRepoInventorySection() {
         id: "workflows",
         title: t("desktop.agentsCapCardWorkflowsTitle"),
         description: t("desktop.agentsCapCardWorkflowsDesc"),
-        items: scopedWorkflows.map((wf) => ({
-          key: `wf:${wf.id}`,
-          label: wf.name,
-          detail: wf.path,
-          path: wf.path,
-          workflowId: wf.id,
-        })),
+        items: dp.repoWorkflows
+          .filter((wf) => declaredWfSet.has(wf.id) || declaredWfSet.has(wf.name))
+          .map((wf) => ({
+            key: `wf:${wf.id}`,
+            label: wf.name,
+            detail: wf.path,
+            path: wf.path,
+            workflowId: wf.id,
+          })),
       },
     ];
   });
@@ -433,32 +361,19 @@ export function AgentRepoInventorySection() {
           .find((item) => item.key === key && item.sourceCode)
       : undefined;
   });
-
   const activeCapabilityCount = createMemo(
     () => capabilityCards().filter((card) => card.items.length > 0).length,
   );
 
-  // Cursor-style Handoff (Q18A): pin StudioFocusChip + open composer with autoSend: false (no boilerplate wall!)
-  function handleFocusInChat(card: CapabilityCardModel) {
+  const focusInChat = (card: CapabilityCardModel) => {
     const focus: StudioFocus = {
       studio: "agents",
       kind: "agent",
-      id: agent().slug,
-      label: `${agent().name} · ${card.title}`,
+      id: dp.agent.slug,
+      label: `${dp.agent.name} · ${card.title}`,
     };
-    dp().onAskOrchestrator?.({
-      focus,
-      mode: isDeveloper() ? "build" : "plan",
-      autoSend: false,
-    });
-  }
-
-  function handleCreateTicket(card: CapabilityCardModel) {
-    dp().onCreateTicketDraft?.({
-      title: `${agent().name}: ${card.title}`,
-      body: `Agent: **${agent().name}** (\`${agent().slug}\`)\nCapability: **${card.title}**\n\nDescribe the desired change and acceptance criteria:\n- `,
-    });
-  }
+    dp.onAskOrchestrator?.({ focus, mode: dp.canDevelop ? "build" : "plan", autoSend: false });
+  };
 
   return (
     <section
@@ -471,7 +386,7 @@ export function AgentRepoInventorySection() {
         accept=".md,.markdown,.txt,.pdf,.docx,.csv,.json"
         class="sr-only"
         onChange={(e) => {
-          void ctx.contentActions.handleFileUpload(e.currentTarget.files?.[0]);
+          void wb.handleFileUpload(e.currentTarget.files?.[0]);
           if (docInputRef) docInputRef.value = "";
         }}
       />
@@ -491,8 +406,6 @@ export function AgentRepoInventorySection() {
         <For each={capabilityCards()}>
           {(card) => {
             const active = () => card.items.length > 0;
-            const canUploadKnowledge = () =>
-              Boolean(card.isKnowledge && agent().knowledgeDir && dp().canContribute);
             return (
               <div data-capability={card.id} class={CAP_CARD_CLASS}>
                 <div class="flex min-w-0 items-start justify-between gap-2">
@@ -511,43 +424,54 @@ export function AgentRepoInventorySection() {
                   </div>
 
                   <div class="flex flex-none items-center gap-1">
-                    <Show when={canUploadKnowledge()}>
+                    <Show
+                      when={Boolean(card.isKnowledge && dp.agent.knowledgeDir && dp.canContribute)}
+                    >
                       <button
                         type="button"
                         title={t("desktop.agentsKnowledgeHint")}
-                        disabled={ctx.contentActions.uploading()}
+                        disabled={wb.state.uploading}
                         class={CAP_ACTION_BTN_CLASS}
                         onClick={() => docInputRef?.click()}
                       >
                         <Icon name="attachment" />
                         <span>
-                          {ctx.contentActions.uploading()
-                            ? t("desktop.agentsKnowledgeUploading")
-                            : t("desktop.agentsKnowledgeUpload")}
+                          {t(
+                            wb.state.uploading
+                              ? "desktop.agentsKnowledgeUploading"
+                              : "desktop.agentsKnowledgeUpload",
+                          )}
                         </span>
                       </button>
                     </Show>
-                    <Show when={!card.isKnowledge || !agent().knowledgeDir}>
+                    <Show when={!card.isKnowledge || !dp.agent.knowledgeDir}>
                       <button
                         type="button"
                         class={CAP_ACTION_BTN_CLASS}
-                        onClick={() => handleFocusInChat(card)}
+                        onClick={() => focusInChat(card)}
                       >
                         <Icon name="agent" />
                         <span>
-                          {isDeveloper()
-                            ? active()
-                              ? t("desktop.agentsCapActionEditAi")
-                              : t("desktop.agentsCapActionAddAi")
-                            : t("desktop.agentsCapActionRequest")}
+                          {t(
+                            dp.canDevelop
+                              ? active()
+                                ? "desktop.agentsCapActionEditAi"
+                                : "desktop.agentsCapActionAddAi"
+                              : "desktop.agentsCapActionRequest",
+                          )}
                         </span>
                       </button>
-                      <Show when={!isDeveloper() && dp().onCreateTicketDraft}>
+                      <Show when={!dp.canDevelop && dp.onCreateTicketDraft}>
                         <button
                           type="button"
                           class={CAP_ACTION_BTN_CLASS}
                           title={t("desktop.agentsCapActionTicket")}
-                          onClick={() => handleCreateTicket(card)}
+                          onClick={() =>
+                            dp.onCreateTicketDraft?.({
+                              title: `${dp.agent.name}: ${card.title}`,
+                              body: `Agent: **${dp.agent.name}** (\`${dp.agent.slug}\`)\nCapability: **${card.title}**\n\nDescribe the desired change and acceptance criteria:\n- `,
+                            })
+                          }
                         >
                           <Icon name="plus" />
                           <span>{t("desktop.agentsCapActionTicket")}</span>
@@ -565,21 +489,60 @@ export function AgentRepoInventorySection() {
                 >
                   <div class="flex min-w-0 flex-wrap items-center gap-1.5">
                     <For each={card.items}>
-                      {(pill) => (
-                        <CapabilityItemPill
-                          pill={pill}
-                          active={expandedPillKey() === pill.key}
-                          canRemoveDoc={Boolean(dp().canContribute)}
-                          onToggleCode={(item) =>
-                            setExpandedPillKey((cur) => (cur === item.key ? null : item.key))
-                          }
-                          onOpenWorkflow={dp().onOpenWorkflow}
-                          onOpenIDE={dp().onOpenIDE}
-                          onRemoveDoc={(docPath) =>
-                            void ctx.contentActions.removeKnowledge(docPath)
-                          }
-                        />
-                      )}
+                      {(pill) => {
+                        const interactive = () =>
+                          Boolean(
+                            pill.sourceCode ||
+                              (pill.workflowId && dp.onOpenWorkflow) ||
+                              (pill.path && dp.onOpenIDE && !pill.docPath),
+                          );
+                        return (
+                          <Show
+                            when={interactive()}
+                            fallback={
+                              <span class={CAP_PILL_STATIC_CLASS} title={pill.detail || pill.label}>
+                                <span class="truncate">{pill.label}</span>
+                                <Show when={pill.detail && pill.docPath}>
+                                  <span class="flex-none text-[10px] text-ink-faint">
+                                    {pill.detail}
+                                  </span>
+                                </Show>
+                                <Show when={pill.docPath && dp.canContribute}>
+                                  <button
+                                    type="button"
+                                    class="cursor-pointer border-0 bg-transparent p-0 text-xs leading-none text-ink-faint hover:text-ink"
+                                    aria-label={t("common.removeNamed", { name: pill.label })}
+                                    onClick={() =>
+                                      pill.docPath && void wb.removeKnowledge(pill.docPath)
+                                    }
+                                  >
+                                    ×
+                                  </button>
+                                </Show>
+                              </span>
+                            }
+                          >
+                            <button
+                              type="button"
+                              data-active={expandedPillKey() === pill.key ? "true" : "false"}
+                              title={pill.detail || pill.path || pill.label}
+                              class={CAP_PILL_BTN_CLASS}
+                              onClick={() => {
+                                if (pill.workflowId && dp.onOpenWorkflow)
+                                  dp.onOpenWorkflow(pill.workflowId);
+                                else if (pill.sourceCode)
+                                  setExpandedPillKey((cur) => (cur === pill.key ? null : pill.key));
+                                else if (pill.path) dp.onOpenIDE?.({ path: pill.path });
+                              }}
+                            >
+                              <span class="truncate">{pill.label}</span>
+                              <Show when={!pill.sourceCode && pill.path}>
+                                <Icon name="ide" />
+                              </Show>
+                            </button>
+                          </Show>
+                        );
+                      }}
                     </For>
                   </div>
                 </Show>
@@ -613,10 +576,10 @@ export function AgentRepoInventorySection() {
                 filePath={pill().path}
                 language="typescript"
                 onOpenIDE={
-                  dp().onOpenIDE && pill().path
+                  dp.onOpenIDE && pill().path
                     ? () => {
                         const target = pill().path;
-                        if (target) dp().onOpenIDE?.({ path: target });
+                        if (target) dp.onOpenIDE?.({ path: target });
                       }
                     : undefined
                 }

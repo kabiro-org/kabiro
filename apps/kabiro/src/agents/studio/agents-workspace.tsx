@@ -7,7 +7,7 @@ import {
   slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery, observeKabiroRead } from "../../app/realtime/reads";
+import { createLiveQuery, observeKabiroRead } from "../../app/realtime/reads";
 import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import {
   getProjectAgentsStudio,
@@ -58,10 +58,7 @@ export interface AgentsWorkspaceProps {
   windowChrome?: StudioWindowChrome | undefined;
 }
 
-function findWorkflowMatch(
-  workflows: readonly RepoWorkflowSummary[],
-  identifier: string,
-): RepoWorkflowSummary | undefined {
+function findWorkflowMatch(workflows: readonly RepoWorkflowSummary[], identifier: string) {
   const normalized = slugifyAgentName(identifier);
   return workflows.find(
     (wf) =>
@@ -72,39 +69,35 @@ function findWorkflowMatch(
   );
 }
 
-type WorkspaceUiState = {
-  section: StudioSection;
-  actionError: string;
-  selectedAgentSlug: string | null;
-  selectedWorkflowId: string | undefined;
-  replayPrompt: { id: string; text: string } | undefined;
-  scaffoldOpen: boolean;
-  scaffoldPrOutcome: { branch?: string | undefined; prUrl?: string | undefined } | null;
-  creating: boolean;
+const findAgentMatch = (agents: readonly StudioAgentSummary[], identifier: string) => {
+  const slug = slugifyAgentName(identifier);
+  return agents.find((a) => a.slug === slug || a.id === identifier || a.name === identifier);
 };
 
-const emptyWorkspaceState = (): WorkspaceUiState => ({
-  section: "agents",
+const emptyWorkspaceState = () => ({
+  section: "agents" as StudioSection,
   actionError: "",
-  selectedAgentSlug: null,
-  selectedWorkflowId: undefined,
-  replayPrompt: undefined,
+  selectedAgentSlug: null as string | null,
+  selectedWorkflowId: undefined as string | undefined,
+  overriddenTargetKey: "",
+  replayPrompt: undefined as { id: string; text: string } | undefined,
   scaffoldOpen: false,
-  scaffoldPrOutcome: null,
+  scaffoldPrOutcome: null as { branch?: string | undefined; prUrl?: string | undefined } | null,
   creating: false,
 });
 
 export function AgentsWorkspace(props: AgentsWorkspaceProps) {
-  const [ui, setUi] = createStore<WorkspaceUiState>(() => {
+  const [ui, setUi] = createStore(() => {
     void props.projectID;
     return emptyWorkspaceState();
   }, emptyWorkspaceState());
+  const patchUi = (partial: Partial<typeof ui>) =>
+    setUi((s) => {
+      Object.assign(s, partial);
+    });
   let personalCodingObservedKey = "";
 
-  const clearActionError = () =>
-    setUi((s) => {
-      s.actionError = "";
-    });
+  const clearActionError = () => patchUi({ actionError: "" });
 
   const studioQuery = createLiveQuery<ProjectAgentsStudioSnapshot>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
@@ -154,13 +147,50 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   };
 
   const agents = createMemo(() => snapshot()?.agents ?? []);
+  const targetKey = createMemo(() => {
+    const target = props.initialTarget;
+    return target ? `${target.kind}:${target.id}:${target.nonce ?? 0}` : "";
+  });
+  const nav = createMemo(() => {
+    const target = props.initialTarget;
+    const snap = snapshot();
+    const key = targetKey();
+    if (target && snap && key && ui.overriddenTargetKey !== key) {
+      if (target.kind === "workflow") {
+        const match = findWorkflowMatch(snap.repoWorkflows, target.id);
+        return {
+          section: "tools" as StudioSection,
+          selectedAgentSlug: null as string | null,
+          selectedWorkflowId: match?.id ?? target.id,
+        };
+      }
+      const match = findAgentMatch(snap.agents, target.id);
+      if (match)
+        return {
+          section: "agents" as StudioSection,
+          selectedAgentSlug: match.slug,
+          selectedWorkflowId: ui.selectedWorkflowId,
+        };
+    }
+    return {
+      section: ui.section,
+      selectedAgentSlug: ui.selectedAgentSlug,
+      selectedWorkflowId: ui.selectedWorkflowId,
+    };
+  });
+  const setNav = (
+    partial: Partial<
+      Pick<typeof ui, "section" | "selectedAgentSlug" | "selectedWorkflowId" | "replayPrompt">
+    >,
+  ) => patchUi({ ...partial, overriddenTargetKey: targetKey() });
+
   const switcherOptions = createMemo<UnifiedAgentOption[]>(() =>
     agents().map(({ slug, name, hasWorkspaceChanges }) => ({ slug, name, hasWorkspaceChanges })),
   );
   const selectedAgent = createMemo<StudioAgentSummary | undefined>(() =>
-    ui.selectedAgentSlug ? agents().find((a) => a.slug === ui.selectedAgentSlug) : undefined,
+    nav().selectedAgentSlug ? agents().find((a) => a.slug === nav().selectedAgentSlug) : undefined,
   );
-  const showTopNav = createMemo(() => !(ui.section === "agents" && Boolean(selectedAgent())));
+  const showTopNav = createMemo(() => !(nav().section === "agents" && Boolean(selectedAgent())));
 
   function openOrchestrator(
     focus: StudioFocus,
@@ -193,43 +223,29 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     model?: string | undefined;
   }): Promise<boolean> {
     if (!input.name.trim() || ui.creating) return false;
-    setUi((s) => {
-      s.creating = true;
-      s.actionError = "";
-      s.scaffoldPrOutcome = null;
-    });
+    patchUi({ creating: true, actionError: "", scaffoldPrOutcome: null });
     try {
       const outcome = await scaffoldProjectAgent({ data: [props.projectID, input] });
-      setUi((s) => {
-        s.scaffoldOpen = false;
-      });
+      patchUi({ scaffoldOpen: false });
       await refresh();
-      setUi((s) => {
-        s.section = "agents";
-        if (outcome.mode === "pull-request")
-          s.scaffoldPrOutcome = { branch: outcome.branch, prUrl: outcome.prUrl };
-        else s.selectedAgentSlug = outcome.slug;
+      patchUi({
+        section: "agents",
+        overriddenTargetKey: targetKey(),
+        ...(outcome.mode === "pull-request"
+          ? { scaffoldPrOutcome: { branch: outcome.branch, prUrl: outcome.prUrl } }
+          : { selectedAgentSlug: outcome.slug }),
       });
       return true;
     } catch (cause) {
-      setUi((s) => {
-        s.actionError = errorText(cause);
-      });
+      patchUi({ actionError: errorText(cause) });
       return false;
     } finally {
-      setUi((s) => {
-        s.creating = false;
-      });
+      patchUi({ creating: false });
     }
   }
 
   function handleOpenCreate() {
-    if (snapshot()?.canDevelop) {
-      setUi((s) => {
-        s.scaffoldOpen = true;
-      });
-      return;
-    }
+    if (snapshot()?.canDevelop) return patchUi({ scaffoldOpen: true });
     openOrchestrator(
       { studio: "agents", kind: "agent", id: "new-agent", label: t("desktop.agentsNewAgent") },
       { mode: "plan", autoSend: false },
@@ -237,39 +253,20 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   }
 
   function openAgentBySlugOrId(identifier: string): boolean {
-    const slug = slugifyAgentName(identifier);
-    const match = agents().find(
-      (entry) => entry.slug === slug || entry.id === identifier || entry.name === identifier,
-    );
+    const match = findAgentMatch(agents(), identifier);
     if (!match) return false;
-    setUi((s) => {
-      s.section = "agents";
-      s.selectedAgentSlug = match.slug;
-    });
+    setNav({ section: "agents", selectedAgentSlug: match.slug });
     return true;
   }
 
   function openWorkflowById(identifier: string) {
     const match = findWorkflowMatch(snapshot()?.repoWorkflows ?? [], identifier);
-    setUi((s) => {
-      s.selectedAgentSlug = null;
-      s.selectedWorkflowId = match?.id ?? identifier;
-      s.section = "tools";
+    setNav({
+      selectedAgentSlug: null,
+      selectedWorkflowId: match?.id ?? identifier,
+      section: "tools",
     });
   }
-
-  let lastAppliedTargetKey = "";
-  createChangeEffect(
-    () => [props.initialTarget, snapshot()] as const,
-    ([target, snap]) => {
-      if (!target || !snap) return;
-      const targetKey = `${target.kind}:${target.id}:${target.nonce ?? 0}`;
-      if (targetKey === lastAppliedTargetKey) return;
-      lastAppliedTargetKey = targetKey;
-      if (target.kind === "workflow") openWorkflowById(target.id);
-      else openAgentBySlugOrId(target.id);
-    },
-  );
 
   const agentMcpServers = createMemo(() =>
     agents().flatMap((agent) =>
@@ -299,17 +296,12 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       <Show when={showTopNav() && snapshot()}>
         {(snap) => (
           <AgentsStudioTopNav
-            section={ui.section}
+            section={nav().section}
             agentCount={agents().length}
             toolsAndFlowsCount={toolsAndFlowsCount()}
             failedActivityCount={failedActivityCount()}
             canDevelop={snap().canDevelop}
-            onSelectSection={(next) =>
-              setUi((s) => {
-                s.section = next;
-                s.selectedAgentSlug = null;
-              })
-            }
+            onSelectSection={(section) => setNav({ section, selectedAgentSlug: null })}
             onOpenCreateAgent={handleOpenCreate}
             windowChrome={props.windowChrome}
           />
@@ -350,11 +342,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                 <button
                   type="button"
                   class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
-                  onClick={() =>
-                    setUi((s) => {
-                      s.scaffoldPrOutcome = null;
-                    })
-                  }
+                  onClick={() => patchUi({ scaffoldPrOutcome: null })}
                 >
                   ×
                 </button>
@@ -370,9 +358,9 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
           {(snap) => (
             <>
               <Switch>
-                <Match when={ui.section === "agents"}>
+                <Match when={nav().section === "agents"}>
                   <Show
-                    when={selectedAgent() ? ui.selectedAgentSlug : null}
+                    when={selectedAgent() ? nav().selectedAgentSlug : null}
                     keyed
                     fallback={
                       <AgentsCatalogHome
@@ -381,11 +369,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                         canDevelop={snap().canDevelop}
                         creating={ui.creating}
                         onOpenCreate={handleOpenCreate}
-                        onSelectAgent={(slug) =>
-                          setUi((s) => {
-                            s.selectedAgentSlug = slug;
-                          })
-                        }
+                        onSelectAgent={(slug) => setNav({ selectedAgentSlug: slug })}
                         onCreatePreset={(input) => void scaffoldAndOpenAgent(input)}
                       />
                     }
@@ -399,11 +383,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                             agent={agent()}
                             allAgents={agents()}
                             switcherOptions={switcherOptions()}
-                            onSelectOption={(slug) =>
-                              setUi((s) => {
-                                s.selectedAgentSlug = slug;
-                              })
-                            }
+                            onSelectOption={(slug) => setNav({ selectedAgentSlug: slug })}
                             evals={snap().evals}
                             runs={snap().runs}
                             hasMonitoringHook={snap().hasMonitoringHook}
@@ -422,10 +402,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                             onCreateTicketDraft={props.onCreateTicketDraft}
                             windowChrome={props.windowChrome}
                             onBack={() =>
-                              setUi((s) => {
-                                s.selectedAgentSlug = null;
-                                s.replayPrompt = undefined;
-                              })
+                              setNav({ selectedAgentSlug: null, replayPrompt: undefined })
                             }
                             onChanged={refresh}
                             onAskOrchestrator={(input) =>
@@ -459,11 +436,11 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   </Show>
                 </Match>
 
-                <Match when={ui.section === "tools"}>
+                <Match when={nav().section === "tools"}>
                   <ToolsAndFlowsCatalogView
                     workflows={snap().repoWorkflows}
                     agentMcpServers={agentMcpServers()}
-                    initialWorkflowId={ui.selectedWorkflowId}
+                    initialWorkflowId={nav().selectedWorkflowId}
                     canDevelop={snap().canDevelop}
                     onSelectAgent={openAgentBySlugOrId}
                     onFocusWorkflowWithAI={(wf) =>
@@ -493,7 +470,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   />
                 </Match>
 
-                <Match when={ui.section === "activity"}>
+                <Match when={nav().section === "activity"}>
                   <ActivityCatalogView
                     projectID={props.projectID}
                     agents={agents()}
@@ -503,12 +480,10 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                     canContribute={snap().canContribute}
                     onSelectAgent={openAgentBySlugOrId}
                     onReplayInChat={(agentSlug, prompt) => {
-                      setUi((s) => {
-                        s.replayPrompt = { id: crypto.randomUUID(), text: prompt };
-                      });
+                      patchUi({ replayPrompt: { id: crypto.randomUUID(), text: prompt } });
                       openAgentBySlugOrId(agentSlug);
                     }}
-                    onReplayWorkflow={(wfId) => openWorkflowById(wfId)}
+                    onReplayWorkflow={openWorkflowById}
                     onRefresh={refresh}
                     onInvestigateWithAI={(input) =>
                       openOrchestrator(
@@ -523,11 +498,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
 
               <ScaffoldAgentDialog
                 open={ui.scaffoldOpen}
-                onOpenChange={(open) =>
-                  setUi((s) => {
-                    s.scaffoldOpen = open;
-                  })
-                }
+                onOpenChange={(scaffoldOpen) => patchUi({ scaffoldOpen })}
                 creating={ui.creating}
                 repoTargetFolders={snap().repoTargetFolders}
                 defaultModelId={snap().defaultModelId}

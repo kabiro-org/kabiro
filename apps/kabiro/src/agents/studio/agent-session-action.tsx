@@ -1,4 +1,4 @@
-import { createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
@@ -24,20 +24,6 @@ const STATUS_BTN_BASE =
   "inline-flex h-7 min-h-7 cursor-pointer items-center gap-1.5 px-2.5 py-0 text-xs font-medium transition-colors";
 const PRIMARY_SMALL_BTN = "primary-button h-7 min-h-7 px-2.5 py-0 text-xs";
 
-function SessionStatusChip(props: {
-  class: string;
-  dotClass: string;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button type="button" class={`${STATUS_BTN_BASE} ${props.class}`} onClick={props.onClick}>
-      <span class={`size-1.5 rounded-full ${props.dotClass}`} />
-      <span>{props.label}</span>
-    </button>
-  );
-}
-
 export function AgentSessionAction(props: AgentSessionActionProps) {
   const space = () => props.space ?? "agents";
   const [popoverOpen, setPopoverOpen] = createSignal(false);
@@ -62,10 +48,61 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
     formatError: errorText,
   });
 
-  const isWorking = () => codingQuery.data()?.state === "working";
-  const hasPendingForm = () => Boolean(codingQuery.data()?.pendingForm);
-  const hasCodingError = () => Boolean(codingQuery.error());
   const dirtyFiles = () => codingQuery.data()?.dirtyFiles ?? [];
+
+  const statusChip = createMemo(() => {
+    const data = codingQuery.data();
+    const viewThread = () => props.onViewOrchestrator?.();
+    if (data?.pendingForm)
+      return {
+        class:
+          "rounded-sm border border-[color-mix(in_srgb,var(--color-warning)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-ink hover:border-[var(--color-warning)]",
+        dotClass: "animate-pulse bg-warning",
+        label: t("desktop.studioSessionNeedsInput"),
+        onClick: viewThread,
+      };
+    if (data?.state === "working")
+      return {
+        class:
+          "gap-2 rounded-sm border border-river-deep/45 bg-accent text-river-deep hover:border-river-deep",
+        dotClass: "animate-pulse bg-river-deep",
+        label: t("desktop.studioSessionBuilding"),
+        onClick: viewThread,
+      };
+    if (codingQuery.error())
+      return {
+        class:
+          "rounded-sm border border-danger/45 bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] text-danger hover:border-danger",
+        dotClass: "bg-danger",
+        label: t("desktop.studioSessionNeedsInput"),
+        onClick: viewThread,
+      };
+    const result = shipped();
+    if (result)
+      return {
+        class:
+          "rounded-sm border border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink hover:border-[var(--color-success)]",
+        dotClass: "bg-[var(--color-success)]",
+        label: t("desktop.studioSessionInReview"),
+        onClick: () => {
+          setShipped(null);
+          props.onOpenTicket?.(result.ticketId);
+        },
+      };
+    const count = dirtyFiles().length;
+    if (count > 0 && props.personalWorkspaceID && props.chatOpen)
+      return {
+        class:
+          "rounded-pill border border-line-subtle bg-card/75 text-ink-muted hover:border-line-accent hover:text-ink",
+        dotClass: "bg-success",
+        label:
+          count === 1
+            ? t("desktop.studioChangesInChatOne")
+            : t("desktop.studioChangesInChatOther", { count }),
+        onClick: viewThread,
+      };
+    return null;
+  });
 
   async function handleSubmitForReview() {
     const workspaceID = props.personalWorkspaceID;
@@ -74,9 +111,7 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
       const title =
         codingQuery.data()?.sessionTitle?.trim() ||
         `${space() === "system" ? "System Studio" : "Agents Studio"}: ${props.agentName} updates`;
-      const res = await shipPersonalCoding({
-        data: [workspaceID, { space: space(), title }],
-      });
+      const res = await shipPersonalCoding({ data: [workspaceID, { space: space(), title }] });
       if (shipAction.disposed()) return;
       setShipped({ ticketId: res.ticketId, branch: res.branch });
       setPopoverOpen(false);
@@ -85,152 +120,106 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
   }
 
   return (
-    <Switch>
-      <Match when={hasPendingForm()}>
-        <SessionStatusChip
-          class="rounded-sm border border-[color-mix(in_srgb,var(--color-warning)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-ink hover:border-[var(--color-warning)]"
-          dotClass="animate-pulse bg-warning"
-          label={t("desktop.studioSessionNeedsInput")}
-          onClick={() => props.onViewOrchestrator?.()}
-        />
-      </Match>
-      <Match when={isWorking()}>
-        <SessionStatusChip
-          class="gap-2 rounded-sm border border-river-deep/45 bg-accent text-river-deep hover:border-river-deep"
-          dotClass="animate-pulse bg-river-deep"
-          label={t("desktop.studioSessionBuilding")}
-          onClick={() => props.onViewOrchestrator?.()}
-        />
-      </Match>
-      <Match when={hasCodingError()}>
-        <SessionStatusChip
-          class="rounded-sm border border-danger/45 bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] text-danger hover:border-danger"
-          dotClass="bg-danger"
-          label={t("desktop.studioSessionNeedsInput")}
-          onClick={() => props.onViewOrchestrator?.()}
-        />
-      </Match>
-      <Match when={shipped()}>
-        {(result) => (
-          <SessionStatusChip
-            class="rounded-sm border border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink hover:border-[var(--color-success)]"
-            dotClass="bg-[var(--color-success)]"
-            label={t("desktop.studioSessionInReview")}
-            onClick={() => {
-              const id = result().ticketId;
-              setShipped(null);
-              props.onOpenTicket?.(id);
-            }}
-          />
-        )}
-      </Match>
-      <Match when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID) && props.chatOpen}>
-        <SessionStatusChip
-          class="rounded-pill border border-line-subtle bg-card/75 text-ink-muted hover:border-line-accent hover:text-ink"
-          dotClass="bg-success"
-          label={
-            dirtyFiles().length === 1
-              ? t("desktop.studioChangesInChatOne")
-              : t("desktop.studioChangesInChatOther", { count: dirtyFiles().length })
-          }
-          onClick={() => props.onViewOrchestrator?.()}
-        />
-      </Match>
-      <Match when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID)}>
-        <Popover open={popoverOpen()} onOpenChange={setPopoverOpen}>
-          <PopoverTrigger
-            type="button"
-            class={`${PRIMARY_SMALL_BTN} inline-flex cursor-pointer items-center gap-1.5 rounded-pill font-medium`}
-          >
-            <span class="size-1.5 rounded-full bg-current opacity-80" />
-            <span>
-              {dirtyFiles().length === 1
-                ? t("desktop.studioSessionChangesOne")
-                : t("desktop.studioSessionChangesOther", { count: dirtyFiles().length })}
-            </span>
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            sideOffset={6}
-            class="glass-menu z-50 grid w-80 gap-2.5 p-3.5 shadow-float"
-          >
-            <div class="grid gap-0.5">
-              <strong class="text-xs font-semibold text-ink">
-                {t("desktop.studioSessionChangesTitle")}
-              </strong>
-              <span class="text-[11px] text-ink-muted">
-                {t("desktop.studioSessionChangesDesc")}
-              </span>
-            </div>
-
-            <Show
-              when={
-                props.evalSummary && props.evalSummary.total > 0 ? props.evalSummary : undefined
-              }
+    <Show
+      when={statusChip()}
+      fallback={
+        <Show when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID)}>
+          <Popover open={popoverOpen()} onOpenChange={setPopoverOpen}>
+            <PopoverTrigger
+              type="button"
+              class={`${PRIMARY_SMALL_BTN} inline-flex cursor-pointer items-center gap-1.5 rounded-pill font-medium`}
             >
-              {(summary) => (
-                <div class="flex items-center justify-between rounded-md border border-line-subtle bg-window/60 px-2.5 py-1.5 text-[11px]">
-                  <span class="text-ink-muted">{t("desktop.studioSessionAgentTests")}</span>
-                  <span
-                    class={`font-mono font-medium ${
-                      summary().passed === summary().total
-                        ? "text-[var(--color-success)]"
-                        : "text-ink"
-                    }`}
-                  >
-                    {t("desktop.studioSessionTestsPassed", {
-                      passed: summary().passed,
-                      total: summary().total,
-                    })}
-                  </span>
-                </div>
-              )}
-            </Show>
-
-            <div class="max-h-44 divide-y divide-line-subtle overflow-y-auto rounded-md border border-line-subtle bg-window/60">
-              <For each={dirtyFiles()}>
-                {(file) => (
-                  <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
-                    <span class="truncate text-ink">{file.path}</span>
-                    <span class="flex-none text-[10px] text-ink-faint">{file.status}</span>
+              <span class="size-1.5 rounded-full bg-current opacity-80" />
+              <span>
+                {dirtyFiles().length === 1
+                  ? t("desktop.studioSessionChangesOne")
+                  : t("desktop.studioSessionChangesOther", { count: dirtyFiles().length })}
+              </span>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              sideOffset={6}
+              class="glass-menu z-50 grid w-80 gap-2.5 p-3.5 shadow-float"
+            >
+              <div class="grid gap-0.5">
+                <strong class="text-xs font-semibold text-ink">
+                  {t("desktop.studioSessionChangesTitle")}
+                </strong>
+                <span class="text-[11px] text-ink-muted">
+                  {t("desktop.studioSessionChangesDesc")}
+                </span>
+              </div>
+              <Show
+                when={
+                  props.evalSummary && props.evalSummary.total > 0 ? props.evalSummary : undefined
+                }
+              >
+                {(summary) => (
+                  <div class="flex items-center justify-between rounded-md border border-line-subtle bg-window/60 px-2.5 py-1.5 text-[11px]">
+                    <span class="text-ink-muted">{t("desktop.studioSessionAgentTests")}</span>
+                    <span
+                      class={`font-mono font-medium ${summary().passed === summary().total ? "text-[var(--color-success)]" : "text-ink"}`}
+                    >
+                      {t("desktop.studioSessionTestsPassed", {
+                        passed: summary().passed,
+                        total: summary().total,
+                      })}
+                    </span>
                   </div>
                 )}
-              </For>
-            </div>
-
-            <Show when={shipAction.error()}>
-              {(err) => <p class="m-0 text-[11px] text-danger">{err()}</p>}
-            </Show>
-
-            <div class="flex items-center justify-between gap-2 pt-0.5">
-              <Show when={props.onViewOrchestrator} fallback={<span />}>
-                <button
-                  type="button"
-                  class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
-                  onClick={() => {
-                    setPopoverOpen(false);
-                    props.onViewOrchestrator?.();
-                  }}
-                >
-                  {t("desktop.studioSessionViewThread")}
-                </button>
               </Show>
-              <Button
-                type="button"
-                class={PRIMARY_SMALL_BTN}
-                disabled={shipAction.busy()}
-                onClick={() => void handleSubmitForReview()}
-              >
-                <span>
-                  {shipAction.busy()
-                    ? t("desktop.studioSessionSubmitting")
-                    : t("desktop.studioSessionSubmitForReview")}
-                </span>
-              </Button>
-            </div>
-          </PopoverContent>
-        </Popover>
-      </Match>
-    </Switch>
+              <div class="max-h-44 divide-y divide-line-subtle overflow-y-auto rounded-md border border-line-subtle bg-window/60">
+                <For each={dirtyFiles()}>
+                  {(file) => (
+                    <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
+                      <span class="truncate text-ink">{file.path}</span>
+                      <span class="flex-none text-[10px] text-ink-faint">{file.status}</span>
+                    </div>
+                  )}
+                </For>
+              </div>
+              <Show when={shipAction.error()}>
+                {(err) => <p class="m-0 text-[11px] text-danger">{err()}</p>}
+              </Show>
+              <div class="flex items-center justify-between gap-2 pt-0.5">
+                <Show when={props.onViewOrchestrator} fallback={<span />}>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
+                    onClick={() => {
+                      setPopoverOpen(false);
+                      props.onViewOrchestrator?.();
+                    }}
+                  >
+                    {t("desktop.studioSessionViewThread")}
+                  </button>
+                </Show>
+                <Button
+                  type="button"
+                  class={PRIMARY_SMALL_BTN}
+                  disabled={shipAction.busy()}
+                  onClick={() => void handleSubmitForReview()}
+                >
+                  <span>
+                    {t(
+                      shipAction.busy()
+                        ? "desktop.studioSessionSubmitting"
+                        : "desktop.studioSessionSubmitForReview",
+                    )}
+                  </span>
+                </Button>
+              </div>
+            </PopoverContent>
+          </Popover>
+        </Show>
+      }
+    >
+      {(chip) => (
+        <button type="button" class={`${STATUS_BTN_BASE} ${chip().class}`} onClick={chip().onClick}>
+          <span class={`size-1.5 rounded-full ${chip().dotClass}`} />
+          <span>{chip().label}</span>
+        </button>
+      )}
+    </Show>
   );
 }

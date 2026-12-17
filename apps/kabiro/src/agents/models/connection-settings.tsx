@@ -71,7 +71,7 @@ function ModelRoleSettingsCard(props: {
     isDirty: (draft) => draft.dirty,
   });
   const label = () =>
-    props.role === "build" ? t("common.coding") : t("settingsCore.modelsRolePlanningKnowledge");
+    t(props.role === "build" ? "common.coding" : "settingsCore.modelsRolePlanningKnowledge");
   const active = () => props.data.roles.find((entry) => entry.role === props.role);
   const deployment = () =>
     props.data.deployment.find((entry) => entry.role === props.role && entry.configured);
@@ -284,16 +284,9 @@ export function ModelConnectionSettings(props: {
   });
   const data = connectionsQuery.data;
   const action = createSettingsAction({ fallbackError: t("settingsCore.modelsCheckFailed") });
-  const [state, setState] = createStore<{
-    draft: ConnectionDraft | null;
-    probing: { role: ModelRole; abort: AbortController } | null;
-    fresh: boolean;
-    reauthKey: number;
-    needsFreshAuth: boolean;
-    resetDrafts: number;
-  }>({
-    draft: null,
-    probing: null,
+  const [state, setState] = createStore({
+    draft: null as ConnectionDraft | null,
+    probing: null as { role: ModelRole; abort: AbortController } | null,
     fresh: true,
     reauthKey: 1,
     needsFreshAuth: false,
@@ -302,6 +295,10 @@ export function ModelConnectionSettings(props: {
   const patchState = (partial: Partial<typeof state>) =>
     setState((s) => {
       Object.assign(s, partial);
+    });
+  const patchDraft = (partial: Partial<ConnectionDraft>) =>
+    setState((s) => {
+      if (s.draft) Object.assign(s.draft, partial);
     });
   const error = () => action.error() || connectionsQuery.error();
   const isBusy = createMemo(() => action.busy() || state.probing !== null);
@@ -354,13 +351,8 @@ export function ModelConnectionSettings(props: {
       {
         notice: "saved",
         onError(cause) {
-          if (isFreshAuthRequiredError(cause)) {
-            setState((s) => {
-              s.fresh = false;
-              s.needsFreshAuth = true;
-              s.reauthKey += 1;
-            });
-          }
+          if (isFreshAuthRequiredError(cause))
+            patchState({ fresh: false, needsFreshAuth: true, reauthKey: state.reauthKey + 1 });
           action.setError(formatConnectionSaveError(cause));
         },
       },
@@ -441,9 +433,7 @@ export function ModelConnectionSettings(props: {
             <SettingsCardSkeleton
               rows={3}
               hasFooter
-              label={
-                props.settings ? t("common.loadingConnections") : t("settingsCore.modelsLoading")
-              }
+              label={t(props.settings ? "common.loadingConnections" : "settingsCore.modelsLoading")}
             />
           </Show>
         }
@@ -553,11 +543,7 @@ export function ModelConnectionSettings(props: {
                               value: p.provider,
                               label: p.label,
                             }))}
-                            onChange={(v) =>
-                              setState((s) => {
-                                if (s.draft) s.draft.provider = modelProvider.parse(v);
-                              })
-                            }
+                            onChange={(v) => patchDraft({ provider: modelProvider.parse(v) })}
                           />
                         </SettingsField>
                         <SettingsField
@@ -572,11 +558,7 @@ export function ModelConnectionSettings(props: {
                             spellcheck={false}
                             value={form().apiKey}
                             disabled={disabled()}
-                            onValueChange={(apiKey) =>
-                              setState((s) => {
-                                if (s.draft) s.draft.apiKey = apiKey;
-                              })
-                            }
+                            onValueChange={(apiKey) => patchDraft({ apiKey })}
                           />
                         </SettingsField>
                       </div>
@@ -590,11 +572,7 @@ export function ModelConnectionSettings(props: {
                           type="url"
                           value={form().endpoint}
                           disabled={disabled()}
-                          onValueChange={(endpoint) =>
-                            setState((s) => {
-                              if (s.draft) s.draft.endpoint = endpoint;
-                            })
-                          }
+                          onValueChange={(endpoint) => patchDraft({ endpoint })}
                         />
                       </SettingsField>
                       <Show when={error()}>
@@ -637,11 +615,8 @@ export function ModelConnectionSettings(props: {
         onRetry={() => {
           action.clearError();
           void Promise.all([connectionsQuery.reload(), props.onChange()]).then(() => {
-            if (!action.disposed() && !connectionsQuery.error()) {
-              setState((s) => {
-                s.resetDrafts += 1;
-              });
-            }
+            if (!action.disposed() && !connectionsQuery.error())
+              patchState({ resetDrafts: state.resetDrafts + 1 });
           });
         }}
       />

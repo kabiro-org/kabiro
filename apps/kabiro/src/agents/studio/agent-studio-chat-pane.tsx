@@ -21,9 +21,6 @@ import { useAgentDetailContext } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
 import { statusDotColor } from "./agent-studio-evals-pane";
 
-const DISMISS_BTN =
-  "cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink";
-
 export type AgentStudioChatTurn = {
   id: string;
   role: "user" | "assistant";
@@ -40,30 +37,25 @@ export type AgentStudioChatTurn = {
     | undefined;
 };
 
-function ComparisonPane(props: {
+const ComparisonPane = (props: {
   title: string;
   titleClass: string;
   data: { outputText: string; durationMs: number; tokens: number | null };
   divider?: boolean;
-}) {
-  return (
-    <div
-      class={`grid content-start gap-1.5 ${props.divider ? "border-b border-line-subtle pb-2.5 sm:border-r sm:border-b-0 sm:pr-3 sm:pb-0" : ""}`}
-    >
-      <div class="flex items-center justify-between gap-2 text-[11px]">
-        <span class={`font-semibold ${props.titleClass}`}>{props.title}</span>
-        <span class="font-mono text-[10px] tabular-nums text-ink-faint">
-          {formatDuration(props.data.durationMs)}
-          {props.data.tokens !== null ? ` · ${props.data.tokens} tok` : ""}
-        </span>
-      </div>
-      <div
-        class={`${MARKDOWN_BODY_CLASS} text-xs`}
-        innerHTML={markdownHTML(props.data.outputText)}
-      />
+}) => (
+  <div
+    class={`grid content-start gap-1.5 ${props.divider ? "border-b border-line-subtle pb-2.5 sm:border-r sm:border-b-0 sm:pr-3 sm:pb-0" : ""}`}
+  >
+    <div class="flex items-center justify-between gap-2 text-[11px]">
+      <span class={`font-semibold ${props.titleClass}`}>{props.title}</span>
+      <span class="font-mono text-[10px] tabular-nums text-ink-faint">
+        {formatDuration(props.data.durationMs)}
+        {props.data.tokens !== null ? ` · ${props.data.tokens} tok` : ""}
+      </span>
     </div>
-  );
-}
+    <div class={`${MARKDOWN_BODY_CLASS} text-xs`} innerHTML={markdownHTML(props.data.outputText)} />
+  </div>
+);
 
 function ToolStepInspectorCard(props: { step: ProjectAgentRunStep }) {
   const formattedOutput = () => {
@@ -112,63 +104,57 @@ function ToolStepInspectorCard(props: { step: ProjectAgentRunStep }) {
 
 export function AgentStudioChatPane() {
   const ctx = useAgentDetailContext();
+  const wb = ctx.wb;
+  const dp = ctx.detail;
   let chatTextarea: HTMLTextAreaElement | undefined;
-  const wb = () => ctx.wb;
-  const agent = () => ctx.detail.agent;
-  const hasModel = () => Boolean(ctx.detail.defaultModelId || agent().model);
-  const modelMismatch = () => ctx.modelMismatch();
-  const starterEvals = () => ctx.agentEvals();
+  const hasModel = () => Boolean(dp.defaultModelId || dp.agent.model);
   const sendIfReady = () => {
-    if (!wb().sending() && wb().chatInput().trim()) {
-      void wb().sendChat();
+    if (!wb.state.sending && wb.state.chatInput.trim()) {
+      void wb.sendChat();
       if (chatTextarea) queueMicrotask(() => chatTextarea && resizeComposer(chatTextarea));
     }
-  };
-  const sendPrompt = (text: string) => {
-    wb().setChatInput(text);
-    void wb().sendChat();
   };
 
   return (
     <div class="relative flex min-h-0 flex-1 flex-col bg-[color-mix(in_srgb,var(--color-paper-cool)_54%,transparent)]">
-      <Show when={wb().liveVoiceSession()} keyed>
+      <Show when={wb.state.liveVoiceSession} keyed>
         {(session) => (
           <AgentVoiceOrb
-            agentName={agent().name}
+            agentName={dp.agent.name}
             wsUrl={session.wsUrl}
             audio={session.audio}
             onAudioEvent={session.onAudioEvent}
-            onTurnCommit={(turn) => wb().commitLiveVoiceTurn(turn)}
-            onClose={() => wb().closeLiveVoice()}
+            onTurnCommit={wb.commitLiveVoiceTurn}
+            onClose={wb.closeLiveVoice}
           />
         )}
       </Show>
-      <Show when={!hasModel() || Boolean(modelMismatch())}>
+      <Show when={!hasModel() || Boolean(ctx.modelMismatch())}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/60 px-5 py-2 text-xs text-ink">
           <span>
             {!hasModel()
               ? t("desktop.agentsNoModelWarning")
-              : t("desktop.agentsModelMismatchBanner", { model: modelMismatch() ?? "" })}
+              : t("desktop.agentsModelMismatchBanner", { model: ctx.modelMismatch() ?? "" })}
           </span>
-          <Show when={ctx.detail.onOpenSettings}>
+          <Show when={dp.onOpenSettings}>
             <button
               type="button"
               class="cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
-              onClick={() => ctx.detail.onOpenSettings?.()}
+              onClick={() => dp.onOpenSettings?.()}
             >
               {t("desktop.shortcutOpenSettings")}
             </button>
           </Show>
         </div>
       </Show>
-      <Show when={wb().replayHintVisible()}>
+      <Show when={wb.state.replayHintVisible}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/55 px-5 py-1.5 text-xs text-ink">
           <span>{t("desktop.agentsTraceReplayBanner")}</span>
           <button
             type="button"
-            class={DISMISS_BTN}
+            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
             aria-label={t("common.close")}
-            onClick={() => wb().setReplayHintVisible(false)}
+            onClick={() => wb.patch({ replayHintVisible: false })}
           >
             ×
           </button>
@@ -176,26 +162,29 @@ export function AgentStudioChatPane() {
       </Show>
 
       <ChatScrollViewport
-        resetKey={wb().threadId() || agent().slug}
-        itemCount={wb().turns.length}
+        resetKey={wb.state.threadId || dp.agent.slug}
+        itemCount={wb.turns.length}
         class="px-5 py-5"
       >
         <Show
-          when={wb().turns.length > 0}
+          when={wb.turns.length > 0}
           fallback={
             <ChatEmptyState
-              visual={<AgentOrb seed={agent().slug} size={44} />}
-              title={t("desktop.agentsChatEmptyTitle", { name: agent().name })}
+              visual={<AgentOrb seed={dp.agent.slug} size={44} />}
+              title={t("desktop.agentsChatEmptyTitle", { name: dp.agent.name })}
               body={t("desktop.agentsChatEmptyBody")}
               footer={
-                <Show when={starterEvals().length > 0}>
+                <Show when={ctx.agentEvals().length > 0}>
                   <div class="mt-1 flex flex-wrap justify-center gap-1.5">
-                    <For each={starterEvals().slice(0, 3)}>
+                    <For each={ctx.agentEvals().slice(0, 3)}>
                       {(sample) => (
                         <button
                           type="button"
                           class="max-w-[260px] cursor-pointer truncate rounded-pill border border-line-subtle bg-card px-3 py-1.5 text-xs text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
-                          onClick={() => sendPrompt(sample.prompt)}
+                          onClick={() => {
+                            wb.patch({ chatInput: sample.prompt });
+                            void wb.sendChat();
+                          }}
                         >
                           {sample.prompt}
                         </button>
@@ -208,7 +197,7 @@ export function AgentStudioChatPane() {
           }
         >
           <div class="mx-auto flex w-full max-w-2xl flex-col gap-0.5">
-            <For each={wb().turns}>
+            <For each={wb.turns}>
               {(turn) => (
                 <>
                   <Show
@@ -217,7 +206,7 @@ export function AgentStudioChatPane() {
                       !turn.content &&
                       !turn.error &&
                       !turn.comparison &&
-                      wb().sending()
+                      wb.state.sending
                     }
                     fallback={
                       <ChatMessageBubble
@@ -225,9 +214,9 @@ export function AgentStudioChatPane() {
                         text={turn.content}
                         copyScope={turn.id}
                         streaming={
-                          wb().sending() &&
+                          wb.state.sending &&
                           turn.role === "assistant" &&
-                          wb().turns.at(-1)?.id === turn.id
+                          wb.turns.at(-1)?.id === turn.id
                         }
                         error={turn.error}
                         contentOverride={
@@ -284,10 +273,10 @@ export function AgentStudioChatPane() {
             textareaRef={(el) => {
               chatTextarea = el;
             }}
-            ariaLabel={t("desktop.agentsChatPlaceholder", { name: agent().name })}
-            placeholder={t("desktop.agentsChatPlaceholder", { name: agent().name })}
-            value={wb().chatInput()}
-            onValueChange={(value) => wb().setChatInput(value)}
+            ariaLabel={t("desktop.agentsChatPlaceholder", { name: dp.agent.name })}
+            placeholder={t("desktop.agentsChatPlaceholder", { name: dp.agent.name })}
+            value={wb.state.chatInput}
+            onValueChange={(chatInput) => wb.patch({ chatInput })}
             onSubmit={(e) => {
               e.preventDefault();
               sendIfReady();
@@ -299,18 +288,18 @@ export function AgentStudioChatPane() {
                 </span>
               </div>
             }
-            voiceDisabled={wb().sending()}
+            voiceDisabled={wb.state.sending}
             onTranscript={(transcript) =>
               dictateIntoTextarea(chatTextarea, transcript, {
-                fallback: wb().chatInput(),
-                onValue: (v) => wb().setChatInput(v),
+                fallback: wb.state.chatInput,
+                onValue: (chatInput) => wb.patch({ chatInput }),
               })
             }
             extraActions={
               <Show
-                when={wb().hasVoiceAdapter()}
+                when={wb.hasVoiceAdapter()}
                 fallback={
-                  <Show when={agent().capabilities.voice?.enabled}>
+                  <Show when={dp.agent.capabilities.voice?.enabled}>
                     <span
                       title={t("desktop.agentsVoiceSetupHint")}
                       class="inline-flex h-7 items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 text-[11px] font-medium text-ink-muted"
@@ -324,15 +313,15 @@ export function AgentStudioChatPane() {
                 <button
                   type="button"
                   disabled={
-                    !wb().voiceReady() || wb().sending() || Boolean(wb().liveVoiceSession())
+                    !wb.voiceReady() || wb.state.sending || Boolean(wb.state.liveVoiceSession)
                   }
-                  title={
-                    wb().voiceReady()
-                      ? t("desktop.agentsVoiceDirectRealtimeLabel")
-                      : t("desktop.agentsVoiceNeedsWorkspace")
-                  }
+                  title={t(
+                    wb.voiceReady()
+                      ? "desktop.agentsVoiceDirectRealtimeLabel"
+                      : "desktop.agentsVoiceNeedsWorkspace",
+                  )}
                   class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-river-deep/45 bg-accent px-2.5 text-[11px] font-semibold text-river-deep transition-colors hover:border-river-deep hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-50"
-                  onClick={() => wb().startLiveVoice()}
+                  onClick={wb.startLiveVoice}
                 >
                   <span class="size-2 rounded-full bg-river-deep" aria-hidden="true" />
                   <span>{t("desktop.agentsVoiceLiveBadge")}</span>
@@ -340,10 +329,10 @@ export function AgentStudioChatPane() {
               </Show>
             }
             submit={{
-              ariaLabel: t(wb().sending() ? "desktop.agentsChatSending" : "common.send"),
+              ariaLabel: t(wb.state.sending ? "desktop.agentsChatSending" : "common.send"),
               tip: t("desktop.sendMessage"),
               tipKbd: "Enter",
-              disabled: wb().sending() || !wb().chatInput().trim(),
+              disabled: wb.state.sending || !wb.state.chatInput.trim(),
             }}
           />
         </div>

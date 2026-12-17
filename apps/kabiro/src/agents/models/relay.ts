@@ -23,35 +23,11 @@ type RelayResolvedConnection = {
   provider: string;
 };
 type UpstreamLogContext = { suffix: string; modelLabel: string | undefined };
-type ActiveBuildTurn = {
-  id: string;
-  modelId: string;
-  modelConnection: ModelConnectionReference | null;
-  codingReasoning: string | null;
-  sessionID: string;
-};
 
 const GOOGLE_RELAY_SUFFIX = /^models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/;
-
-function googleRelayModel(suffix: string): string | null {
-  return GOOGLE_RELAY_SUFFIX.exec(suffix)?.[1] ?? null;
-}
-
-function relayQuerySuffix(request: Request, suffix: string): string {
-  if (!GOOGLE_RELAY_SUFFIX.test(suffix)) return "";
-  return new URL(request.url).searchParams.get("alt") === "sse" ? "?alt=sse" : "";
-}
-
-function upstreamAuthHeaders(provider: string, apiKey: string): Record<string, string> {
-  return {
-    ...(provider === "anthropic"
-      ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
-      : provider === "google"
-        ? { "x-goog-api-key": apiKey }
-        : { authorization: `Bearer ${apiKey}` }),
-    "content-type": "application/json",
-  };
-}
+const googleRelayModel = (suffix: string) => GOOGLE_RELAY_SUFFIX.exec(suffix)?.[1] ?? null;
+const controlString = (value: unknown) =>
+  typeof value === "string" && value.length <= 256 ? value : undefined;
 
 function extractSafeProviderError(raw: string, status: number, modelLabel?: string): string {
   if (status === 429) return "Model provider rate limit reached";
@@ -79,57 +55,17 @@ function extractSafeProviderError(raw: string, status: number, modelLabel?: stri
     : `Model provider rejected the request${modelPrefix}`;
 }
 
-async function resolveRelayConnection(
-  connections: RelayConnections,
-  fallback: RelayFallbackConnection,
-  reference: ModelConnectionReference | null,
-): Promise<RelayResolvedConnection> {
-  if (!reference) return { ...fallback, provider: "openai" };
-  const parsed = modelConnectionReference.parse(reference);
-  const resolved = await connections.resolve(parsed.connectionID, parsed.version);
-  return { ...resolved, provider: resolved.provider || "openai" };
-}
-
-function postUpstream(params: {
-  baseURL: string;
-  request: Request;
-  suffix: string;
-  provider: string;
-  apiKey: string;
-  body: BodyInit;
-}): Promise<Response> {
-  return fetch(
-    `${params.baseURL.replace(/\/$/, "")}/${params.suffix}${relayQuerySuffix(params.request, params.suffix)}`,
-    {
-      method: "POST",
-      headers: upstreamAuthHeaders(params.provider, params.apiKey),
-      body: params.body,
-      signal: params.request.signal,
-      redirect: "error",
-    },
-  );
-}
-
-function formatUpstreamError(
-  status: number,
-  errText: string,
-  context?: UpstreamLogContext,
-): Response {
-  if (context) {
+function formatUpstreamError(status: number, errText: string, context?: UpstreamLogContext) {
+  if (context)
     console.error(
       `[kabiro] Personal model relay ${status} (${context.suffix}, model=${context.modelLabel}): ${errText.slice(0, 300)}`,
     );
-  }
   return json({ error: extractSafeProviderError(errText, status, context?.modelLabel) }, status);
 }
 
-async function forwardUpstreamResponse(
-  response: Response,
-  context?: UpstreamLogContext,
-): Promise<Response> {
-  if (!response.ok) {
+async function forwardUpstreamResponse(response: Response, context?: UpstreamLogContext) {
+  if (!response.ok)
     return formatUpstreamError(response.status, await response.text().catch(() => ""), context);
-  }
   return new Response(response.body, {
     status: response.status,
     headers: {
@@ -139,14 +75,93 @@ async function forwardUpstreamResponse(
   });
 }
 
-async function parseRelayPayload(request: Request, codingReasoning: string | null) {
+function validateProviderTransport(provider: string, suffix: string): Response | null {
+  const googleModel = googleRelayModel(suffix);
+  if (
+    (provider === "anthropic" && suffix !== "messages") ||
+    (provider !== "anthropic" && suffix === "messages") ||
+    (provider === "google" && !googleModel) ||
+    (provider !== "google" && Boolean(googleModel))
+  )
+    return json({ error: "Model transport does not match the admitted provider" }, 403);
+  return null;
+}
+
+async function readModelRequest(request: Request, expectedReasoning: string | null) {
   try {
-    return { ok: true as const, payload: await readModelRequest(request, codingReasoning) };
-  } catch (cause) {
-    if (cause instanceof ModelRequestError)
-      return { ok: false as const, response: json({ error: cause.message }, cause.status) };
-    return { ok: false as const, response: json({ error: "Model request is unavailable" }, 503) };
+    const result = await readBoundedRequestBody(request, {
+      maxBytes: maximumHTTPRequestBytes,
+      signal: request.signal,
+    });
+    if (!result.ok) {
+      const tooLarge = result.reason === "too-large";
+      return {
+        ok: false as const,
+        response: json(
+          {
+            error: tooLarge
+              ? "Model request exceeds HTTP ingress capacity"
+              : "Model request is required",
+          },
+          tooLarge ? 413 : 400,
+        ),
+      };
+    }
+    const body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes);
+    const parsed: unknown = JSON.parse(body);
+    const record = isRecord(parsed) ? parsed : undefined;
+    const reasoning = record && isRecord(record["reasoning"]) ? record["reasoning"] : undefined;
+    return {
+      ok: true as const,
+      payload: {
+        model: record ? controlString(record["model"]) : undefined,
+        reasoningValid: controlString(reasoning?.["effort"]) === expectedReasoning,
+        parsed: record,
+        body,
+      },
+    };
+  } catch {
+    return {
+      ok: false as const,
+      response: json(
+        { error: request.signal.aborted ? "Model request was cancelled" : "Invalid model request" },
+        400,
+      ),
+    };
   }
+}
+
+async function sendWithRetryOn400(
+  send: (body: BodyInit) => Promise<Response>,
+  upstreamBody: BodyInit,
+  retryBody: Record<string, unknown> | undefined,
+  codingReasoning: string | null,
+  context: UpstreamLogContext,
+) {
+  let response = await send(upstreamBody);
+  for (let retry = 0; retry < 2 && !response.ok && response.status === 400 && retryBody; retry++) {
+    const errText = await response.text().catch(() => "");
+    if (
+      context.suffix === "chat/completions" &&
+      errText.includes("reasoning_effort") &&
+      errText.includes("'none'")
+    ) {
+      retryBody["reasoning_effort"] = codingReasoning || "medium";
+      delete retryBody["temperature"];
+      delete retryBody["top_p"];
+      response = await send(JSON.stringify(retryBody));
+    } else if (
+      errText.includes("temperature") &&
+      (errText.includes("Unsupported") || errText.includes("not supported"))
+    ) {
+      delete retryBody["temperature"];
+      delete retryBody["top_p"];
+      response = await send(JSON.stringify(retryBody));
+    } else {
+      return formatUpstreamError(400, errText, context);
+    }
+  }
+  return forwardUpstreamResponse(response, context);
 }
 
 async function authorizeRelayRuntime(
@@ -173,85 +188,10 @@ async function authorizeRelayRuntime(
   )
     return null;
   const token = runtimeModelToken(secret, attemptID, Number(runtime.generation));
-  const authorized =
-    timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) ||
-    timingSafeEqualString(request.headers.get("x-api-key"), token);
-  return authorized ? runtime : null;
-}
-
-async function fetchPersonalUpstream(params: {
-  baseURL: string;
-  request: Request;
-  provider: string;
-  apiKey: string;
-  body: BodyInit;
-  parsedBodyForRetry: Record<string, unknown> | undefined;
-  codingReasoning: string | null | undefined;
-  suffix: string;
-  modelLabel: string | undefined;
-}) {
-  const context: UpstreamLogContext = { suffix: params.suffix, modelLabel: params.modelLabel };
-  const send = (body: BodyInit) =>
-    postUpstream({
-      baseURL: params.baseURL,
-      request: params.request,
-      suffix: params.suffix,
-      provider: params.provider,
-      apiKey: params.apiKey,
-      body,
-    });
-  let response = await send(params.body);
-  for (
-    let retry = 0;
-    retry < 2 && !response.ok && response.status === 400 && params.parsedBodyForRetry;
-    retry++
-  ) {
-    const errText = await response.text().catch(() => "");
-    if (
-      params.suffix === "chat/completions" &&
-      errText.includes("reasoning_effort") &&
-      errText.includes("'none'")
-    ) {
-      params.parsedBodyForRetry["reasoning_effort"] = params.codingReasoning || "medium";
-      delete params.parsedBodyForRetry["temperature"];
-      delete params.parsedBodyForRetry["top_p"];
-      response = await send(JSON.stringify(params.parsedBodyForRetry));
-    } else if (
-      errText.includes("temperature") &&
-      (errText.includes("Unsupported") || errText.includes("not supported"))
-    ) {
-      delete params.parsedBodyForRetry["temperature"];
-      delete params.parsedBodyForRetry["top_p"];
-      response = await send(JSON.stringify(params.parsedBodyForRetry));
-    } else {
-      return formatUpstreamError(400, errText, context);
-    }
-  }
-  return forwardUpstreamResponse(response, context);
-}
-
-async function prepareRelayRequest(params: {
-  request: Request;
-  connections: RelayConnections;
-  fallbackConnection: RelayFallbackConnection;
-  modelConnection: ModelConnectionReference | null;
-  codingReasoning: string | null;
-}) {
-  const [parsed, resolvedOutcome] = await Promise.all([
-    parseRelayPayload(params.request, params.codingReasoning),
-    resolveRelayConnection(
-      params.connections,
-      params.fallbackConnection,
-      params.modelConnection,
-    ).then(
-      (value) => ({ ok: true as const, value }),
-      () => ({ ok: false as const }),
-    ),
-  ]);
-  if (!parsed.ok) return { ok: false as const, response: parsed.response };
-  if (!resolvedOutcome.ok)
-    return { ok: false as const, response: json({ error: "Model provider is unavailable" }, 502) };
-  return { ok: true as const, payload: parsed.payload, resolved: resolvedOutcome.value };
+  return timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) ||
+    timingSafeEqualString(request.headers.get("x-api-key"), token)
+    ? runtime
+    : null;
 }
 
 async function executeRelay(params: {
@@ -262,7 +202,7 @@ async function executeRelay(params: {
   codingReasoning: string | null;
   suffix: string;
   validate?: (
-    payload: Awaited<ReturnType<typeof readModelRequest>>,
+    payload: { model: string | undefined; reasoningValid: boolean },
     resolved: RelayResolvedConnection,
   ) => Response | null;
   rewriteModelId?: string | null | undefined;
@@ -270,15 +210,23 @@ async function executeRelay(params: {
   modelLabel?: string | undefined;
   drainUsage?: () => Promise<void> | undefined;
 }): Promise<Response> {
-  const prepared = await prepareRelayRequest({
-    request: params.request,
-    connections: params.connections,
-    fallbackConnection: params.fallbackConnection,
-    modelConnection: params.modelConnection,
-    codingReasoning: params.codingReasoning,
-  });
-  if (!prepared.ok) return prepared.response;
-  const { payload, resolved } = prepared;
+  const resolveConnection = async (): Promise<RelayResolvedConnection> => {
+    if (!params.modelConnection) return { ...params.fallbackConnection, provider: "openai" };
+    const parsed = modelConnectionReference.parse(params.modelConnection);
+    const resolved = await params.connections.resolve(parsed.connectionID, parsed.version);
+    return { ...resolved, provider: resolved.provider || "openai" };
+  };
+  const [parsed, resolvedOutcome] = await Promise.all([
+    readModelRequest(params.request, params.codingReasoning),
+    resolveConnection().then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    ),
+  ]);
+  if (!parsed.ok) return parsed.response;
+  if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
+  const { payload } = parsed;
+  const resolved = resolvedOutcome.value;
   const rejection = params.validate?.(payload, resolved);
   if (rejection) return rejection;
   if (!resolved.baseURL || !resolved.apiKey)
@@ -290,40 +238,39 @@ async function executeRelay(params: {
     googleModel && rewriteId && googleModel !== rewriteId
       ? params.suffix.replace(`models/${googleModel}:`, `models/${rewriteId}:`)
       : params.suffix;
-  const modelChanged = Boolean(
-    !googleModel && payload.parsed && rewriteId && payload.model !== rewriteId,
-  );
   const rewrittenBody =
-    modelChanged && payload.parsed ? { ...payload.parsed, model: rewriteId } : undefined;
-  const parsedBodyForRetry =
-    params.retryOn400 && !googleModel && payload.parsed
-      ? (rewrittenBody ?? { ...payload.parsed })
+    !googleModel && payload.parsed && rewriteId && payload.model !== rewriteId
+      ? { ...payload.parsed, model: rewriteId }
       : undefined;
   const upstreamBody: BodyInit = rewrittenBody ? JSON.stringify(rewrittenBody) : payload.body;
+  const querySuffix =
+    GOOGLE_RELAY_SUFFIX.test(effectiveSuffix) &&
+    new URL(params.request.url).searchParams.get("alt") === "sse"
+      ? "?alt=sse"
+      : "";
+  const url = `${resolved.baseURL.replace(/\/$/, "")}/${effectiveSuffix}${querySuffix}`;
+  const headers: Record<string, string> = {
+    ...(resolved.provider === "anthropic"
+      ? { "x-api-key": resolved.apiKey, "anthropic-version": "2023-06-01" }
+      : resolved.provider === "google"
+        ? { "x-goog-api-key": resolved.apiKey }
+        : { authorization: `Bearer ${resolved.apiKey}` }),
+    "content-type": "application/json",
+  };
+  const send = (body: BodyInit) =>
+    fetch(url, { method: "POST", headers, body, signal: params.request.signal, redirect: "error" });
 
   try {
     if (params.retryOn400) {
-      return await fetchPersonalUpstream({
-        baseURL: resolved.baseURL,
-        request: params.request,
-        provider: resolved.provider,
-        apiKey: resolved.apiKey,
-        body: upstreamBody,
-        parsedBodyForRetry,
-        codingReasoning: params.codingReasoning,
+      const retryBody: Record<string, unknown> | undefined =
+        !googleModel && payload.parsed ? (rewrittenBody ?? { ...payload.parsed }) : undefined;
+      return await sendWithRetryOn400(send, upstreamBody, retryBody, params.codingReasoning, {
         suffix: effectiveSuffix,
         modelLabel: params.modelLabel ?? googleModel ?? payload.model,
       });
     }
     const [response] = await Promise.all([
-      postUpstream({
-        baseURL: resolved.baseURL,
-        request: params.request,
-        suffix: effectiveSuffix,
-        provider: resolved.provider,
-        apiKey: resolved.apiKey,
-        body: upstreamBody,
-      }).catch(() => null),
+      send(upstreamBody).catch(() => null),
       params.drainUsage?.(),
     ]);
     if (!response) return json({ error: "Model provider is unavailable" }, 502);
@@ -333,69 +280,15 @@ async function executeRelay(params: {
   }
 }
 
-async function loadActiveBuildTurn(
-  database: RelayDatabase,
-  attemptID: string,
-): Promise<ActiveBuildTurn | undefined> {
-  const [active] = await database.db
-    .select({
-      id: agentTurn.id,
-      modelId: expression<string>`${agentTurn.authority}->>'modelId'`,
-      modelConnection: expression<ModelConnectionReference | null>`${agentTurn.authority}->'modelConnection'`,
-      codingReasoning: expression<string | null>`${agentTurn.authority}->>'codingReasoning'`,
-      sessionID: expression<string>`${change.opencodeSessionId}`,
-    })
-    .from(change)
-    .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
-    .where(
-      and(
-        eq(change.sessionRuntimeAttemptId, attemptID),
-        inArray(change.sessionState, ["starting", "working"]),
-        inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-        gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-      ),
-    );
-  return active;
-}
-
-function validateProviderTransport(provider: string, suffix: string): Response | null {
-  const googleModel = googleRelayModel(suffix);
-  if (
-    (provider === "anthropic" && suffix !== "messages") ||
-    (provider !== "anthropic" && suffix === "messages") ||
-    (provider === "google" && !googleModel) ||
-    (provider !== "google" && Boolean(googleModel))
-  )
-    return json({ error: "Model transport does not match the admitted provider" }, 403);
-  return null;
-}
-
-function validateBuildTransport(
-  active: ActiveBuildTurn,
-  payload: Awaited<ReturnType<typeof readModelRequest>>,
-  provider: string,
-  suffix: string,
-): Response | null {
-  const googleModel = googleRelayModel(suffix);
-  const requestedModel = googleModel ?? payload.model;
-  if (requestedModel !== active.modelId)
-    return json({ error: "Model does not match the admitted Build" }, 403);
-  if (provider === "openai" && active.codingReasoning) {
-    if (suffix !== "responses" || !payload.reasoningValid)
-      return json({ error: "Coding reasoning does not match the admitted Build" }, 403);
-  }
-  return validateProviderTransport(provider, suffix);
-}
-
 export function createModelRelay(
-  database: ReturnType<typeof createDatabase>,
+  database: RelayDatabase,
   secret: string,
   connection = {
     baseURL: process.env["KABIRO_MODEL_BASE_URL"],
     apiKey: process.env["KABIRO_MODEL_API_KEY"],
   },
   drainUsage?: (turnID: string, attemptID: string, sessionID: string) => Promise<void>,
-  connectionsOverride?: ReturnType<typeof createModelConnections>,
+  connectionsOverride?: RelayConnections,
 ) {
   const connections =
     connectionsOverride ?? createDefaultModelConnections(database, { signingKey: secret });
@@ -408,8 +301,10 @@ export function createModelRelay(
         !GOOGLE_RELAY_SUFFIX.test(suffix))
     )
       return new Response("Not found", { status: 404 });
+
     const runtime = await authorizeRelayRuntime(database, secret, request, attemptID);
     if (!runtime) return new Response("Unauthorized", { status: 401 });
+
     const shared = { request, connections, fallbackConnection: connection, suffix };
 
     if (runtime.isolatedKind === "learning" && runtime.isolatedOwnerId !== null) {
@@ -433,12 +328,10 @@ export function createModelRelay(
         codingReasoning: null,
         retryOn400: true,
         modelLabel: review.modelId,
-        validate: (payload, resolved) => {
-          const requestedModel = googleRelayModel(suffix) ?? payload.model;
-          if (requestedModel !== review.modelId)
-            return json({ error: "Model does not match the admitted Learning review" }, 403);
-          return validateProviderTransport(resolved.provider, suffix);
-        },
+        validate: (payload, resolved) =>
+          (googleRelayModel(suffix) ?? payload.model) !== review.modelId
+            ? json({ error: "Model does not match the admitted Learning review" }, 403)
+            : validateProviderTransport(resolved.provider, suffix),
       });
     }
 
@@ -470,67 +363,41 @@ export function createModelRelay(
       });
     }
 
-    const active = await loadActiveBuildTurn(database, attemptID);
+    const [active] = await database.db
+      .select({
+        id: agentTurn.id,
+        modelId: expression<string>`${agentTurn.authority}->>'modelId'`,
+        modelConnection: expression<ModelConnectionReference | null>`${agentTurn.authority}->'modelConnection'`,
+        codingReasoning: expression<string | null>`${agentTurn.authority}->>'codingReasoning'`,
+        sessionID: expression<string>`${change.opencodeSessionId}`,
+      })
+      .from(change)
+      .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
+      .where(
+        and(
+          eq(change.sessionRuntimeAttemptId, attemptID),
+          inArray(change.sessionState, ["starting", "working"]),
+          inArray(agentTurn.state, DISPATCHED_TURN_STATES),
+          gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
+        ),
+      );
     if (!active) return json({ error: "No active Build authority for model inference" }, 403);
     return executeRelay({
       ...shared,
       modelConnection: active.modelConnection,
       codingReasoning: active.codingReasoning,
-      validate: (payload, resolved) =>
-        validateBuildTransport(active, payload, resolved.provider, suffix),
+      validate: (payload, resolved) => {
+        if ((googleRelayModel(suffix) ?? payload.model) !== active.modelId)
+          return json({ error: "Model does not match the admitted Build" }, 403);
+        if (
+          resolved.provider === "openai" &&
+          active.codingReasoning &&
+          (suffix !== "responses" || !payload.reasoningValid)
+        )
+          return json({ error: "Coding reasoning does not match the admitted Build" }, 403);
+        return validateProviderTransport(resolved.provider, suffix);
+      },
       drainUsage: () => drainUsage?.(active.id, attemptID, active.sessionID),
     });
   };
-}
-
-class ModelRequestError extends Error {
-  constructor(
-    readonly status: 400 | 413 | 503,
-    message: string,
-  ) {
-    super(message);
-    this.name = "ModelRequestError";
-  }
-}
-
-const controlString = (value: unknown): string | undefined =>
-  typeof value === "string" && value.length <= 256 ? value : undefined;
-
-function inspectModelRequest(parsed: unknown, expectedReasoning: string | null) {
-  if (!isRecord(parsed)) return { model: undefined, reasoningValid: false };
-  const model = controlString(parsed["model"]);
-  const reasoning = isRecord(parsed["reasoning"]) ? parsed["reasoning"] : undefined;
-  const effort = controlString(reasoning?.["effort"]);
-  return { model, reasoningValid: effort === expectedReasoning };
-}
-
-async function readModelRequest(
-  request: Request,
-  expectedReasoning: string | null,
-  options: { maximumBytes?: number } = {},
-) {
-  const maximum = options.maximumBytes ?? maximumHTTPRequestBytes;
-  try {
-    const result = await readBoundedRequestBody(request, {
-      maxBytes: maximum,
-      signal: request.signal,
-    });
-    if (!result.ok) {
-      if (result.reason === "too-large")
-        throw new ModelRequestError(413, "Model request exceeds HTTP ingress capacity");
-      throw new ModelRequestError(400, "Model request is required");
-    }
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes);
-    const parsed: unknown = JSON.parse(text);
-    return {
-      ...inspectModelRequest(parsed, expectedReasoning),
-      bytes: result.bytes.byteLength,
-      parsed: isRecord(parsed) ? parsed : undefined,
-      body: text,
-    };
-  } catch (cause) {
-    if (cause instanceof ModelRequestError) throw cause;
-    if (request.signal.aborted) throw new ModelRequestError(400, "Model request was cancelled");
-    throw new ModelRequestError(400, "Invalid model request");
-  }
 }

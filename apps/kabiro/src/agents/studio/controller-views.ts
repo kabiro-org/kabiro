@@ -71,19 +71,17 @@ export type ProjectAgentsContext = {
   executeWorkspaceAgent: WorkspaceAgentExecutor | undefined;
 };
 
-export function toEvalResultView(row: EvalResultRow): AgentEvalResultView {
-  return {
-    agentSlug: row.agentSlug,
-    evalKey: row.evalKey,
-    lastStatus: row.lastStatus,
-    lastScore: row.lastScore ?? null,
-    lastOutput: row.lastOutput ?? null,
-    lastReason: row.lastReason ?? null,
-    lastDurationMs: row.lastDurationMs ?? null,
-    lastTools: row.lastTools ?? [],
-    lastRunAt: row.lastRunAt?.toISOString() ?? null,
-  };
-}
+export const toEvalResultView = (row: EvalResultRow): AgentEvalResultView => ({
+  agentSlug: row.agentSlug,
+  evalKey: row.evalKey,
+  lastStatus: row.lastStatus,
+  lastScore: row.lastScore ?? null,
+  lastOutput: row.lastOutput ?? null,
+  lastReason: row.lastReason ?? null,
+  lastDurationMs: row.lastDurationMs ?? null,
+  lastTools: row.lastTools ?? [],
+  lastRunAt: row.lastRunAt?.toISOString() ?? null,
+});
 
 export function toRunView(row: RunRow): ProjectAgentRunView {
   const { createdBy: _, ...rest } = row;
@@ -99,29 +97,23 @@ export function toRunView(row: RunRow): ProjectAgentRunView {
   };
 }
 
-function stripModelProvider(model: string | null | undefined): string | null {
-  if (!model) return null;
-  return model.includes("/") ? model.split("/").slice(1).join("/") : model;
-}
-
-function modelMatchesProvider(modelId: string, provider: string): boolean {
-  const lower = modelId.trim().toLowerCase();
-  const normalizedProvider = provider.toLowerCase();
-  if (lower.includes("/")) return lower.startsWith(`${normalizedProvider}/`);
-  const detected = detectModelProvider(lower);
-  return detected === "custom" || detected === normalizedProvider;
-}
-
 export function resolveCompatibleModelId(
   preferredModelId: string | null | undefined,
   provider: string,
   fallbackModelId: string | null | undefined,
 ): string | null {
+  const normalizedProvider = provider.toLowerCase();
   for (const candidate of [preferredModelId, fallbackModelId]) {
     const trimmed = candidate?.trim();
-    if (trimmed && modelMatchesProvider(trimmed, provider)) {
-      return stripModelProvider(trimmed);
-    }
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    const matches = lower.includes("/")
+      ? lower.startsWith(`${normalizedProvider}/`)
+      : (() => {
+          const detected = detectModelProvider(lower);
+          return detected === "custom" || detected === normalizedProvider;
+        })();
+    if (matches) return trimmed.includes("/") ? trimmed.split("/").slice(1).join("/") : trimmed;
   }
   return null;
 }
@@ -142,6 +134,16 @@ export async function upsertEvalResultRow(
   },
 ): Promise<EvalResultRow | undefined> {
   const now = values.now ?? new Date();
+  const payload = {
+    lastStatus: values.lastStatus,
+    lastScore: values.lastScore,
+    lastOutput: values.lastOutput,
+    lastReason: values.lastReason,
+    lastDurationMs: values.lastDurationMs,
+    lastTools: values.lastTools,
+    lastRunAt: now,
+    updatedAt: now,
+  };
   const [saved] = await db
     .insert(projectAgentEvalResult)
     .values({
@@ -149,14 +151,7 @@ export async function upsertEvalResultRow(
       projectId: values.projectId,
       agentSlug: values.agentSlug,
       evalKey: values.evalKey,
-      lastStatus: values.lastStatus,
-      lastScore: values.lastScore,
-      lastOutput: values.lastOutput,
-      lastReason: values.lastReason,
-      lastDurationMs: values.lastDurationMs,
-      lastTools: values.lastTools,
-      lastRunAt: now,
-      updatedAt: now,
+      ...payload,
     })
     .onConflictDoUpdate({
       target: [
@@ -164,21 +159,10 @@ export async function upsertEvalResultRow(
         projectAgentEvalResult.agentSlug,
         projectAgentEvalResult.evalKey,
       ],
-      set: {
-        lastStatus: values.lastStatus,
-        lastScore: values.lastScore,
-        lastOutput: values.lastOutput,
-        lastReason: values.lastReason,
-        lastDurationMs: values.lastDurationMs,
-        lastTools: values.lastTools,
-        lastRunAt: now,
-        updatedAt: now,
-      },
+      set: payload,
     })
     .returning();
-  if (saved) {
-    await notifyInvalidation(db, { projectId: values.projectId, scope: "agents" });
-  }
+  if (saved) await notifyInvalidation(db, { projectId: values.projectId, scope: "agents" });
   return saved;
 }
 
@@ -222,12 +206,11 @@ export async function executeAgentTurn(
   },
 ) {
   if (input.agent.runtime) {
-    if (!ctx.executeWorkspaceAgent) {
+    if (!ctx.executeWorkspaceAgent)
       throw new CommandError(
         "unavailable",
         `Workspace runtime execution is unavailable for agent "${input.agent.slug}".`,
       );
-    }
     const wsRes = await ctx.executeWorkspaceAgent.runTurn({
       userID: input.userID,
       projectID: input.projectID,
@@ -247,8 +230,6 @@ export async function executeAgentTurn(
       const { executed: _, runtimeKind: __, sourcesCount, blocked, ...execution } = wsRes;
       return { execution, sourcesCount, blocked };
     }
-    // Never silently fall back to the tool-less prompt simulator when an agent
-    // declares a real runtime adapter.
     throw new CommandError(
       wsRes.reason === "workspace-unavailable" ? "unavailable" : "conflict",
       wsRes.error ||
@@ -300,15 +281,9 @@ export async function recordAgentRun(
 ): Promise<RunRow | undefined> {
   const [saved] = await db
     .insert(projectAgentRun)
-    .values({
-      id: crypto.randomUUID(),
-      ...values,
-      createdAt: values.createdAt ?? new Date(),
-    })
+    .values({ id: crypto.randomUUID(), ...values, createdAt: values.createdAt ?? new Date() })
     .returning();
-  if (saved) {
-    await notifyInvalidation(db, [{ projectId: values.projectId, scope: "agents" }]);
-  }
+  if (saved) await notifyInvalidation(db, [{ projectId: values.projectId, scope: "agents" }]);
   return saved;
 }
 
@@ -336,11 +311,10 @@ const KNOWLEDGE_EXT_MIME: ReadonlyArray<[string, string]> = [
 export function normalizeKnowledgeMediaType(fileName: string, mediaType: string): string {
   const lower = fileName.toLowerCase();
   const matched = KNOWLEDGE_EXT_MIME.find(([ext]) => lower.endsWith(ext));
-  if (matched) return matched[1];
-  return mediaType.split(";")[0]?.trim().toLowerCase() ?? "text/plain";
+  return matched ? matched[1] : (mediaType.split(";")[0]?.trim().toLowerCase() ?? "text/plain");
 }
 
-export type ProjectAgentChatExecutionInput = {
+type ProjectAgentChatExecutionInput = {
   agentSlug: string;
   name: string;
   instructions: string;
@@ -365,37 +339,13 @@ export type ProjectAgentChatExecutionResult = {
   steps: ProjectAgentRunStep[];
 };
 
-function composeAgentSystemInstructions(input: {
-  name: string;
-  instructions: string;
-  knowledgeDocs: readonly RepoKnowledgeDoc[];
-}): string {
-  const sections: string[] = [
-    input.instructions.trim() || `You are ${input.name}, a helpful project agent.`,
-  ];
-  if (input.knowledgeDocs.length > 0) {
-    sections.push(
-      [
-        "## Reference Knowledge Documents",
-        "Use the following repository reference documents to ground your answers. Cite document names when relevant. Do not invent facts that contradict these documents.",
-        ...input.knowledgeDocs.map(
-          (doc) => `### Document: ${doc.name}\n${doc.content.trim().slice(0, 32_000)}`,
-        ),
-      ].join("\n\n"),
-    );
-  }
-  return sections.join("\n\n");
-}
+const timeoutSignal = (signal: AbortSignal | undefined, ms: number) =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 
-function timeoutSignal(signal: AbortSignal | undefined, ms: number): AbortSignal {
-  const timeout = AbortSignal.timeout(ms);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-function previewText(value: unknown, max = 500): string {
+const previewText = (value: unknown, max = 500) => {
   const text = typeof value === "string" ? value : JSON.stringify(value ?? "");
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
+};
 
 function resolveChatProviderOptions(
   connection: ResolvedModelConnection,
@@ -405,27 +355,39 @@ function resolveChatProviderOptions(
   const base = modelProviderOptions(connection, modelId);
   if (!reasoningEffort) return base;
   const provider = connection.provider ?? "openai";
-  if (provider === "openai") {
-    const effort = reasoningEffort === "minimal" ? "low" : reasoningEffort;
-    return { ...base, openai: { ...(base?.openai ?? {}), reasoningEffort: effort } };
-  }
-  if (provider === "google") {
+  if (provider === "openai")
+    return {
+      ...base,
+      openai: {
+        ...(base?.openai ?? {}),
+        reasoningEffort: reasoningEffort === "minimal" ? "low" : reasoningEffort,
+      },
+    };
+  if (provider === "google")
     return { ...base, google: { thinkingConfig: { thinkingLevel: reasoningEffort } } };
-  }
   return base;
 }
 
-export async function executeProjectAgentChat(
+async function executeProjectAgentChat(
   input: ProjectAgentChatExecutionInput,
 ): Promise<ProjectAgentChatExecutionResult> {
   const startedAt = Date.now();
-  const signal = timeoutSignal(input.signal, 90_000);
-  const steps: ProjectAgentRunStep[] = [];
-
   const model = await createAiSdkModel(input.connection, input.modelId);
-  const messages: Array<
-    { role: "user"; content: string } | { role: "assistant"; content: string }
-  > = [
+  const system = [
+    input.instructions.trim() || `You are ${input.name}, a helpful project agent.`,
+    ...(input.knowledgeDocs.length > 0
+      ? [
+          [
+            "## Reference Knowledge Documents",
+            "Use the following repository reference documents to ground your answers. Cite document names when relevant. Do not invent facts that contradict these documents.",
+            ...input.knowledgeDocs.map(
+              (doc) => `### Document: ${doc.name}\n${doc.content.trim().slice(0, 32_000)}`,
+            ),
+          ].join("\n\n"),
+        ]
+      : []),
+  ].join("\n\n");
+  const messages: Array<{ role: "user" | "assistant"; content: string }> = [
     ...(input.memoryEnabled
       ? input.history.slice(-20).map((m) => ({
           role: m.role === "user" ? ("user" as const) : ("assistant" as const),
@@ -434,7 +396,6 @@ export async function executeProjectAgentChat(
       : []),
     { role: "user", content: input.message },
   ];
-
   const providerOptions = resolveChatProviderOptions(
     input.connection,
     input.modelId,
@@ -443,11 +404,11 @@ export async function executeProjectAgentChat(
   const modelStepStart = Date.now();
   const response = await runAiSdkLoop({
     model,
-    system: composeAgentSystemInstructions(input),
+    system,
     messages,
     maxSteps: 1,
     maxOutputTokens: 4_000,
-    abortSignal: signal,
+    abortSignal: timeoutSignal(input.signal, 90_000),
     ...(providerOptions ? { providerOptions } : {}),
     ...(input.onDelta ? { stream: true, onDelta: input.onDelta } : {}),
   });
@@ -478,7 +439,6 @@ export async function executeProjectAgentChat(
     inputPreview: previewText(input.message, 300),
     outputPreview: previewText(outputText, 500),
   };
-  steps.push(modelStep);
   input.onStep?.(modelStep);
 
   return {
@@ -487,7 +447,7 @@ export async function executeProjectAgentChat(
     durationMs: Math.max(1, Date.now() - startedAt),
     inputTokens: pickToken(rawUsage?.inputTokens, rawUsage?.promptTokens),
     outputTokens: pickToken(rawUsage?.outputTokens, rawUsage?.completionTokens),
-    steps,
+    steps: [modelStep],
   };
 }
 

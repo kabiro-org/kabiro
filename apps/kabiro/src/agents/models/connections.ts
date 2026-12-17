@@ -38,6 +38,9 @@ const DEFAULT_SETTINGS_WHERE = and(
   eq(modelSettings.scopeKey, "default"),
 );
 
+const connectionDb = (target: DatabaseTransaction | ModelsDatabase["db"]) =>
+  "select" in target ? target : drizzleTransaction(target);
+
 function deploymentModelConnections(signingKey: string) {
   return (["planning", "build"] as const).map((role) => {
     const planning = role === "planning";
@@ -75,22 +78,11 @@ function deploymentModelConnections(signingKey: string) {
   });
 }
 
-function connectionDb(
-  target: DatabaseTransaction | ModelsDatabase["db"],
-): ModelsDatabase["db"] | ReturnType<typeof drizzleTransaction> {
-  return "select" in target ? target : drizzleTransaction(target);
-}
-
 async function readConnection(
   db: ModelsDatabase["db"] | ReturnType<typeof drizzleTransaction>,
   id: string,
   version?: number,
 ) {
-  const conditions = [
-    eq(modelSettings.scopeType, "connection"),
-    eq(modelSettings.connectionId, id),
-  ];
-  if (version !== undefined) conditions.push(eq(modelSettings.connectionVersion, version));
   const [row] = await db
     .select({
       version: modelSettings.connectionVersion,
@@ -99,7 +91,13 @@ async function readConnection(
       secretKey: expression<string>`${modelSettings.settings}->>'secretKey'`,
     })
     .from(modelSettings)
-    .where(and(...conditions))
+    .where(
+      and(
+        eq(modelSettings.scopeType, "connection"),
+        eq(modelSettings.connectionId, id),
+        ...(version !== undefined ? [eq(modelSettings.connectionVersion, version)] : []),
+      ),
+    )
     .orderBy(desc(modelSettings.connectionVersion))
     .limit(1);
   return row && row.version !== null ? { ...row, version: row.version } : undefined;
@@ -163,29 +161,6 @@ const toConnectionView = (
   configured: true,
 });
 
-function buildDefaultModelSettings(
-  current: Record<string, unknown>,
-  role: "planning" | "build",
-  modelId: string,
-  rules: Awaited<ReturnType<ReturnType<typeof createModelSettingsController>["get"]>>["rules"],
-) {
-  const hasModelIds =
-    typeof current["planningModelId"] === "string" || typeof current["buildModelId"] === "string";
-  if (hasModelIds) {
-    return {
-      ...current,
-      [role === "planning" ? "planningModelId" : "buildModelId"]: modelId,
-      roleRules: rules,
-    };
-  }
-  const env = modelEnvironment();
-  return {
-    planningModelId: role === "planning" ? modelId : (env?.planningModelId ?? ""),
-    buildModelId: role === "build" ? modelId : (env?.buildModelId ?? ""),
-    roleRules: rules,
-  };
-}
-
 async function persistRoleSelectionIn(
   sql: DatabaseTransaction,
   database: ModelsDatabase,
@@ -234,35 +209,28 @@ async function persistRoleSelectionIn(
         updatedAt: expression`now()`,
       },
     });
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const [defaults] = await db
-      .select({ version: modelSettings.version, settings: modelSettings.settings })
-      .from(modelSettings)
-      .where(DEFAULT_SETTINGS_WHERE);
-    if (!defaults) break;
-    const { rules } = await createModelSettingsController(database).get(sql);
-    rules[input.role].models = [...new Set([...rules[input.role].models, input.modelId])];
-    if (input.role === "build") rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
-    else if (input.reasoningEffort) rules.planning.reasoningEffort = input.reasoningEffort;
-    const settings = buildDefaultModelSettings(
-      (defaults.settings ?? {}) as Record<string, unknown>,
-      input.role,
-      input.modelId,
-      rules,
-    );
-    const [saved] = await db
-      .update(modelSettings)
-      .set({
-        settings,
-        version: expression`${modelSettings.version} + 1`,
-        updatedBy: userID,
-        updatedAt: expression`now()`,
-      })
-      .where(and(DEFAULT_SETTINGS_WHERE, eq(modelSettings.version, defaults.version)))
-      .returning({ version: modelSettings.version });
-    if (saved) return;
-  }
-  throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
+  const { rules } = await createModelSettingsController(database).get(sql);
+  rules[input.role].models = [...new Set([...rules[input.role].models, input.modelId])];
+  if (input.role === "build") rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
+  else if (input.reasoningEffort) rules.planning.reasoningEffort = input.reasoningEffort;
+  const env = modelEnvironment();
+  const fallbackIds = JSON.stringify({
+    planningModelId: env.planningModelId,
+    buildModelId: env.buildModelId,
+  });
+  const patch = JSON.stringify({
+    [input.role === "planning" ? "planningModelId" : "buildModelId"]: input.modelId,
+    roleRules: rules,
+  });
+  await db
+    .update(modelSettings)
+    .set({
+      settings: expression`CASE WHEN ${modelSettings.settings} ? 'planningModelId' OR ${modelSettings.settings} ? 'buildModelId' THEN ${modelSettings.settings} || ${patch}::jsonb ELSE ${fallbackIds}::jsonb || ${patch}::jsonb END`,
+      version: expression`${modelSettings.version} + 1`,
+      updatedBy: userID,
+      updatedAt: expression`now()`,
+    })
+    .where(DEFAULT_SETTINGS_WHERE);
 }
 
 export function createModelConnections(
@@ -284,18 +252,7 @@ export function createModelConnections(
 
   function invalidateCachedConnection(connectionID: string) {
     const prefix = `${connectionID}:`;
-    for (const key of resolvedCache.keys()) {
-      if (key.startsWith(prefix)) resolvedCache.delete(key);
-    }
-  }
-
-  async function get(connectionID: string, userID: string): Promise<ModelConnectionView> {
-    return database.client.begin(async (sql) => {
-      await requireSystemManagerIn(sql, userID);
-      const row = await readConnection(connectionDb(sql), connectionID);
-      if (!row) throw new CommandError("not-found", "Model connection not found");
-      return toConnectionView(connectionID, row);
-    });
+    for (const key of resolvedCache.keys()) if (key.startsWith(prefix)) resolvedCache.delete(key);
   }
 
   async function resolve(connectionID: string, version?: number): Promise<ResolvedModelConnection> {
@@ -329,10 +286,16 @@ export function createModelConnections(
   }
 
   return {
-    get,
+    get: (connectionID: string, userID: string): Promise<ModelConnectionView> =>
+      database.client.begin(async (sql) => {
+        await requireSystemManagerIn(sql, userID);
+        const row = await readConnection(connectionDb(sql), connectionID);
+        if (!row) throw new CommandError("not-found", "Model connection not found");
+        return toConnectionView(connectionID, row);
+      }),
     resolve,
-    async roles(userID: string) {
-      return database.client.begin(async (sql) => {
+    roles: (userID: string) =>
+      database.client.begin(async (sql) => {
         await requireSystemManagerIn(sql, userID);
         const rows = await drizzleTransaction(sql)
           .select({
@@ -363,8 +326,7 @@ export function createModelConnections(
             check: parsedCheck?.success ? parsedCheck.data : null,
           };
         });
-      });
-    },
+      }),
     async selectRole(
       userID: string,
       value: RoleSelectionInput,
@@ -395,7 +357,6 @@ export function createModelConnections(
             : (input.reasoningEffort ?? "medium");
         return { reasoningEffort: effort, connectionVersion: selected.version };
       });
-
       const connection = await resolve(input.connectionID, connectionVersion);
       const result = await probe({
         connection,
@@ -430,8 +391,8 @@ export function createModelConnections(
       role: "planning" | "build",
       sql: DatabaseTransaction,
     ): Promise<ModelConnectionReference | undefined> => readRoleConnectionReference(sql, role),
-    async list(userID: string): Promise<ModelConnectionView[]> {
-      return database.client.begin(async (sql) => {
+    list: (userID: string): Promise<ModelConnectionView[]> =>
+      database.client.begin(async (sql) => {
         await requireSystemManagerIn(sql, userID);
         const rows = await drizzleTransaction(sql)
           .selectDistinctOn([modelSettings.connectionId], {
@@ -448,8 +409,7 @@ export function createModelConnections(
             ? [toConnectionView(row.connectionId, { ...row, version: row.version })]
             : [],
         );
-      });
-    },
+      }),
     async save(userID: string, value: ModelConnectionWrite): Promise<ModelConnectionView> {
       await requireSystemManagerIn(database.client, userID);
       const input = modelConnectionWrite.parse(value);
@@ -471,9 +431,9 @@ export function createModelConnections(
           "Could not save provider credentials. Current settings remain active.",
         );
       }
+      const nextVersion = input.version + 1;
       await database.client.begin(async (sql) => {
         const db = connectionDb(sql);
-        await requireSystemManagerIn(sql, userID);
         const active = await readConnection(db, input.connectionID);
         if (active && active.provider !== input.provider)
           throw new CommandError(
@@ -485,7 +445,6 @@ export function createModelConnections(
             "conflict",
             "Model connection settings changed concurrently. Reload and try again.",
           );
-        const nextVersion = input.version + 1;
         try {
           await db.insert(modelSettings).values({
             scopeType: "connection",
@@ -509,7 +468,11 @@ export function createModelConnections(
         }
       });
       invalidateCachedConnection(input.connectionID);
-      return get(input.connectionID, userID);
+      return toConnectionView(input.connectionID, {
+        version: nextVersion,
+        provider: input.provider,
+        endpoint,
+      });
     },
     async recover(): Promise<void> {
       const abandoned = await database.db
@@ -572,7 +535,7 @@ export function createModelService(dependencies: {
 }) {
   const { settings, connections, access, signingKey } = dependencies;
   return {
-    async get(userID: string) {
+    get: async (userID: string) => {
       await access.requireSystemManager(userID);
       return settings.get();
     },
@@ -611,14 +574,13 @@ export function createModelService(dependencies: {
       const configured = deploymentModelConnections(signingKey).find((v) => v.role === input.role);
       if (!configured?.configured || !configured.apiKey)
         throw new CommandError("conflict", "No deployment connection is configured for this role");
-      const { connectionID, provider, endpoint, apiKey } = configured;
       return connections.save(userID, {
         commandID: input.commandID,
         version: input.version,
-        connectionID,
-        provider,
-        endpoint,
-        apiKey,
+        connectionID: configured.connectionID,
+        provider: configured.provider,
+        endpoint: configured.endpoint,
+        apiKey: configured.apiKey,
       });
     },
   };

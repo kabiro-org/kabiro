@@ -9,19 +9,52 @@ export type OpenAiStreamCallbacks = {
   onDelta?: ((text: string) => void) | undefined;
 };
 
-const MAX_OPENAI_OUTPUT_CHARS = 512 * 1024;
-const MAX_OPENAI_SSE_BUFFER_CHARS = 256 * 1024;
+const MAX_OUTPUT_CHARS = 512 * 1024;
+const MAX_SSE_BUFFER_CHARS = 256 * 1024;
 
-function appendBoundedOutput(
-  acc: OpenAiStreamTarget,
+export function appendBoundedOutput(
+  acc: { outputText: string },
   text: string,
   callbacks: OpenAiStreamCallbacks,
 ) {
-  const remaining = MAX_OPENAI_OUTPUT_CHARS - acc.outputText.length;
+  const remaining = MAX_OUTPUT_CHARS - acc.outputText.length;
   if (remaining <= 0 || text.length === 0) return;
   const slice = text.length > remaining ? text.slice(0, remaining) : text;
   acc.outputText += slice;
   callbacks.onDelta?.(slice);
+}
+
+export async function consumeSseStream(
+  body: ReadableStream<Uint8Array>,
+  delimiter: "\n" | "\n\n",
+  onChunk: (chunk: string) => boolean | undefined,
+  onOverflow: () => void,
+) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const normalize = (raw: string) => (delimiter === "\n\n" ? raw.replace(/\r\n/g, "\n") : raw);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += normalize(decoder.decode(value, { stream: true }));
+      for (let idx = buf.indexOf(delimiter); idx !== -1; idx = buf.indexOf(delimiter)) {
+        const stop = onChunk(buf.slice(0, idx));
+        buf = buf.slice(idx + delimiter.length);
+        if (stop) return;
+      }
+      if (buf.length > MAX_SSE_BUFFER_CHARS) {
+        onOverflow();
+        return;
+      }
+    }
+    buf += normalize(decoder.decode());
+    if (buf.trim()) onChunk(buf);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }
 
 function applyOpenAiSseLine(
@@ -43,48 +76,32 @@ function applyOpenAiSseLine(
   } catch {
     return;
   }
-  if (typeof chunk.error?.message === "string" && chunk.error.message.trim()) {
+  if (typeof chunk.error?.message === "string" && chunk.error.message.trim())
     throw new Error(chunk.error.message.trim());
-  }
   if (typeof chunk.model === "string" && chunk.model.trim()) acc.modelId = chunk.model.trim();
   const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content;
-  if (typeof delta === "string" && delta.length > 0) {
-    appendBoundedOutput(acc, delta, callbacks);
-  }
+  if (typeof delta === "string" && delta.length > 0) appendBoundedOutput(acc, delta, callbacks);
   if (typeof chunk.usage?.prompt_tokens === "number") acc.inputTokens = chunk.usage.prompt_tokens;
   if (typeof chunk.usage?.completion_tokens === "number")
     acc.outputTokens = chunk.usage.completion_tokens;
 }
 
-export async function consumeOpenAiSse(
+export function consumeOpenAiSse(
   body: ReadableStream<Uint8Array>,
   acc: OpenAiStreamTarget,
   callbacks: OpenAiStreamCallbacks,
 ) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      for (;;) {
-        const idx = buffer.indexOf("\n");
-        if (idx === -1) break;
-        applyOpenAiSseLine(buffer.slice(0, idx).trim(), acc, callbacks);
-        buffer = buffer.slice(idx + 1);
-      }
-      if (buffer.length > MAX_OPENAI_SSE_BUFFER_CHARS) {
-        throw new Error("OpenAI-compatible SSE line exceeded maximum buffer size");
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) applyOpenAiSseLine(buffer.trim(), acc, callbacks);
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+  return consumeSseStream(
+    body,
+    "\n",
+    (line) => {
+      applyOpenAiSseLine(line.trim(), acc, callbacks);
+      return false;
+    },
+    () => {
+      throw new Error("OpenAI-compatible SSE line exceeded maximum buffer size");
+    },
+  );
 }
 
 export function applyOpenAiJsonPayload(

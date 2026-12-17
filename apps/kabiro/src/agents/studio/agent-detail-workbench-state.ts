@@ -23,7 +23,6 @@ import {
   fileToBase64,
   hydrateThreadTurns,
   newChatThreadId,
-  runGuardedAction,
   streamAgentChatTurn,
   totalRunTokens,
 } from "./agent-detail-helpers";
@@ -44,124 +43,21 @@ type LiveVoiceSession = {
 };
 
 export type DetailTab = "configure" | "chat" | "quality";
-export type QualitySubTab = "evals" | "traces";
+type QualitySubTab = "evals" | "traces";
 
-export function useAgentInstructionsState(props: AgentStudioDetailProps) {
-  const initial = () => ({
+type BusyKey = "saving" | "uploading" | "runningEvals" | "runningRepoSuite";
+
+export function useAgentWorkbench(props: AgentStudioDetailProps) {
+  const initialInstr = () => ({
     instructions: props.agent.instructions,
-    saving: false,
     error: "",
     lastOutcome: null as ContentWriteOutcome | null,
   });
-  const [state, setState] = createStore(() => {
+  const [instr, setInstr] = createStore(() => {
     void props.agent.slug;
-    return initial();
-  }, untrack(initial));
+    return initialInstr();
+  }, untrack(initialInstr));
 
-  const setSaving = (v: boolean) =>
-    setState((s) => {
-      s.saving = v;
-    });
-  const setError = (v: string) =>
-    setState((s) => {
-      s.error = v;
-    });
-  const setLastOutcome = (v: ContentWriteOutcome | null) =>
-    setState((s) => {
-      s.lastOutcome = v;
-    });
-  const dirty = () => state.instructions.trim() !== props.agent.instructions.trim();
-
-  async function save() {
-    if (!dirty() || state.saving || !props.agent.instructionsPath) return;
-    await runGuardedAction(
-      () => state.saving,
-      setSaving,
-      setError,
-      async () => {
-        const outcome = await saveProjectAgentInstructions({
-          data: [props.projectID, props.agent.slug, { instructions: state.instructions }],
-        });
-        setLastOutcome(outcome);
-        await props.onChanged();
-      },
-    );
-  }
-
-  return {
-    instructions: () => state.instructions,
-    setInstructions: (v: string) =>
-      setState((s) => {
-        s.instructions = v;
-      }),
-    dirty,
-    saving: () => state.saving,
-    error: () => state.error,
-    setError,
-    lastOutcome: () => state.lastOutcome,
-    setLastOutcome,
-    reset: () =>
-      setState((s) => {
-        s.instructions = props.agent.instructions;
-        s.error = "";
-      }),
-    save,
-  };
-}
-
-export type AgentInstructionsState = ReturnType<typeof useAgentInstructionsState>;
-
-export function useAgentContentActions(
-  props: AgentStudioDetailProps,
-  instr: AgentInstructionsState,
-) {
-  const [state, setState] = createStore({ uploading: false });
-  return {
-    uploading: () => state.uploading,
-    handleFileUpload: (file: File | undefined) =>
-      file
-        ? runGuardedAction(
-            () => state.uploading,
-            (v) =>
-              setState((s) => {
-                s.uploading = v;
-              }),
-            instr.setError,
-            async () => {
-              const outcome = await uploadProjectAgentKnowledge({
-                data: [
-                  props.projectID,
-                  props.agent.slug,
-                  {
-                    fileName: file.name,
-                    mediaType: file.type || "application/octet-stream",
-                    base64: await fileToBase64(file),
-                  },
-                ],
-              });
-              instr.setLastOutcome(outcome);
-              await props.onChanged();
-            },
-          )
-        : Promise.resolve(),
-    removeKnowledge: async (docPath: string) => {
-      instr.setError("");
-      try {
-        instr.setLastOutcome(
-          await deleteProjectAgentKnowledge({ data: [props.projectID, props.agent.slug, docPath] }),
-        );
-        await props.onChanged();
-      } catch (cause) {
-        instr.setError(errorText(cause));
-      }
-    },
-  };
-}
-
-export function useAgentWorkbenchState(
-  props: AgentStudioDetailProps,
-  instr: AgentInstructionsState,
-) {
   const agentChatRuns = createMemo(() =>
     props.runs
       .filter(
@@ -174,64 +70,78 @@ export function useAgentWorkbenchState(
   const initialThread = buildChatThreads(initialRuns)[0];
   const initialReplay = untrack(() => props.replayPrompt);
   const hasReplay = Boolean(initialReplay?.id && initialReplay.text);
-  const [wb, setWb] = createStore<{
-    workbenchTab: DetailTab;
-    qualitySubTab: QualitySubTab;
-    threadId: string;
-    chatInput: string;
-    replayHintVisible: boolean;
-    compareMode: boolean;
-    sending: boolean;
-    runningEvals: boolean;
-    runningRepoSuite: boolean;
-    liveVoiceSession: LiveVoiceSession | null;
-  }>({
-    workbenchTab: hasReplay ? "chat" : "configure",
-    qualitySubTab: "evals",
+
+  const [state, setState] = createStore({
+    workbenchTab: (hasReplay ? "chat" : "configure") as DetailTab,
+    qualitySubTab: "evals" as QualitySubTab,
     threadId: hasReplay ? newChatThreadId() : (initialThread?.id ?? newChatThreadId()),
     chatInput: hasReplay ? (initialReplay?.text ?? "") : "",
     replayHintVisible: hasReplay,
     compareMode: false,
     sending: false,
+    saving: false,
+    uploading: false,
     runningEvals: false,
     runningRepoSuite: false,
-    liveVoiceSession: null,
+    liveVoiceSession: null as LiveVoiceSession | null,
   });
   const [turns, setTurns] = createStore<AgentStudioChatTurn[]>(
     !hasReplay && initialThread ? hydrateThreadTurns(initialRuns, initialThread.id) : [],
   );
 
-  const closeLiveVoice = () => {
-    const current = wb.liveVoiceSession;
-    if (!current) return;
-    setWb((s) => {
-      s.liveVoiceSession = null;
+  const patch = (partial: Partial<typeof state>) =>
+    setState((s) => {
+      Object.assign(s, partial);
     });
+  const patchInstr = (partial: Partial<typeof instr>) =>
+    setInstr((s) => {
+      Object.assign(s, partial);
+    });
+
+  const closeLiveVoice = () => {
+    const current = state.liveVoiceSession;
+    if (!current) return;
+    patch({ liveVoiceSession: null });
     current.audio.destroy();
   };
   onCleanup(closeLiveVoice);
 
+  const dirty = () => instr.instructions.trim() !== props.agent.instructions.trim();
   const chatThreads = createMemo(() => buildChatThreads(agentChatRuns()));
+  const hasVoiceAdapter = () =>
+    props.agent.runtime?.kind === "http" && Boolean(props.agent.runtime.voiceWsPath);
+  const voiceReady = () => hasVoiceAdapter() && props.workspaceAwake;
+  const compareMode = () => (props.agent.hasWorkspaceChanges ? state.compareMode : false);
+
   const patchTurn = (turnId: string, update: (item: AgentStudioChatTurn) => void) =>
     setTurns((list) => {
       const target = list.find((item) => item.id === turnId);
       if (target) update(target);
     });
-  const loadThreadTurns = (tid: string) => {
-    setWb((s) => {
-      s.threadId = tid;
-    });
-    setTurns(() => hydrateThreadTurns(agentChatRuns(), tid));
-  };
 
-  const hasVoiceAdapter = () =>
-    props.agent.runtime?.kind === "http" && Boolean(props.agent.runtime.voiceWsPath);
-  const voiceReady = () => hasVoiceAdapter() && props.workspaceAwake;
-  const compareMode = () => (props.agent.hasWorkspaceChanges ? wb.compareMode : false);
+  async function runAction(
+    action: () => Promise<ContentWriteOutcome | undefined>,
+    busyKey?: BusyKey,
+  ): Promise<boolean> {
+    if (busyKey && state[busyKey]) return false;
+    if (busyKey) patch({ [busyKey]: true });
+    patchInstr({ error: "" });
+    try {
+      const outcome = await action();
+      if (outcome) patchInstr({ lastOutcome: outcome });
+      await props.onChanged();
+      return true;
+    } catch (cause) {
+      patchInstr({ error: errorText(cause) });
+      return false;
+    } finally {
+      if (busyKey) patch({ [busyKey]: false });
+    }
+  }
 
   function startLiveVoice() {
-    if (!voiceReady() || wb.liveVoiceSession) return;
-    instr.setError("");
+    if (!voiceReady() || state.liveVoiceSession) return;
+    patchInstr({ error: "" });
     const onAudioEvent: LiveVoiceAudioEvents = {};
     const audio = createDuplexAudioEngine({
       onMicPcmBase64: (b64, rms) => onAudioEvent.onMicPcmBase64?.(b64, rms),
@@ -240,32 +150,27 @@ export function useAgentWorkbenchState(
       onTrackEnded: () => onAudioEvent.onTrackEnded?.(),
     });
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    setWb((s) => {
-      s.liveVoiceSession = {
+    patch({
+      liveVoiceSession: {
         wsUrl: `${proto}//${window.location.host}/api/project-agents/${encodeURIComponent(props.projectID)}/agents/${encodeURIComponent(props.agent.slug)}/voice/live`,
         audio,
         onAudioEvent,
-      };
+      },
     });
   }
 
   async function sendChat(event?: Event) {
     event?.preventDefault();
-    const message = wb.chatInput.trim();
-    if (!message || wb.sending) return;
-    const activeTid = wb.threadId || newChatThreadId();
+    const message = state.chatInput.trim();
+    if (!message || state.sending) return;
+    const activeTid = state.threadId || newChatThreadId();
     const history: ProjectAgentChatMessage[] = turns.map(({ role, content }) => ({
       role,
       content,
     }));
     const assistantTurnId = crypto.randomUUID();
-    instr.setError("");
-    setWb((s) => {
-      s.sending = true;
-      s.threadId = activeTid;
-      s.chatInput = "";
-      s.replayHintVisible = false;
-    });
+    patchInstr({ error: "" });
+    patch({ sending: true, threadId: activeTid, chatInput: "", replayHintVisible: false });
     setTurns((list) => {
       list.push(
         { id: crypto.randomUUID(), role: "user", content: message },
@@ -291,11 +196,10 @@ export function useAgentWorkbenchState(
           threadId: activeTid,
           message,
           history,
-          onDelta: (text) => {
+          onDelta: (text) =>
             patchTurn(activeAssistantTurnId, (item) => {
               item.content += text;
-            });
-          },
+            }),
           onStep: (step) =>
             patchTurn(activeAssistantTurnId, (item) => {
               if (!item.steps) item.steps = [step];
@@ -319,141 +223,116 @@ export function useAgentWorkbenchState(
       patchTurn(activeAssistantTurnId, (item) => {
         item.error = msg;
       });
-      instr.setError(msg);
+      patchInstr({ error: msg });
     } finally {
-      setWb((s) => {
-        s.sending = false;
-      });
+      patch({ sending: false });
     }
   }
 
   return {
-    workbenchTab: () => wb.workbenchTab,
-    setWorkbenchTab: (next: DetailTab) => {
-      if (next !== "chat") closeLiveVoice();
-      setWb((s) => {
-        s.workbenchTab = next;
-      });
-    },
-    qualitySubTab: () => wb.qualitySubTab,
-    setQualitySubTab: (next: QualitySubTab) =>
-      setWb((s) => {
-        s.qualitySubTab = next;
-      }),
-    threadId: () => wb.threadId,
+    state,
+    patch,
+    instr,
+    patchInstr,
+    dirty,
     turns,
-    resetChat: () => {
-      setWb((s) => {
-        s.threadId = newChatThreadId();
-      });
-      setTurns(() => []);
-    },
-    chatInput: () => wb.chatInput,
-    setChatInput: (v: string) =>
-      setWb((s) => {
-        s.chatInput = v;
-      }),
-    replayHintVisible: () => wb.replayHintVisible,
-    setReplayHintVisible: (v: boolean) =>
-      setWb((s) => {
-        s.replayHintVisible = v;
-      }),
-    compareMode,
-    setCompareMode: (v: boolean | ((prev: boolean) => boolean)) =>
-      setWb((s) => {
-        s.compareMode = typeof v === "function" ? v(s.compareMode) : v;
-      }),
-    sending: () => wb.sending,
     chatThreads,
-    loadThreadTurns,
+    compareMode,
     hasVoiceAdapter,
     voiceReady,
-    liveVoiceSession: () => wb.liveVoiceSession,
     closeLiveVoice,
     startLiveVoice,
-    commitLiveVoiceTurn(turn: { userText: string; assistantText: string }) {
+    sendChat,
+    setWorkbenchTab: (next: DetailTab) => {
+      if (next !== "chat") closeLiveVoice();
+      patch({ workbenchTab: next });
+    },
+    resetInstructions: () => patchInstr({ instructions: props.agent.instructions, error: "" }),
+    saveInstructions: () => {
+      if (!dirty() || !props.agent.instructionsPath) return Promise.resolve(false);
+      return runAction(
+        () =>
+          saveProjectAgentInstructions({
+            data: [props.projectID, props.agent.slug, { instructions: instr.instructions }],
+          }),
+        "saving",
+      );
+    },
+    handleFileUpload: (file: File | undefined) =>
+      file
+        ? runAction(
+            async () =>
+              uploadProjectAgentKnowledge({
+                data: [
+                  props.projectID,
+                  props.agent.slug,
+                  {
+                    fileName: file.name,
+                    mediaType: file.type || "application/octet-stream",
+                    base64: await fileToBase64(file),
+                  },
+                ],
+              }),
+            "uploading",
+          )
+        : Promise.resolve(false),
+    removeKnowledge: (docPath: string) =>
+      runAction(() =>
+        deleteProjectAgentKnowledge({ data: [props.projectID, props.agent.slug, docPath] }),
+      ),
+    loadThreadTurns: (tid: string) => {
+      patch({ threadId: tid });
+      setTurns(() => hydrateThreadTurns(agentChatRuns(), tid));
+    },
+    resetChat: () => {
+      patch({ threadId: newChatThreadId() });
+      setTurns(() => []);
+    },
+    commitLiveVoiceTurn: (turn: { userText: string; assistantText: string }) =>
       setTurns((list) => {
         if (turn.userText)
           list.push({ id: crypto.randomUUID(), role: "user", content: turn.userText });
         if (turn.assistantText)
           list.push({ id: crypto.randomUUID(), role: "assistant", content: turn.assistantText });
-      });
-    },
-    sendChat,
-    runningEvals: () => wb.runningEvals,
-    runningRepoSuite: () => wb.runningRepoSuite,
-    upsertEval: async (item: StudioEvalUpsert) => {
-      instr.setError("");
-      try {
-        instr.setLastOutcome(
-          await upsertProjectAgentEval({ data: [props.projectID, props.agent.slug, item] }),
-        );
-        await props.onChanged();
-        return true;
-      } catch (cause) {
-        instr.setError(errorText(cause));
-        return false;
-      }
-    },
+      }),
+    upsertEval: (item: StudioEvalUpsert) =>
+      runAction(() => upsertProjectAgentEval({ data: [props.projectID, props.agent.slug, item] })),
+    removeEval: (evalKey: string) =>
+      runAction(() =>
+        deleteProjectAgentEval({ data: [props.projectID, props.agent.slug, evalKey] }),
+      ),
     runEvals: (evalKey?: string) =>
-      runGuardedAction(
-        () => wb.runningEvals,
-        (v) =>
-          setWb((s) => {
-            s.runningEvals = v;
-          }),
-        instr.setError,
-        async () => {
-          await runProjectAgentEvals({
-            data: evalKey
-              ? [props.projectID, props.agent.slug, evalKey]
-              : [props.projectID, props.agent.slug],
-          });
-          await props.onChanged();
-        },
-      ),
+      runAction(async () => {
+        await runProjectAgentEvals({
+          data: evalKey
+            ? [props.projectID, props.agent.slug, evalKey]
+            : [props.projectID, props.agent.slug],
+        });
+        return undefined;
+      }, "runningEvals"),
     runRepoEvalSuite: () =>
-      runGuardedAction(
-        () => wb.runningRepoSuite,
-        (v) =>
-          setWb((s) => {
-            s.runningRepoSuite = v;
-          }),
-        instr.setError,
-        async () => {
-          await runProjectAgentRepoEvalSuite({ data: [props.projectID, props.agent.slug] });
-          await props.onChanged();
-        },
-      ),
-    removeEval: async (evalKey: string) => {
-      instr.setError("");
-      try {
-        instr.setLastOutcome(
-          await deleteProjectAgentEval({ data: [props.projectID, props.agent.slug, evalKey] }),
-        );
-        await props.onChanged();
-      } catch (cause) {
-        instr.setError(errorText(cause));
-      }
-    },
+      runAction(async () => {
+        await runProjectAgentRepoEvalSuite({ data: [props.projectID, props.agent.slug] });
+        return undefined;
+      }, "runningRepoSuite"),
     async importEvalBatch(
       cases: readonly StudioEvalUpsert[],
       onProgress: (done: number, total: number) => void,
     ): Promise<{ created: number; failed: number; error?: string }> {
-      instr.setError("");
+      patchInstr({ error: "" });
       if (cases.length === 0) return { created: 0, failed: 0 };
       onProgress(0, cases.length);
       try {
         const outcome = await upsertProjectAgentEvalBatch({
           data: [props.projectID, props.agent.slug, [...cases]],
         });
-        instr.setLastOutcome(outcome);
+        patchInstr({ lastOutcome: outcome });
         onProgress(cases.length, cases.length);
         await props.onChanged();
         return { created: outcome.count, failed: 0 };
       } catch (cause) {
         const message = errorText(cause);
-        instr.setError(message);
+        patchInstr({ error: message });
         return { created: 0, failed: cases.length, error: message };
       }
     },
@@ -462,9 +341,7 @@ export function useAgentWorkbenchState(
 
 export interface AgentDetailContextValue {
   readonly detail: AgentStudioDetailProps;
-  readonly instr: AgentInstructionsState;
-  readonly contentActions: ReturnType<typeof useAgentContentActions>;
-  readonly wb: ReturnType<typeof useAgentWorkbenchState>;
+  readonly wb: ReturnType<typeof useAgentWorkbench>;
   readonly agentEvals: () => readonly AgentEvalView[];
   readonly activeModelLabel: () => string;
   readonly modelMismatch: () => string | undefined;

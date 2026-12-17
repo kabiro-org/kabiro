@@ -9,6 +9,8 @@ import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { isRuntimePreparingState } from "../runtime/contracts";
 import type {
+  PersonalCodingMessage,
+  PersonalCodingPendingForm,
   PersonalCodingSessionSummary,
   PersonalCodingSpace,
   PersonalCodingView,
@@ -54,6 +56,7 @@ export {
 type Database = ReturnType<typeof createDatabase>;
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type SessionRow = Awaited<ReturnType<typeof loadPersonalSessions>>[number];
+type GitStatus = Awaited<ReturnType<typeof readPersonalGitStatus>>;
 
 export type PersonalCodingDeps = Partial<{
   clientFor: (attemptID: string) => OpenCodeClient;
@@ -115,6 +118,30 @@ const pickSession = (
         (s) => s.id === sessionId || (matchOpenCode && s.opencodeSessionId === sessionId),
       ) ?? sessions[0]);
 
+const buildReadyView = (
+  base: Pick<
+    PersonalCodingView,
+    "workspaceID" | "space" | "sessionId" | "sessionTitle" | "sessions" | "lastError"
+  >,
+  live: {
+    state: PersonalCodingView["state"];
+    messages: PersonalCodingMessage[];
+    pendingForm: PersonalCodingPendingForm | null;
+    gitStatus: GitStatus;
+    canUndoLast: boolean;
+  },
+): PersonalCodingView => ({
+  ...base,
+  available: true,
+  workspaceState: "ready",
+  state: live.state,
+  messages: live.messages,
+  pendingForm: live.pendingForm,
+  dirtyFiles: live.gitStatus ? parseDirtyFiles(live.gitStatus.files) : [],
+  branch: live.gitStatus?.branch ?? null,
+  canUndoLast: live.canUndoLast,
+});
+
 export function createPersonalCoding(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
@@ -152,6 +179,17 @@ export function createPersonalCoding(
         hub.connected(target.attemptID),
     );
 
+  async function loadViewScope(
+    userID: string,
+    workspaceID: string,
+    rawOptions?: z.input<typeof personalCodingViewInput>,
+  ) {
+    const options = personalCodingViewInput.parse(rawOptions ?? {});
+    const space: PersonalCodingSpace = options.space ?? "ide";
+    const target = await resolveWorkspace(database, workspaceID, userID);
+    return { options, space, target };
+  }
+
   async function resolveConnectedSession(
     attemptID: string,
     activeRow: SessionRow | undefined,
@@ -183,9 +221,7 @@ export function createPersonalCoding(
     rawOptions?: z.input<typeof personalCodingViewInput>,
     forceSync = false,
   ): Promise<PersonalCodingView> {
-    const options = personalCodingViewInput.parse(rawOptions ?? {});
-    const space: PersonalCodingSpace = options.space ?? "ide";
-    const target = await resolveWorkspace(database, workspaceID, userID);
+    const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
     const sessions = await loadSessions(database, workspaceID, space);
     const activeRow = pickSession(sessions, options.sessionId);
     const base = {
@@ -222,17 +258,13 @@ export function createPersonalCoding(
         ? readPendingForm(clientFor(target.attemptID), activeRow.opencodeSessionId)
         : Promise.resolve(null),
     ]);
-    return {
-      ...base,
-      available: true,
-      workspaceState: "ready",
+    return buildReadyView(base, {
       state,
       messages,
       pendingForm,
-      dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
-      branch: gitStatus?.branch ?? null,
+      gitStatus,
       canUndoLast: Boolean(checkpoint),
-    };
+    });
   }
 
   async function notifyAndRead(
@@ -344,44 +376,19 @@ export function createPersonalCoding(
     return notifyAndRead(userID, workspaceID, target.projectID, space, session.id);
   }
 
-  async function steerWorkingSession(
+  const sendOpenCodePrompt = (
     client: OpenCodeClient,
-    params: {
-      userID: string;
-      workspaceID: string;
-      space: PersonalCodingSpace;
-      rowID: string;
-      sessionID: string;
-      promptID: string;
-      promptText: string;
-    },
-  ) {
-    try {
-      await client.session.prompt(
-        {
-          sessionID: params.sessionID,
-          id: params.promptID,
-          text: params.promptText,
-          delivery: "steer",
-          resume: true,
-        },
-        { signal: AbortSignal.timeout(10_000) },
-      );
-    } catch (cause) {
-      throw new CommandError(
-        "unavailable",
-        cause instanceof Error ? cause.message : "Could not steer coding session",
-      );
-    }
-    return readView(
-      params.userID,
-      params.workspaceID,
-      { space: params.space, sessionId: params.rowID },
-      true,
+    sessionID: string,
+    id: string,
+    text: string,
+    delivery: "steer" | "queue",
+  ) =>
+    client.session.prompt(
+      { sessionID, id, text, delivery, resume: true },
+      { signal: AbortSignal.timeout(10_000) },
     );
-  }
 
-  async function dispatchPrompt(
+  async function dispatchPromptOrFail(
     client: OpenCodeClient,
     params: {
       rowID: string;
@@ -396,15 +403,12 @@ export function createPersonalCoding(
     },
   ) {
     try {
-      await client.session.prompt(
-        {
-          sessionID: params.sessionID,
-          id: params.promptID,
-          text: params.promptText,
-          delivery: params.delivery,
-          resume: true,
-        },
-        { signal: AbortSignal.timeout(10_000) },
+      await sendOpenCodePrompt(
+        client,
+        params.sessionID,
+        params.promptID,
+        params.promptText,
+        params.delivery,
       );
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not send coding prompt";
@@ -413,12 +417,7 @@ export function createPersonalCoding(
       );
       await database.db
         .update(workspaceCodingSession)
-        .set({
-          state: "failed",
-          activePromptId: null,
-          lastError: message,
-          updatedAt: query`now()`,
-        })
+        .set({ state: "failed", activePromptId: null, lastError: message, updatedAt: query`now()` })
         .where(eq(workspaceCodingSession.id, params.rowID));
       await notifyPersonalCoding(database, params.projectID, params.workspaceID, params.userID);
       throw new CommandError("unavailable", message);
@@ -426,10 +425,7 @@ export function createPersonalCoding(
   }
 
   return {
-    async listSessions(
-      userID: string,
-      workspaceID: string,
-    ): Promise<PersonalCodingSessionSummary[]> {
+    async listSessions(userID: string, workspaceID: string) {
       await resolveWorkspace(database, workspaceID, userID);
       return mapSessionSummaries(await loadAllSessions(database, workspaceID));
     },
@@ -462,15 +458,15 @@ export function createPersonalCoding(
       const promptText = `${buildFocusPrefix(input.studioFocus)}${input.text}`;
 
       if (existing?.state === "working" && input.delivery === "steer") {
-        return steerWorkingSession(client, {
-          userID,
-          workspaceID,
-          space,
-          rowID,
-          sessionID,
-          promptID,
-          promptText,
-        });
+        await sendOpenCodePrompt(client, sessionID, promptID, promptText, "steer").catch(
+          (cause) => {
+            throw new CommandError(
+              "unavailable",
+              cause instanceof Error ? cause.message : "Could not steer coding session",
+            );
+          },
+        );
+        return readView(userID, workspaceID, { space, sessionId: rowID }, true);
       }
 
       const prevCached = existing ? await loadSessionCachedMessages(database, existing) : [];
@@ -523,7 +519,7 @@ export function createPersonalCoding(
       }).catch(() => {});
 
       const gitStatusPromise = readGitStatus(git, workspaceID, userID);
-      await dispatchPrompt(client, {
+      await dispatchPromptOrFail(client, {
         rowID,
         sessionID,
         promptID,
@@ -541,32 +537,32 @@ export function createPersonalCoding(
         userID,
         usageOperationID,
       });
-      const gitStatus = await gitStatusPromise;
-      return {
-        workspaceID,
-        space,
-        sessionId: rowID,
-        sessionTitle: title,
-        sessions: [
-          {
-            id: rowID,
-            space,
-            title: title || "New session",
-            state: "working",
-            updatedAt: new Date(nowMS).toISOString(),
-          },
-          ...mapSessionSummaries(sessions).filter((s) => s.id !== rowID),
-        ],
-        lastError: null,
-        available: true,
-        workspaceState: "ready",
-        state: "working",
-        messages: nextCached,
-        pendingForm: null,
-        dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
-        branch: gitStatus?.branch ?? null,
-        canUndoLast: true,
-      };
+      return buildReadyView(
+        {
+          workspaceID,
+          space,
+          sessionId: rowID,
+          sessionTitle: title,
+          sessions: [
+            {
+              id: rowID,
+              space,
+              title: title || "New session",
+              state: "working",
+              updatedAt: new Date(nowMS).toISOString(),
+            },
+            ...mapSessionSummaries(sessions).filter((s) => s.id !== rowID),
+          ],
+          lastError: null,
+        },
+        {
+          state: "working",
+          messages: nextCached,
+          pendingForm: null,
+          gitStatus: await gitStatusPromise,
+          canUndoLast: true,
+        },
+      );
     },
 
     replyForm: (
@@ -594,9 +590,7 @@ export function createPersonalCoding(
       workspaceID: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const options = personalCodingViewInput.parse(rawOptions ?? {});
-      const space: PersonalCodingSpace = options.space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID);
+      const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
       const session = pickSession(
         await loadSessions(database, workspaceID, space),
         options.sessionId,
@@ -612,13 +606,12 @@ export function createPersonalCoding(
             .catch((cause) =>
               console.debug("personal-coding: interrupt ignored for idle session", cause),
             );
-          const prevCached = await loadSessionCachedMessages(database, session);
           await syncSessionMessages(
             database,
             clientFor(target.attemptID),
             session.id,
             session.opencodeSessionId,
-            prevCached,
+            await loadSessionCachedMessages(database, session),
             { markIdle: true, initialCheckpoint: session.lastCheckpointTree },
           );
         } else {
@@ -640,9 +633,7 @@ export function createPersonalCoding(
       workspaceID: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const space: PersonalCodingSpace =
-        personalCodingViewInput.parse(rawOptions ?? {}).space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID);
+      const { space, target } = await loadViewScope(userID, workspaceID, rawOptions);
       const newRowID = crypto.randomUUID();
       await database.db.insert(workspaceCodingSession).values({
         id: newRowID,
@@ -662,9 +653,7 @@ export function createPersonalCoding(
       workspaceID: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const options = personalCodingViewInput.parse(rawOptions ?? {});
-      const space: PersonalCodingSpace = options.space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID);
+      const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
       if (!isReady(target, false))
         throw new CommandError("unavailable", "Workspace must be awake to undo the last turn.");
       const session = pickSession(
@@ -674,14 +663,12 @@ export function createPersonalCoding(
       if (!session?.lastCheckpointTree)
         throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
       const client = clientFor(target.attemptID);
+      const signal = AbortSignal.timeout(10_000);
       await client.session.revert.stage(
         { sessionID: session.opencodeSessionId, messageID: session.lastCheckpointTree },
-        { signal: AbortSignal.timeout(10_000) },
+        { signal },
       );
-      await client.session.revert.commit(
-        { sessionID: session.opencodeSessionId },
-        { signal: AbortSignal.timeout(10_000) },
-      );
+      await client.session.revert.commit({ sessionID: session.opencodeSessionId }, { signal });
       await database.db
         .update(workspaceCodingSession)
         .set({ lastCheckpointTree: null, updatedAt: query`now()` })
@@ -689,11 +676,7 @@ export function createPersonalCoding(
       return notifyAndRead(userID, workspaceID, target.projectID, space, session.id, true);
     },
 
-    async diffFile(
-      userID: string,
-      workspaceID: string,
-      path: string,
-    ): Promise<{ path: string; diff: string }> {
+    async diffFile(userID: string, workspaceID: string, path: string) {
       await resolveWorkspace(database, workspaceID, userID);
       return { path, diff: (await git.diff(workspaceID, userID, path)).diff };
     },
@@ -704,9 +687,7 @@ export function createPersonalCoding(
       path?: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const options = personalCodingViewInput.parse(rawOptions ?? {});
-      const space: PersonalCodingSpace = options.space ?? "ide";
-      const target = await resolveWorkspace(database, workspaceID, userID);
+      const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
       const status = await readGitStatus(git, workspaceID, userID);
       const matched = path ? (status?.files.filter((i) => i.path === path) ?? []) : [];
       const items = path
@@ -717,22 +698,20 @@ export function createPersonalCoding(
       const stagedPaths = items
         .filter((i) => Boolean(i.status[0] && i.status[0] !== " " && i.status[0] !== "?"))
         .map((i) => i.path);
-      if (stagedPaths.length > 0) {
+      if (stagedPaths.length > 0)
         await git.mutate(workspaceID, userID, "unstage", {
           commandID: crypto.randomUUID(),
           ...(path ? { paths: stagedPaths } : {}),
           skipEnrich: true,
         });
-      }
       const discardPaths = items.map((i) => i.path);
-      if (discardPaths.length > 0) {
+      if (discardPaths.length > 0)
         await git.mutate(workspaceID, userID, "discard", {
           commandID: crypto.randomUUID(),
           paths: discardPaths,
           skipEnrich: true,
           ...(status?.head ? { expectedHead: status.head } : {}),
         });
-      }
       return notifyAndRead(userID, workspaceID, target.projectID, space, options.sessionId);
     },
 
@@ -740,7 +719,7 @@ export function createPersonalCoding(
       userID: string,
       workspaceID: string,
       rawInput?: z.input<typeof personalCodingShipInput>,
-    ): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> {
+    ) {
       const input = personalCodingShipInput.parse(rawInput ?? {});
       const target = await resolveWorkspace(database, workspaceID, userID);
       if (!isReady(target, false))

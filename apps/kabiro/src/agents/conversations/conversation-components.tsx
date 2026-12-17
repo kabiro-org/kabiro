@@ -22,11 +22,7 @@ import {
   MARKDOWN_BODY_CLASS,
   MessageCopy,
 } from "./conversation-message-parts";
-import {
-  diffSpecProposals,
-  type SpecProposalDiff,
-  type SpecProposalSnapshot,
-} from "./conversation-proposal-diff";
+import { diffSpecProposals, type SpecProposalSnapshot } from "./conversation-proposal-diff";
 import { ConversationQuestionCard, conversationQuestion } from "./conversation-questions";
 
 export { conversationQuestion, MARKDOWN_BODY_CLASS };
@@ -39,102 +35,34 @@ const ACTIVITY_PRE_CLASS =
   "max-h-60 overflow-auto text-ink font-mono text-sm leading-[var(--leading-body)] whitespace-pre-wrap [overflow-wrap:anywhere]";
 const ACTIVITY_NAV_BUTTON_CLASS =
   "quiet-button p-1 border-transparent rounded-xs bg-transparent shadow-none text-xs translate-none hover:not-disabled:bg-accent max-[760px]:min-h-11 pointer-coarse:min-h-11";
+const DIFF_LINE_BASE_CLASS =
+  "spec-diff-line flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45]";
+const DIFF_REMOVED_CLASS =
+  "bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-ink-muted line-through";
+const DIFF_ADDED_CLASS = "bg-[color-mix(in_srgb,var(--color-success)_11%,transparent)] text-ink";
+const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
 
-function activityIndicatorClass(status: string | undefined): string {
-  if (status === "completed") return "bg-success shadow-[var(--shadow-success-ring)]";
-  if (status === "running" || status === "streaming") {
-    return "bg-river-deep shadow-[var(--shadow-accent-ring)] animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite] motion-reduce:animate-none";
-  }
-  if (status === "error") return "bg-danger";
-  return "bg-ink-faint";
-}
+const activityIndicatorClass = (status: string | undefined) =>
+  status === "completed"
+    ? "bg-success shadow-[var(--shadow-success-ring)]"
+    : status === "running" || status === "streaming"
+      ? "bg-river-deep shadow-[var(--shadow-accent-ring)] animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite] motion-reduce:animate-none"
+      : status === "error"
+        ? "bg-danger"
+        : "bg-ink-faint";
 
-function activityStatusLabel(
-  status: string | undefined,
-  activityState: AgentActivity["status"],
-): string {
-  if (status === "interrupted") return t("common.chatActivityInterrupted");
-  if (activityState === "completed") return t("common.done");
-  if (activityState === "error") return t("common.chatActivityFailed");
-  if (activityState === "pending") return t("common.chatActivityQueued");
-  return t("common.chatActivityRunning");
-}
-
-function ActivityCollapsibleCard(props: {
-  message: AgentMessage;
-  activity: AgentActivity;
-  stopped?: boolean | undefined;
-  onActivityToggle?: ((open: boolean) => void) | undefined;
-  onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
-}) {
-  const status = () => activityStatus(props.message, props.stopped);
-  return (
-    <Collapsible
-      class={`agent-activity group/activity ${status()} shrink-0 min-w-0 rounded-xs bg-transparent`}
-      onOpenChange={(open) => props.onActivityToggle?.(open)}
-    >
-      <CollapsibleTrigger
-        class={`agent-activity-heading grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer leading-[1.25] hover:bg-card-hover/60 [&>svg]:size-3 [&>svg]:text-ink-faint [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${
-          status() === "error" ? "bg-danger-surface" : ""
-        }`}
-      >
-        <Icon name="chevron" />
-        <span class="activity-name sr-only">{props.activity.name}</span>
-        <span
-          class="activity-command min-w-0 overflow-hidden text-ink-muted font-mono text-[11.5px] leading-[1.3] text-ellipsis whitespace-nowrap"
-          title={props.message.text}
-        >
-          {props.message.text}
-        </span>
-        <span class="activity-status inline-flex items-center gap-1 text-ink-faint font-sans text-[11px] leading-[1.2] whitespace-nowrap">
-          <span
-            class={`activity-indicator size-[6px] flex-none rounded-full ${activityIndicatorClass(status())}`}
-            aria-hidden="true"
-          />
-          {activityStatusLabel(status(), props.activity.status)}
-        </span>
-      </CollapsibleTrigger>
-      <CollapsiblePanel class="agent-activity-content mt-0.5 mb-1 ml-3 py-1.5 px-2.5 rounded-xs border border-line-subtle bg-code/80">
-        <Show when={status() === "interrupted"}>
-          <p class={ACTIVITY_NOTE_CLASS} role="note">
-            {t("common.chatActivityInterruptedNote")}
-          </p>
-        </Show>
-        <Show when={props.activity.navigation && props.onNavigate}>
-          <div class="agent-activity-navigation flex flex-wrap gap-y-1 gap-x-3 mb-1.5">
-            <button
-              type="button"
-              class={ACTIVITY_NAV_BUTTON_CLASS}
-              onClick={() => props.onNavigate?.(props.message, "file")}
-            >
-              {t("common.chatOpenFileInIde")}
-            </button>
-            <Show when={props.activity.navigation?.diff}>
-              <button
-                type="button"
-                class={ACTIVITY_NAV_BUTTON_CLASS}
-                onClick={() => props.onNavigate?.(props.message, "diff")}
-              >
-                {t("common.chatOpenRecordedDiff")}
-              </button>
-            </Show>
-          </div>
-        </Show>
-        <pre class={`activity-command-full m-0 ${ACTIVITY_PRE_CLASS}`}>{props.message.text}</pre>
-        <Show when={props.activity.detail}>
-          {(detail) => (
-            <pre class={`activity-output mt-1.5 mb-0 mx-0 ${ACTIVITY_PRE_CLASS}`}>{detail()}</pre>
-          )}
-        </Show>
-        <Show when={props.activity.truncated}>
-          <p class={ACTIVITY_NOTE_CLASS} role="note">
-            {t("common.chatActivityTruncatedNote")}
-          </p>
-        </Show>
-      </CollapsiblePanel>
-    </Collapsible>
+const activityStatusLabel = (status: string | undefined, activityState: AgentActivity["status"]) =>
+  t(
+    status === "interrupted"
+      ? "common.chatActivityInterrupted"
+      : activityState === "completed"
+        ? "common.done"
+        : activityState === "error"
+          ? "common.chatActivityFailed"
+          : activityState === "pending"
+            ? "common.chatActivityQueued"
+            : "common.chatActivityRunning",
   );
-}
 
 export function ChangeAgentMessage(props: {
   message: AgentMessage;
@@ -154,46 +82,84 @@ export function ChangeAgentMessage(props: {
           timestamp={props.message.at}
           showTime={props.message.role !== "tool"}
           truncated={props.message.truncated}
-          actorLabel={
-            props.message.role === "user"
-              ? t("common.chatActorYou")
-              : t("common.chatActorAssistant")
-          }
+          actorLabel={t(
+            props.message.role === "user" ? "common.chatActorYou" : "common.chatActorAssistant",
+          )}
         />
       }
     >
-      {(activity) => (
-        <ActivityCollapsibleCard
-          message={props.message}
-          activity={activity()}
-          stopped={props.stopped}
-          onActivityToggle={props.onActivityToggle}
-          onNavigate={props.onNavigate}
-        />
-      )}
+      {(activity) => {
+        const status = () => activityStatus(props.message, props.stopped);
+        return (
+          <Collapsible
+            class={`agent-activity group/activity ${status()} shrink-0 min-w-0 rounded-xs bg-transparent`}
+            onOpenChange={(open) => props.onActivityToggle?.(open)}
+          >
+            <CollapsibleTrigger
+              class={`agent-activity-heading grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer leading-[1.25] hover:bg-card-hover/60 [&>svg]:size-3 [&>svg]:text-ink-faint [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${status() === "error" ? "bg-danger-surface" : ""}`}
+            >
+              <Icon name="chevron" />
+              <span class="activity-name sr-only">{activity().name}</span>
+              <span
+                class="activity-command min-w-0 overflow-hidden text-ink-muted font-mono text-[11.5px] leading-[1.3] text-ellipsis whitespace-nowrap"
+                title={props.message.text}
+              >
+                {props.message.text}
+              </span>
+              <span class="activity-status inline-flex items-center gap-1 text-ink-faint font-sans text-[11px] leading-[1.2] whitespace-nowrap">
+                <span
+                  class={`activity-indicator size-[6px] flex-none rounded-full ${activityIndicatorClass(status())}`}
+                  aria-hidden="true"
+                />
+                {activityStatusLabel(status(), activity().status)}
+              </span>
+            </CollapsibleTrigger>
+            <CollapsiblePanel class="agent-activity-content mt-0.5 mb-1 ml-3 py-1.5 px-2.5 rounded-xs border border-line-subtle bg-code/80">
+              <Show when={status() === "interrupted"}>
+                <p class={ACTIVITY_NOTE_CLASS} role="note">
+                  {t("common.chatActivityInterruptedNote")}
+                </p>
+              </Show>
+              <Show when={activity().navigation && props.onNavigate}>
+                <div class="agent-activity-navigation flex flex-wrap gap-y-1 gap-x-3 mb-1.5">
+                  <button
+                    type="button"
+                    class={ACTIVITY_NAV_BUTTON_CLASS}
+                    onClick={() => props.onNavigate?.(props.message, "file")}
+                  >
+                    {t("common.chatOpenFileInIde")}
+                  </button>
+                  <Show when={activity().navigation?.diff}>
+                    <button
+                      type="button"
+                      class={ACTIVITY_NAV_BUTTON_CLASS}
+                      onClick={() => props.onNavigate?.(props.message, "diff")}
+                    >
+                      {t("common.chatOpenRecordedDiff")}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+              <pre class={`activity-command-full m-0 ${ACTIVITY_PRE_CLASS}`}>
+                {props.message.text}
+              </pre>
+              <Show when={activity().detail}>
+                {(detail) => (
+                  <pre class={`activity-output mt-1.5 mb-0 mx-0 ${ACTIVITY_PRE_CLASS}`}>
+                    {detail()}
+                  </pre>
+                )}
+              </Show>
+              <Show when={activity().truncated}>
+                <p class={ACTIVITY_NOTE_CLASS} role="note">
+                  {t("common.chatActivityTruncatedNote")}
+                </p>
+              </Show>
+            </CollapsiblePanel>
+          </Collapsible>
+        );
+      }}
     </Show>
-  );
-}
-
-const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
-
-function isGroupedActivityHidden(
-  message: AgentMessage,
-  total: number,
-  expanded: boolean,
-  stopped: boolean | undefined,
-  opened: ReadonlySet<string>,
-): boolean {
-  const toolName = message.activity?.name?.toLowerCase() ?? "";
-  const keepErroredVisible =
-    message.activity?.status === "error" && !COLLAPSIBLE_ERROR_TOOLS.has(toolName);
-  return (
-    total > 1 &&
-    !expanded &&
-    !activeActivity(message, stopped) &&
-    activityStatus(message, stopped) !== "interrupted" &&
-    !keepErroredVisible &&
-    !opened.has(message.id)
   );
 }
 
@@ -206,6 +172,19 @@ export function ChangeAgentActivityGroup(props: {
   const [opened, setOpened] = createSignal<ReadonlySet<string>>(new Set());
   const contentID = () =>
     `activity-group-${props.messages[0]?.id.replaceAll(/[^a-zA-Z0-9_-]/g, "-")}`;
+  const isHidden = (message: AgentMessage) => {
+    const keepErrored =
+      message.activity?.status === "error" &&
+      !COLLAPSIBLE_ERROR_TOOLS.has(message.activity.name.toLowerCase());
+    return (
+      props.messages.length > 1 &&
+      !expanded() &&
+      !activeActivity(message, props.stopped) &&
+      activityStatus(message, props.stopped) !== "interrupted" &&
+      !keepErrored &&
+      !opened().has(message.id)
+    );
+  };
   return (
     <fieldset
       class="agent-activity-group min-w-0 m-0 p-0 border-0"
@@ -234,15 +213,7 @@ export function ChangeAgentActivityGroup(props: {
       <div id={contentID()} class="activity-group-calls [&>[hidden]]:hidden">
         <For each={props.messages} keyed={(message) => message.id}>
           {(message) => (
-            <div
-              hidden={isGroupedActivityHidden(
-                message(),
-                props.messages.length,
-                expanded(),
-                props.stopped,
-                opened(),
-              )}
-            >
+            <div hidden={isHidden(message())}>
               <ChangeAgentMessage
                 message={message()}
                 stopped={props.stopped ?? false}
@@ -345,40 +316,19 @@ const proposalTicketSchema = z.object({
   title: z.string().trim().min(1),
   description: z.string().optional(),
 });
-
 const proposalEpicSchema = z.object({
-  epic: z.object({
-    title: z.string().trim().min(1),
-    description: z.string().default(""),
-  }),
-  members: z
-    .array(
-      z.object({
-        title: z.string().trim().min(1),
-      }),
-    )
-    .default([]),
+  epic: z.object({ title: z.string().trim().min(1), description: z.string().default("") }),
+  members: z.array(z.object({ title: z.string().trim().min(1) })).default([]),
 });
 
-interface ProposalCardPreview {
-  readonly kind: "spec" | "epic";
-  readonly badge: string;
-  readonly title: string;
-  readonly summary: string;
-  readonly checklistLabel: string;
-  readonly checklistItems: readonly string[];
-  readonly memberCount?: number | undefined;
-  readonly showBodyNote: boolean;
-}
-
-function parseProposalCardPreview(entry: ConversationEntry): ProposalCardPreview | undefined {
+function parseProposalCardPreview(entry: ConversationEntry) {
   const epicParsed = proposalEpicSchema.safeParse(entry.payload["epicProposal"]);
   if (epicParsed.success) {
     const { epic, members } = epicParsed.data;
     const summary = epic.description.trim();
     const body = entry.body.trim();
     return {
-      kind: "epic",
+      kind: "epic" as const,
       badge: t("common.chatEpicProposal"),
       title: epic.title,
       summary: summary || body,
@@ -394,111 +344,29 @@ function parseProposalCardPreview(entry: ConversationEntry): ProposalCardPreview
     const summary = requirementParsed.data.summary.trim();
     const body = entry.body.trim();
     return {
-      kind: "spec",
+      kind: "spec" as const,
       badge: t("common.chatSpecProposal"),
       title: ticketParsed.success ? ticketParsed.data.title : t("common.chatProposedSpecification"),
       summary,
       checklistLabel: t("common.chatAcceptanceCriteria"),
       checklistItems: requirementParsed.data.acceptanceCriteria,
+      memberCount: undefined,
       showBodyNote: Boolean(body && body !== summary),
     };
   }
   return undefined;
 }
 
-const DIFF_LINE_BASE_CLASS =
-  "spec-diff-line flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45]";
-const DIFF_REMOVED_CLASS =
-  "bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-ink-muted line-through";
-const DIFF_ADDED_CLASS = "bg-[color-mix(in_srgb,var(--color-success)_11%,transparent)] text-ink";
-
-function DiffChangeBlock(props: { change: { readonly before: string; readonly after: string } }) {
-  return (
-    <div class="spec-diff-block grid gap-1 m-0 p-0 list-none">
-      <p class={`${DIFF_LINE_BASE_CLASS} is-removed ${DIFF_REMOVED_CLASS}`}>
-        − {props.change.before}
-      </p>
-      <p class={`${DIFF_LINE_BASE_CLASS} is-added ${DIFF_ADDED_CLASS}`}>+ {props.change.after}</p>
-    </div>
-  );
-}
-
-function ProposalDiffSection(props: { diff: SpecProposalDiff }) {
-  return (
-    <section class="spec-proposal-diff grid gap-2" aria-label={t("common.chatSpecChangesAria")}>
-      <Show when={props.diff.titleChange}>{(change) => <DiffChangeBlock change={change()} />}</Show>
-      <Show when={props.diff.summaryChange}>
-        {(change) => <DiffChangeBlock change={change()} />}
-      </Show>
-      <Show when={props.diff.criteria.length > 0}>
-        <ul class="spec-diff-criteria grid gap-1 m-0 p-0 list-none">
-          <For each={props.diff.criteria}>
-            {(line) => (
-              <li
-                class={`${DIFF_LINE_BASE_CLASS} is-${line.kind} ${
-                  line.kind === "added"
-                    ? DIFF_ADDED_CLASS
-                    : line.kind === "removed"
-                      ? DIFF_REMOVED_CLASS
-                      : "text-ink-muted"
-                }`}
-              >
-                <span class="spec-diff-sign flex-none font-mono font-semibold" aria-hidden="true">
-                  {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : "·"}
-                </span>
-                <span>
-                  <InlineCodeText text={line.text} />
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-    </section>
-  );
-}
-
-function ProposalSummaryBody(props: {
-  card: ProposalCardPreview;
-  visibleCriteria: readonly string[];
-  remainingCriteria: number;
-}) {
-  return (
-    <>
-      <Show when={props.card.summary}>
-        {(summary) => (
-          <p class="spec-proposal-summary m-0 text-ink-muted text-sm leading-[1.55] [overflow-wrap:anywhere] line-clamp-2">
-            <InlineCodeText text={summary()} />
-          </p>
-        )}
-      </Show>
-      <Show when={props.visibleCriteria.length > 0}>
-        <ul class="spec-proposal-checklist grid gap-1.5 m-0 p-0 list-none text-ink text-sm leading-[1.45]">
-          <For each={props.visibleCriteria}>
-            {(criterion) => (
-              <li class="spec-proposal-checklist-item grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
-                <span
-                  class="spec-proposal-checkbox size-[13px] mt-1 border-[1.5px] border-line-strong rounded-[3.5px] bg-input"
-                  aria-hidden="true"
-                />
-                <span class="spec-proposal-criterion-text line-clamp-1 text-xs text-ink-soft">
-                  <InlineCodeText text={criterion} />
-                </span>
-              </li>
-            )}
-          </For>
-          <Show when={props.remainingCriteria > 0}>
-            <li class="spec-proposal-more pl-5 text-ink-faint font-mono text-xs font-medium leading-[1.3]">
-              {props.remainingCriteria === 1
-                ? t("common.chatMoreCriteriaOne")
-                : t("common.chatMoreCriteria", { count: props.remainingCriteria })}
-            </li>
-          </Show>
-        </ul>
-      </Show>
-    </>
-  );
-}
+const DiffChangeBlock = (props: {
+  change: { readonly before: string; readonly after: string };
+}) => (
+  <div class="spec-diff-block grid gap-1 m-0 p-0 list-none">
+    <p class={`${DIFF_LINE_BASE_CLASS} is-removed ${DIFF_REMOVED_CLASS}`}>
+      − {props.change.before}
+    </p>
+    <p class={`${DIFF_LINE_BASE_CLASS} is-added ${DIFF_ADDED_CLASS}`}>+ {props.change.after}</p>
+  </div>
+);
 
 function ConversationProposalCard(props: {
   entry: ConversationEntry;
@@ -514,16 +382,17 @@ function ConversationProposalCard(props: {
   const entry = () => props.entry;
   const preview = createMemo(() => parseProposalCardPreview(entry()));
   const isEpic = () => Boolean(entry().payload["epicProposal"]);
-  const actionLabel = () => {
-    if (isEpic()) return t("common.chatReviewEpic");
-    if (props.createdTicketId || entry().payload["ticketId"]) return t("common.chatOpenSpec");
-    return t("common.chatReviewCreateTicket");
-  };
+  const actionLabel = () =>
+    t(
+      isEpic()
+        ? "common.chatReviewEpic"
+        : props.createdTicketId || entry().payload["ticketId"]
+          ? "common.chatOpenSpec"
+          : "common.chatReviewCreateTicket",
+    );
   const visibleCriteria = () => preview()?.checklistItems.slice(0, 2) ?? [];
-  const remainingCriteria = () => {
-    const current = preview();
-    return current ? Math.max(0, current.checklistItems.length - visibleCriteria().length) : 0;
-  };
+  const remainingCriteria = () =>
+    Math.max(0, (preview()?.checklistItems.length ?? 0) - visibleCriteria().length);
   const [showDiff, setShowDiff] = createSignal(true);
   const proposalDiff = createMemo(() => {
     const current = preview();
@@ -536,8 +405,7 @@ function ConversationProposalCard(props: {
   });
 
   const clock = () => formatChatClock(entry().createdAt);
-  const bodyText = createMemo(() => entry().body);
-  const bodyHTML = createMemo(() => markdownHTML(bodyText()));
+  const bodyHTML = createMemo(() => markdownHTML(entry().body));
 
   return (
     <>
@@ -552,9 +420,7 @@ function ConversationProposalCard(props: {
       </Show>
 
       <article
-        class={`agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none${
-          isEpic() ? " is-epic" : ""
-        }${props.grouped || preview()?.showBodyNote ? " is-grouped mt-1" : " mt-2.5"}`}
+        class={`agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none${isEpic() ? " is-epic" : ""}${props.grouped || preview()?.showBodyNote ? " is-grouped mt-1" : " mt-2.5"}`}
         id={`conversation-entry-${entry().id}`}
         tabindex="-1"
         title={clock() || undefined}
@@ -569,7 +435,7 @@ function ConversationProposalCard(props: {
             <Icon name={isEpic() ? "epic" : "ticket"} />
             <span>
               {preview()?.badge ??
-                (isEpic() ? t("common.chatEpicProposal") : t("common.chatSpecProposal"))}
+                t(isEpic() ? "common.chatEpicProposal" : "common.chatSpecProposal")}
             </span>
           </span>
           <Show when={proposalDiff()?.hasDiff ? proposalDiff() : undefined}>
@@ -580,7 +446,7 @@ function ConversationProposalCard(props: {
                 aria-pressed={showDiff() ? "true" : "false"}
                 onClick={() => setShowDiff((open) => !open)}
               >
-                {showDiff() ? t("common.chatDiff") : t("common.chatViewDiff")}
+                {t(showDiff() ? "common.chatDiff" : "common.chatViewDiff")}
                 <Show when={diff().addedCount > 0}>
                   <span class="is-added text-success">+{diff().addedCount}</span>
                 </Show>
@@ -618,14 +484,81 @@ function ConversationProposalCard(props: {
             <Show
               when={proposalDiff()?.hasDiff && showDiff() ? proposalDiff() : undefined}
               fallback={
-                <ProposalSummaryBody
-                  card={card()}
-                  visibleCriteria={visibleCriteria()}
-                  remainingCriteria={remainingCriteria()}
-                />
+                <>
+                  <Show when={card().summary}>
+                    {(summary) => (
+                      <p class="spec-proposal-summary m-0 text-ink-muted text-sm leading-[1.55] [overflow-wrap:anywhere] line-clamp-2">
+                        <InlineCodeText text={summary()} />
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={visibleCriteria().length > 0}>
+                    <ul class="spec-proposal-checklist grid gap-1.5 m-0 p-0 list-none text-ink text-sm leading-[1.45]">
+                      <For each={visibleCriteria()}>
+                        {(criterion) => (
+                          <li class="spec-proposal-checklist-item grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
+                            <span
+                              class="spec-proposal-checkbox size-[13px] mt-1 border-[1.5px] border-line-strong rounded-[3.5px] bg-input"
+                              aria-hidden="true"
+                            />
+                            <span class="spec-proposal-criterion-text line-clamp-1 text-xs text-ink-soft">
+                              <InlineCodeText text={criterion} />
+                            </span>
+                          </li>
+                        )}
+                      </For>
+                      <Show when={remainingCriteria() > 0}>
+                        <li class="spec-proposal-more pl-5 text-ink-faint font-mono text-xs font-medium leading-[1.3]">
+                          {remainingCriteria() === 1
+                            ? t("common.chatMoreCriteriaOne")
+                            : t("common.chatMoreCriteria", { count: remainingCriteria() })}
+                        </li>
+                      </Show>
+                    </ul>
+                  </Show>
+                </>
               }
             >
-              {(diff) => <ProposalDiffSection diff={diff()} />}
+              {(diff) => (
+                <section
+                  class="spec-proposal-diff grid gap-2"
+                  aria-label={t("common.chatSpecChangesAria")}
+                >
+                  <Show when={diff().titleChange}>
+                    {(change) => <DiffChangeBlock change={change()} />}
+                  </Show>
+                  <Show when={diff().summaryChange}>
+                    {(change) => <DiffChangeBlock change={change()} />}
+                  </Show>
+                  <Show when={diff().criteria.length > 0}>
+                    <ul class="spec-diff-criteria grid gap-1 m-0 p-0 list-none">
+                      <For each={diff().criteria}>
+                        {(line) => (
+                          <li
+                            class={`${DIFF_LINE_BASE_CLASS} is-${line.kind} ${
+                              line.kind === "added"
+                                ? DIFF_ADDED_CLASS
+                                : line.kind === "removed"
+                                  ? DIFF_REMOVED_CLASS
+                                  : "text-ink-muted"
+                            }`}
+                          >
+                            <span
+                              class="spec-diff-sign flex-none font-mono font-semibold"
+                              aria-hidden="true"
+                            >
+                              {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : "·"}
+                            </span>
+                            <span>
+                              <InlineCodeText text={line.text} />
+                            </span>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </Show>
+                </section>
+              )}
             </Show>
           )}
         </Show>

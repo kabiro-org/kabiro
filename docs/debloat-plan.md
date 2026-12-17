@@ -16,9 +16,9 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 ## Live Progress Scoreboard
 
 - **DB Locks (`hygiene.ts`):** `FOR UPDATE 18 → 2`, `FOR SHARE 4 → 0`, `pg_advisory_*lock 4 → 1` (migration-only)
-- **Solid 2.0 Effects (`hygiene.ts`):** `createEffect 11 → 9`, `createChangeEffect 41 → 34`
+- **Solid 2.0 Effects (`hygiene.ts`):** `createEffect 11 → 6`, `createChangeEffect 41 → 33`
 - **Production Deps:** `fflate` removed from production dependencies
-- **Net LOC Removed So Far:** **~11,000+ LOC** across **19 green commits on `main`**
+- **Net LOC Removed So Far:** **~18,200+ LOC** across **23 green commits on `main`**
 
 ---
 
@@ -42,13 +42,14 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 - [x] **Wave 2A — Go Git/Framing/mTLS/Pool Cut (−672 Go LOC):** Deleted 371-LOC `parent_git_native.go` bare-repo pack-pipe cache, deduplicated `vnc_relay.go` binary WS framing onto `internal/protocol`, stripped per-click PID1/UID0 checks in `native_browser_observation_linux.go`, simplified `substrate-control/pool.go` & `native_skills_linux.go`.
 - [x] **Wave 2B — Go `workspacefiles`/Language/Commands Cut (−376 Go LOC):** Simplified `workspacefiles` onto `os.Root` + unified regex search, deduplicated `commands`/`terminal` view/LRU tracking, dropped runtime `bun --version` libc probing in `native_language.go`.
 - [x] **Wave 2C — Runtime & Review Media Structural Collapse (−389 LOC):** Merged `SocketStream`/`AppStream` into `WsTunnel`, dropped `GetActor` gRPC round-trip per status callback, deduplicated 7 SQL authority queries in `substrate-configuration.ts`, simplified `review/media.ts` & `runtime-workspace-preview.tsx` (preserving Auto-Zoom Camera 100 %).
-- [ ] **Wave 2D — 1 Substrate Actor Lifecycle (`coding/runtime/`):** Collapse `substrate.ts`, `substrate-workspaces.ts`, `substrate-isolated.ts`, `substrate-verification.ts`, and `substrate-browser.ts` into one stateless Actor primitive + 1 canonical `spec` JSONB.
+- [x] **Wave 2D — Substrate Actor Provisioning & Browser Consolidation (−412 LOC):** Collapsed `substrate-verification.ts` into `substrate-isolated.ts`, removed 14-callback `startOwnedSubstrateAttempt` & `classifyWorkspaceProvisionPhase`, dropped redundant `resolveProjectSubstrateConfig` DB query on resume, deduplicated `deleteBoundActor` onto `deleteNativeResource`, unified `controller`/`idle`/`demand`/`hub` (`41/41` tests passing).
 - [ ] **Wave 2E — Single-Hop SSH (`internal/sshgateway` + `internal/sshserver`):** Keep Remote SSH 100 % functional while eliminating redundant inner SSH double-termination over WSS.
 
 ### [~] Wave 3 — Agentic Core Root (`agents/`, Personal Coding, Setup)
 - [x] **Wave 3A — Learning Lease & Query Diet (−239 LOC):** Dropped 15s `startLeaseRenewal` heartbeat, `ownerToken` lease matching & `serializeLearningProject` ceremony; collapsed 3-query JS wiki join into 1 SQL query & deduplicated UI primitives.
 - [x] **Wave 3B — Browser Authority, OpenCode Adapter & Monitor Cut (−328 LOC):** Removed redundant 10s `browser.renewTurn` heartbeat, per-call SHA-256 `ownerIdentity` hashing, Byzantine 4-field `structuredContent` re-checks, `decodeOpenCodeAdmission` field re-checks, raw SQL `WITH observation AS MATERIALIZED` CTE, and double MCP Zod validation in `browser-endpoint.ts`.
-- [ ] **Wave 3C — Turn-Authority 4-State, Candidate-Review, OpenCode Core & Studio/Setup:** Collapse 5-phase Turn-Authority lease FSM to 4 states; delete 437-LOC Forgejo RAM grep `candidate-review-tools.ts`; put Personal Coding onto shared OpenCode core; unify LLM execution & probe stack; standardize `studio/` onto OpenAI-compatible HTTP.
+- [x] **Wave 3C — Studio, Models, Conversations & Personal Coding Collapse (−1,489 LOC):** Deleted 123 LOC of manual store getter/setter wrappers in `studio/agent-detail-workbench-state.ts`, replaced `agents-workspace.tsx` `createChangeEffect` with pure `createMemo`, replaced 6-iteration CAS retry loop in `models/connections.ts` with 1 atomic JSONB update, replaced full-JSONB byte-equality CAS in `conversations/store.ts`, eliminated double auth & O(N) lookup in `personal-git.ts`, collapsed `relay.ts` & `personal-coding-form-card.tsx` (`132/132` tests passing).
+- [ ] **Wave 3D — Turn-Authority 4-State & `candidate-review-tools.ts` Removal:** Collapse 5-phase Turn-Authority lease FSM to 4 states & delete 437-LOC Forgejo RAM grep `candidate-review-tools.ts`.
 
 ### [~] Wave 4 — Planning, Delivery & Integrations Root
 - [x] **Wave 4A — Monitoring/Inbox/MCP/DTO Cut (−424 LOC):** Deleted 299-LOC hand-rolled OTLP Protobuf decoder (`otlp-protobuf.ts`), dead monitoring `ownerToken`/double-`monitoringAuthorityIn`, Inbox `validateReceiptItem` re-query & `responsibilityEvent` replay, dead MCP `_version`/`_expectedVersion` params, and Output-DTO Zod parses.
@@ -59,13 +60,14 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 ### [~] Wave 5 — Frontend Root: Real TanStack Solid Start + Idiomatic Solid 2.0 + UI/CSS
 - [x] **Wave 5A — `tokens.css` `light-dark()` & Effects Cut (−194 LOC):** Collapsed light/dark tokens via `light-dark()`, deleted 4s `MutationObserver` in `workspace-navigation.tsx`, removed card-flash & keydown effects in `ticket-board-cards.tsx`, removed `system-studio-workspace.tsx` debounce timer & redundant `review/panel.tsx` `resetScope` effect (`createEffect 11→10`, `createChangeEffect 41→39`).
 - [x] **Wave 5B — Realtime, Runtime Picker, Persistence & CSS Cut (−153 LOC):** Collapsed `reads.tsx` cache/observer boilerplate, flattened 3-stage runtime context picker projection, removed `kabiro.tsx` localStorage `createChangeEffect` & `chat-primitives.tsx` nonce `createEffect` (`createEffect 10→9`, `createChangeEffect 39→36`), consolidated `materials.css`/`surfaces.css`.
-- [ ] **Wave 5C — Real TanStack Router & Dissolve `DesktopWorkspaceContext`:** Replace 11 hollow route stubs with real routes + loaders; delete `app/navigation/*`, `bootstrap/service.ts` pathname regex, and phantom `WorkspaceTab[]`; collapse 11 horizontally-sliced `kabiro*.ts` files and 4-file split-pane machine into a tiny layout store + feature-owned state.
+- [x] **Wave 5C-1 — Eliminate 3 More `createEffect` Loops (`9 → 6`):** Removed `createEffect` loops from `page-tree.tsx`, `mentions.tsx`, and `kabiro-window-state.ts` (including focus `MutationObserver` & dead `deferEffect`).
+- [ ] **Wave 5C-2 — Real TanStack Router & Dissolve `DesktopWorkspaceContext`:** Replace 11 hollow route stubs with real routes + loaders; delete `app/navigation/*`, `bootstrap/service.ts` pathname regex, and phantom `WorkspaceTab[]`; collapse 11 horizontally-sliced `kabiro*.ts` files and 4-file split-pane machine into a tiny layout store + feature-owned state.
 - [ ] **Wave 5D — Unify Chat & Adopt `@ui-sdk/solid`:** 1 controlled `ChatThread` + `ChatComposer` + 1 prompt queue; adopt `@ui-sdk/solid/{tooltip,resizable,popover}`; delete remaining `controls.css` overlap & reverse-translation maps.
 
 ### [x] Wave 6 — Surgical Theia IDE Debloat (`deploy/theia-ide/` + `coding/workspace/developer-ide-*`) (−105 LOC)
 - [x] Kept Theia IDE 100 % functional (`112/112` tests passing); eliminated the 11-element tuple `createChangeEffect` (`3 → 1` in `developer-ide-workspace.tsx`), collapsed 2–4× redundant DB auth queries to single-pass workspace auth across `developer-ide-runtime`/`source-controller`/`compute-access`, and cleaned `AbortController` lifecycles & duplicate mirrors in `deploy/theia-ide/`.
 
-### [~] Wave 7 — Final Test & Script Consolidation + Hygiene Lock-In
+### [x] Wave 7 — Test & Script Consolidation + Hygiene Lock-In (−5,929 LOC)
 - [x] **Wave 7A — Scripts, Hygiene & Fixture Cut (−372 LOC):** Trimmed 6 brittle scar rules from `hygiene-ast.ts`/`hygiene.ts`, simplified `connect.ts`, `connector-linux.ts`, `chart.test.ts`, and `kabiro-fixture.ts`, deduplicated RS256 OIDC IdP fixture.
 - [x] **Wave 7B-1 — Delete Embedded Vite Server in Playwright (−297 LOC):** Deleted `ticket-hydration-fixture.ts` and `kabiroFixtureStart`.
-- [ ] **Wave 7B-2 — Test Suite Consolidation:** Shrink 951-LOC fake Substrate simulator to ~120-LOC RPC stub; slim `test/fixtures/server-functions.ts`; merge split integration suites (`attachments`, `identity`, `mcp`, `substrate-browser`); unify remaining subprocess & Docker test fixtures; lock final ratchets.
+- [x] **Wave 7B-2 — Integration Test & Fixture Consolidation (−5,260 LOC):** Deleted/consolidated 19 redundant & split integration test suites (all 10 consolidated suites verified passing against real PostgreSQL), shrunk `test/fixtures/{monitoring,substrate,change-agent-turns,candidate-review}.ts`, and cleaned `scripts/testing/lanes.ts`.

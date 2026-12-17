@@ -32,10 +32,8 @@ import {
   AgentDetailContext,
   type AgentDetailContextValue,
   type DetailTab,
-  useAgentContentActions,
   useAgentDetailContext,
-  useAgentInstructionsState,
-  useAgentWorkbenchState,
+  useAgentWorkbench,
 } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
 import { AgentSessionAction } from "./agent-session-action";
@@ -91,19 +89,16 @@ export interface AgentStudioDetailProps {
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
 }
 
+const WORKBENCH_PILL_BTN =
+  "inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-transparent px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3";
+
 function AgentDetailHeader() {
   const ctx = useAgentDetailContext();
-  const dp = () => ctx.detail;
-  const agent = () => dp().agent;
+  const dp = ctx.detail;
   const evalCount = () => ctx.agentEvals().length;
   const evalPassedCount = () => ctx.agentEvals().filter((e) => e.lastStatus === "pass").length;
 
-  // Always 3 homogeneous tabs in the 42px WindowChromeBar (Q14A)
-  const tabs = (): ReadonlyArray<{
-    id: DetailTab;
-    label: () => string;
-    count?: () => number;
-  }> => [
+  const tabs: ReadonlyArray<{ id: DetailTab; label: () => string; count?: () => number }> = [
     { id: "configure", label: () => t("desktop.agentsTabConfigure") },
     { id: "chat", label: () => t("desktop.agentsTabChat") },
     { id: "quality", label: () => t("desktop.agentsNavActivity"), count: evalCount },
@@ -113,13 +108,13 @@ function AgentDetailHeader() {
     <>
       <WindowChromeBar
         class={
-          dp().orchestratorOpen
+          dp.orchestratorOpen
             ? undefined
             : "lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
         }
-        draggable={dp().windowChrome?.draggable}
-        onDragStart={dp().windowChrome?.onDragStart}
-        onContextMenu={dp().windowChrome?.onContextMenu}
+        draggable={dp.windowChrome?.draggable}
+        onDragStart={dp.windowChrome?.onDragStart}
+        onContextMenu={dp.windowChrome?.onContextMenu}
         start={
           <>
             <Button
@@ -129,24 +124,24 @@ function AgentDetailHeader() {
               aria-label={t("desktop.agentsBackToStudio")}
               data-tip={t("desktop.agentsBackToStudio")}
               data-tip-speed="quick"
-              onClick={() => dp().onBack()}
+              onClick={() => dp.onBack()}
             >
               <Icon name="arrow-left" />
             </Button>
             <Show
-              when={dp().switcherOptions.length > 1}
+              when={dp.switcherOptions.length > 1}
               fallback={
                 <div class="inline-flex min-w-0 items-center gap-1.5">
                   <span class="flex-none">
-                    <AgentOrb seed={agent().slug} size={18} />
+                    <AgentOrb seed={dp.agent.slug} size={18} />
                   </span>
                   <h1 class="m-0 truncate font-sans text-sm font-semibold text-ink">
-                    {agent().name}
+                    {dp.agent.name}
                   </h1>
                 </div>
               }
             >
-              <h1 class="sr-only">{agent().name}</h1>
+              <h1 class="sr-only">{dp.agent.name}</h1>
               <Menu>
                 <MenuTrigger
                   type="button"
@@ -154,23 +149,23 @@ function AgentDetailHeader() {
                   class={`${HEADER_SWITCHER_TRIGGER_CLASS} max-w-[200px] font-semibold`}
                 >
                   <span class="flex-none">
-                    <AgentOrb seed={agent().slug} size={16} />
+                    <AgentOrb seed={dp.agent.slug} size={16} />
                   </span>
-                  <span class="min-w-0 truncate">{agent().name}</span>
+                  <span class="min-w-0 truncate">{dp.agent.name}</span>
                   <span class={HEADER_TRIGGER_CHEVRON_CLASS} aria-hidden="true">
                     <Icon name="chevron" />
                   </span>
                 </MenuTrigger>
                 <MenuContent align="start" class="min-w-[220px]" aria-label={t("desktop.agents")}>
-                  <For each={dp().switcherOptions}>
+                  <For each={dp.switcherOptions}>
                     {(opt) => {
-                      const selected = () => opt.slug === agent().slug;
+                      const selected = () => opt.slug === dp.agent.slug;
                       return (
                         <MenuItem
                           value={opt.slug}
                           class={MENU_ACTIVE_ITEM_CLASS}
                           data-selected={selected() ? "true" : undefined}
-                          onSelect={() => dp().onSelectOption(opt.slug)}
+                          onSelect={() => dp.onSelectOption(opt.slug)}
                         >
                           <span class="inline-grid size-4 flex-none place-items-center">
                             <AgentOrb seed={opt.slug} size={14} />
@@ -193,20 +188,22 @@ function AgentDetailHeader() {
             </Show>
             <span
               class={`inline-flex flex-none items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium ${
-                agent().hasWorkspaceChanges
+                dp.agent.hasWorkspaceChanges
                   ? "bg-accent/70 text-river-deep"
                   : "bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink"
               }`}
             >
               <span
                 class={`size-1.5 rounded-full ${
-                  agent().hasWorkspaceChanges ? "bg-river-deep" : "bg-[var(--color-success)]"
+                  dp.agent.hasWorkspaceChanges ? "bg-river-deep" : "bg-[var(--color-success)]"
                 }`}
               />
               <span>
-                {agent().hasWorkspaceChanges
-                  ? t("desktop.agentsStatusModified")
-                  : t("desktop.agentsStatusLive")}
+                {t(
+                  dp.agent.hasWorkspaceChanges
+                    ? "desktop.agentsStatusModified"
+                    : "desktop.agentsStatusLive",
+                )}
               </span>
             </span>
           </>
@@ -214,13 +211,11 @@ function AgentDetailHeader() {
         center={
           <nav
             aria-label={t("desktop.agentsTabConfigure")}
-            class={`flex h-[42px] min-w-0 flex-none items-stretch ${
-              dp().orchestratorOpen ? "gap-3.5" : "gap-5"
-            }`}
+            class={`flex h-[42px] min-w-0 flex-none items-stretch ${dp.orchestratorOpen ? "gap-3.5" : "gap-5"}`}
           >
-            <For each={tabs()}>
+            <For each={tabs}>
               {(tab) => {
-                const active = () => ctx.wb.workbenchTab() === tab.id;
+                const active = () => ctx.wb.state.workbenchTab === tab.id;
                 return (
                   <button
                     type="button"
@@ -246,16 +241,16 @@ function AgentDetailHeader() {
         actions={
           <>
             <AgentSessionAction
-              projectID={dp().projectID}
-              active={dp().active}
-              chatOpen={dp().codingChatOpen}
-              personalWorkspaceID={dp().personalWorkspaceID}
-              agentName={agent().name}
+              projectID={dp.projectID}
+              active={dp.active}
+              chatOpen={dp.codingChatOpen}
+              personalWorkspaceID={dp.personalWorkspaceID}
+              agentName={dp.agent.name}
               evalSummary={
                 evalCount() > 0 ? { passed: evalPassedCount(), total: evalCount() } : undefined
               }
-              onViewOrchestrator={dp().onViewOrchestrator}
-              onOpenTicket={dp().onOpenTicket}
+              onViewOrchestrator={dp.onViewOrchestrator}
+              onOpenTicket={dp.onOpenTicket}
             />
             <Menu>
               <MenuTrigger
@@ -266,10 +261,10 @@ function AgentDetailHeader() {
                 <Icon name="more" />
               </MenuTrigger>
               <MenuContent align="end" class="w-60" aria-label={t("desktop.agentsMoreActionsAria")}>
-                <Show when={dp().onOpenIDE}>
+                <Show when={dp.onOpenIDE}>
                   <MenuItem
                     value="open-ide"
-                    onSelect={() => dp().onOpenIDE?.({ path: agent().path })}
+                    onSelect={() => dp.onOpenIDE?.({ path: dp.agent.path })}
                   >
                     <Icon name="ide" />
                     <span>{t("desktop.agentsOpenAgentInIde")}</span>
@@ -278,14 +273,14 @@ function AgentDetailHeader() {
                 <MenuItem
                   value="continue-orchestrator"
                   onSelect={() =>
-                    dp().onAskOrchestrator?.({
+                    dp.onAskOrchestrator?.({
                       focus: {
                         studio: "agents",
                         kind: "agent",
-                        id: agent().slug,
-                        label: agent().name,
+                        id: dp.agent.slug,
+                        label: dp.agent.name,
                       },
-                      mode: dp().canDevelop ? "build" : "plan",
+                      mode: dp.canDevelop ? "build" : "plan",
                       autoSend: false,
                     })
                   }
@@ -293,8 +288,8 @@ function AgentDetailHeader() {
                   <Icon name="agent" />
                   <span>{t("desktop.agentsContinueWithOrchestrator")}</span>
                 </MenuItem>
-                <Show when={dp().onOpenSystem}>
-                  <MenuItem value="open-system" onSelect={() => dp().onOpenSystem?.()}>
+                <Show when={dp.onOpenSystem}>
+                  <MenuItem value="open-system" onSelect={() => dp.onOpenSystem?.()}>
                     <Icon name="system" />
                     <span>{t("desktop.agentsOpenInSystem")}</span>
                   </MenuItem>
@@ -306,14 +301,14 @@ function AgentDetailHeader() {
         windowControls={
           <WindowControlCluster
             hasActions
-            onSwap={dp().windowChrome?.onSwap}
-            onClose={dp().windowChrome?.onClose}
-            closeLabel={dp().windowChrome?.closeLabel}
+            onSwap={dp.windowChrome?.onSwap}
+            onClose={dp.windowChrome?.onClose}
+            closeLabel={dp.windowChrome?.closeLabel}
           />
         }
       />
 
-      <Show when={ctx.instr.error()}>
+      <Show when={ctx.wb.instr.error}>
         {(msg) => (
           <div
             class="border-b border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-5 py-2 text-xs text-ink"
@@ -323,7 +318,7 @@ function AgentDetailHeader() {
           </div>
         )}
       </Show>
-      <Show when={!ctx.instr.error() ? ctx.instr.lastOutcome() : null}>
+      <Show when={!ctx.wb.instr.error ? ctx.wb.instr.lastOutcome : null}>
         {(outcome) => (
           <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] px-5 py-1.5 text-xs text-ink">
             <span>
@@ -350,7 +345,7 @@ function AgentDetailHeader() {
                 type="button"
                 class="cursor-pointer border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-ink"
                 aria-label={t("common.close")}
-                onClick={() => ctx.instr.setLastOutcome(null)}
+                onClick={() => ctx.wb.patchInstr({ lastOutcome: null })}
               >
                 ×
               </button>
@@ -362,49 +357,43 @@ function AgentDetailHeader() {
   );
 }
 
-const WORKBENCH_PILL_BTN =
-  "inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-transparent px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3";
-
 function PlaygroundSandboxBar() {
   const ctx = useAgentDetailContext();
-  const wb = () => ctx.wb;
-  const agent = () => ctx.detail.agent;
+  const dp = ctx.detail;
+  const wb = ctx.wb;
 
   const runtimeBadge = () => {
-    const rt = agent().runtime;
-    if (ctx.detail.workspaceAwake && rt?.kind === "http") {
-      const channels = ctx.detail.activeAppChannels ?? [];
+    const rt = dp.agent.runtime;
+    if (dp.workspaceAwake && rt?.kind === "http") {
+      const channels = dp.activeAppChannels ?? [];
       const appReady =
         rt.app === "app"
           ? channels.includes("app") || channels.includes("app-app")
           : channels.includes(`app-${rt.app}`);
-      if (appReady) {
-        return {
-          pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
-          dot: "bg-[var(--color-success)]",
-          label: t("desktop.agentsPlaygroundHttpBadge", { app: rt.app }),
-        };
-      }
-      return {
-        pill: "border-line-subtle bg-card text-ink-muted",
-        dot: "bg-[var(--color-warning)]",
-        label: t("desktop.agentsPlaygroundAppStoppedBadge", { app: rt.app }),
-      };
+      return appReady
+        ? {
+            pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
+            dot: "bg-[var(--color-success)]",
+            label: t("desktop.agentsPlaygroundHttpBadge", { app: rt.app }),
+          }
+        : {
+            pill: "border-line-subtle bg-card text-ink-muted",
+            dot: "bg-[var(--color-warning)]",
+            label: t("desktop.agentsPlaygroundAppStoppedBadge", { app: rt.app }),
+          };
     }
-    if (ctx.detail.workspaceAwake && rt?.kind === "command") {
+    if (dp.workspaceAwake && rt?.kind === "command")
       return {
         pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
         dot: "bg-[var(--color-success)]",
         label: t("desktop.agentsPlaygroundCliBadge"),
       };
-    }
-    if (!ctx.detail.workspaceAwake && rt) {
+    if (!dp.workspaceAwake && rt)
       return {
         pill: "border-line-subtle bg-card text-ink-muted",
         dot: "bg-ink-faint",
         label: t("desktop.agentsPlaygroundPausedBadge"),
       };
-    }
     return {
       pill: "border-line-accent/60 bg-accent/65 text-river-deep",
       dot: "bg-river-deep",
@@ -416,7 +405,7 @@ function PlaygroundSandboxBar() {
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/45 px-4 py-2">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <span class="flex-none">
-          <AgentOrb seed={agent().slug} size={18} />
+          <AgentOrb seed={dp.agent.slug} size={18} />
         </span>
         <span
           class={`inline-flex flex-none items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[11px] font-medium ${runtimeBadge().pill}`}
@@ -428,43 +417,41 @@ function PlaygroundSandboxBar() {
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
-        <Show when={wb().hasVoiceAdapter() || Boolean(wb().liveVoiceSession())}>
+        <Show when={wb.hasVoiceAdapter() || Boolean(wb.state.liveVoiceSession)}>
           <span
-            data-active={wb().liveVoiceSession() ? "true" : "false"}
+            data-active={wb.state.liveVoiceSession ? "true" : "false"}
             class="inline-flex flex-none items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-muted data-[active=true]:border-line-accent data-[active=true]:bg-accent/70 data-[active=true]:text-river-deep"
           >
             <span
-              class={`size-1.5 rounded-full ${
-                wb().liveVoiceSession() ? "animate-pulse bg-river-deep" : "bg-ink-faint"
-              }`}
+              class={`size-1.5 rounded-full ${wb.state.liveVoiceSession ? "animate-pulse bg-river-deep" : "bg-ink-faint"}`}
               aria-hidden="true"
             />
             <span>{t("desktop.agentsVoiceDirectRealtimeLabel")}</span>
           </span>
         </Show>
-        <Show when={agent().hasWorkspaceChanges && agent().existsOnMain !== false}>
+        <Show when={dp.agent.hasWorkspaceChanges && dp.agent.existsOnMain !== false}>
           <button
             type="button"
-            data-active={wb().compareMode() ? "true" : "false"}
+            data-active={wb.compareMode() ? "true" : "false"}
             class={WORKBENCH_PILL_BTN}
-            onClick={() => wb().setCompareMode((v) => !v)}
+            onClick={() => wb.patch({ compareMode: !wb.state.compareMode })}
           >
             {t("desktop.agentsChatCompareMain")}
           </button>
         </Show>
-        <Show when={wb().chatThreads().length > 1}>
+        <Show when={wb.chatThreads().length > 1}>
           <ChoiceSelect
             aria-label={t("desktop.agentsChatThreadLabel")}
             class="min-h-7 max-w-[180px] py-0.5 text-xs"
-            value={wb().threadId()}
-            options={wb()
+            value={wb.state.threadId}
+            options={wb
               .chatThreads()
               .map((item) => ({ value: item.id, label: `${item.label} (${item.count})` }))}
-            onChange={wb().loadThreadTurns}
+            onChange={wb.loadThreadTurns}
           />
         </Show>
-        <Show when={wb().turns.length > 0}>
-          <Button variant="ghost" size="xs" class="text-[11px]" onClick={() => wb().resetChat()}>
+        <Show when={wb.turns.length > 0}>
+          <Button variant="ghost" size="xs" class="text-[11px]" onClick={wb.resetChat}>
             {t("desktop.agentsChatReset")}
           </Button>
         </Show>
@@ -474,56 +461,45 @@ function PlaygroundSandboxBar() {
 }
 
 export function AgentStudioDetail(props: AgentStudioDetailProps) {
-  const instr = useAgentInstructionsState(props);
-  const contentActions = useAgentContentActions(props, instr);
-  const wb = useAgentWorkbenchState(props, instr);
-
+  const wb = useAgentWorkbench(props);
   const agentEvals = createMemo(() => props.evals.filter((e) => e.agentSlug === props.agent.slug));
   const agentRuns = createMemo(() => props.runs.filter((r) => r.agentSlug === props.agent.slug));
   const activeModelLabel = createMemo(
     () => props.agent.model || props.defaultModelId || t("common.projectDefault"),
   );
-
   const modelMismatch = createMemo(() => {
     const selected = (props.agent.model || "").trim();
     if (!selected || props.availableModels.length === 0) return undefined;
-    const normalized = selected.includes("/")
-      ? selected.slice(selected.indexOf("/") + 1)
-      : selected;
-    const matched = props.availableModels.some((candidate) => {
-      const c = candidate.trim();
-      const cBare = c.includes("/") ? c.slice(c.indexOf("/") + 1) : c;
-      return c === selected || c === normalized || cBare === normalized;
+    const bare = (m: string) => (m.includes("/") ? m.slice(m.indexOf("/") + 1) : m);
+    const normalized = bare(selected);
+    const matched = props.availableModels.some((c) => {
+      const trimmed = c.trim();
+      return trimmed === selected || trimmed === normalized || bare(trimmed) === normalized;
     });
     return matched ? undefined : selected;
   });
 
-  // Explicit 1-click AI action (Q18A exception: autoSend: true is intentional here)
-  function handoffGenerateEvals() {
-    const a = props.agent;
-    const targetPath = a.evalsPath || `agents/${a.slug}/evals.json`;
-    props.onAskOrchestrator?.({
-      focus: {
-        studio: "agents",
-        kind: "agent",
-        id: a.slug,
-        label: `${a.name} · ${t("common.tests")}`,
-      },
-      mode: props.canDevelop ? "build" : "plan",
-      autoSend: true,
-      message: `Generate regression eval test cases for **${a.name}** (\`${targetPath}\`). Preserve existing cases and custom fields, add clear categories and deterministic checks where appropriate, and match the language of the agent instructions.`,
-    });
-  }
-
   const detailContext: AgentDetailContextValue = {
     detail: props,
-    instr,
-    contentActions,
     wb,
     agentEvals,
     activeModelLabel,
     modelMismatch,
-    onGenerateEvals: handoffGenerateEvals,
+    onGenerateEvals() {
+      const a = props.agent;
+      const targetPath = a.evalsPath || `agents/${a.slug}/evals.json`;
+      props.onAskOrchestrator?.({
+        focus: {
+          studio: "agents",
+          kind: "agent",
+          id: a.slug,
+          label: `${a.name} · ${t("common.tests")}`,
+        },
+        mode: props.canDevelop ? "build" : "plan",
+        autoSend: true,
+        message: `Generate regression eval test cases for **${a.name}** (\`${targetPath}\`). Preserve existing cases and custom fields, add clear categories and deterministic checks where appropriate, and match the language of the agent instructions.`,
+      });
+    },
   };
 
   return (
@@ -533,7 +509,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
 
         <section class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <Switch>
-            <Match when={wb.workbenchTab() === "configure"}>
+            <Match when={wb.state.workbenchTab === "configure"}>
               <div class="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] px-5 py-6">
                 <div class="mx-auto grid w-full max-w-[780px] min-w-0 grid-cols-1 gap-6 [&>*]:min-w-0">
                   <Show when={modelMismatch()}>
@@ -558,19 +534,19 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
               </div>
             </Match>
 
-            <Match when={wb.workbenchTab() === "chat"}>
+            <Match when={wb.state.workbenchTab === "chat"}>
               <div class="flex min-h-0 flex-1 flex-col">
                 <PlaygroundSandboxBar />
                 <AgentStudioChatPane />
               </div>
             </Match>
 
-            <Match when={wb.workbenchTab() === "quality"}>
+            <Match when={wb.state.workbenchTab === "quality"}>
               <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <header class="flex h-10 flex-none items-center justify-between gap-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_25%,transparent)] px-5">
                   <SettingsScopeTabs
                     label={t("desktop.agentsNavActivity")}
-                    value={wb.qualitySubTab()}
+                    value={wb.state.qualitySubTab}
                     options={[
                       { id: "evals", label: `${t("common.tests")} (${agentEvals().length})` },
                       {
@@ -578,11 +554,11 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                         label: `${t("desktop.agentsTracesCatalogTitle")} (${agentRuns().length})`,
                       },
                     ]}
-                    onChange={wb.setQualitySubTab}
+                    onChange={(qualitySubTab) => wb.patch({ qualitySubTab })}
                   />
                 </header>
                 <Show
-                  when={wb.qualitySubTab() === "evals"}
+                  when={wb.state.qualitySubTab === "evals"}
                   fallback={
                     <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
                       <TracesList
@@ -595,8 +571,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                         onReplayInChat={(_slug, prompt) => {
                           wb.setWorkbenchTab("chat");
                           wb.resetChat();
-                          wb.setChatInput(prompt);
-                          wb.setReplayHintVisible(true);
+                          wb.patch({ chatInput: prompt, replayHintVisible: true });
                         }}
                         onReplayWorkflow={(wfId) => props.onOpenWorkflow?.(wfId)}
                         onInvestigateWithAI={(input) =>

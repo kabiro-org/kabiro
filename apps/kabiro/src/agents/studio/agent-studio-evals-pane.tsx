@@ -73,23 +73,23 @@ export function EvalStatusTitle(props: { item: AgentEvalView; showInlineScore?: 
 function summarizeChecks(item: AgentEvalView): string[] {
   const c = item.checks;
   if (!c) return [];
-  const pills: string[] = [];
-  if (c.expectedTools?.length) pills.push(`tools: ${c.expectedTools.join(", ")}`);
-  if (c.anyOfTools?.length) pills.push(`any tool: ${c.anyOfTools.join(" | ")}`);
-  if (c.forbiddenTools?.length) pills.push(`no tool: ${c.forbiddenTools.join(", ")}`);
-  if (c.minSources !== undefined) pills.push(`≥ ${c.minSources} src`);
-  if (c.maxLatencyMs !== undefined) pills.push(`≤ ${formatDuration(c.maxLatencyMs)}`);
-  if (c.expectBlocked) pills.push("guardrail block");
-  if (c.mustMatch?.length || c.mustMatchAny?.length) pills.push("pattern match");
-  return pills;
+  return [
+    ...(c.expectedTools?.length ? [`tools: ${c.expectedTools.join(", ")}`] : []),
+    ...(c.anyOfTools?.length ? [`any tool: ${c.anyOfTools.join(" | ")}`] : []),
+    ...(c.forbiddenTools?.length ? [`no tool: ${c.forbiddenTools.join(", ")}`] : []),
+    ...(c.minSources !== undefined ? [`≥ ${c.minSources} src`] : []),
+    ...(c.maxLatencyMs !== undefined ? [`≤ ${formatDuration(c.maxLatencyMs)}`] : []),
+    ...(c.expectBlocked ? ["guardrail block"] : []),
+    ...(c.mustMatch?.length || c.mustMatchAny?.length ? ["pattern match"] : []),
+  ];
 }
 
 export function AgentStudioEvalsPane() {
   const ctx = useAgentDetailContext();
-  const wb = () => ctx.wb;
-  const agent = () => ctx.detail.agent;
-  const evals = () => ctx.agentEvals();
-  const canEditEvals = () => Boolean(agent().evalsPath && ctx.detail.canContribute);
+  const wb = ctx.wb;
+  const dp = ctx.detail;
+  const evals = ctx.agentEvals;
+  const canEditEvals = () => Boolean(dp.agent.evalsPath && dp.canContribute);
   const [ui, setUi] = createStore({
     categoryFilter: "all",
     searchQuery: "",
@@ -104,6 +104,10 @@ export function AgentStudioEvalsPane() {
     importProgress: null as { done: number; total: number } | null,
     importError: "",
   });
+  const patchUi = (partial: Partial<typeof ui>) =>
+    setUi((s) => {
+      Object.assign(s, partial);
+    });
   let importFileInput: HTMLInputElement | undefined;
 
   const categories = createMemo(() =>
@@ -130,42 +134,23 @@ export function AgentStudioEvalsPane() {
           total: ui.importProgress.total,
         })
       : null;
-  const openImportPanel = () =>
-    setUi((s) => {
-      s.mode = "import";
-      s.importError = "";
-    });
 
   async function submitNewEval(event: Event) {
     event.preventDefault();
     const [name, prompt, expected] = [ui.name.trim(), ui.prompt.trim(), ui.expected.trim()];
     if (!name || !prompt || !expected) return;
     const category = ui.category.trim() || undefined;
-    if (await wb().upsertEval({ ...(category ? { category } : {}), name, prompt, expected })) {
-      setUi((s) => {
-        s.category = "";
-        s.name = "";
-        s.prompt = "";
-        s.expected = "";
-        s.mode = "none";
-      });
-    }
+    if (await wb.upsertEval({ ...(category ? { category } : {}), name, prompt, expected }))
+      patchUi({ category: "", name: "", prompt: "", expected: "", mode: "none" });
   }
 
   async function handleImportFile(file: File | undefined) {
     if (!file) return;
-    setUi((s) => {
-      s.importError = "";
-    });
+    patchUi({ importError: "" });
     try {
-      const text = await file.text();
-      setUi((s) => {
-        s.importText = text;
-      });
+      patchUi({ importText: await file.text() });
     } catch {
-      setUi((s) => {
-        s.importError = "Failed to read file.";
-      });
+      patchUi({ importError: "Failed to read file." });
     } finally {
       if (importFileInput) importFileInput.value = "";
     }
@@ -175,41 +160,28 @@ export function AgentStudioEvalsPane() {
     event.preventDefault();
     if (ui.importing) return;
     const parsed = parseEvalImportText(ui.importText);
-    if (!parsed.ok) {
-      setUi((s) => {
-        s.importError = parsed.error;
-      });
-      return;
-    }
-    setUi((s) => {
-      s.importing = true;
-      s.importError = "";
-      s.importProgress = { done: 0, total: parsed.cases.length };
+    if (!parsed.ok) return patchUi({ importError: parsed.error });
+    patchUi({
+      importing: true,
+      importError: "",
+      importProgress: { done: 0, total: parsed.cases.length },
     });
     try {
-      const outcome = await wb().importEvalBatch(parsed.cases, (done, total) =>
-        setUi((s) => {
-          s.importProgress = { done, total };
-        }),
+      const outcome = await wb.importEvalBatch(parsed.cases, (done, total) =>
+        patchUi({ importProgress: { done, total } }),
       );
-      setUi((s) => {
-        if (outcome.failed > 0) {
-          const prefix = `${outcome.created}/${parsed.cases.length} imported`;
-          s.importError = outcome.error ? `${prefix}: ${outcome.error}` : `${prefix}.`;
-        } else {
-          s.importText = "";
-          s.mode = "none";
-        }
-      });
+      if (outcome.failed > 0) {
+        const prefix = `${outcome.created}/${parsed.cases.length} imported`;
+        patchUi({ importError: outcome.error ? `${prefix}: ${outcome.error}` : `${prefix}.` });
+      } else {
+        patchUi({ importText: "", mode: "none" });
+      }
     } finally {
-      setUi((s) => {
-        s.importing = false;
-        s.importProgress = null;
-      });
+      patchUi({ importing: false, importProgress: null });
     }
   }
 
-  const busy = () => wb().runningEvals() || wb().runningRepoSuite();
+  const busy = () => wb.state.runningEvals || wb.state.runningRepoSuite;
 
   return (
     <div class="flex min-h-0 flex-1 flex-col">
@@ -228,23 +200,25 @@ export function AgentStudioEvalsPane() {
             <Icon name="agent" />
             <span>{t("desktop.agentsEvalsGenerate")}</span>
           </Button>
-          <Show when={Boolean(agent().evalCommand?.length)}>
+          <Show when={Boolean(dp.agent.evalCommand?.length)}>
             <Button
               type="button"
               class="quiet-button h-7.5 px-2.5 text-xs"
-              disabled={busy() || !ctx.detail.workspaceAwake}
+              disabled={busy() || !dp.workspaceAwake}
               title={
-                ctx.detail.workspaceAwake
-                  ? agent().evalCommand?.join(" ")
+                dp.workspaceAwake
+                  ? dp.agent.evalCommand?.join(" ")
                   : t("desktop.agentsEvalRepoSuiteNeedsWorkspace")
               }
-              onClick={() => void wb().runRepoEvalSuite()}
+              onClick={() => void wb.runRepoEvalSuite()}
             >
               <Icon name="play" />
               <span>
-                {wb().runningRepoSuite()
-                  ? t("desktop.agentsEvalsRunning")
-                  : t("desktop.agentsEvalRunRepoSuite")}
+                {t(
+                  wb.state.runningRepoSuite
+                    ? "desktop.agentsEvalsRunning"
+                    : "desktop.agentsEvalRunRepoSuite",
+                )}
               </span>
             </Button>
           </Show>
@@ -252,11 +226,13 @@ export function AgentStudioEvalsPane() {
             type="button"
             class="primary-button h-7.5 px-3 text-xs"
             disabled={busy() || evals().length === 0}
-            onClick={() => void wb().runEvals()}
+            onClick={() => void wb.runEvals()}
           >
             <Icon name="play" />
             <span>
-              {t(wb().runningEvals() ? "desktop.agentsEvalsRunning" : "desktop.agentsEvalsRunAll")}
+              {t(
+                wb.state.runningEvals ? "desktop.agentsEvalsRunning" : "desktop.agentsEvalsRunAll",
+              )}
             </span>
           </Button>
         </div>
@@ -270,11 +246,7 @@ export function AgentStudioEvalsPane() {
                 type="button"
                 data-active={ui.categoryFilter === "all" ? "true" : "false"}
                 class={FILTER_PILL_CLASS}
-                onClick={() =>
-                  setUi((s) => {
-                    s.categoryFilter = "all";
-                  })
-                }
+                onClick={() => patchUi({ categoryFilter: "all" })}
               >
                 {t("common.all")} ({evals().length})
               </button>
@@ -284,11 +256,7 @@ export function AgentStudioEvalsPane() {
                     type="button"
                     data-active={ui.categoryFilter === cat ? "true" : "false"}
                     class={FILTER_PILL_CLASS}
-                    onClick={() =>
-                      setUi((s) => {
-                        s.categoryFilter = cat;
-                      })
-                    }
+                    onClick={() => patchUi({ categoryFilter: cat })}
                   >
                     {cat} ({evals().filter((e) => e.category === cat).length})
                   </button>
@@ -301,11 +269,7 @@ export function AgentStudioEvalsPane() {
               class="h-7 w-52 text-xs"
               placeholder={t("desktop.agentsEvalsSearchPlaceholder")}
               value={ui.searchQuery}
-              onValueChange={(v) =>
-                setUi((s) => {
-                  s.searchQuery = v;
-                })
-              }
+              onValueChange={(searchQuery) => patchUi({ searchQuery })}
             />
           </Show>
         </div>
@@ -338,22 +302,21 @@ export function AgentStudioEvalsPane() {
                               type="button"
                               class={STUDIO_INLINE_BTN}
                               onClick={() =>
-                                setUi((s) => {
-                                  s.expandedEvalKey =
-                                    s.expandedEvalKey === item.evalKey ? null : item.evalKey;
-                                })
+                                patchUi({ expandedEvalKey: isExpanded() ? null : item.evalKey })
                               }
                             >
-                              {isExpanded()
-                                ? t("desktop.agentsEvalHideOutput")
-                                : t("desktop.agentsEvalShowOutput")}
+                              {t(
+                                isExpanded()
+                                  ? "desktop.agentsEvalHideOutput"
+                                  : "desktop.agentsEvalShowOutput",
+                              )}
                             </button>
                           </Show>
                           <button
                             type="button"
                             class={STUDIO_INLINE_BTN}
                             disabled={busy()}
-                            onClick={() => void wb().runEvals(item.evalKey)}
+                            onClick={() => void wb.runEvals(item.evalKey)}
                           >
                             {t("desktop.agentsEvalsRunOne")}
                           </button>
@@ -362,7 +325,7 @@ export function AgentStudioEvalsPane() {
                               type="button"
                               class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
                               aria-label={t("common.removeNamed", { name: item.name })}
-                              onClick={() => void wb().removeEval(item.evalKey)}
+                              onClick={() => void wb.removeEval(item.evalKey)}
                             >
                               ×
                             </button>
@@ -443,16 +406,16 @@ export function AgentStudioEvalsPane() {
               <button
                 type="button"
                 class={EVAL_ACTION_BTN}
-                onClick={() =>
-                  setUi((s) => {
-                    s.mode = "form";
-                  })
-                }
+                onClick={() => patchUi({ mode: "form" })}
               >
                 <Icon name="plus" />
                 <span>{t("desktop.agentsEvalsNewToggle")}</span>
               </button>
-              <button type="button" class={EVAL_ACTION_BTN} onClick={openImportPanel}>
+              <button
+                type="button"
+                class={EVAL_ACTION_BTN}
+                onClick={() => patchUi({ mode: "import", importError: "" })}
+              >
                 <Icon name="attachment" />
                 <span>{t("desktop.agentsEvalsImportToggle")}</span>
               </button>
@@ -490,11 +453,7 @@ export function AgentStudioEvalsPane() {
                     class={DISMISS_BTN}
                     aria-label={t("common.close")}
                     disabled={ui.importing}
-                    onClick={() =>
-                      setUi((s) => {
-                        s.mode = "none";
-                      })
-                    }
+                    onClick={() => patchUi({ mode: "none" })}
                   >
                     ×
                   </button>
@@ -506,12 +465,7 @@ export function AgentStudioEvalsPane() {
                 placeholder={t("desktop.agentsEvalsImportPlaceholder")}
                 value={ui.importText}
                 disabled={ui.importing}
-                onValueChange={(value) =>
-                  setUi((s) => {
-                    s.importText = value;
-                    s.importError = "";
-                  })
-                }
+                onValueChange={(importText) => patchUi({ importText, importError: "" })}
               />
               <Show when={ui.importError}>
                 {(err) => (
@@ -561,7 +515,11 @@ export function AgentStudioEvalsPane() {
                   {t("desktop.agentsEvalsAddTitle")}
                 </span>
                 <div class="flex items-center gap-1.5">
-                  <button type="button" class={EVAL_ACTION_BTN} onClick={openImportPanel}>
+                  <button
+                    type="button"
+                    class={EVAL_ACTION_BTN}
+                    onClick={() => patchUi({ mode: "import", importError: "" })}
+                  >
                     <Icon name="attachment" />
                     <span>{t("desktop.agentsEvalsImportToggle")}</span>
                   </button>
@@ -569,11 +527,7 @@ export function AgentStudioEvalsPane() {
                     <button
                       type="button"
                       class={DISMISS_BTN}
-                      onClick={() =>
-                        setUi((s) => {
-                          s.mode = "none";
-                        })
-                      }
+                      onClick={() => patchUi({ mode: "none" })}
                     >
                       ×
                     </button>
@@ -585,42 +539,26 @@ export function AgentStudioEvalsPane() {
                   class="h-8 text-xs"
                   placeholder={t("desktop.agentsEvalsNamePlaceholder")}
                   value={ui.name}
-                  onValueChange={(v) =>
-                    setUi((s) => {
-                      s.name = v;
-                    })
-                  }
+                  onValueChange={(name) => patchUi({ name })}
                 />
                 <Input
                   class="h-8 text-xs"
                   placeholder={t("desktop.agentsEvalsCategoryPlaceholder")}
                   value={ui.category}
-                  onValueChange={(v) =>
-                    setUi((s) => {
-                      s.category = v;
-                    })
-                  }
+                  onValueChange={(category) => patchUi({ category })}
                 />
               </div>
               <Input
                 class="h-8 text-xs"
                 placeholder={t("desktop.agentsEvalsPromptPlaceholder")}
                 value={ui.prompt}
-                onValueChange={(v) =>
-                  setUi((s) => {
-                    s.prompt = v;
-                  })
-                }
+                onValueChange={(prompt) => patchUi({ prompt })}
               />
               <Input
                 class="h-8 text-xs"
                 placeholder={t("desktop.agentsEvalsExpectedPlaceholder")}
                 value={ui.expected}
-                onValueChange={(v) =>
-                  setUi((s) => {
-                    s.expected = v;
-                  })
-                }
+                onValueChange={(expected) => patchUi({ expected })}
               />
               <div class="flex justify-end">
                 <Button

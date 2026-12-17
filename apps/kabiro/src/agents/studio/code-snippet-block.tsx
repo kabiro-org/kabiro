@@ -4,23 +4,8 @@ import { createClipboardFeedback } from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 
 type Highlighter = (text: string, language: string) => string | undefined;
-
 let cachedHighlighter: Highlighter | undefined;
 let highlighterPromise: Promise<Highlighter> | undefined;
-
-function loadHighlighter(): Promise<Highlighter> {
-  if (cachedHighlighter) return Promise.resolve(cachedHighlighter);
-  highlighterPromise ??= import("../../planning/editor/client")
-    .then((mod) => {
-      cachedHighlighter = mod.highlightedCode;
-      return mod.highlightedCode;
-    })
-    .catch((cause) => {
-      highlighterPromise = undefined;
-      throw cause;
-    });
-  return highlighterPromise;
-}
 
 const escapeHtml = (raw: string) =>
   raw.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -40,11 +25,17 @@ export function CodeSnippetBlock(props: {
   onSettled(() => {
     let cancelled = false;
     if (!cachedHighlighter) {
-      void loadHighlighter()
+      highlighterPromise ??= import("../../planning/editor/client").then((m) => {
+        cachedHighlighter = m.highlightedCode;
+        return m.highlightedCode;
+      });
+      void highlighterPromise
         .then(() => {
           if (!cancelled) setHighlighterReady(true);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          highlighterPromise = undefined;
+        });
     }
     return () => {
       cancelled = true;
@@ -86,7 +77,6 @@ export function CodeSnippetBlock(props: {
           </Show>
         </div>
       </div>
-
       <div class="max-h-72 min-h-0 flex-1 overflow-auto py-2.5 font-mono text-[12px] leading-[1.6]">
         <For each={highlightedLines()}>
           {(html, index) => (

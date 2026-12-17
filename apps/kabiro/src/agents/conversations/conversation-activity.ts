@@ -17,13 +17,9 @@ export function conversationTimeline<
   },
   TMessage extends { id: string; at: number; commandId?: string | undefined },
 >(entries: TEntry[], messages: TMessage[]): ConversationTimelineItem<TEntry, TMessage>[] {
-  // Overlapping history pages may repeat identities. Keep the latest snapshot,
-  // never deduplicate by text: distinct commands can intentionally say the same thing.
   entries = [...new Map(entries.map((entry) => [entry.id, entry])).values()];
   messages = [...new Map(messages.map((message) => [message.id, message])).values()];
-  const questions = new Set(
-    entries.filter((entry) => entry.kind === "question").map((entry) => entry.id),
-  );
+  const questions = new Set(entries.filter((e) => e.kind === "question").map((e) => e.id));
   const answered = new Set<string>();
   let latestClarification = Number.NEGATIVE_INFINITY;
   for (const entry of entries) {
@@ -52,10 +48,7 @@ export function conversationTimeline<
         : [],
     ),
   );
-  messages = messages.filter(
-    (message) => !message.commandId || !journalCommands.has(message.commandId),
-  );
-  const timeline: ConversationTimelineItem<TEntry, TMessage>[] = [
+  return [
     ...displayedEntries.map((entry) => ({
       kind: "conversation" as const,
       id: entry.id,
@@ -63,28 +56,22 @@ export function conversationTimeline<
       order: entry.ordinal,
       entry,
     })),
-    ...messages.map((message, index) => ({
-      kind: "change-agent" as const,
-      id: `change-agent:${message.id}`,
-      at: message.at < 10_000_000_000 ? message.at * 1_000 : message.at,
-      order: entries.length + index + 1,
-      message,
-    })),
-  ];
-  return timeline.sort((left, right) => left.at - right.at || left.order - right.order);
+    ...messages
+      .filter((message) => !message.commandId || !journalCommands.has(message.commandId))
+      .map((message, index) => ({
+        kind: "change-agent" as const,
+        id: `change-agent:${message.id}`,
+        at: message.at < 10_000_000_000 ? message.at * 1_000 : message.at,
+        order: entries.length + index + 1,
+        message,
+      })),
+  ].sort((left, right) => left.at - right.at || left.order - right.order);
 }
 
 export type ConversationDisplayItem<TEntry, TMessage> =
   | ConversationTimelineItem<TEntry, TMessage>
-  | {
-      kind: "activity-group";
-      id: string;
-      at: number;
-      order: number;
-      messages: TMessage[];
-    };
+  | { kind: "activity-group"; id: string; at: number; order: number; messages: TMessage[] };
 
-/** Group only adjacent calls. Human messages and Assistant prose remain boundaries. */
 export function groupConversationActivities<
   TEntry,
   TMessage extends Pick<AgentMessage, "activity">,
@@ -116,23 +103,19 @@ export function groupConversationActivities<
   return result;
 }
 
-export function activeActivity(message: Pick<AgentMessage, "activity">, stopped = false) {
-  return !stopped && ["pending", "streaming", "running"].includes(message.activity?.status ?? "");
-}
+export const activeActivity = (message: Pick<AgentMessage, "activity">, stopped = false) =>
+  !stopped && ["pending", "streaming", "running"].includes(message.activity?.status ?? "");
 
-export function activityStatus(message: Pick<AgentMessage, "activity">, stopped = false) {
-  return stopped && activeActivity(message) ? "interrupted" : message.activity?.status;
-}
+export const activityStatus = (message: Pick<AgentMessage, "activity">, stopped = false) =>
+  stopped && activeActivity(message) ? "interrupted" : message.activity?.status;
 
 export function activityGroupState(
   messages: Pick<AgentMessage, "activity">[],
   stopped = false,
 ): string {
-  const active = messages.filter((message) => activeActivity(message, stopped)).length;
-  const interrupted = messages.filter(
-    (message) => activityStatus(message, stopped) === "interrupted",
-  ).length;
-  const failed = messages.filter((message) => message.activity?.status === "error").length;
+  const active = messages.filter((m) => activeActivity(m, stopped)).length;
+  const interrupted = messages.filter((m) => activityStatus(m, stopped) === "interrupted").length;
+  const failed = messages.filter((m) => m.activity?.status === "error").length;
   return (
     [
       active ? t("common.chatActivityGroupActive", { count: active }) : "",
@@ -149,41 +132,28 @@ type ActivitySummaryCategory = "fileRead" | "fileChange" | "command" | "search" 
 const ACTIVITY_CATEGORY_KEYS: Readonly<
   Record<ActivitySummaryCategory, { one: TranslationKey; other: TranslationKey }>
 > = {
-  fileRead: {
-    one: "common.chatActivityFileReadOne",
-    other: "common.chatActivityFileReadOther",
-  },
+  fileRead: { one: "common.chatActivityFileReadOne", other: "common.chatActivityFileReadOther" },
   fileChange: {
     one: "common.chatActivityFileChangeOne",
     other: "common.chatActivityFileChangeOther",
   },
-  command: {
-    one: "common.chatActivityCommandOne",
-    other: "common.chatActivityCommandOther",
-  },
-  search: {
-    one: "common.chatActivitySearchOne",
-    other: "common.chatActivitySearchOther",
-  },
-  activity: {
-    one: "common.chatActivityOtherOne",
-    other: "common.chatActivityOtherOther",
-  },
+  command: { one: "common.chatActivityCommandOne", other: "common.chatActivityCommandOther" },
+  search: { one: "common.chatActivitySearchOne", other: "common.chatActivitySearchOther" },
+  activity: { one: "common.chatActivityOtherOne", other: "common.chatActivityOtherOther" },
 };
 
-/** Describe observed calls, never infer that a shell command is a successful check. */
 export function activityGroupSummary(messages: Pick<AgentMessage, "activity">[]): string {
   const counts = new Map<ActivitySummaryCategory, number>();
-  for (const message of messages) {
-    const name = message.activity?.name;
+  for (const { activity } of messages) {
+    const name = activity?.name ?? "";
     const category: ActivitySummaryCategory =
       name === "read"
         ? "fileRead"
-        : ["write", "edit", "apply_patch"].includes(name ?? "")
+        : ["write", "edit", "apply_patch"].includes(name)
           ? "fileChange"
-          : ["shell", "bash"].includes(name ?? "")
+          : ["shell", "bash"].includes(name)
             ? "command"
-            : ["grep", "glob", "search"].includes(name ?? "")
+            : ["grep", "glob", "search"].includes(name)
               ? "search"
               : "activity";
     counts.set(category, (counts.get(category) ?? 0) + 1);
